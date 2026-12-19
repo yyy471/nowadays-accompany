@@ -60,7 +60,9 @@ import {
   type Resource,
 } from './settings-shared';
 
-function ResourceDetail({ resource, onConfigure, roles, activities, active, canWrite, testedOverride, onTested, onRemoved, onUpdated }: { resource: Resource; onConfigure?: () => void; roles: RoleListItem[]; activities: Activity[]; active: boolean; canWrite: boolean; testedOverride?: boolean | null; onTested: (tested: boolean | null) => void; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
+type ExtensionTarget = { targetRole: string; onSelectRole: (roleId: string) => void; onConfigure: (roleId: string) => void };
+
+function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSelectRole, onConfigure, roles, activities, active, canWrite, testedOverride, onTested, onRemoved, onUpdated }: ExtensionTarget & { showPrice: boolean; onPriceOpened: () => void; resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; canWrite: boolean; testedOverride?: boolean | null; onTested: (tested: boolean | null) => void; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
   const sheetApi = useSheet();
   const write = useWrite();
   const savedRef = useRef(resource);
@@ -315,7 +317,12 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
       setMessage(serviceWriteFailure(e, '保存', errorText(e), id => roleDisplayName(roles, id)));
     } } finally { if (live.current) setBusy(false); finish(); }
   };
-  if (resource.kind !== 'model') return <ExtensionManagement onConfigure={onConfigure} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
+  useEffect(() => {
+    if (!showPrice || !active || resource.kind !== 'model' || sheetApi.sheet || sheetApi.closing) return;
+    sheetApi.open({ id: sheetId, title: resource.name + ' · 费用估算', shape: 'compact', group: '费用估算' });
+    onPriceOpened();
+  }, [active, resource.kind, resource.name, sheetId, sheetApi, showPrice, onPriceOpened]);
+  if (resource.kind !== 'model') return <ExtensionManagement targetRole={targetRole} onSelectRole={onSelectRole} onConfigure={onConfigure} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
   const open = (group?: string, trigger?: HTMLElement) => sheetApi.open({ id: sheetId, title: group ? `${resource.name} · ${group}` : `编辑「${resource.name}」`, shape: group ? 'compact' : 'full', group, anchor: trigger?.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLElement>('.config-sum-edit') });
   const discard = () => { const saved = savedRef.current; setPrice(pricingDraft(saved.config.pricing)); setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
   const secretStatus = !resource.credential?.status || resource.credential.status === 'missing' ? 'none' : resource.credential?.status === 'unavailable' ? 'error' : 'ok';
@@ -328,6 +335,16 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     ...(!resource.lastTest?.stale && resource.lastTest?.replyComplete !== undefined ? [resource.lastTest.replyComplete ? '回复完整' : '回复截断'] : []),
     ...(visionKey ? [visionKey] : resource.lastTest?.vision === 'unknown' ? ['识图未验证'] : []),
   ];
+  const pricingNote = '每百万 Token 单价，留空不估算。优先采用厂商返回的费用。';
+  const pricingFields = <>
+    <Field label="计价型号" hint="仅为该型号估算，清空三项单价可关闭。"><Input value={price.model} disabled={busy} placeholder={model} onChange={e => setPrice({ ...price, model: e.target.value })}/></Field>
+    <Field label="币种"><Select disabled={busy} value={price.currency} onChange={e => setPrice({ ...price, currency: e.target.value })}>
+      <option value="CNY">人民币</option><option value="USD">美元</option>
+    </Select></Field>
+    {([['input', '输入单价'], ['output', '输出单价'], ['cached', '缓存读取单价（选填）']] as const).map(([key, label]) =>
+      <Field key={key} label={label}><Input disabled={busy} inputMode="decimal" value={price[key]} onChange={e =>
+        setPrice({ ...price, model: price.model || model, [key]: e.target.value })}/></Field>)}
+  </>;
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={String(resource.config.baseUrl || '')} enabled={resource.enabled} tested={tested} onEdit={trigger => open(undefined, trigger)}/>
     <ServiceRow label="连接" value={modelAdapterLabel(savedAdapter)} keys={[String(resource.config.baseUrl || '')]} onOpen={trigger => open('连接', trigger)}/>
@@ -337,6 +354,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors ? (nameInvalid ? T10.name : addressInvalid ? (draftAddress.error || T10.url) : staleSite ? credentialNotice : '') : ''} error={message} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void save()}/>}>
       {group => <>
+        {group === '费用估算' && <MediaGroup title={group} group={group}><p className="config-muted">{pricingNote}</p>{pricingFields}</MediaGroup>}
         {connectionDirty && !!impact?.directorRooms?.length && <p className="config-service-form-note">以下群聊的导演将使用新连接：{impact.directorRooms.map(room => room.name).join('、')}</p>}
         <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="模型服务名称" error={showErrors && nameInvalid ? T10.name : undefined}><Input aria-label="模型服务名称" maxLength={200} disabled={busy} value={draftName} onChange={event => setDraftName(event.target.value)}/></Field></div></MediaGroup>
         <MediaGroup title="连接" group={group}>
@@ -350,15 +368,7 @@ function ResourceDetail({ resource, onConfigure, roles, activities, active, canW
         <MediaGroup title="模型" group={group}><ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)} value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/>
           {describeCapabilities(probe.capabilities[model]) && <p className="config-service-form-note">{describeCapabilities(probe.capabilities[model])}</p>}
           {draftAdapter === 'deepseek' && <p className="config-service-form-note">支持档位的 DeepSeek 型号会把中档映射为高档。</p>}
-          <Disclosure title="费用估算" description="每百万 Token 单价，留空不估算。优先采用厂商返回的费用。">
-            <Field label="计价型号" hint="仅为该型号估算，清空三项单价可关闭。"><Input value={price.model} disabled={busy} placeholder={model} onChange={e => setPrice({ ...price, model: e.target.value })}/></Field>
-            <Field label="币种"><Select disabled={busy} value={price.currency} onChange={e => setPrice({ ...price, currency: e.target.value })}>
-              <option value="CNY">人民币</option><option value="USD">美元</option>
-            </Select></Field>
-            {([['input', '输入单价'], ['output', '输出单价'], ['cached', '缓存读取单价（选填）']] as const).map(([key, label]) =>
-              <Field key={key} label={label}><Input disabled={busy} inputMode="decimal" value={price[key]} onChange={e =>
-                setPrice({ ...price, model: price.model || model, [key]: e.target.value })}/></Field>)}
-          </Disclosure>
+          {group !== '费用估算' && <Disclosure title="费用估算" description={pricingNote}>{pricingFields}</Disclosure>}
         </MediaGroup>
       </>}
     </ServiceSheet>
@@ -600,7 +610,7 @@ function sameExtensionEnv(next: Record<string, string>, saved: unknown): boolean
   return keys.length === Object.keys(baseline).length && keys.every(key => Object.hasOwn(baseline, key) && baseline[key] === next[key]);
 }
 
-function ExtensionManagement({ resource, onConfigure, roles, activities, active, onRemoved, onUpdated }: { resource: Resource; onConfigure?: () => void; roles: RoleListItem[]; activities: Activity[]; active: boolean; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
+function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, roles, activities, active, onRemoved, onUpdated }: ExtensionTarget & { resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
   const [report, setReport] = useState<ResourceReferences | null>(null);
   const [reportError, setReportError] = useState('');
   const sheetApi = useSheet();
@@ -658,6 +668,9 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   }, [resource.name, resource.config]);
   const entries = (report?.references ?? []).filter(item => item.reason !== 'ROLE_BINDING' || item.bindingEnabled);
   const users = referenceUsers(entries, roles, activities, () => '已开启');
+  const selectedRole = roles.find(role => role.roleId === targetRole) ?? roles[0];
+  const bound = selectedRole && entries.some(entry => entry.reason === 'ROLE_BINDING' && entry.roleId === selectedRole.roleId && entry.bindingEnabled);
+  const noun = isMcp ? '工具' : '技能';
   const activeUsers = users.filter(item => item.state !== 'stopped');
   const names = users.map(item => `${item.name} · ${item.usages.join('、')}`);
   const pauseNames: string[] = [];
@@ -742,14 +755,22 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const headerKeys = Object.keys((resource.config.headers || {}) as Record<string, unknown>);
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={trigger => open(undefined, trigger)}/>
-    {!isMcp && onConfigure && <div className="config-actions"><Button size="sm" onClick={onConfigure}>去角色配置启用</Button></div>}
-    {isMcp && active && <SavedMcpProbe managed={browser} onConfigure={onConfigure} key={version} resourceId={resource.resourceId} enabled={resource.enabled}/>}
+    <ServiceManagementRow name={resource.name} enabled={resource.enabled} busy={toggleBusy} disabled={write.busy || write.resuming || !report || (resource.enabled && !report.canDisable)} onChange={enabled => void run(enabled ? 'enable' : 'disable')}/>
+    {resource.enabled && selectedRole && <div className="config-extension-target">
+      {roles.length > 1 && <Field label="角色"><Select aria-label="配置对象" value={selectedRole.roleId} onChange={event => onSelectRole(event.target.value)}>
+        {roles.map(role => <option key={role.roleId} value={role.roleId}>{role.displayName}</option>)}
+      </Select></Field>}
+      <Button size="sm" onClick={() => onConfigure(selectedRole.roleId)}>
+        {bound ? '管理' + selectedRole.displayName + '的' + noun : '为' + selectedRole.displayName + '设置' + noun}
+      </Button>
+    </div>}
+    {!isMcp && <p className="config-muted">角色会在任务需要时查阅已开启的技能。</p>}
+    {isMcp && active && <SavedMcpProbe managed={browser} key={version} resourceId={resource.resourceId} enabled={resource.enabled}/>}
     {browser ? active && <BrowserSettings resource={resource}/> : remote ? <>
       <ServiceRow label="服务地址" value={String(resource.config.url || '')} onOpen={trigger => open('服务地址', trigger)}/>
       <ServiceRow label="请求头" value={headerKeys.join('、') || '无'} status={headerKeys.length ? 'ok' : 'none'} statusText={headerKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('请求头', trigger)}/>
     </> : isMcp ? <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
     {isMcp && isCommandMcp(resource.config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}</p>}
-    <ServiceManagementRow name={resource.name} enabled={resource.enabled} busy={toggleBusy} disabled={write.busy || write.resuming || !report || (resource.enabled && !report.canDisable)} onChange={enabled => void run(enabled ? 'enable' : 'disable')}/>
     <ServiceUseRow entries={names} loading={!report} error={reportError}/>
     <ResourceUseDetails entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>
     <ServiceDeleteEntry id={deleteId} kind={kind} disabled={busy || write.busy || !report?.canDelete} activeNames={activeUsers.map(item => item.name)}

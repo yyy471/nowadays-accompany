@@ -91,7 +91,7 @@ async function ev(expression) { const result = await cmd('Runtime.evaluate', { e
 async function screenshot(name) { const shot = await cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(results, name), Buffer.from(shot.data, 'base64')); }
 async function verifyEntryRetry() {
   const notice = '.role-entry-note[role=alert]';
-  const enter = "[...document.querySelectorAll('.role-entry-actions button')].find(button => button.textContent === '进入书房')";
+  const enter = "[...document.querySelectorAll('.role-entry-actions button')].find(button => button.textContent === '进入桌面')";
   const retry = () => ev(`document.querySelector('${notice} button').click()`);
   await until(() => ev(`document.querySelector('${notice}')?.textContent.includes('本机角色库正在准备')`));
   assert.ok(await ev(`document.querySelector('${notice} p').textContent.startsWith('暂时无法读取角色列表。')`));
@@ -311,6 +311,12 @@ async function verifyCorrectionLayout() {
   assert.ok(panel.scrollTop > 0 && panel.stationary && panel.bodyBottom <= panel.footerTop + .5 && panel.footerBottom <= panel.viewport, JSON.stringify(panel));
   await screenshot('compact-memory-correction.png');
   await ev("document.querySelector('.memory-correction [aria-label=关闭弹窗]').click()");
+  await until(() => ev("!!document.querySelector('[role=alertdialog]')"));
+  await ev("[...document.querySelectorAll('[role=alertdialog] button')].find(el=>el.textContent==='继续编辑').click()");
+  await until(() => ev("!document.querySelector('[role=alertdialog]') && document.querySelector('.memory-correction-clue input').checked"));
+  await ev("document.querySelector('.memory-correction [aria-label=关闭弹窗]').click()");
+  await until(() => ev("!!document.querySelector('[role=alertdialog]')"));
+  await ev("[...document.querySelectorAll('[role=alertdialog] button')].find(el=>el.textContent==='放弃修改').click()");
   await until(() => ev("!document.querySelector('.memory-correction') && document.activeElement?.textContent === '更正经历'"));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await until(() => ev('innerWidth === 1280'));
@@ -326,12 +332,12 @@ async function verifyProfileFields() {
     });
   })()`), '介绍字段与日期应可完整阅读，长字段应在各自列内换行');
   const created = await ev(`(() => {
-    const time = document.querySelector('.reading-foot .profile-created time');
+    const time = document.querySelector('.profile-layout .profile-created time');
     const expected = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' }).format(new Date(${JSON.stringify(now)}));
     return { date: time?.dateTime, label: time?.parentElement.textContent, expected: '创建于 ' + expected };
   })()`);
   assert.equal(created.date, now, '创建日期使用角色实际时间戳');
-  assert.equal(created.label, created.expected, '角色介绍页脚以本机日期显示创建时间');
+  assert.equal(created.label, created.expected, '角色介绍以本机日期显示创建时间');
 }
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -386,7 +392,7 @@ async function run() {
   await until(() => ev("document.querySelector('.moment-title')?.textContent.includes('乙角色的经历')"));
   assert.equal(await ev("document.querySelector('.moment-provenance')?.textContent"), '查询所得 · 甲角色');
   assert.equal(await ev("document.querySelector('#inner-eyebrow')?.textContent"), '经历 · 回看');
-  assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '一起经过');
+  assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '乙角色的经历');
   await checkStrip('day');
   await until(() => ev("!document.querySelector('.enter-experiences')"));
   await verifyPreferences('day');
@@ -410,7 +416,7 @@ async function run() {
   await ev("document.querySelector('.date-index button').click()");
   await until(() => ev("document.querySelectorAll('.date-index button').length===9 && document.querySelector('.status-line.error')?.textContent.includes('1 篇日记')"));
   assert.equal(await ev("document.querySelector('#inner-eyebrow')?.textContent"), '日记 · 随笔');
-  assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '留在纸上');
+  assert.equal(await ev("document.querySelector('#inner-title')?.textContent"), '乙角色的日记');
   const diaryKey = async (key, windowsVirtualKeyCode) => {
     for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
   };

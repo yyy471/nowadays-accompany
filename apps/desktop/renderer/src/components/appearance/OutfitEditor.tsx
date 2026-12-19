@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { wardrobeCover } from '../../outfit-display';
 import { playSpriteMotion, spriteMotionLabels } from '../../conversation/sprite-motion';
 import { appearanceAssetUrl, type Outfit, type OutfitAsset, type SpriteMotion, type SpritePerformance } from '../../types';
-import { Button, ControlButton, createMotionScope, Field, Icon, Input, ListDetailLayout, SearchInput, Select, Textarea, useMotionPolicy } from '../../ui';
+import { Button, ControlButton, createMotionScope, Disclosure, Field, Icon, Input, ListDetailLayout, SearchInput, Select, Textarea, useMotionPolicy } from '../../ui';
 import { PhotoImage } from '../../ui/photo-development';
 import { BustPicture } from '../BustPortrait';
-import { T22, T25, T27 } from '../config/config-texts';
+import { T22, T27 } from '../config/config-texts';
 
 /** 服饰文字、素材名和差分演出一起保存，上传和删除图片即时生效。 */
 export type OutfitDraft = {
@@ -38,7 +38,8 @@ type Props = {
   onChange: (next: OutfitDraft) => void;
   onUpload: (kind: 'home' | 'sprite', replaceId?: string) => void;
   onDelete: (asset?: OutfitAsset) => void;
-  onOpenImageSettings?: () => void;
+  imageMode?: 'text2img' | 'img2img';
+  onOpenImageSettings?: (name: string) => void;
 };
 
 type ChoicesProps = Pick<Props, 'roleId' | 'outfit' | 'draft' | 'selection' | 'disabled' | 'onSelect' | 'onUpload'> & {
@@ -83,16 +84,16 @@ function OutfitChoices({ roleId, outfit, draft, selection, disabled, onSelect, o
       <Icon name="image" size={18}/><span>主页立绘</span>{!outfit.home && <small>待上传</small>}
     </ControlButton>
     <div className="config-outfit-sprites-head">
-      <strong>表情差分 <span>{sprites.length}</span></strong>
-      <Button size="sm" icon="plus" disabled={disabled} onClick={() => onUpload('sprite')}>上传差分</Button>
+      {sprites.length > 0 && <strong>表情图 <span>{sprites.length}</span></strong>}
+      <Button size="sm" icon="plus" disabled={disabled} onClick={() => onUpload('sprite')}>{sprites.length ? '添加表情图' : '添加表情图（可选）'}</Button>
     </div>
-    {searchEnabled && <SearchInput label="搜索差分" placeholder="搜索差分" value={query}
+    {searchEnabled && <SearchInput label="搜索表情图" placeholder="搜索表情图" value={query}
       onChange={event => setQuery(event.target.value)} clear={{ label: '清空搜索', onClear: () => setQuery('') }}/>}
-    {filtered.length === 0 && <p className="config-sheet-note" role="status">{sprites.length ? '没有匹配的差分' : '还没有表情差分'}</p>}
+    {filtered.length === 0 && <p className="config-sheet-note" role="status">{sprites.length ? '没有匹配的表情图' : '对话时，角色可以切换表情。'}</p>}
     {filtered.map(sprite => {
       const name = draft.assetNames[sprite.assetId]?.trim() || sprite.displayName;
       return <ControlButton className="config-outfit-choice config-face" key={sprite.assetId} data-asset-id={sprite.assetId}
-        title={name} aria-label={`查看差分：${name}`} {...option(assetKey(sprite))}>
+        title={name} aria-label={`查看表情图：${name}`} {...option(assetKey(sprite))}>
         <BustPicture className="bust-frame config-outfit-expression" src={appearanceAssetUrl(roleId, sprite.assetId)}/>
         <span>{name}</span>
       </ControlButton>;
@@ -101,7 +102,7 @@ function OutfitChoices({ roleId, outfit, draft, selection, disabled, onSelect, o
 }
 
 export function OutfitEditor({ roleId, outfit, draft, selection, disabled, lastOutfit, nameError, assetNameError,
-  onSelect, onChange, onUpload, onDelete, onOpenImageSettings }: Props) {
+  onSelect, onChange, onUpload, onDelete, imageMode, onOpenImageSettings }: Props) {
   const profile = selection.key === 'outfit';
   const home = selection.key === 'home';
   const asset = home ? outfit.home : outfit.sprites.find(sprite => assetKey(sprite) === selection.key);
@@ -155,10 +156,11 @@ export function OutfitEditor({ roleId, outfit, draft, selection, disabled, lastO
     list={openDetail => <OutfitChoices {...{ roleId, outfit, draft, selection, disabled, onSelect, onUpload, openDetail }}/>}
     detail={{
       key: selection.key,
-      title: profile ? '服饰资料' : home ? '主页立绘' : '表情差分',
+      title: profile ? '服饰资料' : home ? '主页立绘' : '表情图',
+      description: profile ? '仅预览，不改变当前穿着。' : '图片上传和删除立即生效。',
       headerActions: !profile && <Button size="sm" icon="upload" disabled={disabled}
         onClick={() => home ? onUpload('home') : onUpload('sprite', asset?.assetId)}>
-        {home ? asset ? '替换主页立绘' : '补传主页立绘' : '替换此差分'}
+        {home ? asset ? '替换主页立绘' : '补传主页立绘' : '替换表情图'}
       </Button>,
       content: <>
         <div className="config-outfit-hero">
@@ -168,8 +170,13 @@ export function OutfitEditor({ roleId, outfit, draft, selection, disabled, lastO
               : <PhotoImage key={src} className="config-outfit-hero-thumb" src={src} alt={previewAsset.displayName || outfit.name}/>}
           <div className="config-grp-fields">{fields}</div>
         </div>
+        {profile && onOpenImageSettings && <Disclosure title="用于对话过场图（可选）" defaultOpen={selection.reveal}>
+          <Button size="sm" variant="ghost" icon={imageMode === 'img2img' ? 'upload' : 'edit'}
+            disabled={disabled} data-sheet-focus={selection.reveal || undefined} onClick={() => onOpenImageSettings(draft.name.trim() || outfit.name)}>
+            {imageMode === 'img2img' ? `上传${draft.name || outfit.name}参考图` : `编辑${draft.name || outfit.name}的画面描述`}
+          </Button>
+        </Disclosure>}
         {profile ? <div className="config-outfit-tools">
-          {onOpenImageSettings && <Button size="sm" variant="ghost" onClick={onOpenImageSettings}>{T25.image}</Button>}
           <div className="config-outfit-remove">
             {lastOutfit && <span className="config-sheet-note" id="outfit-last">{T27}</span>}
             <Button size="sm" variant="ghost" icon="trash" data-delete-trigger="outfit" disabled={disabled || lastOutfit}
@@ -177,7 +184,7 @@ export function OutfitEditor({ roleId, outfit, draft, selection, disabled, lastO
           </div>
         </div> : asset && <div className="config-outfit-tools">
           <Button className="config-outfit-remove" size="sm" variant="ghost" icon="trash" data-delete-trigger={asset.assetId}
-            disabled={disabled} onClick={() => onDelete(asset)}>{home ? '删除主页立绘' : '删除差分'}</Button>
+            disabled={disabled} onClick={() => onDelete(asset)}>{home ? '删除主页立绘' : '删除表情图'}</Button>
         </div>}
       </>,
     }}/>

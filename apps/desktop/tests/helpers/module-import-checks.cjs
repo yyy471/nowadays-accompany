@@ -10,7 +10,7 @@ const { backendDir } = require('./paths.cjs');
 
 // 在同一安装中打开同一份样包，检查各入口传递的角色与模块范围。
 async function verifyModuleImports(ev, { directoryChoices, window }) {
-  const { click, pickRole, tab } = configControls(ev, until);
+  const { click, pickRole, tab, expandDisclosure } = configControls(ev, until);
   const dialog = '.ui-modal-panel[aria-modal="true"]:not([inert])';
   const roleId = process.env.MODULE_EXPORT_ROLE;
   const read = async route => {
@@ -260,7 +260,7 @@ async function verifyModuleImports(ev, { directoryChoices, window }) {
 
   await click(button('新建角色', '.config-status-page'));
   directoryChoices.push(process.env.MODULE_IMPORT_LOOSE);
-  await choose('导入材料', sheet);
+  await choose('从角色卡或文件夹导入', sheet);
   const cards = `[...document.querySelectorAll('${dialog} fieldset')].find(group=>group.querySelector('legend')?.textContent.includes('角色卡'))`;
   await until(() => ev(`(${cards})?.querySelectorAll('input').length===2`), '分别列出两张角色卡');
   assert.equal(await ev(`(${cards}).querySelectorAll('input:checked').length`), 0);
@@ -279,7 +279,7 @@ async function verifyModuleImports(ev, { directoryChoices, window }) {
   assert.deepEqual(await read('/v1/roles'), rolesBefore);
 
   await click(button('新建角色', '.config-status-page'));
-  await choose('导入材料', sheet);
+  await choose('从角色卡或文件夹导入', sheet);
   assert.match(await preview(), /书房对话/);
   await click(button('确认创建', dialog));
   const created = await until(async () => (await read('/v1/roles')).items.find(r => r.displayName === '书房主人'), '按包创建角色');
@@ -290,6 +290,7 @@ async function verifyModuleImports(ev, { directoryChoices, window }) {
   await pickRole(created.roleId);
   await tab('设定');
   for (const action of ['添加阶段', '导入替换角色卡']) {
+    if (action === '导入替换角色卡') await expandDisclosure('管理角色卡');
     await click(button(action, editor));
     await until(() => ev(`!!${element('.role-card-import-modal .stage-card-preview')}`), action + '从文件夹预览阶段');
     await click(button('取消', dialog));

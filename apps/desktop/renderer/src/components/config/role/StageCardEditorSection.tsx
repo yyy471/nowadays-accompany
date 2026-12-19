@@ -7,7 +7,7 @@ import type {
   StageNarrationPov,
   StageTransitionRule,
 } from '../../../types';
-import { Button, Field, Input, Select, Textarea } from '../../../ui';
+import { Button, Disclosure, Field, Input, Select, Textarea, useConfirm } from '../../../ui';
 
 export function readStageCardSetClient(
   payload: Record<string, unknown> | undefined,
@@ -46,6 +46,11 @@ export function buildStageCardSummaryClient(cardSet: NowadaysStageCardSet): stri
   return [`【${cardSet.name}】多阶段设定（默认：${first?.title ?? cardSet.defaultStageId}；全部阶段：${stageList}）`, excerpt]
     .filter(Boolean)
     .join('\n\n');
+}
+
+// 只有仍跟随上一版自动摘要时才联动更新，包括重新打开已保存的角色卡。
+export function nextStageSummary(current: NowadaysStageCardSet | null, text: string, next: NowadaysStageCardSet) {
+  return !current || text === buildStageCardSummaryClient(current) ? buildStageCardSummaryClient(next) : text;
 }
 
 export function validateStageCardSetClient(cardSet: NowadaysStageCardSet): string | null {
@@ -123,7 +128,6 @@ export function StageCardEditorSection({
   disabled,
   validationError,
   onChange,
-  onOpenReimport,
   onOpenAppend,
   needsSavedProfile,
   pendingStageIds,
@@ -134,11 +138,11 @@ export function StageCardEditorSection({
   disabled: boolean;
   validationError?: string;
   onChange: (nextPayload: Record<string, unknown>, syncedSummaryText: string) => void;
-  onOpenReimport: (source: RoleSource) => void;
   onOpenAppend: (source: RoleSource) => void;
   needsSavedProfile: boolean;
   pendingStageIds: readonly string[];
 }) {
+  const confirm = useConfirm();
   const cardSet = readStageCardSetClient(payload);
   const [selectedStageId, setSelectedStageId] = useState<string>('');
   const transitionsRef = useRef<HTMLDivElement>(null);
@@ -147,19 +151,15 @@ export function StageCardEditorSection({
     const nextPayload: Record<string, unknown> = { ...payload };
     delete nextPayload.character_book;
     nextPayload.stageCardSet = nextSet;
-    onChange(nextPayload, buildStageCardSummaryClient(nextSet));
+    onChange(nextPayload, nextStageSummary(cardSet, definitionText, nextSet));
   };
 
   if (!cardSet) {
     return (
-      <section className="config-stage-card-box">
-        <header className="config-stage-card-head">
-          <div>
-            <strong>多阶段角色卡</strong>
-            <p className="config-inline-hint">添加阶段前，先将现有设定转为初始阶段并保存。</p>
-          </div>
+      <Disclosure title="按剧情阶段变化" description="可选">
+        <div className="config-stage-card-head">
+          <p className="config-inline-hint">当前人设将成为第一个阶段。</p>
           <div className="config-stage-card-actions">
-            <RoleSourceButton label="导入替换角色卡" disabled={disabled} onPick={onOpenReimport}/>
             <Button
               size="sm"
               variant="ghost"
@@ -186,11 +186,11 @@ export function StageCardEditorSection({
                 setSelectedStageId('stage_1');
               }}
             >
-              添加阶段 · 转为多阶段角色卡
+              转为多阶段角色卡
             </Button>
           </div>
-        </header>
-      </section>
+        </div>
+      </Disclosure>
     );
   }
 
@@ -282,11 +282,17 @@ export function StageCardEditorSection({
       <header className="config-stage-card-head">
         <div>
           <strong>多阶段角色卡（{cardSet.stages.length} 阶段 · {cardSet.greetings.length} 开场白）</strong>
-          <p className="config-inline-hint">核心身份在全渠道共享，演出风格与示例仅在现场对话加载，流转条件由复核器核验。</p>
+          <p className="config-inline-hint">阶段决定角色当前的身份、关系和表现。</p>
         </div>
         <div className="config-stage-card-actions">
+          {definitionText !== buildStageCardSummaryClient(cardSet) && <Button size="sm" variant="ghost" disabled={disabled}
+            onClick={async () => {
+              const summary = buildStageCardSummaryClient(cardSet);
+              if (await confirm({ title: '替换角色摘要？', description: <div className="role-summary-preview">
+                <p>替换后，摘要将随阶段更新。</p><p>{summary}</p>
+              </div>, confirmLabel: '替换摘要', cancelLabel: '保留原文' })) onChange(payload, summary);
+            }}>按阶段更新摘要</Button>}
           <RoleSourceButton label="添加阶段" disabled={disabled || needsSavedProfile || cardSet.stages.length >= 20} onPick={onOpenAppend}/>
-          <RoleSourceButton label="导入替换角色卡" disabled={disabled} onPick={onOpenReimport}/>
         </div>
       </header>
       {needsSavedProfile && <p className="config-inline-hint">保存当前设定后可从文件或文件夹添加阶段。</p>}

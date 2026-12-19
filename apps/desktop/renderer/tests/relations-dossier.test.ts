@@ -86,9 +86,9 @@ test("关系页源码不再携带示例文案、掀纸按钮和职员图", () =>
   for (const banned of ["示例内容", "未连接后端", "掀纸透光", "信笺调谐", "clerk.svg", "阿柚", "林可", "那场没有赶路的雨"]) {
     assert.equal(source.includes(banned), false, banned);
   }
-  assert.match(source, /换一位/);
+  assert.match(source, /切换当前角色/);
   assert.match(source, /plate-switch/);
-  assert.doesNotMatch(source, /page-tools[\s\S]{0,180}换一位/);
+  assert.doesNotMatch(source, /page-tools[\s\S]{0,180}切换当前角色/);
 });
 
 test('按经历日期倒序合并概况、经历和感受，日记不填补空白日，未知日期不互相串联', () => {

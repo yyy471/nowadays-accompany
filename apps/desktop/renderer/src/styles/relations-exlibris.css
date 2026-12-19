@@ -564,3 +564,17 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
 .exlibris .experience-day .moment-open { grid-template-columns: minmax(0, 1fr) auto; gap: var(--nd-primitive-space-3); }
 .exlibris .experience-day .moment-detail { margin-inline-start: 0; }
 .exlibris .day-summary { display: grid; gap: var(--nd-primitive-space-1); margin-block: var(--nd-primitive-space-2); }
+
+/* 小窗只留目录中的返回操作，把版心留给当前角色和记录。 */
+.exlibris .reading-heading > div:first-child { min-width:0; }
+.exlibris .reading-heading h1 { overflow-wrap:anywhere; }
+@media (max-width:959px) {
+  .exlibris .collection:not([data-view="home"]) .breadcrumb,
+  .exlibris .reading-heading .reading-pagination,
+  .exlibris .reading-heading .eyebrow { display:none; }
+  .exlibris .reading-heading > div:first-child { display:block; }
+}
+
+@media (max-width:959px) {
+  .exlibris .collection:not([data-view="home"]) .edition-strip { grid-column:2; }
+}

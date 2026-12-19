@@ -273,15 +273,7 @@ async function run() {
   springOutfitId = imported.outfitId;
   const stateRoute = `/v1/roles/${roleId}/state`;
   const uploadedUrl = `/v1/roles/${roleId}/appearance/assets/${imported.home.assetId}`;
-  const openLinWuConversation = async () => {
-    await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
-    await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && !!document.querySelector('.dialogue-role-switch button')"), 'conversation-role-switch');
-    if (!await ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('林雾')")) {
-      await ev("document.querySelector('.dialogue-role-switch button').click()");
-      await ev("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(x=>x.textContent.includes('林雾')).click()");
-    }
-    await until(() => ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('林雾')"), 'conversation-selected-role');
-  };
+  const openLinWuConversation = () => require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '林雾');
   const stageShowsImportedPortrait = () => ev(`document.querySelector('.dialogue-character img.active')?.getAttribute('src') === ${JSON.stringify(uploadedUrl)}`);
   const stoppedOutfitBeforePreview = await request(stateRoute);
   assert.equal(stoppedOutfitBeforePreview.state.outfitId ?? null, null);
@@ -309,8 +301,8 @@ async function run() {
   await ev("[...document.querySelectorAll('.config-tabs button')].find(x=>x.textContent.includes('模型')).click()");
   await until(() => ev("!!document.querySelector('.config-role-editor:not([hidden]) [data-edit=\"media:image\"] .config-sum-edit')"), 'image-row');
   await ev("document.querySelector('.config-role-editor:not([hidden]) [data-edit=\"media:image\"] .config-sum-edit').click()");
-  await until(() => ev("document.querySelector('.config-sheet .nd-image-preview')?.innerText.includes('试生图参考服饰')"), 'image-ref-label');
-  assert.equal(await ev("document.querySelector('.config-sheet .nd-image-preview')?.innerText.includes('带哪套服饰')"), false);
+  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('添加生图服务')"), '先补生图服务');
+  assert.equal(await ev("!!document.querySelector('.config-sheet .nd-image-preview')"), false, '无服务不显示不可用试画');
   await ev("document.querySelector('.config-sheet-x').click()");
   await until(() => ev("!document.querySelector('.config-sheet')"), 'image-sheet-closed');
 
@@ -320,10 +312,10 @@ async function run() {
   await until(() => ev("!!document.querySelector('.config-index button.config-index-new')"), 'new-model-btn');
   await ev("document.querySelector('.config-index button.config-index-new').click()");
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='添加模型服务'"), 'new-model-form');
-  await setInput("document.querySelector('.config-sheet input[placeholder=起一个好认的名字]')", '兼容直连服务');
+  await setInput("document.querySelector('.config-sheet input[aria-label=模型服务名称]')", '兼容直连服务');
   await setInput("document.querySelector('.config-sheet .config-connection input')", fakeAi.baseUrl);
   await setInput("document.querySelector('.config-sheet input[type=password]')", 'sk-test');
-  await ev("[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent==='读取列表').click()");
+  await ev("[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent==='获取可用型号').click()");
   await until(() => fakeAi.list404Count >= 1 && ev("document.querySelector('.config-sheet')?.innerText.includes('可手填模型名后测试连接')"), 'list-404-guidance');
 
   await setInput("document.querySelector('.config-sheet input[role=combobox]')", 'custom-chat');
@@ -341,8 +333,8 @@ async function run() {
   await ev("[...document.querySelectorAll('.config-tabs button')].find(x=>x.textContent.includes('模型')).click()");
   await until(() => ev("!!document.querySelector('.config-role-editor:not([hidden]) [data-edit=\"media:voice\"] .config-sum-edit')"), 'voice-row');
   await ev("document.querySelector('.config-role-editor:not([hidden]) [data-edit=\"media:voice\"] .config-sum-edit').click()");
-  await until(() => ev("[...document.querySelectorAll('.config-sheet button')].some(x=>x.textContent.includes('去设置添加'))"), 'role-voice-open-settings');
-  await ev("[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent.includes('去设置添加')).click()");
+  await until(() => ev("[...document.querySelectorAll('.config-sheet button')].some(x=>x.textContent.includes('添加语音服务'))"), 'role-voice-open-settings');
+  await ev("[...document.querySelectorAll('.config-sheet button')].find(x=>x.textContent.includes('添加语音服务')).click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && !!document.querySelector('.config-sheet input[aria-label=\"语音服务名称\"]')"), 'add-voice-form');
   await setInput("document.querySelector('.config-sheet input[aria-label=\"语音服务名称\"]')", '慢速试听服务');
   await setInput("document.querySelector('.config-sheet input[aria-label=\"语音服务地址\"]')", fakeTts.baseUrl);
@@ -411,7 +403,7 @@ async function run() {
   await setInput("document.querySelector('.dialogue-composer textarea')", '你好呀');
   await ev("document.querySelector('.dialogue-send').click()");
   try {
-    await until(() => ev("!!document.querySelector('.dialogue-advance-bar') && document.querySelector('.dialogue-advance-bar').innerText.includes('还有 3 句')"), 'advance-bar-three-left');
+    await until(() => ev("!!document.querySelector('.dialogue-advance-bar') && document.querySelector('.dialogue-advance-bar').innerText.includes('还剩 3 句')"), 'advance-bar-three-left');
   } catch (error) {
     throw Error(`${error.message}; chatTurn=${fakeAi.chatTurn}; page=${await ev("document.body.innerText")}`);
   }
@@ -419,7 +411,7 @@ async function run() {
   assert.equal(await ev("[...document.querySelectorAll('.dialogue-advance-bar button')].some(b=>b.textContent==='全部展开')"), true);
 
   await ev("[...document.querySelectorAll('.dialogue-advance-bar button')].find(b=>b.textContent==='继续下一句').click()");
-  await until(() => ev("document.querySelector('.dialogue-advance-bar')?.innerText.includes('还有 2 句')"), 'advance-bar-two-left');
+  await until(() => ev("document.querySelector('.dialogue-advance-bar')?.innerText.includes('还剩 2 句')"), 'advance-bar-two-left');
   await ev("[...document.querySelectorAll('.dialogue-advance-bar button')].find(b=>b.textContent==='全部展开').click()");
   await until(() => ev("!!document.querySelector('.dialogue-composer textarea') && document.querySelector('.dialogue-messages').innerText.includes('第三句才正式开口')"), 'expanded-all-restored-composer');
 
@@ -470,7 +462,7 @@ async function run() {
     .catch(async error => {
       const windowState = await ev(`({
         visibility:document.visibilityState, focused:document.hasFocus(),
-        role:document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label'),
+        role:document.querySelector('.dialogue-pane')?.getAttribute('aria-label'),
         polls:performance.getEntriesByType('resource').filter(entry=>entry.name.endsWith(${JSON.stringify(taskListPath)})
           && entry.responseEnd>=${taskPollStart}).map(entry=>({ at:entry.responseEnd, status:entry.responseStatus })),
       })`);

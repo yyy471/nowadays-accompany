@@ -76,17 +76,21 @@ async function run(){
           return new Response(JSON.stringify({ error: { code: 'TEMPORARY', message: '暂时断开' } }), { status: 503 });
         };
       })()`);
-      await click("群聊房间");
+      assert.equal(await ev("!!document.querySelector('.dialogue-pane-switches')"), false);
+      await ev("document.querySelector('.ui-studio-brand[aria-label=返回桌面]').click()");
+      await wait("!!document.querySelector('.home-rooms:not(:disabled)')", '群聊从桌面直接进入');
+      await ev("document.querySelector('.home-rooms').click()");
       await wait("studyTracks[1].stopped", "离开现场后房间清单没有循环");
       await wait("!!window.failRoomList && !!document.querySelector('.room-list [role=status]')","等待房间列表");
-      assert.equal(await ev("!!document.querySelector('.room-list-empty')"),false);
+      assert.equal(await ev("!!document.querySelector('#room-create')"),false);
       await ev('window.failRoomList()');
       await wait("document.querySelector('.room-list')?.textContent.includes('读取失败')", "列表读取失败可以重试");
-      assert.equal(await ev("!!document.querySelector('.room-list-empty')"),false);
+      assert.equal(await ev("!!document.querySelector('#room-create')"),false);
       await click('重试');
-      await wait("!!document.querySelector('.room-list-empty')","成功读取后显示空态");
+      await wait("!!document.querySelector('#room-create')","成功读取后显示空态");
+      for(const person of ['阿澄','晓枫','小雨','远山'])await ev(`[...document.querySelectorAll('.room-library label')].find(l=>l.textContent.startsWith(${JSON.stringify(person)})).querySelector('input').click()`);
+      assert.equal(await ev("document.querySelector('[aria-label=房间名称]').value"),'阿澄、晓枫、小雨、远山');
       await input('[aria-label="房间名称"]','离线候车室');
-      for(const person of ['阿澄','晓枫','小雨','远山'])await ev(`[...document.querySelectorAll('.room-library label')].find(l=>l.textContent===${JSON.stringify(person)}).querySelector('input').click()`);
       await ev("document.querySelector('#room-create .ui-disclosure-trigger').click()");
       await wait("document.querySelector('#room-create select')?.options.length>1", "读取可用导演服务");
       const choosePolicy = value => ev(`(() => {
@@ -139,7 +143,19 @@ async function run(){
       assert.ok(await ev('inputStates.every(Boolean)'));
       await ev("document.querySelector('[aria-label=房间消息]').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))");
       await wait('inputStates.at(-1)===false', '停止输入一秒后退出输入态');
-      await click('语音');
+      const roomSettings = async () => {
+        await ev("document.querySelector('[aria-label=演出设置]').click()");
+        await wait("!!document.querySelector('.room-options-modal select')", '房间设置');
+      };
+      const layout = async value => {
+        await roomSettings();
+        await ev("(() => {const field=document.querySelector('.room-options-modal select');field.value='" + value + "';field.dispatchEvent(new Event('change',{bubbles:true}));})()");
+        await closeDialog();
+      };
+      await roomSettings();
+      await click('自动播放语音');
+      await click('自动展示已有过场图');
+      await closeDialog();
       await input('[aria-label="房间消息"]','下一班车到了吗？');
       assert.equal(await enter('shiftKey:true'),true);
       assert.equal(await enter('repeat:true'),false);
@@ -152,7 +168,7 @@ async function run(){
       await wait("!document.querySelector('.room-reply')?.textContent.includes('正在发言')", "演员交付尾段");
       await wait("studyGains.some(g => Math.abs(g - 0.056) < 0.001)", "群聊语音播报压低环境音");
       assert.deepEqual(await ev("spriteRuns"), [{motion:'sprite-lean', speaker:'点名阿澄', target:'IMG'}]);
-      await click('传统 AVG 剧场');
+      await layout('avg');
       await cmd('Emulation.setDeviceMetricsOverride',{width:720,height:540,deviceScaleFactor:1,mobile:false});
       await wait("document.querySelectorAll('.room-portrait img').length===2 && document.querySelector('.theater-visible')?.textContent.includes('听见了')","窄窗两位立绘与当前对白");
       assert.deepEqual(await ev("[...document.querySelectorAll('.room-portrait')].map(p=>p.getAttribute('aria-label'))"),
@@ -167,11 +183,18 @@ async function run(){
       await click('继续草稿');
       assert.equal(await ev("document.querySelector('[aria-label=房间消息]').value"),'保留这句草稿');
       await click('收起输入');
-      await click('本句操作');
+      const roomIndex = await (await fetch(base+'/v1/rooms')).json();
+      const autoProbe = await (await fetch(base+'/v1/rooms/'+roomIndex.items[0].roomId)).json();
+      assert.equal(autoProbe.imageJob, null, '仅打开已有图展示时未创建新任务');
+      await ev("document.querySelector('.room-toolbar .ui-menu-trigger').click()");
+      await click('更换导演模型');
+      await closeDialog();
+      assert.equal(await ev("document.querySelector('[aria-label=房间消息]').value"),'保留这句草稿');
+      await click('这次发言');
       await click('过场图');
       await click('只换背景');
       await wait("!document.querySelector('[role=dialog]')","背景已生成");
-      await click('本句操作');
+      await click('这次发言');
       await click('欣赏画面');
       await wait("document.querySelector('.room-dialogue').inert && document.querySelector('.room-stage').inert","纯享画面冻结命中");
       await ev("document.querySelector('.room-expanded').click()");
@@ -190,8 +213,7 @@ async function run(){
       await wait("document.querySelector('.room-pending')?.textContent.includes('晓枫') && document.querySelector('.room-seat[aria-pressed=true]')?.textContent==='晓枫'", "席签与对白同步标出下一位");
       assert.equal(await ev("document.querySelector('.room-line strong').textContent"), '阿澄', '点名保留当前说话人');
       assert.equal((await snapshot()).turns.length,2);
-      await ev("document.querySelector('[aria-label=演出设置]').click()");
-      await click('书页对白');
+      await layout('book');
       // 同步模拟系统隐藏，保证定时器回调和末段确认也不会越过可见帧。
       await ev(`(() => {
         document.querySelector('.room-stage-advance').click();
@@ -239,12 +261,11 @@ async function run(){
       await wait("document.querySelector('.room-line strong')?.textContent==='晓枫' && document.querySelector('.room-line span')?.textContent==='听见了。'","晓枫接话");
       await ev("document.querySelector('.room-line').click()");
       await wait("document.querySelector('.room-line strong')?.textContent==='店员' && document.querySelector('.room-line span')?.textContent==='车到了。'","书页呈现临时说话人");
-      await click('传统 AVG 剧场');
+      await layout('avg');
       await wait("document.querySelector('.room-line strong')?.textContent==='店员' && document.querySelector('.theater-visible')?.textContent.includes('车到了')","剧场保留同一配角的台词");
       await ev("document.querySelector('.room-line').click()");
       await wait("document.querySelector('.theater-visible')?.textContent.includes('写着“打烊”的招牌。') && !document.querySelector('.room-line strong')","招牌文字连同引号留在旁白");
-      await ev("document.querySelector('[aria-label=演出设置]').click()");
-      await click('书页对白');
+      await layout('book');
       await wait("document.querySelector('.room-line strong')?.textContent==='旁白' && document.querySelector('.room-line span')?.textContent.includes('写着“打烊”的招牌。')","书页在同一段显示旁白署名");
       assert.deepEqual(await ev('spriteRuns'), [
         {motion:'sprite-lean',speaker:'点名阿澄',target:'IMG'},
@@ -265,9 +286,18 @@ async function run(){
       await until(async () => !!(await snapshot()).turns[2].scene, '迟到画面回填原棒');
       const late = (await snapshot()).turns[2].scene.assetId;
       assert.ok(!(await ev("document.querySelector('.room-stage').style.backgroundImage")).includes(late));
+      await roomSettings();
+      await click('自动展示已有过场图');
+      await closeDialog();
+      await click('回看');
+      await wait("!!document.querySelector('.room-history button[aria-expanded=false]')", '图层展示关闭后仍可查看已有图');
+      await ev("document.querySelector('.room-history button[aria-expanded=false]').click()");
+      await wait("!!document.querySelector('.room-history img')?.naturalWidth", '历史图加载成功');
+      await closeDialog();
       await click('返回房间列表');
       await wait('studyTracks.every(t => t.stopped)', '退出群聊清理全部音源');
       await wait("!!document.querySelector('.room-list-row .ui-menu-trigger')", "房间菜单");
+      assert.equal(await ev("!!document.querySelector('#room-create')"), false);
       await ev("document.querySelector('.room-list-row .ui-menu-trigger').click()");
       await click('重命名');
       await wait("!!document.querySelector('[role=dialog] input')", "改名输入");
@@ -286,7 +316,7 @@ async function run(){
       const openDirector = async () => {
         await ev("document.querySelector('.room-list-row .ui-menu-trigger').focus()");
         await press('ArrowUp', 38);
-        await wait("document.activeElement?.textContent.trim()==='导演模型'", '键盘定位导演设置');
+        await wait("document.activeElement?.textContent.trim()==='更换导演模型'", '键盘定位导演设置');
         await press('Enter', 13);
         await wait("document.querySelector('[role=dialog] select')?.options.length>1 && !!document.querySelector('[role=dialog] [role=combobox]')", '读回显式导演');
       };
@@ -295,7 +325,7 @@ async function run(){
         await press('ArrowDown', 40);
         await wait("document.activeElement?.textContent.trim()==='重命名'", '键盘打开操作菜单');
         await press('ArrowDown', 40);
-        await wait("document.activeElement?.textContent.trim()==='主线阶段证物策略'", '键盘定位策略');
+        await wait("document.activeElement?.textContent.trim()==='群聊经历如何影响单人剧情'", '键盘定位策略');
         await press('Enter', 13);
         await wait("document.querySelector('[role=dialog] select[name=stageEvidencePolicy]')?.value==='allow_main_review'", '读回创建时选择的策略');
         await wait("document.querySelector('[role=dialog]').getAnimations().every(a=>a.playState!=='running')", '策略弹窗入场完成');
@@ -340,6 +370,7 @@ async function run(){
         }
         await capturePolicy(theme === '晚风电台' ? 'night' : 'day');
         await press('Escape',27);
+        await click('放弃更改');
         await wait("!document.querySelector('[role=dialog]') && document.activeElement===document.querySelector('.room-list-row .ui-menu-trigger')", 'Esc 取消并还焦');
         assert.equal((await snapshot()).stageEvidencePolicy, 'allow_main_review');
       }
@@ -371,6 +402,32 @@ async function run(){
       await click('保存策略');
       await wait("document.querySelector('.room-stage-settings [role=status]')?.textContent.includes('策略已保存')", '保存主线独立');
       assert.equal((await snapshot()).stageEvidencePolicy, 'isolated');
+      await press('Escape',27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭主线设置');
+      await click('新的候车室');
+      await wait("!!document.querySelector('[aria-label=房间消息]')", '房间输入框');
+      await ev(`(() => {
+        const original = window.fetch;
+        window.roomSubmissions = [];
+        window.fetch = async (url, init) => {
+          if (!String(url).endsWith('/messages') || init?.method !== 'POST') return original(url, init);
+          roomSubmissions.push(JSON.parse(init.body).submissionId);
+          const response = await original(url, init);
+          await new Promise(resolve => window.releaseRoomMessage = resolve);
+          window.fetch = original;
+          return response;
+        };
+      })()`);
+      await input('[aria-label=房间消息]', '退房前发出的一句');
+      await enter('');
+      await wait('!!window.releaseRoomMessage', '房间消息已受理，暂缓回执');
+      await click('返回房间列表');
+      await click('新的候车室');
+      await wait("document.querySelector('[aria-label=房间消息]')?.value==='退房前发出的一句'", '在途消息仍可见');
+      await enter('');
+      assert.equal(await ev('roomSubmissions.length'), 1, '退房重入未重复提交');
+      await ev('window.releaseRoomMessage()');
+      await wait("document.querySelector('[aria-label=房间消息]')?.value===''", '迟到回执清除已发草稿');
     });
     console.log('群聊真实后端 Electron 验收通过');
   } finally {if(child.connected)child.send('close');await exited;}

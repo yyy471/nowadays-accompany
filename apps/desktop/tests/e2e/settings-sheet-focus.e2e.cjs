@@ -23,6 +23,7 @@ const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession({
 const date = '2026-11-19T10:00:00.000Z';
 const roles = [{ roleId: 'a', displayName: '甲角色', isBuiltin: false }, { roleId: 'b', displayName: '乙角色', isBuiltin: false }];
 const resources = [{ resourceId: 'm1', kind: 'model', name: 'DeepSeek', enabled: true, config: { protocol: 'openai' }, createdAt: date, updatedAt: date }];
+let memorySearch = { enabled: false, resourceId: null, modelName: null, ready: false };
 const bindings = {
   a: [{ capability: 'chat_model', resourceId: 'm1', modelName: 'deepseek-chat', enabled: true }],
   b: [{ capability: 'chat_model', resourceId: 'm1', modelName: 'deepseek-chat', enabled: true }],
@@ -44,6 +45,30 @@ const server = http.createServer((req, res) => {
     });
   }
   if (p === '/v1/roles') return json({ items: roles });
+  if (p === '/v1/network/proxy-settings') return json({ settings: {
+    mode: 'auto', proxyUrl: null, noProxy: null, systemProxyUrl: null,
+    effective: { kind: 'direct', source: 'unresolved', proxyUrl: null },
+  } });
+  if (p === '/v1/memory/embedding-settings') {
+    if (req.method !== 'PUT') return json({ settings: memorySearch });
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    return req.on('end', () => {
+      memorySearch = { ...JSON.parse(body), ready: true };
+      json({ settings: memorySearch });
+    });
+  }
+  if (p.startsWith('/v1/resources/') && p.endsWith('/impact')) return json({ roles: [], blockingTasks: 0 });
+  if (p.startsWith('/v1/resources/') && p.endsWith('/references')) return json({ references: [], canDisable: true, canDelete: true, canUpdate: true });
+  if (p === '/v1/resources' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    return req.on('end', () => {
+      const resource = { ...JSON.parse(body), resourceId: 'm2', enabled: true };
+      resources.push(resource);
+      json(resource, 201);
+    });
+  }
   if (p === '/v1/resources') return json({ items: resources });
   if (p === '/v1/activities') return json({ items: roles.map(role => ({ roleId: role.roleId, state: 'active', initStatus: 'ready' })) });
   if (p === '/v1/voice-services' || p === '/v1/image-services') return json({ items: [] });
@@ -75,8 +100,8 @@ const clickTab = async (label) => {
   if (!ok) throw Error('no tab ' + label);
 };
 // 与其他设置页用例共用分区切换等待，避开创建角色后的过渡帧。
-const { configControls, waitConfigIdle } = require('../helpers/config-page-controls.cjs');
-const { tab: nav } = configControls(ev, until);
+const { configControls, waitConfigIdle, setValue, element, button } = require('../helpers/config-page-controls.cjs');
+const { tab: nav, click } = configControls(ev, until);
 async function pickRole(value) {
   // 真机里用户先聚焦选择器再选值；补上 focus 后，纸笺记录的触发元素才是这个选择器。
   await ev(`(()=>{const s=document.querySelector('.config-role-switch');s.focus();Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(value)});s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
@@ -148,7 +173,7 @@ async function run() {
   // 纸笺卸载、切换分区和交还焦点分帧提交，先等目标标题获得焦点再核对落点。
   await until(async () => (await focusInfo()).tag === 'H2', 'discard focuses heading', 2000);
   const afterDiscard = await focusInfo();
-  assert.equal(afterDiscard.tab, '02外观', `放弃修改后应切到目标分区：${JSON.stringify(afterDiscard)}`);
+  assert.equal(afterDiscard.tab, '外观', `放弃修改后应切到目标分区：${JSON.stringify(afterDiscard)}`);
   assert.equal(afterDiscard.tag, 'H2', `页签关纸笺后焦点应回到分区标题，而不是 body：${JSON.stringify(afterDiscard)}`);
   assert.equal(afterDiscard.text, '衣柜', `焦点应落在目标分区标题「衣柜」：${JSON.stringify(afterDiscard)}`);
   assert.equal(afterDiscard.inLeaf, true, '焦点应仍在右页正文内');
@@ -166,13 +191,13 @@ async function run() {
 
   // 3) 无改动 → 点页签直接关：同样把焦点交给目标分区标题。
   await openChatSheet('clean');
-  await nav('完成');
+  await nav('配置检查');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed clean tab');
   await until(async () => (await focusInfo()).tag === 'H2', 'clean switch focuses heading', 2000);
   const cleanSwitch = await focusInfo();
-  assert.match(cleanSwitch.tab, /^\d+完成$/, `无改动点页签应直接切段：${JSON.stringify(cleanSwitch)}`);
+  assert.equal(cleanSwitch.tab, '配置检查', `无改动点页签应直接切段：${JSON.stringify(cleanSwitch)}`);
   assert.equal(cleanSwitch.tag, 'H2', `无改动关纸笺后焦点也应回到分区标题：${JSON.stringify(cleanSwitch)}`);
-  assert.equal(cleanSwitch.text, '完成度', `焦点应落在「完成度」标题：${JSON.stringify(cleanSwitch)}`);
+  assert.equal(cleanSwitch.text, '配置检查', `焦点应落在「配置检查」标题：${JSON.stringify(cleanSwitch)}`);
 
   // 4) 纸笺开着切角色（无改动）：先收纸笺再切，焦点交给新内容标题（§7.3）。
   await openChatSheet('switch');
@@ -233,19 +258,20 @@ async function run() {
   const afterCreate = await focusInfo();
   assert.equal(afterCreate.sheets, 0, `创建成功后纸笺不应残留：${JSON.stringify(afterCreate)}`);
   assert.equal(afterCreate.scrims + afterCreate.books, 0, '创建成功后压暗层不应残留');
-  assert.equal(afterCreate.tab, '01设定', `创建后应切到新角色的设定分区：${JSON.stringify(afterCreate)}`);
+  assert.equal(afterCreate.tab, '设定', `创建后应切到新角色的设定分区：${JSON.stringify(afterCreate)}`);
   assert.equal(afterCreate.tag, 'SELECT', `创建后焦点应回到触发纸笺的底栏选择器：${JSON.stringify(afterCreate)}`);
   assert.equal(await ev("[...document.querySelectorAll('.config-role-switch option')].some(o=>o.textContent.includes('丙角色'))"), true, '新角色应出现在底栏选择器里');
 
-  // 7) 跨页跳转（角色配置 → 设置）同样要把焦点交给设置分区的标题（§21.3 未覆盖的设置分区落点）。
-  await nav('完成');
-  await until(() => ev("[...document.querySelectorAll('.config-check-row')].some(row=>row.textContent.includes('角色状态'))"), 'done rows');
-  await ev("[...document.querySelectorAll('.config-check-row')].find(row=>row.textContent.includes('角色状态')).querySelector('button').click()");
+  // 7) 从新角色的配置检查进入角色管理，应直接聚焦同一张卡片。
+  await nav('配置检查');
+  await until(() => ev("[...document.querySelectorAll('.ui-disclosure-trigger')].find(x=>x.textContent.includes('查看全部配置') && x.getClientRects().length)?.getAttribute('aria-expanded') === 'false'"), 'details collapsed');
+  await ev("[...document.querySelectorAll('.ui-disclosure-trigger')].find(x=>x.textContent.includes('查看全部配置') && x.getClientRects().length).click()");
+  await until(() => ev("[...document.querySelectorAll('.config-role-editor:not([hidden]) .ui-disclosure-content .config-check-row')].some(row=>row.textContent.includes('角色状态'))"), 'done rows');
+  await ev("[...document.querySelectorAll('.config-role-editor:not([hidden]) .ui-disclosure-content .config-check-row')].find(row=>row.textContent.includes('角色状态')).querySelector('button').click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'settings page');
-  await until(async () => (await focusInfo()).tag === 'H2', 'settings heading after page transition');
+  await until(() => ev("document.activeElement?.matches('.config-status-poster') && document.activeElement.querySelector('.config-status-name')?.textContent === '丙角色'"), 'settings card after page transition');
   const crossPage = await focusInfo();
-  assert.equal(crossPage.tag, 'H2', `跨页跳转后焦点应落在设置分区标题，而不是 body：${JSON.stringify(crossPage)}`);
-  assert.equal(crossPage.text, '角色状态', `焦点应落在「角色状态」标题：${JSON.stringify(crossPage)}`);
+  assert.equal(crossPage.tag, 'ARTICLE', `焦点应落在新建角色的管理卡片：${JSON.stringify(crossPage)}`);
   assert.equal(crossPage.inLeaf, true, '设置页焦点也应落在右页正文内');
 
   // 无障碍与关闭窗口：系统减少动效时纸笺及压暗没有动画，Esc 从确认回到输入框，脏草稿触发 beforeunload。
@@ -310,6 +336,38 @@ async function run() {
   assert.deepEqual(menuFocus, {expanded:'true',inMenu:true,active:'BUTTON'}, '关闭纸笺不能从随后打开的菜单抢走焦点');
   await key('Escape', 'Escape', 27);
   await until(() => ev("document.activeElement?.matches('.ui-page-dock .ui-menu-trigger[aria-expanded=false]')"), 'escape returns to menu trigger');
+
+  // 无兼容服务时可暂时离开本机设置。取消和新增都交还焦点，只有保存才改变设置。
+  await click(element('.ui-page-dock .ui-menu-trigger'));
+  await click(button('设置', '.ui-menu-panel:not([inert])'));
+  await nav('本机');
+  const group = '#config-local-memory-embedding';
+  const enable = element(group + ' [role=switch]');
+  const model = element(group + ' input[role=combobox]');
+  const addCompatible = async () => {
+    await click(button('添加兼容服务', group));
+    await until(() => ev("document.querySelector('.config-sheet h3')?.textContent === '添加记忆搜索服务'"), 'add compatible service');
+  };
+  const backAtModel = () => until(() => ev(`!!${model} && ${model} === document.activeElement && ${model}.value === 'offline-embedding'`), 'return to embedding input');
+  await until(() => ev(`!!${enable} && !${enable}.disabled`), 'read memory settings');
+  await click(enable);
+  await until(() => ev(`!!${model}`));
+  await ev(setValue(model, 'offline-embedding'));
+  await addCompatible();
+  assert.deepEqual(errors, []);
+  await click(button('取消', '.config-sheet'));
+  await backAtModel();
+  assert.equal(await windowIsGuarded(), true);
+  await addCompatible();
+  await ev(setValue(element('.config-sheet input[aria-label=服务地址]'), 'https://embedding.invalid/v1'));
+  await click(button('添加', '.config-sheet'));
+  await backAtModel();
+  assert.equal(await ev(`${element(group + ' select')}.value`), 'm2');
+  assert.equal(memorySearch.enabled, false);
+  assert.equal(await windowIsGuarded(), true);
+  await click(button('保存', group));
+  await until(async () => memorySearch.ready && !await windowIsGuarded(), 'save memory settings explicitly');
+  assert.deepEqual(memorySearch, { enabled: true, modelName: 'offline-embedding', resourceId: 'm2', ready: true });
 
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ afterDiscard, cleanSwitch, roleSwitch, dirtyTab, cleanTab, afterCreate, crossPage }, null, 2));

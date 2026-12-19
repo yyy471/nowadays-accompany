@@ -28,9 +28,18 @@ export class RoomSceneGenerator {
     const layers = support.layers.filter(l => !multiple || l === "background");
     return { layers, reason: multiple ? "当前工作流只接收一张角色参考图，多人画面保留舞台立绘。" : support.unavailable.map(u => u.reason).join("；") };
   }
+  automatic(turn: RoomTurn, last: string | undefined, now: Date) {
+    const config = turn.speakerRoleId ? this.deps.capture(turn.speakerRoleId) : null;
+    if (!config?.settings?.autoGenerateEnabled || !config.service) return;
+    const cooldown = (config.settings.autoCooldownMinutes ?? 30) * 60_000;
+    if (last && cooldown > 0 && now.getTime() < Date.parse(last) + cooldown) return;
+    const layer = this.options(turn, config).layers[0];
+    if (layer) return { config, layer };
+  }
   /** 只捕获一次。哈希与实际请求共用提示、工作流和参考字节，不将配置或图片写入任务表。 */
-  prepare(roomId: string, turn: RoomTurn, layer: SceneImageLayerMode) {
-    const roleId = turn.speakerRoleId, config = roleId ? this.deps.capture(roleId) : null;
+  prepare(roomId: string, turn: RoomTurn, layer: SceneImageLayerMode,
+    config = turn.speakerRoleId ? this.deps.capture(turn.speakerRoleId) : null) {
+    const roleId = turn.speakerRoleId;
     if (!roleId || !config?.settings || !this.options(turn, config).layers.includes(layer))
       throw new AppError(409, "ROOM_SCENE_LAYER_UNAVAILABLE", "此房间当前无法生成所选图层");
     const outfitId = turn.seatSnapshot?.outfitId ?? null;

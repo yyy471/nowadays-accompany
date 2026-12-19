@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { ImportFeedback, RoleSourceButton, useRolePicker, type RoleSource } from './RoleImportSource';
@@ -43,6 +43,9 @@ type RoleTransferModalProps = TransferCatalogs & {
   onImported?: () => void | Promise<void>;
   onActivityChanged?: () => void;
 };
+
+/** 各材料入口复用同一迁移预检和授权，不离开原草稿。 */
+export const TransferContext = createContext<TransferCatalogs & Pick<RoleTransferModalProps, 'onImported' | 'onActivityChanged'> | null>(null);
 
 /** 「导入角色包」向导：选择文件 → 预检 → 停止角色 / 绑定映射 / 时间线选择 → 应用。 */
 export function RoleTransferModal({ open, initialFile, onPick, onClose, onImported, onActivityChanged, resources, voiceServices, imageServices }: RoleTransferModalProps) {

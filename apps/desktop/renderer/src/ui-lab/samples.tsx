@@ -68,7 +68,11 @@ export function EditorSample() {
             <Input ref={nameInput} value={name} onChange={event => { setName(event.target.value); setSaved(0); }} required />
           </Field>
           <Field label="使用场景" hint="取值有限且必须从中选一项时，用 Select。">
-            <Select defaultValue="dialogue"><option value="dialogue">直接对话</option><option value="summary">整理摘要</option></Select>
+            <Select truncateLabel defaultValue="dialogue">
+              <option value="dialogue">直接对话</option>
+              <option value="summary">整理摘要</option>
+              <option value="long">长选项示例 · 收起时省略超出宽度的部分，展开可查看完整内容</option>
+            </Select>
           </Field>
           <Field label="模型标识" hint="EditableCombobox 接受候选和自定义值。">
             <EditableCombobox value={model} onChange={setModel} options={models} listLabel="模型候选" placeholder="例如 sample-chat" />

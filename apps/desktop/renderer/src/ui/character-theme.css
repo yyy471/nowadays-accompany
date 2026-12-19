@@ -193,6 +193,21 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   cursor: pointer;
 }
 [data-ui-theme="xiacheng"] .ui-select { padding-right: 12px; }
+[data-ui-theme="xiacheng"] .ui-select > .ui-select-value {
+  all: unset;
+  display: block;
+  min-width: 0;
+}
+[data-ui-theme="xiacheng"] .ui-select-value selectedcontent {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-ui-theme="xiacheng"] .ui-select:has(> .ui-select-value) option {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 [data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch)::picker(select) {
   appearance: base-select;
   box-sizing: border-box;

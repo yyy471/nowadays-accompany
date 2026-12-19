@@ -35,6 +35,7 @@ import { advancePending, handleStreamEvent, markRegenerating, refreshPreparation
 import { StageFrameGate } from './stage-frame';
 import { createStageRevealBridge } from './stage-reveal';
 import { PerformanceController, type PerformanceAnchor } from './performance-controller';
+import type { SessionState } from './session-types';
 import { latestTurnErrorText } from './latest-turn';
 
 export type { ConnectionState, SessionEventReason, SessionEvent, ConversationSnapshot } from './session-types';
@@ -289,6 +290,7 @@ export function useWindowSession({
     pending.channel = failed ? state.current.messages.get(failed.messageId)?.record.channel ?? channel : channel;
     state.current.pending = pending;
     state.current.phoneError = null;
+    state.current.phoneRejected = false;
     emit({ reason: failed ? 'retryReply' : 'send', channel: pending.channel });
     const submissionKey = JSON.stringify([targetRole, targetWindow]);
     const previous = failed ? undefined : retry ?? submissions.current.get(submissionKey);
@@ -389,7 +391,8 @@ export function useWindowSession({
         if (previousReply?.preparing) refreshPreparation(ctx, previousReply);
       }
       if (pending.channel === 'phone') {
-        state.current.phoneError = errorText(error);
+        state.current.phoneRejected = error instanceof ApiError && error.code === 'ROLE_ACTIVITY_STOPPED';
+        state.current.phoneError = state.current.phoneRejected ? null : errorText(error);
         emit({ reason: 'error', channel: 'phone' });
         return;
       }
@@ -718,8 +721,31 @@ export function useWindowSession({
 
   /** 恢复活动成功后清掉「发送被拒绝」提示；消息仍由用户自己重新提交。 */
   const clearRejection = useCallback((): void => {
-    if (!state.current.roleRejected) return;
+    if (!state.current.roleRejected && !state.current.phoneRejected) return;
+    state.current.phoneRejected = false;
     state.current.roleRejected = false;
+    emit({ reason: 'ready' });
+  }, [emit]);
+
+  const captureWaiting = useCallback(() => state.current.wait, []);
+  // 配置页往返后先核对窗口快照，已有后续消息或执行时不再恢复旧请求。
+  const restoreWaiting = useCallback((wait: SessionState['wait']) => {
+    const current = state.current;
+    if (!wait || current.wait || current.pending || current.loading) return false;
+    if (wait.kind === 'message') {
+      const original = wait.messageId && current.messages.get(wait.messageId)?.record;
+      if (!original || original.sender !== 'user' || original.status === 'deleted' ||
+          [...current.messages.values()].some(entry => entry.record.sequence > original.sequence)) return false;
+    } else if (current.windowId) {
+      storySubmissions.current.set(JSON.stringify([roleRef.current, current.windowId]), wait.submissionId);
+    }
+    current.wait = wait;
+    emit({ reason: 'ready' });
+    return true;
+  }, [emit]);
+
+  const sceneUnavailable = useCallback((messageId: string, reason: string) => {
+    state.current.sceneRequestErrors.set(messageId, { reason, mode: 'background', code: 'SCENE_IMAGE_NOT_CONFIGURED' });
     emit({ reason: 'ready' });
   }, [emit]);
 
@@ -805,6 +831,7 @@ export function useWindowSession({
     const windowId = current.windowId;
     const before = current.phoneBefore;
     if (!role || !windowId || current.phoneLoading || before === null) return;
+    current.phoneError = null;
     current.phoneLoading = true;
     emit({ reason: 'history', channel: 'phone' });
     try {
@@ -1100,7 +1127,7 @@ export function useWindowSession({
     return true;
   }, [build, loadOlder]);
 
-  const locateMessage = useCallback(async (messageId: string): Promise<PerfRow | null> => {
+  const locateMessage = useCallback(async (messageId: string, segmentId?: string): Promise<PerfRow | null> => {
     const current = state.current;
     const targetRole = roleRef.current;
     const loaded = current.messages.get(messageId) ?? current.historyEntries.get(messageId);
@@ -1132,7 +1159,8 @@ export function useWindowSession({
       if (!await loadOlder()) return null;
     }
     if (state.current !== current || roleRef.current !== targetRole) return null;
-    return build().messages.find(row => row.messageId === messageId) ?? null;
+    const rows = build().messages.filter(row => row.messageId === messageId);
+    return rows.find(row => row.segmentId === segmentId) ?? rows[0] ?? null;
   }, [build, emit, loadOlder]);
 
   const retry = useCallback(() => {
@@ -1151,5 +1179,5 @@ export function useWindowSession({
   }, [ctx]);
   const audioEnded = useCallback((anchor: PerformanceAnchor) => ctx.performance?.audioEnded(anchor), [ctx]);
   const canAutoPlay = useCallback((row: PerfRow) => ctx.presentation?.canAutoPlay(row) ?? true, [ctx]);
-  return { snapshot, windows, windowId, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
+  return { snapshot, windows, windowId, captureWaiting, restoreWaiting, sceneUnavailable, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
 }

@@ -1,4 +1,4 @@
-import { Field, Select } from '../../ui';
+import { Disclosure, Field, Select } from '../../ui';
 import { errorText } from '../../lib/error-text';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type SetStateAction } from 'react';
 import { api, ApiError } from '../../api';
@@ -33,6 +33,9 @@ type Props = {
   roleId: string;
   active?: boolean;
   serviceRefreshVersion?: number;
+  createdServiceId?: string;
+  onServiceSelected?: () => void;
+  focusOutfitId?: string;
   serviceEpochs?: Record<string, number>;
   outfitRefreshVersion?: number;
   onOpenImageSettings?: (target?: { serviceId?: string; createNew?: boolean }) => void;
@@ -94,6 +97,7 @@ export function ImagePanel({
   roleId,
   active = true,
   serviceRefreshVersion = 0,
+  createdServiceId, onServiceSelected, focusOutfitId,
   serviceEpochs = {},
   outfitRefreshVersion = 0,
   onOpenImageSettings,
@@ -462,6 +466,13 @@ export function ImagePanel({
     });
   };
 
+  // 新增成功仅选中刚添加的服务，仍由用户确认角色配置。
+  useEffect(() => {
+    if (!editing || !createdServiceId || !services.some(item => item.serviceId === createdServiceId)) return;
+    if (form.serviceId !== createdServiceId) selectService(createdServiceId);
+    onServiceSelected?.();
+  }, [editing, createdServiceId, services, form.serviceId, onServiceSelected]);
+
   const handleWorkflowFile = async (file: File) => {
     const token = roleToken.current;
     try {
@@ -737,13 +748,30 @@ export function ImagePanel({
   const dirty = count > 0;
   const state: ConfigDraftState = { dirty, count, busy, discard: () => draftStateRef.current.discard() };
   const unset = view?.settings === null && !dirty;
+  // 保留已绑定但停用或移除的服务所对应的本地草稿，换服务后可继续编辑。
+  const canEditSettings = selectedService?.enabled || (!!form.serviceId && form.serviceId === view?.settings?.serviceId);
+  const allowDefaults = unset && !!selectedService?.enabled && !fieldInvalid;
+  const [showPrompts, setShowPrompts] = useState(false);
+  const focusOutfit = !!focusOutfitId && outfits.some(outfit => outfit.outfitId === focusOutfitId);
+  const showPromptErrors = !!(fieldError('basePrompt') || fieldError('negativePrompt'));
+  useEffect(() => {
+    if (!editing) { setShowPrompts(false); return; }
+    if (!focusOutfit || !focusOutfitId || !selectedService?.enabled) return;
+    setShowPrompts(true);
+    const frame = requestAnimationFrame(() => {
+      const field = document.querySelector<HTMLElement>(`.config-sheet [data-image-outfit="${CSS.escape(focusOutfitId)}"] :is(textarea, input)`);
+      field?.focus({ preventScroll: true });
+      field?.scrollIntoView({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editing, focusOutfit, focusOutfitId, selectedService?.enabled, form.modelType]);
   const status = unset ? 'off' : dirty ? 'dirty' : !form.serviceId ? 'off' : !selectedService ? 'error' : !selectedService.enabled ? 'off' : 'ok';
   const statusText = unset ? '未设置' : dirty ? '有改动未保存' : !form.serviceId ? '未设置' : !selectedService ? '原服务已删除' : !selectedService.enabled ? '服务已停用' : '生效中';
   useEffect(() => {
     if (loading) { onSummaryStatus?.({ status: 'none', label: '正在读取…' }); return; }
     if (!savedForm && error) { onSummaryStatus?.({ status: 'error', label: '读取失败' }); return; }
-    onSummaryStatus?.({ status, label: statusText });
-  }, [status, statusText, loading, Boolean(savedForm), Boolean(error), onSummaryStatus]);
+    onSummaryStatus?.({ status, label: statusText, imageMode: form.modelType });
+  }, [status, statusText, form.modelType, loading, Boolean(savedForm), Boolean(error), onSummaryStatus]);
   if (loading || (!savedForm && error)) return <MediaStateRow label="生图" loading={loading} error={error} onRetry={() => setReadRetry(value => value + 1)}/>;
 
   const roleProbeTarget =
@@ -757,7 +785,7 @@ export function ImagePanel({
       : null;
 
   return <>
-    <MediaRow id="image" label="生图" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${(form.workflows?.[form.modelType === "img2img" ? "reference" : "person"]?.name || form.modelPath || '未设置模型').replace(/\.safetensors$/, '')}`} status={status} statusText={statusText} keys={!unset && selectedService ? form.workflows ? [
+    <MediaRow id="image" label="生图" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${(form.workflows?.[form.modelType === "img2img" ? "reference" : "person"]?.name || form.modelPath || '未设置模型').replace(/\.safetensors$/, '')}`} status={status} statusText={statusText} keys={!unset && selectedService?.enabled ? form.workflows ? [
       { label: '人物', value: form.workflows.person?.name ?? '未绑定', group: '服务' },
       { label: '背景', value: form.workflows.background?.name ?? '未绑定', group: '服务' },
       { label: '参考图', value: form.workflows.reference?.name ?? '未绑定', group: '服务' },
@@ -766,7 +794,7 @@ export function ImagePanel({
       {label:'步数', value:`${form.steps} 步 · CFG ${form.cfg}`, group:'参数'},
       {label:'采样', value:`${form.sampler} / ${form.scheduler}`, group:'参数'},
     ] : []}/>
-    <MediaSheet id="image" active={active} state={state} footer={<RoleSaveActions count={count} pause={pausedWrite} busy={busy} invalid={showFieldErrors && fieldInvalid} error={error} onInvalidSubmit={showFieldErrors && fieldInvalid ? revealFirstIssue : undefined} onSave={() => void save()}/>}>
+    <MediaSheet id="image" active={active} state={state} footer={<RoleSaveActions allowDefaults={allowDefaults} saveLabel={allowDefaults ? '使用这些默认值' : undefined} count={count} pause={pausedWrite} busy={busy} invalid={showFieldErrors && fieldInvalid} error={error} onInvalidSubmit={showFieldErrors && fieldInvalid ? revealFirstIssue : undefined} onSave={() => void save()}/>}>
     {group => <div className="nd-image">
     <input
       ref={uploadInputRef}
@@ -776,7 +804,7 @@ export function ImagePanel({
       onChange={handleUploadChange}
     />
 
-    <MediaGroup title="服务" group={group}>
+    <MediaGroup title="服务" group={canEditSettings ? group : undefined}>
       <ImageServiceSection
         form={form}
         services={services}
@@ -799,7 +827,10 @@ export function ImagePanel({
         probeDisabled={!roleProbeTarget}
       />
 
-    </MediaGroup><MediaGroup title="提示词" group={group}>
+    </MediaGroup>
+    {canEditSettings && <>
+    <MediaGroup title="提示词" group={group}>
+      <Disclosure title="画面描述" open={showPrompts || showPromptErrors} onOpenChange={setShowPrompts}>
       <ImagePromptSettings
         roleId={roleId}
         form={form}
@@ -818,10 +849,11 @@ export function ImagePanel({
         onOutfitsChanged={() => invalidatePreview(true)}
       />
 
+      </Disclosure>
     </MediaGroup><MediaGroup title="参数" group={group}>
       {form.workflows && <p className="nd-appearance-hint">仅修改已映射的参数。种子映射后，留空表示每次随机。</p>}
-      <ImageParametersSection cloud={selectedService?.config.protocol === 'openai-images'} form={form} busy={busy} fieldError={fieldError} onPatch={patch} />
-    </MediaGroup><MediaGroup title="试生图" group={group}>
+      <ImageParametersSection compact={group === '参数'} cloud={selectedService?.config.protocol === 'openai-images'} form={form} busy={busy} fieldError={fieldError} onPatch={patch} />
+    </MediaGroup>{selectedService?.enabled && <MediaGroup title="试生图" group={group}>
       {form.workflows?.background && <Field label="试画用途"><Select disabled={previewBusy} value={previewLayer} onChange={event => { setPreviewLayer(event.target.value as typeof previewLayer); invalidatePreview(true); }}>
         <option value="full_scene">{form.modelType === 'img2img' ? '参考图' : '人物'}</option><option value="background">背景</option>
       </Select></Field>}
@@ -843,7 +875,8 @@ export function ImagePanel({
         onCancel={cancelPreview}
       />
 
-    </MediaGroup>
+    </MediaGroup>}
+    </>}
     {(notice || error) && <p role={error ? 'alert' : 'status'} className={`nd-appearance-hint${error ? ' nd-image-warn' : ''}`}>{error || notice}</p>}
   </div>}
     </MediaSheet>

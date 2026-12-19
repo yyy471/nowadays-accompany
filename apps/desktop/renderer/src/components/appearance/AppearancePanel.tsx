@@ -47,7 +47,8 @@ type Props = {
   guardWrite?: <T>(action: () => Promise<T>) => Promise<T>;
   pausedWrite?: boolean;
   /** 「去生图设置 →」跳转设置页的生图服务。 */
-  onOpenImageSettings?: () => void;
+  imageMode?: 'text2img' | 'img2img';
+  onOpenImageSettings?: (name: string) => void;
 };
 
 const OUTFITS_PER_PAGE = 24;
@@ -109,9 +110,9 @@ export function AppearancePanel({
   onPreview,
   onPreviewAsset,
   pausedWrite = false,
-  onOpenImageSettings,
+  imageMode, onOpenImageSettings,
 }: Props) {
-  const { sheet, open, requestClose, closeNow, setDirty, setBusy } = useSheet();
+  const { sheet, open, closeNow, setDirty, setBusy } = useSheet();
   const write = useWrite();
   const { reduced } = useMotionPolicy();
   const [items, setItems] = useState<Outfit[]>([]);
@@ -519,7 +520,7 @@ export function AppearancePanel({
   const errorMessage = (reason: unknown) => reason instanceof ApiError && reason.code === 'LAST_OUTFIT_REQUIRED'
     ? T27
     : reason instanceof ApiError && reason.code === 'ROLE_NOT_STOPPED'
-      ? '请先在「角色状态」停止角色活动，再试一次。'
+      ? '请先在「角色管理」中停止活动，再试一次。'
       : errorText(reason);
 
   const saveOutfit = async () => {
@@ -599,7 +600,7 @@ export function AppearancePanel({
     const uploadResult: { asset?: OutfitAsset } = {};
     const result = await write.runWrite({
       errorMessage,
-      verb: home ? '更新主页立绘' : replaceAssetId ? '替换差分' : '上传差分',
+      verb: home ? '更新主页立绘' : replaceAssetId ? '替换表情图' : '上传表情图',
       announceSuccess: false,
       commit: async () => {
         const body = new FormData();
@@ -626,7 +627,7 @@ export function AppearancePanel({
       setSelection({ key: assetKey(asset), reveal: true });
     }
     setAssetUpload(null);
-    write.reportResult(home ? '主页立绘已更新，历史句段保留原图。' : `已${replaceAssetId ? '替换' : '添加'}差分「${file.name.replace(/\.[^.]+$/, '')}」`);
+    write.reportResult(home ? '主页立绘已更新，历史句段保留原图。' : `已${replaceAssetId ? '替换' : '添加'}表情图「${file.name.replace(/\.[^.]+$/, '')}」`);
     onChanged?.();
     if (asset) onPreviewAsset?.(asset.assetId);
     await load(token);
@@ -656,7 +657,7 @@ export function AppearancePanel({
   };
 
   const removeAsset = async ({ assetId, displayName, usage }: OutfitAsset) => {
-    const label = usage === 'home' ? '主页立绘' : '差分';
+    const label = usage === 'home' ? '主页立绘' : '表情图';
     if (!activeOutfit || write.busy || closingConfirmation.current || !canWrite) return;
     const token = roleToken.current;
     setBusy(true); setError('');
@@ -697,7 +698,7 @@ export function AppearancePanel({
     return [...counts.entries()].map(([reason, count]) => `${SKIP_REASON_LABELS[reason] ?? reason} ${count}`);
   }, [scan]);
 
-  const confirmationTitle = confirmDelete ? '删除服饰' : assetDelete ? (assetDelete.usage === 'home' ? '删除主页立绘' : '删除差分') : undefined;
+  const confirmationTitle = confirmDelete ? '删除服饰' : assetDelete ? (assetDelete.usage === 'home' ? '删除主页立绘' : '删除表情图') : undefined;
   const sheetFooter = activeOutfit ? (confirmationTitle
     ? <div className="config-sheet-actions">
       {error && <p className="config-sheet-error" role="alert">{error}</p>}
@@ -708,7 +709,7 @@ export function AppearancePanel({
         {write.busy ? write.phase === 'pause' ? T29.pausing : T29.deleting : error ? T29.retry('删除') : pausedWrite ? T31.pauseAndDelete : T31.delete}
       </Button>
     </div>
-    : <RoleSaveActions count={dirtyCount} pause={false} busy={write.busy} invalid={!canWrite || issues.length > 0} error={error}
+    : <RoleSaveActions saveLabel="保存资料" count={dirtyCount} pause={false} busy={write.busy} invalid={!canWrite || issues.length > 0} error={error}
         onInvalidSubmit={canWrite ? revealFirstIssue : undefined} onSave={() => void saveOutfit()}/>) : null;
 
   return <div className="nd-appearance" {...fileDropProps(files => void chooseOutfitSource(files), !active || !canWrite || write.busy || importing)}>
@@ -741,7 +742,7 @@ export function AppearancePanel({
               <strong>{outfit.name}</strong>
               <span className="config-outfit-state" id={`outfit-state-${roleId}-${outfit.outfitId}`}>
                 {wearing && <b>当前穿着</b>}
-                <span>{outfit.sprites.length} 张差分{outfit.isPreset ? ' · 预置' : ''}</span>
+                <span>{outfit.sprites.length} 张表情图{outfit.isPreset ? ' · 预置' : ''}</span>
                 {!outfit.home && <span>缺少主页立绘</span>}
               </span>
               {outfit.description && <span className="config-outfit-description">{outfit.description}</span>}
@@ -902,7 +903,11 @@ export function AppearancePanel({
               else setConfirmDelete(true);
               setError('');
             }}
-            onOpenImageSettings={onOpenImageSettings ? () => requestClose(onOpenImageSettings) : undefined}/>
+            imageMode={imageMode}
+            onOpenImageSettings={onOpenImageSettings ? name => {
+              setSelection({ key: 'outfit', reveal: true });
+              onOpenImageSettings(name);
+            } : undefined}/>
           <div className="config-outfit-caption">
             <div hidden>
               <input ref={spriteInput} type="file" accept="image/png,image/jpeg,image/webp" className="nd-visually-hidden" onChange={event => {

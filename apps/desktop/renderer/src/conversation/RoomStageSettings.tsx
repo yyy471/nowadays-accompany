@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { Button, Field, Modal, Select } from '../ui';
+import { Button, Field, Modal, Select, useConfirm } from '../ui';
 import { decisionPath, policyChange, stagePolicies, type RoomStageSettings, type StageEvidencePolicy,
   type StageSuggestion } from './room-stage-policy';
 
-export function StagePolicyField({ value, change, disabled }: {
+export function StagePolicyField({ value, change, disabled, label = '群聊经历如何影响单人剧情' }: {
+  label?: string;
   value: StageEvidencePolicy; change: (policy: StageEvidencePolicy) => void; disabled: boolean;
 }) {
-  return <Field label="主线阶段证物策略" hint={stagePolicies[value].hint}>
+  return <Field label={label} hint={stagePolicies[value].hint}>
     <Select name="stageEvidencePolicy" value={value} disabled={disabled}
       onChange={event => change(event.target.value as StageEvidencePolicy)}>
       {Object.entries(stagePolicies).map(([id, option]) => <option key={id} value={id}>{option.label}</option>)}
@@ -18,6 +19,7 @@ export function StagePolicyField({ value, change, disabled }: {
 const failure = (error: unknown) => error instanceof Error ? error.message : '无法读取主线阶段建议，请重试。';
 
 export function RoomStageDialog({ roomId, name, close }: { roomId: string; name: string; close: () => void }) {
+  const confirm = useConfirm();
   const path = '/v1/rooms/' + encodeURIComponent(roomId) + '/stage-evidence';
   const [snapshot, setSnapshot] = useState<RoomStageSettings>();
   const [draft, setDraft] = useState<StageEvidencePolicy>('isolated');
@@ -70,10 +72,14 @@ export function RoomStageDialog({ roomId, name, close }: { roomId: string; name:
     finally { setBusy(''); }
   }
 
-  return <Modal open={open} title="主线阶段证物策略" description={name} onExited={close}
-    closeDisabled={!!busy && busy !== 'load'} onClose={() => setOpen(false)}>
+  async function leave() {
+    if (dirty && !await confirm({ title: '放弃更改？', description: '群聊对单人剧情的影响还未保存。', confirmLabel: '放弃更改', cancelLabel: '继续编辑' })) return;
+    setOpen(false);
+  }
+  return <Modal open={open} title="群聊经历如何影响单人剧情" description={name} onExited={close}
+    closeDisabled={!!busy && busy !== 'load'} onClose={() => void leave()}>
     <div className="room-options room-modal-content room-stage-settings">
-      {snapshot && <StagePolicyField value={draft} change={policy => { setDraft(policy); setNotice(''); }}
+      {snapshot && <StagePolicyField label="推进方式" value={draft} change={policy => { setDraft(policy); setNotice(''); }}
         disabled={!!busy}/>}
       <div className="room-stage-actions">
         {snapshot && <Button variant="primary" disabled={!dirty || !!busy} busy={busy === 'save'}

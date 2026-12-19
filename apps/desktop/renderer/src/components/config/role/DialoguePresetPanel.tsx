@@ -58,6 +58,7 @@ import {
 } from './dialogue-preset-helpers';
 
 type Props = {
+  openDetails?: boolean;
   roleName?: string;
   roleId: string;
   active: boolean;
@@ -171,11 +172,14 @@ function PresetToggleRow({
   );
 }
 
-export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDraftChange }: Props) {
+export function DialoguePresetPanel({ openDetails, roleId, roleName, active, guardWrite, onDraftChange }: Props) {
   const sheet = useSheet();
   const confirm = useConfirm();
   const [saved, setSaved] = useState<RoleDialoguePresetView | null>(null);
-  const [draft, setDraft] = useState<RolePresetDraft | null>(null);
+  const [roleDraft, setDraft] = useState<RolePresetDraft | null>(null);
+  // 浏览模板时，只读预览与当前角色的待保存选择彼此独立。
+  const [preview, setPreview] = useState<RolePresetDraft | null>(null);
+  const draft = preview ?? roleDraft;
   const [templates, setTemplates] = useState<DialoguePresetSummary[]>([]);
   const [readAttempt, setReadAttempt] = useState(0);
   const [readError, setReadError] = useState('');
@@ -185,12 +189,21 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
   const [busy, setBusy] = useState(false);
   const { importSource, choosingSource, chooseSource, closeImport } = useMaterialImportSource(active, 'presets');
   const [templateEditor, setTemplateEditor] = useState<TemplateEditorDraft | null>(null);
+  const initialTemplate = useRef<TemplateEditorDraft | null>(null);
+  const startEditor = (editor: TemplateEditorDraft) => {
+    initialTemplate.current = editor;
+    setTemplateEditor(editor);
+  };
+  const templateDirty = useMemo(() => Boolean(templateEditor && JSON.stringify(initialTemplate.current) !== JSON.stringify(templateEditor)), [templateEditor]);
   const [showTplErrors, setShowTplErrors] = useState(false);
   const [tplTouched, setTplTouched] = useState<Set<string>>(() => new Set());
   const [tplError, setTplError] = useState('');
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
   const [showItems, setShowItems] = useState(false);
   const itemsHeading = useRef<HTMLHeadingElement>(null);
+  const [sceneOpen, setSceneOpen] = useState(false);
+  const sceneGroup = useRef<HTMLDivElement>(null);
+  const focusScene = useRef(false);
   const presetList = useRef<HTMLUListElement>(null);
   const lastOpenedPreset = useRef(SYSTEM_DIALOGUE_PRESET_ID);
   const preserveDraft = useRef(false);
@@ -224,6 +237,7 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
 
   const discard = useCallback(() => {
     if (saved) setDraft(createRolePresetDraft(saved));
+    setPreview(null);
     setTemplateEditor(null);
     setInspectTarget(null);
     setShowTplErrors(false);
@@ -234,16 +248,34 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
     setConflict(false);
   }, [saved]);
 
-  const dirtyCount = useMemo(() => countRolePresetChanges(saved, draft), [saved, draft]);
+  const dirtyCount = useMemo(() => countRolePresetChanges(saved, roleDraft), [saved, roleDraft]);
   preserveDraft.current = dirtyCount > 0 || templateEditor !== null || busy || choosingSource;
 
   useEffect(() => {
-    if (active && showItems) itemsHeading.current?.focus();
-  }, [active, showItems]);
+    focusScene.current = false;
+    if (active && openDetails && !templateEditor) {
+      focusScene.current = true;
+      setSceneOpen(true);
+      setPreview(null);
+      setShowItems(true);
+    }
+  }, [active, openDetails]);
 
   useEffect(() => {
-    onDraftChange({ dirty: dirtyCount > 0 || templateEditor !== null, count: dirtyCount, busy: busy || choosingSource, discard });
-  }, [dirtyCount, templateEditor, busy, choosingSource, discard, onDraftChange]);
+    if (!active || !showItems || templateEditor || !saved) return;
+    // 从场景记录进入时跳过前面的自定义条目，下一次 Tab 即可检查第一项。
+    if (focusScene.current) {
+      const trigger = sceneGroup.current?.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      if (!trigger) return;
+      focusScene.current = false;
+      trigger.focus({ preventScroll: true });
+      trigger.scrollIntoView({ block: 'center' });
+    } else itemsHeading.current?.focus();
+  }, [active, openDetails, showItems, templateEditor, !!saved]);
+
+  useEffect(() => {
+    onDraftChange({ dirty: dirtyCount > 0 || templateDirty, count: dirtyCount + Number(templateDirty), busy: busy || choosingSource, discard });
+  }, [dirtyCount, templateDirty, busy, choosingSource, discard, onDraftChange]);
 
   const tplIssues = useMemo(
     () => (templateEditor ? validateTemplateEditorDraft(templateEditor) : []),
@@ -264,40 +296,18 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
   };
 
   const selectTemplate = async (nextId: string) => {
-    if (!draft || busy || choosingSource) return;
+    if (!roleDraft || busy || choosingSource) return;
     lastOpenedPreset.current = nextId;
-    if (nextId === draft.presetId) { setShowItems(true); return; }
     setWriteError('');
     setNotice('');
-    if (nextId === SYSTEM_DIALOGUE_PRESET_ID) {
-      setDraft(prev => prev ? {
-        ...prev,
-        presetId: SYSTEM_DIALOGUE_PRESET_ID,
-        applyTemplateDefaults: false,
-        presetName: '系统原生预设',
-        presetSnapshot: null,
-      } : prev);
-      setShowItems(true);
-      return;
-    }
-    if (saved?.presetId === nextId) {
-      setDraft(prev => prev ? {
-        ...prev, presetId: saved.presetId, presetName: saved.presetName,
-        presetSnapshot: saved.presetSnapshot, applyTemplateDefaults: false,
-      } : prev);
-      setShowItems(true);
-      return;
-    }
+    if (nextId === roleDraft.presetId) { setPreview(null); setShowItems(true); return; }
     setBusy(true);
     try {
-      const tpl = await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(nextId)}`);
-      setDraft(prev => prev ? {
-        ...prev,
-        presetId: tpl.id,
-        presetName: tpl.name,
-        presetSnapshot: tpl,
-        applyTemplateDefaults: false,
-      } : prev);
+      const tpl = nextId === SYSTEM_DIALOGUE_PRESET_ID ? null
+        : nextId === saved?.presetId ? saved.presetSnapshot
+        : await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(nextId)}`);
+      setPreview({ ...roleDraft, presetId: nextId, presetName: tpl?.name ?? '系统原生预设',
+        presetSnapshot: tpl, applyTemplateDefaults: false });
       setShowItems(true);
     } catch (error) {
       setWriteError(sceneStateErrorText(error));
@@ -314,10 +324,10 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
     setTplTouched(new Set());
     try {
       const tpl = await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(draft.presetId)}`);
-      setTemplateEditor(createTemplateEditorDraft(tpl));
+      startEditor(createTemplateEditorDraft(tpl));
     } catch {
       if (draft.presetSnapshot) {
-        setTemplateEditor(createTemplateEditorDraft(draft.presetSnapshot));
+        startEditor(createTemplateEditorDraft(draft.presetSnapshot));
       } else {
         setWriteError('原全局预设模板已删除；可先「复制模板」后再编辑。');
       }
@@ -347,13 +357,8 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
         templateVersion: copy.templateVersion,
         updatedAt: copy.updatedAt,
       }, ...prev]);
-      setDraft(prev => prev ? {
-        ...prev,
-        presetId: copy.id,
-        presetName: copy.name,
-        presetSnapshot: copy,
-      } : prev);
-      setNotice(`已复制为「${copy.name}」并载入当前角色草稿。`);
+      setPreview({ ...draft, presetId: copy.id, presetName: copy.name, presetSnapshot: copy, applyTemplateDefaults: false });
+      setNotice(`已复制为「${copy.name}」。`);
     } catch (error) {
       setWriteError(sceneStateErrorText(error));
     } finally {
@@ -379,6 +384,12 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
       if (saved?.presetId === deletedId) {
         setSaved(prev => prev ? { ...prev, latestTemplateDeleted: true, templateUpdateAvailable: false } : prev);
       }
+      if (preview) {
+        setPreview(null);
+        setShowItems(false);
+        setNotice('已删除全局模板。');
+        return;
+      }
       setDraft(prev => prev ? {
         ...prev,
         presetId: SYSTEM_DIALOGUE_PRESET_ID,
@@ -400,7 +411,7 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
     if (tplIssues.length > 0) {
       setShowTplErrors(true);
       requestAnimationFrame(() => {
-        document.querySelector<HTMLElement>('.config-sheet [aria-invalid="true"]')?.focus({ preventScroll: true });
+        document.querySelector<HTMLElement>('.config-preset-template-form [aria-invalid="true"]')?.focus();
       });
       return;
     }
@@ -439,10 +450,12 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
         } : previous);
         setNotice(`全局模板「${savedTpl.name}」已保存，可以同步到当前角色。`);
       } else {
-        setDraft(prev => prev ? {
-          ...prev, presetId: savedTpl.id, presetName: savedTpl.name, presetSnapshot: savedTpl,
-        } : prev);
-        setNotice(`全局模板「${savedTpl.name}」已保存，请确认开关后点击保存。`);
+        if (roleDraft) {
+          const updated = { ...roleDraft, presetId: savedTpl.id, presetName: savedTpl.name, presetSnapshot: savedTpl, applyTemplateDefaults: false };
+          if (roleDraft.presetId === savedTpl.id) setDraft(updated);
+          else setPreview(updated);
+        }
+        setNotice(`已保存全局模板「${savedTpl.name}」。`);
       }
       setTemplateEditor(null);
       setShowTplErrors(false);
@@ -482,12 +495,12 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
   };
 
   const saveRolePreset = async () => {
-    if (!saved || !draft || !dirtyCount || conflict || savingRef.current) return;
+    if (!saved || !roleDraft || !dirtyCount || conflict || savingRef.current) return;
     savingRef.current = true;
     setBusy(true);
     setWriteError('');
     try {
-      const payload = buildSaveRolePresetPayload(saved, draft);
+      const payload = buildSaveRolePresetPayload(saved, roleDraft);
       const updated = await guardWrite(async () => {
         try {
           return await api<RoleDialoguePresetView>(rolePath, { method: 'PUT', body: payload });
@@ -613,7 +626,12 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
     </div>;
   };
 
-  const exitEditor = () => {
+  const exitEditor = async () => {
+    if (templateDirty && !await confirm({
+      title: '放弃预设修改？', description: '模板还没有保存。',
+      confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger',
+    })) return;
+    if (!templateEditor?.editingId) setShowItems(false);
     setTemplateEditor(null);
     setShowTplErrors(false);
     setTplError('');
@@ -643,6 +661,8 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
 
   const goBack = () => {
     setShowItems(false);
+    setSceneOpen(false);
+    setPreview(null);
     requestAnimationFrame(() => {
       const list = presetList.current;
       const target = list?.querySelector<HTMLButtonElement>(`[data-preset-id="${CSS.escape(lastOpenedPreset.current)}"]`)
@@ -661,7 +681,7 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
           setTplError('');
           setShowTplErrors(false);
           setTplTouched(new Set());
-          setTemplateEditor(createTemplateEditorDraft(null));
+          startEditor(createTemplateEditorDraft(null));
           setShowItems(true);
         }}>新建预设</Button>
       </>}
@@ -869,9 +889,12 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
     ) : !showItems ? (
       <ul ref={presetList} className="config-material-list" aria-label="预设列表">
         {availableTemplates.map(template => <li key={template.id}>
-          <ControlButton className="config-material-row-trigger" data-preset-id={template.id} disabled={busy}
+          <ControlButton className="config-material-row-trigger" aria-current={template.id === saved.presetId || undefined} data-preset-id={template.id} disabled={busy}
             onClick={() => void selectTemplate(template.id)}>
-            <strong>{template.name}</strong><Icon name="chev-right" size={16} />
+            <strong>{template.name}</strong>
+            {template.id === saved.presetId && <small>当前使用</small>}
+            {template.id === roleDraft?.presetId && template.id !== saved.presetId && <small>待保存</small>}
+            <Icon name="chev-right" size={16} />
           </ControlButton>
         </li>)}
       </ul>
@@ -880,6 +903,11 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
         <div className="config-actions config-material-header">
           <Button size="sm" variant="ghost" disabled={busy} onClick={goBack}><Icon name="chev-left" size={14} /> 返回预设列表</Button>
           <h3 ref={itemsHeading} tabIndex={-1}>{draft.presetName}</h3>
+          {preview && <Button size="sm" variant="primary" disabled={busy} onClick={() => {
+            setDraft(preview);
+            setPreview(null);
+            setNotice('保存后生效。');
+          }}>用于{roleName || '此角色'}</Button>}
           <DropdownMenu label="管理模板" items={[
             { id: 'copy', label: '复制模板', disabled: busy, onSelect: () => void duplicateCurrentTemplate() },
             ...(isCustomTemplate ? [
@@ -898,27 +926,13 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
         {saved.latestTemplateDeleted && saved.presetId === draft.presetId &&
           <p className="config-sheet-note" role="status">原全局模板已删除，当前角色继续使用已保存副本。</p>}
         {conflict && <Button size="sm" disabled={busy} onClick={() => void loadAll()}>载入最新配置</Button>}
-        {hasTemplateDefaults && <div className="config-actions">
+        {hasTemplateDefaults && !preview && <div className="config-actions">
           <Button size="sm" disabled={busy} onClick={applyDefaults}>应用模板默认值</Button>
         </div>}
-        {draft.presetSnapshot && <section className="config-material-group">
-          <h4>预设条目</h4>
-          {draft.presetSnapshot.items.map(item => <PresetToggleRow
-            key={item.id}
-            title={item.title}
-            switchLabel={item.title}
-            checked={effectivePresetItemFlags(draft, item).enabled}
-            disabled={busy}
-            onInspect={trigger => openInspect(item.title, { kind: 'preset_item', item }, trigger)}
-            onToggle={enabled => setDraft(prev => prev
-              ? setPresetItemFlags(prev, item, { enabled, showInDialogue: isScenePresetItem(item.kind) && enabled })
-              : prev)}
-          />)}
-        </section>}
         <section className="config-material-group">
           <h4>回复方式</h4>
           <PresetToggleRow title={systemDetails.storyMode.title} switchLabel="故事模式"
-            checked={draft.dialogueMode === 'story'} disabled={busy}
+            checked={draft.dialogueMode === 'story'} disabled={!!preview || busy}
             onInspect={trigger => openInspect(systemDetails.storyMode.title, { kind: 'story_mode' }, trigger)}
             onToggle={enabled => setDraft(prev => {
               if (!prev) return prev;
@@ -929,43 +943,57 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
             })}
           />
           <PresetToggleRow title="留空发送时续写" switchLabel="留空发送时续写"
-            checked={draft.storyAutoContinue} disabled={busy || draft.dialogueMode !== 'story'}
+            checked={draft.storyAutoContinue} disabled={!!preview || busy || draft.dialogueMode !== 'story'}
             onInspect={trigger => openInspect('留空发送时续写', { kind: 'story_continue' }, trigger)}
             onToggle={storyAutoContinue => setDraft(prev => prev ? { ...prev, storyAutoContinue } : prev)}
           />
         </section>
-        <section className="config-material-group">
-          <h4>一致性守则</h4>
+        {draft.presetSnapshot && <section className="config-material-group">
+          <h4>预设条目</h4>
+          {draft.presetSnapshot.items.map(item => <PresetToggleRow
+            key={item.id}
+            title={item.title}
+            switchLabel={item.title}
+            checked={effectivePresetItemFlags(draft, item).enabled}
+            disabled={!!preview || busy}
+            onInspect={trigger => openInspect(item.title, { kind: 'preset_item', item }, trigger)}
+            onToggle={enabled => setDraft(prev => prev
+              ? setPresetItemFlags(prev, item, { enabled, showInDialogue: isScenePresetItem(item.kind) && enabled })
+              : prev)}
+          />)}
+        </section>}
+        <Disclosure title="一致性守则">
           <PresetToggleRow title={systemDetails.guardrails.title} switchLabel={systemDetails.guardrails.title}
-            checked={draft.guardrailsEnabled} disabled={busy}
+            checked={draft.guardrailsEnabled} disabled={!!preview || busy}
             onInspect={trigger => openInspect(systemDetails.guardrails.title, { kind: 'guardrails' }, trigger)}
             onToggle={guardrailsEnabled => setDraft(prev => prev ? { ...prev, guardrailsEnabled } : prev)}
           />
           {(Object.keys(GUARDRAIL_LABELS) as Array<keyof GuardrailRules>).map(key => <PresetToggleRow key={key}
             title={GUARDRAIL_LABELS[key]} switchLabel={GUARDRAIL_LABELS[key]}
             checked={(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)[key]}
-            disabled={busy || !draft.guardrailsEnabled}
+            disabled={!!preview || busy || !draft.guardrailsEnabled}
             onInspect={trigger => openInspect(GUARDRAIL_LABELS[key], { kind: 'guardrail', key }, trigger)}
             onToggle={next => setDraft(prev => prev ? {
               ...prev, guardrailRules: { ...(prev.guardrailRules ?? DEFAULT_GUARDRAIL_RULES), [key]: next },
             } : prev)}
           />)}
-        </section>
-        <section className="config-material-group">
-          <h4>场景记录</h4>
-          {BUILTIN_SCENE_GROUP_KEYS.map(key => {
-            const label = BUILTIN_SCENE_GROUP_LABELS[key];
-            return <PresetToggleRow key={key} title={label} switchLabel={'启用 ' + label}
-              checked={draft.builtinGroups[key].enabled} disabled={busy}
-              onInspect={trigger => openInspect(label, { kind: 'builtin_group', key }, trigger)}
-              onToggle={enabled => setDraft(prev => prev ? updateBuiltinGroupSetting(prev, key, { enabled, showInDialogue: enabled }) : prev)}
-            />;
-          })}
-        </section>
+        </Disclosure>
+        <div ref={sceneGroup}>
+          <Disclosure title="场景记录" open={sceneOpen} onOpenChange={setSceneOpen}>
+            {BUILTIN_SCENE_GROUP_KEYS.map(key => {
+              const label = BUILTIN_SCENE_GROUP_LABELS[key];
+              return <PresetToggleRow key={key} title={label} switchLabel={'启用 ' + label}
+                checked={draft.builtinGroups[key].enabled} disabled={!!preview || busy}
+                onInspect={trigger => openInspect(label, { kind: 'builtin_group', key }, trigger)}
+                onToggle={enabled => setDraft(prev => prev ? updateBuiltinGroupSetting(prev, key, { enabled, showInDialogue: enabled }) : prev)}
+              />;
+            })}
+          </Disclosure>
+        </div>
         <Disclosure title="回复节奏与模型参数">
           <div className="config-preset-item-subgrid">
             <Field label="回复节奏">
-              <Select value={draft.replyPacing ?? 'auto'} disabled={busy}
+              <Select value={draft.replyPacing ?? 'auto'} disabled={!!preview || busy}
                 onChange={event => {
                   const replyPacing = event.target.value as ReplyPacing;
                   setDraft(previous => previous ? { ...previous, replyPacing } : previous);
@@ -975,12 +1003,12 @@ export function DialoguePresetPanel({ roleId, roleName, active, guardWrite, onDr
               </Select>
             </Field>
           </div>
-          <SamplingFields value={draft.sampling} disabled={busy}
+          <SamplingFields value={draft.sampling} disabled={!!preview || busy}
             onChange={sampling => setDraft(previous => previous ? { ...previous, sampling, samplingEdited: true } : previous)} />
         </Disclosure>
       </div>
     )}
-    {footer && (dirtyCount > 0 || templateEditor) && createPortal(footerNode, footer)}
+    {footer && ((dirtyCount > 0 && !preview) || templateEditor) && createPortal(footerNode, footer)}
     <Sheet idPrefix="dialogue-preset-detail" enabled={active} footer={null}>
       <div className="config-preset-detail-content">{renderInspect()}</div>
     </Sheet>

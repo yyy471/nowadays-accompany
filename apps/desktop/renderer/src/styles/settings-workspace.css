@@ -432,6 +432,19 @@
 .config-leaf-foot,.config-leaf-foot[data-empty="true"]:has(.config-pause-feedback){min-height:0;height:auto;overflow:hidden}
 .config-leaf-foot:not([data-empty="true"]),.config-leaf-foot[data-empty="true"]:has(.config-pause-feedback){border-top:1px solid var(--cfg-line)}
 .config-leaf-foot>.config-leaf-foot-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.config-current-chat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nd-semantic-color-text-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+}
+.config-current-chat svg { vertical-align: middle; margin-inline-end: var(--nd-primitive-space-1); }
+.config-edit-label { flex: none; }
+.config-chat-next { display: flex; justify-content: end; margin-block-end: var(--nd-primitive-space-2); }
+.config-extension-target { display: flex; flex-wrap: wrap; align-items: end; gap: var(--nd-primitive-space-2); }
+.config-extension-target > :first-child { max-width: 100%; }
 .config-footer-tools .config-role-switch { width: min(100%, 210px); text-overflow: ellipsis; }
 .config-role-editor .config-prose>.config-ledger{grid-template-columns:112px minmax(0,1fr);gap:16px;max-width:820px}
 .config-role-editor .config-prose>header+.config-ledger{border-top:0;padding-top:4px}
@@ -645,8 +658,10 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 }
 .config-capabilities-label:after { content: ""; flex: 1; border-top: 1px solid var(--cfg-rule); }
 @media(max-width: 960px) {
-  .config-book[data-layout="role"] { --cfg-tw: 74px; --cfg-lw: 25%; }
-  .config-tabs[data-role-tabs] small { display: none; }
+  .config-book[data-layout="role"] { --cfg-tw: 82px; --cfg-lw: 25%; }
+  .config-book[data-layout="role"]:not([data-section="look"]) { --cfg-lw: 18%; }
+  .config-book .config-tabs[data-role-tabs] strong { font-size: var(--nd-semantic-type-control-size); }
+  .config-byline { display: none; }
   .config-capabilities .config-sum { padding: 10px; gap: 2px 6px; }
   .config-capabilities .config-sum-name strong { font-size: var(--nd-semantic-type-body-size); }
   .config-capabilities .config-sum:has(.ui-dot-label) > .config-sum-val { padding-right: 0; }

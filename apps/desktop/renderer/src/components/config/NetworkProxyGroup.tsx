@@ -105,7 +105,7 @@ export function NetworkProxyGroup({ active, initialDraft, onDraftChange, onSavin
   return <div className="config-grp" id="config-local-network">
     <div className="config-grp-label"><b>网络代理</b>{dirty && <span className="config-network-dirty">未保存</span>}<span className="nd-usage-caption">保存后对新请求生效</span></div>
     <div className="config-grp-fields">
-      <p className="nd-usage-caption">适用于模型请求、记忆向量检索和工程模型转发。连接超时为 30 秒，本机回环地址始终直连。</p>
+      <p className="nd-usage-caption">本机地址始终直连。</p>
       <div role="status" className="config-network-route nd-usage-caption">
         <span aria-hidden="true"><StatusDot status={status.tone} label={status.label} bare/></span>
         <span>{route}</span>
@@ -143,7 +143,7 @@ export function NetworkProxyGroup({ active, initialDraft, onDraftChange, onSavin
       </Field>}
       {draft.mode === 'auto' && settings?.noProxy && <p className="nd-usage-caption">当前沿用已保存的绕过列表，可在「手动填写」中修改。</p>}
       <div className="config-actions">
-        <Button size="sm" busy={saving} disabled={!canSave} onClick={() => void save()}>保存</Button>
+        {(dirty || hasOverride) && <Button size="sm" busy={saving} disabled={!canSave} onClick={() => void save()}>保存</Button>}
         <div className="config-field-feedback">
           {addressError || readError || writeError
             ? <span role="alert" className="config-sheet-error">{readError || writeError || FORM_INVALID_HINT}</span>

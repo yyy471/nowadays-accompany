@@ -132,8 +132,8 @@ async function run() {
       await wait("document.querySelector('.extension-catalog [role=status]')?.textContent.includes('正在读取')", '等待初始快照');
       assert.equal(await ev('!!' + invitation), false);
       deliverSnapshot();
-      await wait(invitation + "?.textContent==='去对话里提一个想法'", '收到成功空快照');
-      assert.equal(await ev("document.querySelector('.extension-invitation h3')?.textContent"), '台面还空着');
+      await wait(invitation + "?.textContent==='设置对话模型'", '收到成功空快照');
+      assert.equal(await ev("document.querySelector('.extension-invitation h3')?.textContent"), '制作第一个扩展');
       const originalStream = stream;
       originalStream.end();
       await wait("document.querySelector('.extension-catalog [role=status]')?.textContent.includes('正在重连')", '真实 SSE 断线');
@@ -143,7 +143,11 @@ async function run() {
       deliverSnapshot();
       await wait('!!' + invitation, '重连空快照');
       await ev(invitation + '.click()');
-      await wait("document.querySelector('.studio-shell').dataset.page==='conversation'", '邀请笺进入对话');
+      // 夹具已有一个模型服务，只需为未绑定的主角色选择型号。
+      await wait("document.querySelector('.studio-shell').dataset.page==='role-config' && document.querySelector('.config-sheet h3')?.textContent==='编辑对话'", '直达主角色对话模型');
+      await wait("!!document.querySelector('.config-sheet:not([inert]) .config-sheet-x:enabled') && !!document.querySelector('.config-sheet select')?.value", '自动选中唯一可用服务');
+      await ev("document.querySelector('.config-sheet .config-sheet-x').click()");
+      await wait("!document.querySelector('.config-sheet')", '未手改时直接关闭对话设置');
       await ev("document.querySelector('.ui-page-dock .ui-menu-trigger').click()");
       await ev("[...document.querySelectorAll('.ui-menu-item')].find(b=>b.textContent.trim()==='扩展').click()");
       await wait('!!' + invitation, '从对话回到空台');
@@ -289,7 +293,7 @@ async function run() {
       assert.equal(shared.channel, 'phone');
       assert.equal(shared.content, '我看见这次的骰点了。');
       await ev("document.querySelector('.share-slip aside > button:last-child').click()");
-      const back = "[...document.querySelectorAll('.dialogue-role-button')].find(b=>b.textContent==='回到刚才的台面')";
+      const back = "[...document.querySelectorAll('.dialogue-role-button')].find(b=>b.textContent==='返回扩展')";
       await wait('!!(' + back + ')','对话页台面书签');
       await wait("document.querySelector('.dialogue-phone-log')?.textContent.includes('我看见这次的骰点了。')", '桌面通知打开对应手机消息');
       await key('Escape', 27);

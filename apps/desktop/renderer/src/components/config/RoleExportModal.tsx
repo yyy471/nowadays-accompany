@@ -130,8 +130,8 @@ export function RoleExportModal({ role, onClose }: { role: { roleId: string; dis
           setError('');
           setPreview(null);
         }}>返回</Button>
-        <Button variant="primary" busy={busy} onClick={() => void run(confirm)}>确认导出</Button>
-      </> : modules ? <Button variant="primary" busy={busy} disabled={!selected.size} onClick={() => void run(loadPreview)}>导出</Button>
+        <Button variant="primary" busy={busy} onClick={() => void run(confirm)}>选择位置并导出</Button>
+      </> : modules ? <Button variant="primary" busy={busy} disabled={!selected.size} onClick={() => void run(loadPreview)}>预览导出内容</Button>
         : error && <Button variant="primary" onClick={() => setReload(attempt => attempt + 1)}>重试</Button>}
     </footer>
   </Modal>;

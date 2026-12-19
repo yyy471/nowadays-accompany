@@ -1,7 +1,8 @@
 import { useWrite } from './write-runner';
 import { pickImportPath } from './import-source';
 import { ImportFeedback } from './RoleImportSource';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { RoleTransferModal, TransferContext } from './RoleTransferModal';
+import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { AsyncBoundary, Button, Checkbox, Disclosure, fileDropProps, Field, Input, Modal, Select, Textarea } from '../../ui';
@@ -103,6 +104,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const [outfitBindId, setOutfitBindId] = useState('');
   const [bookConflicts, setBookConflicts] = useState<Record<string, ConflictChoice>>({});
   const [preview, setPreview] = useState<Preview | null>(null);
+  const transfer = useContext(TransferContext);
+  const [transferFile, setTransferFile] = useState('');
+  const [transferring, setTransferring] = useState(false);
   const [error, setError] = useState('');
   const [errorWarnings, setErrorWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -184,6 +188,8 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   }
 
   async function inspect(picked: string, signal: AbortSignal) {
+    setTransferFile('');
+    setTransferring(false);
     setPath(picked);
     setReading('');
     setSource(null);
@@ -194,8 +200,9 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     });
     if (signal.aborted) return;
     if (response.source.kind === 'legacy-transfer') {
-      if (!onLegacy) throw new Error('请从角色状态导入完整迁移文件。');
-      onLegacy(response.source.file);
+      if (onLegacy) onLegacy(response.source.file);
+      else if (transfer) setTransferFile(response.source.file);
+      else throw new Error('请在角色管理中导入完整迁移文件。');
       return;
     }
     const materials = response.source;
@@ -302,6 +309,23 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     <Button size="sm" disabled={busy} icon="folder" title="选择或拖入文件、文件夹"
       {...fileDropProps(changeSource, busy)} onClick={() => changeSource()}>更换来源</Button>
   </section>;
+  if (transferFile && transfer) {
+    if (transferring) return <RoleTransferModal {...transfer} open initialFile={transferFile} onClose={onClose}
+      onPick={picked => {
+        const file = picked.path;
+        if (file) void run(signal => inspect(file, signal));
+        else {
+          setTransferring(false);
+          setError('请选择一个完整迁移文件。');
+        }
+      }}/>;
+    return <Modal open title="完整角色迁移" onClose={onClose} closeDisabled={busy}>
+      {origin}
+      <p>此文件包含完整角色，预检后再确认导入。</p>
+      {error && <p role="alert">{error}</p>}
+      <Button variant="primary" disabled={busy} onClick={() => setTransferring(true)}>预检迁移文件</Button>
+    </Modal>;
+  }
   const nameField = target.kind === 'new' && <Field label="名字">
     <Input value={definition.displayName} maxLength={200} disabled={busy}
       onChange={event => editDefinition('displayName', event.target.value)}/>
@@ -333,7 +357,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         {draftBookIndex && <p>当前有未保存的编辑。加入草稿后，可在编辑页一起保存。</p>}
         {rewritesRoleCard &&
           <p>角色卡将更新目标角色的名字和角色设定。{preview.targetActivityState === 'stopped' ?
-            '目标角色已停止活动。' : '确认时会先停止该角色的活动。'}导入后可在角色状态页恢复活动。</p>}
+            '目标角色已停止活动。' : '确认时会先停止该角色的活动。'}导入后可在「角色管理」中恢复活动。</p>}
         <ul className="role-export-tree" aria-label="待导入内容">
           {preview.items.map(item => <li key={itemKey(item.module, item.id)}>
             {modules.find(module => module.key === item.module)?.label ?? item.module} · {readable.has(item.module) ?

@@ -1,3 +1,4 @@
+import { MediaServiceStart } from '../config/MediaSheet';
 import { WorkflowPicker } from './WorkflowPicker';
 import { Button, Field, Input, Select } from '../../ui';
 import type { ImageForm } from '../../image-config';
@@ -68,10 +69,11 @@ export function ImageServiceSection({
   onTestModel,
   probeDisabled,
 }: Props) {
+  if (!hasAvailableService) return <MediaServiceStart kind="生图" services={services} missing={missingSelectedService} onOpen={onOpenImageSettings}/>;
   return <>
     <Field label="生图服务" hint={selectedService?.config.protocol === "openai-images" ? "云端服务支持文生图，请确认服务与型号。" : "选择服务后可读取工作流或使用内置模板。"} error={fieldError('serviceId')}>
       <div className="nd-image-service-row">
-        <Select value={form.serviceId} disabled={busy} onChange={event => onSelectService(event.target.value)}>
+        <Select truncateLabel value={form.serviceId} disabled={busy} onChange={event => onSelectService(event.target.value)}>
           {services.length === 0 && <option value="">还没有生图服务</option>}
           {services.length > 0 && form.serviceId === '' && <option value="">请选择生图服务</option>}
           {missingSelectedService && <option value={form.serviceId} disabled>{T34.option}</option>}
@@ -82,20 +84,16 @@ export function ImageServiceSection({
         {onOpenImageSettings && <Button
           variant="ghost"
           size="sm"
-          onClick={() => onOpenImageSettings(
-            !hasAvailableService ? { createNew: true } : selectedService
-              ? { serviceId: selectedService.serviceId }
-              : undefined,
-          )}
+          onClick={() => onOpenImageSettings(selectedService ? { serviceId: selectedService.serviceId } : undefined)}
         >
-          {hasAvailableService ? T25.manage : T25.add}
+          {disabledSelectedService && selectedService ? `去启用「${selectedService.name}」` : T25.manage}
         </Button>}
       </div>
       {missingSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">当前所选生图服务已不存在，请重新选择或前往设置新建。</p>}
       {disabledSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">{T33.selectedNote}</p>}
     </Field>
 
-    {selectedService?.config.protocol !== 'openai-images' && <>
+    {selectedService?.enabled && selectedService.config.protocol !== 'openai-images' && <>
     <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => onPatch({ modelType: e.target.value as ImageForm['modelType'] })}>
       <option value="text2img">文生图</option><option value="img2img">图生图</option>
     </Select></Field>
@@ -112,7 +110,7 @@ export function ImageServiceSection({
       <Button size="sm" disabled={busy} onClick={() => onPatch({ workflow: null, outputNodeId: null })}>清除工作流</Button></>}
     </>}
     </>}
-    <ImageModelPicker
+    {selectedService?.enabled && <ImageModelPicker
       workflowOnly={!!form.workflows && !Object.values(form.workflows).some(slot => slot?.mapping.modelPath)}
       label={selectedService?.config.protocol === "openai-images" ? "云端生图型号" : "模型名称或目录"}
       testAnnouncedExternally
@@ -128,6 +126,6 @@ export function ImageServiceSection({
       probeDisabled={probeDisabled}
       disabled={busy}
       error={fieldError('modelPath')}
-    />
+    />}
   </>;
 }

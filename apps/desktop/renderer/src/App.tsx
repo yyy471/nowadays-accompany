@@ -19,10 +19,11 @@ import { ShareSlip, useShareNotices } from './components/shell/ShareSlip';
 import { HomePage } from './pages/Home';
 import { Relations } from './pages/Relations';
 import { SettingsWorkspace, type ConfigNavigationGuard, type WorkspaceRequest } from './pages/Settings';
-import { ConversationPage } from './pages/Conversation';
+import { ConversationPage, type ConversationReturn } from './pages/Conversation';
 import dialogueDay from './assets/themes/study/dialogue-day.webp';
 import dialogueNight from './assets/themes/study/dialogue-night.webp';
 import { createRoleWindowMemory } from './conversation/window-memory';
+import { createRoomDrafts } from './conversation/room-drafts';
 import { FeedPage } from './pages/Feed';
 import { RoleEntry } from './pages/RoleEntry';
 import { needsEntryPick } from './entry/role-entry';
@@ -51,12 +52,19 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   }, [roleActivities]);
   const pageBody = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState('home');
+  const [rooms, setRooms] = useState(false);
+  const conversationReturn = useRef<ConversationReturn | null>(null);
+  const discardConversationReturn = () => {
+    conversationReturn.current?.discard?.();
+    conversationReturn.current = null;
+  };
   const [conversationTarget, setConversationTarget] = useState<{ roleId: string; windowId: string; messageId?: string } | null>(null);
   const deskPosition = useRef<DeskPosition>({ view: 'desk' });
   const rememberDesk = useCallback((position: DeskPosition) => { deskPosition.current = position; }, []);
   // 壳层按角色记忆最近活跃的对话子窗口，切页返回时不丢失。
   // 页面切换会卸载对话，文字只在这次应用会话内按角色和窗口暂存。
   const messageDrafts = useRef(new Map<string, string>());
+  const [roomDrafts] = useState(createRoomDrafts);
   const openingDrafts = useRef(new Map<string, { text: string; stageId: string }>());
   const roleWindowMemory = useRef(createRoleWindowMemory());
   const rememberWindow = useCallback((roleId: string, windowId: string, source?: string | null) => { roleWindowMemory.current.remember(roleId, windowId, source); }, []);
@@ -68,7 +76,14 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const handleConversationTarget = useCallback(() => setConversationTarget(null), []);
   useEffect(() => { if (page === 'feed') setFeedVisited(true); }, [page]);
   useEffect(() => {
-    if (page !== 'conversation') { setConversationTarget(null); setConversationFromFeed(false); }
+    if (page !== 'conversation') {
+      setConversationTarget(null);
+      setRooms(false);
+      if (page !== 'settings' && page !== 'role-config') {
+        discardConversationReturn();
+        setConversationFromFeed(false);
+      }
+    }
   }, [page]);
   const [configFooterLeft, setConfigFooterLeft] = useState<HTMLDivElement | null>(null);
   const [configFooterRight, setConfigFooterRight] = useState<HTMLDivElement | null>(null);
@@ -106,7 +121,8 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     if (next === page) return;
     const apply = () => {
       if (next === 'extensions') deskPosition.current = { view: 'catalog' };
-      setDeskBookmark(undefined);
+      // 临时离开去补配置时，保留原来的消息与来源页。
+      if (!['settings', 'role-config', 'conversation'].includes(next)) setDeskBookmark(undefined);
       setReturnPosition(undefined);
       after?.();
       setPage(next);
@@ -171,7 +187,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
         return origin?.roleId === currentId && element.dataset.messageId === origin.messageId && !!host && rect.bottom > host.top && rect.top < host.bottom;
       })?.querySelector<HTMLElement>('.dialogue-bubble') ?? null;
     const preview = next === 'conversation' ? old?.querySelector('.feed-letter-text')?.textContent : null;
-    const apply = () => applyPage(next, target ? () => { setCurrentId(target.roleId); setConversationTarget(target); setConversationFromFeed(true); } : undefined, request);
+    const apply = () => applyPage(next, target ? () => { discardConversationReturn(); setCurrentId(target.roleId); setConversationTarget(target); setConversationFromFeed(true); } : undefined, request);
     const root = document.documentElement;
     if (motion.reduced || document.hidden || root.hasAttribute('data-theme-transition') || root.hasAttribute('data-switching') || !document.startViewTransition) { apply(); return; }
     const scopeElement = old ?? pageBody.current;
@@ -643,6 +659,8 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       setEntered(true);
       setPickingRole(false);
       setDeskBookmark(page === 'extensions' ? deskPosition.current : undefined);
+      discardConversationReturn();
+      setRooms(false);
       setCurrentId(target.roleId);
       setConversationTarget(target);
       setConversationFromFeed(false);
@@ -659,6 +677,20 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     setHideConversationDock(hidden);
     try { localStorage.setItem('nowadays-dialogue-hide-dock', hidden ? '1' : '0'); } catch { /* 本地偏好不可写时仅保留本次设置。 */ }
   };
+  const configureChat = (action?: 'create' | 'bind' | 'enable', resourceId?: string) => {
+    const fromConversation = page === 'conversation';
+    if (action === 'enable' && resourceId) {
+      navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'model', resourceId, fromConversation }));
+    } else {
+      navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', editor: 'chat', fromConversation }));
+    }
+  };
+  const openChat = (roleId: string) => navigate('conversation', () => {
+    discardConversationReturn();
+    setConversationFromFeed(false);
+    setDeskBookmark(undefined);
+    setCurrentId(roleId);
+  });
   if (showRoleEntry) {
     return <RoleEntry
       roles={roles || []}
@@ -677,7 +709,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   }
   return <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>
     <UiThemeScope theme="xiacheng" className="studio-header-scope"><header className="studio-header">
-      <StudioBrand onHome={() => navigate('home')}/>
+      <StudioBrand showBack={dockHidden} onHome={() => navigate('home')}/>
       <ThemeSwitcher/>
     </header></UiThemeScope>
     <main className="studio-content" tabIndex={-1} aria-label="当前页面内容"><UiThemeProvider theme="xiacheng">
@@ -687,19 +719,40 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
           loading={!roles && !error} error={error} retrying={retryingRoles || retryingDetail} onRetry={retryDetail}
           onGoWorkbench={() => navigate('roles')}
           onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))}
-          onOpenModelSettings={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'model' }))}
-          onConfigureRoleModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models' }))}
+          onOpenModelSettings={id => configureChat('enable', id)}
+          onOpenRooms={() => navigate('conversation', () => setRooms(true))}
+          onOpenStatus={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'roles', roleId: currentId }))}
+          onConfigureRoleModel={() => configureChat()}
           onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look' }))}
-          onStartConversation={() => navigate('conversation')} onSwitchRole={openRoleEntry}
+          onStartConversation={() => openChat(currentId)} onSwitchRole={openRoleEntry}
         /></UiThemeScope>}
         {page === 'extensions' && <ExtensionsPage state={extensions} roles={roles ?? []} seat={seat} image={faceImage}
-          initial={returnPosition} onPosition={rememberDesk} onIdea={() => navigate('conversation')}
-          onOpenEngineering={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'engineering' }))}
-          onOpenWindow={target => navigate('conversation', () => { setCurrentId(target.roleId); setConversationTarget(target); })}/>}
+          initial={returnPosition} onPosition={rememberDesk} seatActivity={seat && entryActivities[seat.roleId]}
+          onOpenStatus={roleId => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'roles', roleId, fromExtensions: true }))}
+          onSetupChat={roleId => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId, section: 'models', editor: 'chat', fromExtensions: true }))}
+          onIdea={() => navigate('conversation', () => {
+            if (!seat) return;
+            discardConversationReturn();
+            setCurrentId(seat.roleId);
+            setDeskBookmark(deskPosition.current);
+            if (seat.defaultWindowId) {
+              const key = seat.roleId + ':' + seat.defaultWindowId;
+              if (!messageDrafts.current.get(key)) messageDrafts.current.set(key, '请帮我做一个倒计时挂件。');
+            }
+          })}
+          onOpenEngineering={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'engineering', fromExtensions: true }))}
+          onOpenWindow={target => navigate('conversation', () => { setDeskBookmark(deskPosition.current); discardConversationReturn(); setCurrentId(target.roleId); setConversationTarget(target); })}/>}
         {page === 'roles' && <Relations roles={roles || []} loading={!roles && !error} retrying={retryingRoles} onRetry={retryRoles} error={error} currentId={currentId} visit={rolesVisit} onSelect={setCurrentId} activities={entryActivities}/>}
-        {page === 'conversation' && <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !roleWindowMemory.current.get(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden} onSelectRole={id => { setCurrentId(id); setConversationTarget(null); }} onOpenRelations={() => navigate('roles')} onConfigureModel={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', fromConversation: true }))} onConfigureDialoguePreset={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'presets' }))} onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>}
+        {page === 'conversation' && <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !roleWindowMemory.current.get(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden}
+          rooms={rooms} roomDrafts={roomDrafts} onExitRooms={() => navigate('home')} returnMemory={conversationReturn}
+          onOpenRelations={() => navigate('roles')} onConfigureModel={configureChat}
+          onConfigureImage={serviceId => serviceId
+            ? navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'image', resourceId: serviceId, fromConversation: true }))
+            : navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', editor: 'image', fromConversation: true }))}
+          onConfigureDialoguePreset={scene => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'presets', scene, fromConversation: true }))}
+          onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>}
         {(page === 'feed' || feedVisited) && <div className="feed-mounted" hidden={page !== 'feed'}><FeedPage active={page === 'feed'} roles={roles || []} rolesLoading={!roles && !roleListError} roleError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onOpenChat={target => navigateFeedChat('conversation', target)}/></div>}
-        {settingsVisited && <SettingsWorkspace page={page} roles={roles || []} currentId={currentId} roleListError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onRoleDeleted={removeRoleLocally} onRefresh={refresh} onNavigate={applyPage} navigationGuard={configGuard} footerLeft={configFooterLeft} footerRight={configFooterRight} workspaceRequest={workspaceRequest} onConfigureResource={(roleId, resourceId) => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', section: 'ext', roleId, resourceId }))} onWorkspaceRequestHandled={handleWorkspaceRequestHandled}/>}
+        {settingsVisited && <SettingsWorkspace page={page} onOpenChat={openChat} roles={roles || []} currentId={currentId} roleListError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onRoleDeleted={removeRoleLocally} onRefresh={refresh} onNavigate={applyPage} navigationGuard={configGuard} footerLeft={configFooterLeft} footerRight={configFooterRight} workspaceRequest={workspaceRequest} onConfigureResource={(roleId, resourceId) => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', section: 'ext', roleId, resourceId }))} onWorkspaceRequestHandled={handleWorkspaceRequestHandled}/>}
       </div>
     </UiThemeProvider></main>
     <div className="studio-floating-column">

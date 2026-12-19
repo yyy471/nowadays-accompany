@@ -19,7 +19,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { createConfigSession } = require('../helpers/config-session.cjs');
 const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession();
 let backend, electron, ws, backendLog = '', electronLog = '', base = '';
-const { click, pickRole, tab, openRoleRow, openSheet } = configControls(ev, until);
+const { click, expandDisclosure, pickRole, tab, openRoleRow, openSheet } = configControls(ev, until);
 async function request(route, options = {}) { const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } }); const body = await response.json(); if (!response.ok) throw Error(`${response.status}: ${JSON.stringify(body)}`); return body; }
 const json = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 async function run() {
@@ -71,16 +71,17 @@ async function run() {
     await until(() => ev(`document.activeElement === ${trigger}`));
     return ev(`({ activeTag: document.activeElement?.tagName, triggerFocused: document.activeElement === ${trigger} })`);
   }
+  await expandDisclosure('管理角色卡');
   const roleFocus = await cancelFocus(button('删除角色', editor), '保留本机数据');
   await tab('外观');
   await click(element(`${editor} .config-outfit-card[aria-label="编辑服饰：春装"]`));
   await until(() => ev(`${element(sheet + ' input[data-sheet-focus]')}?.value==='春装'`));
   const outfitFocus = await cancelFocus(button('删除服饰…', sheet), '衣柜里不再显示');
   await click(element(sheet + ' .config-face'));
-  const spriteFocus = await cancelFocus(button('删除差分', sheet), '删除差分');
+  const spriteFocus = await cancelFocus(button('删除表情图', sheet), '删除表情图');
   console.log('DELETE_CANCEL_FOCUS', JSON.stringify({ roleFocus, outfitFocus, spriteFocus }));
   const modelInput = sheet + ' input[role=combobox]';
-  const sheetSave = `[...document.querySelectorAll('${sheetActions} button')].find(button=>/^(?:重试)?保存(?: *[0-9]+)?$/.test(button.textContent.trim()))`;
+  const sheetSave = `[...document.querySelectorAll('${sheetActions} button')].find(button=>/^(?:重试)?保存(?:资料)?(?: *[0-9]+)?$/.test(button.textContent.trim()))`;
   const retry = button('重试读取绑定', sheet);
   await tab('模型');
   await openRoleRow('model:chat');
@@ -160,7 +161,7 @@ async function run() {
 
   // 3) 扩展非重叠冲突：扩展取消勾选 mcp，同时服务端把 chat_model 改成 external-model；应自动合并保留 external-model 并关闭 mcp（[409, 200]）。
   await until(() => ev(`!${element(sheet)}`));
-  await tab('扩展');
+  await tab('工具与技能');
   await openRoleRow('ext:mcp');
   const extensionSwitch = element(`${sheet} [role=switch][aria-label="为角色开启复核扩展"]`);
   await until(() => ev(`${extensionSwitch}?.getAttribute('aria-checked')==='true' || ${extensionSwitch}?.checked`));
@@ -213,6 +214,7 @@ async function run() {
   await until(() => ev(`!${element(sheet)}`));
   await tab('设定');
   const rolesBeforeDelete = (await request('/v1/roles')).items.length;
+  await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');
   await click(element(`${sheet} input[name=role-delete]:checked`));
   await click(button('删除', sheetActions));

@@ -2,7 +2,7 @@ import { errorText } from '../lib/error-text';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { RoleListItem } from '../types';
-import { Button, ControlButton, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
+import { Button, ControlButton, Disclosure, IconButton, UiThemeScope, readMotionTime, useMotionPolicy } from '../ui';
 import { RoleFace, type RoleFaceImage } from '../components/RoleFace';
 import { useRoleFaces } from '../components/use-role-faces';
 import { BustImage, BustPicture, useFrameSize } from '../components/BustPortrait';
@@ -102,10 +102,6 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const profile = profileModel(displayedUi, listRole?.displayName ?? '');
   const definition = packet ? splitDefinition(packet.definitionText) : { quote: '', body: '' };
   const diary = packet?.diaries[ui.diaryIndex] ?? packet?.diaries[0];
-  const rolePosition = roles.findIndex(role => role.roleId === currentId);
-  const roleOrdinal = String(rolePosition >= 0 ? rolePosition + 1 : 1).padStart(2, '0');
-  const roleTotal = String(Math.max(roles.length, 1)).padStart(2, '0');
-  const ticketIndex = roles.length ? `${roleOrdinal} / ${roleTotal}` : '';
   const currentStopped = activities?.[currentId] === 'stopped' || listRole?.status === 'stopped';
   // 预设素材按校准胸像铺满；自定义素材保持安全 contain。父层后续可按素材身份精确注入。
   const portraitPreset = listRole?.isBuiltin === true;
@@ -236,9 +232,9 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const sentence = packet ? (packet.sentence || '暂未写下近况') : coverError || (currentId ? '正在读取近况…' : missingRoleName);
   const personSwitch = roles.length < 2 ? null : <div className="plate-switch in-rail">
     <button type="button" ref={switchButtonRef} className="wj-action" aria-expanded={selector}
-      onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}><AccountsIcon />换一位</button>
+      onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}><AccountsIcon />切换当前角色</button>
     {selector && <div className="person-selector" ref={selectorRef}>
-      <div className="selector-head"><span>翻到另一位</span><button type="button" aria-label="关闭人物选择" onClick={() => closeSelector(true)}>×</button></div>
+      <div className="selector-head"><span>切换当前角色</span><button type="button" aria-label="关闭人物选择" onClick={() => closeSelector(true)}>×</button></div>
       <div className="person-options">{roles.map((role, index) => {
       const face = role.roleId === currentId ? currentFace : faces[role.roleId];
       return <button type="button" key={role.roleId} className="person-option" title={role.displayName} aria-pressed={role.roleId === currentId} onClick={() => { if (role.roleId !== currentId) onSelect(role.roleId); closeSelector(true); }}>
@@ -279,23 +275,23 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             <div className="backing-leaf back-leaf-two" aria-hidden="true" />
             <div className="backing-leaf back-leaf-one" aria-hidden="true" />
             <div className="leaves" aria-label="打开藏页">
-              <ControlButton className="paper-tab tab-experiences" ref={element => { if (element) homeTabs.current.experiences = element; else delete homeTabs.current.experiences; }} onClick={event => openView('experiences', event.currentTarget)}><span className="tab-number">01</span><span className="tab-title">经历</span><span className="tab-caption">共同的片刻</span><span className="tab-preview">{previewEvent}</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
+              <ControlButton className="paper-tab tab-experiences" ref={element => { if (element) homeTabs.current.experiences = element; else delete homeTabs.current.experiences; }} onClick={event => openView('experiences', event.currentTarget)}><span className="tab-number">01</span><span className="tab-title">经历</span><span className="tab-caption">经历与相处偏好</span><span className="tab-preview">{previewEvent}</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
               <ControlButton className="paper-tab tab-diary" ref={element => { if (element) homeTabs.current.diary = element; else delete homeTabs.current.diary; }} onClick={event => openView('diary', event.currentTarget)}><span className="tab-number">02</span><span className="tab-title">日记</span><span className="tab-caption">纸上的心绪</span><span className="tab-preview">{previewDiary}</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
               <ControlButton className="paper-tab tab-profile" ref={element => { if (element) homeTabs.current.profile = element; else delete homeTabs.current.profile; }} onClick={event => openView('profile', event.currentTarget)}><span className="tab-number">03</span><span className="tab-title">角色介绍</span><span className="tab-caption">关于这个人</span><span className="tab-preview">人物设定与近况</span><Arrow /><i className="tab-led" aria-hidden="true" /></ControlButton>
             </div>
             <article className={'portrait-plate' + (turning ? ' turning' : '')} aria-label={profile.name ? `${profile.name}的人物藏书票` : '人物藏书票'}>
               <div className="ticket-nameplate">
                 {roles.length > 1 ? <button type="button" className="ticket-namebutton" aria-haspopup="menu" aria-expanded={selector}
-                  aria-label={`换一位，当前是${profile.name || missingRoleName}`}
+                  aria-label={`切换当前角色，当前是${profile.name || missingRoleName}`}
                   onClick={event => { selectorTriggerRef.current = event.currentTarget; setSelector(value => !value); }}>
                   <RoleFace name={profile.name} image={currentFace} />
-                  <span className="ticket-name">换一位</span>
-                  <span className="ticket-index">{currentStopped ? '已停止' : ticketIndex}</span>
+                  <span className="ticket-name">切换当前角色</span>
+                  <span className="ticket-index">{currentStopped ? '已停止' : ''}</span>
                   <span className="ticket-caret" aria-hidden="true"><Caret /></span>
                 </button> : <div className="ticket-namebutton static">
                   <RoleFace name={profile.name} image={currentFace} />
                   <span className="ticket-name">{profile.name || missingRoleName}</span>
-                  <span className="ticket-index">{currentStopped ? '已停止' : ticketIndex}</span>
+                  <span className="ticket-index">{currentStopped ? '已停止' : ''}</span>
                 </div>}
                 {selector && roles.length > 1 && <div className="ticket-menu" role="menu" aria-label="翻阅角色" ref={selectorRef} onKeyDown={event => {
                   const options = Array.from(selectorRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
@@ -347,7 +343,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
           </div>
         </div> : <section className={'inner-view view' + (enter && enter !== 'home' ? ` enter-${enter}` : '')} aria-labelledby="inner-title">
           <div className="inner-rail">
-            <Button variant="ghost" size="sm" className="back-button" onClick={() => openView('home')}><Back />合上藏页</Button>
+            <Button variant="ghost" size="sm" className="back-button" onClick={() => openView('home')}><Back />返回关系</Button>
             <div className="rail-identity">
               {packet?.portraitUrl && !portraitFailed
                 ? <BustPicture className="bust-frame rail-face" src={packet.portraitUrl} mode="head"/>
@@ -365,7 +361,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             <header className="reading-heading">
               <div>
                 <span className="eyebrow" id="inner-eyebrow">{viewEyebrow[ui.view]}</span>
-                <h1 id="inner-title" tabIndex={-1} ref={titleRef} data-testid="inner-title">{ui.view === 'experiences' ? '一起经过' : ui.view === 'diary' ? '留在纸上' : '角色介绍'}</h1>
+                <h1 id="inner-title" tabIndex={-1} ref={titleRef} data-testid="inner-title">{(profile.name || missingRoleName) + '的' + (ui.view === 'profile' ? '介绍' : viewTitle[ui.view])}</h1>
               </div>
               <div className="reading-heading-tools">
                 <span className="reading-pagination">{String(views.indexOf(ui.view)).padStart(2, '0')} / 03</span>
@@ -376,8 +372,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               {(error || (!loadingPacket && ui.error)) && <p className="status-line error" role="alert">{error || ui.error}</p>}
               {loadingPacket && (packet || displayedUi.error ? <p className="sr-only" role="status">正在更新藏页…</p> : <PaperSkeleton label="正在读取这一页…"/>)}
               {ui.view === 'experiences' && packet && <>
-                <p className="chapter-intro">翻开一条经历，可以回看其中记下的感受和原始记录。</p>
-                <Button size="sm" onClick={e => setCorrection({ roleId: currentId, target: null, source: e.currentTarget })}>搜索全部记忆</Button>
+                <Button size="sm" icon="search" onClick={e => setCorrection({ roleId: currentId, target: null, source: e.currentTarget })}>搜索经历与摘要</Button>
                 <LearnedPreferences key={currentId} roleId={currentId} roleName={listRole?.displayName || '角色'} revision={loadRevision} />
                 {correctionStatus && <p role="status">{correctionStatus}</p>}
                 {memoriesLoading && <p className="status-line">{packet.events.length || packet.summaries.length ? '还有记录正在读取…' : '正在读取经历与日常摘要…'}</p>}
@@ -421,7 +416,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               </>}
               {ui.view === 'diary' && packet && <>
                 {packet.diaryError && <p className="status-line error" role="alert">{packet.diaryError}</p>}
-                {!packet.diaries.length && !packet.diaryError && (packet.pending.diaries ? <p className="status-line">正在读取日记…</p> : <p className="status-line">还没有写下日记。</p>)}
+                {!packet.diaries.length && !packet.diaryError && (packet.pending.diaries ? <p className="status-line">正在读取日记…</p> : <p className="status-line">角色写下日记后会出现在这里。</p>)}
                 {!!packet.diaries.length && <div className="diary-layout">
                   <nav className="date-index" role="tablist" aria-label="选择日记日期">{packet.diaries.map((item, index) => <button type="button" key={item.id} role="tab" aria-label={item.date + ' · ' + item.title} aria-selected={index === ui.diaryIndex} tabIndex={index === ui.diaryIndex ? 0 : -1} onClick={() => dispatch({ type: 'diary', index })} onKeyDown={event => {
                     if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
@@ -442,8 +437,10 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
                     <span className="eyebrow">主角色 · 人物介绍</span>
                     <p>{packet.bioText}</p>
                   </section>}
+                  {packet?.createdAt && Number.isFinite(Date.parse(packet.createdAt)) &&
+                    <span className="profile-created">创建于 <time dateTime={packet.createdAt}>{creationDateFormat.format(new Date(packet.createdAt))}</time></span>}
                   {definition.quote && <h2 className="profile-quote">{definition.quote}</h2>}
-                  <p className="profile-text" data-testid="profile-definition">{profile.loading ? '正在读取角色介绍…' : (definition.body || definition.quote || '暂未写下角色设定。')}</p>
+                  {definition.body.length > 240 ? <Disclosure title="角色设定"><p className="profile-text" data-testid="profile-definition">{profile.loading ? '正在读取角色介绍…' : (definition.body || definition.quote || '暂未写下角色设定。')}</p></Disclosure> : <p className="profile-text" data-testid="profile-definition">{profile.loading ? '正在读取角色介绍…' : (definition.body || definition.quote || '暂未写下角色设定。')}</p>}
                   {!!profile.lines.length && <dl className="profile-lines">{profile.lines.map(line => <Fragment key={line.key}><dt>{line.label}</dt><dd>{line.value}</dd></Fragment>)}</dl>}
                 </div>
                 <figure className="profile-image">{packet?.portraitUrl && !portraitFailed ? <img src={packet.portraitUrl} alt={`${profile.name}的主页立绘`} /> : <div className="portrait-empty">暂无立绘</div>}<span>{profile.name}</span></figure>
@@ -451,9 +448,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
             </div>
             <div className="reading-foot">
               <span>
-                {ui.view === 'profile' ? '不是一份配置，是一个有自己节奏的人。' : ui.view === 'diary' ? '有些话，适合留在慢一点的地方。' : '不是所有日常都要有意义，留下就好。'}
-                {ui.view === 'profile' && packet?.createdAt && Number.isFinite(Date.parse(packet.createdAt)) &&
-                  <span className="profile-created">创建于 <time dateTime={packet.createdAt}>{creationDateFormat.format(new Date(packet.createdAt))}</time></span>}
+                {ui.view === 'profile' ? '' : ui.view === 'diary' ? '有些话，适合留在慢一点的地方。' : '不是所有日常都要有意义，留下就好。'}
               </span>
               <FoldIcon />
             </div>
@@ -463,7 +458,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
         <footer className="sheet-footer">
           {coverError ? <><span role="status">{roles.length ? '暂时无法更新，仍显示上次的内容。' : '角色资料暂时无法更新。'}</span>
             <Button size="sm" busy={retrying || loadingPacket} onClick={retryCover}>重试</Button></>
-            : <span>{roles.length ? `${roles.length} 位角色` : missingRoleName}</span>}
+            : <span>{roles.length ? '' : missingRoleName}</span>}
           <span className="sheet-code">本地藏页 / {pageCode}</span>
         </footer>
       </div>

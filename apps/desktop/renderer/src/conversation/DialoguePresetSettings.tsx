@@ -72,7 +72,7 @@ export function DialoguePresetSettings({
         <div className="dialogue-preset-row">
           <div className="dialogue-preset-row-info">
             <strong>故事模式</strong>
-            <small>以小说式叙述推进，区分对白与旁白；作用于当前角色全部对话窗口。</small>
+            <small>现场以小说方式叙述，区分对白与旁白。短信仍用短消息。</small>
           </div>
           <Switch
             hideValue

@@ -67,3 +67,13 @@ test("formatCacheHitRate、sharePercent 与 buildTokenUsageQuery 边界准确", 
     "/v1/usage/tokens?range=30d&roleKey=__global__&category=connection_test&modelKey=res-1%3A%3Aopenai-chat%3A%3Agpt-4.1",
   );
 });
+
+test('缺失用量和已报告的零用量分开显示', () => {
+  const state = (reportedCallCount: string, missingUsageCount: string) => targetModule.usageCoverage({
+    reportedCallCount, missingUsageCount, callCount: String(BigInt(reportedCallCount) + BigInt(missingUsageCount)),
+  });
+  assert.equal(state('0','0'), 'empty');
+  assert.equal(state('0','3'), 'unknown');
+  assert.equal(state('1','2'), 'partial');
+  assert.equal(state('3','0'), 'complete');
+});

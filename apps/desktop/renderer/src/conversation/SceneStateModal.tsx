@@ -18,6 +18,7 @@ import {
   Modal,
   Select,
   Textarea,
+  useConfirm,
 } from '../ui';
 import type {
   BuiltinSceneGroupKey,
@@ -682,6 +683,12 @@ export function SceneStateModal({
     setMode('edit');
   };
 
+  const confirm = useConfirm();
+  const leaveEdit = async (leave: () => void) => {
+    if (busy) return;
+    if (dirty && !await confirm({ title: '放弃场景改动？', description: '编辑的场景记录尚未保存。', confirmLabel: '放弃改动', cancelLabel: '继续编辑' })) return;
+    leave();
+  };
   const cancelEdit = () => {
     if (saved) setDraft(cloneWindowSceneState(saved));
     setConflict(false);
@@ -809,7 +816,7 @@ export function SceneStateModal({
   return (
     <Modal
       open={open}
-      title="对话情景与场景状态"
+      title="场景记录"
       description={
         mode === 'view'
           ? '每轮对话结束后，自动更新预设中已启用的场景记录。'
@@ -817,7 +824,7 @@ export function SceneStateModal({
       }
       source={source}
       className="dialogue-scene-state-modal"
-      onClose={onClose}
+      onClose={() => void leaveEdit(onClose)}
     >
       <div className="dialogue-scene-state">
         {busyGenerating ? (
@@ -968,7 +975,7 @@ export function SceneStateModal({
                 {!view?.enabled ? (
                   <>
                     <strong>尚未开启场景记录</strong>
-                    <p>{onConfigureDialoguePreset ? '选择「去配置预设」，开启时间、地点或人物等记录。' : '在「角色配置 → 扩展 → 对话预设」中开启时间、地点或人物等记录。'}</p>
+                    <p>可记录时间、地点和在场人物。</p>
                   </>
                 ) : (
                   <>
@@ -1538,9 +1545,11 @@ export function SceneStateModal({
         <div className="dialogue-scene-state-actions">
           <div className="dialogue-scene-state-actions-group">
             {onConfigureDialoguePreset ? (
-              <Button size="sm" variant={!view?.enabled && !showEditMode ? 'primary' : 'default'} onClick={onConfigureDialoguePreset}>去配置预设</Button>
+              <Button size="sm" disabled={busy} variant={!view?.enabled && !showEditMode ? 'primary' : 'default'}
+                onClick={() => void leaveEdit(onConfigureDialoguePreset)}>选择要记录的内容</Button>
             ) : null}
-            {!resetPanelOpen ? (
+            {(view?.enabled || visibleCardCount > 0 || view?.stageCard) && <>
+            {!resetPanelOpen && visibleCardCount > 0 ? (
               <Button
                 size="sm"
                 disabled={!saved || editLocked}
@@ -1551,7 +1560,7 @@ export function SceneStateModal({
             ) : null}
             {showEditMode ? (
               <>
-                <Button size="sm" disabled={busy} onClick={cancelEdit}>取消编辑</Button>
+                <Button size="sm" disabled={busy} onClick={() => void leaveEdit(cancelEdit)}>取消编辑</Button>
                 <Button
                   size="sm"
                   variant="primary"
@@ -1572,8 +1581,8 @@ export function SceneStateModal({
                 编辑
               </Button>
             )}
+            </>}
           </div>
-          {!showEditMode ? <Button size="sm" onClick={onClose}>关闭</Button> : null}
         </div>
       </footer>
     </Modal>

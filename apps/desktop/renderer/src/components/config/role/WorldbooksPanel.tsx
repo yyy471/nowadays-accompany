@@ -157,7 +157,15 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     }
     return changed + previous.size;
   }, [draft, saved]);
-  preserveDraft.current = count > 0 || busy || choosingSource;
+  const entryDirty = useMemo(() => {
+    if (!entryModal) return false;
+    const initial = entryModal.isNew
+      ? { id: entryModal.draft.id, title: '', keywords: [], content: '', enabled: true, visibility: 'known' }
+      : draft.find(item => item.id === entryModal.bookId)?.entries.find(row => row.id === entryModal.draft.id);
+    return !!entryModal.imageRequest || entryModal.keywordsText !== initial?.keywords.join('\n')
+      || JSON.stringify(entryModal.draft) !== JSON.stringify(initial);
+  }, [entryModal, draft]);
+  preserveDraft.current = count > 0 || entryDirty || busy || choosingSource;
 
   const cancelDraft = async () => {
     if (!count || await confirm({
@@ -167,8 +175,8 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   };
 
   useEffect(() => {
-    onDraftChange({ dirty: count > 0, count, busy: busy || choosingSource, discard });
-  }, [count, busy, choosingSource, discard, onDraftChange]);
+    onDraftChange({ dirty: count > 0 || entryDirty, count: count + Number(entryDirty), busy: busy || choosingSource, discard });
+  }, [count, entryDirty, busy, choosingSource, discard, onDraftChange]);
 
   const issues = useMemo(() => worldbookIssues(draft), [draft]);
   const fieldError = (targetBookId: string, targetEntryId: string | null, field: WorldbookField) =>
@@ -254,6 +262,16 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
 
   const modalFieldError = (field: Exclude<WorldbookField, 'name'>) =>
     entryModal?.showErrors ? worldbookFieldError(modalIssues, entryModal.bookId, entryModal.draft.id, field) : undefined;
+
+  // 条目未加入整本草稿前，Esc、取消与标题栏关闭都要保护本次编辑。
+  const closeEntry = async () => {
+    if (!entryModal) return;
+    if (entryDirty && !await confirm({
+      title: '放弃条目修改？', description: '这次编辑还没有加入世界书草稿。',
+      cancelLabel: '继续编辑', confirmLabel: '放弃修改', tone: 'danger',
+    })) return;
+    setEntryModal(current => current?.draft.id === entryModal.draft.id ? null : current);
+  };
 
   const commitEntryModal = () => {
     if (!entryModal || busy || entryModal.imageRequest) return;
@@ -458,7 +476,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
         description={`所属世界书：${modalBookName}`}
         source={entryModal.source}
         className="config-worldbook-modal"
-        onClose={() => setEntryModal(null)}
+        onClose={() => void closeEntry()}
       >
         <div className="ui-modal-content config-preset-detail config-worldbook-modal-body">
           {disabledReasons.length > 0 && (
@@ -567,11 +585,11 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
             </Button>
           )}
           <div className="config-worldbook-modal-end">
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEntryModal(null)}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void closeEntry()}>
               取消
             </Button>
             <Button size="sm" variant="primary" disabled={busy || Boolean(entryModal.imageRequest)} onClick={commitEntryModal}>
-              确定
+              加入草稿
             </Button>
           </div>
         </footer>
@@ -601,16 +619,16 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     {draft.length >= WORLDBOOK_BOOKS_MAX && <p className="config-sheet-note" data-warning="true">
       当前角色已达 {WORLDBOOK_BOOKS_MAX} 本世界书上限。
     </p>}
-    {saved && !book && <p className="config-sheet-note">尚未添加世界书，点击「导入世界书」或「新建世界书」开始。</p>}
+    {saved && !book && <p className="config-sheet-note">写下人物或地点，聊天提到关键词时可引用。</p>}
     {saved && book && <>
       <div className="config-worldbook-book-tools">
-        <Field label="世界书">
+        {draft.length > 1 && <Field label="世界书">
           <Select value={book.id} disabled={busy} onChange={event => selectCurrentBook(event.target.value)}>
             {draft.map((item, index) => <option key={item.id} value={item.id}>{item.name.trim() || '未命名世界书 ' + (index + 1)}</option>)}
           </Select>
-        </Field>
+        </Field>}
         <Field label="书名" error={fieldError(book.id, null, 'name')}>
-          <Input data-worldbook-name-input="true" value={book.name} maxLength={WORLDBOOK_TITLE_MAX}
+          <Input data-worldbook-name-input="true" placeholder="海边小镇" value={book.name} maxLength={WORLDBOOK_TITLE_MAX}
             disabled={busy} onChange={event => editBookById(book.id, { name: event.target.value })} />
         </Field>
         <div className="config-actions config-toggle-row config-worldbook-book-row">
@@ -623,7 +641,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       <div className="config-worldbook-browser" data-show-entry={(showEntry && !!selectedEntry) || undefined}>
         <section className="config-worldbook-list" aria-label="设定条目">
           <div className="config-worldbook-toolbar">
-            <SearchInput label="筛选条目" placeholder="搜索标题、关键词或正文…" value={entryQuery}
+            {book.entries.length > 0 && <><SearchInput label="筛选条目" placeholder="搜索标题、关键词或正文…" value={entryQuery}
               disabled={busy} onChange={event => {
                 setEntryQuery(event.target.value);
                 setVisibleLimit(VISIBLE_ENTRY_BATCH);
@@ -638,10 +656,10 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               <option value="known">角色知道 ({currentStats.known})</option>
               <option value="author_only">仅作者可见 ({currentStats.authorOnly})</option>
               <option value="disabled">已停用 ({currentStats.disabled})</option>
-            </Select>
-            <Button size="sm" disabled={busy} onClick={event => openNewEntryModal(event.currentTarget)}>新增条目</Button>
+            </Select></>}
+            <Button icon="plus" size="sm" disabled={busy} onClick={event => openNewEntryModal(event.currentTarget)}>新增条目</Button>
           </div>
-          {book.entries.length === 0 ? <p className="config-sheet-note">当前世界书还没有条目。</p>
+          {book.entries.length === 0 ? null
             : filteredEntries.length === 0 ? <p className="config-sheet-note">没有符合当前搜索或筛选条件的条目。</p>
             : <ul className="config-material-list config-worldbook-entries">
               {visibleEntries.map((item, index) => {
@@ -665,7 +683,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               })}
             </ul>}
           {filteredEntries.length > visibleLimit && <Button size="sm" variant="ghost"
-            onClick={() => setVisibleLimit(limit => limit + 100)}>展开其余 {filteredEntries.length - visibleLimit} 条</Button>}
+            onClick={() => setVisibleLimit(limit => limit + 100)}>再显示 {Math.min(100, filteredEntries.length - visibleLimit)} 条</Button>}
         </section>
         {selectedEntry && <section className="config-worldbook-detail" aria-label="条目详情">
           <div ref={backToEntries} className="config-worldbook-detail-back">
@@ -703,7 +721,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       </div>
     </>}
     {footer && count > 0 && createPortal(<RoleSaveActions count={count} pause={pausedWrite} busy={busy}
-      invalid={issues.length > 0 || conflict} error={writeError} onCancel={() => void cancelDraft()}
+      saveLabel="保存世界书" invalid={(showErrors && issues.length > 0) || conflict} error={writeError} onCancel={() => void cancelDraft()}
       onInvalidSubmit={conflict ? undefined : revealFirstIssue} onSave={() => void save()} />, footer)}
     {renderEntryModal()}
     {imageView && <Modal open title={imageView.title} source={imageView.source} onClose={() => setImageView(null)}>

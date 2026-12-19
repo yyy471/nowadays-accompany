@@ -140,6 +140,8 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   waitReason: string | null;
   /** 等待原因来自普通消息还是无用户消息的故事续写。 */
   waitKind: 'message' | 'story' | null;
+  waitChannel?: MessageChannel;
+  phoneRejected?: boolean;
   /** 当前窗口的对话模式；故事续写入口据此显示。 */
   dialogueMode: DialogueMode;
   /** 仅故事模式有效；关闭时不提供空输入续写。 */
@@ -200,6 +202,7 @@ export interface PendingReply {
 }
 
 export interface SessionState {
+  phoneRejected?: boolean;
   phoneBefore?: number | null;
   phoneLoading?: boolean;
   phoneError?: string | null;

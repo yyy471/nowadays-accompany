@@ -37,6 +37,8 @@ type Props = {
   roleId: string;
   active?: boolean;
   serviceRefreshVersion?: number;
+  createdServiceId?: string;
+  onServiceSelected?: () => void;
   serviceEpochs?: Record<string, number>;
   onOpenVoiceSettings?: (target?: { serviceId?: string; createNew?: boolean }) => void;
   onChanged?: () => void;
@@ -48,6 +50,7 @@ export function VoicePanel({
   roleId,
   active,
   serviceRefreshVersion = 0,
+  createdServiceId, onServiceSelected,
   serviceEpochs: _serviceEpochs = {},
   onOpenVoiceSettings,
   onChanged,
@@ -370,6 +373,13 @@ export function VoicePanel({
     setPreviewEmotion(cached?.emotion ?? '');
     setError(''); setNotice('');
   };
+
+  // 新增成功仅选中刚添加的服务，仍由用户确认角色配置。
+  useEffect(() => {
+    if (!editing || !createdServiceId || !services.some(item => item.serviceId === createdServiceId)) return;
+    if (form.serviceId !== createdServiceId) selectService(createdServiceId);
+    onServiceSelected?.();
+  }, [editing, createdServiceId, services, form.serviceId, onServiceSelected]);
 
   const refreshReferences = async (token: number) => {
     const result = await api<{ items: VoiceReferenceItem[] }>(

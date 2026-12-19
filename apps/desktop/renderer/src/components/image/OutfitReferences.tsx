@@ -58,7 +58,7 @@ export function OutfitReferences({ roleId, outfits, guardWrite, guardDelete, onC
     {!outfits.length && <p className="nd-appearance-hint">在「外观」添加服饰后，就可以在这里上传参考图。</p>}
     {outfits.length > 0 && <div className="nd-image-outfits">{outfits.map(outfit => {
       const current = refs.find(item => item.outfitId === outfit.outfitId);
-      return <div key={outfit.outfitId} className="nd-image-outfit-card">
+      return <div key={outfit.outfitId} className="nd-image-outfit-card" data-image-outfit={outfit.outfitId}>
         {current && <div className="nd-image-outfit-thumb"><img src={url(outfit.outfitId) + '?v=' + encodeURIComponent(current.assetId)} alt={outfit.name + '的参考图'} /></div>}
         <div className="nd-image-outfit-body"><Field label={outfit.name + '的参考图'}><Input type="file" accept="image/png,image/jpeg,image/webp" disabled={!!busy} onChange={e => {
           const file = e.target.files?.[0]; e.target.value = ''; if (file) void update(outfit.outfitId, file);

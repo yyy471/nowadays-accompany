@@ -491,7 +491,7 @@ async function run() {
   await connect(ws, { watchDialogs: true });
   await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
 
-  const { openRoleRow, tab, openSheet } = configControls(ev, until);
+  const { openRoleRow, tab, openSheet, expandDisclosure } = configControls(ev, until);
   const actions = sheet + ' .config-sheet-actions';
   const sheetButton = (label) => button(label, sheet);
   const saveButton = (pause = false) => `[...document.querySelectorAll('${actions} button')].find(button=>new RegExp(${JSON.stringify(pause ? '^暂停并保存(?: *[0-9]+)?$' : '^保存(?: *[0-9]+)?$')}).test(button.textContent.trim()))`;
@@ -535,18 +535,18 @@ async function run() {
 
   // === 链路 1：设置导航、两栏收敛、跨页回跳不串 Tab（Bug 1 & Bug 2） ===
   await openSettings();
-  assert.deepEqual(await ev("[...document.querySelectorAll('.config-kind-tabs button')].map(x=>x.textContent)"), ['模型', '语音', '生图']);
+  assert.deepEqual(await ev("[...document.querySelectorAll('.config-kind-tabs button')].map(x=>x.textContent)"), ['对话与通用', '语音', '生图']);
   await clickWhen(button('生图', '.config-kind-tabs'));
   await until(() => ev("document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent==='生图'"));
   await returnRole();
   await tab('模型');
   await openRoleRow('model:chat');
-  await clickWhen(sheetButton('去设置添加 →'), 'unbound model link');
+  assert.equal(await ev("document.querySelector('.config-sheet h3')?.textContent.endsWith('添加模型服务')"), true, '没有模型服务时直达添加');
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'back-to-settings');
-  assert.equal(await ev("document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent"), '模型', '查看对话模型应回到模型分类');
+  assert.equal(await ev("document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent"), '对话与通用', '查看对话模型应回到模型分类');
 
   // 角色直接唤起的新建页取消后会回到原编辑器，先完成这次返回，再单独打开设置。
-  await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='添加模型服务'"), 'new model from role');
+  await until(() => ev("document.querySelector('.config-sheet h3')?.textContent.endsWith('添加模型服务')"), 'new model from role');
   await clickWhen(sheetButton('取消'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && document.querySelector('.config-sheet h3')?.textContent==='编辑对话'"), 'restore chat editor');
   await clickWhen(sheetButton('取消'));
@@ -556,7 +556,7 @@ async function run() {
   assert.equal(await ev("document.querySelector('.config-index')?.innerText.includes('内置 Pi 工程助手')"), false);
   await addService('添加 MCP');
   await returnRole(true);
-  await tab('扩展');
+  await tab('工具与技能');
   await openRoleRow('ext:mcp');
   assert.equal(await ev("document.querySelector('.config-sheet')?.innerText.includes('内置 Pi 工程助手')"), false);
   assert.equal(await ev(`${field('[role=switch][aria-label="为角色开启角色独立浏览器"]')}.getAttribute('aria-checked')`), 'false');
@@ -565,12 +565,12 @@ async function run() {
   assert.equal(await ev("!!document.querySelector('.config-sheet')"), false, '进入扩展管理不得滞留未关闭的添加表单');
 
   // === 链路 2：创建模型 m1/m2 + 列表与测通 + 绑定激活中角色甲/乙 ===
-  await tab('模型');
+  await tab('模型服务');
   await addService('添加模型服务');
-  await setInput(addField(0), '主对话模型');
+  await setInput(field('input[aria-label="模型服务名称"]'), '主对话模型');
   await setInput(field('.config-connection input'), llmA.baseUrl);
   await setInput(field('input[type=password]'), 'key-a');
-  await clickWhen(sheetButton('读取列表'));
+  await clickWhen(sheetButton('获取可用型号'));
   await until(() => llmA.listCalls === 1, 'm1-list');
   await setModel('fake-chat-a');
   await clickWhen(button('测试连接', sheet + ' .config-grp:has(input[role=combobox])'));
@@ -580,7 +580,7 @@ async function run() {
   await waitService('主对话模型');
 
   await addService('添加模型服务');
-  await setInput(addField(0), '次模型');
+  await setInput(field('input[aria-label="模型服务名称"]'), '次模型');
   await setInput(field('.config-connection input'), llmB.baseUrl);
   await setInput(field('input[type=password]'), 'key-b');
   await clickWhen(sheetButton('添加'));
@@ -592,15 +592,16 @@ async function run() {
   await tab('工程');
   // 工程分区在 document.hidden 时跳过所有读取；读取前先断言测试页确实处于前台可见状态。
   assert.equal(await ev("document.visibilityState === 'visible' && !document.hidden"), true, '工程读取前测试页应处于前台可见状态');
-  await until(() => ev("document.querySelector('.engineering-settings')?.innerText.includes('尚未添加工程模型')"), '工程初始为空池');
+  await until(() => ev("!!document.querySelector('.engineering-empty')"), '工程初始为空池');
+  assert.equal(await ev("!!document.querySelector('.engineering-column [value=priority]')"), false, '空池隐藏调度模式');
   assert.equal(await ev("document.querySelector('.config-book').dataset.layout"), 'wide');
-  await openSheet(button('添加成员', '.engineering-settings'), '添加工程模型');
+  await openSheet(button('添加工程模型', '.engineering-settings'), '添加工程模型');
   await setSelect(field('select'), m2.resourceId);
   await setInput(field('input'), 'fake-engineering');
   // 让下一次分区轮询带回不同摘要，确认纸笺不会丢失用户已填的型号。
   const priorEngineering = await request(engineering);
   await request(engineering, { ...jsonReq({ mode: 'round_robin', expectedRevision: priorEngineering.revision }), method: 'PUT' });
-  await until(() => ev("document.querySelector('.engineering-settings select')?.value==='round_robin'"), '纸笺打开期间同步调度模式');
+  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('采用最新名单')"), '纸笺打开期间同步调度变更');
   assert.equal(await ev(`${field('input')}.value`), 'fake-engineering');
   await clickWhen(sheetButton('采用最新名单'));
   assert.equal((await request(engineering)).members.length, 0, '核对新版本不会自动提交草稿');
@@ -608,8 +609,17 @@ async function run() {
   await clickWhen(sheetButton('添加'));
   await until(async () => (await request(engineering)).members[0]?.modelName === 'fake-engineering', '工程成员已保存');
   await until(() => ev("!document.querySelector('.config-sheet')"), '工程纸笺关闭');
-  await setSelect(element('.engineering-settings select'), 'priority');
+  assert.equal(await ev("!!document.querySelector('.engineering-column [value=priority]')"), false, '单模型无需调度');
+  await openSheet(button('添加工程模型', '.engineering-settings'), '添加工程模型');
+  await setSelect(field('select'), m1.resourceId);
+  await setInput(field('input'), 'fake-engineering-backup');
+  await clickWhen(sheetButton('添加'));
+  const schedule = element('.engineering-column select:has(option[value=priority])');
+  await until(() => ev(`${schedule}?.value === 'round_robin'`), '两个可用模型展示调度策略');
+  await setSelect(schedule, 'priority');
   await until(async () => (await request(engineering)).mode === 'priority', '优先级降级已保存');
+  await clickWhen(element('.engineering-settings [aria-label="移除 主对话模型 · fake-engineering-backup"]'));
+  await until(async () => (await request(engineering)).members.length === 1, '移除备用模型');
   await clickWhen(element('.engineering-settings [aria-label="移除 次模型 · fake-engineering"]'));
   await until(async () => (await request(engineering)).members.length === 0, '工程成员移除');
 
@@ -622,11 +632,11 @@ async function run() {
   await bindModel(roleA.roleId, m1.resourceId, 'fake-chat-a', false);
 
   await openSettings();
-  await tab('角色');
+  await tab('角色管理');
   // 甲首次绑定对话模型时默认勾选「保存并立即启用角色」，保存后已自动进入 active。
   await until(async () => (await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state === 'active', 'auto-enabled-a-after-bind');
   await until(() => ev(`${poster('甲角色')}?.dataset.state==='active' && ${poster('乙角色')}?.innerText.includes('恢复活动')`), 'status-wall-auto-enabled-a');
-  await clickWhen(`${poster('乙角色')}.querySelector('button')`);
+  await clickWhen(`${poster('乙角色')}.querySelector('.config-status-actions button')`);
   await until(async () => (await request(`/v1/roles/${roleB.roleId}/activity`)).activity.state === 'active', 'resume-b-wall');
   await clickWhen(element('button[aria-label="乙角色的角色配置"]'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && document.querySelector('.config-footer-ident strong')?.textContent==='乙角色'"), 'jump-b-from-wall');
@@ -671,7 +681,8 @@ async function run() {
   await clickWhen(sheetButton('添加'));
   await waitService('文件工具');
   const extension = (await request('/v1/resources')).items.find(item => item.name === '文件工具');
-  await clickWhen(button('去角色配置启用', '.config-prose:not([hidden])'));
+  await setSelect(element('.config-prose:not([hidden]) select[aria-label="配置对象"]'), roleA.roleId);
+  await clickWhen(button('为甲角色设置工具', '.config-prose:not([hidden])'));
   await until(() => ev("document.querySelector('.config-toggle-row[data-located]')?.innerText.includes('文件工具')"), '导入资源定位');
   assert.equal(await ev(`${field('[role=switch][aria-label="为角色开启文件工具"]')}.getAttribute('aria-checked')`), 'false');
   await clickWhen(field('[role=switch][aria-label="为角色开启文件工具"]'));
@@ -724,7 +735,7 @@ async function run() {
   const openVoice = () => openRoleRow('media:voice');
   const imageSettings = label => clickWhen(button(label, image));
   const imageButton = label => button(label, image);
-  const mediaSave = `[...document.querySelectorAll('${actions} button')].find(button=>/^(?:暂停并|重试)?保存(?: *[0-9]+)?$/.test(button.textContent.trim()))`;
+  const mediaSave = `[...document.querySelectorAll('${actions} button')].find(button=>/^(?:暂停并|重试)?保存(?:并启用语音)?(?: *[0-9]+)?$/.test(button.textContent.trim()))`;
   const clickImageSave = () => clickWhen(mediaSave, 'image save');
   const clickVoiceSave = () => clickWhen(mediaSave, 'voice save');
   const imageNotice = text => until(() => ev(`document.querySelector('.config-sheet')?.innerText.includes(${JSON.stringify(text)})`), text);
@@ -734,13 +745,13 @@ async function run() {
   await tab('模型');
   await openImage();
   assert.equal(await ev(`!!${button('新建服务', image)} || !!${element(image + ' .nd-image-new-service')}`), false, '角色生图纸笺不得有重复的新建入口');
-  await imageSettings('去设置添加 →');
-  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && document.querySelector('.config-sheet h3')?.textContent==='添加生图服务'"), 'auto-open-new-image-service');
+  await imageSettings('添加生图服务');
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && document.querySelector('.config-sheet h3')?.textContent.endsWith('添加生图服务')"), 'auto-open-new-image-service');
 
   await setInput(addField(0), '主生图');
   await setInput(addField(1), comfyA.baseUrl);
   await setInput(field('input[type=password]'), 'img-secret-a');
-  await clickWhen(element('.config-sheet .ui-disclosure-trigger'), '展开内置模板型号');
+  await clickWhen(sheetButton('内置 MOSS-Image 模板'), '展开内置模板型号');
   await clickWhen(sheetButton('读取模型列表'));
   await imageNotice('已读取 2 个模型');
   await untilModelOptions(sheet, 2, 'comfy-a-two-options');
@@ -800,6 +811,7 @@ async function run() {
   await imageNotice('已确认模型「sd_xl_base_1.0.safetensors」');
   await pickModelOption('.config-sheet .nd-image', 'moss-image-base.safetensors', 'reopen-image-options');
   await until(() => ev("document.querySelector('.config-sheet .nd-image input[role=combobox]')?.value==='moss-image-base.safetensors'"), 'pick-first-image-model');
+  await expandDisclosure('画面描述', sheet);
   const llmBCallsBeforeAnchor = llmB.chatCalls.length;
   await clickWhen("document.querySelector('.config-sheet .nd-image button[aria-label=\"用对话模型生成基础锚点提示词\"]')");
   await until(() => llmB.chatCalls.length > llmBCallsBeforeAnchor && ev("document.querySelector('.config-sheet .nd-image textarea[aria-label=\"基础锚点提示词\"]')?.value==='黑长直，深棕瞳，日系厚涂质感'"), 'chat-model-base-anchor-1');
@@ -824,6 +836,7 @@ async function run() {
   await imageSaved(roleA.roleId, img1.serviceId);
   assert.equal((await request(`/v1/roles/${roleA.roleId}/scene-image`)).settings.negativePrompt, 'extra fingers, motion blur');
   await openImage();
+  await expandDisclosure('画面描述', sheet);
   await clickWhen(imageButton('恢复默认负向提示词'));
   await until(() => ev(`${roleNegative}?.value===${JSON.stringify(beforeSceneSave.defaultNegativePrompt)}`), 'negative-default-restored');
   await clickImageSave();
@@ -845,6 +858,9 @@ async function run() {
 
   // 292-R05 / 292-R06 跨页生图与在途编辑恢复回归验证：
   // 0) 出图期间修改测试画面描述、测试服饰或基础草稿参数：旧响应不得写回样图，同时「测试生图」按钮立即/可用最新草稿重测（283 §28）。
+  await expandDisclosure('画面描述', sheet);
+  await until(() => ev("document.querySelector('.config-sheet .nd-image-preview')?.textContent.includes('试生图参考服饰')"), '配置服务后显示试生图参考服饰');
+  assert.equal(await ev("document.querySelector('.config-sheet .nd-image-preview').textContent.includes('带哪套服饰')"), false);
   const previewButton = element('.config-sheet .nd-image-preview-controls .nd-image-actions > button:first-child');
   const previewPending = `${previewButton}?.matches('[aria-busy=true][aria-disabled=true]:enabled') && ${previewButton}.textContent.includes('正在出图')`;
   const previewReady = `${previewButton}?.matches(':enabled:not([aria-busy=true], [aria-disabled=true])') && ${previewButton}.textContent.trim() === '测试生图'`;
@@ -938,6 +954,7 @@ async function run() {
   const option = field(`option[value="${img2.serviceId}"]`);
   assert.equal(await ev(`${option}?.disabled`), true, '全局停用的服务不能新选用');
   assert.match(await ev(`${option}?.textContent`), /已全局停用，不能选用/);
+  await expandDisclosure('高级 · 尺寸与采样', sheet);
   await setInput(field('.nd-image-grid input[type=number]'), '896');
   await clickImageSave();
   await until(async () => {
@@ -948,7 +965,7 @@ async function run() {
 
   // 3) 恢复服务，再发起在途出图并离开纸笺。关闭后的晚到结果和改连接前的候选都不能显示。
   await openImage();
-  await imageSettings('在设置中管理 →');
+  await imageSettings('去启用「备用生图」');
   await waitService('备用生图');
   await clickWhen(image2Switch, 'img2-enable-btn');
   await until(async () => (await request('/v1/image-services')).items.find(service => service.serviceId === img2.serviceId)?.enabled === true, 'img2-reenabled');
@@ -988,11 +1005,11 @@ async function run() {
   await waitService('备用生图');
   const deleteImage2 = button('删除生图服务…');
   await until(() => ev(`${deleteImage2}?.disabled`), 'active dependency blocks image deletion');
-  await tab('角色');
-  await clickWhen(`${poster('乙角色')}.querySelector('button')`);
+  await tab('角色管理');
+  await clickWhen(`${poster('乙角色')}.querySelector('.config-status-actions button')`);
   await until(async () => (await request(`/v1/roles/${roleB.roleId}/activity`)).activity.state === 'stopped', 'stop dependent role');
   slowProbe.release();
-  await tab('模型');
+  await tab('模型服务');
   await clickWhen(button('生图', '.config-kind-tabs'));
   await selectService('备用生图');
   await clickWhen(deleteImage2);
@@ -1003,6 +1020,7 @@ async function run() {
   await returnRole();
   await openImage();
   await imageNotice('当前所选生图服务已不存在');
+  await expandDisclosure('画面描述', sheet);
   assert.equal(await ev(`document.querySelectorAll('${image} .ui-combobox-options [role=option]').length`), 0);
   assert.equal(await ev(`!!${field('.nd-image-figure')}`), false);
   assert.equal(await ev(`${field('textarea[aria-label="基础锚点提示词"]')}?.value`), '银灰挑染，冷静眼神');
@@ -1015,8 +1033,8 @@ async function run() {
   await clickImageSave();
   await imageSaved(roleB.roleId, img1.serviceId);
   await openSettings();
-  await tab('角色');
-  await clickWhen(`${poster('乙角色')}.querySelector('button')`);
+  await tab('角色管理');
+  await clickWhen(`${poster('乙角色')}.querySelector('.config-status-actions button')`);
   await until(bothActive, 'resume rebound role B');
   await returnRole();
   await tab('模型');
@@ -1025,8 +1043,8 @@ async function run() {
   await pickRole("甲角色");
   await until(() => ev("document.querySelector('.config-footer-ident strong')?.textContent==='甲角色'"), 'switch-to-a-for-voice');
   await openVoice();
-  await clickWhen(button('去设置添加 →', voice));
-  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent==='语音' && document.querySelector('.config-sheet h3')?.textContent==='添加语音服务'"), 'open-add-voice-service');
+  await clickWhen(button('添加语音服务', voice));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent==='语音' && document.querySelector('.config-sheet h3')?.textContent.endsWith('添加语音服务')"), 'open-add-voice-service');
   await setInput(field('input[aria-label="语音服务名称"]'), '主本地语音');
   await setInput(field('input[aria-label="语音服务地址"]'), tts.baseUrl);
   await clickWhen(sheetButton('测试连接'));
@@ -1113,10 +1131,7 @@ async function run() {
   })()`), false, 'T37 放弃最后一份用户草稿后无需拦截离开');
   await clickWhen("[...document.querySelectorAll('.ui-dock-item')].find(button=>button.textContent.includes('对话'))");
   assert.deepEqual(errors, [], '离开配置页进入对话时没有本机确认或渲染异常');
-  await clickWhen(element('.dialogue-role-switch button'));
-  await clickWhen("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(button=>button.textContent.includes('甲角色'))");
-  await until(() => ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('甲角色')"), 'dialogue uses A');
-
+  await require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '甲角色');
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='conversation' && document.querySelector('.dialogue-connection')?.dataset.state==='open'"), 'dialogue-open');
   await shot('dialogue-ready.png');
 

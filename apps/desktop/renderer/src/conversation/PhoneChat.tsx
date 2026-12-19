@@ -8,7 +8,20 @@ import type { MessageAttachmentView, MessageReferenceInput } from './api-types';
 import { dateLabel, dayKey, type PerfRow } from './history';
 import { MessageAttachments } from './MessageAttachments';
 
+export interface PhoneMemory {
+  draft: string;
+  attachments: MessageAttachmentView[];
+  quoted: { reference: MessageReferenceInput; label: string } | null;
+  query: string;
+  scrollPosition: number | null;
+  anchor?: string;
+  discard: () => void;
+}
+
 interface PhoneChatProps {
+  recovery?: React.ReactNode;
+  initial?: PhoneMemory;
+  capture?: React.RefObject<(() => PhoneMemory) | null>;
   open: boolean;
   roleId: string;
   roleName: string;
@@ -34,33 +47,61 @@ function discard(roleId: string, id: string) {
   void api(`/v1/roles/${encodeURIComponent(roleId)}/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
 }
 
-export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
-  const [draft, setDraft] = useState('');
-  const [attachments, setAttachments] = useState<MessageAttachmentView[]>([]);
-  const [quoted, setQuoted] = useState<{ reference: MessageReferenceInput; label: string } | null>(null);
+export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, rows, pending, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
+  const [draft, setDraft] = useState(initial?.draft ?? '');
+  const [attachments, setAttachments] = useState<MessageAttachmentView[]>(initial?.attachments ?? []);
+  const [quoted, setQuoted] = useState<PhoneMemory['quoted']>(initial?.quoted ?? null);
   const composing = useRef(false);
   const uploadingNow = useRef(false);
   useEffect(() => { if (!open) composing.current = false; }, [open]);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initial?.query ?? '');
   const [previousQuery, setPreviousQuery] = useState('');
   const search = useRef<HTMLInputElement>(null);
   const editQuery = (value: string) => { setQuery(value); setPreviousQuery(''); };
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [submission, setSubmission] = useState(false);
-  const staged = useRef(new Set<string>());
+  const staged = useRef(new Set(initial?.attachments.map(file => file.attachmentId)));
+  const suspended = useRef(false);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     const ids = staged.current;
     return () => {
       mounted.current = false;
+      if (suspended.current) return;
       for (const id of ids) discard(roleId, id);
       ids.clear();
     };
   }, [roleId]);
-  const scrollPosition = useRef<number | null>(null);
+  const scrollPosition = useRef<number | null>(initial?.scrollPosition ?? null);
+  const olderAnchor = useRef<number | null>(null);
   const [log, setLog] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!capture) return;
+    capture.current = () => {
+      suspended.current = true;
+      const top = log?.getBoundingClientRect().top ?? 0;
+      const first = log && scrollPosition.current !== null
+        ? [...log.querySelectorAll('article[id]')].find(node => node.getBoundingClientRect().bottom >= top) : null;
+      return { draft, query, quoted, attachments, scrollPosition: scrollPosition.current,
+        anchor: first?.id.slice('phone-message-'.length),
+        discard: () => { for (const file of attachments) discard(roleId, file.attachmentId); } };
+    };
+    return () => { capture.current = null; };
+  }, [capture, draft, attachments, quoted, query, log, roleId]);
+
+  function loadEarlier() {
+    if (!log || !hasOlder || loadingOlder || olderAnchor.current !== null) return;
+    olderAnchor.current = log.scrollHeight - log.scrollTop;
+    onOlder();
+  }
+  useLayoutEffect(() => {
+    if (!loadingOlder && log && olderAnchor.current !== null) {
+      log.scrollTop = log.scrollHeight - olderAnchor.current;
+      olderAnchor.current = null;
+    }
+  }, [loadingOlder, log, rows]);
   const picker = useRef<HTMLInputElement>(null);
   const latest = rows.at(-1)?.messageId;
   const matchingRows = targetMessageId === null && query.trim() ? rows.filter(row => row.text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
@@ -159,9 +200,10 @@ export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOl
     {query.trim() && <span className="dialogue-phone-scope">仅搜索已加载的短信及附件名称</span>}
     <div ref={setLog} className="dialogue-phone-log" role="log" aria-label="短信消息" onScroll={event => {
       const list = event.currentTarget;
+      if (list.scrollTop <= 24 && !replyError && !query.trim()) loadEarlier();
       scrollPosition.current = list.scrollHeight - list.clientHeight - list.scrollTop < 24 ? null : list.scrollTop;
     }}>
-      {hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={onOlder}>{loadingOlder ? '正在读取…' : '读取更早短信'}</Button>}
+      {hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={loadEarlier}>{loadingOlder ? '正在读取…' : replyError ? '重试读取' : query.trim() ? '继续查找更早短信' : '读取更早短信'}</Button>}
       {matchingRows.length === 0 && !loadingOlder && !pending && <div className="dialogue-phone-note dialogue-phone-welcome">
         <Icon name={query.trim() ? 'search' : 'phone'} size={24}/>
         <strong>{query.trim() ? '没有匹配的短信。' : '还没有短信。'}</strong>
@@ -195,7 +237,7 @@ export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOl
       })}
       {liveText ? <article className="dialogue-phone-message"><div className="dialogue-phone-content dialogue-phone-text">{liveText}</div></article>
         : pending && <span className="dialogue-phone-note" role="status">正在等待短信回复…</span>}
-      {failed && <Button variant="default" onClick={onRetry}>重试短信回复</Button>}
+      {failed && !recovery && <Button variant="default" onClick={onRetry}>重试短信回复</Button>}
     </div>
     <form className="dialogue-phone-compose"
       onDragOver={event => {
@@ -237,6 +279,7 @@ export function PhoneChat({ open, roleId, roleName, rows, pending, failed, hasOl
           setSubmission(true);
         } else setError('当前无法发送短信，草稿已保留。');
       }}>
+      {!submission && !uploading && recovery}
       {quoted && <div className="dialogue-phone-quote"><span>{quoted.label}</span><IconButton icon="close" disabled={submission} onClick={() => setQuoted(null)} label="取消引用" /></div>}
       {!!attachments.length && <ul>{attachments.map(item => <li key={item.attachmentId}>
         {item.kind === 'image' && <img src={attachmentUrl(roleId, item.attachmentId)} alt={item.fileName} draggable={false}/>}

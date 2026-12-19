@@ -98,11 +98,11 @@ export function WorkspaceNotesPanel({ roleId, active }: Props) {
 
   const listFeedback = noteListFeedback(listLoading, items.length, truncated);
 
-  return <Disclosure title="书案笔记（工作空间）" open={open} onOpenChange={setOpen}>
+  return <Disclosure title="角色笔记" description="查看角色在工作空间写下的 Markdown 文件" open={open} onOpenChange={setOpen}>
     <div className="workspace-notes">
       <div className="workspace-notes-tools">
-        <Button size="sm" variant="ghost" icon="refresh" busy={listLoading} disabled={!active} onClick={() => setRevision(value => value + 1)}>刷新</Button>
-        {window.nowadaysDesk?.openRoleWorkspace && <Button size="sm" variant="ghost" icon="folder" onClick={() => void openDirectory()}>在资源管理器中打开目录</Button>}
+        <Button size="sm" variant="ghost" icon="refresh" busy={listLoading} disabled={!active} onClick={() => setRevision(value => value + 1)}>{listError ? '重试' : '刷新'}</Button>
+        {window.nowadaysDesk?.openRoleWorkspace && <Button size="sm" variant="ghost" icon="folder" onClick={() => void openDirectory()}>打开文件夹</Button>}
         {directoryNotice && <p className="workspace-notes-notice" role="status">{directoryNotice}</p>}
       </div>
       {listError && <p className="workspace-notes-error" role="alert">{listError}</p>}

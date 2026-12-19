@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AccountsResponse } from '../types';
 import { api } from '../api';
-import { Button, Disclosure, ErrorNote, Icon, LoadingNote } from '../ui';
+import { Button, ErrorNote, Icon, IconButton, LoadingNote } from '../ui';
 import { HomeScene } from '../components/home/HomeScene';
 import { HomeRoleName } from '../components/home/HomeRoleName';
 import { deriveOnboardingState, modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
@@ -9,13 +9,8 @@ import { errorText } from '../lib/error-text';
 import { useThemePreset } from '../ui/presets';
 import { useRoleActivity, type RoleActivityView } from '../activity/role-activity';
 
-const ONBOARDING_COLLAPSED_KEY = 'nowadays-home-onboarding-collapsed';
-
-function readOnboardingCollapsed(): boolean {
-  try { return window.localStorage.getItem(ONBOARDING_COLLAPSED_KEY) !== '0'; } catch { return true; }
-}
-
 function activityText(activity: RoleActivityView): string {
+  if (activity.initStatus === 'failed') return '初始化失败';
   if (activity.state === 'stopping') return '正在收尾';
   if (activity.state === 'stopped') return '已停止';
   return '活动中';
@@ -34,7 +29,9 @@ export interface HomePageProps {
   onRetry: () => Promise<void>;
   onGoWorkbench: () => void;
   onCreateRole?: () => void;
-  onOpenModelSettings?: () => void;
+  onOpenModelSettings?: (id: string) => void;
+  onOpenStatus?: () => void;
+  onOpenRooms?: () => void;
   onConfigureRoleModel?: () => void;
   onStartConversation?: () => void;
   onSwitchRole?: () => void;
@@ -55,6 +52,8 @@ export function HomePage({
   onGoWorkbench,
   onCreateRole,
   onOpenModelSettings,
+  onOpenStatus,
+  onOpenRooms,
   onConfigureRoleModel,
   onStartConversation,
   onSwitchRole,
@@ -65,9 +64,6 @@ export function HomePage({
   const accountCount = accounts?.accounts.length ?? 0;
   const roleName = account?.nickname?.trim() || '未命名角色';
   const [setup, setSetup] = useState<(ReturnType<typeof modelSetup> & { scope: string }) | null>(null);
-  const letter = useRef<HTMLElement>(null);
-  const guideHadFocus = useRef(false);
-  const [onboardingCollapsed, setOnboardingCollapsed] = useState(readOnboardingCollapsed);
   const [onboardingResuming, setOnboardingResuming] = useState(false);
   const [onboardingError, setOnboardingError] = useState('');
   // 角色活动快照由 App 层的 RoleActivityProvider 统一维护；首页只订阅，不重复读取。
@@ -96,21 +92,21 @@ export function HomePage({
   const onboarding = setup?.scope === onboardingScope ? deriveOnboardingState({
     ...setup,
     hasRole: Boolean(account),
-    roleId: selectedAccountId,
+    stopping: onboardingActivity?.state === 'stopping',
     roleActive: onboardingActivity?.state === 'active' && onboardingActivity.initStatus !== 'failed',
     roleStopped: onboardingActivity?.state === 'stopped' && onboardingActivity.initStatus !== 'failed',
   }) : null;
-  const showOnboarding = !!onboarding && onboarding.visible && !loading && !error;
-  useLayoutEffect(() => {
-    // 恢复活动会卸载整段引导，只在焦点仍在引导里时交给主入口。
-    if (!showOnboarding && guideHadFocus.current) {
-      guideHadFocus.current = false;
-      letter.current?.querySelector<HTMLButtonElement>('.home-letter-primary')?.focus({ preventScroll: true });
+  const action = !loading && !error ? onboarding?.action : undefined;
+  const hasSetupAction = action && action !== 'chat';
+  const start = () => {
+    switch (action) {
+      case 'resume': void resumeOnboardingRole(); break;
+      case 'configure': onConfigureRoleModel?.(); break;
+      case 'enable': if (setup?.disabledServiceId) onOpenModelSettings?.(setup.disabledServiceId); break;
+      case 'status': onOpenStatus?.(); break;
+      case 'wait': break;
+      default: onStartConversation?.();
     }
-  }, [showOnboarding]);
-  const setGuideOpen = (open: boolean) => {
-    setOnboardingCollapsed(!open);
-    try { window.localStorage.setItem(ONBOARDING_COLLAPSED_KEY, open ? '0' : '1'); } catch { /* 本机偏好不可写时仅保留本次状态。 */ }
   };
   // 复用原活动接口与守卫：先确认未在活动，再恢复并写回共享快照。
   const resumeOnboardingRole = async () => {
@@ -120,7 +116,7 @@ export function HomePage({
     try {
       const roleUrl = `/v1/roles/${encodeURIComponent(selectedAccountId)}`;
       const before = await api<{ activity: { state: string } }>(`${roleUrl}/activity`);
-      if (before.activity.state !== 'active') {
+      if (before.activity.state === 'stopped') {
         const result = await api<{ activity: RoleActivityView }>(`${roleUrl}/activity/resume`, { method: 'POST' });
         applyActivity(result.activity);
       } else {
@@ -138,8 +134,8 @@ export function HomePage({
       <HomeScene key={selectedAccountId} outfitHomeUrl={appearanceLoading ? null : outfitHomeUrl} onConfigureAppearance={onConfigureAppearance} locked={locked}
         ready={!!account && !loading && !appearanceLoading && !error} />
       <div className="home-copy">
-        <h1 className="nd-visually-hidden">书房</h1>
-        <section ref={letter} className="home-letter" aria-label="当前角色">
+        <h1 className="nd-visually-hidden">桌面</h1>
+        <section className="home-letter" aria-label="当前角色">
           {/* 读取中、离线错误与角色资料共用同一状态位：离线只保留一条带重试的提示，避免重复展示。 */}
           <div className="home-state" data-state={error ? 'error' : !accounts && loading ? 'loading' : account ? 'ready' : 'empty'}>
             {error ? <ErrorNote busy={retrying} message={accounts?.accounts.length ? '角色资料暂时无法更新，仍显示上次的内容。' : '暂时无法读取角色资料。'} onRetry={() => { void onRetry(); }} /> : null}
@@ -150,17 +146,24 @@ export function HomePage({
           {account && onboardingActivity ? <p className="home-activity-pill" data-activity={onboardingActivity.state}>
             <i aria-hidden="true" />
             <span>{activityText(onboardingActivity)}</span>
-            {showOnboarding && onboarding.configurationHint && <span className="home-setup-hint">{onboarding.configurationHint}</span>}
+            {hasSetupAction && onStartConversation && <Button size="sm" variant="ghost" icon="history" className="home-history" disabled={locked} onClick={onStartConversation}>查看历史</Button>}
           </p> : null}
           <div className="home-primary-actions">
             {account && onStartConversation ? (
               <>
-                <Button variant="entry" icon="messages" className="home-letter-primary" onClick={onStartConversation} disabled={locked}>{onboarding?.conversationLabel ?? '进入对话'}</Button>
+                <div className="home-chat-actions">
+                  <Button variant="entry" icon={action === 'resume' ? 'play' : hasSetupAction ? 'settings' : 'messages'}
+                    className="home-letter-primary" onClick={start} busy={onboardingResuming} disabled={locked || action === 'wait'}>
+                    {action ? onboarding?.label : '进入对话'}
+                  </Button>
+                  {onOpenRooms && <IconButton icon="accounts" label="群聊" className="home-rooms" disabled={locked} onClick={onOpenRooms}/>}
+                </div>
+                {onboardingError && <p className="home-onboarding-error" role="alert">{onboardingError}</p>}
                 <div className="home-link-row">
                   <Button variant="ghost" icon="notebook" className="home-letter-link" onClick={onGoWorkbench} disabled={locked}>查看关系<Icon name="chev-right" size={14} /></Button>
                   {showSwitchRole ? (
-                    <Button variant="ghost" icon="accounts" className="home-letter-link home-switch-role" onClick={onSwitchRole} disabled={locked}
-                      title={accountCount > 1 ? `共 ${accountCount} 位角色，回到选角书架` : '回到选角书架'}>切换角色<Icon name="chev-right" size={14} /></Button>
+                    <Button variant="ghost" icon="person" className="home-letter-link home-switch-role" onClick={onSwitchRole} disabled={locked}
+                      title={accountCount > 1 ? `共 ${accountCount} 位角色，回到选角书架` : '回到选角书架'}>{accountCount > 1 ? '切换角色' : '选择角色'}<Icon name="chev-right" size={14} /></Button>
                   ) : null}
                 </div>
               </>
@@ -176,32 +179,6 @@ export function HomePage({
             )}
           </div>
         </section>
-        {showOnboarding && <div className="home-onboarding"
-          onFocusCapture={() => { guideHadFocus.current = true; }}
-          onBlur={event => {
-            if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) guideHadFocus.current = false;
-          }}>
-          <Disclosure title="起手三步" description={`${onboarding.completedCount}/${onboarding.totalCount}　下一步　${onboarding.nextStep}`}
-            open={!onboardingCollapsed} onOpenChange={setGuideOpen} reserveSpace>
-            {onboardingError && <p className="home-onboarding-error" role="alert">{onboardingError}</p>}
-            <ol className="home-onboarding-steps">
-              {onboarding.steps.map(step => {
-                const action = step.recovery ? () => { void resumeOnboardingRole(); }
-                  : step.id === 'model-service' ? onOpenModelSettings
-                  : step.id === 'role-binding' ? (account ? onConfigureRoleModel : onCreateRole)
-                  : onStartConversation;
-                return <li key={step.id} className="home-onboarding-step" data-done={step.done ? 'true' : undefined} data-current={step.current ? 'true' : undefined}>
-                  <span className="home-onboarding-badge" aria-hidden="true">{step.done ? '✓' : step.index}</span>
-                  <div className="home-onboarding-copy">
-                    <strong title={step.title}>{step.title}</strong>
-                    <span className="home-onboarding-detail">{step.detail}</span>
-                  </div>
-                  <Button size="sm" variant={step.current ? 'primary' : 'default'} busy={step.recovery && onboardingResuming} disabled={locked || step.disabled} onClick={() => action?.()}>{step.actionLabel}</Button>
-                </li>;
-              })}
-            </ol>
-          </Disclosure>
-        </div>}
       </div>
     </section>
   </div>;

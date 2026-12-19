@@ -6,15 +6,16 @@ import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
 import type { Outfit, RoleDetail } from '../../../types';
-import { Button, ControlButton, Checkbox, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionPx, readMotionTime, readMotionValue } from '../../../ui';
+import { Button, ControlButton, Checkbox, Disclosure, Field, Icon, Input, Select, StatusDot, Switch, Textarea, announceLive, readMotionPx, readMotionTime, readMotionValue } from '../../../ui';
 import { AppearancePanel } from '../../appearance/AppearancePanel';
-import type { RoleSource } from '../RoleImportSource';
+import { RoleSourceButton, type RoleSource } from '../RoleImportSource';
 import { RoleCardImportModal } from '../RoleCardImportModal';
-import { useSheet } from '../sheet/sheet-context';
+import { useSheet, type SheetState } from '../sheet/sheet-context';
 import { useWrite } from '../write-runner';
 import { RoleSheetHost } from './RoleSheetHost';
 import { DialoguePresetPanel } from './DialoguePresetPanel';
 import {
+  nextStageSummary,
   normalizeStageCardSetForSave,
   readStageCardSetClient,
   StageCardEditorSection,
@@ -53,20 +54,37 @@ import {
   type SettingsSection,
 } from '../settings-shared';
 
-export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleCount: number; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
+export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetails, editorRequest, onEditorHandled, roleId, roleCount, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { resourcesReady?: boolean; onOpenChat?: () => void; openPresetDetails?: boolean; editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleCount: number; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
 
   const write = useWrite();
   const sheetApi = useSheet();
-  // 扩展与自主额度都按「一行 = 一张紧凑纸笺」打开（规范 §二.3 点击映射）。
+  // 工具与技能沿用紧凑纸笺。
   const openExtension = (kind: 'mcp' | 'skill', trigger: HTMLElement) => sheetApi.open({ id: `ext:${kind}`, title: kind === 'mcp' ? 'MCP' : 'Skill', shape: 'compact', anchor: trigger.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger });
-  const openQuota = (anchor: HTMLElement) => sheetApi.open({ id: 'quota', title: '自主额度 · 每日额度', shape: 'compact', anchor: anchor.closest<HTMLElement>('.config-sum') ?? anchor, focusReturn: anchor });
   // 对话：值与协议 → 紧凑「服务」，整行 / 编辑 → 完整；记忆：整行 → 紧凑整份（规范 §二.3）。
-  const openChat = (group?: '服务' | '连接测试', anchor?: HTMLElement) => sheetApi.open({
-    id: group === undefined ? 'model:chat' : `model:chat:${group === '服务' ? 'service' : 'test'}`,
-    title: group === undefined ? '编辑对话' : `对话 · ${group}`,
-    shape: group === undefined ? 'full' : 'compact',
-    ...(group === undefined ? { focusReturn: anchor } : { group, anchor: anchor?.closest<HTMLElement>('.config-sum') ?? null, focusReturn: anchor ?? null }),
-  });
+  const openChat = (group?: '服务' | '连接测试', anchor?: HTMLElement, returning = false) => {
+    if (!resourcesReady || resourceError) return;
+    if (!returning) {
+      const models = resources.filter(item => item.kind === 'model');
+      if (!models.length) {
+        onOpenSettings('model', { modelKind: 'model', newModel: true, editor: 'chat' });
+        return;
+      }
+      const available = models.filter(item => item.enabled);
+      if (!modelDraft.chatResource && !savedChat && available.length === 1) {
+        const [service] = available;
+        const modelName = savedModelNameOf(service);
+        setChatSuggestion({ resourceId: service.resourceId, modelName });
+        setModelDraft(previous => ({ ...previous, chatResource: service.resourceId, chatModel: modelName }));
+      }
+    }
+    sheetApi.open({
+      id: group === undefined ? 'model:chat' : `model:chat:${group === '服务' ? 'service' : 'test'}`,
+      title: group === undefined ? '编辑对话' : `对话 · ${group}`,
+      shape: group === undefined ? 'full' : 'compact',
+      focusReturn: anchor,
+      ...(group ? { group, anchor: anchor?.closest<HTMLElement>('.config-sum') ?? null } : {}),
+    });
+  };
   const openMemory = (anchor?: HTMLElement) => sheetApi.open({ id: 'model:memory', title: '记忆整理', shape: 'compact', anchor: anchor?.closest<HTMLElement>('.config-sum') ?? anchor, focusReturn: anchor });
   const [voiceDraft, setVoiceDraft] = useState<ConfigDraftState | null>(null);
   const [imageDraft, setImageDraft] = useState<ConfigDraftState | null>(null);
@@ -74,6 +92,10 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
   const [presetDraft, setPresetDraft] = useState<ConfigDraftState | null>(null);
   const [voiceSummary, setVoiceSummary] = useState<MediaSummaryStatus>();
   const [imageSummary, setImageSummary] = useState<MediaSummaryStatus>();
+  // 衣柜和模型共用一张纸笺，暂存入口，原服饰表单仍由衣柜持有。
+  const [outfitOrigin, setOutfitOrigin] = useState<{ sheet: SheetState; dirty: boolean; token: number; name: string } | null>(null);
+  const [createdService, setCreatedService] = useState<{ target: 'image' | 'voice'; id: string } | null>(null);
+  const clearCreatedService = useCallback(() => setCreatedService(null), []);
 
   const clearPreview = useRef(onClearPreview);
   clearPreview.current = onClearPreview;
@@ -105,6 +127,8 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
   const [bindingNotice, setBindingNotice] = useState('');
   const bindingLock = useRef(false);
   const syncedRemovals = useRef('');
+  // 唯一可用服务只是建议，直接关闭无需放弃确认。只有主动保存后才建立绑定。
+  const [chatSuggestion, setChatSuggestion] = useState<EditorRequest['binding']>();
   const [modelDraft, setModelDraft] = useState({ chatResource: '', chatModel: '', memoryResource: '', memoryModel: '' });
   const chatProvider = resources.find(item => item.kind === 'model' && item.resourceId === modelDraft.chatResource);
   const memoryProvider = resources.find(item => item.kind === 'model' && item.resourceId === modelDraft.memoryResource);
@@ -128,17 +152,16 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
   const [budgetError, setBudgetError] = useState('');
   const [budgetDraft, setBudgetDraft] = useState({ dailyLimit: 0, unlimited: false });
   const [budgetBusy, setBudgetBusy] = useState(false);
-  const [budgetNotice, setBudgetNotice] = useState('');
   const [lookVersion, setLookVersion] = useState(0);
   const [loaded, setLoaded] = useState({ look: false, voice: false, image: false });
   // 纸笺关闭（含「放弃修改」）后清掉上一次保存失败的原因，避免草稿已回滚却仍显示旧报错。
   useEffect(() => {
     if (!active || !sheetApi.discardToken) return;
+    if (sheetApi.closedId?.startsWith('model:chat')) setChatSuggestion(undefined);
     if (sheetApi.closedId?.startsWith('model:') || sheetApi.closedId?.startsWith('ext:')) {
       if (bindingRevision) setBindingError('');
       setBindingNotice('');
     }
-    if (sheetApi.closedId === 'quota') { setBudgetError(''); setBudgetNotice(''); }
   }, [active, sheetApi.discardToken, sheetApi.closedId]);
   // 每次重读都以读取前的已保存绑定为基线：未改字段跟随新值，草稿保留用户改动。
   const mergeRefreshedBindings = (before: Binding[], result: { items: Binding[]; revision: string }, removed: string[]) => {
@@ -211,7 +234,7 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
     }).catch(reason => { if (live) setBindingError(`刷新资源绑定失败：${errorText(reason)}`); });
     return () => { live = false; };
   }, [roleId, bindingLoaded, bindingBusy, removedResources]);
-  useEffect(() => { if (!active) return; if (section === 'look') setLoaded(v => ({ ...v, look: true })); if (section === 'models' || section === 'done') setLoaded(v => ({ ...v, voice: true, image: true })); }, [active, section]);
+  useEffect(() => { if (!active) return; if (section === 'look') setLoaded(v => ({ ...v, look: true, image: true })); if (section === 'models' || section === 'done') setLoaded(v => ({ ...v, voice: true, image: true })); }, [active, section]);
   // 校验不进入写入流程，因此不会触发「暂停并保存」；焦点落到第一个失效字段。
   const [stageValidationError, setStageValidationError] = useState('');
   const validateProfile = (value: Draft) => {
@@ -347,12 +370,12 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
   };
   const saveBudget = async () => {
     if (budgetBusy || !budget || quotaLimitBad(budgetDraft)) return;
-    setBudgetBusy(true); setBudgetError(''); setBudgetNotice('');
+    setBudgetBusy(true); setBudgetError('');
     try {
       const body = { ...budgetDraft, dailyLimit: budgetDraft.unlimited ? budget.dailyLimit : budgetDraft.dailyLimit };
       const result = await api<NonNullable<typeof budget>>(`/v1/roles/${encodeURIComponent(roleId)}/autonomy/budget`, { method: 'PUT', body });
       setBudget(result); setBudgetDraft({ dailyLimit: result.dailyLimit, unlimited: result.unlimited });
-      sheetApi.closeNow(undefined, '已保存自主额度');
+      write.reportResult('已保存自主额度');
     }
     catch (e) { setBudgetError(errorText(e)); } finally { setBudgetBusy(false); }
   };
@@ -387,7 +410,9 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
     void (document.fonts?.ready ?? Promise.resolve()).then(() => growDefinition());
     return () => window.removeEventListener('resize', growDefinition);
   }, [active, section, draft?.definition, growDefinition]);
-  const dirtyModels = bindingLoaded && (modelDraft.chatResource !== (savedChat?.resourceId || '') || (!!modelDraft.chatResource && modelDraft.chatModel !== (savedChat?.modelName || '')) || modelDraft.memoryResource !== (savedMemory?.resourceId || '') || (!!modelDraft.memoryResource && modelDraft.memoryModel !== (savedMemory?.modelName || '')));
+  const suggestedChat = !savedChat && !!chatSuggestion && chatSuggestion.resourceId === modelDraft.chatResource && chatSuggestion.modelName === modelDraft.chatModel;
+  const chatChanged = modelDraft.chatResource !== (savedChat?.resourceId || '') || (!!modelDraft.chatResource && modelDraft.chatModel !== (savedChat?.modelName || ''));
+  const dirtyModels = bindingLoaded && ((!suggestedChat && chatChanged) || modelDraft.memoryResource !== (savedMemory?.resourceId || '') || (!!modelDraft.memoryResource && modelDraft.memoryModel !== (savedMemory?.modelName || '')));
   const dirtyExt = bindingLoaded && resources.some(item => (item.kind === 'mcp' || item.kind === 'skill') && !!extensionDraft[item.resourceId] !== !!bindings.find(binding => binding.capability === item.kind && binding.resourceId === item.resourceId)?.enabled);
   const dirtyQuota = !!budget && quotaChanges(budgetDraft, budget) > 0;
   useEffect(() => {
@@ -398,14 +423,16 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
     };
     const discard = () => {
       discardProfile();
+      setOutfitOrigin(null);
+      setChatSuggestion(undefined);
       setModelDraft({ chatResource: savedChat?.resourceId || '', chatModel: savedChat?.modelName || '', memoryResource: savedMemory?.resourceId || '', memoryModel: savedMemory?.modelName || '' });
       setExtensionDraft(Object.fromEntries(bindings.filter(item => item.capability === 'mcp' || item.capability === 'skill').map(item => [item.resourceId, item.enabled])));
       if (budget) setBudgetDraft({ dailyLimit: budget.dailyLimit, unlimited: budget.unlimited });
       voiceDraft?.discard(); imageDraft?.discard(); worldbookDraft?.discard(); presetDraft?.discard();
       if (bindingRevision) setBindingError(''); setBudgetError('');
     };
-    onEditorState(roleId, { dirty: { profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.dirty, ext: dirtyExt, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
-  }, [roleId, onEditorState, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
+    onEditorState(roleId, { dirty: { look: !!outfitOrigin?.dirty, profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.dirty, ext: dirtyExt, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
+  }, [roleId, onEditorState, outfitOrigin, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
   useEffect(() => () => onEditorState(roleId, null), [roleId, onEditorState]);
   const footer = document.getElementById('config-leaf-actions');
   const needsBindingRead = !bindingRevision && (bindingLoaded || !!bindingError);
@@ -440,7 +467,11 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
   useEffect(() => {
     if (!active || section !== 'models' || !target || sheetApi.sheet || sheetApi.closing) return;
     const model = target === 'chat' || target === 'memory';
-    if (model ? !bindingLoaded && !firstReadError : !loaded[target]) return;
+    if (model ? (!bindingLoaded || !resourcesReady) && !firstReadError : !loaded[target]) return;
+    if (editorRequest?.createdServiceId && !model) setCreatedService({ target, id: editorRequest.createdServiceId });
+    if (target === 'image' && outfitOrigin && editorRequest?.returned) {
+      setOutfitOrigin({ ...outfitOrigin, token: sheetApi.discardToken });
+    }
     const id = model ? 'model:' + target : 'media:' + target;
     const trigger = panel.current?.querySelector<HTMLElement>(`[data-edit="${id}"] .config-sum-edit`);
     if (editorRequest) onEditorHandled();
@@ -448,25 +479,53 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
     if (model && firstReadError) { completionOrigin.current = null; return; }
     if (editorRequest?.binding && model) {
       const { resourceId, modelName } = editorRequest.binding;
+      if (target === 'chat' && !savedChat) setChatSuggestion({ resourceId, modelName });
       setModelDraft(previous => target === 'chat'
         ? { ...previous, chatResource: resourceId, chatModel: modelName }
         : { ...previous, memoryResource: resourceId, memoryModel: modelName });
     }
     trigger?.scrollIntoView({ block: 'nearest' });
-    if (target === 'chat') openChat(undefined, trigger ?? undefined);
+    if (target === 'chat') openChat(undefined, trigger ?? undefined, !!(editorRequest?.returned || editorRequest?.binding));
     else if (target === 'memory') openMemory(trigger ?? undefined);
-    else sheetApi.open({ id, title: target === 'voice' ? '编辑语音' : '编辑生图', shape: 'full', focusReturn: trigger });
-  }, [active, section, target, bindingLoaded, firstReadError, loaded, sheetApi.sheet, sheetApi.closing, editorRequest]);
+    else sheetApi.open({ id, title: target === 'voice' ? '编辑语音' : outfitOrigin ? outfitOrigin.name + ' · 对话过场图' : '编辑生图', shape: 'full', focusReturn: trigger });
+  }, [active, section, target, bindingLoaded, resourcesReady, firstReadError, loaded, sheetApi.sheet, sheetApi.closing, editorRequest]);
   useEffect(() => {
     const origin = completionOrigin.current;
-    if (!active) { completionOrigin.current = null; setCompletionTarget(null); return; }
-    if (!origin || origin.token === sheetApi.discardToken || sheetApi.sheet) return;
+    if (!active) return;
+    if (!origin || origin.token === sheetApi.discardToken || sheetApi.sheet || editorRequest) return;
     if (section === 'models') onChangeSection('done');
     else {
       completionOrigin.current = null;
       if (section === 'done') origin.button.focus();
     }
   }, [active, section, sheetApi.discardToken, sheetApi.sheet]);
+  const openOutfitImage = (name: string) => {
+    const { sheet, dirty, discardToken } = sheetApi;
+    if (!sheet?.id.startsWith('outfit:')) return;
+    sheetApi.suspend(() => {
+      setOutfitOrigin({ sheet, dirty, name, token: discardToken });
+      setCompletionTarget('image');
+      onChangeSection('models');
+    });
+  };
+  useEffect(() => {
+    if (!active || !outfitOrigin || sheetApi.sheet || sheetApi.closing || editorRequest || completionTarget) return;
+    if (section === 'models' && sheetApi.closedId === 'media:image' && outfitOrigin.token !== sheetApi.discardToken) {
+      onChangeSection('look');
+    } else if (section === 'look') {
+      sheetApi.open(outfitOrigin.sheet);
+      setOutfitOrigin(null);
+    }
+  }, [outfitOrigin, active, section, sheetApi.closedId, sheetApi.discardToken, sheetApi.sheet, sheetApi.closing, editorRequest, completionTarget]);
+  const checking = !bindingLoaded || !resourcesReady || activityLoading;
+  const chatAction = resourcesReady && !resourceError && !resources.some(item => item.kind === 'model')
+    ? '添加对话服务' : savedChat ? '检查对话模型' : '绑定对话模型';
+  const needsModel = !savedChat?.enabled || !savedChat.modelName || chatStatus.status !== 'ok';
+  const initFailed = activity?.initStatus === 'failed';
+  const needsActivity = initFailed || activityState !== 'active';
+  const checkReason = checking ? '正在检查…'
+    : needsModel ? !savedChat ? '还需要对话模型' : chatStatus.status !== 'ok' ? chatStatus.label : '对话模型尚未就绪'
+      : initFailed ? '角色初始化失败' : needsActivity ? activityState ? T19[activityState] : '未读取到角色状态' : '可以聊天了';
   const completion: { editor?: CapabilityTarget; label: string; status: Parameters<typeof StatusDot>[0]['status']; note: string; target: RoleSection | 'roles' }[] = [
     { label: '设定', status: dirtyProfile ? 'dirty' : draft ? 'ok' : 'none', note: dirtyProfile ? '有改动未保存' : draft ? '已保存' : '尚未读取', target: 'profile' },
     { editor: 'chat', label: '对话模型', status: chatStatus.status, note: chatStatus.status === 'ok' && storedChat ? `已绑定 · ${storedChat.name}` : !savedChat ? '未绑定' : chatStatus.label, target: 'models' },
@@ -482,14 +541,16 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
       {draft && <><Field label="显示名" error={profileErrors.name}><div className="config-ctl" data-dirty={nameDirty || undefined}><Input ref={nameRef} aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => {
         const name = event.target.value;
         const currentSet = readStageCardSetClient(draft.payload);
-        const nextPayload = currentSet
-          ? { ...draft.payload, stageCardSet: { ...currentSet, name: name.trim() || currentSet.name } }
-          : draft.payload;
-        setDraft({ ...draft, name, payload: nextPayload });
+        const renamed = currentSet && { ...currentSet, name: name.trim() || currentSet.name };
+        setDraft({
+          ...draft, name,
+          payload: renamed ? { ...draft.payload, stageCardSet: renamed } : draft.payload,
+          definition: renamed ? nextStageSummary(currentSet, draft.definition, renamed) : draft.definition,
+        });
         if (profileErrors.name && name.trim()) setProfileErrors(previous => ({ ...previous, name: undefined }));
       }}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</Field>
-      {draft.isBuiltin && <div className="config-ledger"><div className="config-ledger-label"><b>人物介绍</b></div><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></div>}
-      <Field label="人设" error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
+      {draft.isBuiltin && <div className="config-ledger"><div className="config-ledger-label"><b>人物介绍（展示给你）</b></div><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></div>}
+      <Field label={readStageCardSetClient(draft.payload) ? '角色摘要' : '人设（影响回复）'} error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" placeholder="例：说话简短，喜欢在夜里散步。" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
       {active && section === 'profile' && <UserProfileSettings key={roleId} roleId={roleId}/>}
       {!draft.isBuiltin && (
         <StageCardEditorSection
@@ -508,7 +569,7 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
               definition: syncedSummaryText || draft.definition,
             });
           }}
-          onOpenReimport={source => setCardImport({ mode: 'reimport', source })}
+
           onOpenAppend={source => setCardImport({ mode: 'append', source })}
         />
       )}
@@ -543,26 +604,30 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
           }}
         />
       )}
-      <RoleDeleteEntry roleCount={roleCount} isBuiltin={draft.isBuiltin}/>
+      {!draft.isBuiltin && <Disclosure title="管理角色卡">
+        <RoleSourceButton label="导入替换角色卡" disabled={dirtyProfile || saveBusy || write.busy} onPick={source => setCardImport({ mode: 'reimport', source })}/>
+        {dirtyProfile && <small className="config-inline-hint">先保存设定，再替换角色卡。</small>}
+        <RoleDeleteEntry roleCount={roleCount} isBuiltin={false}/>
+      </Disclosure>}
       <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleCount} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/></>}
     </div>
-    <div hidden={!active || section !== 'look'} className="config-prose">{loaded.look && <AppearancePanel active={active && section === 'look'} roleId={roleId} canWrite={!!activity || activityLoading} pausedWrite={activity?.state !== 'stopped'} onPreview={onPreviewOutfit} onPreviewAsset={onPreviewAsset} onOpenImageSettings={() => onOpenSettings('model', { modelKind: 'image' })} onChanged={() => { onClearPreview(); setLookVersion(v => v + 1); void onRefresh(); }}/>}</div>
+    <div hidden={!active || section !== 'look'} className="config-prose">{loaded.look && <AppearancePanel active={active && section === 'look'} roleId={roleId} canWrite={!!activity || activityLoading} pausedWrite={activity?.state !== 'stopped'} onPreview={onPreviewOutfit} onPreviewAsset={onPreviewAsset} imageMode={imageSummary?.imageMode} onOpenImageSettings={openOutfitImage} onChanged={() => { onClearPreview(); setLookVersion(v => v + 1); void onRefresh(); }}/>}</div>
     <div hidden={!active || section !== 'models'} className="config-prose config-capabilities"><header className="config-sec-head"><h2 tabIndex={-1}>模型</h2></header>
       {bindingAlert}
-      {!firstReadError && (bindingLoaded || !bindingProblem) && <><ModelRow kind="chat" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded} onOpen={openChat}/>
-      <ModelRow kind="memory" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded} onOpen={(_group, anchor) => openMemory(anchor)}/></>}
-      <ModelSheetHost roleId={roleId} active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
+      {!firstReadError && (bindingLoaded || !bindingProblem) && <><ModelRow kind="chat" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded && resourcesReady} onOpen={openChat}/>
+      <ModelRow kind="memory" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded && resourcesReady} onOpen={(_group, anchor) => openMemory(anchor)}/></>}
+      <ModelSheetHost suggestedChat={suggestedChat} roleId={roleId} active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
       <h3 className="config-capabilities-label">可选能力</h3>
-      {loaded.image && <ImagePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={imageServiceVersion} serviceEpochs={imageServiceEpochs} outfitRefreshVersion={lookVersion} onOpenImageSettings={target => sheetApi.suspend(() => onOpenSettings('model', { modelKind: 'image', editor: 'image', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newImageService: true } : {}) }))} guardWrite={async action => action()} guardDelete={guardAction} pausedWrite={false} onSummaryStatus={setImageSummary} onDraftStateChange={setImageDraft} onChanged={() => { void onRefresh(); }}/>}
-      {loaded.voice && <VoicePanel roleId={roleId} active={active && section === 'models'} serviceRefreshVersion={voiceServiceVersion} serviceEpochs={voiceServiceEpochs} onOpenVoiceSettings={target => sheetApi.suspend(() => onOpenSettings('model', { modelKind: 'voice', editor: 'voice', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newVoiceService: true } : {}) }))} guardWrite={guardAction} pausedWrite={activity?.state !== 'stopped'} onSummaryStatus={setVoiceSummary} onDraftStateChange={setVoiceDraft} onChanged={() => { void onRefresh(); }}/>}
+      {loaded.image && <ImagePanel roleId={roleId} focusOutfitId={outfitOrigin?.sheet.id.slice('outfit:'.length)} createdServiceId={createdService?.target === 'image' ? createdService.id : undefined} onServiceSelected={clearCreatedService} active={active && section === 'models'} serviceRefreshVersion={imageServiceVersion} serviceEpochs={imageServiceEpochs} outfitRefreshVersion={lookVersion} onOpenImageSettings={target => sheetApi.suspend(() => onOpenSettings('model', { modelKind: 'image', editor: 'image', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newImageService: true } : {}) }))} guardWrite={async action => action()} guardDelete={guardAction} pausedWrite={false} onSummaryStatus={setImageSummary} onDraftStateChange={setImageDraft} onChanged={() => { void onRefresh(); }}/>}
+      {loaded.voice && <VoicePanel roleId={roleId} createdServiceId={createdService?.target === 'voice' ? createdService.id : undefined} onServiceSelected={clearCreatedService} active={active && section === 'models'} serviceRefreshVersion={voiceServiceVersion} serviceEpochs={voiceServiceEpochs} onOpenVoiceSettings={target => sheetApi.suspend(() => onOpenSettings('model', { modelKind: 'voice', editor: 'voice', ...(target?.serviceId ? { resourceId: target.serviceId } : {}), ...(target?.createNew ? { newVoiceService: true } : {}) }))} guardWrite={guardAction} pausedWrite={activity?.state !== 'stopped'} onSummaryStatus={setVoiceSummary} onDraftStateChange={setVoiceDraft} onChanged={() => { void onRefresh(); }}/>}
     </div>
     <div hidden={!active || section !== 'worldbooks'} className="config-prose">
       <WorldbooksPanel roleId={roleId} roleName={draft?.name} active={active && section === 'worldbooks'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
     </div>
     <div hidden={!active || section !== 'presets'} className="config-prose">
-      <DialoguePresetPanel roleId={roleId} roleName={draft?.name} active={active && section === 'presets'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
+      <DialoguePresetPanel openDetails={openPresetDetails} roleId={roleId} roleName={draft?.name} active={active && section === 'presets'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
     </div>
-    <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>扩展</h2></header>
+    <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>工具与技能</h2></header>
       {bindingAlert}
       {!firstReadError && (['mcp','skill'] as const).map(kind => <ExtensionRow key={kind} kind={kind} resources={resources.filter(item => item.kind === kind)} draft={extensionDraft} bindings={bindings} loaded={bindingLoaded} busy={bindingBusy || !bindingRevision || !!resourceError} onOpen={trigger => openExtension(kind, trigger)}/>)}
       {bindingNotice && <p role="status">{bindingNotice}</p>}
@@ -570,24 +635,34 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
       <WorkspaceNotesPanel roleId={roleId} active={active && section === 'ext'}/>
     </div>
     <div hidden={!active || section !== 'quota'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>自主额度</h2></header>
-      {budget ? <><div className="config-sum" data-edit="quota" onClick={event => openQuota(event.currentTarget.querySelector<HTMLElement>('.config-sum-edit') ?? event.currentTarget)}>
-        <span className="config-sum-name"><strong>今日</strong></span>
-        <span className="config-sum-val"><b>今日已用 {budget.usedPoints} / {budget.unlimited ? '不限' : budget.dailyLimit} 点</b><span className="config-sum-keys"><span>{budget.unlimited ? '不限额' : `每日 ${budget.dailyLimit} 点`}</span><span>{budget.localDate}</span><span>本机 00:00 重置</span></span></span>
-        <span className="config-sum-end"><StatusDot status="ok" label="生效中" bare faint/><span className="config-sum-slot"><button type="button" className="config-sum-edit" onClick={event => { event.stopPropagation(); openQuota(event.currentTarget); }} aria-label="编辑今日额度"><Icon name="edit" size={13}/>编辑</button><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="edit" size={13}/>编辑</span></span></span>
-      </div>
-      <QuotaSheetHost active={active && section === 'quota'} budget={budget} draft={budgetDraft} setDraft={setBudgetDraft} notice={budgetNotice} error={budgetError} pause={false} busy={budgetBusy} onSave={saveBudget}/></> : <MediaStateRow label="自主额度" loading={!budgetError} error={budgetError} onRetry={() => setBudgetRead(previous => previous + 1)}/>}
+      {budget ? <QuotaEditor budget={budget} draft={budgetDraft} setDraft={next => { setBudgetDraft(next); setBudgetError(''); }} error={budgetError} busy={budgetBusy} onSave={saveBudget}/> : <MediaStateRow label="自主额度" loading={!budgetError} error={budgetError} onRetry={() => setBudgetRead(previous => previous + 1)}/>}
     </div>
-    <div hidden={!active || section !== 'done'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>完成度</h2></header>
+    <div hidden={!active || section !== 'done'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>配置检查</h2></header>
+      {firstReadError ? bindingAlert : <div className="config-check-list">
+        <div className="config-check-row">
+          <strong role="status">{checkReason}</strong><i aria-hidden="true"/>
+          {!checking && (needsModel
+            ? <Button size="sm" onClick={event => {
+              completionOrigin.current = { button: event.currentTarget, token: sheetApi.discardToken };
+              setCompletionTarget('chat');
+              onChangeSection('models');
+            }}>{chatAction}</Button>
+            : needsActivity ? <Button size="sm" onClick={() => onOpenSettings('roles', { resourceId: roleId })}>查看角色状态</Button>
+              : <Button size="sm" icon="messages" onClick={onOpenChat}>和{savedProfile?.name || '角色'}聊天</Button>)}
+        </div>
+      </div>}
+      <Disclosure title="查看全部配置">
       <div className="config-check-list">{completion.map(({ label, status, note, target, editor }) => <div className="config-check-row" key={label}>
         <b>{label}</b><i aria-hidden="true"/><StatusDot status={status} label={note}/><ControlButton className="config-check-view" onClick={event => {
-          if (target === 'roles') { onOpenSettings('roles'); return; }
+          if (target === 'roles') { onOpenSettings('roles', { resourceId: roleId }); return; }
           if (editor) {
             completionOrigin.current = { button: event.currentTarget, token: sheetApi.discardToken };
             setCompletionTarget(editor);
           }
           onChangeSection(target);
-        }}>{editor === 'chat' && !savedChat ? '绑定对话模型' : (editor ? '设置' : '查看') + label}</ControlButton>
+        }}>{editor === 'chat' ? chatAction : (editor ? '设置' : '查看') + label}</ControlButton>
       </div>)}</div>
+      </Disclosure>
     </div>
   </div>{active && section === 'profile' && draft && dirtyProfile && footer && createPortal(<>
     {/* 暂停提示只由页脚的 PausedRolesFooter 提供，这里不再重复；保留 DL-205 的字段汇总提示与保存态。 */}
@@ -601,21 +676,22 @@ export function RoleEditor({ editorRequest, onEditorHandled, roleId, roleCount, 
   </>, footer)}</>;
 }
 
-/** 扩展摘要行（规范 §二.2）：值写已开启数，第二行写开启 / 停用名单；状态点 bare。 */
+/** 仅单列提醒已停用但仍绑定的服务。 */
 function ExtensionRow({ kind, resources, draft, bindings, loaded, busy, onOpen }: { kind: 'mcp' | 'skill'; resources: Resource[]; draft: Record<string, boolean>; bindings: Binding[]; loaded: boolean; busy: boolean; onOpen: (trigger: HTMLElement) => void }) {
-  const label = kind === 'mcp' ? 'MCP' : 'Skill';
+  const label = kind === 'mcp' ? '工具（MCP）' : '技能（Skill）';
   if (!loaded) return <MediaStateRow label={label} loading error="" onRetry={() => {}}/>;
   const selected = (id: string) => bindings.some(item => item.capability === kind && item.resourceId === id && item.enabled);
   const on = resources.filter(item => selected(item.resourceId) && item.enabled);
   const off = resources.filter(item => selected(item.resourceId) && !item.enabled);
   const dirty = resources.some(item => !!draft[item.resourceId] !== selected(item.resourceId));
-  const value = !loaded ? '正在读取…' : resources.length === 0 ? T36.settingsKind(label) : `已为角色开启 ${on.length} / ${resources.filter(item => item.enabled).length}`;
+  const available = resources.filter(item => item.enabled).length;
+  const value = resources.length === 0 ? '尚未添加' : available === 0 ? '全部已停用' : `${available} 个可用，${on.length ? '已启用 ' + on.length + ' 个' : '尚未启用'}`;
   const status = !loaded ? 'none' : dirty ? 'dirty' : resources.length === 0 ? 'none' : off.length > 0 ? 'off' : on.length > 0 ? 'ok' : 'off';
   const stateText = !loaded ? '同步中' : dirty ? '有改动未保存' : resources.length === 0 ? '无可选项' : off.length > 0 ? '有服务已停用' : on.length > 0 ? '生效中' : '全部关闭';
   return <div className="config-sum" data-edit={`ext:${kind}`} onClick={event => { if (!busy) onOpen(event.currentTarget.querySelector<HTMLElement>('.config-sum-edit') ?? event.currentTarget); }}>
     <span className="config-sum-name"><strong>{label}</strong></span>
-    <span className="config-sum-val"><b>{value}</b><span className="config-sum-keys"><span>开启 {on.map(item => item.name).join('、') || T23.none}</span>{off.length > 0 && <span>停用 {off.map(item => item.name).join('、')}（已全局停用）</span>}</span></span>
-    <span className="config-sum-end"><StatusDot status={status} label={stateText} bare={!rowDotVisible(status)} faint={!rowDotVisible(status)}/><span className="config-sum-slot"><button type="button" className="config-sum-edit" disabled={busy} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget); }} aria-label={`编辑${label}`}><Icon name="edit" size={13}/>编辑</button><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="edit" size={13}/>编辑</span></span></span>
+    <span className="config-sum-val"><b>{value}</b>{off.length > 0 && <span className="config-sum-keys"><span>已全局停用：{off.map(item => item.name).join('、')}</span></span>}</span>
+    <span className="config-sum-end"><StatusDot status={status} label={stateText} bare={!dirty} faint={!dirty}/><span className="config-sum-slot"><button type="button" className="config-sum-edit" disabled={busy} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget); }} aria-label={`编辑${label}`}><Icon name="edit" size={13}/>编辑</button><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="edit" size={13}/>编辑</span></span></span>
   </div>;
 }
 
@@ -668,70 +744,59 @@ function quotaChanges(draft: { dailyLimit: number; unlimited: boolean }, saved: 
   return Number(!draft.unlimited && draft.dailyLimit !== saved.dailyLimit) + Number(draft.unlimited !== saved.unlimited);
 }
 
-/** 自主额度纸笺：紧凑形态只含「每日额度」组，含 T28 校验与「不限制」。 */
-function QuotaSheetHost({ active, budget, draft, setDraft, notice, error, pause, busy, onSave }: { active: boolean; budget: { usedPoints: number; dailyLimit: number; unlimited: boolean; localDate: string }; draft: { dailyLimit: number; unlimited: boolean }; setDraft: (next: { dailyLimit: number; unlimited: boolean }) => void; notice: string; error: string; pause: boolean; busy: boolean; onSave: () => Promise<void> }) {
-  const { sheet, setDirty, setBusy, discardToken, closedId } = useSheet();
+function QuotaEditor({ budget, draft, setDraft, error, busy, onSave }: {
+  budget: { usedPoints: number; dailyLimit: number; unlimited: boolean; localDate: string };
+  draft: { dailyLimit: number; unlimited: boolean };
+  setDraft: (next: { dailyLimit: number; unlimited: boolean }) => void;
+  error: string; busy: boolean; onSave: () => Promise<void>;
+}) {
   const quotaRef = useRef<HTMLInputElement>(null);
   const [showError, setShowError] = useState(false);
-  const open = active && sheet?.id === 'quota';
   const invalid = quotaLimitBad(draft);
   const count = quotaChanges(draft, budget);
-  useEffect(() => { if (open) { setDirty(count > 0, count); setBusy(busy); } }, [open, count, busy, setDirty, setBusy]);
-  // 修正后即时收起字段原因；重新变为无效时等下一次提交再显示。
   useEffect(() => { if (!invalid) setShowError(false); }, [invalid]);
-  useEffect(() => {
-    if (!active || !discardToken || closedId !== 'quota') return;
-    setDraft({ dailyLimit: budget.dailyLimit, unlimited: budget.unlimited });
-    setShowError(false);
-  }, [discardToken]);
-  return <Sheet idPrefix="quota" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={invalid} error={error} onInvalidSubmit={() => { setShowError(true); quotaRef.current?.focus({ preventScroll: true }); }} onSave={() => void onSave()}/>}>
-    {open && <div className="config-sheet-groups">
-      <div className="config-grp" data-sheet-group>
-        <div className="config-grp-label"><b>每日额度</b><small>{budget.localDate} · 本机 00:00 重置</small></div>
-        <div>
-          <div className="config-quota-input">
-            {!draft.unlimited && <Field label="每日额度" error={invalid && showError ? T28 : undefined}>
-              <Input ref={quotaRef} type="number" min={1} max={1000000} step={1} disabled={busy} value={draft.dailyLimit === 0 ? '' : String(draft.dailyLimit)} aria-label="每日额度" data-sheet-focus onChange={event => setDraft({ ...draft, dailyLimit: Number(event.target.value) })}/>
-            </Field>}
-            <label className="config-sheet-check"><Checkbox disabled={busy} checked={draft.unlimited} data-sheet-focus={draft.unlimited || undefined} onChange={event => setDraft({ ...draft, unlimited: event.target.checked })}/> 不限制</label>
-          </div>
-          {notice && <p className="config-sheet-note" role="status">{notice}</p>}
-        </div>
-      </div>
-    </div>}
-  </Sheet>;
+  return <div data-edit="quota">
+    <p className="config-inline-hint">今日已用 {budget.usedPoints} 点 · 本机 00:00 重置</p>
+    <div className="config-quota-input">
+      <Field label="每天可自主使用（点）" error={invalid && showError ? T28 : undefined}>
+        <Input ref={quotaRef} type="number" min={1} max={1000000} step={1} disabled={busy || draft.unlimited}
+          value={draft.dailyLimit === 0 ? '' : String(draft.dailyLimit)} aria-label="每日额度"
+          onChange={event => setDraft({ ...draft, dailyLimit: Number(event.target.value) })}/>
+      </Field>
+      <label className="config-sheet-check"><Checkbox disabled={busy} checked={draft.unlimited} onChange={event => setDraft({ ...draft, unlimited: event.target.checked })}/> 不限制</label>
+    </div>
+    <p className="config-inline-hint">自主活动每次调用模型或工具用 1 点，聊天不扣这里的点数。</p>
+    {count > 0 && <RoleSaveActions count={count} pause={false} busy={busy} invalid={invalid && showError} error={error}
+      onInvalidSubmit={() => { setShowError(true); quotaRef.current?.focus(); }}
+      onCancel={() => setDraft({ dailyLimit: budget.dailyLimit, unlimited: budget.unlimited })}
+      onSave={() => { if (invalid) { setShowError(true); quotaRef.current?.focus(); } else void onSave(); }}/>}
+  </div>;
 }
 
 type ModelDraftState = { chatResource: string; chatModel: string; memoryResource: string; memoryModel: string };
 type ModelProbeState = ReturnType<typeof useModelProbe>;
 
 /** 模型摘要行（规范 §二.2）：值 =「服务 · 模型」，第二行写协议或继承关系；状态点 bare。 */
-function ModelRow({ kind, bindings, resources, draft, loaded, onOpen }: { kind: 'chat' | 'memory'; bindings: Binding[]; resources: Resource[]; draft: ModelDraftState; loaded: boolean; onOpen: (group?: '服务' | '连接测试', anchor?: HTMLElement) => void }) {
+function ModelRow({ kind, resources, draft, loaded, onOpen }: { kind: 'chat' | 'memory'; bindings: Binding[]; resources: Resource[]; draft: ModelDraftState; loaded: boolean; onOpen: (group?: '服务' | '连接测试', anchor?: HTMLElement) => void }) {
   const label = kind === 'chat' ? '对话' : '记忆整理';
   const resourceId = kind === 'chat' ? draft.chatResource : draft.memoryResource;
   const modelName = kind === 'chat' ? draft.chatModel : draft.memoryModel;
   const resource = resources.find(item => item.resourceId === resourceId);
-  const chatBinding = bindings.find(item => item.capability === 'chat_model');
   const protocolLabel = resource ? modelAdapterLabel(modelAdapterOf(resource.config)) : '';
   const follows = kind === 'memory' && resourceId === '';
   const deleted = resourceId !== '' && resource === undefined;
   const value = !loaded ? '正在读取…'
     : deleted ? T34.value
-      : follows ? '跟随对话模型'
+      : follows ? '沿用对话模型'
         : resourceId === '' ? T2.value
           : `${resource?.name ?? ''} · ${modelName || T23.unset}`;
-  // 摘要第二行（demo 对齐）：对话显示「协议 · 值」，记忆跟随显示「运行时 · 继承 …」，
-  // 记忆自带服务时 demo 为空，不重复显示协议（§17.6 观察项 2）。
-  const key = !loaded ? '' : deleted ? ''
-    : follows ? chatBinding?.modelName ? `继承 ${chatBinding.modelName}` : '对话模型未设置'
-      : resourceId === '' ? T2.hint
-        : kind === 'memory' ? '' : protocolLabel;
+  const key = !loaded || deleted || follows || kind === 'memory' ? '' : resourceId ? protocolLabel : T2.hint;
   const status: 'ok' | 'follow' | 'off' | 'error' | 'none' = !loaded ? 'none'
     : deleted ? 'error'
       : follows ? 'follow'
         : resourceId === '' || !modelName ? 'off'
           : resource?.enabled === false ? 'off' : 'ok';
-  const stateText = !loaded ? '同步中' : deleted ? '原服务已删除' : follows ? '跟随对话模型' : resourceId === '' ? '未设置' : resource?.enabled === false ? '服务已停用' : !modelName ? '未设置' : '生效中';
+  const stateText = !loaded ? '同步中' : deleted ? '原服务已删除' : follows ? '沿用对话模型' : resourceId === '' ? '未设置' : resource?.enabled === false ? '服务已停用' : !modelName ? '未设置' : '生效中';
   if (!loaded) return <MediaStateRow label={label} loading error="" onRetry={() => {}}/>;
   return <div className="config-sum" data-needs-model={kind === 'chat' && status !== 'ok' || undefined} data-edit={`model:${kind}`} onClick={event => onOpen(undefined, event.currentTarget.querySelector<HTMLElement>('.config-sum-edit') ?? event.currentTarget)}>
     <span className="config-sum-name"><Icon name={kind === 'chat' ? 'messages' : 'notebook'} size={20}/><strong>{kind === 'chat' ? '对话模型' : label}</strong></span>
@@ -741,8 +806,8 @@ function ModelRow({ kind, bindings, resources, draft, loaded, onOpen }: { kind: 
     </span>
     <span className="config-sum-end">
       {kind === 'chat' && status !== 'ok'
-        ? <Button variant="primary" size="sm" className="config-sum-edit" onClick={event => { event.stopPropagation(); onOpen(undefined, event.currentTarget); }}>{resourceId ? '检查模型' : '绑定模型'}</Button>
-        : <><StatusDot status={status} label={stateText} bare={!rowDotVisible(status)} faint={!rowDotVisible(status)}/><Button variant="ghost" size="sm" icon="edit" className="config-sum-edit" onClick={event => { event.stopPropagation(); onOpen(undefined, event.currentTarget); }} aria-label={`编辑${label}`}>编辑</Button></>}
+        ? <Button variant="primary" size="sm" className="config-sum-edit" onClick={event => { event.stopPropagation(); onOpen(undefined, event.currentTarget); }}>{resourceId ? '检查模型' : resources.some(item => item.kind === 'model') ? '绑定模型' : '添加对话服务'}</Button>
+        : <><StatusDot status={status} label={stateText} bare={!rowDotVisible(status)} faint={!rowDotVisible(status)}/><Button variant="ghost" size="sm" icon="edit" className="config-sum-edit" onClick={event => { event.stopPropagation(); onOpen(undefined, event.currentTarget); }} aria-label={follows ? '单独设置记忆整理' : `编辑${label}`}>{follows ? '单独设置' : '编辑'}</Button></>}
     </span>
   </div>;
 }
@@ -751,7 +816,8 @@ function ModelRow({ kind, bindings, resources, draft, loaded, onOpen }: { kind: 
  * 对话 / 记忆纸笺（规范 §二.2／§二.4）：对话分「服务」「连接测试」两组，
  * 值或协议打开紧凑「服务」，编辑打开完整；记忆整行打开紧凑整份。
  */
-function ModelSheetHost({ roleId, active, draft, setDraft, resources, bindings, loaded, notice, error, chatProbe, memoryProbe, chatKey, memoryKey, onOpenSettings, pause, canEnableAfterSave = false, busy, onReload, onSave }: {
+function ModelSheetHost({ suggestedChat, roleId, active, draft, setDraft, resources, bindings, loaded, notice, error, chatProbe, memoryProbe, chatKey, memoryKey, onOpenSettings, pause, canEnableAfterSave = false, busy, onReload, onSave }: {
+  suggestedChat: boolean;
   roleId: string;
   active: boolean;
   draft: ModelDraftState;
@@ -794,11 +860,11 @@ function ModelSheetHost({ roleId, active, draft, setDraft, resources, bindings, 
   }, [sheet?.id]);
   const saved = bindings.find(item => item.capability === (kind === 'chat' ? 'chat_model' : 'memory_model'));
   const dirty = kind === 'chat'
-    ? draft.chatResource !== (saved?.resourceId || '') || (!!draft.chatResource && draft.chatModel !== (saved?.modelName || ''))
+    ? !suggestedChat && (draft.chatResource !== (saved?.resourceId || '') || (!!draft.chatResource && draft.chatModel !== (saved?.modelName || '')))
     : kind === 'memory'
       ? draft.memoryResource !== (saved?.resourceId || '') || (!!draft.memoryResource && draft.memoryModel !== (saved?.modelName || ''))
       : false;
-  const count = !kind ? 0 : kind === 'chat'
+  const count = !kind || !dirty ? 0 : kind === 'chat'
     ? Number(draft.chatResource !== (saved?.resourceId || '')) + Number(Boolean(draft.chatResource) && draft.chatModel !== (saved?.modelName || ''))
     : Number(draft.memoryResource !== (saved?.resourceId || '')) + Number(Boolean(draft.memoryResource) && draft.memoryModel !== (saved?.modelName || ''));
   useEffect(() => { if (kind) { setDirty(dirty, count); setBusy(busy); } }, [kind, dirty, count, busy, setDirty, setBusy]);
@@ -849,7 +915,7 @@ function ModelSheetHost({ roleId, active, draft, setDraft, resources, bindings, 
     <div className="config-grp-fields">
       {kind === 'memory' && <MemoryProgress key={roleId} roleId={roleId}/>}
       <Field label={kind === 'chat' ? '对话模型' : '记忆模型'} error={showModelErrors ? serviceError : undefined}>
-        <Select disabled={!loaded || busy} value={resourceId} onChange={event => pick(event.target.value)}>
+        <Select truncateLabel disabled={!loaded || busy} value={resourceId} onChange={event => pick(event.target.value)}>
           {missing && <option value={resourceId} disabled>{T34.option}</option>}
           <option value="">{kind === 'chat' ? '未选择' : '跟随对话模型'}</option>
           {options.map(item => <option value={item.resourceId} key={item.resourceId} disabled={!item.enabled}>{item.name}{item.enabled ? '' : T33.optionSuffix}</option>)}
@@ -857,13 +923,16 @@ function ModelSheetHost({ roleId, active, draft, setDraft, resources, bindings, 
       </Field>
       {loaded && options.every(item => !item.enabled) && <p className="config-sheet-note"><button type="button" className="config-sheet-link" onClick={() => suspend(() => onOpenSettings('model', { modelKind: 'model', newModel: true, editor: kind }))}>{T25.add}</button></p>}
       {kind === 'chat' && !resourceId && <p className="config-sheet-note">{T1}</p>}
-      {service?.enabled === false && <p className="config-sheet-note" data-warning>{T33.selectedNote}</p>}
+      {(service?.enabled === false ? [service] : options.every(item => !item.enabled) ? options : []).map(item =>
+        <p className="config-sheet-note" key={item.resourceId}>
+          <ControlButton className="config-sheet-link" onClick={() => suspend(() => onOpenSettings('model', { modelKind: 'model', resourceId: item.resourceId, editor: kind }))}>去启用「{item.name}」</ControlButton>
+        </p>)}
       {service?.enabled && <ModelNamePicker presets={modelPresets(service.config.protocol, service.config.baseUrl)} roleLayout={kind === 'chat' ? 'service' : 'memory'} value={modelName} onChange={setName} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === modelName ? probe.testNote : ''} error={showModelErrors ? modelError : undefined} notice={kind === 'chat' && probe.notice?.source === 'test' ? null : probe.notice} onRefresh={() => void probe.refresh({ kind: 'saved', resourceId, cacheKey })} onTest={() => void probe.test({ kind: 'saved', resourceId, cacheKey }, modelName.trim())} testDisabled={!modelName.trim()} disabled={!loaded}/>}
       {service?.enabled && describeCapabilities(probe.capabilities[modelName]) && <p className="config-service-form-note">{describeCapabilities(probe.capabilities[modelName])}</p>}
       {canBindAndEnable && <label className="config-sheet-check"><input type="checkbox" disabled={busy} checked={enableAfterSave ?? defaultEnableAfterSave} onChange={event => setEnableAfterSave(event.target.checked)} /> 保存并立即启用角色</label>}
     </div>
   </div>;
-  return <Sheet idPrefix="model:" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={!loaded || !!onReload || (showModelErrors && fieldInvalid)} error={error} onInvalidSubmit={loaded && !onReload && fieldInvalid ? focusModelError : undefined} onSave={saveModels}/>}>
+  return <Sheet idPrefix="model:" enabled={active} footer={<RoleSaveActions allowDefaults={kind === 'chat' && suggestedChat && !!service?.enabled && !fieldInvalid} count={count} pause={pause} busy={busy} invalid={!loaded || !!onReload || (showModelErrors && fieldInvalid)} error={error} onInvalidSubmit={loaded && !onReload && fieldInvalid ? focusModelError : undefined} onSave={saveModels}/>}>
     {kind !== null && <div className="config-sheet-groups">
       {group !== 'test' && serviceGroup}
       {kind === 'chat' && service?.enabled && group !== 'service' && <div className="config-grp" data-sheet-group={group === 'test' ? '' : undefined}>

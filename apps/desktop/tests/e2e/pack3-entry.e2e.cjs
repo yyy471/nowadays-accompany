@@ -184,7 +184,7 @@ async function run() {
   assert.ok(builtin.bio.includes('既能在日常对话里随时聊聊') && !builtin.bio.includes('陪伴'));
   if (layoutTheme === 'nightwave') {
     // 通过实际主题控件保存偏好，再冷启动选角页，覆盖入口本身的夜间样式。
-    await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入书房')?.click()");
+    await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入桌面')?.click()");
     await until(() => ev("!!document.querySelector('.studio-shell[data-page=\"home\"]')"), 'theme-workspace-home');
     await until(() => ev("!!document.querySelector('.ui-theme-switcher [data-theme-choice=\"nightwave\"]')"), 'night-theme-control');
     await ev("document.querySelector('.ui-theme-switcher [data-theme-choice=\"nightwave\"]').click()");
@@ -195,14 +195,14 @@ async function run() {
     await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
     await until(() => ev("!!document.querySelector('.role-entry-card[data-builtin]')"), 'night-role-entry');
   }
-  await checkLayout('entry');
   await until(() => ev("document.activeElement?.matches('.role-entry-card[data-autofocus]')"), '首卡获得自动焦点');
+  await checkLayout('entry');
   await cmd('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39});
   await cmd('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39});
   assert.equal(await ev("document.activeElement?.matches('.role-entry-card:focus-visible:not([data-autofocus])')"), true, '首次按键恢复标准焦点环');
 
   // 3. 进入工作区，主页显示当前角色。
-  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入书房')?.click()");
+  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入桌面')?.click()");
   await until(() => ev("!!document.querySelector('.studio-shell[data-page=\"home\"]')"), 'workspace-home');
   assert.equal(await ev("!!document.querySelector('.role-entry')"), false, '进入后不再显示选角页');
   assert.equal(await ev("document.body.innerText.includes('陪伴')"), false, '全站不应残留「陪伴」文案');
@@ -210,10 +210,12 @@ async function run() {
   const { click, tab, openSheet } = configControls(ev, until);
   await checkLayout('home');
   assert.equal(await ev("!!document.querySelector('.home-scene-caption')"), false, '主页不应展示服饰名称卡片');
-  assert.equal(await ev("document.querySelector('.home-letter-primary')?.textContent?.trim()"), '进入对话', '未配置模型仍可进入对话查看历史');
+  await until(() => ev("document.querySelector('.home-letter-primary')?.textContent?.trim()==='设置对话模型'"), '首次配置直达');
+  assert.equal(await ev("document.querySelector('.home-history')?.textContent.trim()"), '查看历史');
+  assert.equal(await ev("document.querySelector('.home-rooms')?.getAttribute('aria-label')"), '群聊');
   assert.deepEqual(
     await ev("[...document.querySelectorAll('.home-link-row button')].map(b => b.textContent.trim())"),
-    ['查看关系', '切换角色'],
+    ['查看关系', cards.length > 1 ? '切换角色' : '选择角色'],
     '主页次级入口应为查看关系与切换角色'
   );
   assert.equal(await ev("!!document.querySelector('.home-watermark-glyph, .home-headpiece, .home-colophon, .home-seal')"), false, '折角信笺首页去掉独立装饰');
@@ -222,11 +224,7 @@ async function run() {
   assert.equal(await ev("!!document.querySelector('.home-account-signature')"), false, '主页不应展示近况或签名文案');
   assert.equal(await ev("getComputedStyle(document.querySelector('.home-letter')).backgroundColor"), 'rgba(0, 0, 0, 0)', '主页右侧文字区不应有背景框');
   assert.equal(await ev("!!document.querySelector('.home-switch-role')"), true, '主页应提供切换角色入口');
-  const onboarding = element('.home-onboarding .ui-disclosure-trigger');
-  await until(() => ev(`!!${onboarding}`), 'home-onboarding-ready');
-  assert.equal(await ev(`${onboarding}.getAttribute('aria-expanded')`), 'false');
-  assert.match(await ev(`${onboarding}.textContent`), /0\/3.*添加服务/);
-  assert.equal(await ev("document.querySelector('.home-setup-hint')?.textContent"), '尚未添加模型服务');
+  const onboarding = element('.home-rooms');
   // 视口变化和真实按键释放都会触发过渡。只按控件是否静止决定何时采样，不按坐标是否相等重试。
   const anchors = async () => {
     await ev('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))');
@@ -242,24 +240,13 @@ async function run() {
   for (const [width, height] of [[720, 540], [1440, 840], [1280, 800]]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     const before = await anchors();
-    const [x, y, w, h] = before[1];
-    const pressArrow = async () => {
-      for (const type of ['mousePressed', 'mouseReleased']) {
-        await cmd('Input.dispatchMouseEvent', { type, x: x+w-20, y: y+h/2, button: 'left', clickCount: 1 });
-      }
-    };
-    await pressArrow();
-    await until(() => ev(`${onboarding}.getAttribute('aria-expanded') === 'true'`), 'guide-open');
-    assert.deepEqual(await anchors(), before, `${width} 展开引导不能移动主操作和箭头`);
-    assert.deepEqual(await ev("[...document.querySelectorAll('.home-onboarding-steps button')].map(button => button.textContent.trim())"), ['去添加', '去配置', '去对话']);
-    assert.ok(await ev("document.querySelector('.home-onboarding .ui-disclosure').getBoundingClientRect().bottom <= document.querySelector('.studio-content').getBoundingClientRect().bottom"), '全部步骤都在底栏上方');
-    await pressArrow();
-    await until(() => ev(`${onboarding}?.getAttribute('aria-expanded') === 'false'`), '原位再点只收起引导');
-    assert.ok(await ev("document.querySelector('.home-onboarding-steps').closest('[inert]') !== null"));
+    const [[left, y, w, h], [x, top, size, height2]] = before;
+    assert.ok(left + w <= x && x + size <= width && top + height2 <= height && y + h <= height, '群聊和主操作不重叠');
+    await ev("document.querySelector('.home-rooms').focus()");
     assert.deepEqual(await anchors(), before);
   }
 
-  // 切换角色往返选角页：保持当前角色高亮，返回书房后不残留半透明样式。
+  // 切换角色往返选角页：保持当前角色高亮，返回桌面后不残留半透明样式。
   const brand = () => ev(`[...document.querySelectorAll('.ui-studio-brand > *')].map(el => {
     const r = el.getBoundingClientRect(), style = getComputedStyle(el);
     return [r.x, r.y, r.width, r.height, style.fontFamily, style.fontWeight];
@@ -269,7 +256,7 @@ async function run() {
   await until(() => ev("!!document.querySelector('.role-entry[data-return=\"true\"]')"), 'return-role-entry');
   assert.deepEqual(await brand(), homeBrand, '品牌图文在切换角色时保持原位');
   assert.equal(await ev("document.querySelector('.role-entry-col.on .role-entry-name')?.childNodes[0]?.textContent?.trim()"), '夏澄');
-  assert.equal(await ev("document.querySelector('.role-entry-back')?.textContent?.trim()"), '返回书房');
+  assert.equal(await ev("document.querySelector('.role-entry-back')?.textContent?.trim()"), '返回桌面');
   await click(element('.role-entry-back'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page === 'home' && !document.querySelector('.role-entry')"), 'return-to-home');
   assert.ok(await ev("document.activeElement.matches('.home-switch-role')"), '取消选角后恢复到切换角色');
@@ -283,7 +270,7 @@ async function run() {
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await click(element('.home-switch-role'));
   await until(() => ev("!!document.querySelector('.role-entry[data-return=\"true\"][data-motion=\"reduced\"]')"), 'reduced-return-role-entry');
-  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入书房')?.click()");
+  await ev("[...document.querySelectorAll('.role-entry-actions button')].find(b => b.textContent === '进入桌面')?.click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page === 'home' && !document.querySelector('.role-entry')"), 'reduced-reenter-home');
   assert.ok(await ev("document.activeElement.matches('.home-letter-primary')"), '确认进入后聚焦主操作');
   await cmd('Emulation.setEmulatedMedia', { features: [] });
@@ -294,7 +281,7 @@ async function run() {
     await until(() => ev(`document.querySelector('.studio-shell').dataset.page === ${JSON.stringify(page)}`), page);
     await delay(350);
     if (page === 'feed') {
-      await until(() => ev("document.querySelector('.feed-next-empty')?.textContent === '接下来 · 暂无安排'"), '无安排时显示单行提示');
+      await until(() => ev("!document.querySelector('.feed-agenda')"), '无安排时收起日程');
       assert.equal(await ev("!!document.querySelector('.feed-bookmark .ui-disclosure-trigger, .feed-next-list')"), false);
     }
     if (page === 'settings') assert.equal(await ev("document.querySelector('.studio-footer-info')?.innerText.trim()"), cards.length + ' 位角色');
@@ -329,7 +316,8 @@ async function run() {
   const nameField = element(`${editor} input[aria-label="显示名"]`);
   const bioField = element(`${editor} textarea[aria-label="人物介绍"]`);
   await until(() => ev(`${nameField}?.value === '夏澄' && !!${bioField}?.value`), 'profile-loaded');
-  assert.equal(await ev(`${element(editor + ' .config-role-delete-button')}.disabled`), true);
+  assert.equal(await ev(`!!${element(editor + ' .config-role-delete-button')}`), false, '内置角色没有删除入口');
+  assert.ok(await ev(`${element(editor)}.textContent.includes('常驻主角色')`));
   const save = element('.config-profile-actions button:last-child');
   await ev(setValue(nameField, '岚'));
   await ev(setValue(bioField, '一名档案管理员'));
@@ -355,7 +343,7 @@ async function run() {
   await openSheet(outfitCard, '编辑服饰');
   await checkLayout('outfit-editor');
   assert.deepEqual(layoutIssues, []);
-  for (const target of [element(sheet + ' [data-sheet-focus]'), button('上传差分', sheet)]) {
+  for (const target of [element(sheet + ' [data-sheet-focus]'), button('添加表情图', sheet)]) {
     assert.equal(await ev(`${target}?.disabled`), false);
   }
   const deleteOutfit = element(sheet + ' [data-delete-trigger="outfit"]');
@@ -382,7 +370,7 @@ async function run() {
   await byEnter(element(faces));
   const backToList = button('返回清单', sheet);
   await until(() => ev(`!!${backToList} && ${assetName}?.value === ${JSON.stringify(spriteName)}`), '回车进入单栏详情');
-  assert.equal(await ev(`${button('删除差分', sheet)}?.disabled`), false);
+  assert.equal(await ev(`${button('删除表情图', sheet)}?.disabled`), false);
   assert.equal(await ev(`!!${button('替换主页立绘', sheet)}`), false, '差分编辑中不出现主页图操作');
   await ev(setValue(assetName, ' '));
   await byEnter(backToList);
@@ -419,7 +407,7 @@ async function run() {
   await until(() => ev(`${activeSprite}?.dataset.assetId === ${JSON.stringify(sprite.assetId)}`), 'sprite-selected');
   await ev(setValue(assetName, '雨后差分'));
   await cmd('Page.setInterceptFileChooserDialog', { enabled: true });
-  await click(button('替换此差分', sheet));
+  await click(button('替换表情图', sheet));
   const { root: documentRoot } = await cmd('DOM.getDocument');
   const { nodeId } = await cmd('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: sheet + ' input[type=file]' });
   await cmd('DOM.setFileInputFiles', { nodeId, files: [xiachengPortraitFixture] });
@@ -444,7 +432,7 @@ async function run() {
   await cmd('Page.reload');
   await until(() => ev("document.querySelector('.role-entry-card[data-builtin] .role-entry-name')?.firstChild?.textContent === '岚'"), 'entry-renamed');
   assert.equal(await ev("document.querySelector('.role-entry-card[data-builtin] .role-entry-bio').textContent"), '暂未写下介绍');
-  await click(button('进入书房', '.role-entry-actions'));
+  await click(button('进入桌面', '.role-entry-actions'));
   await click(element('.ui-page-dock .ui-menu-trigger'));
   await click(button('角色配置', '.ui-menu-panel:not([inert])'));
   await tab('外观');
@@ -512,6 +500,7 @@ async function run() {
     for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
   };
   await pressTab(8);
+  if (await ev("document.activeElement.matches('.home-history')")) await pressTab(8);
   assert.ok(await ev(`document.activeElement === ${heading} && getComputedStyle(${heading}).overflowY === 'auto'`), '键盘可查看完整角色名');
   await ev(`${heading}.scrollTop = ${heading}.scrollHeight`);
   assert.ok(await ev(`${heading}.scrollTop > 0`));
@@ -520,7 +509,7 @@ async function run() {
   assert.equal(await top(), beforeFocus);
   await click(element('.home-scene-empty button'));
   await until(() => ev("document.querySelector('.config-crumb b')?.textContent === '外观'"), 'configure-home-portrait');
-  assert.equal(await ev("document.querySelector('.config-crumb-role').textContent"), longName);
+  assert.equal(await ev("document.querySelector('.config-byline strong').textContent"), longName);
 
   console.log(JSON.stringify({ entryVisible: true, builtinBadge: builtin.badge, plateName, errors }, null, 2));
   assert.deepEqual(errors, []);

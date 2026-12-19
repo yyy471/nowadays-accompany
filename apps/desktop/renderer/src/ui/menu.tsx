@@ -204,7 +204,7 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
       onClick={() => { if (open) requestClose(); else requestOpen('selected'); }}
       onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); requestOpen(event.key === 'ArrowUp' ? 'last' : 'first'); } }}>
       {triggerIcon ? <span className="ui-menu-trigger-icon" aria-hidden="true"><Icon name={triggerIcon} size={20} /></span> : null}
-      <span className="ui-menu-trigger-label">{selectedPage && currentLabel ? currentLabel : label}</span>
+      <span className="ui-menu-trigger-label">{triggerLayout !== 'stacked' && selectedPage && currentLabel ? currentLabel : label}</span>
       {triggerIcon || triggerLayout === 'stacked' ? null : <Icon name="chevron" size={16} />}
       {triggerDecoration}
     </ControlButton>

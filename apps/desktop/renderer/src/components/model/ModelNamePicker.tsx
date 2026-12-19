@@ -89,11 +89,11 @@ export function ModelNamePicker({
         filterOptions={filterModelNames}
         listLabel="模型候选"
         options={presets ?? models}
-        placeholder={presets ? '选择预置模型，或直接手填' : roleLayout ? '从列表选择或手填' : settings ? '读取列表后选择，或直接手填' : '选择或输入模型名称'}
+        placeholder={presets ? '选择预置或手填' : '选择或手填型号'}
       />
       <div className="config-actions">
         {presets ? <span className="config-muted">预置模型</span> :
-          <Button size="sm" disabled={disabled || listBusy || testBusy} onClick={onRefresh}>{listBusy ? '正在读取…' : settings || roleLayout ? '读取列表' : '读取模型列表'}</Button>}
+          <Button size="sm" disabled={disabled || listBusy || testBusy} onClick={onRefresh}>{listBusy ? '正在读取…' : settings || roleLayout ? '获取可用型号' : '读取模型列表'}</Button>}
         {roleLayout !== 'service' && <Button size="sm" busy={testBusy} disabled={disabled || testDisabled || listBusy} onClick={onTest}>{testBusy ? '正在测试…' : roleLayout ? '测试' : '测试连接'}</Button>}
       </div>
     </div>

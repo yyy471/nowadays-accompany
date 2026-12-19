@@ -43,7 +43,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
     await until(() => ev(`document.documentElement.dataset.uiPreset === ${JSON.stringify(targetPreset)} && !document.documentElement.hasAttribute('data-switching')`), `theme ${theme} settled`);
     for (const [width, height] of [[1440, 840], [1280, 800], [720, 540]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      await nav('模型');
+      await nav('模型服务');
       await until(() => ev(`document.querySelector('.config-service-head h2')?.textContent===${JSON.stringify(longResourceName)}`), 'long model heading');
       await ev('document.fonts.ready');
       // 等视口尺寸与连续两帧状态点 X 坐标完全稳定，避免主题切光或滚动条收口未完成时读到瞬态偏差。
@@ -85,7 +85,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
         layout = probe;
         return true;
       }, `${theme} ${width} layout settled`);
-      assert.ok(layout.spineFits, `${theme} ${width} 设置七个书签应全部可见且无横向滚动`);
+      assert.ok(layout.spineFits, `${theme} ${width} 设置八个书签应全部可见且无横向滚动`);
       assert.ok(layout.bookOverflow <= 1 && layout.leafOverflow <= 1, `${theme} ${width} 横向溢出：${JSON.stringify(layout)}`);
       assert.deepEqual(layout.fields.map(field => field.title), [longResourceName, longResourceAddress]);
       assert.equal(layout.visibleAddresses, 1, `${theme} ${width} 服务地址只显示在连接行`);
@@ -97,7 +97,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
       if (layout.footerHeight !== 0 || layout.hasRetiredCopy) problems.push(`${theme} ${width} 干净底栏或文案未收口`);
       geometry.push({ theme, width, fields, dotXs: layout.dotXs, footerHeight: layout.footerHeight });
 
-      await nav('角色');
+      await nav('角色管理');
       const colors = await until(() => ev(`(() => {
         const stopped = document.querySelector('.config-status-poster[data-state=stopped]');
         const active = document.querySelector('.config-status-poster[data-state=active]');

@@ -200,6 +200,48 @@ function delayedImages() {
   return { f, gates, rooms: f.app.services.rooms, close };
 }
 
+test("群聊自动生图按发言角色授权和房间冷却；查阅旧图不触发任务，手动生成不受冷却限制", async t => {
+  const { f, gates, rooms, close } = delayedImages();
+  const room = rooms.create("候车厅", [f.roleId]).roomId;
+  const store = storage(t, f, room);
+  t.after(close);
+  const settings = f.app.services.sceneImageSettings;
+  const change = (autoGenerateEnabled: boolean, autoCooldownMinutes = 30) =>
+    settings.save(f.roleId, { ...settings.get(f.roleId).settings!, autoGenerateEnabled, autoCooldownMinutes });
+  async function next() {
+    const before = rooms.view(room).turns.length;
+    rooms.submit(room, randomUUID(), "说说这座车站。");
+    await until(() => rooms.view(room).turns[before + 1]?.status === "completed");
+    return rooms.view(room).turns[before + 1]!;
+  }
+  const first = await next();
+  assert.equal(gates.length, 0);
+  assert.equal(store.read().lastAutomaticImageAt, undefined);
+  change(true);
+  rooms.sceneOptions(room, first.turnId, first.revision);
+  assert.equal(gates.length, 0);
+  const second = await next();
+  await until(() => gates.length === 1);
+  gates[0]!.resolve();
+  await until(() => !!store.find(second.turnId)?.scene);
+  const last = store.read().lastAutomaticImageAt;
+  assert.ok(last);
+  const third = await next();
+  assert.equal(gates.length, 1);
+  const manual = rooms.generateScene(room, third.turnId, third.revision, "background");
+  await until(() => gates.length === 2);
+  gates[1]!.resolve();
+  await manual;
+  assert.equal(store.read().lastAutomaticImageAt, last);
+  change(false, 0);
+  await next();
+  assert.ok(rooms.sceneAsset(room, store.find(second.turnId)!.scene!.assetId).data.length);
+  assert.equal(gates.length, 2);
+  change(true, 0);
+  await next();
+  await until(() => gates.length === 3);
+});
+
 test("两房异步过场图独立，生成期间可读可发声可交棒，迟到结果只写回原棒", async t => {
   const { f, gates, rooms, close } = delayedImages();
   const post = await api(f);

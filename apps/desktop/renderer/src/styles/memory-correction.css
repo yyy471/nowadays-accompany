@@ -111,3 +111,5 @@
 .memory-correction-scope strong {
   color: var(--nd-semantic-color-text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+
+.memory-read { white-space:pre-wrap; overflow-wrap:anywhere; line-height:var(--nd-semantic-type-body-line); }

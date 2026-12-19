@@ -114,7 +114,7 @@ async function run() {
   // 在返回角色页后仍可编辑已读到的模型字段，并观察重读是否只更新未改字段。
   await click(element('.config-return-link'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"));
-  await tab('扩展');
+  await tab('工具与技能');
   assert.equal(await ev(`${element(`${editor} [data-edit="ext:mcp"] .config-sum-edit`)}?.disabled`), true, '自动重读期间不可编辑未知版本的扩展');
   await tab('模型');
   await openRoleRow('model:chat');
@@ -143,7 +143,7 @@ async function run() {
   await until(() => ev(`!!${element(`.config-index-item[data-resource-id="${localMcp.resourceId}"]`)}`));
   await click(element('.config-return-link'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"));
-  await tab('扩展');
+  await tab('工具与技能');
   await openRoleRow('ext:mcp');
   await click(switchRow('本地草稿扩展'));
   const beforeExternal = await request(bindingPath);

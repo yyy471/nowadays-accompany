@@ -242,8 +242,8 @@ async function run() {
       // 3. 用户打开设置 → 角色状态，离线刷新显示中文失败提示。
       await openMenu(ev, wait, "设置");
       await wait("document.querySelector('.studio-shell')?.dataset.page === 'settings'", "进入设置");
-      await wait("!!document.querySelector('.config-tabs button[aria-label=\"角色\"]')", "设置分区标签");
-      await ev("[...document.querySelectorAll('.config-tabs button')].find(button => button.getAttribute('aria-label') === '角色').click()");
+      await wait("!!document.querySelector('.config-tabs button[aria-label=\"角色管理\"]')", "设置分区标签");
+      await ev("[...document.querySelectorAll('.config-tabs button')].find(button => button.getAttribute('aria-label') === '角色管理').click()");
       await wait("!!document.querySelector('.config-status-page')", "角色状态分区");
       await wait("!!document.querySelector('.config-status-refresh')", "刷新状态入口");
       await ev("document.querySelector('.config-status-refresh').click()");

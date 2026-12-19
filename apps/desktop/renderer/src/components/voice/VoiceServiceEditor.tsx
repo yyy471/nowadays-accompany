@@ -246,9 +246,10 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     {service && <>
       <ServiceHeading title={service.name} address={service.config.baseUrl} enabled={service.enabled} tested={tested ?? undefined} onEdit={anchor => open(undefined, anchor)}/>
       <ServiceRow label="连接" value={service.config.speech ? 'OpenAI 兼容语音' : service.config.protocol === 'indextts' ? '旧 IndexTTS 协议' : '统一语音协议'} keys={[service.config.baseUrl]} onOpen={anchor => open('连接', anchor)}/>
-      <ServiceRow label="引擎" value={service.config.speech?.model || service.config.defaultEngine || '由服务决定'} keys={savedEngines ? [`${Object.keys(savedEngines).length} 个引擎`] : []}
+      {service.config.speech ? <ServiceRow label="语音型号" value={service.config.speech.model} onOpen={anchor => open('连接', anchor)}/>
+        : service.config.protocol !== 'indextts' && <ServiceRow label="引擎" value={service.config.defaultEngine || '由服务决定'} keys={savedEngines ? [`${Object.keys(savedEngines).length} 个引擎`] : []}
         status={tested === false ? 'error' : savedEngines || tested ? 'ok' : 'off'}
-        statusText={tested === false ? '连接失败' : savedEngines ? '已探测' : tested ? '连接正常' : '尚未探测'} onOpen={anchor => open('引擎', anchor)}/>
+        statusText={tested === false ? '连接失败' : savedEngines ? '已探测' : tested ? '连接正常' : '尚未探测'} onOpen={anchor => open('引擎', anchor)}/>}
       <ServiceManagementRow name={service.name} enabled={service.enabled} busy={operation === 'toggle'} disabled={busy || write.resuming} onChange={enabled => void toggle(enabled)}/>
       <ServiceUseRow entries={names} loading={occupancy?.loading} error={occupancy?.error}/>
       <ServiceDeleteEntry id={deleteId} kind="voice" disabled={busy || !!occupancy?.loading || !!occupancy?.error} activeNames={affected.map(roleName)}/>
@@ -282,15 +283,15 @@ function VoiceServiceEditor({ service, trigger, occupancy, roleName = id => id, 
           </>}
           {group !== '引擎' && probeButton}
         </MediaGroup>
-        <MediaGroup title="引擎" group={group}>
-          <div className="config-service-field-one"><Field label="默认引擎" hint={supportsProbe && !probe.result && !engines.length ? T15 : undefined}><Select aria-label="默认语音引擎" disabled={busy || !supportsProbe || !!draft.speech} value={draft.defaultEngine}
+        {supportsProbe && !draft.speech && <MediaGroup title="引擎" group={group}>
+          <div className="config-service-field-one"><Field label="默认引擎" hint={supportsProbe && !probe.result && !engines.length ? T15 : undefined}><Select aria-label="默认语音引擎" disabled={busy} value={draft.defaultEngine}
             onChange={event => setDraft(previous => ({ ...previous, defaultEngine: event.target.value }))}>
             <option value="">由服务决定</option>
             {engines.map(id => <option key={id} value={id}>{id}</option>)}
             {draft.defaultEngine && !engines.includes(draft.defaultEngine) && <option value={draft.defaultEngine}>{draft.defaultEngine}</option>}
           </Select></Field></div>
           {group === '引擎' && probeButton}
-        </MediaGroup>
+        </MediaGroup>}
       </>}
     </ServiceSheet>
   </div>;

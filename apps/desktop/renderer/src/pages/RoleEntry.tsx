@@ -19,9 +19,9 @@ function ordinal(index: number): string {
 
 /**
  * 冷启动与切换角色选角页（DL-147 / DL-219）：
- * 整页是一排立在书架上的藏书票，选中那张原地放大并挂出「进入书房」吊牌。
+ * 整页是一排立在书架上的藏书票，选中那张原地放大并挂出「进入桌面」吊牌。
  * 从主页切换角色进入时传入 initialSelectedId / returnMode / onCancel，
- * 默认聚焦当前角色并支持按 Esc 或「返回书房」平滑退回。
+ * 默认聚焦当前角色并支持按 Esc 或「返回桌面」平滑退回。
  */
 export function RoleEntry({
   roles,
@@ -220,8 +220,10 @@ export function RoleEntry({
       onKeyDownCapture={() => setAutoFocus(false)}>
       <header className="role-entry-header">
         <StudioBrand/>
+        {cards.length > 0 && !blockingError && <Button icon="plus" variant="ghost" size="sm" className="role-entry-create"
+          onClick={() => leaveAnd(onCreate)}>新建或导入角色</Button>}
         {onCancel ? (
-          <Button variant="ghost" size="sm" className="role-entry-back" onClick={() => leaveAnd(onCancel)}>返回书房</Button>
+          <Button variant="ghost" size="sm" className="role-entry-back" onClick={() => leaveAnd(onCancel)}>返回桌面</Button>
         ) : null}
       </header>
       <main className="role-entry-stage" aria-labelledby="role-entry-title">
@@ -232,7 +234,7 @@ export function RoleEntry({
           {showNavigation && <IconButton icon="chev-right" label="下一位角色"
             disabled={choiceIndex >= cards.length - 1} onClick={() => pick(cards[choiceIndex + 1].roleId)}/>}
         </div>
-        <span className="nd-visually-hidden" id="role-entry-help">左右键挑选，按 Enter 进入书房</span>
+        <span className="nd-visually-hidden" id="role-entry-help">左右键挑选，按 Enter 进入桌面</span>
         {blockingError ? <div className="role-entry-note" role="alert">
           <p>{errorTitle}{errorReason && <small>{errorReason}</small>}</p>
           <Button busy={retrying} onClick={onRetry}>重试</Button>
@@ -283,7 +285,7 @@ export function RoleEntry({
                           cardsById.current.delete(role.roleId);
                         }
                       }}
-                      onBlur={() => setAutoFocus(false)}
+                      onBlur={event => { if (event.relatedTarget) setAutoFocus(false); }}
                       onClick={() => pick(role.roleId)}
                       onDoubleClick={() => leaveAnd(() => onEnter(role.roleId))}
                     >
@@ -298,14 +300,14 @@ export function RoleEntry({
                       </span>
                       <span className="role-entry-foot" aria-hidden="true">
                         <b className="role-entry-name" title={role.displayName}>{role.displayName}{badge && <em>{badge}</em>}</b>
-                        {stopped && <span className="role-entry-stop"><i/>已停止</span>}
+                        {stopped && <span className="role-entry-stop" title="仍可进入桌面查看资料和历史对话"><i/>已停止</span>}
                       </span>
                       <span className="role-entry-bio nd-visually-hidden">{entrySubtitle(role)}</span>
                       {on && <span className="role-entry-seal" aria-hidden="true"><span>{firstCharacter(role.displayName)}</span></span>}
                     </div>
                     {on && <div className="role-entry-tag role-entry-actions">
                       <span className="role-entry-string" aria-hidden="true"/>
-                      <Button variant="entry" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>进入书房</Button>
+                      <Button variant="entry" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>进入桌面</Button>
                     </div>}
                   </div>;
                 })}

@@ -51,9 +51,6 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
   margin-inline-start:clamp(0px,1.6vw,24px);
   padding-block:var(--nd-primitive-space-2);
 }
-.home-studio .home-copy:has(.home-onboarding) {
-  grid-template-rows:minmax(0,1fr) auto minmax(min-content,1.5fr);
-}
 .home-letter,.home-state,.home-account { min-width:0; }
 .home-letter { grid-row:2; }
 .home-account h2 {
@@ -115,7 +112,6 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
 .home-activity-pill i { width:6px; height:6px; border-radius:50%; background:var(--nd-semantic-color-text-muted); }
 .home-activity-pill[data-activity="active"] i { background:var(--nd-semantic-color-success); }
 .home-activity-pill[data-activity="stopping"] i { background:var(--nd-semantic-color-warning); }
-.home-setup-hint::before { content:"·"; margin-inline-end:var(--nd-semantic-space-icon-label); }
 .home-welcome { color:var(--nd-semantic-color-text-muted); }
 .home-state .error-note { margin-bottom:var(--nd-primitive-space-3); flex-wrap:wrap; align-items:flex-start; }
 
@@ -196,48 +192,10 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
 }
 .home-letter-link > svg { flex:none; margin-inline-start:auto; color:var(--nd-semantic-color-text-muted); }
 
-.home-onboarding {
-  grid-row:3;
-  align-self:start;
-  min-width:0;
-  margin-top:var(--nd-primitive-space-4);
-}
-.home-onboarding .ui-disclosure-trigger {
-  min-height:40px;
-  padding:var(--nd-primitive-space-2) var(--nd-primitive-space-3);
-  gap:var(--nd-semantic-space-icon-label);
-}
-.home-onboarding .ui-disclosure-trigger > span {
-  display:flex;
-  flex:1;
-  align-items:baseline;
-  justify-content:space-between;
-  gap:var(--nd-semantic-space-icon-label);
-  font-variant-numeric:tabular-nums;
-}
-.home-onboarding .ui-disclosure-content { padding:var(--nd-primitive-space-2) var(--nd-primitive-space-1); }
+.home-chat-actions { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--nd-primitive-space-3); }
+.home-history { margin-inline-start:auto; }
+.home-rooms { min-height:44px; min-width:44px; }
 .home-onboarding-error { margin:0; overflow-wrap:anywhere; font-size:var(--nd-semantic-type-caption-size); line-height:var(--nd-semantic-type-caption-line); color:var(--nd-semantic-color-danger); }
-.home-onboarding-steps { display:grid; gap:var(--nd-semantic-space-field-hint); list-style:none; margin:0; padding:0; }
-.home-onboarding-step { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--nd-semantic-space-icon-label); min-width:0; }
-.home-onboarding-badge {
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  inline-size:20px;
-  block-size:20px;
-  border:1px solid var(--nd-semantic-color-line-decorative);
-  border-radius:var(--nd-semantic-radius-round);
-  font-family:var(--nd-semantic-font-code);
-  font-size:var(--nd-semantic-type-caption-size);
-  line-height:1;
-  color:var(--nd-semantic-color-text-muted);
-}
-.home-onboarding-step[data-done="true"] .home-onboarding-badge { border-color:var(--nd-semantic-color-success); color:var(--nd-semantic-color-success); }
-.home-onboarding-step[data-current="true"] .home-onboarding-badge { border-color:var(--nd-semantic-color-entry); color:var(--nd-semantic-color-entry); }
-.home-onboarding-copy { display:grid; min-width:0; }
-.home-onboarding-copy strong,
-.home-onboarding-detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--nd-semantic-type-caption-size); line-height:var(--nd-semantic-type-caption-line); }
-.home-onboarding-detail { color:var(--nd-semantic-color-text-muted); }
 
 @media (max-width:1199px) {
   .home-hero { grid-template-columns:minmax(0,1.24fr) minmax(0,1fr); gap:var(--nd-primitive-space-6); }
@@ -252,8 +210,6 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
   .home-letter .home-letter-primary { min-height:52px; }
   .home-letter .home-link-row .home-letter-link { min-height:44px; }
   .home-studio .home-activity-pill { margin-top:var(--nd-primitive-space-2); }
-  .home-onboarding { margin-top:var(--nd-primitive-space-3); }
-  .home-onboarding-detail { display:none; }
   .home-studio .home-copy { padding-block:0; }
 }
 @media (max-width:599px) {

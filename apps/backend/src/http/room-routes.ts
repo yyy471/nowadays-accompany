@@ -82,8 +82,12 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return { status: 200, body: rooms.presented(params.roomId!, b.turnId, b.revision, b.segmentId) };
   });
   router.add("POST", path + "/end", async ({ params, request }) => {
-    const b = parseBody(key, await readJsonBody(request));
-    return { status: 200, body: rooms.end(params.roomId!, b.idempotencyKey) };
+    // 旧请求只有幂等键。携带发言标识时必须同时提交版本，不允许降级为无条件封存。
+    const b = parseBody(z.union([
+      key.extend({ turnId: id, revision: z.number().int().positive() }).strict(),
+      key.strict(),
+    ]), await readJsonBody(request));
+    return { status: 200, body: rooms.end(params.roomId!, b.idempotencyKey, "turnId" in b ? b : undefined) };
   });
   router.add("POST", path + "/continue", async ({ params, request }) => {
     const b = parseBody(key, await readJsonBody(request));

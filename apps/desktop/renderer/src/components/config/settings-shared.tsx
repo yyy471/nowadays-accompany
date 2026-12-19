@@ -16,6 +16,8 @@ import {
   type VertexLocation,
   type VertexSafetyLevel,
 } from '../model/model-picker';
+import { isEmbeddingCompatibleProtocol } from './memory-embedding';
+import { modelConnectionFields } from '../model/model-picker';
 import type { RoleListItem } from '../../types';
 
 export type Resource = { resourceId: string; adminSeatOnly?: boolean; officialSkill?: boolean; kind: 'model' | 'mcp' | 'skill'; name: string; enabled: boolean; config: Record<string, unknown>; credential?: { status: string; reference?: string | null; resolvable: boolean }; lastTest?: { ok: boolean; replyComplete?: boolean; stale: boolean; modelName: string; vision?: ModelVisionSupport } | null };
@@ -31,7 +33,7 @@ export type Activity = { roleId: string; state: 'active' | 'stopping' | 'stopped
 export type RoleSection = 'profile' | 'look' | 'models' | 'worldbooks' | 'presets' | 'ext' | 'quota' | 'done';
 export type SettingsSection = 'model' | 'mcp' | 'skill' | 'roles' | 'usage' | 'local' | 'engineering' | 'user-profile';
 export type CapabilityTarget = 'chat' | 'memory' | 'voice' | 'image';
-export type EditorRequest = { roleId: string; target: CapabilityTarget; binding?: { resourceId: string; modelName: string } };
+export type EditorRequest = { roleId: string; target: CapabilityTarget; returned?: boolean; createdServiceId?: string; binding?: { resourceId: string; modelName: string } };
 export type OpenSettingsOptions = {
   editor?: CapabilityTarget;
   newModel?: boolean;
@@ -41,16 +43,16 @@ export type OpenSettingsOptions = {
   newVoiceService?: boolean;
 };
 export type Draft = { name: string; definition: string; revision: number; payload: Record<string, unknown>; isBuiltin: boolean; bio: string };
-export const roleSections: Array<[RoleSection, string, string]> = [['profile', '设定', '关于这个人'], ['look', '外观', '立绘与服饰'], ['models', '模型', '对话与演出'], ['worldbooks', '世界书', '角色知道的设定'], ['presets', '预设', '对话方式与条目'], ['ext', '扩展', '工具与知识'], ['quota', '自主额度', '属于自己的时间'], ['done', '完成度', '慢慢补全']];
-export const settingSections: Array<[SettingsSection, string, string]> = [['model', '模型', '服务与连接'], ['mcp', 'MCP', '工具服务'], ['skill', 'Skill', '方法与知识'], ['roles', '角色状态', '活动与停止'], ['user-profile', '我的资料', '默认称呼与设定'], ['usage', '用量', 'Token 消耗'], ['local', '本机', '此设备的偏好'], ['engineering', '工程', '工程模型与调度']];
+export const roleSections: Array<[RoleSection, string, string]> = [['profile', '设定', '关于这个人'], ['look', '外观', '立绘与服饰'], ['models', '模型', '对话与演出'], ['worldbooks', '世界书', '角色知道的设定'], ['presets', '预设', '对话方式与条目'], ['ext', '工具与技能', '工具与知识'], ['quota', '自主额度', '属于自己的时间'], ['done', '配置检查', '配置检查']];
+export const settingSections: Array<[SettingsSection, string, string]> = [['model', '模型服务', '模型服务'], ['mcp', 'MCP', '工具服务'], ['skill', '技能', '技能（Skill）'], ['roles', '角色管理', '角色管理'], ['user-profile', '我的资料', '默认称呼与设定'], ['usage', '用量', 'Token 消耗'], ['local', '本机', '此设备的偏好'], ['engineering', '工程', '工程模型与调度']];
 export const wideSection = (id: string) => id === 'roles' || id === 'usage' || id === 'engineering' || id === 'user-profile';
 export const modelBaseUrlPlaceholder = (adapter: string) => defaultModelBaseUrl(adapter) || 'https://…/v1';
 export const modelAdapterLabel = (adapter: string) => MODEL_ADAPTER_OPTIONS.find(option => option.value === adapter)?.label ?? adapter;
-export type RoleDirty = { profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; ext: boolean; quota: boolean };
+export type RoleDirty = { look?: boolean; profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; ext: boolean; quota: boolean };
 export type RoleEditorState = { dirty: RoleDirty; busy: boolean; profileCount: number; discardProfile: () => void; discard: () => void };
-export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models' | 'presets' | 'look'; roleId: string; fromConversation?: boolean }
+export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models' | 'presets' | 'look'; roleId: string; fromConversation?: boolean; fromExtensions?: boolean; editor?: CapabilityTarget; scene?: boolean }
   | { kind: 'section'; section: 'ext'; roleId: string; resourceId?: string }
-  | { kind: 'settings'; section: SettingsSection; modelKind?: 'model' | 'voice' | 'image' };
+  | { kind: 'settings'; section: SettingsSection; roleId?: string; resourceId?: string; fromConversation?: boolean; fromExtensions?: boolean; modelKind?: 'model' | 'voice' | 'image' };
 export type ConfigNavigationGuard = (next: string, proceed: () => void) => void;
 
 export function useModelAddress(initial: string, initialRouting?: unknown) {
@@ -64,7 +66,8 @@ export function useModelAddress(initial: string, initialRouting?: unknown) {
   return { url, error, location, manualExpress: location?.region.trim() === 'express', setAddress, setLocation };
 }
 
-export function ModelConnectionInputs({ adapter, address, safety, disabled, onAdapter, onAddress, onSafety, errors, showErrors = false }: {
+export function ModelConnectionInputs({ embedding = false, adapter, address, safety, disabled, onAdapter, onAddress, onSafety, errors, showErrors = false }: {
+  embedding?: boolean;
   safety: VertexSafetyLevel; onSafety: (value: VertexSafetyLevel) => void;
   adapter: string; address: ReturnType<typeof useModelAddress>; disabled: boolean; onAdapter: (value: string) => void; onAddress: (value: string) => void;
   /** DL-205：显式提交后显示在服务地址输入项内的原因。 */
@@ -81,11 +84,11 @@ export function ModelConnectionInputs({ adapter, address, safety, disabled, onAd
   const regionError = locationError && regionInvalid ? locationError : undefined;
   const projectError = locationError && !regionInvalid ? locationError : undefined;
   const addressError = showErrors && !regionError && !projectError ? errors?.address : undefined;
-  const addressField = <Field label="服务地址" error={addressError}><Input disabled={disabled} value={address.url} placeholder={address.error ? '填写地区和项目后生成地址' : modelBaseUrlPlaceholder(adapter)}
+  const addressField = <Field label="服务地址（必填）" error={addressError}><Input aria-label="服务地址" required disabled={disabled} value={address.url} placeholder={address.error ? '填写地区和项目后生成地址' : modelBaseUrlPlaceholder(adapter)}
     onChange={event => onAddress(event.target.value)}/></Field>;
   return <div className="config-connection">
-    <Field label="协议"><Select disabled={disabled} value={adapter} onChange={event => onAdapter(event.target.value)}>
-      {MODEL_ADAPTER_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    <Field label="服务商或兼容接口"><Select disabled={disabled} value={adapter} onChange={event => onAdapter(event.target.value)}>
+      {MODEL_ADAPTER_OPTIONS.filter(option => !embedding || isEmbeddingCompatibleProtocol(modelConnectionFields(option.value, '').protocol)).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </Select></Field>
     {location ? <details open={regionError || projectError ? true : undefined}><summary>高级设置 · {location.region || '自动选择入口'}</summary>
       <Field label="地区" error={regionError} hint="留空时，测试连接会为该模型寻找可用入口。指定地区后始终直连。"><Input disabled={disabled} list={regions} value={location.region} placeholder="自动选择"
@@ -102,9 +105,9 @@ export function ModelConnectionInputs({ adapter, address, safety, disabled, onAd
   </div>;
 }
 
-export function NewModelSheet({ active, trigger, count, busy, invalid, error, onSave, onCancel, onInvalidSubmit, children }: { active: boolean; trigger: HTMLElement | null; count: number; busy: boolean; invalid: string; error: string; onSave: () => void; onCancel: () => void; onInvalidSubmit?: () => void; children: (group?: string) => ReactNode }) {
+export function NewModelSheet({ active, trigger, title = '添加模型服务', count, busy, invalid, error, onSave, onCancel, onInvalidSubmit, children }: { active: boolean; trigger: HTMLElement | null; title?: string; count: number; busy: boolean; invalid: string; error: string; onSave: () => void; onCancel: () => void; onInvalidSubmit?: () => void; children: (group?: string) => ReactNode }) {
   const sheet = useSheet();
-  useEffect(() => { if (active) sheet.open({ id: 'new-model-service', title: '添加模型服务', shape: 'full', focusReturn: trigger }); }, [active]);
+  useEffect(() => { if (active) sheet.open({ id: 'new-model-service', title, shape: 'full', focusReturn: trigger }); }, [active]);
   return <ServiceSheet id="new-model-service" active={active} count={count} busy={busy} onDiscard={onCancel} footer={<ServiceSheetActions creating count={count} busy={busy} invalid={invalid} error={error} onInvalidSubmit={onInvalidSubmit} onSubmit={onSave}/>}>{children}</ServiceSheet>;
 }
 

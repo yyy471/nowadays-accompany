@@ -152,6 +152,8 @@ export function buildSnapshot(
     historyError: current.historyError,
     waitReason: current.wait?.reason ?? null,
     waitKind: current.wait?.kind ?? null,
+    waitChannel: current.wait?.submission?.channel,
+    phoneRejected: current.phoneRejected,
     dialogueMode: currentWindow?.dialogueMode ?? 'chat',
     storyAutoContinue: currentWindow?.storyAutoContinue ?? false,
     submission: current.pending?.submissionKind && pendingChannel !== "phone" ? {

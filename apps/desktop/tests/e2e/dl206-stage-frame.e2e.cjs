@@ -683,9 +683,12 @@ async function main() {
       initialSceneResponse.end(scenePng);
       await wait("!!document.querySelector('.dialogue-stage[data-full-scene-ready] img[src$=cold-scene]')", "首屏显示已有成图");
 
-      await ev("document.querySelector('.dialogue-window-switch button').click()");
-      await wait("!![...document.querySelectorAll('[role=menuitemradio]')].find(item => item.textContent.includes('页面窗口 2'))", "找到另一个现场窗口");
-      await ev("[...document.querySelectorAll('[role=menuitemradio]')].find(item => item.textContent.includes('页面窗口 2')).click()");
+      await ev("document.querySelector('.dialogue-history-button').click()");
+      await wait("document.querySelector('.dialogue-history-filters select')?.options.length===2", "历史中按来源查阅");
+      await ev("(() => { const field = document.querySelector('.dialogue-history-filters select'); field.selectedIndex=1; field.dispatchEvent(new Event('change',{bubbles:true})); })()");
+      await wait("document.querySelector('.dialogue-history-filters select')?.selectedIndex===1 && !!document.querySelector('.dialogue-history-list')", "读取另一来源");
+      await ev("document.querySelector('.dialogue-history-close').click()");
+      await wait("!document.querySelector('.dialogue-history')", "关闭来源历史");
       await wait(visibleExpression("这里是户外的另一段对话。"), "打开另一窗口");
       await wait("[...document.querySelectorAll('[data-location-background][data-background-category=outdoor] img.active')].some(img => img.src.includes('/outdoor-') && img.complete && img.naturalWidth > 0)", "专属图损坏时使用户外通用背景");
       assert.equal(await ev(cafeRemains), false, "另一个窗口不会沿用咖啡馆背景");

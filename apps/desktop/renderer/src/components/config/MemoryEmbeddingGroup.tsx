@@ -1,8 +1,8 @@
 import { useModelProbe } from '../model/use-model-probe';
 import { errorText } from '../../lib/error-text';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import { Button, Field, EditableCombobox, Select, StatusDot, Switch } from '../../ui';
+import { Button, Disclosure, Field, EditableCombobox, Select, StatusDot, Switch } from '../../ui';
 import {
   embeddingFieldErrors,
   embeddingStatusLabel,
@@ -11,6 +11,7 @@ import {
   validateEmbeddingDraft,
   type EmbeddingModelOption,
   type EmbeddingFieldErrors,
+  type MemoryEmbeddingDraft,
   type MemoryEmbeddingSettings,
 } from './memory-embedding';
 import { FORM_INVALID_HINT } from './MediaSheet';
@@ -20,13 +21,20 @@ const testEndpoint = '/v1/memory/embedding-settings/test';
 
 const emptyDraft = { enabled: false, resourceId: '', modelName: '' };
 
-/** 本机设置中的「记忆语义检索（可选）」：默认关闭，关闭时只用 FTS5。 */
-export function MemoryEmbeddingGroup({ active, models }: {
+/** 默认只查本机，用户确认保存后再启动语义检索。 */
+export function MemoryEmbeddingGroup({ active, models, initialDraft, onDraftChange, onSaving, onAddService, focusOnReturn }: {
+  initialDraft?: MemoryEmbeddingDraft | null;
+  onDraftChange?: (draft: MemoryEmbeddingDraft | null) => void;
+  onSaving?: (value: boolean) => void;
+  onAddService?: (draft: MemoryEmbeddingDraft) => void;
+  focusOnReturn?: boolean;
   active: boolean;
   models: EmbeddingModelOption[];
 }) {
   const [settings, setSettings] = useState<MemoryEmbeddingSettings | null>(null);
-  const [draft, setDraft] = useState(emptyDraft);
+  const [draft, setDraft] = useState(initialDraft ?? emptyDraft);
+  const restored = useRef(initialDraft);
+  const returnToField = useRef(focusOnReturn);
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
   const [notice, setNotice] = useState('');
@@ -48,7 +56,7 @@ export function MemoryEmbeddingGroup({ active, models }: {
       .then((result) => {
         if (controller.signal.aborted) return;
         setSettings(result.settings);
-        setDraft(toEmbeddingDraft(result.settings));
+        setDraft(restored.current ?? toEmbeddingDraft(result.settings));
         setShowErrors(false);
       })
       .catch((reason) => {
@@ -56,6 +64,17 @@ export function MemoryEmbeddingGroup({ active, models }: {
       });
     return () => controller.abort();
   }, [active]);
+
+  useEffect(() => {
+    if (!settings || !returnToField.current) return;
+    const frame = requestAnimationFrame(() => {
+      returnToField.current = false;
+      const element = draft.resourceId || draft.modelName ? modelRef.current?.querySelector('input') : resourceRef.current;
+      element?.focus({ preventScroll: true });
+      element?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [settings, draft.resourceId]);
 
   const status = embeddingStatusLabel(settings);
   const compatibleModels = useMemo(() => filterEmbeddingCompatibleModels(models), [models]);
@@ -68,8 +87,11 @@ export function MemoryEmbeddingGroup({ active, models }: {
     || draft.resourceId !== baseline.resourceId
     || draft.modelName !== baseline.modelName
   );
+  useLayoutEffect(() => {
+    if (settings) onDraftChange?.(dirty ? draft : null);
+  }, [draft, dirty, settings, onDraftChange]);
   // 有错时保存仍可点击以触发字段内校验；写入中、未加载及未改动时保持禁用。
-  const canSave = settings !== null && !saving && (dirty || draft.enabled);
+  const canSave = settings !== null && !saving && dirty;
 
   // 修正后即时解除字段原因；重新变为无效时等下一次提交再显示。
   useEffect(() => { if (validation.ok) setShowErrors(false); }, [validation.ok]);
@@ -85,6 +107,7 @@ export function MemoryEmbeddingGroup({ active, models }: {
     }
     setShowErrors(false);
     setSaving(true);
+    onSaving?.(true);
     setWriteError('');
     setNotice('');
     try {
@@ -94,11 +117,13 @@ export function MemoryEmbeddingGroup({ active, models }: {
       });
       setSettings(result.settings);
       setDraft(toEmbeddingDraft(result.settings));
-      setNotice('已保存记忆语义检索设置');
+      restored.current = null;
+      setNotice('已保存');
     } catch (reason) {
       setWriteError(errorText(reason));
     } finally {
       setSaving(false);
+      onSaving?.(false);
     }
   };
 
@@ -125,33 +150,33 @@ export function MemoryEmbeddingGroup({ active, models }: {
   };
 
   return <div className="config-grp" id="config-local-memory-embedding">
-    <div className="config-grp-label"><b>记忆语义检索</b><span className="nd-usage-caption">可选 · 默认关闭</span></div>
+    <div className="config-grp-label"><b>记忆搜索</b>{dirty && <span className="config-network-dirty">未保存</span>}</div>
     <div className="config-grp-fields">
-      <p className="nd-usage-caption" title="FTS5：本地全文检索；RRF：倒数排名融合，合并字面与向量结果。">未开启时默认仅使用本地全文检索（零额外依赖）；开启后会结合所选模型的 <code>/embeddings</code> 接口做混合语义召回，不可用时自动退回本地全文检索。</p>
-      <StatusDot status={status.tone} label={settings?.ready && !settings.lastCheck ? "已配置 · 尚未验证向量请求" : status.label}/>
-      <Switch label="启用可选语义向量召回" title="FTS5 + Embedding RRF 混合召回" checked={draft.enabled} disabled={saving || settings === null}
+      <p className="nd-usage-caption">默认在本机搜关键词。开启后会调用模型，失败时仍可用关键词搜索。</p>
+      {settings?.enabled && !dirty && <StatusDot status={status.tone} label={settings?.ready && !settings.lastCheck ? '已配置 · 尚未验证' : status.label}/>}
+      <Switch label="按意思搜索记忆" checked={draft.enabled} disabled={saving || settings === null}
         onCheckedChange={(enabled) => { setNotice(''); setDraft(previous => ({ ...previous, enabled })); }}/>
       {draft.enabled && <>
         <Field label="向量模型服务" error={fieldErrors.resourceId}>
-          <Select ref={resourceRef} value={draft.resourceId} disabled={saving} onChange={event => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, resourceId: event.target.value })); }}>
+          <Select truncateLabel ref={resourceRef} value={draft.resourceId} disabled={saving} onChange={event => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, resourceId: event.target.value })); }}>
             <option value="">请选择模型服务</option>
             {compatibleModels.map(item => <option key={item.resourceId} value={item.resourceId}>{item.name}</option>)}
           </Select>
         </Field>
-        {models.length === 0 && <p className="nd-usage-caption">还没有启用的模型服务，请先在「模型」页添加并启用。</p>}
-        {models.length > 0 && compatibleModels.length === 0 && <p className="nd-usage-caption">当前已启用的模型服务协议暂不支持 /embeddings（仅支持 OpenAI 兼容协议）。</p>}
-        <div ref={modelRef}><Field label="Embedding 型号" error={fieldErrors.modelName}>
-          <EditableCombobox options={catalog.vectorModels} listLabel="向量型号候选" value={draft.modelName} maxLength={200} disabled={saving} placeholder="例如 text-embedding-3-small 或 bge-m3"
+        {!compatibleModels.length && onAddService && <Button size="sm" icon="plus" disabled={saving} onClick={() => onAddService(draft)}>添加兼容服务</Button>}
+        <div ref={modelRef}><Field label="向量型号" error={fieldErrors.modelName}>
+          <EditableCombobox options={catalog.vectorModels} listLabel="向量型号候选" value={draft.modelName} maxLength={200} disabled={saving} placeholder="如 bge-m3"
             onChange={value => { setNotice(''); setTestNotice(''); setTestError(''); setDraft(previous => ({ ...previous, modelName: value })); }}/>
         </Field></div>
         <Button size="sm" variant="ghost" busy={catalog.listBusy} disabled={!draft.resourceId || saving}
           onClick={() => void catalog.refresh({ kind: 'saved', resourceId: draft.resourceId })}>读取向量型号</Button>
         {catalog.listLoaded && <p className="nd-usage-caption" role="status">发现 {catalog.vectorModels.length} 个候选，仍可手填并测试。</p>}
         {catalog.listError && <p role="alert">{catalog.listError}</p>}
+        <Disclosure title="兼容接口"><p>选择支持 /embeddings 的 OpenAI 兼容服务，填写它的向量模型名称。</p></Disclosure>
       </>}
       <div>
         <div className="config-actions">
-          <Button size="sm" busy={saving} disabled={!canSave} onClick={() => void save()}>保存</Button>
+          {dirty && <Button size="sm" busy={saving} disabled={!canSave} onClick={() => void save()}>保存</Button>}
           {draft.enabled && <Button size="sm" busy={testing} disabled={!validation.ok || saving || testing} onClick={() => void testConnection()}>测试连接</Button>}
         </div>
         {showErrors && !validation.ok && <p className="nd-usage-caption" role="alert">{FORM_INVALID_HINT}</p>}

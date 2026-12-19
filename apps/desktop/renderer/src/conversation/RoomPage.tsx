@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { RoomDrafts } from './room-drafts';
 import { segmentSpeechKey } from './segment-voice-key';
 import { AUTO_DEBOUNCE_MS } from './segment-voice-player';
 import { createTypingState } from './typing-state';
@@ -6,7 +7,7 @@ import { openEventStream } from './event-stream';
 import { api, apiBinary } from '../api';
 import { appearanceAssetUrl, type RoleListItem } from '../types';
 import { BustPicture, useFrameSize, portraitMetrics } from '../components/BustPortrait';
-import { Button, Checkbox, ControlButton, Field, Icon, IconButton, Input, ListDetailLayout, Modal, Switch, Textarea, UiThemeScope, useMotionPolicy } from '../ui';
+import { Button, Checkbox, ControlButton, Field, Icon, IconButton, Input, Modal, useConfirm, Switch, Textarea, UiThemeScope, useMotionPolicy } from '../ui';
 import { useRoleFaces } from '../components/use-role-faces';
 import { TheaterLine, TheaterReply } from './TheaterLine';
 import { decodeStageFrame } from './stage-frame';
@@ -16,6 +17,7 @@ import { useStudyAmbience } from './StudyAmbience';
 import { useThemePreset } from '../ui/presets';
 import { sendOnEnter } from './composer-keys';
 import type { Resource } from '../components/config/settings-shared';
+import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
 import { SavedModelField } from '../components/model/SavedModelField';
 import nightBackground from '../assets/themes/study/dialogue-night.webp';
 import dayBackground from '../assets/themes/study/dialogue-day.webp';
@@ -40,17 +42,38 @@ function RoomMembers({ roles, checked, onChange }: {
   onChange: (id: string, selected: boolean) => void;
 }) {
   const available = roles.filter(role => role.status === 'ready');
+  const unavailable = roles.filter(role => role.status !== 'ready');
   const faces = useRoleFaces(available.map(role => role.roleId), true);
-  if (!available.length) return <p>还没有可以加入房间的角色。</p>;
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const request = new AbortController();
+    const { signal } = request;
+    if (!roles.some(role => role.status === 'ready')) return;
+    const resources = api<{ items: OnboardingResource[] }>('/v1/resources', { signal });
+    void Promise.all(roles.filter(role => role.status === 'ready').map(async role => {
+      const path = '/v1/roles/' + encodeURIComponent(role.roleId);
+      try {
+        const [models, bindings, activity] = await Promise.all([resources,
+          api<{ items: OnboardingBinding[] }>(path + '/bindings', { signal }),
+          api<{ activity: { state: string } }>(path + '/activity', { signal })]);
+        const setup = modelSetup(models.items, bindings.items);
+        const reason = setup.disabledServiceId ? '模型服务已停用' : !setup.hasChatBinding ? '未设置对话模型'
+          : activity.activity.state === 'stopped' ? '已停止活动' : activity.activity.state === 'stopping' ? '正在收尾' : '';
+        return [role.roleId, reason];
+      } catch { return [role.roleId, '状态未知']; }
+    })).then(entries => { if (!signal.aborted) setReasons(Object.fromEntries(entries)); });
+    return () => request.abort();
+  }, [roles]);
+  if (!roles.length) return <p>还没有可以加入房间的角色。</p>;
   return <div className="room-members">{available.map(role => {
     const face = faces[role.roleId];
     return <label key={role.roleId}>
       {face ? <BustPicture className="room-member-face" src={face.url} mode="head"/>
         : <span className="room-member-face" aria-hidden="true"><Icon name="person" size={18}/></span>}
-      <span>{role.displayName}</span>
+      <span>{role.displayName}{reasons[role.roleId] && <small>{reasons[role.roleId]}</small>}</span>
       <Checkbox checked={checked(role.roleId)} onChange={event => onChange(role.roleId, event.target.checked)}/>
     </label>;
-  })}</div>;
+  })}{unavailable.map(role => <small key={role.roleId}>{role.displayName} · {role.initError ? '初始化失败' : '正在准备'}</small>)}</div>;
 }
 
 function useRoomBackground() {
@@ -106,12 +129,19 @@ function DirectorFields({ service, setService, model, setModel, disabled }: {
   </>;
 }
 
-function ChangeDirector({ room, close, onSaved }: { room: Index; close: () => void; onSaved: (room: Index) => void }) {
+function ChangeDirector({ room, close, onSaved, resume = false }: { room: Index; close: () => void; onSaved: (room: Index) => void; resume?: boolean }) {
+  const confirm = useConfirm();
   const [service, setService] = useState(room.directorResourceId ?? '');
   const [model, setModel] = useState(room.directorModelName ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  return <Modal open title="导演模型" onClose={() => { if (!busy) close(); }}>
+  async function cancel() {
+    if (busy) return;
+    const dirty = service !== (room.directorResourceId ?? '') || model !== (room.directorModelName ?? '');
+    if (dirty && !await confirm({ title: '放弃更改？', description: '导演设置尚未保存。', confirmLabel: '放弃更改', cancelLabel: '继续编辑' })) return;
+    close();
+  }
+  return <Modal open title="更换导演模型" onClose={() => void cancel()}>
     <form className="room-options room-modal-content" onSubmit={event => {
       event.preventDefault();
       if (busy || (service && !model.trim())) return;
@@ -123,19 +153,29 @@ function ChangeDirector({ room, close, onSaved }: { room: Index; close: () => vo
     }}>
       <DirectorFields service={service} setService={setService} model={model} setModel={setModel} disabled={busy}/>
       {!room.directorResourceId && room.directorModelName && <p role="alert">原导演服务已失效。请选择新服务，或保存自动选择以解除绑定。</p>}
-      {!service && <p>按角色编号依次检查在场且可用的成员，使用第一个可用的对话模型。没有可用模型时按本地规则轮转。</p>}
+      {!service && <p>优先使用在场成员的对话模型。没有可用模型时按本地规则轮流发言。</p>}
       {error && <p role="alert">{error}</p>}
-      <Button type="submit" variant="primary" busy={busy} disabled={!!service && !model.trim()}>保存导演设置</Button>
+      <Button type="submit" variant="primary" busy={busy} disabled={!!service && !model.trim()}>{resume ? '保存并继续' : '保存导演设置'}</Button>
     </form>
   </Modal>;
 }
 
 function RoomHistory({ path, room }: { path: string; room: Snapshot }) {
   const [pages, setPages] = useState<Page[]>([]);
+  const [imageId, setImageId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
+  const scroller = useRef<HTMLDivElement>(null);
+  const anchor = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    if (!pages.length) node.scrollTop = node.scrollHeight;
+    else if (anchor.current !== null) node.scrollTop = node.scrollHeight - anchor.current;
+    anchor.current = null;
+  }, [pages]);
   const before = pages.length ? pages[0]!.nextBefore : room.nextBefore;
   async function older() {
     if (!before || busy) return;
@@ -145,22 +185,36 @@ function RoomHistory({ path, room }: { path: string; room: Snapshot }) {
     setError('');
     try {
       const page = await api<Page>(path + '/history?before=' + before, { signal: controller.signal });
-      if (!controller.signal.aborted) setPages(items => [page, ...items]);
+      const node = scroller.current;
+      if (!controller.signal.aborted && node) {
+        anchor.current = node.scrollHeight - node.scrollTop;
+        setPages(items => [page, ...items]);
+      }
     } catch (reason) {
       if (!controller.signal.aborted) setError(errorText(reason));
     } finally { if (!controller.signal.aborted) setBusy(false); }
   }
   const turns = [...pages.flatMap(page => page.turns), ...room.turns].filter(roomHistoryLine);
-  return <div className="room-history room-modal-content">
-    {before && <Button size="sm" busy={busy} onClick={() => void older()}>加载更早的对白</Button>}
+  return <div className="room-history room-modal-content" ref={scroller} onScroll={event => {
+    if (!error && event.currentTarget.scrollTop <= 24) void older();
+  }}>
+    {before && <Button size="sm" busy={busy} onClick={() => void older()}>{error ? '重试' : '加载更早的对白'}</Button>}
     {error && <p role="alert">{error}</p>}
     {turns.length ? turns.map(turn =>
-      <article key={turn.turnId}><strong>{turn.name}{turn.status === 'interrupted' && '（已中断）'}</strong><p>{turn.content}</p></article>) : <p>还没有可以回看的对白。</p>}
+      <article key={turn.turnId}><strong>{turn.name}{turn.status === 'interrupted' && '（已中断）'}</strong><p>{turn.content}</p>
+        {turn.scene && <>
+          <Button size="sm" icon="image" aria-expanded={imageId === turn.scene.assetId}
+            onClick={() => setImageId(imageId === turn.scene?.assetId ? '' : turn.scene!.assetId)}>
+            {imageId === turn.scene.assetId ? '收起过场图' : '查看过场图'}
+          </Button>
+          {imageId === turn.scene.assetId && <img src={path + '/images/' + encodeURIComponent(imageId)} alt="过场图"/>}
+        </>}
+      </article>) : <p>还没有可以回看的对白。</p>}
   </div>;
 }
 
-export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
-  const background = useRoomBackground();
+export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>void;drafts:RoomDrafts}){
+  const [showCreate, setShowCreate] = useState(false);
   const [list,setList]=useState<Index[]>([]), [selected,setSelected]=useState('');
   const [renaming, setRenaming] = useState<Index | null>(null);
   const [changingDirector, setChangingDirector] = useState<Index | null>(null);
@@ -173,7 +227,9 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
   const [advanced, setAdvanced] = useState(false);
   const [service, setService] = useState('');
   const [model, setModel] = useState('');
-  const [name,setName]=useState(''), [members,setMembers]=useState<string[]>([]);
+  const [customName, setName] = useState<string | null>(null);
+  const [members,setMembers]=useState<string[]>([]);
+  const name = customName ?? members.map(id => roles.find(role => role.roleId === id)?.displayName).filter(Boolean).join('、').slice(0, 100);
   const [error,setError]=useState(''),[creating,setCreating]=useState(false);
   useEffect(() => {
     if (selected) return;
@@ -201,35 +257,34 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
     try {
       const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name,roleIds:members,stageEvidencePolicy:policy,
         ...(service ? { directorModelBinding: { resourceId: service, modelName: model.trim() } } : {})}});
-      setSelected(room.roomId);setName('');setMembers([]);setAdvanced(false);setService('');setModel('');
+      setSelected(room.roomId);setShowCreate(false);setName(null);setMembers([]);setAdvanced(false);setService('');setModel('');
       setPolicy('isolated');
     } catch(e){setError(errorText(e));}finally{setCreating(false);}
   }
+  const formOpen = showCreate || (!loading && !listError && list.length === 0);
   return <UiThemeScope theme="xiacheng" className="dialogue-host">
-    {selected?<RoomSession key={selected} id={selected} roles={roles} onBack={()=>{setLoading(true);setList([]);setSelected('');}}/>:<section className="room-library">
-      <header><Button icon="chev-left" size="sm" variant="ghost" onClick={onBack}>返回单人对话</Button></header>
-      <ListDetailLayout className="room-directory" listTitle="群聊房间"
-        list={open => <div className="room-list">
-          <div className="room-create-link"><Button icon="plus" onClick={event => open(event.currentTarget)}>新建房间</Button></div>
+    {selected?<RoomSession drafts={drafts} key={selected} id={selected} roles={roles} onBack={()=>{setLoading(true);setList([]);setSelected('');}}/>:<section className="room-library">
+      <header className="room-heading">
+        <IconButton icon="chev-left" variant="ghost" label={formOpen && list.length ? '返回房间列表' : '返回桌面'}
+          disabled={creating} onClick={() => formOpen && list.length ? setShowCreate(false) : onBack()}/>
+        <h2>{formOpen ? '新建群聊' : '群聊房间'}</h2>
+        {!formOpen && list.length > 0 && <Button icon="plus" size="sm" variant="primary" onClick={() => setShowCreate(true)}>新建群聊</Button>}
+      </header>
+      {!formOpen ? <div className="room-directory room-list">
           <AsyncBoundary hasData={!!list.length} loading={loading} loadingText="正在读取群聊房间…" error={listError}
             onRetry={() => setRetry(value => value + 1)}
-            empty={<div className="room-list-empty">
-              <img src={background} alt=""/>
-              <p>还没有房间。选几位角色，一起聊聊吧。</p>
-            </div>}>
+            empty={null}>
             {list.map(room => <div className="room-list-row" key={room.roomId}>
               <Button variant="entry" icon="messages" busy={repairing === room.roomId} disabled={!!repairing} onClick={() => void enter(room)}><span className="room-name">{room.name}{room.unavailable && " · 无法读取，点击重试"}</span></Button>
               <DropdownMenu label="操作" triggerAriaLabel={room.name + '的房间操作'}
                 items={[{ id: 'rename', label: '重命名', onSelect: () => setRenaming(room) },
-                  { id: 'stage', label: '主线阶段证物策略', onSelect: () => setStageRoom(room) },
-                  { id: 'director', label: '导演模型', onSelect: () => setChangingDirector(room) }]}/>
+                  { id: 'stage', label: '群聊经历如何影响单人剧情', onSelect: () => setStageRoom(room) },
+                  { id: 'director', label: '更换导演模型', onSelect: () => setChangingDirector(room) }]}/>
             </div>)}
           </AsyncBoundary>
-        </div>}
-        detail={{
-          key: 'new-room', title: '新建房间',
-          content: <form id="room-create" onSubmit={event => { event.preventDefault(); void create(); }}>
-            <Field label="房间名称"><Input aria-label="房间名称" placeholder="给房间起个名字" maxLength={100}
+        </div> : <div className="room-directory room-new">
+          <form id="room-create" onSubmit={event => { event.preventDefault(); void create(); }}>
+            <Field label="房间名称"><Input aria-label="房间名称" placeholder="选择成员后自动命名" maxLength={100}
               value={name} onChange={event => setName(event.target.value)}/></Field>
             <fieldset><legend>选择成员</legend>
               <RoomMembers roles={roles} checked={id => members.includes(id)}
@@ -243,11 +298,11 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
               </div>}
             </Disclosure>
             {error && <p role="alert">{error}</p>}
-          </form>,
-          footer: <><span className="room-count" role="status">已选 {members.length} 位</span>
+          </form>
+          <footer className="room-heading"><span className="room-count" role="status">已选 {members.length} 位</span>
             <Button form="room-create" type="submit" icon="plus" variant="primary" busy={creating}
-              disabled={!name.trim() || !members.length || (!!service && !model.trim())}>创建房间</Button></>
-        }}/>
+              disabled={!name.trim() || !members.length || (!!service && !model.trim())}>创建房间</Button></footer>
+        </div>}
       {stageRoom && <RoomStageDialog roomId={stageRoom.roomId} name={stageRoom.name} close={() => setStageRoom(null)}/>}
       {changingDirector && <ChangeDirector room={changingDirector} close={() => setChangingDirector(null)}
         onSaved={saved => setList(items => items.map(item => mergeMetadata(item, saved)))}/>}
@@ -257,7 +312,10 @@ export function RoomPage({roles,onBack}:{roles:RoleListItem[];onBack:()=>void}){
   </UiThemeScope>;
 }
 
-function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleListItem[]}){
+function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:RoleListItem[];drafts:RoomDrafts}){
+  const confirm = useConfirm();
+  const [directorOpen, setDirectorOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const background = useRoomBackground();
   const [renaming, setRenaming] = useState(false);
   const motion=useMotionPolicy();
@@ -270,7 +328,8 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   const sync = useRef<ReturnType<typeof createRoomSync> | null>(null);
   const [clientId] = useState(() => crypto.randomUUID());
   const [avg,setAvg]=useState(()=>pref('avg')),[history,setHistory]=useState(false);
-  const [draft,setDraft]=useState(''),[sending,setSending]=useState(false),[voice,setVoice]=useState(()=>pref('voice'));
+  const { text: draft, sending, error: sendError } = useSyncExternalStore(drafts.subscribe, () => drafts.get(id));
+  const [voice,setVoice]=useState(()=>pref('voice'));
   const typing = useRef<ReturnType<typeof createTypingState> | null>(null);
   const composing = useRef<number | null>(null);
   const [speaking, setSpeaking] = useState(false);
@@ -301,10 +360,10 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       void state.close();
     };
   }, [path]);
-  const submission=useRef<{text:string;key:string}|null>(null);
   const [imageMenu,setImageMenu]=useState(false),[expanded,setExpanded]=useState(false);
   const [sceneOptions,setSceneOptions]=useState<{layers:('background'|'full_scene')[];reason?:string}|null>(null);
-  const autoScene=useRef(''),autoSceneEnabled=pref('scene');
+  const [showImages, setShowImages] = useState(() => pref('scene'));
+  const [manualScene, setManualScene] = useState('');
   const [frame,size]=useFrameSize<HTMLDivElement>();
   const leadPortrait = useRef<HTMLButtonElement>(null);
   const restored = useRef<string | null>(null);
@@ -348,19 +407,10 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
     });
     return () => controller.abort();
   }, [sceneUrl]);
-  const visibleScene = sceneUrl === readyScene ? sceneUrl : null;
+  const loadedScene = sceneUrl === readyScene ? sceneUrl : null;
+  const visibleScene = showImages || manualScene === key ? loadedScene : null;
   const fullScene = !!visibleScene && scene?.layer === 'full_scene';
-  const paused=hidden||renaming||panel!==null||history||membersOpen||imageMenu||expanded;
-  useEffect(() => {
-    if (!autoSceneEnabled || !live || display?.status !== 'completed' || display.kind !== 'role' ||
-        display.scene || imageJob || autoScene.current === key) return;
-    autoScene.current = key;
-    let active = true;
-    void api<{layers:string[]}>(path+'/turns/'+display.turnId+'/scene-options?revision='+display.revision).then(async options => {
-      if (active && options.layers.length) await command('scene', {turnId:display.turnId,revision:display.revision,layer:options.layers[0]});
-    }).catch(e => { if (active) setError(errorText(e)); });
-    return () => { active = false; };
-  }, [key, path, autoSceneEnabled, display?.status, live, imageJob?.status]);
+  const paused=hidden||renaming||directorOpen||confirming||panel!==null||history||membersOpen||imageMenu||expanded;
   const signature=JSON.stringify(sources);
   const visualKey=key+'/'+index+'/'+signature;
   const poseUrl = lead && segment?.assetId ? appearanceAssetUrl(lead, segment.assetId) : null;
@@ -517,10 +567,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
   async function send(){
     const text=draft.trim();if(!text||sending||composing.current!==null)return;
     stopTyping();
-    if(submission.current?.text!==text)submission.current={text,key:crypto.randomUUID()};
-    setSending(true);
-    try{await command('messages',{submissionId:submission.current.key,text});setDraft(d=>d.trim()===text?'':d);setInputOpen(false);submission.current=null;}
-    catch(e){setError(errorText(e));}finally{setSending(false);}
+    if (await drafts.send(id, body => command('messages', body))) setInputOpen(false);
   }
   const visibleText=frameKey!==visualKey?'':live?Array.from(segment?.text??'').slice(0,chars).join(''):display?.content;
   const nextSpeaker = seats.find(seat => seat.roleId === room?.pending);
@@ -541,25 +588,46 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       </ControlButton>;
     })}
   </div>;
-  const canContinue = room && !live && current?.status !== 'generating';
+  const canContinue = room && room.waitReason !== 'ROOM_DIRECTOR_UNAVAILABLE' && !live && current?.status !== 'generating';
   const continueAction = canContinue && <Button size="sm" variant="ghost" icon="play"
     onClick={() => action('continue', { idempotencyKey: crypto.randomUUID() })}>继续互动</Button>;
   const advanceAction = avg && live && segment && display && (chars < charsTotal || index < display.segments.length - 1)
     ? <Button size="sm" variant="ghost" onClick={advance}>{chars < charsTotal ? '显全本句' : '继续下一句'}<Icon name="chev-right" size={16}/></Button>
     : null;
-  const changeLayout=()=>{savePref('avg',!avg);setAvg(!avg);setPanel(null);};
+  async function confirmTurn(kind: 'end'|'retract'|'regenerate') {
+    if (!current) return;
+    const active = current;
+    setConfirming(true);
+    const accepted = await confirm(kind === 'end'
+      ? { title: '结束本场并封存？', description: '本次发言会成为在场成员的经历，封存后不能撤回或重新回答。房间仍可继续使用。', confirmLabel: '确认封存' }
+      : kind === 'retract'
+        ? { title: '撤回整段发言？', description: '这次发言的所有句子都会撤回。', confirmLabel: '确认撤回', tone: 'danger' }
+        : { title: '让这位角色重新回答？', description: '新回答将替换这次发言的全部内容。', confirmLabel: '重新回答' });
+    setConfirming(false);
+    if (!accepted) return;
+    setPanel(null);
+    action(kind, { idempotencyKey: crypto.randomUUID(), turnId: active.turnId, revision: active.revision });
+  }
+  const roomMenu = room && <DropdownMenu label={room.name.length > 12 ? room.name.slice(0, 11) + '…' : room.name} triggerAriaLabel={room.name + '的房间操作'}
+    items={[
+      { id: 'rename', label: '重命名房间', onSelect: () => setRenaming(true) },
+      { id: 'director', label: '更换导演模型', onSelect: () => setDirectorOpen(true) },
+      { id: 'stage', label: '群聊经历如何影响单人剧情', onSelect: () => setPanel('stage') },
+      { id: 'end', label: '结束本场并封存', disabled: !current || current.sealed || current.status === 'generating',
+        onSelect: () => void confirmTurn('end') },
+    ]}/>;
   const toggleVoice=()=>{savePref('voice',!voice);setVoice(!voice);};
   const turnTools=<div className="room-turn-tools">
     {current?.kind==='role'&&current.status==='completed'&&!current.deleted&&<Button size="sm" icon="image" busy={drawing} onClick={()=>{setPanel(null);setImageMenu(true);}}>过场图</Button>}
-    {visibleScene&&<Button size="sm" icon="expand" onClick={()=>{setPanel(null);setExpanded(true);}}>欣赏画面</Button>}
+    {loadedScene&&<Button size="sm" icon="expand" onClick={()=>{setPanel(null);setExpanded(true);}}>欣赏画面</Button>}
     {current&&!current.sealed&&!current.deleted&&current.status!=='generating'&&<>
-      {current.speakerRoleId&&<Button size="sm" icon="refresh" onClick={()=>{setPanel(null);action('regenerate',{idempotencyKey:crypto.randomUUID(),turnId:current.turnId,revision:current.revision});}}>重演</Button>}
-      <Button size="sm" icon="reset" onClick={()=>{setPanel(null);action('retract',{idempotencyKey:crypto.randomUUID(),turnId:current.turnId,revision:current.revision});}}>撤回</Button></>}
+      {current.speakerRoleId&&<Button size="sm" icon="refresh" onClick={()=>void confirmTurn('regenerate')}>让这位角色重新回答</Button>}
+      <Button size="sm" icon="reset" onClick={()=>void confirmTurn('retract')}>撤回整段发言</Button></>}
   </div>;
   return <div className="room-session" data-layout={avg?'avg':'split'} ref={frame}>
     <header className="room-toolbar" inert={expanded}>
       {avg ? <>
-        <div className="theater-strip"><IconButton variant="ghost" icon="chev-left" label="返回房间列表" onClick={onBack}/><strong title={room?.name}>{room?.name}</strong></div>
+        <div className="theater-strip"><IconButton variant="ghost" icon="chev-left" label="返回房间列表" onClick={onBack}/>{roomMenu}</div>
         {seatStrip}
         <div className="theater-strip">
           <IconButton variant="ghost" icon="history" label="回看" onClick={()=>setHistory(true)}/>
@@ -567,12 +635,9 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
         </div>
       </> : <>
         <Button variant="ghost" size="sm" icon="chev-left" onClick={onBack}>返回房间列表</Button>
-        <strong className="room-name" title={room?.name}>{room?.name}</strong>
-        <Button size="sm" icon="image" onClick={changeLayout}>传统 AVG 剧场</Button>
-        <Button variant="ghost" size="sm" icon="accounts" onClick={()=>setMembersOpen(true)}>在场成员</Button>
+        <div className="room-title">{roomMenu}</div>
         <Button variant="ghost" size="sm" icon="history" onClick={()=>setHistory(true)}>回看</Button>
         <IconButton variant="ghost" icon="tune" label="演出设置" onClick={()=>setPanel('settings')}/>
-        <Button variant={voice ? 'default' : 'ghost'} size="sm" icon="speaker" aria-pressed={voice} onClick={toggleVoice}>语音</Button>
       </>}
     </header>
     <section className="room-stage" aria-label="房间舞台" inert={expanded} style={{backgroundImage:'url('+(visibleScene||backdrop)+')'}}>
@@ -598,19 +663,20 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
       {avg && <div className="room-line-tools">
         {nextSpeaker && <span className="room-pending" role="status">下一位 · {nextSpeaker.name}</span>}
         {showTurnTools && <ControlButton className="theater-turn-tools" onClick={() => setPanel('turn')}>
-          <Icon name="more" size={16}/>本句操作
+          <Icon name="more" size={16}/>这次发言
         </ControlButton>}
       </div>}
       <div className="room-reply">
         {current?.status==='generating'&&<small role="status">{current.name} 正在发言…</small>}
-        {room?.waitReason==='TOOL_BACKGROUND'&&<small role="status">工具正在后台处理，结果返回后将继续本棒。</small>}
-        {room?.waitReason==='ROOM_DIRECTOR_UNAVAILABLE'&&<small role="alert">指定导演不可用，请在房间列表的操作菜单更换导演后继续。</small>}
+        {room?.waitReason==='TOOL_BACKGROUND'&&<small role="status">工具正在后台处理，结果返回后将继续这次发言。</small>}
+        {room?.waitReason==='ROOM_DIRECTOR_UNAVAILABLE'&&<div className="room-setting"><small role="alert">指定导演不可用</small>
+          <Button size="sm" variant="primary" onClick={() => setDirectorOpen(true)}>更换导演模型</Button></div>}
         {room?.waitReason==='ROLE_BUSY'&&<small role="status">正在等待角色空闲，可改点其他成员。</small>}
         {current?.status==='failed'&&<small role="status">角色生成失败，请检查模型后继续。</small>}
         {current?.status==='interrupted'&&<small role="status">发言已中断。</small>}
         {drawing&&<small role="status">{imageJob.status === 'queued' ? '过场图已排队…' : '正在绘制过场图…'}</small>}
         {imageJob?.status==='failed'&&<small role="status">过场图生成失败，可重新绘制。</small>}
-        {error && <p role="alert">{error}</p>}
+        {(sendError || error) && <p role="alert">{sendError || error}</p>}
         <TheaterReply theater={avg} open={inputOpen} hasDraft={!!draft} input={inputRef}
           onOpenChange={setInputOpen} secondary={advanceAction ?? continueAction}>
           <form onSubmit={event => { event.preventDefault(); void send(); }}>
@@ -624,7 +690,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
               onCompositionEnd={() => { endComposition(); typing.current?.input(); }}
               onBlur={stopTyping}
               rows={avg ? 1 : 3} value={draft} onChange={event => {
-                setDraft(event.target.value);
+                drafts.edit(id, event.target.value);
                 typing.current?.input();
               }}/>
             <Button type="submit" variant="primary" size="sm" icon="send" disabled={!draft.trim()} busy={sending}>发送</Button>
@@ -632,28 +698,36 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
         </TheaterReply>
       </div>
     </section>
-    {expanded&&visibleScene&&<ControlButton autoFocus className="room-expanded" aria-label="返回当前对白" onClick={()=>setExpanded(false)}><img src={visibleScene} alt="过场图"/></ControlButton>}
+    {expanded&&loadedScene&&<ControlButton autoFocus className="room-expanded" aria-label="返回当前对白" onClick={()=>setExpanded(false)}><img src={loadedScene} alt="过场图"/></ControlButton>}
     <Modal className="room-options-modal" open={panel==='settings'} title="演出设置" onClose={()=>setPanel(null)}>
       <div className="room-options room-modal-content">
-        <div className="room-setting"><span>切换布局</span><Button size="sm" icon="notebook" onClick={changeLayout}>{avg ? '书页对白' : '传统 AVG 剧场'}</Button></div>
+        <Field label="对话布局"><Select value={avg ? 'avg' : 'book'} onChange={event => {
+          const next = event.target.value === 'avg'; savePref('avg', next); setAvg(next);
+        }}><option value="book">书页对白</option><option value="avg">传统 AVG 剧场</option></Select></Field>
         {ambience}
         <Switch layout="trailing" checked={voice} onCheckedChange={toggleVoice} label="自动播放语音" hideValue/>
-        <Button size="sm" onClick={() => setPanel('stage')}>主线阶段证物策略</Button>
+        <Switch layout="trailing" checked={showImages} onCheckedChange={value => {
+          savePref('scene', value); setShowImages(value); setManualScene('');
+        }} label="自动展示已有过场图" hideValue/>
+        <small>播放和展示偏好与单人对话共用。新图按发言角色的自动生成设置和房间冷却时间绘制，可能产生费用。</small>
         <div className="room-setting"><span>{seats.length} 位在场</span>
           <Button icon="accounts" size="sm" onClick={()=>{setPanel(null);setMembersOpen(true);}}>在场成员</Button>
         </div>
       </div>
     </Modal>
     {panel === 'stage' && room && <RoomStageDialog roomId={id} name={room.name} close={() => setPanel(null)}/>}
-    <Modal className="room-options-modal" open={panel==='turn'} title="本句操作" onClose={()=>setPanel(null)}><div className="room-modal-content">{turnTools}</div></Modal>
+    <Modal className="room-options-modal" open={panel==='turn'} title="这次发言" onClose={()=>setPanel(null)}><div className="room-modal-content">{turnTools}</div></Modal>
+    {directorOpen && room && <ChangeDirector room={room} close={() => setDirectorOpen(false)}
+      resume={room.waitReason === 'ROOM_DIRECTOR_UNAVAILABLE'} onSaved={saved => {
+        sync.current?.metadata(saved);
+        if (room.waitReason === 'ROOM_DIRECTOR_UNAVAILABLE') action('continue', { idempotencyKey: crypto.randomUUID() });
+      }}/>}
     {renaming && room && <RenameRoom room={room} close={() => setRenaming(false)}
       onSaved={saved => sync.current?.metadata(saved)}/>}
     <Modal open={membersOpen} title="在场成员" onClose={()=>setMembersOpen(false)}>
       <div className="room-options room-modal-content">
-      <Button size="sm" disabled={!room} onClick={() => setRenaming(true)}>重命名房间</Button>
       <RoomMembers roles={roles} checked={id => seats.some(seat => seat.roleId === id)}
         onChange={(roleId, present) => action('presence', { idempotencyKey: crypto.randomUUID(), roleId, present })}/>
-      {current&&!current.sealed&&current.status!=='generating'&&<Button onClick={()=>{action('end',{idempotencyKey:crypto.randomUUID()});setMembersOpen(false);}}>结束本场并封存</Button>}
       </div>
     </Modal>
     <Modal className="room-options-modal" open={imageMenu} title="房间过场图" onClose={()=>setImageMenu(false)}>
@@ -662,6 +736,7 @@ function RoomSession({id,onBack,roles}:{id:string;onBack:()=>void;roles:RoleList
         {sceneOptions?.layers.map(layer=><Button key={layer} disabled={drawing && imageJob.layer === layer} onClick={()=>{
         if(!display || display !== current || current.status !== 'completed')return;
         setImageMenu(false);
+        setManualScene(key);
         action('scene',{turnId:display.turnId,revision:display.revision,layer});
       }}>{layer==='background'?'只换背景':'人物与背景'}</Button>)}</div>
     </Modal>

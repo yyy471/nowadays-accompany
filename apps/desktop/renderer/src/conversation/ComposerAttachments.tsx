@@ -45,10 +45,10 @@ export function ComposerAttachments({
         </span>
         <span className="dialogue-composer-attachment-actions">
           {canRetryDraftAttachment(item) ? <button type="button" className="dialogue-scene-chip" onClick={() => onRetry(item.localId)}>重试</button> : null}
-          <IconButton className="dialogue-composer-attachment-move" icon="chev-left"
+          {items.length > 1 && <><IconButton className="dialogue-composer-attachment-move" icon="chev-left"
             label="向前移动附件" disabled={index === 0} onClick={() => onMove(item.localId, -1)} />
           <IconButton className="dialogue-composer-attachment-move" icon="chev-right"
-            label="向后移动附件" disabled={index === items.length - 1} onClick={() => onMove(item.localId, 1)} />
+            label="向后移动附件" disabled={index === items.length - 1} onClick={() => onMove(item.localId, 1)} /></>}
           <IconButton className="dialogue-composer-attachment-remove" icon="close"
             label={`移除附件 ${item.fileName}`} onClick={() => onRemove(item.localId)} />
         </span>

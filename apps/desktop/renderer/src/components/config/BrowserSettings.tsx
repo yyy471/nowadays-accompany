@@ -78,12 +78,15 @@ export function BrowserSettings({ resource }: { resource: Resource }) {
     finally { setOpening(''); }
   }
 
+  const detected = status?.effectivePath && !status.customPath
+    ? /msedge|edge\.exe/i.test(status.effectivePath) ? '已找到 Edge' : '已找到 Chrome'
+    : '';
   const count = Number(draft.trim() !== baseline);
   return <>
     {loadError && <p role="alert">{loadError}</p>}
     {status ? <>
-      <ServiceRow label="自动检测" value={status.detectedPath || '未找到 Chrome 或 Edge'} status={status.detectedPath ? 'ok' : 'none'}/>
-      <ServiceRow label="浏览器路径" value={status.effectivePath || (status.customPath ? '自定义路径不可用' : '请选择浏览器程序')}
+      {!detected && <ServiceRow label="自动检测" value={status.detectedPath || '未找到 Chrome 或 Edge'} status={status.detectedPath ? 'ok' : 'none'}/>}
+      <ServiceRow label="浏览器路径" value={detected || status.effectivePath || (status.customPath ? '自定义路径不可用' : '请选择浏览器程序')}
         status={status.effectivePath ? 'ok' : 'error'} statusText={status.customPath ? '自定义' : '自动检测'}
         onOpen={trigger => {
           setDraft(status.customPath ?? ''); setBaseline(status.customPath ?? ''); setSaveError('');
@@ -94,7 +97,7 @@ export function BrowserSettings({ resource }: { resource: Resource }) {
         <strong>角色登录</strong>
         <p className="config-muted">{status.roles.length
           ? '每个角色使用独立账号。登录时角色暂停浏览，关窗后即可继续。'
-          : '请先在角色配置的扩展页启用浏览器。'}</p>
+          : '为角色开启浏览器后即可登录。'}</p>
         {status.roles.map(role => {
           const pending = opening === role.roleId || role.login === 'opening';
           const open = role.login === 'open';

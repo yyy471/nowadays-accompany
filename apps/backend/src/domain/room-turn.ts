@@ -149,6 +149,8 @@ export interface RoomTurn {
 export interface RoomState extends RoomScenePreparation {
   /** 图片任务和历史素材独立变化，不能撤销正在等待的导演选择。 */
   mediaVersion?: number;
+  /** 按房间冷却。撤回、重演不退还已经受理的自动生成额度。 */
+  lastAutomaticImageAt?: string;
   background?: RoomBackground | null;
   seats: RoomSeat[];
   /** 仅在由本条玩家发言发起的自动轮次内沿用点名、依次发言与静默要求。 */

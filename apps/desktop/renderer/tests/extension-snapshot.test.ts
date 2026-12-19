@@ -10,10 +10,11 @@ test('旧快照缺失或返回 null 的 tools、ui 均可渲染扩展行', async
   try {
     const { ConfirmProvider } = await vite.ssrLoadModule('/src/ui/confirm.tsx');
     const { ExtensionsPage } = await vite.ssrLoadModule('/src/extensions/ExtensionViews.tsx');
-    for (const [connection, label] of [['loading', '正在读取'], ['reconnecting', '正在重连'], ['ready', '台面还空着']]) {
+    for (const [connection, label] of [['loading', '正在读取'], ['reconnecting', '正在重连'], ['ready', '制作第一个扩展']]) {
       const markup = renderToStaticMarkup(createElement(ExtensionsPage, { state: { connection, items: [] }, roles: [] }));
       assert.ok(markup.includes(label));
-      assert.equal(markup.includes('去对话里提一个想法'), connection === 'ready');
+      assert.equal(markup.includes('主角色就绪后可制作扩展'), connection === 'ready');
+      assert.equal(markup.includes('去对话里提想法'), false, '没有主角色时不引导到空对话');
     }
     for (const fields of [{}, { tools: null, ui: null }]) {
       const items = parseExtensionSnapshot(JSON.stringify([{ extId: 'legacy', version: 'v1', status: 'enabled', lastError: null, ...fields }]));

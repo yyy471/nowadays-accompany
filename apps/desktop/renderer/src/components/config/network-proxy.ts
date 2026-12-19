@@ -35,7 +35,7 @@ export const NETWORK_PROXY_MODES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { value: 'auto', label: '跟随系统代理', hint: '先看环境变量，再看 Windows 系统代理；都没有就直连' },
+  { value: 'auto', label: '跟随系统代理', hint: '没有代理时自动直连' },
   { value: 'manual', label: '手动填写', hint: '固定使用下面填写的地址' },
   { value: 'off', label: '直接连接', hint: '不使用任何代理，适合不需要代理的网络' },
 ];

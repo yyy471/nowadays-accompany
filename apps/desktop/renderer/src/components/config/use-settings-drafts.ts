@@ -1,11 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useConfirm } from '../../ui';
 import type { ConfigNavigationGuard, Draft, RoleDirty, RoleEditorState } from './settings-shared';
+import type { MemoryEmbeddingDraft } from './memory-embedding';
 import type { NetworkProxyDraft } from './network-proxy';
 import type { SheetContextValue } from './sheet/sheet-context';
 import type { useWrite } from './write-runner';
 
-// 两页常驻。导航、窗口关闭和切换角色共用当前编辑器登记，角色与代理草稿分别保留。
+// 两页常驻。导航、窗口关闭和切换角色共用当前编辑器登记，角色、代理与记忆检索草稿分别保留。
 export function useSettingsDrafts(
   navigationGuard: MutableRefObject<ConfigNavigationGuard | null> | undefined,
   sheetController: MutableRefObject<SheetContextValue | null>,
@@ -18,6 +19,8 @@ export function useSettingsDrafts(
   const [roleDirty, setRoleDirty] = useState<Record<string, RoleDirty>>({});
   const [profileCounts, setProfileCounts] = useState<Record<string, number>>({});
   const editorActions = useRef(new Map<string, RoleEditorState>());
+  const [embeddingDraft, setEmbeddingDraft] = useState<MemoryEmbeddingDraft | null>(null);
+  const [embeddingSaving, setEmbeddingSaving] = useState(false);
   const [proxyDraft, setProxyDraft] = useState<NetworkProxyDraft | null>(null);
   const [proxySaving, setProxySaving] = useState(false);
   const updateEditorState = useCallback((roleId: string, value: RoleEditorState | null) => {
@@ -26,17 +29,17 @@ export function useSettingsDrafts(
     setProfileCounts(previous => previous[roleId] === value.profileCount ? previous : { ...previous, [roleId]: value.profileCount });
     setRoleDirty(previous => {
       const current = previous[roleId];
-      return current && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.worldbooks === value.dirty.worldbooks && current.presets === value.dirty.presets && current.ext === value.dirty.ext && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
+      return current && current.look === value.dirty.look && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.worldbooks === value.dirty.worldbooks && current.presets === value.dirty.presets && current.ext === value.dirty.ext && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
     });
   }, []);
   const confirm = useConfirm();
   const leaveConfirmingRef = useRef(false);
-  const hasDrafts = () => !!proxyDraft || !!sheetController.current?.dirty || [...editorActions.current.values()].some(item => Object.values(item.dirty).some(Boolean));
+  const hasDrafts = () => !!proxyDraft || !!embeddingDraft || !!sheetController.current?.dirty || [...editorActions.current.values()].some(item => Object.values(item.dirty).some(Boolean));
   useLayoutEffect(() => {
     if (!navigationGuard) return;
     navigationGuard.current = (next, proceed) => {
       const controller = sheetController.current;
-      if (proxySaving || controller?.busy || controller?.closing || writeController.current?.busy || [...editorActions.current.values()].some(item => item.busy)) return;
+      if (proxySaving || embeddingSaving || controller?.busy || controller?.closing || writeController.current?.busy || [...editorActions.current.values()].some(item => item.busy)) return;
       if (next === 'role-config' || next === 'settings') {
         if (controller?.sheet) controller.requestClose(() => { proceed(); focusSectionHeadingSoon(); });
         else proceed();
@@ -56,6 +59,7 @@ export function useSettingsDrafts(
           if (!accepted) return;
           const leave = () => {
             setProxyDraft(null);
+            setEmbeddingDraft(null);
             editorActions.current.forEach(item => { if (Object.values(item.dirty).some(Boolean)) item.discard(); });
             proceed();
           };
@@ -84,9 +88,10 @@ export function useSettingsDrafts(
       window.removeEventListener('beforeunload', beforeUnload);
       window.removeEventListener('nowadays:check-drafts', checkDrafts);
     };
-  }, [navigationGuard, confirm, proxyDraft, proxySaving]);
+  }, [navigationGuard, confirm, proxyDraft, proxySaving, embeddingDraft, embeddingSaving]);
   return {
     drafts, setDrafts, roleDirty, profileCounts, updateEditorState,
+    embeddingDraft, setEmbeddingDraft, embeddingSaving, setEmbeddingSaving,
     proxyDraft, setProxyDraft, proxySaving, setProxySaving, pendingSwitch, setPendingSwitch,
     profileCount: (id: string) => editorActions.current.get(id)?.profileCount ?? 0,
     busy: (id: string) => editorActions.current.get(id)?.busy ?? false,

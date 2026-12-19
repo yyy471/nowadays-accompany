@@ -40,10 +40,16 @@ export function UserProfileSettings({ roleId }: { roleId?: string }) {
     setReadError('');
     setSaved(undefined);
     api<View>(endpoint, { signal: controller.signal }).then(value => {
-      if (!controller.signal.aborted) setSaved(value);
+      if (controller.signal.aborted) return;
+      if (typeof value?.profile?.callName !== 'string' || typeof value.profile.persona !== 'string' ||
+          (roleId && !('source' in value))) {
+        setReadError('资料暂时不可用。');
+        return;
+      }
+      setSaved(value);
     }).catch(error => { if (!controller.signal.aborted) setReadError(errorText(error)); });
     return () => controller.abort();
-  }, [endpoint, refresh]);
+  }, [endpoint, refresh, roleId]);
 
   if (!saved) return <MediaStateRow label={title} loading={!readError} error={readError} onRetry={() => setRefresh(v => v + 1)}/>;
 
@@ -86,7 +92,7 @@ export function UserProfileSettings({ roleId }: { roleId?: string }) {
           <header className="config-sec-head"><h2 tabIndex={-1}>{title}</h2>
             <Button icon="edit" aria-label="编辑我的资料" onClick={event => edit(event.currentTarget)}>编辑</Button>
           </header>
-          <p className="config-muted">默认供所有角色使用。可以在「角色配置 → 设定 → 我的身份」为单个角色更改或关闭。</p>
+          <p className="config-muted">默认供所有角色使用，可在「我的身份」单独更改。</p>
           <MediaGroup title="用户称呼"><div className="config-user-text">{saved.profile.callName || '未填写，使用「你」'}</div></MediaGroup>
           <MediaGroup title="用户设定"><div className="config-user-text">{saved.profile.persona.trim() ? saved.profile.persona : '未填写'}</div>
             <span className="config-muted">只有设为「预先知晓」的角色会收到设定全文。</span>
@@ -110,13 +116,13 @@ export function UserProfileSettings({ roleId }: { roleId?: string }) {
           </Field>}
         </MediaGroup>}
         {(!('source' in current) || current.source === 'custom') && <MediaGroup title={roleId ? '独立资料' : '全局资料'}>
-          <Field label="用户称呼" hint="用于角色卡、开场白和预设。留空时使用「你」。">
+          <Field label="用户称呼" hint="留空时使用「你」。">
             <Input value={current.profile.callName} maxLength={200} disabled={saving}
               onChange={event => setDraft({ ...current, profile: { ...current.profile, callName: event.target.value } })}/>
           </Field>
           <Field label="用户设定" hint="可留空。仅在「预先知晓」时随角色卡提供全文。">
             <Textarea rows={6} value={current.profile.persona} maxLength={32000} disabled={saving}
-              placeholder="写下你希望角色知道的身份、经历或喜好。"
+              placeholder="身份、经历或喜好"
               onChange={event => setDraft({ ...current, profile: { ...current.profile, persona: event.target.value } })}/>
           </Field>
         </MediaGroup>}

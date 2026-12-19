@@ -2,7 +2,7 @@ import { pickImportPath } from './import-source';
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { Button, Checkbox, fileDropProps, Field, Input, Select, Textarea } from '../../ui';
+import { Button, Checkbox, Disclosure, fileDropProps, Field, Input, Select, Textarea } from '../../ui';
 import { ProbeFeedback } from './ProbeFeedback';
 import { MediaGroup } from './MediaSheet';
 import { useSheet } from './sheet/sheet-context';
@@ -121,11 +121,10 @@ function useToolProbe() {
   return { busy, tools, error, clear, run, attempt: generation.current };
 }
 
-function ToolProbe({ probe, disabled, onTest, managed, onConfigure }: { managed?: boolean; onConfigure?: () => void; probe: ReturnType<typeof useToolProbe>; disabled: boolean; onTest: () => void }) {
+function ToolProbe({ probe, disabled, onTest, managed }: { managed?: boolean; probe: ReturnType<typeof useToolProbe>; disabled: boolean; onTest: () => void }) {
   const { tools, busy, error, attempt } = probe;
   return <div>
     <div className="config-actions">
-      {onConfigure && <Button size="sm" onClick={onConfigure}>去角色配置启用</Button>}
       <Button size="sm" busy={busy} disabled={disabled} onClick={onTest}>{managed ? '查看工具' : '测试连接'}</Button>
     </div>
     <ProbeFeedback busy={busy} notice={error ? { role: 'alert', text: error } : tools
@@ -134,9 +133,9 @@ function ToolProbe({ probe, disabled, onTest, managed, onConfigure }: { managed?
   </div>;
 }
 
-export function SavedMcpProbe({ resourceId, enabled, managed, onConfigure }: { resourceId: string; enabled: boolean; managed: boolean; onConfigure?: () => void }) {
+export function SavedMcpProbe({ resourceId, enabled, managed }: { resourceId: string; enabled: boolean; managed: boolean }) {
   const probe = useToolProbe();
-  return <ToolProbe probe={probe} managed={managed} onConfigure={onConfigure} disabled={!enabled} onTest={() => void probe.run({ resourceId })}/>;
+  return <ToolProbe probe={probe} managed={managed} disabled={!enabled} onTest={() => void probe.run({ resourceId })}/>;
 }
 
 export function ExtensionCreate<R extends { resourceId: string; name: string }>({ kind, active, trigger, dropped, onCancel, onCreated }: {
@@ -146,6 +145,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
   const sheet = useSheet();
   const write = useWrite();
   const id = 'new-extension:' + kind;
+  const [headersOpen, setHeadersOpen] = useState(false);
   const [entryMode, setEntryMode] = useState<'json' | 'remote'>('json');
   const [json, setJson] = useState('');
   const [choices, setChoices] = useState<McpDraft[]>([]);
@@ -214,6 +214,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
   }));
   const expandAndFocus = () => {
     setShowErrors(true);
+    if (entryMode === 'remote' && extensionFieldError(issues, 'headers')) setHeadersOpen(true);
     if (kind === 'skill' && !fieldInvalid) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const target = document.querySelector<HTMLElement>('.config-sheet input[type="checkbox"]')
@@ -270,7 +271,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
     }
   }
   function reset() {
-    setEntryMode('json'); setJson(''); setChoices([]); useServer(); setSource(''); setSkills([]); setSelected([]);
+    setHeadersOpen(false); setEntryMode('json'); setJson(''); setChoices([]); useServer(); setSource(''); setSkills([]); setSelected([]);
     setShowErrors(false); setDiscovering(false); setSaving(false); setIssue(undefined); pending.current++;
   }
   function recognize(text: string) {
@@ -292,7 +293,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
         if (initial) onCancel();
         return;
       }
-      if (initial) sheet.open({ id, title: '添加 Skill', shape: 'full', focusReturn: trigger });
+      if (initial) sheet.open({ id, title: '添加技能', shape: 'full', focusReturn: trigger });
       await discover(picked);
     } catch (reason) {
       if (seq !== pending.current) return;
@@ -345,18 +346,20 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
       <MediaGroup title="配置来源">
         <Field label="添加方式">
           <Select aria-label="添加方式" value={entryMode} disabled={busy} onChange={e => switchEntryMode(e.target.value as 'json' | 'remote')}>
-            <option value="json">粘贴 MCP JSON 配置（本地或远程）</option>
-            <option value="remote">填写远程服务地址（Streamable HTTP）</option>
+            <option value="json">粘贴配置</option>
+            <option value="remote">填写远程地址</option>
           </Select>
         </Field>
         {entryMode === 'json' ? <>
-          <Field label="粘贴 MCP 配置" error={showErrors && !imported ? error || '请粘贴 MCP 配置。' : undefined} hint="从工具作者的说明中复制整段 JSON，支持本地 stdio 与远程 Streamable HTTP。"><Textarea aria-label="粘贴 MCP 配置" placeholder={'{"mcpServers": { … }}'} rows={4} value={json} disabled={busy} spellCheck={false} onChange={e => recognize(e.target.value)}/></Field>
+          <Field label="粘贴 MCP 配置" error={showErrors && !imported ? error || '请粘贴 MCP 配置。' : undefined} hint="复制工具作者提供的整段 JSON。"><Textarea aria-label="粘贴 MCP 配置" placeholder={'{"mcpServers": { … }}'} rows={4} value={json} disabled={busy} spellCheck={false} onChange={e => recognize(e.target.value)}/></Field>
           {choices.length > 1 && <Field label="本次添加的工具"><Select aria-label="本次添加的工具" value={choice} disabled={busy} onChange={e => useServer(choices.find(item => item.name === e.target.value))}>{choices.map(item => <option key={item.name}>{item.name}</option>)}</Select></Field>}
           {imported && <p className="config-sheet-note">{imported.transport === 'streamable-http' ? remoteMcpSummary(choice, url, parsedHeaders) : mcpSummary(choice, command, args, variables)}</p>}
         </> : <>
           <Field label="工具名称" error={showErrors ? extensionFieldError(issues, 'name') : undefined}><Input value={name} maxLength={200} disabled={busy} placeholder="起一个好认的名字" onChange={e => setName(e.target.value)}/></Field>
-          <Field label="服务地址" error={showErrors ? extensionFieldError(issues, 'url') : undefined} hint="仅支持标准 Streamable HTTP（http:// 或 https://），走全局网络代理。"><Input aria-label="服务地址" value={url} maxLength={2000} disabled={busy} placeholder="https://example.com/mcp" spellCheck={false} onChange={e => { probe.clear(); setUrl(e.target.value); }}/></Field>
-          <Field label="请求头（选填）" error={showErrors ? extensionFieldError(issues, 'headers') : undefined} hint="静态请求头 JSON，例如 Authorization 或 X-API-Key；无鉴权保留 {}。"><Textarea aria-label="请求头" className="config-service-code" rows={3} value={headers} disabled={busy} placeholder='{"Authorization": "Bearer ..."}' spellCheck={false} onChange={e => { probe.clear(); setHeaders(e.target.value); }}/></Field>
+          <Field label="服务地址" error={showErrors ? extensionFieldError(issues, 'url') : undefined}><Input aria-label="服务地址" value={url} maxLength={2000} disabled={busy} placeholder="https://example.com/mcp" spellCheck={false} onChange={e => { probe.clear(); setUrl(e.target.value); }}/></Field>
+          <Disclosure title="协议与请求头（选填）" open={headersOpen} onOpenChange={setHeadersOpen} description="使用 Streamable HTTP 和全局网络代理。">
+            <Field label="请求头" error={showErrors ? extensionFieldError(issues, 'headers') : undefined} hint="按服务要求填写 JSON，无需鉴权时保留 {}。"><Textarea aria-label="请求头" className="config-service-code" rows={3} value={headers} disabled={busy} placeholder='{"Authorization": "Bearer ..."}' spellCheck={false} onChange={e => { probe.clear(); setHeaders(e.target.value); }}/></Field>
+          </Disclosure>
         </>}
       </MediaGroup>
       {entryMode === 'json' && imported && <MediaGroup title="工具配置">

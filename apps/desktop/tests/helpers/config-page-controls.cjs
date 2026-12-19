@@ -37,6 +37,13 @@ function configControls(evaluate, until) {
     await until(() => evaluate(`(()=>{const control=${target};if(!control || control.disabled || control.closest('[inert]') || control.getAttribute('aria-disabled')==='true' || !control.getClientRects().length)return false;control.click();return true;})()`));
   }
 
+  async function expandDisclosure(label, scope = editor) {
+    const trigger = `[...document.querySelectorAll(${JSON.stringify(scope + ' .ui-disclosure-trigger')})].find(item=>item.getClientRects().length && item.textContent.includes(${JSON.stringify(label)}))`;
+    await until(() => evaluate(`!!${trigger}`), '找到' + label);
+    if (await evaluate(`${trigger}.getAttribute("aria-expanded") !== "true"`)) await click(trigger);
+    await until(() => evaluate(`${trigger}?.getAttribute("aria-expanded") === "true"`), '展开' + label);
+  }
+
   async function pickRole(roleId) {
     await until(() => evaluate(`(()=>{
       const select=document.querySelector('.config-role-switch');
@@ -84,7 +91,7 @@ function configControls(evaluate, until) {
     await openSheet(element(`${editor} [data-edit="${row}"] .config-sum-edit`));
   }
 
-  return { click, pickRole, tab, openRoleRow, openSheet };
+  return { click, expandDisclosure, pickRole, tab, openRoleRow, openSheet };
 }
 
 module.exports = { button, configControls, editor, element, prepareConfigWindow, setValue, sheet, waitConfigIdle };

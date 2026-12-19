@@ -8,8 +8,9 @@ import type { NowadaysStageCardSet, Outfit, RoleDetail, RoleListItem } from '../
 import { useConversationEntrance } from '../conversation/use-conversation-entrance';
 import { useStudyAmbience } from '../conversation/StudyAmbience';
 import { RoomPage } from '../conversation/RoomPage';
+import type { RoomDrafts } from '../conversation/room-drafts';
 import { appearanceAssetUrl } from '../types';
-import { Button, CancelButton, Checkbox, ControlButton, DropdownMenu, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
+import { Button, CancelButton, Checkbox, ControlButton, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import type { PerfScene } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
@@ -32,8 +33,11 @@ import { StageFrameGate, stageFrameTargets, useStageFrame } from '../conversatio
 import { selectStageBackground, stageBackgroundTargets, type FrozenStageBackground } from '../conversation/stage-background';
 import { ReplyContent } from '../conversation/ReplyContent';
 import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
-import { PhoneChat } from '../conversation/PhoneChat';
-import { ChatPane, type DialogueLocation } from '../conversation/ChatPane';
+import type { SessionState } from '../conversation/session-types';
+import type { ImageSettingsViewPayload } from '../image-config';
+import { storyWaitText } from '../conversation/story-continue';
+import { PhoneChat, type PhoneMemory } from '../conversation/PhoneChat';
+import { ChatPane, type ComposerMemory, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
 import scene from '../assets/themes/study/dialogue-day.webp';
 import nightScene from '../assets/themes/study/dialogue-night.webp';
@@ -57,16 +61,27 @@ function windowLabel(windowItem: { kind: string; source: string }, index: number
 
 type RoleTaskItem = CancelableTask & TaskReplyProjection;
 
-export function ConversationPage(props: Omit<React.ComponentProps<typeof DirectConversation>, 'onOpenRooms'>) {
-  const [inRooms,setInRooms]=useState(false);
-  useEffect(()=>{ if(props.initialTarget) setInRooms(false); },[props.initialTarget]);
-  if(inRooms) return <RoomPage roles={props.roles} onBack={()=>setInRooms(false)}/>;
-  return <DirectConversation {...props} onOpenRooms={()=>setInRooms(true)}/>;
+export interface ConversationReturn {
+  roleId: string;
+  windowId: string;
+  messageId?: string;
+  segmentId?: string;
+  phone?: PhoneMemory;
+  phoneOpen?: boolean;
+  composer?: ComposerMemory;
+  waiting: SessionState['wait'];
+  discard?: () => void;
+}
+
+export function ConversationPage(props: React.ComponentProps<typeof DirectConversation> & { rooms?: boolean; roomDrafts: RoomDrafts; onExitRooms: () => void }) {
+  if (props.rooms) return <RoomPage roles={props.roles} drafts={props.roomDrafts} onBack={props.onExitRooms}/>;
+  return <DirectConversation {...props}/>;
 }
 
 function DirectConversation({
   firstVisit,
-  onOpenRooms,
+  returnMemory,
+  onConfigureImage,
   roles,
   currentId,
   currentOutfit,
@@ -79,7 +94,6 @@ function DirectConversation({
   onRetry,
   hideDock,
   onHideDockChange,
-  onSelectRole,
   onOpenRelations,
   messageDrafts, openingDrafts,
   onConfigureModel,
@@ -87,7 +101,6 @@ function DirectConversation({
   onCreateRole,
   onRoleStateChanged,
   initialTarget,
-  rememberedWindowId,
   onRememberWindow,
   onTargetHandled,
   onVisibleWindow,
@@ -95,7 +108,8 @@ function DirectConversation({
   onReturnDesk,
 }: {
   roles: RoleListItem[];
-  onOpenRooms: () => void;
+  returnMemory?: React.RefObject<ConversationReturn | null>;
+  onConfigureImage: (serviceId?: string) => void;
   firstVisit?: boolean;
   currentId: string;
   currentOutfit: Outfit | null;
@@ -108,12 +122,11 @@ function DirectConversation({
   onRetry: () => void;
   hideDock: boolean;
   onHideDockChange: (hidden: boolean) => void;
-  onSelectRole: (id: string) => void;
   onOpenRelations: () => void;
   messageDrafts: Map<string, string>;
   openingDrafts: Map<string, { text: string; stageId: string }>;
-  onConfigureModel: () => void;
-  onConfigureDialoguePreset?: () => void;
+  onConfigureModel: (action?: 'create'|'bind'|'enable', serviceId?: string) => void;
+  onConfigureDialoguePreset?: (scene?: boolean) => void;
   onCreateRole: () => void;
   onRoleStateChanged?: () => void;
   initialTarget?: { roleId: string; windowId: string; messageId?: string } | null;
@@ -130,7 +143,13 @@ function DirectConversation({
   const role = roles.find(item => item.roleId === currentId);
   const roleName = role?.displayName?.trim() || '角色';
 
-  const [bindingGap, setBindingGap] = useState('');
+  const [back] = useState(() => !initialTarget && returnMemory?.current?.roleId === currentId ? returnMemory.current : null);
+  const restored = useRef(false);
+  const composerCapture = useRef<(() => ComposerMemory) | null>(null);
+  const phoneCapture = useRef<(() => PhoneMemory) | null>(null);
+  const historySource = useRef<string | null>(null);
+  const [binding, setBinding] = useState<{ roleId: string; setup: ReturnType<typeof modelSetup> } | null>(null);
+  const setup = binding?.roleId === currentId ? binding.setup : null;
   useEffect(() => {
     if (!currentId) return;
     const request = new AbortController();
@@ -140,8 +159,8 @@ function DirectConversation({
       api<{ items: OnboardingResource[] }>('/v1/resources', { signal }),
       api<{ items: OnboardingBinding[] }>(`/v1/roles/${encodeURIComponent(currentId)}/bindings`, { signal }),
     ]).then(([resources, bindings]) => {
-      if (!signal.aborted) setBindingGap(modelSetup(resources.items, bindings.items).hasChatBinding ? '' : currentId);
-    }).catch(() => { if (!signal.aborted) setBindingGap(''); });
+      if (!signal.aborted) setBinding({ roleId: currentId, setup: modelSetup(resources.items, bindings.items) });
+    }).catch(() => { if (!signal.aborted) setBinding(null); });
     return () => request.abort();
   }, [currentId]);
   const [roleActivity, setRoleActivity] = useState<{ state: string } | null>(null);
@@ -154,10 +173,6 @@ function DirectConversation({
     setResuming(false);
     setRoleActivity(null);
     setRoleStageCard(null);
-    if (currentId) void api<{ activity: { state: string } }>(`/v1/roles/${encodeURIComponent(currentId)}/activity`)
-      .then(result => {
-        if (currentRole.current === scope) setRoleActivity(previous => previous ?? result.activity);
-      }).catch(() => { /* 读取失败时可由发送回执识别停止态。 */ });
     if (currentId) void api<RoleDetail>(`/v1/roles/${encodeURIComponent(currentId)}`)
       .then(detail => {
         if (currentRole.current !== scope) return;
@@ -271,7 +286,7 @@ function DirectConversation({
   }, [currentId]);
   const session = useWindowSession({
     roleId: currentId,
-    preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
+    preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : back?.windowId ?? role?.defaultWindowId ?? null,
     onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
     stageFrameGate: stageGate,
     cancelPendingVoice: id => cancelPendingVoice.current(id),
@@ -280,6 +295,35 @@ function DirectConversation({
     resolveBackground
   });
   const snapshot = session.snapshot;
+  const stopReceipt = !!(snapshot?.roleRejected || snapshot?.phoneRejected || snapshot?.waitReason === 'ROLE_STOPPED');
+  useLayoutEffect(() => {
+    if (!currentId) return;
+    const request = new AbortController();
+    const { signal } = request;
+    let timer: number | undefined;
+    let retryDelay = 1200;
+    // 两类停止回执都可能在收尾期间到达。确认停止后才能恢复，切页即取消复查。
+    if (stopReceipt) setRoleActivity({ state: 'checking' });
+    async function readActivity() {
+      try {
+        const { activity } = await api<{ activity: { state: string } }>(
+          `/v1/roles/${encodeURIComponent(currentId)}/activity`, { signal });
+        if (signal.aborted) return;
+        setRoleActivity(activity);
+        if (activity.state !== 'stopping') return;
+        retryDelay = 1200;
+      } catch {
+        if (signal.aborted || (!stopReceipt && timer === undefined)) return;
+        // 网络故障不能代替停止确认。保留原状态，退避复查直到离页或读到结果。
+        timer = window.setTimeout(readActivity, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 15000);
+        return;
+      }
+      timer = window.setTimeout(readActivity, retryDelay);
+    }
+    void readActivity();
+    return () => { request.abort(); window.clearTimeout(timer); };
+  }, [currentId, role?.definitionRevision, stopReceipt]);
   const windowDraft = useWindowDraft(currentId, session.windowId, snapshot, messageDrafts, openingDrafts);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
@@ -427,7 +471,7 @@ function DirectConversation({
   activeScope.current = { roleId: currentId, windowId: session.windowId };
   const resumeRole = async () => {
     const scope = currentRole.current;
-    if (!scope || scope.id !== currentId || scope.resuming) return;
+    if (!scope || scope.id !== currentId || scope.resuming || roleActivity?.state === 'stopping' || roleActivity?.state === 'checking') return;
     scope.resuming = true;
     setResuming(true);
     try {
@@ -478,7 +522,7 @@ function DirectConversation({
     setFollow(true);
     setHasNew(false);
     setHistoryLock(false);
-    setHistoryOpen(false);
+    setHistoryOpen(historySource.current !== null && historySource.current === session.windowId);
     setDocumentRow(null);
     setReading(null);
     setPhoneOpen(false);
@@ -684,9 +728,9 @@ function DirectConversation({
   const awaitingInitialOutfit = !appearanceLoading && hasOutfits && stageOutfit === null && !outfitHomeUrl;
   // 外观缺项只贴在舞台上提示；真实换装等待仍由 awaitingInitialOutfit 驱动，两者互斥。
   const appearanceNotice = !appearanceLoading && !hasOutfits
-    ? '还没有主页立绘，可在角色配置的「外观」中添加服饰。'
+    ? '可在「外观」添加立绘。'
     : stageOutfit && stageOutfit.sprites.length === 0
-      ? '这套服饰还没有对话表情，可在「外观」中添加差分。'
+      ? '可在「外观」添加表情。'
       : null;
   const sources: StageSources = useMemo(() => ({
     backgroundUrl: night ? nightScene : scene,
@@ -885,6 +929,7 @@ function DirectConversation({
     setHasNew(false);
     setLocation(null);
     setScenePreview(null);
+    if (!theater && snapshot?.canAdvance) savePreference('advanced', true);
     session.advance();
   };
 
@@ -894,6 +939,7 @@ function DirectConversation({
     setHasNew(false);
     setScenePreview(null);
     setReading(null);
+    if (!theater && snapshot?.canAdvance) savePreference('advanced', true);
     session.advanceAll();
   };
 
@@ -995,10 +1041,11 @@ function DirectConversation({
     noticeTimer.current = window.setTimeout(() => setDateNotice(null), 1650);
   };
 
-  const locateMessage = async (messageId: string) => {
-    const existing = snapshot?.messages.find(item => item.messageId === messageId)
-      ?? snapshot?.historyMessages.find(item => item.messageId === messageId)
-      ?? await session.locateMessage(messageId);
+  const locateMessage = async (messageId: string, segmentId?: string) => {
+    const matches = (item: PerfRow) => item.messageId === messageId && (!segmentId || item.segmentId === segmentId);
+    const existing = snapshot?.messages.find(matches)
+      ?? snapshot?.historyMessages.find(matches)
+      ?? await session.locateMessage(messageId, segmentId);
     if (existing?.channel === 'phone') {
       setPhoneTarget(existing.messageId);
       setPhoneOpen(true);
@@ -1022,6 +1069,57 @@ function DirectConversation({
       voice.cancelPending();
     }
   };
+
+  const remember = (messageId?: string, segmentId?: string) => {
+    if (!returnMemory || !session.windowId) return;
+    const phone = phoneCapture.current?.();
+    const composer = composerCapture.current?.();
+    returnMemory.current = {
+      roleId: currentId, windowId: session.windowId, messageId, segmentId, phone, phoneOpen, composer,
+      discard: () => { phone?.discard(); composer?.discard(); }, waiting: session.captureWaiting(),
+    };
+  };
+  const configureModel = () => {
+    remember();
+    onConfigureModel(setup?.disabledServiceId ? 'enable' : setup && !setup.hasEnabledModelService ? 'create' : 'bind', setup?.disabledServiceId);
+  };
+  async function configureImage(messageId: string, segmentId?: string) {
+    const generation = sceneOptionsScope.current;
+    const view = await api<ImageSettingsViewPayload>('/v1/roles/' + encodeURIComponent(currentId) + '/scene-image').catch(() => null);
+    if (generation !== sceneOptionsScope.current || !pageRef.current) return;
+    remember(messageId, segmentId);
+    onConfigureImage(view?.service && !view.service.enabled ? view.service.serviceId : undefined);
+  }
+  useEffect(() => {
+    if (!snapshot || snapshot.loading || snapshot.loadError || snapshot.roleId !== currentId ||
+        snapshot.windowId !== session.windowId || !session.windowId) return;
+    if (historySource.current === session.windowId) {
+      historySource.current = null;
+      setHistoryOpen(true);
+      void session.loadHistory();
+    }
+    if (!back || restored.current || back.windowId !== session.windowId || back.roleId !== currentId) return;
+    restored.current = true;
+    if (returnMemory?.current === back) returnMemory.current = null;
+    if (back.phoneOpen && back.phone) {
+      setPhoneOpen(true);
+      void session.loadPhoneHistory();
+      const anchor = back.phone.anchor;
+      if (anchor && !back.phone.query) void session.locateMessage(anchor).then(row => {
+        if (row?.channel === 'phone') setPhoneTarget(anchor);
+      });
+    } else if (back.messageId) void locateMessage(back.messageId, back.segmentId);
+    session.restoreWaiting(back.waiting);
+  }, [back, currentId, session.windowId, snapshot?.windowId, snapshot?.roleId, snapshot?.loading, snapshot?.loadError]);
+  // 只续接来自配置前已受理的原始请求，未送达的草稿始终由用户发送。
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (!back?.waiting || resumed.current || !restored.current || !setup?.hasChatBinding ||
+        roleActivity?.state !== 'active' || back.windowId !== session.windowId ||
+        session.captureWaiting() !== back.waiting || back.waiting.reason === 'WINDOW_BLOCKED') return;
+    resumed.current = true;
+    session.retryWaiting();
+  }, [back, setup, roleActivity, snapshot?.waitReason, session.windowId]);
 
   const keyAdvanceState = useRef({
     canAdvance: false,
@@ -1111,6 +1209,32 @@ function DirectConversation({
       : snapshot.connection === 'closed'
         ? '连接已断开'
         : '正在连接';
+  const recovery = (phone: boolean) => {
+    const wait = (snapshot.waitChannel === 'phone') === phone ? snapshot.waitReason : null;
+    const rejected = phone ? snapshot.phoneRejected : snapshot.roleRejected;
+    const stopped = roleActivity?.state === 'stopped' || rejected || wait === 'ROLE_STOPPED';
+    const missing = setup?.hasChatBinding === false || wait === 'MODEL_MISSING' && !(stopped && setup?.hasChatBinding);
+    if (!missing && (roleActivity?.state === 'stopping' || roleActivity?.state === 'checking')) {
+      const status = roleActivity.state === 'stopping' ? '角色正在收尾。' : '正在确认角色状态…';
+      return <div className="dialogue-wait-notice" role="status">
+        <span>{status}{rejected ? '未发送，草稿已保留。' : wait ? '消息已接收。' : ''}</span>
+      </div>;
+    }
+    if (!missing && !stopped && !wait) return null;
+    const reason = wait && snapshot.waitKind === 'story' ? storyWaitText(wait)
+      : wait === 'WINDOW_BLOCKED' ? '消息已接收，暂时无法继续。'
+      : wait ? (phone ? '短信已收到，' : '消息已接收，') + (missing ? '设置模型后才能回复。' : '恢复活动后继续回复。')
+      : rejected ? '未发送，草稿已保留。'
+      : missing ? setup?.disabledServiceId ? '对话模型服务已停用。' : '设置对话模型后，角色才能回复。'
+      : '角色已停止活动。';
+    const label = setup?.disabledServiceId ? '查看停用的服务' : setup?.hasEnabledModelService ? '选择对话模型' : '设置对话模型';
+    return <div className="dialogue-wait-notice" role="status">
+      <span>{reason}</span>
+      {missing ? <Button variant="primary" size="sm" onClick={configureModel}>{label}</Button>
+        : stopped ? <Button variant="primary" size="sm" busy={resuming} onClick={resumeRole}>恢复活动</Button>
+        : <Button size="sm" onClick={() => session.retryWaiting()}>重试</Button>}
+    </div>;
+  };
   const currentWindowView = snapshot.windows.find(item => item.windowId === session.windowId);
 
   const feedback = <div className="dialogue-toast" hidden={!toast} role="status" data-error={toast?.error || undefined}
@@ -1140,29 +1264,16 @@ function DirectConversation({
           sceneFailure={sceneState?.error?.reason} />
         <section ref={paneRef} className="dialogue-pane" inert={historyOpen} aria-hidden={historyOpen || undefined} aria-label={`与 ${roleName} 的对话`}>
         <div className="dialogue-pane-toolbar">
-          <div className="dialogue-pane-switches">
-          {onReturnDesk && <ControlButton className="dialogue-role-button" onClick={onReturnDesk}><Icon name="chev-left" size={15}/><span>回到刚才的台面</span></ControlButton>}
+          {(onReturnDesk || onReturnFeed) && <div className="dialogue-pane-switches">
+          {onReturnDesk && <ControlButton className="dialogue-role-button" onClick={onReturnDesk}><Icon name="chev-left" size={15}/><span>返回扩展</span></ControlButton>}
           {onReturnFeed && <ControlButton className="dialogue-role-button" onClick={onReturnFeed}><Icon name="chev-left" size={15}/><span>返回动态</span></ControlButton>}
-          <ControlButton className="dialogue-role-button" onClick={onOpenRooms}><Icon name="accounts" size={16}/><span>群聊房间</span></ControlButton>
-          {roles.length > 1 ? <div className="dialogue-role-switch">
-            <DropdownMenu label="换一位" triggerAriaLabel={`换一位，当前${roleName}`} selectedPage={currentId}
-              triggerIcon="person" triggerClassName="dialogue-role-button" boundaryRef={paneRef}
-              items={roles.map(item => ({ id: item.roleId, label: item.displayName,
-                onSelect: () => { if (item.roleId !== currentId) onSelectRole(item.roleId); } }))}/>
-          </div> : null}
-          {snapshot.windows.length > 1 ? <div className="dialogue-window-switch">
-            <DropdownMenu label="换窗口" selectedPage={session.windowId ?? undefined}
-              triggerIcon="messages" triggerClassName="dialogue-role-button" boundaryRef={paneRef}
-              items={snapshot.windows.map((item, index) => ({ id: item.windowId, label: windowLabel(item, index),
-                onSelect: () => { if (item.windowId !== session.windowId) session.selectWindow(item.windowId); } }))}/>
-          </div> : null}
-          </div>
+          </div>}
           <div className="dialogue-pane-actions">
             {task ? <ControlButton type="button" className="dialogue-task-cancel" aria-label={taskCancelLabel(task)} title={taskCancelTitle(task)} onClick={() => setCancelOpen(true)}>
               <Icon name="close" size={14} /><span>{taskCancelLabel(task)}</span>
             </ControlButton> : null}
             <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="dialogue-connection-label">{snapshot.loading ? '读取中' : connectionText}</span></span>
-            <IconButton ref={sceneStateButton} className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="notebook" label="场景与故事状态" onClick={() => setSceneStateOpen(true)} />
+            <IconButton ref={sceneStateButton} className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="notebook" label="场景记录" onClick={() => setSceneStateOpen(true)} />
             <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
             {!snapshot.loading && !snapshot.loadError && (snapshot.connection === 'closed' || snapshot.connection === 'retrying') &&
               <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="refresh" label="重试实时连接" onClick={session.retry} />}
@@ -1181,14 +1292,14 @@ function DirectConversation({
                   ? <span role="status">正在读取消息…</span> : <PaperSkeleton label="正在读取消息…"/>}</div>
               : <ChatPane key={`${currentId}:${session.windowId}`}
                   facts={{
-                    snapshot, modelMissing: bindingGap === currentId, roleStopped: roleActivity?.state === 'stopped',
-                    resuming, awaitingReplyIds, roleName, openingGreetings: roleStageCard?.greetings, openingStages: roleStageCard?.stages,
+                    snapshot, recovery: recovery(false), awaitingReplyIds, roleName, openingGreetings: roleStageCard?.greetings, openingStages: roleStageCard?.stages,
                   }}
-                  draftInput={windowDraft.input}
+                  draftInput={windowDraft.input} capture={composerCapture}
+                  initial={!restored.current && back?.windowId === session.windowId ? back?.composer : undefined}
                   selection={{ replyTarget, onReplyTarget: chooseReplyTarget, replySettled, onDismissReplySettled: () => setReplySettled(false) }}
                   actions={{
                     onSend: send, onStoryContinue: session.storyContinue, onTyping: session.noteTyping,
-                    onResumeRole: resumeRole, onConfigureModel, onRetryWaiting: () => { session.retryWaiting(); },
+                    onConfigureModel: configureModel, onConfigureImage: configureImage,
                     onRetryFailedReply: () => { session.retryFailedReply(); }, onRetryStoryContinue: () => { session.retryStoryContinue(); },
                     onEditMessage: editMessage, onDeleteMessage: deleteMessage, onRegenerateMessage: regenerateMessage,
                     onSwitchOpeningGreeting: session.putOpeningGreeting,
@@ -1200,7 +1311,7 @@ function DirectConversation({
                       setFollow(next);
                       if (next) { setHasNew(false); setHistoryLock(false); }
                     },
-                    onLocateMessage: messageId => void locateMessage(messageId), onLoadOlder: () => void session.loadOlder(),
+                    onLocateMessage: messageId => void locateMessage(messageId), onLoadOlder: session.loadOlder,
                     onAdvance: advance, onAdvanceAll: advanceAll,
                   }}
                   playback={{
@@ -1224,12 +1335,20 @@ function DirectConversation({
         <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
             loading={snapshot.historyLoading} locating={locatingHistory} complete={snapshot.historyComplete} error={snapshot.historyError}
+            sources={snapshot.windows.length > 1 && <Field label="记录来源"><Select value={session.windowId ?? ''} onChange={event => {
+              const id = event.target.value;
+              if (id === session.windowId) return;
+              historySource.current = id;
+              session.cancelHistory();
+              session.selectWindow(id);
+            }}>{snapshot.windows.map((item, index) => <option key={item.windowId} value={item.windowId}>{windowLabel(item, index)}</option>)}</Select></Field>}
             openerRef={historyButton}
             onRetry={() => void session.loadHistory()} onLocate={id => void locate(id)}
             onClose={() => { historyLocationRequest.current += 1; setLocatingHistory(false); session.cancelHistory(); setHistoryOpen(false); }} />
     </>)}
 
     <PhoneChat key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
+      recovery={recovery(true)} capture={phoneCapture} initial={!restored.current && back?.windowId === session.windowId ? back?.phone : undefined}
       rows={phoneRows} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
       hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true} errorText={snapshot.phoneError ?? undefined}
       targetMessageId={phoneTarget} onTargetHandled={() => setPhoneTarget(null)} onLocate={messageId => void locateMessage(messageId)}
@@ -1282,6 +1401,7 @@ function DirectConversation({
           apply={applyWindowSettings}
           onConfigureDialoguePreset={() => {
             setPerformanceOpen(false);
+            remember();
             onConfigureDialoguePreset?.();
           }}
         />
@@ -1303,7 +1423,8 @@ function DirectConversation({
       saveWindowStage={session.saveWindowStage}
       onConfigureDialoguePreset={onConfigureDialoguePreset ? () => {
         setSceneStateOpen(false);
-        onConfigureDialoguePreset();
+        remember();
+        onConfigureDialoguePreset(true);
       } : undefined}
     />
 
@@ -1386,7 +1507,7 @@ function DirectConversation({
         if (stale()) return;
         const action = chooseInitialSceneAction(options?.layers);
         if (action.kind === 'none') {
-          showToast(options?.reason || '这一轮暂时没有可用的过场图图层。');
+          session.sceneUnavailable(messageId, options?.reason || '还没有可用的生图方式。');
           return;
         }
         session.requestScene(messageId, action.mode);

@@ -46,9 +46,9 @@ export function ImagePromptSettings({
     <section className="nd-image-section" aria-label="基础锚点提示词">
       <div className="nd-image-section-head">
         <div className="nd-image-section-title">
-          <h3>基础锚点提示词</h3>
+          <h3>角色外貌</h3>
           <p className="nd-appearance-hint">{form.modelType === 'text2img'
-            ? '文生图统一使用细线、柔和渐层的日系动画插画画风。这里填写角色的默认外貌，如脸型、瞳色和发型。剧情中剪发、扎发等变化会体现在当时的画面里。'
+            ? '日系插画风格。写下脸型、瞳色和发型等默认特征。'
             : '记下角色在不同画面里都保留的特征，如脸型、发色、瞳色和画风。'}</p>
         </div>
         <div className="nd-image-inline-actions">
@@ -92,7 +92,7 @@ export function ImagePromptSettings({
     {form.modelType === 'img2img' ? <OutfitReferences key={roleId} roleId={roleId} outfits={outfits} guardWrite={guardWrite} guardDelete={guardDelete ?? guardWrite}
       onChanged={onOutfitsChanged} /> : <section className="nd-image-section" aria-label="服饰锚点提示词">
       <div className="nd-image-section-title">
-        <h3>服饰锚点提示词</h3>
+        <h3>服饰描述</h3>
         <p className="nd-appearance-hint">填写这套衣服的默认款式与配色。聊天中按出镜人物分别取当时的穿着；动作、表情、构图和光照随镜头变化。</p>
       </div>
       {outfits.length === 0 ? (
@@ -103,7 +103,7 @@ export function ImagePromptSettings({
             const anchorAsset = outfit.home ?? outfit.sprites[0] ?? null;
             const currentPrompt = form.outfitPrompts[outfit.outfitId] ?? '';
             const generating = anchorBusyKey === outfit.outfitId;
-            return <div className="nd-image-outfit-card" key={outfit.outfitId}>
+            return <div className="nd-image-outfit-card" key={outfit.outfitId} data-image-outfit={outfit.outfitId}>
               <div className="nd-image-outfit-thumb">
                 {anchorAsset
                   ? <img src={appearanceAssetUrl(roleId, anchorAsset.assetId)} alt={outfit.name} />

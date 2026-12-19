@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
+import { modelSetup } from '../home/onboarding-steps';
 import { RolePortrait } from '../RolePortrait';
 import { Button, ControlButton, fileDropProps, Field, Input, StatusDot, Textarea } from '../../ui';
 import { useSheet } from './sheet/sheet-context';
@@ -11,7 +12,7 @@ import { RoleModuleImportModal } from './RoleModuleImportModal';
 import { RoleExportModal } from './RoleExportModal';
 import { RoleSourceButton, useRoleImport } from './RoleImportSource';
 import { RoleCardImportModal } from './RoleCardImportModal';
-import { SettingsRefresh, roleDisplayName, type Activity, type Resource } from './settings-shared';
+import { SettingsRefresh, roleDisplayName, type Activity, type Resource, type Binding } from './settings-shared';
 import { T8, T19, T20, T21, T29, T32, T37 } from './config-texts';
 import type { RoleDetail, RoleListItem } from '../../types';
 import type { VoiceServiceItem } from '../../voice-config';
@@ -24,7 +25,7 @@ function RoleFooterIdentity({ role, activity, error, englishName }: { role?: Rol
   const state = resuming ? 'resuming' : stopping ? 'stopping' : activity?.state;
   const label = error ? '状态获取失败' : state ? T19[state] : '正在读取状态';
   const subtitle = typeof englishName === 'string' && englishName.trim() ? englishName.trim() : '';
-  return <div className="config-footer-ident"><strong title={role?.displayName}>{role?.displayName || '角色配置'}</strong>
+  return <div className="config-footer-ident sr-only" role="status" aria-atomic="true"><strong title={role?.displayName}>{role?.displayName || '角色配置'}</strong>
     <span data-activity={state}><StatusDot status={error ? 'error' : state === 'active' ? 'ok' : 'off'} label={label}/></span>
     {subtitle && <small title={subtitle}>{subtitle}</small>}
   </div>;
@@ -79,7 +80,7 @@ function WorkspaceSheets({ resources, pendingSwitch, clearPendingSwitch, onSwitc
         role = await api<RoleDetail>('/v1/roles', { method: 'POST', body: { displayName: name.trim(), definition: { text: definition.trim() } } });
       } });
       if (!result.ok) { setError(result.failure.message); return; }
-      if (role) { const created = role; closeNow(() => { void onCreated(created); }, '已创建角色'); }
+      if (role) { const created = role; closeNow(() => { void onCreated(created); }); }
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); setLocalBusy(false); }
   };
@@ -106,29 +107,30 @@ function WorkspaceSheets({ resources, pendingSwitch, clearPendingSwitch, onSwitc
         <div className="config-grp" data-sheet-group>
           <div className="config-grp-label"><b>新角色</b></div>
           <div className="config-grp-fields">
-            <Field label="名字" error={fieldErrors.name}><Input ref={nameRef} data-sheet-focus value={name} maxLength={200} disabled={busy} onChange={event => { setName(event.target.value); if (fieldErrors.name && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, name: undefined })); }}/></Field>
-            <Field label="角色设定" error={fieldErrors.definition}><Textarea ref={definitionRef} rows={6} value={definition} disabled={busy} onChange={event => { setDefinition(event.target.value); if (fieldErrors.definition && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, definition: undefined })); }}/></Field>
-            <RoleSourceButton label="导入材料" disabled={busy} onPick={importing.pick} onError={setError}/>
-            <small className="config-sheet-note">可选择或拖入角色卡、阶段文档或材料文件夹。</small>
+            <Field label="名字" error={fieldErrors.name}><Input ref={nameRef} data-sheet-focus placeholder="角色名字" value={name} maxLength={200} disabled={busy} onChange={event => { setName(event.target.value); if (fieldErrors.name && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, name: undefined })); }}/></Field>
+            <Field label="角色设定" error={fieldErrors.definition}><Textarea ref={definitionRef} rows={6} placeholder="性格、习惯或一段经历" value={definition} disabled={busy} onChange={event => { setDefinition(event.target.value); if (fieldErrors.definition && event.target.value.trim()) setFieldErrors(previous => ({ ...previous, definition: undefined })); }}/></Field>
+            <RoleSourceButton label="从角色卡或文件夹导入" disabled={busy} onPick={importing.pick} onError={setError}/>
+            <small className="config-sheet-note">也可拖入角色卡或阶段文档。</small>
           </div>
         </div>
       </div>}
     </Sheet>
     {openCreate && source?.kind === 'card' && <RoleCardImportModal source={source.source} onPick={importing.pick}
       mode="create" resources={resources} onClose={importing.close}
-      onSuccess={({ role }) => closeNow(() => { void onCreated(role); }, '已创建角色')}/>}
+      onSuccess={({ role }) => closeNow(() => { void onCreated(role); })}/>}
     {openCreate && source?.kind === 'materials' && <RoleModuleImportModal key={importing.version} entry="create" initialSource={source.path}
       onChooseSource={importing.chooseSource} initialDefinition={{ displayName: name, profile: definition }}
       onClose={importing.close} onImported={async roleId => {
         try {
           const role = await api<RoleDetail>(`/v1/roles/${encodeURIComponent(roleId)}`);
-          closeNow(() => { void onCreated(role); }, '已创建角色');
+          closeNow(() => { void onCreated(role); });
         } catch (reason) { setError(errorText(reason)); }
       }}/>}
   </>;
 }
 
-function RoleStatusCards({ roles, activities, resources, voiceServices, imageServices, loading, error, onRefresh, onRolesChanged, onChanged, onConfigure, onCreate }: {
+function RoleStatusCards({ directory, focusRoleId, onFocused, onConfigureChat, roles, activities, resources, voiceServices, imageServices, loading, error, onRefresh, onRolesChanged, onChanged, onConfigure, onCreate }: {
+  directory: Map<string, Binding[]>; focusRoleId: string; onFocused: () => void; onConfigureChat: (roleId: string) => void;
   roles: RoleListItem[]; activities: Activity[]; loading: boolean; error: string;
   resources: Resource[]; voiceServices: VoiceServiceItem[]; imageServices: ImageService[];
   onRefresh: (signal: AbortSignal) => Promise<boolean>; onRolesChanged: () => Promise<void>;
@@ -138,6 +140,18 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
   const [pending, setPending] = useState<Record<string, 'stop' | 'resume'>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const importing = useRoleImport('status');
+  useEffect(() => {
+    if (!focusRoleId) return;
+    // 从配置检查或创建返回时，等列表布局完成再聚焦目标，覆盖前一张纸笺的还焦。
+    const frame = requestAnimationFrame(() => {
+      const card = document.querySelector<HTMLElement>(`.config-status-poster[data-role="${CSS.escape(focusRoleId)}"]`);
+      if (!card) return;
+      card.scrollIntoView({ block: 'nearest' });
+      card.focus({ preventScroll: true });
+      onFocused();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusRoleId, roles, onFocused]);
   const source = importing.current;
   const [exportRole, setExportRole] = useState<RoleListItem | null>(null);
   const refreshActivities = () => { void onRefresh(new AbortController().signal); };
@@ -179,7 +193,7 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
       finish();
     }
   };
-  return <div className="config-prose config-status-page" {...fileDropProps(files => void importing.chooseSource(files), write.busy || write.resuming)}><header className="config-sec-head"><div className="config-status-title"><h2 tabIndex={-1}>角色状态</h2>
+  return <div className="config-prose config-status-page" {...fileDropProps(files => void importing.chooseSource(files), write.busy || write.resuming)}><header className="config-sec-head"><div className="config-status-title"><h2 tabIndex={-1}>角色管理</h2>
         <small>可拖入角色卡、阶段文档或文件夹</small></div>
       <RoleSourceButton label="导入角色" disabled={write.busy || write.resuming} onPick={importing.pick}/>
       <Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>
@@ -192,14 +206,17 @@ function RoleStatusCards({ roles, activities, resources, voiceServices, imageSer
         : action === 'stop' || write.pendingPauseIds.includes(role.roleId) ? 'stopping' : initFailed ? 'stopped' : activity?.state;
       const failed = state === 'stopped' && initFailed;
       const moving = state === 'stopping' || state === 'resuming';
+      const bindings = directory.get(role.roleId);
+      const needsModel = !failed && !!bindings && !modelSetup(resources, bindings).hasChatBinding;
       const status = failed ? 'error' : state === 'active' ? 'ok' : moving ? 'dirty' : 'off';
       const label = failed ? '初始化失败' : state ? T20.state[state] : loading ? '正在读取…' : '状态获取失败';
       const activityLabel = state === 'resuming' ? T20.resuming : state === 'stopping' ? T20.stopping : state === 'stopped' ? T20.resume : T20.stop;
-      return <article className="config-status-poster" data-role={role.roleId} data-state={state} key={role.roleId}>
+      return <article className="config-status-poster" tabIndex={-1} aria-label={role.displayName + (needsModel ? "，缺对话模型" : "")} data-role={role.roleId} data-state={state} key={role.roleId}>
         <RolePortrait roleId={role.roleId}/><strong className="config-status-name" title={role.displayName}>{role.displayName}</strong>
-        <span className="config-status-state"><StatusDot status={status} label={label}/></span>
+        <span className="config-status-state"><StatusDot status={status} label={needsModel ? label + ' · 缺对话模型' : label}/></span>
+        {needsModel && <Button size="sm" icon="messages" aria-label={'为' + role.displayName + '配置对话'} title="缺对话模型" onClick={() => onConfigureChat(role.roleId)}>配置对话</Button>}
         {failed && <small className="config-status-error">{T21(role.initError || '初始化失败')}</small>}
-        <div className="config-status-actions">{(activity || failed) && <Button size="sm" busy={moving} disabled={!moving && (write.busy || write.resuming)} onClick={() => void change(role.roleId, state === 'stopped' ? 'resume' : 'stop')}>{activityLabel}</Button>}
+        <div className="config-status-actions">{(activity || failed) && <Button size="sm" variant={needsModel && state === 'stopped' ? 'ghost' : 'default'} busy={moving} disabled={!moving && (write.busy || write.resuming)} onClick={() => void change(role.roleId, state === 'stopped' ? 'resume' : 'stop')}>{activityLabel}</Button>}
           <Button size="sm" variant="ghost" disabled={write.busy || write.resuming} onClick={() => setExportRole(role)}>导出</Button>
           <ControlButton className="config-status-link" aria-label={`${role.displayName}的角色配置`} onClick={() => onConfigure(role.roleId)}>{T20.configure}</ControlButton></div>
         {errors[role.roleId] && <small className="config-status-error" role="alert">{errors[role.roleId]}</small>}

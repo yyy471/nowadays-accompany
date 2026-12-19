@@ -1,8 +1,9 @@
 import { errorText } from '../../lib/error-text';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import {
   buildTokenUsageQuery,
+  usageCoverage,
   categoryLabel,
   formatCacheHitRate,
   formatExactTokenCount,
@@ -16,7 +17,7 @@ import {
   type TokenUsageSummaryView,
   type TokenUsageTotalsView,
 } from '../../token-usage';
-import { AsyncBoundary, Button, Field, Select } from '../../ui';
+import { AsyncBoundary, Button, Disclosure, DropdownMenu, Field, Select } from '../../ui';
 import { useWrite } from './write-runner';
 
 function maxTotalOf(rows: ReadonlyArray<{ totalTokens: string }>): string {
@@ -28,7 +29,7 @@ function maxTotalOf(rows: ReadonlyArray<{ totalTokens: string }>): string {
   return best.toString();
 }
 
-function Diagnostics({ totals }: { totals: TokenUsageTotalsView }) {
+function Diagnostics({ totals, priceAction }: { totals: TokenUsageTotalsView; priceAction: ReactNode }) {
   const data = totals.diagnostics;
   if (!data) return null;
   const time = (value: number | null) => value === null ? '未知' : value.toLocaleString() + ' ms';
@@ -36,12 +37,13 @@ function Diagnostics({ totals }: { totals: TokenUsageTotalsView }) {
   const fee = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 });
   return <section className="nd-usage-section" aria-label="调用表现与费用">
     <h3>调用表现与费用</h3>
-    <p className="nd-usage-caption">平均首字 {time(data.firstTextMs)} · 平均可观察推理 {time(data.reasoningMs)} · 平均总耗时 {time(data.elapsedMs)}</p>
+    <p className="nd-usage-caption">平均首字 {time(data.firstTextMs)}{data.reasoningMs !== null && <> · 平均推理耗时 {time(data.reasoningMs)}</>} · 平均总耗时 {time(data.elapsedMs)}</p>
     <p className="nd-usage-caption">限流 {data.rateLimited} 次{failures.length ? ' · ' + failures.join(' · ') : ''}</p>
     <p className="nd-usage-caption">{data.pricedCalls
       ? '人民币 ' + fee(data.fees.CNY) + ' 元 · ' + fee(data.fees.USD) + ' 美元 · 已计价 ' + data.pricedCalls + ' / ' + totals.callCount + ' 次，其中估算 ' + data.estimates + ' 次'
-      : '费用未知，可在模型设置填写单价。'}</p>
-    <p className="nd-usage-caption">各项仅统计有记录的调用。推理时间从首个推理片段起算，未返回片段的调用不计入平均值。</p>
+      : '费用未知'}</p>
+    {BigInt(data.pricedCalls) < BigInt(totals.callCount) && priceAction}
+    <p className="nd-usage-caption">仅统计有记录的调用。{data.reasoningMs !== null && '推理耗时从首个推理片段起算。'}</p>
   </section>;
 }
 
@@ -57,6 +59,7 @@ function formatCallSummary(totals: TokenUsageTotalsView): string {
 }
 
 function formatBreakdownMeta(totals: TokenUsageTotalsView): string {
+  if (usageCoverage(totals) === 'unknown') return formatCallSummary(totals);
   const parts = [
     `输入 ${formatTokenCount(totals.inputTokens)}（缓存 ${formatCacheHitRate(totals.cachedTokens, totals.inputTokens)}）`,
     `输出 ${formatTokenCount(totals.outputTokens)}`,
@@ -69,7 +72,7 @@ function formatBreakdownMeta(totals: TokenUsageTotalsView): string {
 }
 
 /** 全局设置「用量」分区：展示本机持久累计的 7 类 Token 消耗（只读，DL-183）。 */
-export function TokenUsageSection({ active }: { active: boolean }) {
+export function TokenUsageSection({ active, onShowPrice }: { active: boolean; onShowPrice?: (id: string) => void }) {
   const { reportResult } = useWrite();
   const [range, setRange] = useState<TokenUsageRange>('7d');
   const [roleKey, setRoleKey] = useState('');
@@ -186,6 +189,13 @@ export function TokenUsageSection({ active }: { active: boolean }) {
     category && categoryLabel(category as TokenUsageCategory),
     selectedModel && `${selectedModel.resourceName} · ${selectedModel.modelName}`,
   ].filter(Boolean).join(' · ');
+  const coverage = summary && usageCoverage(summary.totals);
+  const unknown = coverage === 'unknown';
+  const services = new Map<string, string>();
+  for (const row of summary?.byModel ?? []) {
+    if (row.resourceId && !row.deleted) services.set(row.resourceId, row.resourceName);
+  }
+  const priceItems = onShowPrice ? Array.from(services, ([id, label]) => ({ id, label, onSelect: () => onShowPrice(id) })) : [];
   const primaryUse = summary?.byCategory.reduce((best, item) =>
     BigInt(item.totalTokens) > BigInt(best.totalTokens) ? item : best, summary.byCategory[0]);
 
@@ -220,7 +230,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
         </div>
       </header>
 
-      <div className="nd-usage-filters">
+      {(hasFilters || coverage && coverage !== 'empty') && <div className="nd-usage-filters">
         <Field label="角色">
           <Select
             aria-label="按角色筛选"
@@ -251,7 +261,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
           </Select>
         </Field>
         <Field label="模型">
-          <Select
+          <Select truncateLabel
             aria-label="按模型筛选"
             value={modelKey}
             onChange={(event) => setModelKey(event.target.value)}
@@ -265,7 +275,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
             ))}
           </Select>
         </Field>
-      </div>
+      </div>}
       {summary && <div className="nd-usage-conditions">
         <span title={conditions}>{conditions}</span>
         {hasFilters && <Button variant="ghost" size="sm" onClick={clearFilters}>清除筛选</Button>}
@@ -282,21 +292,21 @@ export function TokenUsageSection({ active }: { active: boolean }) {
           <>
             {summary.totals.callCount !== '0' && <section className="nd-usage-kpis" aria-label="Token 消耗总览">
               <article className="nd-usage-kpi">
-                <span className="nd-usage-kpi-label">总消耗</span>
+                <span className="nd-usage-kpi-label">{coverage === 'partial' ? '已统计用量' : unknown ? '用量' : '总消耗'}</span>
                 <strong
                   className="nd-usage-kpi-value"
                   data-testid="usage-total-tokens"
-                  title={formatExactTokenCount(summary.totals.totalTokens)}
+                  title={unknown ? undefined : formatExactTokenCount(summary.totals.totalTokens)}
                 >
-                  {formatTokenCount(summary.totals.totalTokens)}
+                  {unknown ? '未知' : formatTokenCount(summary.totals.totalTokens)}
                 </strong>
-                <small>
+                {!unknown && <small>
                   输入 {formatTokenCount(summary.totals.inputTokens)} · 输出{' '}
                   {formatTokenCount(summary.totals.outputTokens)}
-                </small>
+                </small>}
               </article>
 
-              <article className="nd-usage-kpi">
+              {!unknown && <><article className="nd-usage-kpi">
                 <span className="nd-usage-kpi-label">输入与缓存</span>
                 <strong
                   className="nd-usage-kpi-value"
@@ -326,6 +336,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                 <small>累计生成输出 Token</small>
               </article>
 
+              </>}
               <article className="nd-usage-kpi">
                 <span className="nd-usage-kpi-label">模型调用</span>
                 <strong
@@ -338,15 +349,18 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                 <small>{formatCallSummary(summary.totals)}</small>
               </article>
             </section>}
-            <p className="nd-usage-caption">
+            {coverage !== 'empty' && <p className="nd-usage-caption">
               {primaryUse && summary.totals.totalTokens !== '0' && <strong>主要用途为{categoryLabel(primaryUse.category)}，共 {formatTokenCount(primaryUse.totalTokens)} Token。 </strong>}
               按本机日期统计，删除角色或模型服务后仍保留记录。
-            </p>
-            <Diagnostics totals={summary.totals}/>
+            </p>}
+            {coverage !== 'empty' && <Diagnostics totals={summary.totals}
+              priceAction={priceItems.length > 1
+                ? <DropdownMenu label="设置单价" items={priceItems}/>
+                : priceItems.length === 1 && <Button size="sm" variant="ghost" onClick={priceItems[0].onSelect}>设置单价</Button>}/>}
             {summary.totals.callCount === '0' ? (
-              <p className="nd-usage-empty">这段时间内没有符合条件的模型调用记录。</p>
+              <p className="nd-usage-empty">{hasFilters ? '没有符合条件的调用记录。' : '这段时间暂无记录。调用模型后会在这里显示。'}</p>
             ) : (
-              <>
+              <Disclosure title="趋势与明细">
                 <section className="nd-usage-section" aria-label="每日趋势">
                   <h3>每日趋势</h3>
                   {summary.daily.length === 0 ? (
@@ -366,13 +380,12 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                             </span>
                             <span
                               className="nd-usage-daily-val"
-                              title={formatExactTokenCount(day.totalTokens)}
+                              title={usageCoverage(day) === 'unknown' ? '未知' : formatExactTokenCount(day.totalTokens)}
                             >
-                              {formatTokenCount(day.totalTokens)}
+                              {usageCoverage(day) === 'unknown' ? '未知' : formatTokenCount(day.totalTokens)}
                             </span>
                             <small className="nd-usage-daily-sub">
-                              输入 {formatTokenCount(day.inputTokens)} / 输出{' '}
-                              {formatTokenCount(day.outputTokens)} · {formatTokenCount(day.callCount)} 次
+                              {formatBreakdownMeta(day)}
                             </small>
                           </li>
                         );
@@ -404,9 +417,9 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                               </span>
                               <strong
                                 className="nd-usage-row-total"
-                                title={formatExactTokenCount(row.totalTokens)}
+                                title={usageCoverage(row) === 'unknown' ? '未知' : formatExactTokenCount(row.totalTokens)}
                               >
-                                {formatTokenCount(row.totalTokens)}
+                                {usageCoverage(row) === 'unknown' ? '未知' : formatTokenCount(row.totalTokens)}
                               </strong>
                             </div>
                             <span className="nd-usage-bar-track" aria-hidden="true">
@@ -446,9 +459,9 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                               </span>
                               <strong
                                 className="nd-usage-row-total"
-                                title={formatExactTokenCount(row.totalTokens)}
+                                title={usageCoverage(row) === 'unknown' ? '未知' : formatExactTokenCount(row.totalTokens)}
                               >
-                                {formatTokenCount(row.totalTokens)}
+                                {usageCoverage(row) === 'unknown' ? '未知' : formatTokenCount(row.totalTokens)}
                               </strong>
                             </div>
                             <span className="nd-usage-bar-track" aria-hidden="true">
@@ -487,9 +500,9 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                               </span>
                               <strong
                                 className="nd-usage-row-total"
-                                title={formatExactTokenCount(row.totalTokens)}
+                                title={usageCoverage(row) === 'unknown' ? '未知' : formatExactTokenCount(row.totalTokens)}
                               >
-                                {formatTokenCount(row.totalTokens)}
+                                {usageCoverage(row) === 'unknown' ? '未知' : formatTokenCount(row.totalTokens)}
                               </strong>
                             </div>
                             <small className="nd-usage-row-sub">
@@ -509,7 +522,7 @@ export function TokenUsageSection({ active }: { active: boolean }) {
                     </div>
                   </section>
                 </div>
-              </>
+              </Disclosure>
             )}
           </>
         )}

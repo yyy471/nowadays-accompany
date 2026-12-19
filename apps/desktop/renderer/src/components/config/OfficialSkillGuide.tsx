@@ -65,7 +65,7 @@ function describe(work: Publication): Topic {
 export function OfficialSkillGuide() {
   const [open, setOpen] = useState(false);
   return <>
-    <Button size="sm" onClick={() => setOpen(true)}>官方手册与导出</Button>
+    <Button size="sm" onClick={() => setOpen(true)}>官方手册与作品</Button>
     {open && <GuideDialog onClose={() => setOpen(false)}/>}
   </>;
 }

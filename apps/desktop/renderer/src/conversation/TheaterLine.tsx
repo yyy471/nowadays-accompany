@@ -37,12 +37,18 @@ export function TheaterLine({ speaker, text, visible, render, next }: {
   </span>;
 }
 
-export function TurnActions({theater, children}: {theater:boolean; children:ReactNode}) {
+export function TurnActions({theater, children, user, failure}: {theater:boolean; children:ReactNode; user?:boolean; failure?:string}) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const previous = useRef(failure);
+  useLayoutEffect(() => {
+    if (details.current && failure && !previous.current) details.current.open = true;
+    previous.current = failure;
+  }, [failure]);
   if (!theater) return <>{children}</>;
-  return <details className="theater-actions" data-no-advance onClick={event => {
+  return <details ref={details} className="theater-actions" data-no-advance onClick={event => {
     if ((event.target as Element).closest('button:not(:disabled)')) event.currentTarget.open = false;
   }}>
-    <summary className="theater-turn-tools"><Icon name="more" size={16}/>本句操作</summary>
+    <summary className="theater-turn-tools"><Icon name="more" size={16}/>{user ? '这条消息' : '这条回复'}</summary>
     {children}
   </details>;
 }

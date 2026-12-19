@@ -159,23 +159,24 @@ export function VoicePanelView({
     section?.scrollIntoView({ block: 'start' });
     section?.querySelector<HTMLElement>(title === '试听' ? '[aria-label="试听文本"]' : 'select:enabled, button:enabled')?.focus({ preventScroll: true });
   };
+  const canConfigure = selectedService?.enabled || (!!selectedService && selectedService.serviceId === config?.serviceId) || (!form.serviceId && !!form.baseUrl);
   const performanceFields = <VoicePerformanceFields group="表现" busy={busy} fieldError={fieldError}
     form={form} onPatch={onPatch} languages={languages} speedRange={speedRange}/>;
   return (<>
-    <MediaRow id="voice" label="语音" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${form.sourceKind === 'preset' ? '预置音色' : '参考音频'}`} status={status} statusText={statusText} keys={!unset && selectedService ? [
+    <MediaRow id="voice" label="语音" value={unset || !form.serviceId ? '未选择' : !selectedService ? '原服务已删除，请重新选择' : `${selectedService.name} · ${form.sourceKind === 'preset' ? '预置音色' : '参考音频'}`} status={status} statusText={statusText} keys={!unset && selectedService?.enabled ? [
       {label:'音色', value:tone || (form.sourceKind === 'preset' ? '未选音色' : '未选参考音频'), group:'音色'},
       {label:'语速', value:`${Number(form.speed).toFixed(1)}×`, group:'表现'},
       {label:'情感强度', value:`情感 ${Number(form.emoAlpha).toFixed(1)}`, group:'表现'},
     ] : []}/>
-    <MediaSheet id="voice" active={active} state={state} footer={<RoleSaveActions count={count} pause={false} busy={busy || toggleBusy} invalid={showFieldErrors && fieldInvalid} error={error} onInvalidSubmit={showFieldErrors && fieldInvalid ? onRevealFirstIssue : undefined} onSave={() => void onSave()}/>}>
+    <MediaSheet id="voice" active={active} state={state} footer={<RoleSaveActions saveLabel={config === null && canConfigure ? '保存并启用语音' : undefined} allowDefaults={config === null && !!canConfigure && !fieldInvalid} count={count} pause={false} busy={busy || toggleBusy} invalid={showFieldErrors && fieldInvalid} error={error} onInvalidSubmit={showFieldErrors && fieldInvalid ? onRevealFirstIssue : undefined} onSave={() => void onSave()}/>}>
     {group => <div className="nd-voice">
-      {!group && <div className="nd-voice-shortcuts">
+      {!group && canConfigure && <div className="nd-voice-shortcuts">
         <strong>{tone || (usePreset ? '未选音色' : '未选参考音频')}</strong>
         <Button size="sm" variant="ghost" onClick={e => jump(e.currentTarget, '音色')}>选择音色</Button>
-        <Button size="sm" icon="speaker" onClick={e => jump(e.currentTarget, '试听')}>试听</Button>
+        <Button size="sm" icon="speaker" onClick={e => jump(e.currentTarget, '试听')}>前往试听</Button>
       </div>}
       <VoiceServiceFields
-        group={group}
+        group={canConfigure ? group : undefined}
         config={config}
         busy={busy}
         toggleBusy={toggleBusy}
@@ -199,6 +200,7 @@ export function VoicePanelView({
         voices={voices}
         form={form}
       />
+      {canConfigure && <>
       <VoiceTimbreFields
         presetOnly={!!selectedService?.config.speech}
         group={group}
@@ -250,6 +252,7 @@ export function VoicePanelView({
           {performanceFields}
         </Disclosure>
       )}
+      </>}
       {notice ? (
         <p className="nd-appearance-notice" role="status">
           {notice}

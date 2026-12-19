@@ -116,6 +116,7 @@ html[data-feed-transition] .feed-return-ink { animation-play-state:paused; }
 .feed-error { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:14px 0; color:var(--nd-semantic-color-danger); }
 .feed-empty { display:grid; justify-items:center; align-content:center; gap:10px; min-height:min(320px,100%); color:var(--feed-muted); text-align:center; }
 .feed-empty p { margin:0; }
+.feed-quiet { margin:0 0 12px; color:var(--feed-muted); text-align:center; }
 [data-ui-theme="xiacheng"].feed-dialog-backdrop { place-items:center end; padding:24px; }
 [data-ui-theme="xiacheng"] .feed-dialog { width:min(520px,100%); }
 [data-ui-theme="xiacheng"] .feed-dialog .ui-modal-header { padding:14px 18px 12px 26px; border-bottom:1px solid var(--nd-semantic-color-line-decorative); }
@@ -243,3 +244,10 @@ html[data-feed-transition]::view-transition-old(feed-share),html[data-feed-trans
   .feed-heading h1 { font-size: var(--nd-semantic-type-section-size); }
   .feed-slip { padding: 8px; }
 }
+
+.feed-body:not(:has(.feed-agenda)) {
+  grid-template-rows:auto minmax(0,1fr);
+  grid-template-columns:minmax(0,1fr);
+  max-width:1200px;
+}
+.feed-letter-actions { flex-wrap:wrap; }

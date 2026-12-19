@@ -28,6 +28,13 @@ export interface TokenUsageTotalsView {
   failedCallCount: string;
 }
 
+// 未回报与确实零消耗是两种结果，日统计和各分组也按同一规则展示。
+export function usageCoverage(totals: Pick<TokenUsageTotalsView, 'callCount' | 'missingUsageCount' | 'reportedCallCount'>) {
+  if (totals.callCount === '0') return 'empty';
+  if (totals.reportedCallCount === '0') return 'unknown';
+  return totals.missingUsageCount === '0' ? 'complete' : 'partial';
+}
+
 export interface TokenUsageDailyView extends TokenUsageTotalsView {
   date: string;
 }

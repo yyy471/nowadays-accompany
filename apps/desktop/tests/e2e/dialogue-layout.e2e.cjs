@@ -14,6 +14,8 @@ const date = '2026-11-09T10:00:00.000Z';
 const roles = [{ roleId: 'a', displayName: '甲角色', status: 'ready', defaultWindowId: 'w1' }, { roleId: 'b', displayName: '乙角色', status: 'ready', defaultWindowId: 'w1' }];
 const streams = new Set(), requests = [];
 const phonePosts = [];
+const acceptedPhone = [];
+let modelReady = false;
 const waitedPosts = [], discarded = [];
 let uploadRound = 0, lateUpload, directStream;
 const fileInfo = id => ({ attachmentId: id, fileName: id + '.csv', kind: 'document', mediaType: 'text/csv', byteSize: 20 });
@@ -35,6 +37,8 @@ let rolesOffline = true;
 let wardrobeWaiters = [];
 let pendingWindowList;
 let resumeResponse;
+let closingState;
+let failStatusOnce = false;
 const voiceLines = ['这句**可以**播放。', '这句暂时无法播放。'];
 const prefetchedSpeechPath = '/v1/roles/b/windows/w2/segments/s2/speech';
 let speechResponse;
@@ -229,10 +233,25 @@ const server = http.createServer((req, res) => {
     return json(res, { items: [] });
   }
   if (p.endsWith('/state')) return json(res, { state: {}, stateVersion: 1, updatedAt: date });
+  if (modelReady && p === '/v1/resources') return json(res, { items: [{ resourceId: 'chat', kind: 'model', name: '离线模型', config: {modelName: 'offline-chat'}, enabled: true }] });
+  if (modelReady && p === '/v1/roles/a/bindings') return json(res, { items: [{ resourceId: 'chat', capability: 'chat_model', modelName: 'offline-chat', enabled: true }] });
+  if (failStatusOnce && p === '/v1/roles/a/activity') {
+    failStatusOnce = false;
+    return json(res, { error: { message: 'Service unavailable' } }, 503);
+  }
+  if ((modelReady || closingState) && p === '/v1/roles/a/activity') return json(res, { activity: { state: closingState || 'active' } });
   if (p === '/v1/roles/a/activity/resume') { resumeResponse = res; return; }
   if (p.endsWith('/messages') && req.method === 'POST') {
     return withJsonBody(req, body => {
       if (p === '/v1/roles/a/windows/w1/messages' && body.channel === 'phone') {
+        if (body.content === '停机时的草稿') return json(res, { error: { code: 'ROLE_ACTIVITY_STOPPED', message: '角色已停止' } }, 409);
+        if (body.content === '补好模型后回复') {
+          acceptedPhone.push(body);
+          const message = phoneRecord('accepted', 'user', body.content, 12, body.submissionId);
+          if (acceptedPhone.length === 1) phoneRows.push(message);
+          return json(res, { message, duplicate: acceptedPhone.length > 1, decisionScheduled: false,
+            waitReason: modelReady ? 'WINDOW_BLOCKED' : 'MODEL_MISSING' });
+        }
         if (body.content === '引用并附文件') {
           waitedPosts.push(body);
           const message = phoneRecord('wait', 'user', body.content, 11, body.submissionId);
@@ -321,6 +340,11 @@ const server = http.createServer((req, res) => {
   if (p.endsWith('/events')) { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); res.write(': connected\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
   if (p === '/v1/roles/b/windows/w2/segments/s1/speech') { speechResponse = res; return; }
   if (p === prefetchedSpeechPath) { prefetchedSpeechResponse = res; return; }
+  if (p === '/v1/roles/b/windows/w2/messages/r1/scene-image-options') return json(res, { layers: [], reason: '生图服务已停用' });
+  if (p === '/v1/roles/b/scene-image') return json(res, { service: { serviceId: 'paint', enabled: false, name: '离线绘图' } });
+  if (p === '/v1/image-services') return json(res, { items: [{ serviceId: 'paint', enabled: false, name: '离线绘图',
+    credential: { status: 'missing' },
+    config: { protocol: 'comfyui', baseUrl: 'http://127.0.0.1:1', timeoutMs: 180000 } }] });
   if (p === '/v1/roles/b/windows/w2/messages') {
     return json(res, {
       items: [{ messageId: 'r1', windowId: 'w2', sender: 'assistant', content: voiceLines.join('\n'), sequence: 1, status: 'interrupted', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }],
@@ -373,8 +397,8 @@ function cmd(method, params = {}) { return new Promise((resolve, reject) => { co
 async function ev(expression, userGesture = false) { const result = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture }); if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails)); return result.result.value; }
 async function shot(name) { const result = await cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(output, name), Buffer.from(result.data, 'base64')); }
 async function pressKey(key, windowsVirtualKeyCode) {
-  const params = { key, code: key, windowsVirtualKeyCode };
-  await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyDown', text: key === 'Enter' ? '\r' : undefined });
+  const params = { key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode };
+  await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyDown', text: key === 'Enter' ? '\r' : key === ' ' ? ' ' : undefined });
   await cmd('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
 }
 async function verifySettingsExit(openerLabel, contentSelector) {
@@ -438,7 +462,7 @@ async function verifyOfflineRecovery() {
   rolesOffline = false;
   await retry();
   await until(() => ev("document.querySelector('[data-testid=plate-name]')?.textContent === '甲角色'"));
-  await ev("document.querySelector('[aria-label=返回主页]').click()");
+  await ev("document.querySelector('[aria-label=返回桌面]').click()");
   await until(() => wardrobeWaiters.length && ev("!!document.querySelector('.home-scene-background')"));
   assert.equal(await ev("!!document.querySelector('.home-scene-empty')"), false, '服饰请求在途时只显示背景');
   for (const res of wardrobeWaiters) json(res, { items: [] });
@@ -447,13 +471,20 @@ async function verifyOfflineRecovery() {
   assert.equal(await ev("document.querySelector('.home-scene-empty button')?.textContent.trim()"), '配置外观');
 }
 async function verifyResumeActivity() {
+  closingState = 'stopping';
+  failStatusOnce = true;
   await ev(`(() => {
     const draft = document.querySelector('#dialogue-draft');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(draft, '等你回来。');
     draft.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await ev("document.querySelector('.dialogue-send').click()");
-  await until(() => ev("document.querySelector('.dialogue-wait-notice')?.textContent.includes('还没有发送')"));
+  await until(() => !failStatusOnce && ev("document.querySelector('.dialogue-wait-notice')?.textContent.includes('正在确认角色状态')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-wait-notice button')"), false, '状态暂时读不到时不提前恢复');
+  await until(() => ev("document.querySelector('.dialogue-wait-notice')?.textContent.includes('角色正在收尾')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-wait-notice button')"), false, '收尾中不允许恢复');
+  closingState = 'stopped';
+  await until(() => ev("document.querySelector('.dialogue-wait-notice')?.textContent.includes('未发送，草稿已保留') && !!document.querySelector('.dialogue-wait-notice button')"));
   assert.equal(await ev("document.querySelector('.dialogue-reply-error')"), null);
   assert.equal(await ev("document.querySelector('#dialogue-draft').value"), '等你回来。');
   const stopped = await layoutAt(720, 540);
@@ -468,6 +499,7 @@ async function verifyResumeActivity() {
   const previousReads = requests.filter(p => p === '/v1/roles').length;
   await ev(`${resume}.click()`);
   await until(() => resumeResponse);
+  closingState = undefined;
   json(resumeResponse, { activity: { state: 'active' } });
   await until(() => requests.filter(p => p === '/v1/roles').length > previousReads);
   await until(() => ev("!document.querySelector('.dialogue-wait-notice')"));
@@ -860,10 +892,8 @@ async function verifyPhoneChannel() {
   await until(() => ev("document.querySelectorAll('.dialogue-phone-compose li').length === 2"));
   await write('引用并附文件');
   await send();
-  await until(() => waitedPosts.length === 1 && ev("!!document.querySelector('.dialogue-wait-notice button')"));
-  await pressKey('Escape', 27);
-  await until(() => ev("!document.querySelector('.dialogue-phone')"));
-  await ev("document.querySelector('.dialogue-wait-notice button').click()");
+  await until(() => waitedPosts.length === 1 && ev("!!document.querySelector('.dialogue-phone .dialogue-wait-notice button')"));
+  await ev("document.querySelector('.dialogue-phone .dialogue-wait-notice button').click()");
   await until(() => waitedPosts.length === 2);
   assert.deepEqual(waitedPosts[0].attachmentIds, ['second', 'first']);
   assert.equal(waitedPosts[0].references[0].messageId, 'phone-new-reply');
@@ -871,8 +901,25 @@ async function verifyPhoneChannel() {
   assert.equal(waitedPosts[0].references[0].attachmentId, 'table');
   assert.ok(waitedPosts[0].submissionId);
   assert.deepEqual(waitedPosts[1], waitedPosts[0], '重试完整保留初次提交内容、渠道和编号');
-  await open();
   await until(() => ev("!!document.querySelector('.dialogue-phone input[type=file]')"));
+  const recovery = "document.querySelector('.dialogue-phone .dialogue-wait-notice')";
+  await write('停机时的草稿');
+  await send();
+  await until(() => ev(recovery + "?.innerText.includes('未发送，草稿已保留')"));
+  assert.equal(await ev("document.querySelector('.dialogue-phone textarea').value"), '停机时的草稿');
+  await write('补好模型后回复');
+  await send();
+  await until(() => acceptedPhone.length === 1 && ev(recovery + "?.innerText.includes('短信已收到')"));
+  await write('另一份草稿');
+  await ev(recovery + ".querySelector('button').click()");
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config' && !!document.querySelector('.config-return-link')"));
+  modelReady = true;
+  await ev("[...document.querySelectorAll('.config-return-link')].find(el=>el.innerText.includes('返回对话')).click()");
+  await until(() => acceptedPhone.length === 2 && ev("!!document.querySelector('.dialogue-phone textarea')"));
+  assert.equal(await ev("document.querySelector('.dialogue-phone textarea').value"), '另一份草稿');
+  assert.deepEqual(acceptedPhone[1], acceptedPhone[0], '从配置返回只续接已受理的原提交');
+  assert.equal(await ev("document.querySelectorAll('#phone-message-accepted').length"), 1);
+  assert.equal(await ev("document.querySelector('#dialogue-draft').value"), '等你回来。');
   await upload(['staged']);
   await until(() => ev("document.querySelector('.dialogue-phone-compose li')?.textContent.includes('staged.csv')"));
   await pressKey('Escape', 27);
@@ -894,7 +941,7 @@ async function run() {
   const port = await until(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(logs)?.[1]);
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.url.startsWith('desk://bundle/')));
   ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  ws.onmessage = ({ data }) => { const msg = JSON.parse(data); if (msg.id) { const job = waiting.get(msg.id); waiting.delete(msg.id); msg.error ? job?.reject(msg.error) : job?.resolve(msg.result); } else if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.text); };
+  ws.onmessage = ({ data }) => { const msg = JSON.parse(data); if (msg.id) { const job = waiting.get(msg.id); waiting.delete(msg.id); msg.error ? job?.reject(msg.error) : job?.resolve(msg.result); } else if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text); };
   await cmd('Runtime.enable');
   // 并发窗口可能互相遮挡；按用户正查看此页模拟前台焦点，避免 :focus-visible 因窗口失焦而不成立。
   await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -971,11 +1018,11 @@ async function run() {
   assert.equal(await ev("!!document.querySelector('.dialogue-topbar')"), false);
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await verifySettingsExit('演出设置', '.dialogue-settings-options');
-  await verifySettingsExit('场景与故事状态', '.dialogue-scene-state-banner');
+  await verifySettingsExit('场景记录', '.dialogue-scene-state-banner');
 
   // 2A：对话情景弹窗默认展示简洁只读卡片，支持一键切换编辑并保存。
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
-  await ev("document.querySelector('[aria-label=场景与故事状态]').click()");
+  await ev("document.querySelector('[aria-label=场景记录]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-scene-cards')"));
   const sceneCardText = await ev("document.querySelector('.dialogue-scene-cards').innerText");
   assert.equal(await ev("!!document.querySelector('.dialogue-scene-state-form')"), false, '场景弹窗默认应为只读卡片视图');
@@ -1002,7 +1049,7 @@ async function run() {
     };
   })()`);
   assert.ok(!sceneLayout.text.includes('雨夜探案预设') && !sceneLayout.text.includes('窗口版本'), '场景弹窗应隐藏预设与窗口版本摘要');
-  assert.deepEqual(sceneLayout.labels, ['去配置预设', '清空场景', '编辑']);
+  assert.deepEqual(sceneLayout.labels, ['选择要记录的内容', '清空场景', '编辑']);
   assert.ok(sceneLayout.scrollTop > 0, '窄窗内场景正文应可滚动');
   assert.deepEqual(sceneLayout.ends, sceneLayout.starts, '正文滚动时操作按钮应保持原位');
   assert.ok(sceneLayout.starts.every(box => box.top === sceneLayout.starts[0].top && box.top >= 0 && box.bottom <= sceneLayout.windowHeight), '三个按钮应同排显示在视口内');
@@ -1124,27 +1171,53 @@ async function run() {
   await cmd('Emulation.setEmulatedMedia', { features: [] });
   const stoppedMessageHeight = await verifyResumeActivity();
   await verifyPhoneChannel();
-  await ev("document.querySelector('.dialogue-role-switch button').focus()");
-  await pressKey('Enter', 13);
-  await until(() => ev("document.activeElement.matches('.dialogue-role-switch [role=menuitemradio][aria-checked=true]')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-role-switch,.dialogue-window-switch')"), false);
+  await ev("document.querySelector('.ui-studio-brand[aria-label=返回桌面]').click()");
+  await until(() => ev("!!document.querySelector('.home-switch-role:not(:disabled)')"));
+  await ev("document.querySelector('.home-switch-role').click()");
+  await until(() => ev("!!document.querySelector('.role-entry-card[aria-selected=true]')"));
+  await ev("document.querySelector('.role-entry-card[aria-selected=true]').focus()");
   await pressKey('ArrowDown', 40);
-  assert.equal(await ev("document.activeElement.textContent"), '乙角色');
+  await until(() => ev("document.querySelector('.role-entry-card[aria-selected=true]')?.getAttribute('aria-label')?.includes('乙角色')"));
   await pressKey('Enter', 13);
-  await until(() => ev("document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes('乙角色')"));
+  await until(() => ev("!!document.querySelector('.home-switch-role:not(:disabled)')"));
+  await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
   await until(() => discarded.includes('/v1/roles/a/attachments/staged'));
   json(lateUpload, { items: [fileInfo('late')] });
   await until(() => discarded.includes('/v1/roles/a/attachments/late'));
   assert.equal(discarded.length, 3, '收起手机保留附件，切角色仅回收未提交及晚到的附件');
-  await ev("document.querySelector('.dialogue-window-switch button').focus()");
+  await ev("document.querySelector('.dialogue-history-button').click()");
+  const source = "document.querySelector('.dialogue-history-filters select')";
+  await until(() => ev(source+"?.options.length===2 && !!document.querySelector('.dialogue-history-list')"));
+  await ev("[...document.querySelectorAll('.dialogue-history-filter button')].find(button => button.innerText==='图片').click()");
+  await until(() => ev("document.querySelector('.dialogue-history-empty')?.textContent.includes('现场还没有图片')"));
+  await ev("document.querySelector('.dialogue-history-empty button').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-history-list')"));
+  await ev(source + ".focus()");
+  assert.equal(await ev(source + "===document.activeElement"), true);
+  assert.equal(await ev(source + ".value"), 'w1');
+  await pressKey(' ', 32);
+  await until(() => ev(source + ".matches(':open')"));
+  await pressKey('ArrowDown', 40);
   await pressKey('Enter', 13);
-  await until(() => ev("document.activeElement.matches('.dialogue-window-switch [role=menuitemradio][aria-checked=true]')"));
-  await pressKey('End', 35);
-  assert.match(await ev("document.activeElement.textContent"), /页面窗口/);
-  await pressKey('Enter', 13);
+  await until(() => ev(source + "?.value==='w2'"));
   await until(() => requests.some(p => p.includes('/roles/b/windows/w2/messages')));
+  await until(() => ev(source + "?.value==='w2' && !!document.querySelector('.dialogue-history-list')"));
+  await ev("document.querySelector('.dialogue-history-close').click()");
+  await until(() => ev("!document.querySelector('.dialogue-history')"));
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
   await verifyVoiceFeedback();
+  await ev("document.querySelector('.dialogue-message [aria-label=生成过场图]').click()");
+  const imageSetup = "[...document.querySelectorAll('.dialogue-message .photo-development button')].find(el => el.innerText === '去生图设置')";
+  await until(() => ev("!!" + imageSetup));
+  await ev(imageSetup + ".click()");
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && !!document.querySelector('.config-kind-tabs[data-active=image]')"))
+    .catch(async error => { console.error('生图服务入口', errors, requests.slice(-10), await ev("document.body.innerText.slice(0,420)")); throw error; });
+  await until(() => ev("document.body.innerText.includes('离线绘图')"));
+  await ev("[...document.querySelectorAll('.config-return-link')].find(el => el.innerText.includes('返回对话')).click()");
+  await until(() => ev("!!document.querySelector('.dialogue-message[data-message-id=r1] .dialogue-location-ink')"));
+  assert.equal(requests.some(url => url.endsWith('/r1/scene-images')), false, '配置返回后不自动绘图');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }); await delay(350);
   assert.equal(await ev("document.documentElement.scrollWidth<=innerWidth+1"), true);
   const inside = await ev("(()=>{const p=document.querySelector('.dialogue-pane').getBoundingClientRect();return [...document.querySelectorAll('.dialogue-pane-actions button')].every(b=>{const r=b.getBoundingClientRect();return r.left>=p.left&&r.right<=p.right})})()");

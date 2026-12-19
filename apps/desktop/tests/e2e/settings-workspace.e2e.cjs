@@ -106,6 +106,10 @@ const server = http.createServer((req, res) => {
     void importer.inspect(request).then(source => json(res, { source }));
   });
   if (p === '/v1/role-module-imports/item-preview') return json(res, { preview: { name: '测试立绘', sections: [], image: '', hasHome: true } });
+  if (p === '/v1/memory/embedding-settings') {
+    assert.equal(req.method, 'GET', '跨分区只保留草稿，不应自动写入');
+    return json(res, { settings: { enabled: false, resourceId: null, modelName: null, ready: false } });
+  }
   if (p === '/v1/network/proxy-settings') {
     if (req.method === 'PUT') return readRaw(req, body => {
       proxySettings = { ...proxySettings, ...JSON.parse(body.toString()), effective: { kind: 'direct', source: 'unresolved', proxyUrl: null } };
@@ -459,7 +463,7 @@ async function noticeGeometry(selectors, label) {
 async function shot(name) { const data = await cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, name), Buffer.from(data.data, 'base64')); }
 async function pixels() { const data = await cmd('Page.captureScreenshot', { format: 'png' }); return PNG.sync.read(Buffer.from(data.data, 'base64')); }
 function compareRect(a, b, rect) { let changed = 0, checked = 0; for (let y = Math.ceil(rect.top) + 2; y < Math.floor(rect.bottom) - 2; y += 4) for (let x = Math.ceil(rect.left) + 2; x < Math.floor(rect.right) - 2; x += 4) { const i = (y * a.width + x) * 4; checked++; if (a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] || a.data[i + 2] !== b.data[i + 2]) changed++; } return { changed, checked }; }
-const { click, pickRole, tab, openRoleRow, openSheet } = configControls(ev, until);
+const { click, expandDisclosure, pickRole, tab, openRoleRow, openSheet } = configControls(ev, until);
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const env = { ...process.env, NOWADAYS_BACKEND_URL: `http://127.0.0.1:${server.address().port}`, NOWADAYS_APP_ROOT: path.join(temp, 'data'), NOWADAYS_SKIP_ROLE_PICKER: '1' }; delete env.ELECTRON_RUN_AS_NODE;
@@ -605,7 +609,7 @@ async function run() {
   const sheetTitle = text => until(() => ev(`${field('h3')}?.textContent===${JSON.stringify(text)}`));
   const sheetText = text => until(() => ev(`${element(sheet)}?.innerText.includes(${JSON.stringify(text)})`));
   const closed = () => until(() => ev(`!${element(`${sheet},.config-book-scrim,.config-leaf-body[inert]`)}`));
-  const save = async (scope = actions) => click(`[...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(button=>/^(?:暂停并|重试)?保存(?: *[0-9]+)?$/.test(button.textContent.trim()))`);
+  const save = async (scope = actions) => click(`[...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(button=>/^(?:暂停并|重试)?保存(?:资料|并启用语音)?(?: *[0-9]+)?$/.test(button.textContent.trim()))`);
   const close = async () => { await click(field('.config-sheet-x')); await closed(); };
   const discard = () => click(button('放弃修改', sheet + ' .config-sheet-confirm'));
   const select = id => click(element(`.config-index-item[data-resource-id="${id}"]`));
@@ -671,8 +675,8 @@ async function run() {
   await click(element('.ui-menu-trigger:not([aria-expanded=true])'));
   await click(button('设置', '.ui-menu-panel:not([inert])'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
-  await tab('角色');
-  await click(`${poster('乙角色')}.querySelector('button')`);
+  await tab('角色管理');
+  await click(`${poster('乙角色')}.querySelector('.config-status-actions button')`);
   await until(() => roleStates.b === 'stopped');
   await until(() => ev(`${poster('乙角色')}?.dataset.state==='stopped'`));
   await returnRole();
@@ -682,11 +686,22 @@ async function run() {
   await until(() => definitions.b === '乙已修改的设定' && roleStates.b === 'stopped');
   await shot('role-1280.png');
 
-  // 外观：改名、预览差分、替换立绘、删除差分和服饰、最后一套守卫。
+  // 外观：改名、预览差分、替换立绘、删除表情图和服饰、最后一套守卫。
   await tab('外观');
   const outfit = name => element(`${editor} button[aria-label="编辑服饰：${name}"]`);
   await openSheet(outfit('测试立绘'), '编辑服饰');
   await value('input[data-sheet-focus]', '改名服饰');
+  await expandDisclosure('用于对话过场图', sheet);
+  await click(sheetButton('编辑改名服饰的画面描述'));
+  await sheetTitle('改名服饰 · 对话过场图');
+  await click(sheetButton('添加生图服务'));
+  await until(() => ev(`${field('h3')}?.textContent.endsWith('添加生图服务')`), '从衣柜补服务');
+  await click(sheetButton('取消'));
+  await sheetTitle('改名服饰 · 对话过场图');
+  await click(sheetButton('取消'));
+  await sheetTitle('编辑服饰');
+  await until(() => ev(`${field('input[data-sheet-focus]')}?.value === '改名服饰'`), '取消新增服务后返回原服饰资料草稿');
+  assert.equal(imagePreviews.length, 0, '衣柜跳转不试画');
   await save();
   await until(() => wardrobes.b[0].name === '改名服饰');
   await closed();
@@ -700,7 +715,7 @@ async function run() {
   await until(() => wardrobes.b[0].home.assetId === 'home-new');
   await until(() => ev("document.querySelector('.config-stage .config-portrait img[alt=角色立绘]')?.getAttribute('src')?.includes('home-new')"));
   await click(field('.config-face'));
-  await click(sheetButton('删除差分'));
+  await click(sheetButton('删除表情图'));
   await click(button('删除', actions));
   await until(() => wardrobes.b[0].sprites.length === 0);
   await click(sheetButton('删除服饰…'));
@@ -724,7 +739,7 @@ async function run() {
   await save();
   await until(() => bindings.b.some(item => item.capability === 'chat_model' && item.modelName === 'local-model'));
   await closed();
-  await tab('扩展');
+  await tab('工具与技能');
   await openRoleRow('ext:mcp');
   await click(field('[role=switch][aria-label="为角色开启文件工具"]'));
   await save();
@@ -732,27 +747,28 @@ async function run() {
   assert.ok(bindings.b.some(item => item.capability === 'chat_model'));
   await closed();
   await tab('额度');
-  await openRoleRow('quota');
-  const quotaInput = 'input[type=number]';
-  const quotaSave = element(`${actions} .config-save-btn`);
+  const quota = editor + ' [data-edit=quota]';
+  const quotaInput = element(quota + ' input[type=number]');
+  const quotaSave = element(quota + ' .config-save-btn');
+  await until(() => ev(`!!${quotaInput}`));
   const budgetBefore = { dailyLimit: budgets.b.dailyLimit, unlimited: budgets.b.unlimited };
   for (const invalid of ['0', '1.5', '', '1000001']) {
-    await value(quotaInput, invalid);
+    await ev(setValue(quotaInput, invalid));
     assert.equal(await ev(`${quotaSave}?.disabled`), false, '非法额度仍可提交以就地标错');
     await click(quotaSave);
-    await sheetText('请输入 1–1000000 的整数');
-    assert.equal(await ev(`${field(quotaInput)}?.getAttribute('aria-invalid')`), 'true', '非法额度应就地标错');
-    assert.equal(await ev(`document.activeElement === ${field(quotaInput)}`), true, '非法额度提交后应聚焦输入');
+    await until(() => ev(`${element(quota)}?.innerText.includes('请输入 1–1000000 的整数')`));
+    assert.equal(await ev(`${quotaInput}?.getAttribute('aria-invalid')`), 'true', '非法额度应就地标错');
+    assert.equal(await ev(`document.activeElement === ${quotaInput}`), true, '非法额度提交后应聚焦输入');
     assert.deepEqual({ dailyLimit: budgets.b.dailyLimit, unlimited: budgets.b.unlimited }, budgetBefore, '非法额度不得写入');
   }
-  await click(field('input[type=checkbox]'));
-  await until(() => ev(`!${element(sheet)}?.innerText.includes('请输入 1–1000000 的整数')`));
-  assert.equal(await ev(`!!${element(`${actions} .config-save-btn:not(:disabled)`)}`), true, '不限制时无需校验每日限额');
-  assert.equal(await ev(`!!${field(quotaInput)}`), false, '不限制时隐藏每日额度');
-  await click(field('input[type=checkbox]'));
-  await until(() => ev(`${field(quotaInput)}?.value === '1000001'`), '切回限额后保留本次草稿');
-  await value('input[type=number]', '350');
-  await save();
+  await click(element(quota + ' input[type=checkbox]'));
+  await until(() => ev(`!${element(quota)}?.innerText.includes('请输入 1–1000000 的整数')`));
+  assert.equal(await ev(`!!${element(`${quota} .config-save-btn:not(:disabled)`)}`), true, '不限制时无需校验每日限额');
+  assert.equal(await ev(`${quotaInput}?.disabled`), true, '不限制时禁用每日额度');
+  await click(element(quota + ' input[type=checkbox]'));
+  await until(() => ev(`${quotaInput}?.value === '1000001'`), '切回限额后保留本次草稿');
+  await ev(setValue(quotaInput, '350'));
+  await click(quotaSave);
   await until(() => budgets.b.dailyLimit === 350);
   await closed();
 
@@ -762,21 +778,21 @@ async function run() {
   await checkCompactProbe('连接');
   await checkCompactProbe('模型');
   await edit();
-  await click(sheetButton('读取列表'));
+  await click(sheetButton('获取可用型号'));
   await sheetText('已读取 1 个模型');
   await value(modelName, 'local-model');
   await assertSingleProbe();
   await click(sheetButton('测试连接'));
   await sheetText('测试通过');
   assert.ok(!(await ev(`${element(sheet)}.innerText`)).includes('已读取 1 个模型'), '测试日志应覆盖列表日志');
-  assert.equal(await ev(`${element(`${actions} .config-save-btn`)}?.disabled`), true, '读取列表与测试不点亮保存');
+  assert.equal(await ev(`${element(`${actions} .config-save-btn`)}?.disabled`), true, '获取可用型号与测试不点亮保存');
   await close();
   await shot('settings-1280.png');
-  await tab('角色');
-  await click(`${poster('甲角色')}.querySelector('button')`);
+  await tab('角色管理');
+  await click(`${poster('甲角色')}.querySelector('.config-status-actions button')`);
   await until(() => roleStates.a === 'stopped');
   await until(() => ev(`${poster('甲角色')}?.dataset.state==='stopped'`));
-  await tab('模型');
+  await tab('模型服务');
   await edit();
   assert.ok(!(await ev(`${element(sheet)}.innerText`)).includes('测试通过 ·'), '重开纸笺不保留旧测试点击日志');
   const name = 'input[aria-label="模型服务名称"]';
@@ -808,7 +824,7 @@ async function run() {
   assert.equal(Object.hasOwn(savedModelBody, 'secret'), false);
   await closed();
   await add('添加模型服务');
-  await setFields([['input[placeholder="起一个好认的名字"]', '新模型'], ['.config-connection input', 'http://127.0.0.1:9000'], ['input[type=password]', 'secret'], [modelName, 'gemini-2.5-flash']]);
+  await setFields([['input[aria-label="模型服务名称"]', '新模型'], ['.config-connection input', 'http://127.0.0.1:9000'], ['input[type=password]', 'secret'], [modelName, 'gemini-2.5-flash']]);
   await click(sheetButton('添加'));
   await heading('新模型');
   await until(() => ev(`${element(`${body} [data-service-group=模型]`)}?.innerText.includes('gemini-2.5-flash')`));
@@ -837,7 +853,7 @@ async function run() {
   await closed();
   bindings.a = bindings.a.filter(item => item !== secondRoleBinding);
   bindings.b.find(item => item.capability === 'mcp').enabled = false;
-  await tab('模型');
+  await tab('模型服务');
   await tab('MCP');
   const group = (label, selector) => `[...document.querySelectorAll('${sheet} .config-grp')].find(group=>group.querySelector('.config-grp-label b')?.textContent===${JSON.stringify(label)})?.querySelector(${JSON.stringify(selector)})`;
   const temporaryTool = '临时工具用于检查长回执换行时各个按钮的可达性'.repeat(6);
@@ -981,14 +997,14 @@ async function run() {
   await tab('本机');
   await until(() => ev(`${policy}?.value === 'manual' && !${policy}.disabled && ${address}?.value === 'ftp://invalid'`), '重新进入本机保留未保存的策略和地址');
   assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]').innerText.includes('网络代理')"), true);
-  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.innerText.includes('记忆语义检索'))"), true);
+  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.innerText.includes('记忆搜索'))"), true);
   const proxyLayout = () => ev(`[${element(proxy)}.offsetHeight, (${button('保存', proxy)}).offsetTop]`);
   const beforeError = await proxyLayout();
   await click(button('保存', proxy));
   await until(() => ev(`${address}.getAttribute('aria-invalid') === 'true'`));
   assert.deepEqual(await proxyLayout(), beforeError, '无效地址不改变分组高度与保存按钮位置');
   await setPolicy('auto', 0);
-  assert.equal(await ev(`(${button('保存', proxy)}).disabled`), true, '自动策略忽略隐藏的手动草稿');
+  assert.equal(await ev(`!!${button('保存', proxy)}`), false, '自动策略忽略隐藏的手动草稿');
   await setPolicy('manual', 2);
   assert.equal(await ev(`${address}.value`), 'ftp://invalid');
   await setPolicy('off', 0);
@@ -997,9 +1013,24 @@ async function run() {
   assert.equal(proxySettings.proxyUrl, null);
   assert.equal(proxySettings.noProxy, 'saved.local');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  await tab('Skill');
+  const embedding = '#config-local-memory-embedding';
+  const recallSwitch = element(embedding + ' [role="switch"]');
+  const recallName = element(embedding + ' input[role=combobox]');
+  await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('记忆搜索'))");
+  await until(() => ev(`!!${recallSwitch} && !${recallSwitch}.disabled`));
+  await click(recallSwitch);
+  await until(() => ev(`!!${recallName}`));
+  await ev(setValue(recallName, 'bge-m3'));
+  await tab('模型服务');
+  await tab('本机');
+  await until(() => ev(`${recallName}?.value === 'bge-m3' && !${recallSwitch}?.disabled && ${recallSwitch}.getAttribute('aria-checked') === 'true'`), '从模型服务返回仍保留记忆搜索开关和型号');
+  assert.ok(await ev(`${element(embedding)}.textContent.includes('未保存') && !!${button('保存', embedding)}`));
+  await ev(setValue(recallName, ''));
+  await click(recallSwitch);
+  await until(() => ev(`!${button('保存', embedding)}`));
+  await tab('技能');
   skillFailure = 'EMPTY';
-  await add('添加 Skill');
+  await add('添加技能');
   await sheetText('这个目录里还没有 Skill');
   assert.equal(await ev(`!!${field('input[aria-label="技能目录"]')}`), false);
   skillFailure = 'UNREADABLE';
@@ -1018,8 +1049,10 @@ async function run() {
   assert.equal(resources.find(item => item.resourceId === 'x3').config.sourcePath, path.join(temp, 'skill'));
   await select('x4');
   await heading('摘录方法');
-  const editedRole = await ev("document.querySelector('.config-role-switch')?.value");
-  await click(button('去角色配置启用', body));
+  const skillTarget = element(body + ' select[aria-label="配置对象"]');
+  await ev(setValue(skillTarget, 'b'));
+  const editedRole = await ev(`${skillTarget}.value`);
+  await click(button('为乙角色设置技能', body));
   const focusSnapshot = () => ev(`(() => {
     const active = document.activeElement;
     const located = document.querySelector('.config-toggle-row[data-located]');
@@ -1045,8 +1078,8 @@ async function run() {
   await until(() => ev("document.querySelector('.studio-shell').dataset.page==='settings'"));
 
   // 挂起创建语音服务响应，验证返回按钮在途挡住导航，完成后可返回并带入探测缓存。
-  await tab('模型');
-  assert.deepEqual(await ev("[...document.querySelectorAll('.config-kind-tabs button')].map(x=>x.textContent)"), ['模型', '语音', '生图']);
+  await tab('模型服务');
+  assert.deepEqual(await ev("[...document.querySelectorAll('.config-kind-tabs button')].map(x=>x.textContent)"), ['对话与通用', '语音', '生图']);
   await kind('语音');
   await add('添加语音服务');
   await setFields([['input[aria-label="语音服务名称"]', '本机测试语音'], ['input[aria-label="语音服务地址"]', 'http://127.0.0.1:8880']]);
@@ -1075,10 +1108,10 @@ async function run() {
   await openRoleRow('media:voice');
   await until(() => ev(`${field('select[aria-label="语音服务"]')}?.value==='voice-1'`));
   await sheetText('mock-tts');
-  assert.equal(await ev(`!!${field('.config-save-btn:disabled[aria-label="保存（暂无改动）"]')}`), true, '目录自动填入的语音服务保持未编辑');
+  assert.equal(await ev(`!!${field('.nd-voice-toggle')}`), false, '尚未创建角色语音时不显示启停');
   await click(button('在设置中管理 →', voice));
   await heading('本机测试语音');
-  await kind('模型');
+  await kind('对话与通用');
   await kind('语音');
   assert.equal(await ev(`!!${element(sheet)}`), false, '切分类不回显旧探测纸笺');
 
@@ -1147,7 +1180,7 @@ async function run() {
   await until(() => imageServiceProbes.length === 4);
   await sheetText('已确认模型「moss-v1.safetensors」');
   await close();
-  await kind('模型');
+  await kind('对话与通用');
   await kind('生图');
   await select('img-1');
   await heading('默认 ComfyUI');
@@ -1207,11 +1240,36 @@ async function run() {
   await close();
   await openRoleRow('media:image');
   await until(() => ev(`${field('.nd-image-service-row select')}?.value==='img-1' && ${field(modelName)}?.value==='moss-v1.safetensors'`));
-  assert.equal(await ev(`!!${field('.config-save-btn:disabled[aria-label="保存（暂无改动）"]')}`), true, '目录自动填入的生图服务及模型保持未编辑');
+  assert.equal(await ev(`!!${field('.config-save-btn:not(:disabled)[aria-label="使用这些默认值"]')}`), true, '有效的首次预填无需修改参数即可保存');
+  // 首次预填保留已读取的候选，显式保存后面板会清空探测缓存。
+  await openModelOptions(2);
+  await ev(`${field('.nd-image-service-row select')}.focus()`);
+  await click(sheetButton('使用这些默认值'));
+  await closed();
+  assert.equal(sceneImages.b?.settings.modelPath, 'moss-v1.safetensors');
+  assert.equal(sceneImages.b.settings.autoGenerateEnabled, false, '默认设置不打开自动生图');
+  const savedDefaults = structuredClone(sceneImages.b);
+  await tab('外观');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await openSheet(outfit('另一套'), '编辑服饰');
+  await click(field('[data-outfit-section="outfit"]'));
+  await expandDisclosure('用于对话过场图', sheet);
+  await click(sheetButton('编辑另一套的画面描述'));
+  await sheetTitle('另一套 · 对话过场图');
+  await until(() => ev("document.activeElement?.getAttribute('aria-label')==='另一套提示词' && !document.activeElement.closest('[inert]')"), '直达当前服饰的提示词');
+  await shot('outfit-prompt-720.png');
+  await click(field('.config-sheet-x'));
+  await sheetTitle('编辑服饰');
+  await until(() => ev(`!!${sheetButton('编辑另一套的画面描述')}`), '回到窄窗服饰详情');
+  await close();
+  assert.equal(imagePreviews.length, 0);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await tab('模型');
+  await openRoleRow('media:image');
+  await expandDisclosure('画面描述', sheet);
   const outfitPrompt = 'input[placeholder="例如：米色风衣，深色长裤"]';
   const basePrompt = 'textarea[aria-label="基础锚点提示词"]';
   assert.ok(await ev(`!!${field(outfitPrompt)}`));
-  await openModelOptions(2);
   await ev(`${field(basePrompt)}.focus()`);
   await setFields([[modelName, 'draft-model'], [outfitPrompt, '风衣草稿']]);
   await sheetText('处改动未保存');
@@ -1227,6 +1285,7 @@ async function run() {
   await until(() => imageServices.length === 1);
   await returnRole();
   await until(() => ev(`${field(modelName)}?.value==='draft-model'`), '跨页返回原生图编辑器且保留待选模型');
+  await expandDisclosure('画面描述', sheet);
   assert.equal(await ev(`${field(outfitPrompt)}.value`), '风衣草稿', '跨页保留服装提示草稿');
   await click(button('读取模型列表', image));
   await sheetText('已读取 2 个模型');
@@ -1260,7 +1319,7 @@ async function run() {
   await click(button('重试', `${image} .nd-image-figure`));
   await until(() => imagePreviews.length === 2 && ev(`${field('.nd-image-figure img')}?.naturalWidth>0 && !!${field('.nd-image-figure .photo-development-reveal')}`));
   assert.equal(imagePreviews.at(-1).settings.modelPath, 'moss-v2.safetensors');
-  assert.equal(sceneImages.b, undefined, '草稿试生图不落库');
+  assert.deepEqual(sceneImages.b, savedDefaults, '草稿试生图不落库');
   for (const [width,height] of [[1280,800],[1440,840],[720,540]]) {
     await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     await ev('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
@@ -1307,7 +1366,7 @@ async function run() {
   await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x, y });
   assert.equal(await ev(`document.activeElement === ${field(modelName)} && ${field(modelName)}.getAttribute('aria-expanded') === 'false'`), true, '指针选中后保留输入焦点并收起列表');
   await save();
-  await until(() => !!sceneImages.b);
+  await until(() => sceneImages.b?.settings.modelPath === imagePreviews.at(-1)?.settings.modelPath);
   await closed();
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await openRoleRow('media:voice');
@@ -1357,7 +1416,7 @@ async function run() {
   await close();
 
   // R3-05 / R3-06：笔记列表三种空态与按角色、路径、刷新轮次绑定的详情预览。
-  await tab('扩展');
+  await tab('工具与技能');
   // 旧角色编辑器仍挂载为 [hidden]，所有笔记选择器都限定到可见编辑器并过滤不可见/inert 节点。
   const notesScope = `${editor} .workspace-notes`;
   const noteNodes = selector => `[...document.querySelectorAll(${JSON.stringify(`${editor} ${selector}`)})].filter(node=>node.getClientRects().length && !node.closest('[inert]'))`;
@@ -1366,7 +1425,7 @@ async function run() {
   const noteItem = relativePath => `${noteNodes('.workspace-notes-item')}.find(item=>item.title===${JSON.stringify(relativePath)})`;
   const noteSays = (selector, text) => `${noteNodes(selector)}.some(node=>node.textContent===${JSON.stringify(text)})`;
   const noteHas = (selector, text) => `${noteNodes(selector)}.some(node=>node.textContent.includes(${JSON.stringify(text)}))`;
-  await click(`${noteNodes('.ui-disclosure-trigger')}.find(trigger=>trigger.textContent.includes('书案笔记'))`);
+  await click(`${noteNodes('.ui-disclosure-trigger')}.find(trigger=>trigger.textContent.includes('角色笔记'))`);
   await until(() => ev(`${noteNodes('.workspace-notes-item')}.length===3`));
   await until(() => ev(`${noteNode('.workspace-note-body')}?.textContent==='笔记 A 正文'`));
   const notePreviewText = `${noteNode('.workspace-notes-preview')}?.innerText || ''`;
@@ -1413,6 +1472,7 @@ async function run() {
   await pickRole('b');
   await isPicked('乙角色');
   await tab('设定');
+  await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');
   await click(field('input[name=role-delete]:checked'));
   await click(sheetButton('删除'));
@@ -1420,12 +1480,14 @@ async function run() {
   await closed();
   await pickRole('a');
   await isPicked('甲角色');
+  await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');
   await click(`document.querySelectorAll('${sheet} input[name=role-delete]')[1]`);
   await click(sheetButton('删除'));
   await until(() => roleDeletes.some(item => item.roleId === 'a' && item.choice === '0'));
   await isPicked('丙角色');
   await until(() => ev("document.querySelector('.config-result-notice')?.textContent.includes('尚待清理')"));
+  await expandDisclosure('管理角色卡');
   await until(() => ev(`${button('删除角色', editor)}?.disabled`));
   assert.deepEqual(errors, []);
   assert.ok(requests.includes('DELETE /v1/resources/x2'));

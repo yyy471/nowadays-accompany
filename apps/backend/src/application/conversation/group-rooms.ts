@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { EventEmitter } from "node:events";
 import { AppError } from "../../domain/errors.js";
 import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js";
-import type { SceneImageLayerMode } from "../../domain/scene-image.js";
+import type { SceneImageConfigSnapshot, SceneImageLayerMode } from "../../domain/scene-image.js";
 import { resolveSpritePerformance } from "../../domain/appearance.js";
 import { segmentMessage } from "../../domain/message-segments.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
@@ -117,8 +117,9 @@ export class GroupRooms {
       if (a.roomId === id && a.turnId === turnId && a.revision === revision) job.controller.abort();
     }
   }
-  private mediaChanged(room: RoomStore) {
+  private mediaChanged(room: RoomStore, automaticAt?: string) {
     const state = room.read();
+    if (automaticAt) state.lastAutomaticImageAt = automaticAt;
     state.mediaVersion = (state.mediaVersion ?? 0) + 1;
     room.save(state);
   }
@@ -137,11 +138,12 @@ export class GroupRooms {
     await this.startImage(id, turnId, revision, layer);
     return this.view(id);
   }
-  private startImage(id: string, turnId: string, revision: number, layer: SceneImageLayerMode) {
+  private startImage(id: string, turnId: string, revision: number, layer: SceneImageLayerMode,
+    automatic?: SceneImageConfigSnapshot) {
     const room = this.get(id), turn = room.latest();
     if (this.closed || !turn || turn.turnId !== turnId || turn.revision !== revision || turn.deleted || turn.status !== "completed")
       throw conflict("发言已更新");
-    const { anchor: target, generate } = this.deps.scenes.prepare(id, turn, layer);
+    const { anchor: target, generate } = this.deps.scenes.prepare(id, turn, layer, automatic);
     if (turn.scene?.layer === layer && turn.scene.inputHash === target.inputHash) return Promise.resolve();
     const key = JSON.stringify(target);
     const active = this.images.get(key);
@@ -149,8 +151,9 @@ export class GroupRooms {
     const jobId = randomUUID(), controller = new AbortController();
     const now = () => this.deps.now().toISOString();
     room.db.transaction(() => {
-      room.queueImage(jobId, target, now());
-      this.mediaChanged(room);
+      const acceptedAt = now();
+      room.queueImage(jobId, target, acceptedAt);
+      this.mediaChanged(room, automatic && acceptedAt);
     })();
     // 每棒只有一个舞台图位，新请求取代同棒较早的不同配置或图层。
     this.cancelImages(id, turnId, revision);
@@ -424,11 +427,14 @@ export class GroupRooms {
     }
     if (this.deps.exists(task.roleId)) this.deps.taskInvalidated(task);
   }
-  end(id: string, key: string) {
-    return this.command(id, key, "end", (room, state) => {
-      if (room.latest()?.status === "generating")
-        throw conflict("请等待当前棒生成结束");
+  end(id: string, key: string, expected?: Pick<RoomTurn, "turnId" | "revision">) {
+    const operation = expected ? JSON.stringify(["end", expected.turnId, expected.revision]) : "end";
+    return this.command(id, key, operation, (room, state) => {
       const last = room.latest();
+      if (expected && (!last || last.turnId !== expected.turnId || last.revision !== expected.revision || last.deleted || last.sealed))
+        throw conflict("房间发言已变化，请查看最新内容后再确认封存");
+      if (last?.status === "generating")
+        throw conflict("请等待当前发言结束");
       this.seal(room);
       state.presented = last ? anchor(last) : null;
       state.ready = false;
@@ -1027,6 +1033,8 @@ export class GroupRooms {
       } finally {
         this.settleActor(room, turn, result, controller.signal.aborted);
         this.running.delete(id);
+        // 只在本次角色发言正常完成时判断。翻看旧消息、开关展示或重启恢复均不触发。
+        if (result && !result.pendingTask && !controller.signal.aborted) this.automaticImage(room, turn);
         this.deps.idle(seat.roleId);
         this.publish(id);
       }
@@ -1045,6 +1053,18 @@ export class GroupRooms {
       if (!this.timers.has(id))
         this.wake(id);
     });
+  }
+  private automaticImage(room: RoomStore, expected: RoomTurn) {
+    try {
+      const turn = room.latest();
+      if (this.closed || !turn || anchor(turn) !== anchor(expected) || turn.scene || turn.status !== "completed") return;
+      const option = this.deps.scenes.automatic(turn, room.read().lastAutomaticImageAt, this.deps.now());
+      if (option) void this.startImage(room.info.roomId, turn.turnId, turn.revision, option.layer, option.config)
+        .catch(() => {}); // 受理后失败由房间任务状态展示，不自动重试。
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "SCENE_IMAGE_NOT_CONFIGURED") return;
+      console.warn("ROOM_AUTO_IMAGE_UNAVAILABLE", error instanceof Error ? error.name : "CONFIG_ERROR");
+    }
   }
   /** 正常结算和跨库重启共用提交点。每次重读房间的稳定前缀，绝不以领取时的空棒覆盖它。 */
   private settleActor(room: RoomStore, expected: RoomTurn, result: RoomActorResult | undefined, interrupted: boolean) {

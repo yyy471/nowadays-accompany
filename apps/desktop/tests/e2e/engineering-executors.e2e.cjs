@@ -113,7 +113,7 @@ async function run() {
           assert.ok(overflow.length >= 4 && Math.max(...overflow) <= 1, theme + width + ' 横向溢出 ' + overflow);
         }
       }
-      await tab('模型');
+      await tab('模型服务');
       await tab('工程');
       await wait(`${select}?.value==='codex' && ${checkbox}?.checked`, '重新打开后读回默认项与授权');
       assert.equal(await ev(input + '.value'), '');
@@ -130,6 +130,22 @@ async function run() {
       assert.deepEqual(executor('codex').allowedMembers, [{ resourceId: official.resourceId, modelName: 'deepseek-updated' }]);
       assert.deepEqual(executor('claude').allowedMembers, []);
       assert.equal(pool.settings().members[1].resourceId, other.resourceId);
+
+      // 从工程增补服务时，应返回原分区供确认，不能顺带写入模型池和执行器授权。
+      await wait("!document.querySelector('.config-sheet')", '关闭编辑纸笺');
+      const beforeAdd = pool.settings().revision;
+      await click("[...document.querySelectorAll('.engineering-pool-actions button')].find(button => button.textContent === '添加模型服务')");
+      await wait("document.querySelector('.config-sheet h3')?.textContent === '添加工程模型服务'", '打开模型服务');
+      await ev(setValue(element('.config-sheet input[aria-label="服务地址"]'), 'https://engineering.invalid/v1'));
+      await ev(setValue(element('.config-sheet input[role=combobox]'), 'offline-helper'));
+      await wait("document.querySelector('.config-sheet input[aria-label=模型服务名称]')?.value === 'engineering.invalid'", '服务名称取自地址');
+      await click(element('.config-sheet .config-save-btn'));
+      await wait("document.querySelector('.config-sheet h3')?.textContent === '添加工程模型' && document.querySelector('#engineering-model-name')?.value === 'offline-helper'", '还原工程新增表单和型号');
+      assert.equal(await ev("document.querySelector('.config-sheet select option:checked')?.textContent"), 'engineering.invalid');
+      assert.equal(pool.settings().revision, beforeAdd);
+      await key('Escape', 27);
+      await wait("!document.querySelector('.config-sheet')", '取消预填内容无需放弃修改');
+      assert.equal(pool.settings().revision, beforeAdd);
     });
   } finally { await fixture.close(); }
 }

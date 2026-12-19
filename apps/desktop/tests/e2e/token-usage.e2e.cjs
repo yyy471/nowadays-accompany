@@ -294,6 +294,8 @@ async function run() {
   assert.match(breakdown, /平均首字/);
   assert.ok(breakdown.includes('人民币 ' + metrics.fees.CNY.toLocaleString('zh-CN', { maximumFractionDigits: 8 }) + ' 元'));
   assert.ok(breakdown.includes('其中估算 ' + metrics.estimates + ' 次'));
+  await click(button('趋势与明细', '.nd-usage-page'));
+  await until(() => ev("!!document.querySelector('.nd-usage-breakdowns')"), '查看趋势与明细');
   const kpis7d = await ev(`({
     total: document.querySelector('[data-testid="usage-total-tokens"]')?.textContent?.trim(),
     input: document.querySelector('[data-testid="usage-input-tokens"]')?.textContent?.trim(),

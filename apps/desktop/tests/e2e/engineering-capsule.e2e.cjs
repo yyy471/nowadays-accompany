@@ -47,14 +47,7 @@ async function run() {
     await withDesktop(base, async ({cmd,ev,wait}) => {
       await wait("!!document.querySelector('.ui-studio-brand')",'首页');
       const dock = label => ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes(" + JSON.stringify(label) + ")).click()");
-      const choose = async name => {
-        await wait("!!document.querySelector('.dialogue-role-switch button')",'角色选择');
-        const selected = "document.querySelector('.dialogue-role-switch button')?.getAttribute('aria-label')?.includes(" + JSON.stringify(name) + ")";
-        if (await ev(selected)) return;
-        await ev("document.querySelector('.dialogue-role-switch button').click()");
-        await ev("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(b=>b.textContent.includes("+JSON.stringify(name)+")).click()");
-        await wait(selected,'已切换到'+name);
-      };
+      const choose = name => require('../helpers/open-direct-chat.cjs').openDirectChat(ev, name);
       await dock('对话');
       await choose('阿澄');
       await wait("!!document.querySelector('#dialogue-draft')",'普通角色可输入');

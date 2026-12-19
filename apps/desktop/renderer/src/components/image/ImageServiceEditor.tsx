@@ -75,6 +75,8 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const [name, setName] = useState(service?.name ?? '');
   const [url, setUrl] = useState(service?.config.baseUrl ?? '');
   const [protocol, setProtocol] = useState(service?.config.protocol ?? 'comfyui');
+  const [advanced, setAdvanced] = useState(false);
+  const timeoutInput = useRef<HTMLInputElement>(null);
   const [timeoutSeconds, setTimeoutSeconds] = useState(String((service?.config.timeoutMs ?? 180000) / 1000));
   const [templateOpen, setTemplateOpen] = useState(!!savedImageModelOf(service));
   const [directory, setDirectory] = useState('');
@@ -150,6 +152,8 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
     if (operation) return;
     if (fieldInvalid) { expandAndFocus(); return; }
     if (!Number.isInteger(Number(timeoutSeconds)) || Number(timeoutSeconds) < 5 || Number(timeoutSeconds) > 900) {
+      setAdvanced(true);
+      requestAnimationFrame(() => timeoutInput.current?.focus());
       setError('生成超时请填 5 到 900 秒之间的整数。'); return;
     }
     if (!count) return;
@@ -232,6 +236,7 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
 
   const discard = () => {
     setProtocol(saved.current?.config.protocol ?? 'comfyui');
+    setAdvanced(false);
     setTimeoutSeconds(String((saved.current?.config.timeoutMs ?? 180000) / 1000));
     setName(saved.current?.name ?? '');
     setUrl(saved.current?.config.baseUrl ?? '');
@@ -278,7 +283,7 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
             const { items } = await api<{items: string[]}>('/v1/image-services/' + encodeURIComponent(service.serviceId) + '/workflows');
             setDirectory(items.length ? '工作流 ' + items.length + ' 份 · ' + items.join('、') : '目录为空，可在角色生图设置导入 JSON。');
           } catch (reason) { setDirectory(imageErrorText(reason)); }
-        }}>读取工作流</Button>
+        }}>查看可用工作流</Button>
         <p role="status" className="config-service-form-note">{directory || '在角色生图设置中选择人物、背景和参考图工作流。'}</p>
       </div>}
       <ServiceRow label="默认模型" value={savedModel || '未设置'} keys={matchesSaved && probe.listLoaded ? [`${probe.models.length} 个可选`] : []}
@@ -301,8 +306,10 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
             setDraftTest(null); probe.reset();
           }}><option value="comfyui">ComfyUI 工作流</option><option value="openai-images">云端生图 · OpenAI 兼容</option></Select></Field>
           <div className="config-service-unlabelled"><Field label="服务地址" error={fieldError('baseUrl')}><Input spellCheck={false} value={url} disabled={busy} placeholder="http://127.0.0.1:8188" onChange={event => { setUrl(event.target.value); setDraftTest(null); setProbeNeedsUrl(null); probe.reset(); }}/></Field></div>
-          <Field label="生成超时（秒）" hint="试画和正式生成共用，范围 5 到 900 秒。"><Input disabled={busy} value={timeoutSeconds} inputMode="numeric" onChange={e => setTimeoutSeconds(e.target.value)}/></Field>
-          {protocol === 'comfyui' && <p className="config-service-form-note">保存后可读取工作流，模型名称仅供内置模板使用。</p>}
+          <Disclosure title="高级设置" open={advanced} onOpenChange={setAdvanced}>
+            <Field label="生成超时（秒）" hint="试画和正式生成共用，范围 5 到 900 秒。"><Input ref={timeoutInput} disabled={busy} value={timeoutSeconds} inputMode="numeric" onChange={e => setTimeoutSeconds(e.target.value)}/></Field>
+          </Disclosure>
+          {protocol === 'comfyui' && <p className="config-service-form-note">保存后，可为角色选择对话使用的工作流。</p>}
           {(group === '连接' || (protocol === 'comfyui' && !group && !templateOpen)) && <ServiceProbeAction busy={probe.testBusy} disabled={busy || mustReplace || probe.listBusy} notice={probeGroup === 'connection' ? probeNotice : null}
             onClick={() => runProbe('test', 'connection')}/>}
           {mustReplace && <p className="config-service-form-note">{T12}</p>}

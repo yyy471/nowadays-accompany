@@ -1,7 +1,7 @@
 import { errorText } from '../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import { Button, Checkbox, ErrorNote, Field, Input, Modal, Textarea } from '../ui';
+import { Button, Checkbox, ErrorNote, Field, Input, Modal, Textarea, useConfirm } from '../ui';
 import '../styles/memory-correction.css';
 
 export interface MemoryTarget { type: 'event' | 'daily_summary'; id: string }
@@ -23,6 +23,10 @@ export function MemoryCorrection({ open, roleName, roleId, target, source, onClo
   open: boolean; roleName: string; roleId: string; target: MemoryTarget | null; source: HTMLElement;
   onClose: () => void; onExited: () => void; onSaved: () => void;
 }) {
+  const confirm = useConfirm();
+  const [editing, setEditing] = useState(!!target);
+  const resultIndex = useRef(-1);
+  const fields = useRef<HTMLDivElement>(null);
   const [selected, select] = useState(target);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null);
@@ -67,6 +71,15 @@ export function MemoryCorrection({ open, roleName, roleId, target, source, onClo
   }
   const superseded = Object.keys(claimEdits);
   const hasChanges = Object.keys(changes).length > 0 || superseded.length > 0;
+  const leave = async (back: boolean) => {
+    if (busy || (hasChanges && !await confirm({
+      title: '放弃这次更正？', description: '还没有保存修改。', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger',
+    }))) return;
+    if (!back) { onClose(); return; }
+    setError(''); setDraft(null); setBase(null); setClaimEdits({}); setConflict(null);
+    select(null); setEditing(false);
+    requestAnimationFrame(() => fields.current?.querySelectorAll<HTMLButtonElement>('.memory-correction-hits button')[resultIndex.current]?.focus());
+  };
   const claims = (base?.claims ?? []).filter((claim): claim is Claim & { claimId: string } => !!claim.claimId);
   const withdrawn = conflict ? claims.filter(claim => claim.claimId in claimEdits && !conflict.claims?.some(latest => latest.claimId === claim.claimId)) : [];
   async function save() {
@@ -90,23 +103,33 @@ export function MemoryCorrection({ open, roleName, roleId, target, source, onClo
       } else setError(errorText(reason));
     } finally { lock.current = false; if (mounted.current) setBusy(false); }
   }
-  return <Modal open={open} title={selected ? (event ? '更正经历' : '更正日常摘要') : '查找要更正的记忆'}
-    className="memory-correction" source={source} onClose={onClose} onExited={onExited} closeDisabled={busy}>
+  return <Modal open={open} title={selected ? (editing ? (event ? '更正经历' : '更正日常摘要') : '查看记录') : '搜索经历与摘要'}
+    className="memory-correction" source={source} onClose={() => void leave(false)} onExited={onExited} closeDisabled={busy}>
     <form className="memory-correction-form" onSubmit={e => { e.preventDefault(); void (selected ? save() : search()); }}>
-      <div className="ui-modal-content memory-correction-fields">
+      <div ref={fields} className="ui-modal-content memory-correction-fields">
       {!selected && <>
         <div className="memory-correction-search">
-          <Field label="记忆关键词"><Input data-autofocus value={query} onChange={e => setQuery(e.target.value)} maxLength={500} /></Field>
+          <Field label="记忆关键词"><Input data-autofocus value={query} disabled={busy} onChange={e => { setQuery(e.target.value); setHits(null); }} maxLength={500} /></Field>
           <Button type="submit" busy={busy} disabled={!query.trim()}>查找</Button>
         </div>
         {hits?.length === 0 && <p role="status">没有找到相关的经历或日常摘要。</p>}
-        {!!hits?.length && <ul className="memory-correction-hits">{hits.map(hit => <li key={`${hit.type}:${hit.id}`}>
-          <Button variant="entry" onClick={() => select(hit)}>{hit.title}{hit.experienceDate && ` · ${hit.experienceDate}`}</Button>
+        {hits?.length === 20 && <p role="status">显示前 20 条，可缩小搜索范围。</p>}
+        {!!hits?.length && <ul className="memory-correction-hits">{hits.map((hit, index) => <li key={`${hit.type}:${hit.id}`}>
+          <Button variant="entry" onClick={() => { resultIndex.current = index; select(hit); fields.current?.scrollTo({ top: 0 }); }}>{hit.title}{hit.experienceDate && ` · ${hit.experienceDate}`}</Button>
         </li>)}</ul>}
       </>}
+      {selected && !target && <Button variant="ghost" size="sm" icon="chev-left" disabled={busy} onClick={() => void leave(true)}>返回结果</Button>}
       {error && <ErrorNote message={error} onRetry={selected && !base ? () => setAttempt(n => n + 1) : undefined} />}
       {selected && !base && !error && <p role="status" className="memory-correction-loading"><span className="spinner" aria-hidden="true" />正在读取记忆…</p>}
-      {draft && base && <>
+      {draft && base && !editing && <article className="memory-read">
+        <strong>{base.title}</strong><p>{base.summary}</p>
+        {event && base.subjectiveExperience && <p>{base.subjectiveExperience}</p>}
+        <Button icon="edit" size="sm" onClick={() => {
+          setEditing(true);
+          requestAnimationFrame(() => fields.current?.querySelector<HTMLElement>('input,textarea')?.focus());
+        }}>更正</Button>
+      </article>}
+      {editing && draft && base && <>
       {event && <Field label="经历标题"><Input required maxLength={500} value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} /></Field>}
       <Field label={event ? '事情经过' : '日常摘要'}><Textarea required maxLength={20000} value={draft.summary} onChange={e => setDraft({ ...draft, summary: e.target.value })} /></Field>
       {event && <Field label="当时的感受"><Textarea maxLength={20000} value={draft.subjectiveExperience ?? ''} onChange={e => setDraft({ ...draft, subjectiveExperience: e.target.value })} /></Field>}
@@ -147,12 +170,12 @@ export function MemoryCorrection({ open, roleName, roleId, target, source, onClo
       </section>}
       </>}
       </div>
-      {draft && base && <footer className="ui-dialog-actions">
+      {editing && draft && base && <footer className="ui-dialog-actions">
         <div className="memory-correction-scope">
           <strong title={roleName + ' · ' + (base.title || base.summary)}>{roleName} · {event ? base.title : base.title || base.summary}</strong>
           <span role="status">{event ? `已选 ${superseded.length} 条线索${superseded.length ? '，其中撤下 ' + superseded.filter(id => !claimEdits[id].trim()).length + ' 条' : ''}` : '仅更正这条日常摘要'}</span>
         </div>
-        <Button onClick={onClose} disabled={busy}>取消</Button>
+        <Button onClick={() => void leave(false)} disabled={busy}>取消</Button>
         <Button type="submit" variant="primary" busy={busy} disabled={!!conflict || !draft.summary.trim() || (event && !draft.title.trim()) || !hasChanges}>保存更正</Button>
       </footer>}
     </form>

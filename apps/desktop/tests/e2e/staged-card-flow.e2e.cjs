@@ -123,7 +123,7 @@ async function ev(expression) {
   if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
   return result.result.value;
 }
-const { click, pickRole, tab } = configControls(ev, until);
+const { click, expandDisclosure, pickRole, tab } = configControls(ev, until);
 async function request(route, options = {}) {
   const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } });
   const body = await response.json();
@@ -245,7 +245,7 @@ async function run() {
   await ev("document.querySelector('.ui-menu-trigger').click()");
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('设置'))"), 'menu-settings');
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('设置')).click()");
-  await tab('角色');
+  await tab('角色管理');
   const importButton = button('导入角色', '.config-status-page');
   const dismissImport = async () => {
     await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -353,7 +353,13 @@ async function run() {
     ...beforeRename.definition.payload.stageCardSet, name: renamed.displayName,
   }, '仅改显示名后，角色卡中未编辑的流转证据字段应原样保留');
 
+  const summaryInput = element(`${editor} textarea[aria-label="角色设定"]`);
+  await ev(setValue(summaryInput, '独立手写摘要 XYZ'));
   await ev(setValue(element(`${editor} .config-stage-fields input`), '初见（已修订）'));
+  assert.equal(await ev(`${summaryInput}.value`), '独立手写摘要 XYZ');
+  await click(button('按阶段更新摘要', editor));
+  await until(() => ev("document.querySelector('.role-summary-preview')?.innerText.includes('初见（已修订）')"), '替换前预览摘要');
+  await click(button('保留原文', '.ui-modal-panel'));
   await ev(setValue(element(`${editor} .config-stage-subitem textarea`), '在雨夜归还失踪的蓝皮手抄本并说出暗语'));
   await ev(setValue(element(`${editor} .config-stage-subitem input`), '仅嘴上提及手抄本或拒不出示实物'));
 
@@ -361,6 +367,7 @@ async function run() {
 
   await saveProfile();
 
+  assert.equal((await request(roleRoute)).definition.text, '独立手写摘要 XYZ', '保存后手写摘要保持不变');
   const exportRoute = `/v1/roles/${createdRole.roleId}/transfer/export`;
   const { preview: cardPreview } = await request(exportRoute, jsonReq({ action: 'preview', modules: ['card'] }));
   const { result: cardExport } = await request(exportRoute, jsonReq({ action: 'confirm', previewId: cardPreview.previewId, destination: temp }));
@@ -406,11 +413,7 @@ async function run() {
   await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
   await until(() => ev("!!document.querySelector('.dialogue-pane')"), 'dialogue-pane-mounted');
   if (!(await ev("document.querySelector('.dialogue-pane')?.getAttribute('aria-label')?.includes('林栖')"))) {
-    await until(() => ev("!!document.querySelector('.dialogue-role-switch .ui-menu-trigger')"), 'dialogue-role-switch');
-    await ev("document.querySelector('.dialogue-role-switch .ui-menu-trigger').click()");
-    await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('林栖'))"), 'dialogue-role-linqi');
-    await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('林栖')).click()");
-    await until(() => ev("document.querySelector('.dialogue-pane')?.getAttribute('aria-label')?.includes('林栖')"), 'switched-to-linqi');
+    await require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '林栖（旧书店）');
   }
   await until(() => ev("document.querySelector('.dialogue-opening-switcher') !== null"), 'opening-switcher');
   const switcherBelowOpening = await ev(`(() => {
@@ -419,20 +422,31 @@ async function run() {
     return !!(msg && switcher && (msg.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING));
   })()`);
   assert.equal(switcherBelowOpening, true, '开场白切换栏必须位于开场白消息下方');
+  await expandDisclosure('设置开场白', '.dialogue-opening-switcher');
   const selectGreeting = "document.querySelector('.dialogue-opening-switcher select')";
   await ev(setValue(selectGreeting, 'greet_stage_2'));
   await click(button('应用开场白', '.dialogue-opening-switcher'));
   await until(() => ev("document.body.innerText.includes('把蓝皮手抄本摊开在台灯下') && document.querySelector('.dialogue-opening-switcher select')?.value === 'greet_stage_2'"), 'opening-switched');
 
   // 4. 打开场景状态弹窗 -> 手动切阶段 + 锁定 -> 发首条消息锁定开场白
-  await click(element('button[aria-label="场景与故事状态"]'));
+  await click(element('button[aria-label="场景记录"]'));
   await until(() => ev("document.querySelector('.dialogue-scene-state-modal')?.innerText.includes('角色卡阶段进度')"), 'stage-card-in-modal');
   await ev(setValue("document.querySelector('.dialogue-stage-controls select')", 'stage_1'));
   await until(() => ev("document.querySelector('.dialogue-stage-controls select')?.value === 'stage_1'"), 'manual-stage-switched');
   await until(() => ev("document.querySelector('.dialogue-stage-controls input[type=\"checkbox\"]') && !document.querySelector('.dialogue-stage-controls input[type=\"checkbox\"]').disabled"), 'stage-lock-enabled');
   await ev("document.querySelector('.dialogue-stage-controls input[type=\"checkbox\"]').click()");
   await until(() => ev("document.querySelector('.dialogue-scene-state-modal')?.innerText.includes('已锁定')"), 'stage-locked');
-  await click(button('关闭', '.dialogue-scene-state-modal'));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await click(button('选择要记录的内容', '.dialogue-scene-state-modal'));
+  await until(() => ev(`(() => {
+    const trigger = document.activeElement;
+    const box = trigger.getBoundingClientRect();
+    return trigger.closest('.config-preset-items') && trigger.textContent.trim() === '场景记录'
+      && trigger.getAttribute('aria-expanded') === 'true' && box.top >= 0 && box.bottom <= innerHeight;
+  })()`), '窄窗直达展开的场景记录');
+  await click(button('返回对话'));
+  await until(() => ev("!!document.querySelector('.dialogue-composer textarea')"), '回到原对话');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
   await ev(setValue("document.querySelector('.dialogue-composer textarea')", '我来找那本蓝皮手抄本。'));
   await until(() => ev("!document.querySelector('.dialogue-send').disabled"), 'send-enabled');
@@ -440,23 +454,20 @@ async function run() {
   await until(() => ev("!document.querySelector('.dialogue-opening-switcher') && document.body.innerText.includes('好的，书在这里。')"), 'opening-locked-after-user');
 
   // 5. 切到无预设开场白的故事模式新角色「雪夜守林人」：验证 version=0 切阶段/锁定、自定义开场白与「推进故事」锁定
-  await ev("document.querySelector('.dialogue-role-switch .ui-menu-trigger').click()");
-  await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('雪夜守林人'))"), 'dialogue-role-story');
-  await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('雪夜守林人')).click()");
-  await until(() => ev("document.querySelector('.dialogue-pane')?.getAttribute('aria-label')?.includes('雪夜守林人')"), 'switched-to-story');
+  await require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '雪夜守林人');
   await until(() => ev("!!document.querySelector('.dialogue-opening-switcher .ui-disclosure-trigger')"), '可选开场白');
   await ev("document.querySelector('.dialogue-opening-switcher .ui-disclosure-trigger[aria-expanded=false]')?.click()");
   await until(() => ev("!!document.querySelector('.dialogue-opening-switcher .dialogue-opening-custom textarea')"), 'custom-opening-open-when-no-greetings');
 
   // 初始 version === 0 时直接手动切阶段并锁定，不得出现 400 expectedVersion 错误
-  await click(element('button[aria-label="场景与故事状态"]'));
+  await click(element('button[aria-label="场景记录"]'));
   await until(() => ev("document.querySelector('.dialogue-scene-state-modal')?.innerText.includes('角色卡阶段进度')"), 'story-stage-modal');
   await ev(setValue("document.querySelector('.dialogue-stage-controls select')", 's2'));
   await until(() => ev("document.querySelector('.dialogue-stage-controls select')?.value === 's2'"), 'version0-stage-switched');
   await until(() => ev("!!document.querySelector('.dialogue-stage-controls input[type=\"checkbox\"]') && !document.querySelector('.dialogue-stage-controls input[type=\"checkbox\"]').disabled"), 'version0-lock-enabled');
   await ev("document.querySelector('.dialogue-stage-controls input[type=\"checkbox\"]').click()");
   await until(() => ev("document.querySelector('.dialogue-scene-state-modal')?.innerText.includes('已锁定')"), 'version0-stage-locked');
-  await click(button('关闭', '.dialogue-scene-state-modal'));
+  await click(element('.dialogue-scene-state-modal [aria-label="关闭弹窗"]'));
 
   // 写入自定义开场白 -> 再点击「推进故事」验证开场白切换栏消失锁定
   await ev(setValue("document.querySelector('.dialogue-opening-switcher select[aria-label=\"开场阶段\"]')", 's1'));
@@ -478,6 +489,7 @@ async function run() {
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('角色配置')).click()");
   await until(() => ev("!!document.querySelector('.config-role-switch')"), 'role-config-loaded-2');
   await pickRole(createdRole.roleId);
+  await expandDisclosure('管理角色卡');
   await chooseFiles(button('导入替换角色卡', editor), [stage1Path]);
   await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('共 1 个阶段')"), 'reimport-preview-ready');
   await click(button('确认替换角色卡', '.role-card-import-modal'));

@@ -12,7 +12,7 @@ import { FORM_INVALID_HINT } from './MediaSheet';
 import { OfficialSkillGuide } from './OfficialSkillGuide';
 
 export type ServiceKind = 'model' | 'voice' | 'image' | 'mcp' | 'skill';
-export const SERVICE_NAMES: Record<ServiceKind, string> = { model: '模型服务', voice: '语音服务', image: '生图服务', mcp: 'MCP', skill: 'Skill' };
+export const SERVICE_NAMES: Record<ServiceKind, string> = { model: '模型服务', voice: '语音服务', image: '生图服务', mcp: 'MCP', skill: '技能' };
 const serviceIntro: Record<ServiceKind, [IconName, string]> = {
   model: ['messages', '连接模型服务后，就能为角色选择对话模型。'],
   voice: ['speaker', '接入语音服务后，可在角色配置中为每位角色选择声音。'],
@@ -21,7 +21,7 @@ const serviceIntro: Record<ServiceKind, [IconName, string]> = {
   skill: ['notebook', '选择或拖入 SKILL.md 或技能文件夹，再为角色启用。'],
 };
 const SERVICE_ROW_COUNTS: Record<ServiceKind, number> = { model: 5, voice: 4, image: 5, mcp: 4, skill: 3 };
-export const serviceAction = (verb: string, kind: ServiceKind) => `${verb}${kind === 'mcp' || kind === 'skill' ? ' ' : ''}${SERVICE_NAMES[kind]}`;
+export const serviceAction = (verb: string, kind: ServiceKind) => `${verb}${kind === 'mcp' ? ' ' : ''}${SERVICE_NAMES[kind]}`;
 
 export function serviceHost(address: string): string {
   try { return new URL(address).host; } catch { return address.trim(); }

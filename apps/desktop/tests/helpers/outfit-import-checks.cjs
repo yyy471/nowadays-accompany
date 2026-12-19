@@ -91,7 +91,7 @@ async function verifyOutfitImports(window, ev, directoryChoices) {
     const imported = await until(async () => (await read()).find(outfit => outfit.name === '旧素材服饰'), '旧目录服饰已写入');
     assert.deepEqual((await read()).map(item => item.name).sort(), ['独立服饰', '日常常服', '旧素材服饰'].sort(), '未勾选的套装不能入库');
     await click(element(`.nd-appearance button[data-edit="${imported.outfitId}"]`));
-    await click(button('上传差分', sheet));
+    await click(button('添加表情图（可选）', sheet));
     await setFiles(sheet + ' input[type=file]:first-of-type', [image]);
     const withSprite = await until(async () => (await read()).find(outfit => outfit.outfitId === imported.outfitId && outfit.sprites.length === 1), '单张差分归入当前服饰');
     assert.equal(withSprite.home.assetId, imported.home.assetId);

@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, useId, useImperativeHandle, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { createContext, createElement, forwardRef, useContext, useId, useImperativeHandle, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { Icon } from './icons';
 
 const FieldContext = createContext<{ id: string; hintId?: string; errorId?: string; invalid?: boolean } | undefined>(undefined);
@@ -41,13 +41,23 @@ export const Checkbox = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HT
 );
 Checkbox.displayName = 'Checkbox';
 
-export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(
-  ({ className, id, 'aria-describedby': describedBy, 'aria-invalid': invalid, ...props }, ref) => {
+type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & {
+  /** 服务名称等长选项仅在收起时省略，展开时保留全文。 */
+  truncateLabel?: boolean;
+};
+
+export const Select = forwardRef<HTMLSelectElement, SelectProps>(
+  ({ className, id, children, truncateLabel, 'aria-describedby': describedBy, 'aria-invalid': invalid, ...props }, ref) => {
     const field = useContext(FieldContext);
     return <select {...props} ref={ref} id={id ?? field?.id}
       aria-describedby={classes(describedBy, field?.hintId, field?.errorId) || undefined}
       aria-invalid={invalid ?? field?.invalid}
-      className={classes('ui-select', className)} />;
+      className={classes('ui-select', className)}>
+      {/* 原生单选的展示槽由浏览器同步选中项，键盘和焦点仍由 select 处理。 */}
+      {truncateLabel && !props.multiple && (props.size ?? 1) <= 1 &&
+        <button type="button" tabIndex={-1} className="ui-select-value">{createElement('selectedcontent')}</button>}
+      {children}
+    </select>;
   }
 );
 Select.displayName = 'Select';

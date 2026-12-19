@@ -1,3 +1,4 @@
+import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
@@ -128,14 +129,14 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
       .finally(() => { if (!request.signal.aborted) setLoading(false); });
     return () => request.abort();
   }, [open, refresh]);
-  return <Disclosure title="最近工程记录" open={open} onOpenChange={setOpen}>
+  return <Disclosure title="制作与修复记录" open={open} onOpenChange={setOpen}>
     <div className="extension-recent">
       <div className="extension-recent-bar">
-        <Button size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>{loading ? '正在刷新…' : '刷新'}</Button>
+        {(error || jobs?.length) ? <Button size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>{loading ? '正在刷新…' : '刷新'}</Button> : null}
         {error && <span className="extension-error" role="alert">{error}</span>}
       </div>
-      {!error && jobs === null && loading && <p role="status">正在读取最近工程记录…</p>}
-      {!error && jobs !== null && jobs.length === 0 && <p>暂无工程记录</p>}
+      {!error && jobs === null && loading && <p role="status">正在读取制作与修复记录…</p>}
+      {!error && jobs !== null && jobs.length === 0 && <p>暂无记录</p>}
       {jobs !== null && jobs.length > 0 && <ul className="extension-recent-list">{jobs.map(job => <li key={job.jobId}>
         <div className="extension-recent-head">
           <strong>{job.extId} · {job.title}</strong>
@@ -158,25 +159,58 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
   </Disclosure>;
 }
 
-export function ExtensionsPage({ state, roles, seat, image, initial, onPosition, onIdea, onOpenWindow, onOpenEngineering }: {
+export function ExtensionsPage({ state, roles, seat, seatActivity, image, initial, onPosition, onIdea, onOpenStatus, onSetupChat, onOpenWindow, onOpenEngineering }: {
   state: ExtensionState; roles: RoleListItem[]; seat?: RoleListItem; image?: RoleFaceImage; initial?: DeskPosition;
-  onPosition: (position: DeskPosition) => void; onIdea: () => void;
+  seatActivity?: 'active' | 'stopping' | 'stopped'; onOpenStatus: (roleId: string) => void;
+  onPosition: (position: DeskPosition) => void; onIdea: () => void; onSetupChat: (roleId: string) => void;
   onOpenWindow?: (target: { roleId: string; windowId: string }) => void;
-  onOpenEngineering?: () => void;
+  onOpenEngineering: () => void;
 }) {
   const [position, setPosition] = useState(initial);
   const [selection, setSelection] = useState('');
   const [roleId, setRoleId] = useState('');
   const [engineeringSettings, setEngineeringSettings] = useState<EngineeringSettings | null>(null);
-  // 后台工程池提示只做静默旁路读取，读取失败不影响扩展页正常浏览。
+  const [retry, setRetry] = useState(0);
+  const [readError, setReadError] = useState(false);
+  // 工程状态只影响新增扩展的引导，不阻塞已有扩展。
   useEffect(() => {
     const request = new AbortController();
     api<EngineeringSettings>('/v1/engineering/settings', { signal: request.signal })
       .then(result => { if (!request.signal.aborted) setEngineeringSettings(result); })
-      .catch(() => { /* 读取失败时保持无提示。 */ });
+      .catch(() => { if (!request.signal.aborted) setReadError(true); });
     return () => request.abort();
-  }, []);
+  }, [retry]);
+  const [chat, setChat] = useState<{ id: string; ready: boolean }>();
+  useEffect(() => {
+    if (!seat || state.items.length) return;
+    const request = new AbortController();
+    const { signal } = request;
+    const id = seat.roleId;
+    Promise.all([
+      api<{ items: OnboardingResource[] }>('/v1/resources', { signal }),
+      api<{ items: OnboardingBinding[] }>('/v1/roles/' + encodeURIComponent(id) + '/bindings', { signal }),
+    ]).then(([resources, bindings]) => {
+      if (!signal.aborted) setChat({ id, ready: modelSetup(resources.items, bindings.items).hasChatBinding });
+    }).catch(() => { if (!signal.aborted) setReadError(true); });
+    return () => request.abort();
+  }, [seat?.roleId, state.items.length, retry]);
   const poolHint = resolveEngineeringPoolHint(engineeringSettings);
+  function invitation(role: RoleListItem) {
+    if (readError) return <Button size="sm" onClick={() => {
+      setReadError(false);
+      setRetry(value => value + 1);
+    }}>重新检查配置</Button>;
+    if (chat?.id !== role.roleId) return null;
+    if (!chat.ready) return <Button size="sm" variant="primary" icon="settings" onClick={() => onSetupChat(role.roleId)}>设置对话模型</Button>;
+    if (!engineeringSettings) return null;
+    if (poolHint || engineeringSettings.readiness !== 'ready') {
+      return <Button size="sm" variant="primary" icon="settings" onClick={onOpenEngineering}>{poolHint?.actionLabel ?? '检查工程设置'}</Button>;
+    }
+    if (seatActivity !== 'active') {
+      return <Button size="sm" variant="primary" icon="settings" onClick={() => onOpenStatus(role.roleId)}>查看角色状态</Button>;
+    }
+    return <Button size="sm" variant="primary" icon="messages" onClick={onIdea}>去对话里提想法</Button>;
+  }
   const restore = useRef(initial);
   const { pages, widgets, page, view, target } = resolveDesk(state.items, position, !!restore.current);
   const selected = pages.find(s => slotId(s.extension, s.entry) === selection) ?? page;
@@ -212,7 +246,7 @@ export function ExtensionsPage({ state, roles, seat, image, initial, onPosition,
   }
   return <UiThemeScope theme="xiacheng" className="extension-page">
     <header className="extension-heading">
-      <h1>扩展</h1>
+      <h1>扩展与挂件</h1>
       {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
         {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" variant={view === next ? 'primary' : 'ghost'}
           aria-pressed={view === next} onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}
@@ -221,7 +255,7 @@ export function ExtensionsPage({ state, roles, seat, image, initial, onPosition,
     <div ref={root} className="extension-layout" data-view={view} data-has-slots={hasSlots || undefined}>
       <section className="extension-catalog" tabIndex={-1} aria-labelledby="extension-catalog-heading">
         <h2 id="extension-catalog-heading"><Icon name="package" size={18}/>已安装扩展</h2>
-        {poolHint && <aside className="extension-pool-hint" data-kind={poolHint.kind} aria-label="工程模型池状态提示">
+        {status === 'installed' && poolHint && <aside className="extension-pool-hint" data-kind={poolHint.kind} aria-label="工程模型池状态提示">
           <div className="extension-pool-hint-copy">
             <strong>{poolHint.title}</strong>
             <p>{poolHint.detail}</p>
@@ -229,10 +263,9 @@ export function ExtensionsPage({ state, roles, seat, image, initial, onPosition,
           {onOpenEngineering && <Button size="sm" variant="primary" onClick={onOpenEngineering}>{poolHint.actionLabel}</Button>}
         </aside>}
         {status === 'empty' ? <div className="extension-invitation">
-          <h3>台面还空着</h3>
-          <p>在对话里告诉角色你想要的小工具、挂件或小游戏。做好后，就能在这里使用。</p>
-          {/* 工程池未配置时以下方配置入口为唯一主行动，把对话邀请降为次级。 */}
-          <Button size="sm" icon="messages" variant={poolHint && onOpenEngineering ? 'default' : 'primary'} onClick={onIdea}>去对话里提一个想法</Button>
+          <h3>制作第一个扩展</h3>
+          <p>{seat ? `可以请${seat.displayName}制作工具、挂件或小游戏。` : '主角色就绪后可制作扩展。'}</p>
+          {seat && invitation(seat)}
         </div> : status === 'loading' ? <PaperSkeleton label="正在读取扩展…"/>
           : status !== 'installed' ? <p role="status">扩展连接中断，正在重连…</p> : <>
           <div className="extension-filter" role="group" aria-label="按角色查看工具">
@@ -247,14 +280,17 @@ export function ExtensionsPage({ state, roles, seat, image, initial, onPosition,
       </section>
       {hasSlots && <div className="extension-slots">
         {selected && <section aria-label="扩展微页">
-          <Field label="微页">
+          {pages.length > 1 && <Field label="扩展页面">
             <Select value={slotId(selected.extension, selected.entry)} onChange={event => {
               const next = pages.find(s => slotId(s.extension, s.entry) === event.target.value);
               if (next) { setSelection(event.target.value); visit(next.extension, next.entry); }
             }}>
-              {pages.map(({ extension, entry, key }) => <option key={key} value={slotId(extension, entry)}>{extension.extId} · {entry.file}</option>)}
+              {pages.map(({ extension, entry, key }) => <option key={key} value={slotId(extension, entry)} title={entry.file}>
+                {extension.extId.replace(/[-_]+/g, ' ')}{extension.ui.filter(slot => slot.slot === entry.slot).length > 1
+                  ? ' · ' + entry.file.split('/').pop()?.replace(/\.html?$/i, '') : ''}
+              </option>)}
             </Select>
-          </Field>
+          </Field>}
           {slotFrame(selected)}
         </section>}
         {widgets.length > 0 && <section aria-labelledby="extension-widget-heading">

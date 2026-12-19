@@ -11,6 +11,37 @@ import type { GroupRooms } from "../../src/application/conversation/group-rooms.
 import { RoomStore } from "../../src/storage/conversation/room-store.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 
+test("封存只能确认看到的末次发言，版本冲突不写入，重复回执不影响下一场", async t => {
+  const f = createRoomFixture();
+  t.after(() => f.close());
+  const rooms = f.app.services.rooms;
+  const { roomId } = rooms.create("确认封存", [f.roleId]);
+  const port = await listen(f.app.server, 0, "127.0.0.1");
+  const key = randomUUID();
+  const submit = (turnId: string, revision?: number) =>
+    fetch(`http://127.0.0.1:${port}/v1/rooms/${roomId}/end`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ idempotencyKey: key, turnId, revision }),
+    }).then(response => response.status);
+  rooms.submit(roomId, randomUUID(), "第一句");
+  const latest = () => rooms.view(roomId).turns.at(-1)!;
+  const first = latest();
+  rooms.submit(roomId, randomUUID(), "刚收到的新消息");
+  // 确认窗口停在第二句，避免导演自行推进到第三句。
+  rooms.input(roomId, "confirm", true);
+  const current = latest();
+  assert.equal(await submit(first.turnId, first.revision), 409);
+  assert.equal(await submit(current.turnId), 400);
+  assert.equal(await submit(current.turnId, current.revision + 1), 409);
+  assert.equal(latest().sealed, false);
+  assert.equal(await submit(current.turnId, current.revision), 200);
+  assert.equal(latest().sealed, true);
+  rooms.submit(roomId, randomUUID(), "下一场");
+  assert.equal(await submit(current.turnId, current.revision), 200);
+  assert.equal(latest().sealed, false);
+  assert.equal(await submit(latest().turnId, latest().revision), 409);
+});
+
 test("自动候选不能越过已经受理、正在等输入结束的直聊", async t => {
   const f = createRoomFixture();
   t.after(() => f.close());

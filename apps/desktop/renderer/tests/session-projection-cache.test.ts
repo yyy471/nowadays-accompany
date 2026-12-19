@@ -78,6 +78,7 @@ function reference(state: SessionState, id: (key: string) => number) {
     phonePending: phone, phoneLiveText: phone ? pending?.phoneText : undefined,
     phoneFailed, failedReply: phoneFailed ? null : state.failedReply, storyRetry: state.storyRetry,
     waitKind: state.wait?.kind ?? null, waitReason: state.wait?.reason ?? null,
+    waitChannel: state.wait?.submission?.channel, phoneRejected: state.phoneRejected,
     dialogueMode: state.windows[0]?.dialogueMode ?? 'chat', storyAutoContinue: state.windows[0]?.storyAutoContinue ?? false,
     availableRounds: new Set(entries.filter(e => e.record.sender === 'assistant' && e.record.status !== 'generating').map(e => e.record.messageId)),
     latestTurn: resolveLatestTurn(state.latestTurn, entries.map(e => e.record), !!pending ||

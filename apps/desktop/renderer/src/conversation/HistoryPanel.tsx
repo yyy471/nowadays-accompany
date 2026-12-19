@@ -72,6 +72,7 @@ function entryJumpLabel(entry: HistoryMessageEntry, roleName: string): string {
 export function HistoryPanel({
   open,
   feedback,
+  sources,
   messages,
   roleName,
   story,
@@ -87,6 +88,7 @@ export function HistoryPanel({
 }: {
   open: boolean;
   feedback?: ReactNode;
+  sources?: ReactNode;
   messages: PerfRow[];
   roleName: string;
   story: boolean;
@@ -418,6 +420,7 @@ export function HistoryPanel({
     {feedback}
     {error && <div role="alert">{error} <Button size="sm" onClick={onRetry}>重试读取</Button></div>}
     <div className="dialogue-history-filters" role="group" aria-label="按附件与交付筛选">
+      {sources}
       {([
         ['all', '全部'],
         ['image', '图片'],
@@ -500,8 +503,12 @@ export function HistoryPanel({
     </div>}
     <div className="dialogue-history-stream" ref={streamScroll} data-empty={noHits ? '' : undefined}>
       {loading && !days.length ? <PaperSkeleton label="正在读取历史…" /> : !days.length
-        ? <div className="dialogue-history-empty"><Icon name="history" size={30} /><h3>还没有可检索的历史。</h3><p>发出第一条消息后，这里会按日期留下对话。</p>
-          {terms.length > 0 && <button type="button" className="dialogue-empty-reset" onClick={reset}>清空条件</button>}</div>
+        ? <div className="dialogue-history-empty"><Icon name="history" size={30} />
+            <h3>{attachmentFilter === 'image' ? '现场还没有图片' : attachmentFilter === 'document' ? '没有符合条件的文件'
+              : attachmentFilter === 'delivery' ? '还没有角色交付' : '还没有可检索的历史。'}</h3>
+            {attachmentFilter !== 'all' || terms.length > 0
+              ? <Button size="sm" onClick={reset}>显示全部消息</Button>
+              : <p>发出第一条消息后，这里会按日期留下对话。</p>}</div>
         : noHits
           ? <div className="dialogue-history-empty"><Icon name="search" size={28} /><h3>这段时间里，还没找到。</h3><p>换一个词试试，或清空条件看看全部日期。</p><button type="button" className="dialogue-empty-reset" onClick={reset}>清空条件</button></div>
           : <div key={`${selectedKey}:${showingHits ? 'hits' : 'day'}`} ref={listRef} className="dialogue-history-list" onKeyDown={handleListKeyDown}>

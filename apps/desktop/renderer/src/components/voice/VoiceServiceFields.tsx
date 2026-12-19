@@ -1,5 +1,5 @@
-import { Button, Field, Select } from '../../ui';
-import { MediaGroup } from '../config/MediaSheet';
+import { Button, Checkbox, Field, Select } from '../../ui';
+import { MediaGroup, MediaServiceStart } from '../config/MediaSheet';
 import { T25, T33, T34 } from '../config/config-texts';
 import {
   pickPresetVoiceForEngine,
@@ -64,23 +64,15 @@ export function VoiceServiceFields({
 }) {
   return <MediaGroup title="服务" group={group}>
 
-    <label className="nd-voice-toggle">
-      <input
-        type="checkbox"
-        checked={config !== null && config.enabled !== false}
-        disabled={config === null || busy || toggleBusy || (config.enabled === false && (disabledSelectedService || missingSelectedService))}
-        onChange={event => void onToggleEnabled(event.target.checked)}
-      />
+    {config && <label className="nd-voice-toggle">
+      <Checkbox checked={config.enabled !== false}
+        disabled={busy || toggleBusy || (config.enabled === false && (disabledSelectedService || missingSelectedService))}
+        onChange={event => void onToggleEnabled(event.target.checked)}/>
       <span>启用角色语音</span>
-      <small>
-        {config === null
-          ? '保存配置后可以启用或停用。'
-          : config.enabled === false
-            ? '已停用：对话不再合成语音，这份配置保留。'
-            : '对话会按句合成语音。'}
-      </small>
-    </label>
-
+      <small>{config.enabled === false ? '保留配置，暂停朗读。' : '对话会按句合成语音。'}</small>
+    </label>}
+    {!hasAvailableService && !(!form.serviceId && form.baseUrl) ?
+      <MediaServiceStart kind="语音" services={services} missing={missingSelectedService} onOpen={onOpenVoiceSettings}/> : <>
     <Field
       label="语音服务"
       error={fieldError('serviceId')}
@@ -93,7 +85,7 @@ export function VoiceServiceFields({
       }
     >
       <div className="nd-voice-service-row">
-        <Select
+        <Select truncateLabel
           aria-label="语音服务"
           disabled={busy}
           value={form.serviceId}
@@ -134,7 +126,7 @@ export function VoiceServiceFields({
               )
             }
           >
-            {hasAvailableService ? T25.manage : T25.add}
+            {disabledSelectedService && selectedService ? `去启用「${selectedService.name}」` : hasAvailableService ? T25.manage : '添加语音服务'}
           </Button>
         ) : null}
       </div>
@@ -156,7 +148,7 @@ export function VoiceServiceFields({
     <VoiceProbeFeedback busy={probeBusy} notice={probeNotice}/>
     <VoiceProbeSummaryBox probe={probe} />
 
-    {!isLegacy && (availableEngineEntries.length > 0 || form.ttsEngine.length > 0 || activeDefaultEngine) ? (
+    {selectedService?.enabled && !isLegacy && (availableEngineEntries.length > 0 || form.ttsEngine.length > 0 || activeDefaultEngine) ? (
       <Field
         label="语音引擎"
         error={fieldError('ttsEngine')}
@@ -194,5 +186,6 @@ export function VoiceServiceFields({
       </Field>
     ) : null}
 
+    </>}
   </MediaGroup>;
 }

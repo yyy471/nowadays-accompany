@@ -139,6 +139,14 @@ check(async ({cmd, ev, until, errors, electronLog}) => {
   await tab('模型');
   await openRoleRow('model:chat');
   await until(() => ev("document.querySelector('.config-sheet')?.contains(document.activeElement)"), '纸笺初始焦点落定');
+  await until(() => ev(`(() => {
+    const select = document.querySelector('.config-sheet select');
+    const label = select?.querySelector('selectedcontent');
+    if (!label || label.textContent !== select.selectedOptions[0]?.textContent) return false;
+    const box = label.getBoundingClientRect(), frame = select.getBoundingClientRect();
+    return label.clientWidth > 0 && label.scrollWidth > label.clientWidth &&
+      box.top >= frame.top && box.bottom <= frame.bottom && box.right < frame.right - 12;
+  })()`), '窄窗长服务名保留完整选值，收起时单行省略并为箭头留位');
   await ev(setValue(element('.config-sheet input'), '草稿模型'));
   await ev("document.querySelector('.config-sheet input').focus()");
   const summary = '窗外的梧桐开始落叶了，我把今天的见闻写在这里。'.repeat(12);
@@ -228,8 +236,7 @@ check(async ({cmd, ev, until, errors, electronLog}) => {
   await cmd('Emulation.setDeviceMetricsOverride', {width:1280,height:800,deviceScaleFactor:1,mobile:false});
   assert.equal(await has(card), false);
   publish('主窗口中的分享');
-  await ev("document.querySelector('.dialogue-role-switch button').click()");
-  await click("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(b=>b.textContent.includes('甲角色'))");
+  await require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '甲角色');
   await until(() => chats.has('a'), '普通角色窗口');
   assert.equal(await has(card), false);
   const ongoing = chats.get('a');

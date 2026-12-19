@@ -57,7 +57,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { createConfigSession } = require('../helpers/config-session.cjs');
 const { cmd, ev, until, errors, connect, recordFailure } = createConfigSession();
 let backend, electron, ws, backendLog = '', electronLog = '', base = '';
-const { click, pickRole, tab, openSheet } = configControls(ev, until);
+const { click, expandDisclosure, pickRole, tab, openSheet } = configControls(ev, until);
 async function request(route, options = {}) { const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } }); const body = await response.json(); if (!response.ok) throw Error(`${response.status}: ${JSON.stringify(body)}`); return body; }
 const json = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -115,7 +115,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
 
   await openBooks();
   assert.deepEqual(await ev("[...document.querySelectorAll('.config-tabs button strong')].map(node=>node.textContent)"),
-    ['设定', '外观', '模型', '世界书', '预设', '扩展', '额度', '完成']);
+    ['设定', '外观', '模型', '世界书', '预设', '工具与技能', '额度', '配置检查']);
   await click(button('新建世界书', page));
   await fillSheet('书名', '海岸记录');
 
@@ -133,7 +133,11 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   const imageInput = await cmd('DOM.querySelector', { nodeId: placeDoc.root.nodeId, selector: `${modal} input[type=file]` });
   await cmd('DOM.setFileInputFiles', { nodeId: imageInput.nodeId, files: [backgroundFile] });
   await until(() => ev(`document.querySelector('${modal} img[alt="地点背景图预览"]')?.naturalWidth > 0`));
-  await click(button('确定', modal));
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await click(button('继续编辑', '.ui-modal-panel'));
+  await until(() => ev(`${modalField('条目标题')}?.value==='海港' && document.querySelector('${modal} img[alt="地点背景图预览"]')?.naturalWidth>0`), 'Esc 后保留条目和图片');
+  await click(button('加入草稿', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   await click(button('新增条目', page));
@@ -142,14 +146,14 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fillModal('设定正文', '步道入口在旧码头旁。');
   await click(element(`${modal} [aria-label="设为地点条目"]`));
   await fillModal('通用背景类别', 'outdoor');
-  await click(button('确定', modal));
+  await click(button('加入草稿', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
-  // 空标题点击「确定」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
+  // 空标题点击「加入草稿」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
   const booksBeforeInvalidSubmit = (await request(route)).books;
   await click(button('新增条目', page));
   await until(() => ev(`!!document.querySelector('${modal}')`));
-  await click(button('确定', modal));
+  await click(button('加入草稿', modal));
   await until(() => ev(`document.querySelector('${modal}')?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
   await until(() => ev(`document.activeElement === ${modalField('条目标题')}`), 'worldbook-invalid-focus');
   assert.equal(await ev(`${modalField('条目标题')}?.getAttribute('aria-invalid')`), 'true', '条目标题应就地标错');
@@ -159,7 +163,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fillModal('设定正文', '作者笔记');
   await fillModal('角色知情范围', 'author_only');
   await click(element(`${modal} [role="switch"]`));
-  await click(button('确定', modal));
+  await click(button('加入草稿', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   // 列表使用纯滑块，不重复展示「已开启/已关闭」。
@@ -280,12 +284,12 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.ok(await ev(`!!${button('确认导入', importDialog)}`));
   await click(button('加入草稿', importDialog));
   await importClosed();
-  await until(() => ev(`!!${bookOption('导入海岛录')}`));
+  await until(() => ev(`(${sheetField('书名')})?.value==='导入海岛录'`));
   assert.deepEqual(await request(route), beforeImport, '干净页面选择加入草稿也不得写入');
   await discardWorldbookDraft();
   assert.deepEqual(await request(route), beforeImport);
   await openBooks();
-  assert.equal(await ev(`!!${bookOption('导入海岛录')}`), false);
+  assert.equal(await ev(`(${sheetField('书名')})?.value==='导入海岛录'`), false);
 
   await importPreview(worldbookImportPath, '导入海岛录');
   await click(button('确认导入', importDialog));
@@ -399,10 +403,16 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   const byText = (selector, name) => findInPage(selector, 'node.textContent.trim()===' + JSON.stringify(name));
   const preset = name => findInPage('.config-material-list button', 'node.querySelector("strong")?.textContent===' + JSON.stringify(name));
   const heading = element(page + ' .config-material-header h3');
+  const expandRules = async () => {
+    await expandDisclosure('一致性守则', page);
+    await expandDisclosure('场景记录', page);
+  };
+  const applyPreview = () => click(findInPage('button', 'node.textContent.startsWith("用于")'));
   const openPreset = async name => {
     await enterList();
     await click(preset(name));
     await until(() => ev(heading + '?.textContent===' + JSON.stringify(name)));
+    await expandRules();
   };
   const field = label => byText('.field-label', label) + '?.control';
   const fill = async (label, value) => {
@@ -437,15 +447,13 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
     await click(element(details + ' [aria-label="关闭"]'));
     await until(() => ev('!' + element(details) + ' && document.activeElement === (' + trigger + ')'));
   };
-  const expandSampling = async () => {
-    const trigger = element(page + ' .ui-disclosure-trigger');
-    if (await ev(trigger + '.getAttribute("aria-expanded") === "false"')) await click(trigger);
-  };
+  const expandSampling = () => expandDisclosure('回复节奏与模型参数', page);
   const checked = label => ev('(' + switchFor(label) + ')?.getAttribute("aria-checked")');
 
   await enterList();
   assert.deepEqual(await names(), ['系统原生预设']);
   await click(preset('系统原生预设'));
+  await expandRules();
   await until(() => ev("document.querySelectorAll('.config-preset-page .config-preset-row').length === 15"));
   await verifyMaterialLayout();
   assert.doesNotMatch(await ev(element(page) + '.innerText'), /已开启|已关闭|瞬移/);
@@ -474,11 +482,16 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   assert.equal(await ev('(' + field('模板名称') + ')?.getAttribute("aria-invalid")'), 'true');
 
   await fill('模板名称', '地下城测试预设');
+  await click(button('返回预设', footer));
+  await click(button('继续编辑', '.ui-modal-panel'));
+  assert.equal(await ev('(' + field('模板名称') + ')?.value'), '地下城测试预设', '返回后可继续编辑模板');
   await fill('条目标题', '人物等级');
   await fill('条目类型', 'custom_scene');
   await fill('字段键名', 'rpg_level');
   await fill('条目指令 / 提示正文', '记录当前角色等级与属性变化。');
   await click(button('创建预设', footer));
+  await applyPreview();
+  await expandRules();
   await inspect('人物等级', 'rpg_level');
 
   await click(switchFor('故事模式'));
@@ -496,6 +509,10 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   assert.equal(savedB.presetId, 'system');
   assert.equal(savedB.dialogueMode, 'chat');
 
+  await openPreset('系统原生预设');
+  await enterList();
+  assert.equal(await exists(element(footer + ' .config-save-btn')), false, '仅浏览不更改所选模板');
+  await openPreset('地下城测试预设');
   await menuAction('删除模板');
   await click(button('删除模板', '.ui-modal-panel'));
   await until(() => ev(heading + "?.textContent==='系统原生预设'"));
@@ -536,6 +553,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
     item.kind === 'recency' && item.channelScope === 'phone' && item.text === '等对方回信后，再报下一条线索。'));
   assert.ok((await request(catalog + '/' + recommendedId)).items.some(item => item.kind === 'recency' && item.channelScope === 'scene'));
 
+  await applyPreview();
+  await expandRules();
   await click(button('应用模板默认值', page));
   await expandSampling();
   await until(() => ev('Number((' + field('温度') + ')?.value)===0.4'));
@@ -585,8 +604,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await until(async () => (await request(route)).templateVersion > customSaved.templateVersion);
 }
 async function verifyOfficialGuide() {
-  await tab('Skill');
-  const trigger = button('官方手册与导出');
+  await tab('技能');
+  const trigger = button('官方手册与作品');
   const dialog = '.official-skill-dialog';
   const press = async (key, code) => {
     for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', {
@@ -670,7 +689,7 @@ async function verifyModelProviders(roleId) {
     await click(button('设置', '.ui-menu-panel:not([inert])'));
     await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
     await verifyOfficialGuide();
-    await tab('模型');
+    await tab('模型服务');
     await until(() => ev("!!document.querySelector('.config-index-new')"));
     assert.equal(await ev("[...document.querySelectorAll('.config-workspace button')].filter(b => b.getClientRects().length && b.textContent.includes('添加模型服务')).length"), 1, '目录只有一个添加入口');
     await openSheet(element('.config-index-new'));
@@ -690,21 +709,22 @@ async function verifyModelProviders(roleId) {
     for (const provider of ['opencode-go','deepseek','openrouter','xai','zai','mimo']) {
       await ev(setValue(select, provider));
       await until(() => ev(`${select}.value===${JSON.stringify(provider)} && ${address}.value.startsWith('https://')`));
-      assert.ok(await ev(`!!${button('读取列表', sheet)}`), provider);
+      assert.ok(await ev(`${name}.value.trim().length > 0`), '选择服务商会预填服务名 ' + provider);
+      assert.ok(await ev(`!!${button('获取可用型号', sheet)}`), provider);
     }
     await ev(setValue(select, 'google-gemini'));
     await until(() => ev(`${model}.placeholder.includes('预置')`));
-    assert.equal(await ev(`!!${button('读取列表', sheet)}`), false);
+    assert.equal(await ev(`!!${button('获取可用型号', sheet)}`), false);
     await openCandidates('gemini-3.8-flash');
     await ev(setValue(select, 'google-ai-studio'));
-    await until(() => ev(`${address}.value.includes('generativelanguage.googleapis.com') && !!${button('读取列表', sheet)}`));
+    await until(() => ev(`${address}.value.includes('generativelanguage.googleapis.com') && !!${button('获取可用型号', sheet)}`));
     await ev(setValue(select, 'mimo'));
     await ev(setValue(name, 'MiMo 联调'));
     await ev(setValue(address, `http://127.0.0.1:${upstream.address().port}/v1`));
     await ev(setValue(element(`${sheet} input[aria-label="模型密钥"]`), 'offline-test'));
     assert.equal(reads, 0);
     assert.equal(await ev("document.visibilityState === 'visible' && !document.hidden"), true, '读取模型列表前测试页应处于前台可见状态');
-    await click(button('读取列表', sheet));
+    await click(button('获取可用型号', sheet));
     await until(() => reads === 1);
     await openCandidates('mimo-offline-chat');
     await click(option('mimo-offline-chat'));
@@ -725,7 +745,7 @@ async function verifyModelProviders(roleId) {
       await until(() => ev(`[...${select}.options].some(option=>option.value===${JSON.stringify(saved.resourceId)})`));
       await ev(setValue(select, saved.resourceId));
       const previousReads = reads;
-      await click(button('读取列表', sheet));
+      await click(button('获取可用型号', sheet));
       await until(() => reads === previousReads + 1);
       await openCandidates('mimo-offline-chat');
       await click(option('mimo-offline-chat'));
@@ -740,12 +760,7 @@ async function verifyModelProviders(roleId) {
 }
 async function verifyDeliveryLinks() {
   await click("[...document.querySelectorAll('.ui-dock-item')].find(item=>item.textContent.includes('对话'))");
-  const role = element('.dialogue-role-switch button');
-  await until(() => ev('!!' + role));
-  if (!await ev(`${role}.getAttribute('aria-label')?.includes('夏澄')`)) {
-    await click(role);
-    await click("[...document.querySelectorAll('.dialogue-role-switch [role=menuitemradio]')].find(item=>item.textContent.includes('夏澄'))");
-  }
+  await require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '夏澄');
   for (const channel of ['.dialogue-chat', '.dialogue-phone-log']) {
     if (channel === '.dialogue-phone-log') await click(element('.dialogue-phone-trigger button'));
     await click(button('查看整套作品', channel));
@@ -838,6 +853,8 @@ async function run() {
   await until(() => ev(`!!${element(`${editor} textarea[aria-label="角色设定"]`)}?.value`));
   await pickRole(a.roleId);
   await until(() => ev("document.querySelector('.config-role-switch')?.selectedOptions[0]?.textContent.includes('联调甲')"));
+  await tab('配置检查');
+  await until(() => ev(`!!${button('添加对话服务', '.config-check-list')}`), '空目录直接添加对话服务');
   await verifyWorldbooks(a.roleId, b.roleId);
   if (process.argv.includes('--worldbooks-only')) {
     assert.deepEqual(errors, []);
@@ -901,7 +918,7 @@ async function run() {
   await until(() => ev(`(() => { const preview = document.querySelector('.config-sheet .config-outfit-hero-thumb[data-photo-state=developed] img');
     return preview?.naturalWidth > 0 && preview.getAttribute('src') !== ${JSON.stringify(previousImage)}; })()`));
   await click(face);
-  await click(button('删除差分', sheet));
+  await click(button('删除表情图', sheet));
   await click(button('删除', `${sheet} .config-sheet-actions`));
   await until(async () => (await request(`/v1/roles/${a.roleId}/appearance/outfits`)).items.find(item => item.name === '春日')?.sprites.length === 0);
   await click(button('删除服饰…', sheet));
@@ -910,6 +927,7 @@ async function run() {
   await until(() => ev(`!${element(sheet)}`));
   await tab('设定');
   const rolesBeforeDelete = (await request('/v1/roles')).items.length;
+  await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');
   await click(element(`${sheet} input[name=role-delete]:checked`));
   await click(button('删除', sheet));
@@ -919,6 +937,7 @@ async function run() {
   await pickRole(b.roleId);
   await until(() => ev("document.querySelector('.config-role-switch')?.selectedOptions[0]?.textContent.includes('联调乙')"));
   assert.ok(fs.existsSync(path.join(temp, 'app', 'data', 'roles', a.roleId)), '保留历史路径应保留角色目录');
+  await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');
   await click(`document.querySelectorAll('${sheet} input[name=role-delete]')[1]`);
   await click(button('删除', sheet));

@@ -41,7 +41,7 @@ type ChatTarget = { roleId: string; windowId: string; messageId?: string; eventI
 const types: Array<[FeedType | 'all', string]> = [
   ['all', '全部'], ['exchange', '往来'], ['share', '分享'], ['activity', '活动'], ['wake', '安排'], ['system', '系统'],
 ];
-const ranges: Array<[Range, string]> = [['today', '今天'], ['week', '7 天'], ['all', '全部']];
+const ranges: Array<[Range, string]> = [['today', '今天'], ['week', '7 天'], ['all', '不限时间']];
 const labels: Record<FeedType, string> = { exchange: '往来', share: '分享', activity: '活动', wake: '安排', system: '系统' };
 function eventLabel(event: FeedEvent) {
   if (event.dialogueAction) return '对话行动';
@@ -406,7 +406,10 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const [replyBusy, setReplyBusy] = useState(false);
   const [replyError, setReplyError] = useState('');
   const replyEvent = useRef<string | null>(null);
-  const replySubmission = useRef<{ key: string; content: string; id: string } | null>(null);
+  // 按动态暂存未发内容和重试标识，切换详情不会串用其他问题的回复。
+  const replies = useRef(new Map<string, { text: string; submission?: { content: string; id: string } }>());
+  const [focusReply, setFocusReply] = useState(false);
+  const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
   const [locatedEvent, setLocatedEvent] = useState<string | null>(null);
   const [seen, setSeen] = useState<Set<string>>(() => new Set());
   const [fading, setFading] = useState<Set<string>>(() => new Set());
@@ -609,6 +612,13 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const filtered = events.filter(event => (displayedFilter.roleId === 'all' || event.roleId === displayedFilter.roleId || event.exchange?.targetRoleId === displayedFilter.roleId) && (displayedFilter.type === 'all' || event.type === displayedFilter.type)
     && (displayedFilter.range === 'all' || (displayedFilter.range === 'today' ? dateKey(event.at) === dateKey(new Date(now)) : now - Date.parse(event.at) <= 7 * 86400000)));
   const pending = upcomingForRole(upcoming.data?.wakes ?? [], displayedFilter.roleId);
+  const stopCounts = new Map<string, number>();
+  for (const entry of filtered) {
+    if (entry.roleActivity && displayedFilter.type === 'all') {
+      const day = dateKey(entry.at);
+      stopCounts.set(day, (stopCounts.get(day) ?? 0) + 1);
+    }
+  }
   const groups = filtered.reduce<Array<{ day: string; at: string; events: FeedEvent[] }>>((result, event) => {
     const key = dateKey(event.at);
     const last = result[result.length - 1];
@@ -665,14 +675,14 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       feed.reload();
     }
   };
-  const open = (event: FeedEvent, trigger: HTMLElement, agenda = false) => {
+  const open = (event: FeedEvent, trigger: HTMLElement, agenda = false, reply = false) => {
+    setFocusReply(reply);
     setFromAgenda(agenda);
     setCancelError('');
     trigger.focus({ preventScroll: true });
     if (replyEvent.current !== event.id) {
       replyEvent.current = event.id;
-      replySubmission.current = null;
-      setReplyDraft('');
+      setReplyDraft(replies.current.get(event.id)?.text ?? '');
       setReplyError('');
       setReplyBusy(false);
     }
@@ -736,10 +746,9 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     const awaiting = event ? awaitingFor(event) : null;
     const content = replyDraft.trim();
     if (!event || !awaiting || !content || replyBusy) return;
-    const key = `${event.roleId}:${awaiting.windowId}:${awaiting.messageId}`;
-    const previous = replySubmission.current;
-    const submissionId = previous?.key === key && previous.content === content ? previous.id : makeUuid();
-    replySubmission.current = { key, content, id: submissionId };
+    const previous = replies.current.get(event.id)?.submission;
+    const submissionId = previous?.content === content ? previous.id : makeUuid();
+    replies.current.set(event.id, { text: replyDraft, submission: { content, id: submissionId } });
     setReplyBusy(true);
     setReplyError('');
     try {
@@ -750,7 +759,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
           replyToMessageId: awaiting.messageId,
         },
       });
-      replySubmission.current = null;
+      replies.current.delete(event.id);
       setReplyDraft('');
       setSheetOpen(false);
       setAnnouncement('回复已发送，等待已结束');
@@ -872,16 +881,16 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
               </div>
             </div>
           </header>
-          <aside className="feed-agenda" aria-label="接下来的安排">
-            {emptyUpcoming ? <p className="feed-next-empty">接下来 · 暂无安排</p> : <div className="feed-bookmark">
+          {!emptyUpcoming && <aside className="feed-agenda" aria-label="接下来的安排">
+            <div className="feed-bookmark">
               <Disclosure title="接下来" open={scheduleOpen} onOpenChange={setScheduleOpen}
                 description={roleError || upcoming.error ? '读取失败' : upcoming.data
                   ? [nextWake && scheduleTime(nextWake.scheduledAt, new Date(now)), !scheduleOpen && nextSummary, `${pending.length} 项安排`].filter(Boolean).join(' · ')
                   : undefined}>
                 {nextContent}
               </Disclosure>
-            </div>}
-          </aside>
+            </div>
+          </aside>}
         <div className="feed-scroll" ref={listRef} tabIndex={-1}
           aria-busy={rolesLoading || (!roleError && feed.loading && !currentData) || undefined} onKeyDown={moveTimelineFocus}>
           <div className="feed-filter-results">
@@ -893,22 +902,33 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
           </div>}
           {active && !currentData && (rolesLoading || (canRead && feed.loading)) && <PaperSkeleton label="正在读取动态…"/>}
           {!rolesLoading && currentData && !filtered.length && <div className="feed-empty">
-            <p>{events.length ? '没有符合条件的动态。' : '还没有动态。'}</p>
+            <p>{events.length ? '没有符合条件的动态。' : '角色有新活动时会显示在这里。'}</p>
             {events.length > 0 && <Button size="sm" onClick={() => {
               setRoleId('all'); setType('all'); setRange('all'); setAnnouncement('已清除筛选');
               requestAnimationFrame(() => document.getElementById('feed-title')?.focus({ preventScroll: true }));
             }}>清除筛选</Button>}
           </div>}
+          {emptyUpcoming && displayedFilter.roleId === 'all' && displayedFilter.type === 'all' && displayedFilter.range !== 'today'
+            && filtered.length > 0 && filtered.every(event => event.roleActivity) &&
+            <p className="feed-quiet">角色有新活动时会显示在这里。</p>}
           {groups.map(group => <section key={group.day} className="feed-day">
             <h2><b>{dateLabel(group.at)}</b>{group.day === dateKey(new Date(now)) && <em>今天</em>}</h2>
-            <ol className="feed-events">{group.events.map((event, index) => {
+            {(stopCounts.get(group.day) ?? 0) > 1 && <Button variant="ghost" size="sm"
+              icon={expandedDays.has(group.day) ? 'chev-up' : 'chev-down'} aria-expanded={expandedDays.has(group.day)}
+              onClick={() => setExpandedDays(previous => {
+                const next = new Set(previous);
+                if (!next.delete(group.day)) next.add(group.day);
+                return next;
+              })}>{stopCounts.get(group.day)} 位角色已停止</Button>}
+            <ol className="feed-events">{group.events.filter(event => !event.roleActivity ||
+              (stopCounts.get(group.day) ?? 0) < 2 || expandedDays.has(group.day)).map((event, index, visible) => {
             const role = roleFor(event.roleId);
             const status = showStatus(event);
             const activity = event.activity;
             const names = event.exchange ? exchangeNames(event.exchange) : null;
             const isNew = since.current !== null && Date.parse(event.at) > since.current && !seen.has(event.id);
             const time = timeLabel(event.at);
-            const repeat = index > 0 && time === timeLabel(group.events[index - 1].at);
+            const repeat = index > 0 && time === timeLabel(visible[index - 1].at);
             return <li className="feed-event" key={event.id}>
               <time dateTime={event.at} data-repeat={repeat || undefined}>{time}</time>
               <RoleFace name={role?.displayName || '角色'} image={portraits[event.roleId]}/>
@@ -934,7 +954,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
                     onClick={click => open(event, click.currentTarget)}>详情</Button>
                 </div>
                 {activity && (event.type === 'share' || status?.label === '等你回复') && <div className="feed-letter-actions">
-                  <Button size="sm" icon="messages" data-feed-chat={event.id} disabled={event.type === 'share' && !chatTarget(event)} onClick={() => goChat(event)}>{activity.sharedMessage?.channel === 'phone' ? '查看短信' : '打开对话'}</Button>
+                  {awaitingFor(event) && <Button size="sm" onClick={click => open(event, click.currentTarget, false, true)}>直接回复</Button>}
+                  <Button size="sm" variant={awaitingFor(event) ? 'ghost' : 'default'} icon="messages" data-feed-chat={event.id} disabled={event.type === 'share' && !chatTarget(event)} onClick={() => goChat(event)}>{activity.sharedMessage?.channel === 'phone' ? '查看短信' : '打开对话'}</Button>
                   {event.type === 'share' && <span className="feed-stamp" aria-hidden="true"><Icon name="messages" size={14}/></span>}
                 </div>}
                 {locatedEvent === event.id && <span className="feed-return-ink" aria-hidden="true"/>}
@@ -947,7 +968,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     </div>
     <Modal open={sheetOpen} title={selected ? `${eventLabel(selected)} · ${selected.exchange ? exchangeNames(selected.exchange).join(' 与 ') : roleFor(selected.roleId)?.displayName || '角色'}` : '详情'}
       description={selected ? dateTime(selected.at) : undefined} source={source} className="feed-dialog"
-      backdropClassName="feed-dialog-backdrop" onClose={() => { if (!cancelling) setSheetOpen(false); }} onExited={() => {
+      backdropClassName="feed-dialog-backdrop" closeDisabled={replyBusy || cancelling} onClose={() => setSheetOpen(false)} onExited={() => {
         if (!pendingChat.current) {
           if (active) requestAnimationFrame(() => requestAnimationFrame(() => {
             if (document.activeElement === document.body) document.getElementById('feed-title')?.focus({ preventScroll: true });
@@ -968,17 +989,22 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
         </div>}
       {sheetOpen && selected?.exchange && <ExchangeTranscript key={selected.exchange.sessionId} exchange={selected.exchange}/>}
       {sheetOpen && selected?.activity && selectedAwaiting && <div className="feed-reply">
-        <label className="feed-reply-label" htmlFor="feed-reply-draft">回复这条等待</label>
+        <label className="feed-reply-label" htmlFor="feed-reply-draft">回复</label>
         <Textarea id="feed-reply-draft" rows={3} value={replyDraft} disabled={replyBusy}
-          placeholder="在这里回复，内容会同步到对应对话。" onChange={event => setReplyDraft(event.target.value)}/>
-        <p className="feed-reply-hint">答复会发到角色提问的对话窗口，并结束本次等待。</p>
+          data-autofocus={focusReply || undefined} placeholder="输入回复" onChange={event => {
+            const text = event.target.value;
+            setReplyDraft(text);
+            if (text) replies.current.set(selected.id, { ...replies.current.get(selected.id), text });
+            else replies.current.delete(selected.id);
+          }}/>
+        <p className="feed-reply-hint">发送到原对话并结束等待。</p>
         {replyError && <p className="feed-reply-error" role="alert">{replyError}</p>}
         <div className="feed-reply-actions">
           <Button variant="primary" size="sm" busy={replyBusy} disabled={!replyDraft.trim()} onClick={() => void submitReply()}>发送回复</Button>
         </div>
       </div>}
       {((selected?.activity && (selected.type === 'share' || selectedAwaiting)) || selected?.dialogueAction) && <div className="feed-dialog-actions">
-        <Button variant="primary" size="sm" disabled={!chatTarget(selected)} onClick={() => goChat(selected, true)}>{selected.activity?.sharedMessage?.channel === 'phone' ? '查看短信' : '打开对话'}</Button>
+        <Button variant={selectedAwaiting ? "ghost" : "primary"} size="sm" disabled={replyBusy || !chatTarget(selected)} onClick={() => goChat(selected, true)}>{selected.activity?.sharedMessage?.channel === 'phone' ? '查看短信' : '打开对话'}</Button>
       </div>}
     </Modal>
     <ConfigNotice message={refreshNotice?.message ?? ''} tone={refreshNotice?.tone} onDismiss={() => setRefreshNotice(null)}/>

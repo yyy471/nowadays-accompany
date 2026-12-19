@@ -11,6 +11,7 @@ import { isSpeakable } from './segment-voice-key';
 import { dayKey, dateLabel } from './history';
 import type { PerfRow } from './history';
 import type { PerfScene } from './performance';
+import { readPreference } from './dialogue-preference';
 import { TheaterLine, TheaterReply, TurnActions } from './TheaterLine';
 import { InlineDialogue, ReplyContent } from './ReplyContent';
 import { sceneFeedback, sceneFeedbackPhase, sceneForEachReply, scenePendingLabel } from './window-model';
@@ -19,7 +20,7 @@ import type { SceneLayerMode } from './performance';
 import type { ConversationSnapshot } from './use-window-session';
 import type { DraftInput } from './use-window-draft';
 import { shouldAdvanceFromClick, shouldAdvanceFromKey } from './advance';
-import { canOfferStoryContinue, storyFailureText, storySubmissionText, storyWaitText } from './story-continue';
+import { canOfferStoryContinue, storyFailureText, storySubmissionText } from './story-continue';
 import { ComposerAttachments } from './ComposerAttachments';
 import {
   AttachmentViewerModal,
@@ -55,10 +56,7 @@ type DialogueFacts = {
   snapshot: ConversationSnapshot;
   /** DL-208：当前窗口由 task API 投影的真实助手提问锚点。 */
   awaitingReplyIds: ReadonlySet<string>;
-  modelMissing: boolean;
-  /** 页面已知角色处于停止状态；发送被拒绝时也会进入同一恢复入口。 */
-  roleStopped: boolean;
-  resuming: boolean;
+  recovery: ReactNode;
   /** DL-235：多阶段/单阶段角色卡开场白列表（首条真实用户消息/续写前可切换或覆盖）。 */
   openingGreetings?: ReadonlyArray<StageCardGreeting>;
   openingStages?: ReadonlyArray<StageCardItem>;
@@ -70,9 +68,8 @@ type DialogueActions = {
   /** 空输入时推进一次故事续写；不产生用户消息。 */
   onStoryContinue: () => boolean;
   onTyping: () => void;
-  onResumeRole: () => void;
   onConfigureModel: () => void;
-  onRetryWaiting: () => void;
+  onConfigureImage: (messageId: string, segmentId?: string) => void;
   onRetryFailedReply: () => void;
   /** DL-203：按同一失败意图编号原位重试故事续写。 */
   onRetryStoryContinue: () => void;
@@ -94,7 +91,7 @@ type ReadingControls = {
   onScrollFollow: (follow: boolean, rowId?: number) => void;
   onLatest: () => void;
   onLocateMessage?: (messageId: string) => void;
-  onLoadOlder: () => void;
+  onLoadOlder: () => Promise<boolean>;
   onAdvance: () => void;
   onAdvanceAll?: () => void;
 };
@@ -127,7 +124,16 @@ type ReplySelection = {
   onDismissReplySettled: () => void;
 };
 
-export function ChatPane({ facts, actions, reading, playback, draftInput, selection }: {
+export interface ComposerMemory {
+  attachments: DraftAttachment[];
+  references: DraftReference[];
+  files: Map<string, File>;
+  discard: () => void;
+}
+
+export function ChatPane({ facts, actions, reading, playback, draftInput, selection, capture, initial }: {
+  capture?: React.RefObject<(() => ComposerMemory) | null>;
+  initial?: ComposerMemory;
   facts: DialogueFacts;
   actions: DialogueActions;
   reading: ReadingControls;
@@ -135,10 +141,10 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   draftInput: DraftInput;
   selection: ReplySelection;
 }) {
-  const { snapshot, modelMissing, awaitingReplyIds, roleStopped, resuming,
+  const { snapshot, recovery, awaitingReplyIds,
     openingGreetings = [], openingStages = [], roleName = '' } = facts;
   const { waitReason } = snapshot;
-  const { onSend, onStoryContinue, onTyping, onResumeRole, onConfigureModel, onRetryWaiting, onRetryFailedReply,
+  const { onSend, onStoryContinue, onTyping, onConfigureModel, onConfigureImage, onRetryFailedReply,
     onRetryStoryContinue, onEditMessage, onDeleteMessage, onRegenerateMessage, onSwitchOpeningGreeting } = actions;
   const { follow, hasNew, liveRowId, location, dateNotice, onScrollFollow, onLatest, onLocateMessage,
     onLoadOlder, onAdvance, onAdvanceAll } = reading;
@@ -239,14 +245,15 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
     }
   }, [snapshot.roleId, snapshot.windowId, snapshot.activeOpeningContent, openingGreetings, openingStages, roleName]);
   // DL-232：附件先上传暂存，再与正文和普通引用一起发送；失败项可重试或移除。
-  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
-  const [draftReferences, setDraftReferences] = useState<DraftReference[]>([]);
+  const [attachments, setAttachments] = useState<DraftAttachment[]>(initial?.attachments ?? []);
+  const [draftReferences, setDraftReferences] = useState<DraftReference[]>(initial?.references ?? []);
   const [viewerTarget, setViewerTarget] = useState<AttachmentPreviewTarget | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const attachmentFiles = useRef(new Map<string, File>());
+  const attachmentFiles = useRef(initial?.files ?? new Map<string, File>());
+  const suspended = useRef(false);
   // 仍在输入区里的暂存项；上传回执晚于移除或切窗时，据此清理无人引用的暂存行。
-  const draftAttachmentIds = useRef(new Set<string>());
+  const draftAttachmentIds = useRef(new Set(initial?.attachments.map(item => item.localId)));
   const filePicker = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
@@ -280,8 +287,26 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
     openInput();
   };
 
+  useLayoutEffect(() => {
+    if (!capture) return;
+    capture.current = () => {
+      suspended.current = true;
+      // 在途上传的回执仍属于原组件。回来后只允许手动重试，避免重复提交文件。
+      const saved = attachments.map(item => item.status === 'uploading'
+        ? { ...item, status: 'failed' as const, retryable: true, errorText: '上传中断，请重试' } : item);
+      return { attachments: saved, references: draftReferences, files: attachmentFiles.current, discard: () => {
+        for (const item of saved) {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          if (item.attachmentId) void api('/v1/roles/' + encodeURIComponent(snapshot.roleId) +
+            '/attachments/' + encodeURIComponent(item.attachmentId), { method: 'DELETE' }).catch(() => undefined);
+        }
+      }};
+    };
+    return () => { capture.current = null; };
+  }, [capture, snapshot.roleId, attachments, draftReferences]);
   useEffect(() => (): void => {
-    for (const item of attachmentsRef.current) {
+    draftAttachmentIds.current.clear();
+    if (!suspended.current) for (const item of attachmentsRef.current) {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
     }
     discardPendingSentAttachments();
@@ -560,6 +585,14 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
     if (scroller.current) syncMessageFeather(scroller.current);
   }, [snapshot.messages, snapshot.loadingOlder, follow, location]);
 
+  const [olderFailed, setOlderFailed] = useState(false);
+  const loadEarlier = async () => {
+    const element = scroller.current;
+    if (!element || !snapshot.hasOlder || snapshot.loadingOlder || olderAnchor.current) return;
+    olderAnchor.current = { height: element.scrollHeight, top: element.scrollTop };
+    onScrollFollow(false);
+    setOlderFailed(!await onLoadOlder());
+  };
   const onScroll = () => {
     const element = scroller.current;
     if (!element) return;
@@ -572,6 +605,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
       const top = element.getBoundingClientRect().top;
       const first = !next ? [...rows.current].find(([, node]) => node.getBoundingClientRect().bottom > top) : undefined;
       onScrollFollow(next, first?.[0]);
+      if (!next && element.scrollTop <= 24 && !olderFailed) void loadEarlier();
     }
   };
 
@@ -652,8 +686,13 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   };
 
   /** 删除/重生成互斥，避免同一轮重复提交；成功后行由快照更新移除或重载。 */
-  const runOperation = async (messageId: string, action: () => Promise<boolean>) => {
+  const runOperation = async (messageId: string, kind: 'regenerate' | 'delete' | 'deleteUser', action: () => Promise<boolean>) => {
     if (operationBusy !== null) return;
+    const accepted = await confirm(kind === 'regenerate'
+      ? { title: '重新生成整条回复？', description: '新内容会替换这条回复的所有句子。', confirmLabel: '重新生成' }
+      : { title: kind === 'deleteUser' ? '删除这条消息？' : '删除整条回复？',
+          description: kind === 'deleteUser' ? '删除后无法恢复。' : '这条回复的所有句子都会被删除，无法恢复。', confirmLabel: '确认删除', tone: 'danger' });
+    if (!accepted) return;
     setOperationBusy(messageId);
     if (editing?.messageId === messageId) setEditing(null);
     try {
@@ -709,12 +748,8 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   };
 
   let lastDay = '';
-  // 已停止、等待恢复或发送被拒绝都提供同一处恢复入口（283 §4 R07）。
-  const stoppedNotice = roleStopped || waitReason === 'ROLE_STOPPED' || snapshot.roleRejected;
   const emptyConversation = !snapshot.messages.length && !snapshot.loadingOlder && !waitingText;
-  // 空白现场把恢复入口放在解释旁，未发送或仍待处理的消息继续在输入区说明。
-  const resumeInEmpty = !theater && emptyConversation && roleStopped && !waitReason && !snapshot.roleRejected && !snapshot.failedReply;
-  const storyWaiting = snapshot.waitKind === 'story' && waitReason !== null;
+  const recoverInEmpty = emptyConversation && !advancing && !theater;
   // 输入为空、故事模式且开启自动推进时才提供一次「推进故事」；有草稿走普通发送。
   const storyContinueAvailable = canOfferStoryContinue({
     dialogueMode: snapshot.dialogueMode,
@@ -732,23 +767,13 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
       data-can-advance={snapshot.canAdvance ? 'true' : undefined}
       aria-keyshortcuts={snapshot.canAdvance ? 'Enter Space' : undefined}
       aria-label={snapshot.canAdvance ? '对话记录，可上下滚动；点击消息、立绘或按空格 / Enter 继续下一句' : '对话记录，可上下滚动'}>
-      {!theater && snapshot.hasOlder && <button type="button" className="dialogue-scene-chip" disabled={snapshot.loadingOlder} onClick={() => {
-        if (scroller.current) olderAnchor.current = { height: scroller.current.scrollHeight, top: scroller.current.scrollTop };
-        onScrollFollow(false);
-        onLoadOlder();
-      }}>{snapshot.loadingOlder ? '正在读取…' : '读取更早的消息'}</button>}
+      {!theater && snapshot.hasOlder && <button type="button" className="dialogue-scene-chip" disabled={snapshot.loadingOlder} onClick={() => void loadEarlier()}>{snapshot.loadingOlder ? '正在读取…' : olderFailed ? '重试读取' : '读取更早的消息'}</button>}
       {emptyConversation &&
         <div className="dialogue-messages-empty">
           {!theater && <div className="dialogue-empty-title"><Icon name="messages" size={20}/>
             <strong>{roleName ? `与${roleName}的对话` : '开始对话'}</strong>
           </div>}
-          <span role="status">{resumeInEmpty
-            ? modelMissing ? '角色已停止，还需要配置对话模型。' : '角色已停止，恢复活动后即可继续对话。'
-            : stoppedNotice ? '恢复活动后，就能在这里聊聊天。' : modelMissing ? '配置对话模型后，角色才能回复。' : '还没有对话，写一句开头慢慢说。'}</span>
-          {(modelMissing && !waitReason && !snapshot.failedReply || resumeInEmpty) && <div className="dialogue-empty-actions">
-            {modelMissing && !waitReason && !snapshot.failedReply && <Button variant="primary" size="sm" onClick={onConfigureModel}>配置对话模型</Button>}
-            {resumeInEmpty && <Button size="sm" busy={resuming} onClick={onResumeRole}>恢复活动</Button>}
-          </div>}
+          {recovery ? recoverInEmpty && recovery : <span role="status">写一句开头，慢慢聊。</span>}
         </div>}
       {snapshot.messages.map((row, index) => {
         if (theater && row.id !== theaterRowId) return null;
@@ -797,8 +822,10 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
           {pending && pendingPhase ? <span className="dialogue-scene-pending" data-phase={pendingPhase} role="status"><span className="spinner" aria-hidden="true" />{scenePendingLabel(pendingPhase)}</span> : null}
           {failure ? <PhotoDevelopment state="failed" reason={failure.reason}
             actionLabel={needsImageConfig ? '去生图设置' : undefined}
-            onAction={needsImageConfig ? onConfigureModel : undefined}
-            onRetry={!succeeded && !needsImageConfig && canDraw ? () => onRetryScene(row.messageId, failure.mode) : undefined} />
+            onAction={needsImageConfig ? () => onConfigureImage(row.messageId, row.segmentId) : undefined}
+            onRetry={!succeeded && canDraw
+              ? needsImageConfig ? () => onGenerateScene(row.messageId) : () => onRetryScene(row.messageId, failure.mode)
+              : undefined} />
             : !succeeded && !pending && canDraw ? <IconButton className="dialogue-scene-tool" icon="image" label="生成过场图"
               data-history-generate={row.messageId !== snapshot.latestSceneTarget || undefined} onClick={() => onGenerateScene(row.messageId)} /> : null}
         </>;
@@ -893,7 +920,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                 <span>{replying ? '取消回复' : '在这里回复'}</span>
               </button>
             </div>}
-            {row.role === 'user' && <TurnActions theater={theater}><div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
+            {row.role === 'user' && <TurnActions theater={theater} user><div className="dialogue-round-tools dialogue-message-tools" data-align="end" data-tools>
               <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
               <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
                 targetKind: 'message',
@@ -903,9 +930,9 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
               {userTools?.canEdit && <IconButton className="dialogue-scene-tool" icon="edit" label="编辑消息" busy={operationBusy === row.messageId}
                 onClick={() => beginEdit(row.messageId, row.text)} />}
               {userTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除消息" busy={operationBusy === row.messageId}
-                onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
+                onClick={() => void runOperation(row.messageId, 'deleteUser', () => onDeleteMessage(row.messageId))} />}
             </div></TurnActions>}
-            {(assistantTools !== null || sceneControl || (row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id)) ? <TurnActions theater={theater}><div className="dialogue-round-tools" data-tools>
+            {(assistantTools !== null || sceneControl || (row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id)) ? <TurnActions theater={theater} failure={failure?.reason}><div className="dialogue-round-tools" data-tools>
               {row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id && <>
                 <time className="dialogue-time" title={`${dateCaption(key)} ${timeLabel(row.createdAt)}`}>{timeLabel(row.createdAt)}</time>
                 <button type="button" className="dialogue-scene-chip" onClick={() => addDraftReference({
@@ -914,21 +941,21 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                   excerpt: row.text.slice(0, 120),
                 })}>引用</button>
               </>}
-              {assistantTools?.canRegenerate && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成回复" busy={operationBusy === row.messageId}
-                onClick={() => void runOperation(row.messageId, () => onRegenerateMessage(row.messageId))} />}
-              {assistantTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除回复" busy={operationBusy === row.messageId}
-                onClick={() => void runOperation(row.messageId, () => onDeleteMessage(row.messageId))} />}
               {sceneControl}
+              {assistantTools?.canRegenerate && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成整条回复" busy={operationBusy === row.messageId}
+                onClick={() => void runOperation(row.messageId, 'regenerate', () => onRegenerateMessage(row.messageId))} />}
+              {assistantTools?.canDelete && <IconButton className="dialogue-scene-tool" icon="trash" label="删除整条回复" busy={operationBusy === row.messageId}
+                onClick={() => void runOperation(row.messageId, 'delete', () => onDeleteMessage(row.messageId))} />}
             </div></TurnActions> : null}
             {located && <span key={located.sequence} className="dialogue-location-ink" data-from-history={located.fromHistory || undefined} aria-hidden="true" />}
           </div>
         </article>;
       })}
-      {snapshot.canSwitchOpening && !stoppedNotice && onSwitchOpeningGreeting && (
+      {snapshot.canSwitchOpening && !recovery && onSwitchOpeningGreeting && (
         <section className="dialogue-opening-switcher" aria-label="开场白选择">
-          <Disclosure title={openingGreetings.length ? '选择开场白' : '设置开场白'}
-            description={openingDirty ? '草稿未写入' : '发送首条消息后锁定'}
-            open={openingExpanded ?? openingGreetings.length > 0} onOpenChange={setOpeningExpanded}>
+          <Disclosure title="设置开场白（可选）"
+            description={openingDirty ? '草稿未写入' : openingExpanded ? '发送首条消息后锁定' : undefined}
+            open={openingExpanded ?? false} onOpenChange={setOpeningExpanded}>
           <div className="dialogue-opening-switcher-head">
             {openingGreetings.length > 0 && (
               <Button
@@ -1000,7 +1027,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                 <Textarea
                   ref={openingInput} rows={3}
                   disabled={openingBusy}
-                  placeholder="输入开场白文字（发送首条用户消息前可随时修改）"
+                  placeholder="写下开场白…"
                   value={customOpeningText}
                   className="dialogue-opening-text" onChange={event => updateOpening(event.target.value, customOpeningStageId)}
                 />
@@ -1044,52 +1071,30 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
     <div className="dialogue-zone">
       {onReplayNext && <button type="button" className="dialogue-scene-chip" onClick={onReplayNext}>阅读下一句</button>}
       {onSkipRead && <button type="button" className="dialogue-scene-chip" onClick={onSkipRead}>跳过已读</button>}
-      {modelMissing && !emptyConversation && !stoppedNotice && !waitReason && !snapshot.failedReply && !snapshot.storyRetry && !advancing && (
-        <div className="dialogue-wait-notice" role="status">当前没有可用的对话模型。
-          <Button size="sm" onClick={onConfigureModel}>配置对话模型</Button>
-        </div>
-      )}
-      {snapshot.failedReply && !advancing && !waitReason && <div className="dialogue-wait-notice" role="status" data-failed-message-id={snapshot.failedReply.messageId}>
+      {!recoverInEmpty && !advancing && recovery}
+      {snapshot.failedReply && !recovery && !advancing && !waitReason && <div className="dialogue-wait-notice" role="status" data-failed-message-id={snapshot.failedReply.messageId}>
         <span title={failedReason ?? snapshot.failedReply.errorCode}>{snapshot.failedReply.receiptSummary
           ? `${snapshot.failedReply.receiptSummary}角色的完整回复暂未送达。`
           : failureText}{replyError && <small>（{replyError}）</small>}</span>
         {snapshot.failedReply.autoRetryPending ? <span>正在安排一次补答…</span> : <>
-          <button type="button" onClick={onRetryFailedReply} disabled={stoppedNotice}>重新回复</button>
+          <button type="button" onClick={onRetryFailedReply}>重新回复</button>
           <button type="button" onClick={onConfigureModel}>切换对话模型</button>
         </>}
       </div>}
-      {snapshot.storyRetry && !stoppedNotice && !snapshot.failedReply && !advancing && !waitReason ? <div className="dialogue-wait-notice" role="status" data-story-retry={snapshot.storyRetry.intentId}>
+      {snapshot.storyRetry && !recovery && !snapshot.failedReply && !advancing && !waitReason ? <div className="dialogue-wait-notice" role="status" data-story-retry={snapshot.storyRetry.intentId}>
         <span title={snapshot.storyRetry.errorCode ?? undefined}>{storyFailureText(snapshot.storyRetry.errorCode)}</span>
-        <button type="button" onClick={onRetryStoryContinue} disabled={stoppedNotice}>重新回复</button>
-      </div> : null}
-      {!resumeInEmpty && (waitReason || roleStopped || snapshot.roleRejected) ? <div className="dialogue-wait-notice" role="status">
-        <span>{storyWaiting
-          ? storyWaitText(waitReason)
-          : waitReason === 'MODEL_MISSING'
-            ? '消息已接收，但还没有可用的对话模型。'
-            : waitReason === 'ROLE_STOPPED'
-              ? '消息已接收。角色已停止，恢复活动后会继续处理。'
-              : waitReason === 'WINDOW_BLOCKED'
-                ? '消息已接收；这个窗口当前无法继续。'
-                : waitReason
-                  ? '消息已接收，正在等待处理。'
-                  : snapshot.roleRejected
-                    ? '角色已停止，这次内容还没有发送。恢复活动后请再试一次。'
-                    : '角色已停止，恢复活动后即可继续对话。'}</span>
-        {stoppedNotice ? <Button size="sm" busy={resuming} onClick={onResumeRole}>恢复活动</Button> : null}
-        {waitReason === 'MODEL_MISSING' ? <button type="button" onClick={onConfigureModel}>配置对话模型</button> : null}
-        {waitReason ? <button type="button" onClick={onRetryWaiting}>重试</button> : null}
+        <button type="button" onClick={onRetryStoryContinue}>重新回复</button>
       </div> : null}
       {advancing ? <div className="dialogue-advance-bar">
         {(reveal || snapshot.canAdvance && !snapshot.awaiting) ? <>
           <span className="dialogue-advance-meta">
             {theater && !snapshot.upcoming?.length
               ? <span>按空格或 Enter {reveal ? '显全本句' : '继续'}</span>
-              : <span>还有 {snapshot.upcoming?.length ?? 0} 句</span>}
-            <small>点对话区、下方输入区、左侧立绘或按空格 / Enter 继续</small>
+              : <span>还剩 {snapshot.upcoming?.length ?? 0} 句</span>}
+            {!theater && !readPreference('advanced') && <small>点对话区、立绘或按空格 / Enter 继续</small>}
           </span>
           <div className="dialogue-advance-actions">
-            {onAdvanceAll && (snapshot.upcoming?.length ?? 0) > 1 ? <button type="button" className="dialogue-advance-secondary" onClick={onAdvanceAll}>全部展开</button> : null}
+            {onAdvanceAll && (snapshot.upcoming?.length ?? 0) > 1 ? <button type="button" className="dialogue-advance-secondary" onClick={onAdvanceAll}>{theater ? '跳到最新一句' : '全部展开'}</button> : null}
             <button type="button" className="dialogue-advance-primary" onClick={onAdvance}>{reveal ? '显全本句' : '继续下一句'}</button>
           </div>
         </> : <span className="dialogue-advance-meta" role={theater ? 'status' : undefined}>
