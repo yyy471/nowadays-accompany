@@ -29,6 +29,7 @@ import {
 import { renderWebReadingPrefix, webReadingCandidates, webReadingRequest } from "../../domain/web-reading.js";
 import { serializeModelRequest } from "../../model/protocols.js";
 import { createLocalClockFormatter } from "../../storage/memory/evidence.js";
+import { historyTimeProjection } from "./roleplay/context/history-time.js";
 import { readsInExcerpt } from "../memory/memory-read-projection.js";
 import {
   DEFAULT_AGENT_INPUT_CHARS,
@@ -262,6 +263,7 @@ function selectForWire(
     return { trace, report };
   };
 
+  const projectTime = clock ? historyTimeProjection(sentClock) : undefined;
   const withSelection = (notes?: { date: number; channel: number }): ModelRequest => {
     let hasCrossDay = false;
     let lastCommittedDate = "";
@@ -283,12 +285,14 @@ function selectForWire(
     });
     let lastHour = "";
     const messages = ordered.map((message, i) => {
+      if (projectTime && message.role === "tool") return projectTime(message);
       const sent = timed[i];
       if (!clock || !sent) return message;
       const { localDate: date, localTime } = sent;
       if (date !== clock.today) hasCrossDay = true;
       if (message.source?.ephemeralEvidence) {
-        return date !== clock.today ? withMessageSendDate(message, date) : message;
+        // 临时原话位于缓存历史和本轮来句之间，位置不代表先后，同日也要给出当时的钟点。
+        return withMessageSendDate(message, date, localTime);
       }
       const changedDay = lastCommittedDate !== date;
       const hour = localTime.slice(0, 2);

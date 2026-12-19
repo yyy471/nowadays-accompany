@@ -85,13 +85,13 @@ export function commitTurnScene(input: SceneTurn & {
   inheritedBackgroundCount: number;
   interruptedPlace: SceneLedgerPatch | undefined;
   resetScene: boolean;
-  checkFacts: boolean;
+  verifyGoals: boolean;
   checkProgress: boolean;
   pendingMessages: readonly ClaimedMessage[];
 }): NonNullable<CommitConversationInput["onBeforeComplete"]> {
   const { db, store, execution, windowId, dialogueMode, replyChannel, completionOnly, sceneOutput,
     initialOutfitBrief, inlineOutfitId, stateOutfitId, sceneBackgrounds, inheritedBackgroundCount,
-    interruptedPlace, resetScene, checkFacts, checkProgress, pendingMessages } = input;
+    interruptedPlace, resetScene, verifyGoals, checkProgress, pendingMessages } = input;
   const { sceneLedgerStore, resolvedPreset, replyStageSnapshot, replyStageId, sceneStateRecord,
     stageVerificationStore, cardRevision, frozenReplyStage, cardRuntime } = input.turn;
   const { checkpoint } = sceneOutput.plan;
@@ -189,7 +189,7 @@ export function commitTurnScene(input: SceneTurn & {
       replyStageId,
       ...stageReceipt,
       ...(resetScene && baseVersion !== undefined ? { laterSceneFromVersion: baseVersion } : {}),
-      ...((checkFacts || sceneOutput.external) && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
+      ...((verifyGoals || sceneOutput.external) && resolvedPreset.enabledBuiltinGroups.has("goals") ? {
         goalEvidence: {
           // 提取时只使用本轮相对编号，落账前必须再用实际消息和最终正文核对一次。
           ...(sceneOutput.external ? { assisted: true } : {}),

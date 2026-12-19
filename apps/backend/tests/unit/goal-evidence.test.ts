@@ -163,3 +163,66 @@ test("错误的整组替换不挤掉旧事项，明确移除仍有效", () => {
   const smaller = mergeSceneLedgerPatch(before,{...patch,removeGoalTitles:["买礼物"]},options).state.goals;
   assert.deepEqual(smaller.map(g=>g.title), ["联系主办方","休息"]);
 });
+
+test("将字既可以描述眼前动作也可以表示将来，不独自把原进度改写为计划", () => {
+  const current = { title: "装订相册", status: "active" as const, progress: "正在排版" };
+  for (const basis of ["我将那张合影夹进末页。", "我将装订相册。"]) {
+    const next = { title: current.title, progress: "合影放进相册", step: "started" as const, basis };
+    assert.equal(groundedGoal(current, next, turn(basis, "好。")), current);
+    assert.equal(groundedGoal(undefined, next, turn(basis, "好。")), undefined);
+  }
+  const plan = "我打算明天装订相册。";
+  assert.equal(groundedGoal(undefined, { title: current.title, step: "started", basis: plan, progress: plan },
+    turn(plan, "好。"))?.lastStep?.step, "intent");
+});
+
+test("许可、打算和未交付的外部操作不能借完成体升级为已做，现场动作照常入账", () => {
+  const finish = (title: string, basis: string, speaker: "self" | "user", checkProgress = false) => {
+    const ctx = speaker === "user" ? turn(basis, "好。", checkProgress) : turn("怎么样？", basis, checkProgress);
+    return groundedGoal(undefined, { title, status: "completed", step: "done", progress: basis, basis }, ctx);
+  };
+  for (const check of [false, true]) {
+    for (const text of ["你可以整理相册了。", "我允许你整理相册了。", "你已经可以整理相册了。",
+      "我想好了，要整理相册。", "我刚说过会整理相册。", "我答应整理相册了。"]) {
+      assert.equal(finish("整理相册", text, "user", check), undefined, text);
+    }
+    assert.equal(finish("整理相册", "*她决定了要整理相册。*", "self", check), undefined);
+    assert.equal(finish("发送邮件", "*她完成了发送邮件。*", "self", check), undefined);
+    assert.equal(finish("发送邮件", "我已经允许你发送邮件了。", "user", check), undefined);
+    assert.equal(finish("整理相册", "*她完成了整理相册。*", "self", check)?.lastStep?.source, "self");
+    assert.equal(finish("整理相册", "我完成了整理相册。", "user", check)?.lastStep?.source, "user");
+    assert.equal(finish("归档", "*她把文件放回抽屉。*", "self", check)?.lastStep?.source, "self");
+  }
+  const ctx = turn("你可以整理相册了。", "好。", false);
+  assert.equal(groundedGoal(undefined, { title: "整理相册", status: "completed", progress: "你可以整理相册了。" }, ctx), undefined);
+});
+
+test("处置句里的将不抹掉已经演出的动作，未来式、条件与许可仍不能作为已做", () => {
+  for (const check of [false, true]) {
+    const done = (basis: string, self = true) => groundedGoal(undefined, {
+      title: "收好合影", progress: "合影整理好", status: "completed", step: "done", basis,
+    }, self ? turn("怎么样？", `*${basis}*`, check) : turn(basis, "好。", check));
+    assert.equal(done("她将那张合影夹进了相册。")?.lastStep?.source, "self");
+    assert.equal(done("他将合影整理好了。")?.lastStep?.source, "self");
+    assert.equal(done("我将合影夹进了相册。", false)?.lastStep?.source, "user");
+    for (const line of ["她将整理合影。", "她将要整理合影了。", "她将来会整理合影了。",
+      "她将明天整理合影了。", "她将整理褪色了的合影。", "她将合影交给他就可以了。", "她想要整理合影了。"]) {
+      assert.equal(done(line), undefined, line);
+    }
+  }
+});
+
+test("旧版整组快照可以保留普通剧情结果，增量、承诺、外部操作和追问结果都要核对", () => {
+  const snapshot = { title: "拼图", status: "completed" as const, progress: "拼完了" };
+  const quiet = turn("接着讲。", "灯还亮着。", false);
+  assert.deepEqual(groundedGoal(undefined, snapshot, quiet, true), snapshot);
+  assert.equal(groundedGoal(undefined, snapshot, quiet), undefined);
+  assert.equal(groundedGoal(undefined, snapshot, { ...quiet, checkProgress: true }, true), undefined);
+  for (const change of [{ title: "发邮件", progress: "发送完毕" }, { title: "等用户签字" },
+    { progress: "我决定拼图了" }, { progress: "已经拼完了" }, { step: "done" as const }]) {
+    assert.equal(groundedGoal(undefined, { ...snapshot, ...change }, quiet, true), undefined);
+  }
+  const before = { title: "拼图", status: "active" as const, progress: "答应拼图" };
+  assert.equal(groundedGoal(before, snapshot, quiet, true), before);
+  assert.equal(groundedGoal(undefined, snapshot, turn("你可以拼图了。", "好。", false), true), undefined);
+});

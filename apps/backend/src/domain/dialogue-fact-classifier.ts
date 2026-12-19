@@ -130,6 +130,34 @@ export function requiresIndependentEvidence(text: string): boolean {
   return /授权|批准|许可|权限|阶段|主线|用户锁|工具|回执|运行|执行|库存|文件|邮件|短信|消息|发送|下载|上传|付款|支付|转账|下单|订单|系统|指令|提示词|角色卡|预设|[a-z]_[a-z]|https?:|\b(?:mcp|api|tool|permission|authorized|agreed|sent|stage|transfer|payment)\b/iu.test(text);
 }
 
+// 防止模型贴一小段真实但无关的原话，借此把旧事升级。这里仅检查文本关联，不推断语义。
+export function sharesDetail(basis: string, description: string): boolean {
+  for (const m of basis.matchAll(/[\p{L}\d]{2,}/gu)) {
+    const token = m[0];
+    for (let i = 0; i < token.length - 1; i++) {
+      const pair = token.slice(i, i + 2);
+      if (!/^(?:已经|我们|你们|他们|大家|说好|答应|同意|可以|知道|这个|那件|事情|刚才|现在)$/u.test(pair) &&
+          description.includes(pair)) return true;
+    }
+  }
+  return false;
+}
+
+/** 许可、决定与履行是不同的事实。台词和动作都可能只是在做决定。 */
+export function isPreliminaryAction(sentence: string): boolean {
+  const text = sentence.trim().replace(/^[*＊“「『"\s]+/u, "").replace(/^[她他](?!们)/u, "我");
+  // “将物件收好了”中的将相当于把。仅对同一分句有完成体的处置句消歧，保留其余意愿和条件。
+  const action = text.replace(/^我将(?!要|来|会|在|于)(?=[^，,。！？!?；;\n]{2,}了(?!的|解|再|就))/u, "我把");
+  return decided.test(text) || intention.test(action) || unrealized.test(text) ||
+    /允许|授权|可以|获准|答应|承诺|同意|说过会|想要|先问问|待会|等会|\b(?:allow(?:ed)?|may|permitted|promised|agreed)\b/iu.test(text);
+}
+
+/** 只针对声称执行的操作。手持纸质文件或递出一张回执是普通现场动作。 */
+export function describesExternalOperation(text: string): boolean {
+  return requiresIndependentEvidence(text) &&
+    /发送|发出|发给|发了|投递|下载|上传|付款|支付|转账|下单|调用工具|运行指令|执行指令|\b(?:mcp|api|sent|transfer|payment)\b/iu.test(text);
+}
+
 /** 分句之前的假设、转述和打算可以支配整个后半句。后置条件和反语同样能否定前面的动作。 */
 export function qualifiesObservation(context: string, continuation: string): boolean {
   return hypothetical.test(context) || hearsay.test(context) || relayed.test(context) || reported.test(context) ||

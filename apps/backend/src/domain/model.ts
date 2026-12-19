@@ -76,8 +76,9 @@ export function modelMessageChannelPrefix(message: ModelMessage): string {
 
 /** 标记本次出站实际附加的日期行。仅有 sentAt 不代表正文开头的日期来自宿主。 */
 export function withMessageSendDate(message: ModelMessage, date: string | undefined, localTime?: string): ModelMessage {
-  const projectedDatePrefix = (date ? `[消息发送日 ${date}]\n` : "") +
-    (localTime ? `[发送时刻 ${localTime}]\n` : "");
+  const projectedDatePrefix = message.source?.ephemeralEvidence && date && localTime
+    ? `[回查旧消息 ${date} ${localTime}]\n`
+    : (date ? `[消息发送日 ${date}]\n` : "") + (localTime ? `[发送时刻 ${localTime}]\n` : "");
   if (!projectedDatePrefix) return message;
   return {
     ...message,

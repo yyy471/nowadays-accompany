@@ -123,12 +123,15 @@ interface InflightVerificationEntry {
   roleId: string;
   windowId: string;
   nextAnchorMessageId: string | null;
+  request?: { evidence: StageEvidenceVersion; controller: AbortController };
   nominated: boolean;
   controller: AbortController;
   promise: Promise<void>;
 }
 
 const DEFAULT_AWAIT_VERIFICATION_MS = 8_000;
+// 留出短暂的合并窗口。连续输入、已返回的初审和提前结束的等待不额外中断。
+const RECHECK_GRACE_MS = 150;
 const EARLIER_ROUND_COUNT = 90;
 const MAX_EVIDENCE_RECHECKS = 4;
 const VERIFIER_CALL_TIMEOUT_MS = 30_000;
@@ -352,9 +355,28 @@ export class StageProgressionVerifier {
     let current = pending();
     if (!current) return;
     const bounded = AbortSignal.any([parentSignal, AbortSignal.timeout(timeoutMs)]);
-    while (!bounded.aborted && current) {
-      await waitFor(current, bounded);
-      current = pending();
+    const active = this.inflightByWindow.get(key);
+    const request = active?.request;
+    // 仅当来信已落库且旧证据不再有提交资格，才提前停止旧请求。外层候选仍按原事务重判。
+    // 只取消这一份快照，后续重判、其他窗口和房间复核都不受计时器影响。
+    let refresh: ReturnType<typeof setTimeout> | undefined;
+    if (active && request && !bounded.aborted) {
+      const latest = this.withCandidates(roleId, store => store.readEvidence(windowId));
+      if (latest.version > request.evidence.version && latest.latestUserSequence > request.evidence.latestUserSequence) {
+        refresh = setTimeout(() => {
+          if (!bounded.aborted && this.inflightByWindow.get(key)?.request === request) {
+            request.controller.abort("EVIDENCE_CHANGED");
+          }
+        }, RECHECK_GRACE_MS);
+      }
+    }
+    try {
+      while (!bounded.aborted && current) {
+        await waitFor(current, bounded);
+        current = pending();
+      }
+    } finally {
+      clearTimeout(refresh);
     }
   }
 
@@ -462,7 +484,7 @@ export class StageProgressionVerifier {
     entry.promise = Promise.resolve().then(async () => {
       let resumeAnchor: string | null = null;
       try {
-        resumeAnchor = await this.verifyCandidate(roleId, windowId, anchorMessageId, controller.signal);
+        resumeAnchor = await this.verifyCandidate(entry, anchorMessageId);
         if (resumeAnchor) await delay(250, undefined, { signal: controller.signal }).catch(() => undefined);
       } catch {
         // 角色库不可用时保留尚未结算的候选，交下一次恢复。
@@ -600,7 +622,7 @@ export class StageProgressionVerifier {
         anchorSequence: anchorRow.sequence,
         freshAfterSequence,
         stageEnteredAfterSequence: ledger.stageEnteredAfterSequence,
-        guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules) : [],
+        guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules, "verification") : [],
         earlierRounds, earlierAnchorId, recentRounds, corrections, receipts,
         sceneLedgerContext: formatSceneStateForPrompt({
           ...frozenScene.snapshot, goals: stageGoals(frozenScene.snapshot, goalsEnabled),
@@ -610,8 +632,8 @@ export class StageProgressionVerifier {
     });
   }
 
-  private async verifyCandidate(roleId: string, scheduledWindowId: string,
-    anchorMessageId: string, signal: AbortSignal): Promise<string | null> {
+  private async verifyCandidate(entry: InflightVerificationEntry, anchorMessageId: string): Promise<string | null> {
+    const { roleId, windowId: scheduledWindowId, controller: { signal } } = entry;
     const key = windowKey(roleId, scheduledWindowId);
     let carriedRules: string[] = [];
     for (let i = 0; i <= MAX_EVIDENCE_RECHECKS && !signal.aborted; i += 1) {
@@ -631,7 +653,11 @@ export class StageProgressionVerifier {
         const running = this.withCandidates(roleId, store => store.beginAttempt(anchorMessageId, evidence.version,
           ruleIds, now()) ? store.get(anchorMessageId) : null);
         if (running?.status !== "running") return null;
-        const call = await this.invokeVerifierModel(roleId, material, signal, running.attemptCount).catch(() => null);
+        const controller = new AbortController();
+        entry.request = { evidence, controller };
+        const attemptSignal = AbortSignal.any([signal, controller.signal]);
+        const call = await this.invokeVerifierModel(roleId, material, attemptSignal, running.attemptCount).catch(() => null);
+        delete entry.request;
         const decision = call?.decision;
         // 在有界等待超时后，主模型可能已经用旧卡起笔。让它先交付，再在同一事务重查证据和锚点。
         while (this.replies.has(key) && !signal.aborted) await waitFor(this.replies.get(key)!.closed, signal);
@@ -903,9 +929,10 @@ export class StageProgressionVerifier {
       if (modelCallId) {
         trace.elapsedMs = Math.round(performance.now() - started);
         trace.abortReason = !signal.aborted ? null : timeout.aborted && signal.reason === timeout.reason ? "CALL_TIMEOUT" :
+          signal.reason === "EVIDENCE_CHANGED" ? "EVIDENCE_CHANGED" :
           signal.reason === "SUPERSEDED" ? "SUPERSEDED" : "ABORTED";
         trace.rejectionCode = trace.abortReason ?? (trace.step === "counter" ? "COUNTER_CHECK_FAILED" : trace.rejectionCode ?? "CALL_FAILED");
-        trace.finalDecision = signal.aborted ? "aborted" : "failed";
+        trace.finalDecision = trace.abortReason === "EVIDENCE_CHANGED" ? "retry" : signal.aborted ? "aborted" : "failed";
         this.finishCall(roleId, modelCallId, "failed", signal.aborted ? "VERIFICATION_ABORTED" :
           trace.rejectionCode === "EVIDENCE_BUDGET_EXCEEDED" ? trace.rejectionCode : "VERIFICATION_FAILED", trace, usage);
       }

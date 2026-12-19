@@ -7,7 +7,8 @@ import test from "node:test";
 import Database from "better-sqlite3";
 import { MemoryService } from "../../src/application/memory/memory-service.js";
 import { rebuildTransferMemorySearch } from "../../src/application/transfer/role-transfer-data.js";
-import { localDateFromIso, registerMessageEvidence } from "../../src/storage/memory/evidence.js";
+import { localDateFromIso, registerMessageEvidence, registerToolResultEvidence } from "../../src/storage/memory/evidence.js";
+import { MemoryFactStore } from "../../src/storage/memory/memory-fact-store.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { BUSINESS_SCHEMA_VERSION, BUSINESS_SCHEMA_V1_SQL } from "../../src/storage/core/schema.js";
@@ -202,6 +203,125 @@ test("v1 business database migrates to the current schema and backfills evidence
   } finally {
     store.close();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("按每条事实和观察自己引用的工具回执检查操作、对象与状态，不借用同批其他成功回执", async () => {
+  const f = createRole();
+  try {
+    const at = "2026-11-03T08:00:00.000Z";
+    const { db } = f.store;
+    const task = randomUUID(), execution = randomUUID();
+    db.prepare("INSERT INTO tasks (task_id,role_id,goal,status,created_at,updated_at) VALUES (?,?,'处理清单','active',?,?)")
+      .run(task, f.roleId, at, at);
+    db.prepare(`INSERT INTO executions (execution_id,role_id,window_id,trigger_type,status,created_at,updated_at)
+      VALUES (?,?,?,'user_message','running',?,?)`).run(execution, f.roleId, f.windowId, at, at);
+    const entries = [
+      ["success", "已发送清单文件。", "已完成发送文件", true],
+      ["failed", "清单文件发送失败。", "已完成发送文件", false],
+      ["failed", "清单文件发送失败。", "发送文件失败", true],
+      ["unknown", "发送文件结果未知。", "已完成发送文件", false],
+      ["success", "已发送清单文件。", "已完成发送邮件", false],
+      ["success", "已读取清单文件。", "已完成发送文件", false],
+    ] as const;
+    const store = new MemoryStore(db);
+    const cases = entries.map(([status, content, summary, accepted], index) => {
+      const toolCallId = randomUUID();
+      db.prepare(`INSERT INTO tool_calls (tool_call_id,task_id,execution_id,step_key,tool_name,args_json,status,created_at)
+        VALUES (?,?,?,?,'work_item','{}',?,?)`).run(toolCallId, task, execution, String(index), status, at);
+      db.prepare("INSERT INTO tool_results (tool_call_id,status,raw_response_json,saved_at) VALUES (?,?,?,?)")
+        .run(toolCallId, status, JSON.stringify({ content }), at);
+      assert.equal(registerToolResultEvidence(db, { roleId: f.roleId, toolCallId, now: at }), true);
+      const evidenceId = store.listEvidence(f.roleId).find(row => row.sourceId === toolCallId)!.evidenceId;
+      return { key: "办理" + index, summary, accepted, evidenceId };
+    });
+    const { service } = createService(f, [{
+      decisions: cases.map(({ key, summary, evidenceId }) => ({ kind: "add", candidate: {
+        subjectId: f.roleId, predicate: key, value: summary, modality: "fact", scopeKey: "direct", cardinality: "single",
+        timeDomain: "real_utc", validFrom: at, confidence: 1, sourceEvidenceIds: [evidenceId],
+      } })),
+      operations: cases.map(({ key, summary, evidenceId }) => ({
+        op: "create_event", localKey: key, title: key, summary, occurredAtStart: at, experienceDate: "2026-11-03",
+        evidenceIds: [evidenceId], claims: [{ kind: "observation", text: summary, evidenceId }],
+      })),
+    }], { budgetChars: 10_000 });
+    assert.equal((await service.runBatch(f.roleId)).status, "completed");
+    const facts = new MemoryFactStore(db, f.roleId).current({ timeDomain: "real_utc", at });
+    for (const { key, summary, accepted } of cases) {
+      const event = store.listEvents(f.roleId).find(row => row.title === key)!;
+      assert.equal(facts.some(fact => fact.predicate === key), accepted, key);
+      assert.equal(event.summary === summary, accepted, key);
+      assert.equal(store.listEventClaims(f.roleId, event.eventId).some(c => c.text === summary), accepted, key);
+    }
+  } finally {
+    f.store.close();
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("记忆整理的事实、经历标题、摘要和检索共用结果依据，仍保留提议、承诺与实际的戏内动作", async () => {
+  const at = "2026-11-03T08:00:00.000Z";
+  for (const [body, sender, subject, topic, summary, modality, accept] of [
+    ["“我完成了发送邮件。”", "assistant", "self", "发送邮件", "已完成发送邮件", "fact", false],
+    ["你可以发送邮件了。", "user", "self", "发送邮件", "已完成发送邮件", "fact", false],
+    ["*她点了点头。*“我完成了整理相册。”", "assistant", "self", "整理相册", "已完成整理相册", "fact", false],
+    ["“我答应整理相册。”", "assistant", "self", "整理相册", "已完成整理相册", "fact", false],
+    ["“你完成了整理相册。”", "assistant", "player", "整理相册", "用户已完成整理相册", "fact", false],
+    ["“我打算发送邮件。”", "assistant", "self", "发送邮件", "打算发送邮件", "plan", true],
+    ["*她完成了整理相册。*", "assistant", "self", "整理相册", "已完成整理相册", "fact", true],
+    ["我完成了整理相册。", "user", "player", "整理相册", "用户已完成整理相册", "fact", true],
+    ["“发送文件失败了。”", "assistant", "self", "发送文件", "发送文件失败", "fact", true],
+  ] as const) {
+    const f = createRole();
+    try {
+      const message = addMessage(f, body, at);
+      if (sender === "assistant") f.store.db.prepare("UPDATE messages SET sender='assistant',status='completed' WHERE message_id=?").run(message);
+      registerMessages(f, [message]);
+      const evidenceId = new MemoryStore(f.store.db).listEvidence(f.roleId)[0]!.evidenceId;
+      const { service, memory } = createService(f, [{
+        decisions: [{ kind: "add", candidate: {
+          subjectId: subject === "player" ? "player" : f.roleId, predicate: topic, value: summary, modality,
+          scopeKey: "direct", cardinality: "single", timeDomain: "real_utc", validFrom: at, confidence: 0.98, sourceEvidenceIds: [evidenceId],
+        } }],
+        operations: [{ op: "create_event", localKey: "event", title: summary, summary, subjectiveExperience: summary,
+          occurredAtStart: at, experienceDate: "2026-11-03", evidenceIds: [evidenceId],
+          claims: [{ kind: "observation", text: summary, evidenceId }] }],
+      }]);
+      assert.equal((await service.runBatch(f.roleId)).status, "completed", body);
+      const facts = new MemoryFactStore(f.store.db, f.roleId).current({ timeDomain: "real_utc", at });
+      assert.equal(facts.some(fact => fact.value === summary), accept, body);
+      const event = memory.listEvents(f.roleId)[0]!;
+      const doc = memory.getSearchDocument(f.roleId, "event", event.eventId)!;
+      assert.equal(event.summary.includes(summary), accept, body);
+      assert.equal((doc.title + doc.body).includes(summary), accept, body);
+      assert.equal(memory.getEvidenceDetail(f.roleId, evidenceId).content, body, body);
+    } finally {
+      f.store.close();
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("更新经历时没有新增回执不能把承诺改成已履行，也不覆盖原来的摘要", async () => {
+  const f = createRole();
+  try {
+    const at = "2026-11-03T08:00:00.000Z";
+    const id = addMessage(f, "请替我发送文件。", at);
+    registerMessages(f, [id]);
+    const memory = new MemoryStore(f.store.db);
+    const evidenceId = memory.listEvidence(f.roleId)[0]!.evidenceId;
+    const event = memory.createEvent({ roleId: f.roleId, title: "清单", summary: "请求发送文件", subjectiveExperience: "",
+      occurredAtStart: at, occurredAtEnd: null, experienceDate: "2026-11-03", tags: {}, evidenceIds: [evidenceId], currentRound: 1, now: at });
+    const { service } = createService(f, [{ operations: [{
+      op: "update_event", eventId: event.eventId, expectedVersion: event.version, patch: { summary: "已完成发送文件", title: "清单交接" },
+    }] }]);
+    assert.equal((await service.runBatch(f.roleId)).status, "completed");
+    const updated = memory.getEvent(f.roleId, event.eventId);
+    assert.equal(updated.title, "清单交接");
+    assert.equal(updated.summary, event.summary);
+  } finally {
+    f.store.close();
+    fs.rmSync(f.root, { recursive: true, force: true });
   }
 });
 

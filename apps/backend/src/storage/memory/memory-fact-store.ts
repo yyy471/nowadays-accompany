@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { factTime, memoryDecisionSchema, type FactAuthority, type FactCandidate, type FactQuery,
   type MemoryDecision, type MemoryFactVersion } from "../../domain/memory-fact.js";
+import { outcomeEvidence } from "./memory-outcome-evidence.js";
 import { ExperienceReferenceStore } from "./experience-reference-store.js";
 
 const selection = `SELECT f.fact_version_id factVersionId, f.role_id roleId, f.subject_id subjectId, f.predicate,
@@ -52,6 +53,9 @@ export class MemoryFactStore {
       if (ref.scope.kind==="exchange" && (c.modality!=="reported" || c.subjectId==="player")) return;
       if (c.subjectId==="player" && c.modality==="fact" && ref.actorId!==c.subjectId) return;
     }
+    // 必须在替换旧版本之前拒绝无据的完成断言。计划与转述保留其原有模态。
+    if ((c.modality === "fact" || c.modality === "transient") &&
+        !outcomeEvidence(this.db, this.roleId, sources).allows(c.value, c.predicate)) return;
     const stable = this.db.prepare(`SELECT 1 FROM experience_participants p JOIN experience_references r USING(evidence_id)
       WHERE r.role_id=? AND p.participant_id=? AND p.evidence_id IN (SELECT value FROM json_each(?))`);
     const identify = (value: string) => stable.get(this.roleId, value, JSON.stringify(sources)) ? value :

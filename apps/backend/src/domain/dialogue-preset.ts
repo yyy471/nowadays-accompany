@@ -143,13 +143,19 @@ export function defaultGuardrailRulesConfig(): GuardrailRulesConfig {
   };
 }
 
-/** 根据启用的子守则开关拼装正文一致性约束。 */
+/** 按用途投影当前开启的守则。复核只检查已经发生的事实，不指挥下一句写法。 */
 export function selectGuardrailRules(
   rules: GuardrailRulesConfig = defaultGuardrailRulesConfig(),
-  scope: "scene" | "conversation" = "scene",
+  scope: "scene" | "conversation" | "verification" = "scene",
 ): string[] {
-  const scene = scope === "scene";
   const active: string[] = [];
+  if (scope === "verification") {
+    if (rules.spatialContinuity) active.push("检查空间、接触与物品移动的连续性。");
+    if (rules.antiOmniscience) active.push("按各人实际见闻核对信息来源，推测不能证明他人所想或已发生的结果。");
+    if (rules.attireAndStageBoundary) active.push("核对着装变化、当前阶段定位与权限边界。");
+    return active;
+  }
+  const scene = scope === "scene";
   if (scene && rules.spatialContinuity) active.push(CONSISTENCY_GUARDRAIL_RULES[0]!);
   if (rules.antiOmniscience) active.push(CONSISTENCY_GUARDRAIL_RULES[1]!);
   if (rules.antiRepetition) active.push(CONSISTENCY_GUARDRAIL_RULES[2]!);

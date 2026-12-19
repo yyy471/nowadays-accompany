@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { currentSceneFact, qualifiesEarlierFact } from "./dialogue-fact-classifier.js";
+import { currentSceneFact, describesExternalOperation, isPreliminaryAction, qualifiesEarlierFact, requiresIndependentEvidence, sharesDetail } from "./dialogue-fact-classifier.js";
 import { containsReportedSpeech, segmentMessage } from "./message-segments.js";
 
 // 目标的状态仍兼容 active/completed。step 只记最近一次有出处的变化，不把时间流逝当成事件。
@@ -49,7 +49,8 @@ function claimsAgreement(progress: string): boolean {
 }
 const advanced = /(?:已(?!经?(?:知|答应|应允|同意|拒绝|约好|决定|打算|承诺|提出|计划))|办妥|完成了|送达|收到了|落实|成功|兑现|履行)/u;
 const assent = /(?:我(?:答应|同意|来|去|负责|愿意|可以)|说定了|就这么办|交给我|(?:^|[“「『"\s，,。！!])(?:好[呀的吧啊]?|行[啊吧]?|可以|同意|没问题)(?=$|[，,。！!、”」』"]))/u;
-const intention = /(?:打算|准备|计划|想要|我会|我想|我将|等会|待会|回头|明天|以后再|先问问)/u;
+// “我将……”也可描述正在进行的处置动作。单靠这个字不改判意向，仍按下方行动依据核验。
+const explicitIntention = /(?:打算|准备|计划|想要|我会|我想|等会|待会|回头|明天|以后再|先问问)/u;
 const hearsay = /(?:听说|据说|转述|好像|大概|(?:说|写|回复|转发|原话)(?:过|了)?\s*[：:]|[他她人]说|转告|传闻)/u;
 const reversal = /(?:作废|撤回|取消|改口|改主意|算了|说错|不算数|改[成到为]|反悔|(?:^|[，,。！!？?我]|还是|决定|再也)不[^，,。！？!?\n]{1,12}了|别当真)/u;
 const onlyPlan = /(?:没(?!问题)|未[能做曾完]|并未|不[去做愿敢会想肯再]|拒绝|不会|不打算|要去|答应|约好|同意|愿意|承诺|保证|才会|将要|稍后|有空再|[吧吗么呢][。!?”」』]?$)/u;
@@ -92,19 +93,6 @@ function onStage(line: Line, offset: number): boolean {
   const mode = /[“「『"]/u.test(line.text) ? "story" : "chat";
   return segmentMessage(line.text, mode).some(s =>
     s.kind === "narration" && offset >= s.startOffset && offset < s.endOffset);
-}
-
-// 防止模型贴一小段真实但无关的原话，借此把旧事升级。这里仅检查文本关联，不推断语义。
-function sharesDetail(basis: string, description: string): boolean {
-  for (const m of basis.matchAll(/[\p{L}\d]{2,}/gu)) {
-    const token = m[0];
-    for (let i = 0; i < token.length - 1; i++) {
-      const pair = token.slice(i, i + 2);
-      if (!/^(?:已经|我们|你们|他们|大家|说好|答应|同意|可以|知道|这个|那件|事情|刚才|现在)$/u.test(pair) &&
-          description.includes(pair)) return true;
-    }
-  }
-  return false;
 }
 
 function preservesLimits(sentence: string, progress: string): boolean {
@@ -219,10 +207,15 @@ export function groundedGoal(
   const committed = claimsAgreement(progress);
   const result = status === "completed" || advanced.test(progress);
   const other = otherParty.test(progress);
-  const sensitive = context.checkProgress || committed || (other && result) || previous?.lastStep !== undefined ||
-    advanced.test(progress) || (result && /等|待|商量|打算|询问|准备|计划/u.test(previous?.progress ?? ""));
-  // 对没有给出 step 的旧格式，只在正文中能直接找到进度时恢复来源。
-  if (!step && !basis && !sensitive) return next;
+  // 旧格式的整份快照允许保留普通剧情状态。单项报完、承诺、代人履约及外部操作仍须有依据。
+  if (!step && !basis && !context.checkProgress && !committed && !previous?.lastStep && !advanced.test(progress)) {
+    if (!result) return next;
+    const topic = change.title + " " + progress;
+    const prior = previous?.progress ?? "";
+    if (replace && !otherParty.test(topic) && !requiresIndependentEvidence(topic) &&
+        !/等|待|商量|询问/u.test(prior) && ![prior, progress].some(isPreliminaryAction) &&
+        !context.lines.some(line => isPreliminaryAction(line.text))) return next;
+  }
   const proof = sourceFor(context.lines, basis || progress);
   if (!proof) return previous;
   const { line, sentence, offset } = proof;
@@ -239,7 +232,7 @@ export function groundedGoal(
   if (!committed && !result && (kind === "accepted" || kind === "started")) {
     if (/(?:提议|建议|征询)/u.test(progress) ||
         (/(?:[?？]|[吧吗么呢][。！？”」』]?$)/u.test(sentence) && !assent.test(sentence))) kind = "proposal";
-    else if (intention.test(sentence) && !assent.test(sentence)) kind = "intent";
+    else if (explicitIntention.test(sentence) && !assent.test(sentence)) kind = "intent";
   }
   if ((kind === "intent" || kind === "proposal") && (committed || result)) return previous;
   if (kind === "accepted" || kind === "started" || kind === "done" || kind === "confirmed" || committed || result) {
@@ -250,7 +243,9 @@ export function groundedGoal(
         !sharesDetail(sentence, progress + change.title) || !preservesLimits(sentence, progress))) return previous;
     const performed = result || kind === "done" || kind === "confirmed";
     if (performed || kind === "started") {
-      if (intention.test(sentence) || onlyPlan.test(sentence) || !sharesDetail(sentence, progress + change.title)) return previous;
+      if (isPreliminaryAction(sentence) || onlyPlan.test(sentence) || !sharesDetail(sentence, progress + change.title)) return previous;
+      // 这里仅有可见的原消息，工具回执与附件由各自的交付路径核验。
+      if (line.source !== "user" && describesExternalOperation([change.title, progress, sentence].join(" "))) return previous;
       if (line.source === "user" && !observed.test(sentence) &&
           !(kind === "started" && !performed && /正在|着手|开始/u.test(sentence))) return previous;
     }

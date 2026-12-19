@@ -171,7 +171,7 @@ function buildBatch(
   // 一轮能有多个事件，轮数只调节取样上限。缺少经历不能伪装成预算耗尽，反之亦然。
   const reserve = Math.max(history.required, count + 2 - material.recentRounds.length);
   const scope = [
-    ...(!material.receipts.length ? ["【外部执行凭据】本次送审没有已确认的工具回执，依赖外部执行结果的条件缺证。"] : []),
+    ...(!material.receipts.length ? ["【外部执行凭据】本次送审没有已确认的工具回执。若规则依赖外部执行，仍填 requiresReceipt=true、approved=false。戏内的动作与表态按原规则判定。"] : []),
     `【当前阶段】${material.fromStage.stageId}（${material.fromStage.title}）`,
     `【本次入阶段】消息序号 #${material.stageEnteredAfterSequence} 之后。现场锚 #${material.anchorSequence}，本批待审范围为 #${Math.max(material.stageEnteredAfterSequence, material.freshAfterSequence)} 之后至现场锚（含）。`,
   ];

@@ -537,8 +537,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         : frozenSceneState;
       const sceneGroups = resolvedPreset?.enabledBuiltinGroups;
       const dialogueRecallEnabled = directDialogue && !replyToolSource;
-      const checkFacts = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask &&
-        resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
+      // 预设只控制可选的事实提示。直聊目标既然要写入，仍须按原消息核对依据。
+      const verifyGoals = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask;
+      const checkFacts = verifyGoals && resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
       const storyClock = locationTracking && frozenSceneState?.timeAndScene.clockMode === "story";
       if (storyClock) audience.storyTime = frozenSceneState.timeAndScene.storyTime;
       const localDate = (iso: string) => Number.isFinite(Date.parse(iso))
@@ -1061,7 +1062,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
             initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
             sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
-            checkFacts: !!checkFacts, checkProgress, pendingMessages,
+            verifyGoals, checkProgress, pendingMessages,
           })(context);
         },
         taskDecision,

@@ -1,6 +1,7 @@
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
 import type { FactAuthority, MemoryDecision } from "../../domain/memory-fact.js";
+import { outcomeEvidence } from "../../storage/memory/memory-outcome-evidence.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import { ExperienceResolver } from "./experience-resolver.js";
 import { markLocalUsage } from "../../storage/core/pending-usage.js";
@@ -760,6 +761,9 @@ export class MemoryService {
       const grounded = evidence.sourceKind === "message"
         ? groundMessageClaim(claim, source, items.map(item => item.segment), context.roleName)
         : claim;
+      // 一条观察只受它自己引用的原件支持，不能借同一事件中别的消息升级为已履行。
+      if (grounded.kind === "observation" &&
+          !outcomeEvidence(this.store.getDatabase(), evidence.roleId, [evidence.evidenceId]).allows(grounded.text)) continue;
       // 多条不可靠的转述可能退回同一句原话，不能靠重复增加它的分量。
       if (grounded.kind === "user_quote" || grounded.kind === "shared_detail") {
         const key = JSON.stringify([grounded.evidenceId, grounded.kind, grounded.text, grounded.relatedEventId]);
@@ -927,12 +931,13 @@ export class MemoryService {
       }
       for (const operation of response.operations) {
         if (operation.op === "create_event") {
+          const fields = outcomeEvidence(db, roleId, operation.evidenceIds).fields(operation);
           this.store.createEvent({
             roleId,
             claims: this.resolveClaims(operation.claims, operation.evidenceIds, next, context),
-            title: operation.title,
-            summary: operation.summary,
-            subjectiveExperience: operation.subjectiveExperience ?? "",
+            title: fields.title ?? "待核实的进展",
+            summary: fields.summary ?? "已提及此事，现有依据不足以确认完成。",
+            subjectiveExperience: fields.subjectiveExperience ?? "",
             occurredAtStart: operation.occurredAtStart,
             occurredAtEnd: operation.occurredAtEnd ?? null,
             experienceDate: operation.experienceDate,
@@ -949,7 +954,7 @@ export class MemoryService {
             eventId: operation.eventId,
             expectedVersion: operation.expectedVersion,
             claims: this.resolveClaims(operation.claims, operation.addEvidenceIds ?? [], next, context),
-            patch: operation.patch,
+            patch: outcomeEvidence(db, roleId, operation.addEvidenceIds ?? [], [operation.eventId]).fields(operation.patch),
             addEvidenceIds: operation.addEvidenceIds ?? [],
             currentRound: this.store.getCurrentRound(roleId),
             now: this.now().toISOString(),
@@ -965,6 +970,9 @@ export class MemoryService {
           continue;
         }
         if (operation.op === "refine_event") {
+          const proof = outcomeEvidence(db, roleId, [], operation.events.map(event => event.eventId));
+          // 不用无据的浓缩结论替换仍可检索的原经历。
+          if (!proof.allows(operation.summary, operation.topic)) continue;
           this.store.refineEvent({
             roleId,
             events: operation.events,

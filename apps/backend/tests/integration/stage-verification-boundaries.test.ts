@@ -14,7 +14,7 @@ interface Evidence {
 }
 
 function setup(t: TestContext, transitions: StageTransitionRule[], options: {
-  review: (lines: Evidence, index: number) => Promise<{ ruleId: string; evidenceSequences: number[]; background?: number[] } | null>;
+  review: (lines: Evidence, index: number, signal: AbortSignal | undefined) => Promise<{ ruleId: string; evidenceSequences: number[]; background?: number[] } | null>;
   reply?: (index: number) => string;
   next?: StageTransitionRule[];
 }) {
@@ -30,7 +30,7 @@ function setup(t: TestContext, transitions: StageTransitionRule[], options: {
         const decision = await options.review({
           user: find(/^#(\d+) 用户：/gmu), actor: find(/^#(\d+) 角色：/gmu),
           later: find(/^#(\d+) 用户\[待答\]：/gmu),
-        }, reviews.push(prompt));
+        }, reviews.push(prompt), request.signal);
         const proof = decision && scriptedProof(prompt, decision.evidenceSequences, decision.ruleId);
         if (proof && decision?.background?.length) {
           const all = proof.events.flatMap(e => e.evidence);
@@ -79,6 +79,25 @@ function setup(t: TestContext, transitions: StageTransitionRule[], options: {
 const propose = (index: number, to = "second") =>
   '[[nd:scene]]' + JSON.stringify({ stageProposal: { to, evidence: "建议切换" + index } }) + '[[/nd:scene]]';
 
+test("复核按预设只携带证据核对项，写作守则不参与判定，停用后不再注入", async t => {
+  const f = setup(t, [{ toStageId: "second", trigger: "用户封存原稿。" }], {
+    review: async () => null, reply: index => "“我等着。”" + propose(index),
+  });
+  await f.say("我要封存原稿。");
+  const active = f.reviews.at(-1)!;
+  assert.match(active, /当前启用的守则.*空间.*见闻.*着装/su);
+  assert.doesNotMatch(active, /鲜活表达|情绪内驱|口吻保持|推进感|动作节拍/u);
+  f.app.services.roles.saveRoleDialoguePreset(f.roleId, { guardrailRules: { antiOmniscience: false } });
+  await f.say("原稿还要再看看。");
+  assert.doesNotMatch(f.reviews.at(-1)!, /实际见闻/u);
+  assert.match(f.reviews.at(-1)!, /空间.*着装/su);
+  f.app.services.roles.saveRoleDialoguePreset(f.roleId, { guardrailsEnabled: false });
+  await f.say("等我封好原稿。");
+  assert.equal(f.reviews.length, 3);
+  assert.doesNotMatch(f.reviews.at(-1)!, /当前启用的守则/u);
+  assert.match(f.reviews.at(-1)!, /没有已确认的工具回执/u);
+});
+
 test("强行批准不能把问句、转述、跳时、条件或角色编造的主角行动变成事实", async t => {
   const f = setup(t, [{ toStageId: "second", trigger: "用户封存原稿。", exclude: "旁人代办。" }], {
     // 代说消息也被引用，但只能作背景；它不能补足任何一项用户正证。
@@ -98,6 +117,52 @@ test("强行批准不能把问句、转述、跳时、条件或角色编造的�
   assert.equal(traces[0].finalDecision, "insufficient");
   assert.doesNotMatch(JSON.stringify(traces), /原稿|建议切换|听说/u);
 });
+
+for (const retract of [false, true]) {
+  test("接话时只取消已过期的复核请求并在本轮重判 " + (retract ? "撤回" : "继续"), { timeout: 12_000 }, async t => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    let abortReason: unknown;
+    const f = setup(t, [{ toStageId: "second", trigger: "用户封存原稿。" }], {
+      review: async ({ user, later }, index, signal) => {
+        if (index === 1) {
+          signal!.addEventListener("abort", () => { abortReason = signal!.reason; release.resolve(); }, { once: true });
+          entered.resolve();
+          await release.promise;
+        }
+        if (index > 1 && !later.length) return null;
+        return { ruleId: "rule-1", evidenceSequences: user };
+      },
+    });
+    f.send("我已经封存了原稿。");
+    await entered.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const first = f.app.conversation.getWindowSceneState(f.roleId, f.windowId).lastMessageId!;
+    // 即使供应商一直没有回复，也应让新材料在同一准备窗口内进入重判。
+    const fallback = setTimeout(() => release.resolve(), 3000);
+    try {
+      const stage = await f.say(retract ? "刚才我没封存原稿。" : "接下来呢？");
+      assert.equal(abortReason, "EVIDENCE_CHANGED");
+      const expected = retract ? "initial" : "second";
+      assert.equal(stage, expected);
+      const traces = f.diagnostics();
+      assert.equal(traces[0].abortReason, "EVIDENCE_CHANGED");
+      assert.equal(traces[0].finalDecision, "retry");
+      assert.equal(traces[1].anchorMessageId, first);
+      assert.ok(traces[1].evidenceVersion > traces[0].evidenceVersion);
+      assert.match(f.reviews[1]!, /用户\[待答\]/u);
+      const last = f.app.conversation.getWindowSceneState(f.roleId, f.windowId).lastMessageId!;
+      f.app.roleAccess.withStore(f.roleId, ({ business }) => {
+        const ledger = new SceneLedgerStore(business.db, f.roleId);
+        assert.equal(ledger.getMessageSnapshot(first)?.replyStageId, "initial");
+        assert.equal(ledger.getMessageSnapshot(last)?.replyStageId, expected);
+      });
+    } finally {
+      clearTimeout(fallback);
+      release.resolve();
+    }
+  });
+}
 
 test("正文交付后明确提名抢占仍在途的普通补判，旧判断不得落地", { timeout: 12000 }, async t => {
   const entered = deferred<void>(), release = deferred<void>(), nominated = deferred<void>();
