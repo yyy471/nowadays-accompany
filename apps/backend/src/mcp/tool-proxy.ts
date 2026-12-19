@@ -7,7 +7,8 @@ import { z } from "zod";
 import type { EngineeringToolHost, EngineeringToolJob as Job } from "../application/conversation/engineering-tool-host.js";
 import { runSkillScriptProcess } from "../skills/script-runner.js";
 import { AppError } from "../domain/errors.js";
-import { isManagedBrowserResource, isManagedPiResource, mcpConfigSchema } from "../domain/resource.js";
+import { isManagedBrowserResource, isManagedPiResource, isRemoteMcpConfig, mcpConfigSchema } from "../domain/resource.js";
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import { readJsonBody } from "../infra/http-input.js";
 import { SkillLibrary } from "../skills/skill-library.js";
 import { McpToolClient, type McpToolInfo } from "./client.js";
@@ -23,7 +24,7 @@ const callSchema = z.object({ callId, name: z.string(), arguments: z.record(z.st
 const readSkill = z.object({ callId, id: z.string(), path: z.string().min(1).default("SKILL.md") }).strict();
 const runSkill = z.object({ callId, id: z.string(), path: z.string().min(1), args: z.array(z.string()).max(100).default([]) }).strict();
 
-// 以 stdio 握手身份和原始能力名判定；角色可编辑的资源显示名称不参与授权。
+// 以 MCP 握手身份（stdio 或 Streamable HTTP）和原始能力名判定；角色可编辑的资源显示名称不参与授权。
 function external(client: McpToolClient) {
   return !!client.serverName && !["nowadays-pi", "nowadays-browser", "nowadays-local-tools", "admin-tools", "nowadays-desktop-takeover"].includes(client.serverName.toLowerCase());
 }
@@ -42,7 +43,7 @@ export class PiJobTools implements LeasedTools {
   private readonly skills = new Map<string, Skill>();
   private readonly resources: string[] = [];
   private catalog?: Promise<Map<string, ExternalTool>>;
-  constructor(private host: EngineeringToolHost, private appRoot: string, private job: Job) {
+  constructor(private host: EngineeringToolHost, private appRoot: string, private job: Job, private outbound?: OutboundNetwork) {
     const resources = host.resourcesFor(job);
     for (const resource of resources) {
       const { resourceId } = resource;
@@ -80,24 +81,34 @@ export class PiJobTools implements LeasedTools {
     const { roleId, taskId } = this.job;
     return this.host.taskOpen(roleId, taskId);
   }
-  private async connect(resourceId: string) {
+  private async connect(resourceId: string, signal?: AbortSignal) {
     const config = this.config(resourceId);
     const privateValues = mcpPrivateValues(config);
+    if (isRemoteMcpConfig(config)) {
+      const client = await McpToolClient.connect(config, {
+        ...(this.outbound && { outbound: this.outbound }),
+        ...(signal && { signal }),
+      });
+      return { client, privateValues };
+    }
     this.checkWorkspace();
-    const client = await McpToolClient.connect({ ...config, env: { ...config.env, NOWADAYS_WORKSPACE: this.job.cwd } }, { cwd: this.job.cwd, isolatedEnv: true });
+    const client = await McpToolClient.connect(
+      { ...config, env: { ...config.env, NOWADAYS_WORKSPACE: this.job.cwd } },
+      { cwd: this.job.cwd, isolatedEnv: true, ...(signal && { signal }) },
+    );
     return { client, privateValues };
   }
-  private async discover(check: () => void) {
+  private async discover(check: () => void, signal?: AbortSignal) {
     const catalog = new Map<string, ExternalTool>();
     for (const resourceId of this.resources) {
       check();
       let client;
       try {
-        const connection = await this.connect(resourceId);
+        const connection = await this.connect(resourceId, signal);
         client = connection.client;
         check();
         if (!external(client)) continue;
-        for (const { original, ...spec } of await discoverMcpTools(client, resourceId, this.host.getResource(resourceId).name)) {
+        for (const { original, ...spec } of await discoverMcpTools(client, resourceId, this.host.getResource(resourceId).name, signal ? { signal } : undefined)) {
           if (!permitted(original) || containsPrivate(original, connection.privateValues) || containsPrivate(spec, connection.privateValues)) continue;
           if (catalog.has(spec.name)) throw new AppError(409, "TOOL_NAME_CONFLICT", "工具协议名称重复，已阻止派发");
           catalog.set(spec.name, { resourceId, original, spec });
@@ -111,7 +122,7 @@ export class PiJobTools implements LeasedTools {
     return catalog;
   }
 
-  async handle(route: string, body: unknown, check: () => void, onDispatch: () => void) {
+  async handle(route: string, body: unknown, check: () => void, onDispatch: () => void, signal?: AbortSignal) {
     check();
     if (this.job.purpose === "review") throw unavailable();
     if (route === "skill/read" || route === "skill/run") {
@@ -141,7 +152,7 @@ export class PiJobTools implements LeasedTools {
         });
       } catch { check(); throw unavailable(); }
     }
-    const catalog = await (this.catalog ??= this.discover(check));
+    const catalog = await (this.catalog ??= this.discover(check, signal));
     check();
     if (route === "list") return { tools: Array.from(catalog.values(), tool => tool.spec) };
     const parsed = callSchema.safeParse(body);
@@ -150,7 +161,7 @@ export class PiJobTools implements LeasedTools {
     const tool = catalog.get(name);
     if (!tool) throw unavailable();
     return this.host.record(this.job, name, args, parsed.data.callId, check, onDispatch, async start => {
-      const { client, privateValues } = await this.connect(tool.resourceId);
+      const { client, privateValues } = await this.connect(tool.resourceId, signal);
       try {
         if (!external(client) || !permitted(tool.original)) throw unavailable();
         const response = await invokeMcpTool(client, tool.original, args, start);
@@ -165,8 +176,8 @@ export class PiJobTools implements LeasedTools {
 
 export class PiToolProxy {
   private pending = new Set<Promise<unknown>>();
-  constructor(private readonly leases: ToolLeaseReader, private host: EngineeringToolHost, private appRoot: string) {}
-  forJob(job: Job) { return new PiJobTools(this.host, this.appRoot, job); }
+  constructor(private readonly leases: ToolLeaseReader, private host: EngineeringToolHost, private appRoot: string, private outbound?: OutboundNetwork) {}
+  forJob(job: Job) { return new PiJobTools(this.host, this.appRoot, job, this.outbound); }
   async forward(request: IncomingMessage, route: string) {
     const { tools, signal } = this.leases.resolveTool(request);
     if (!tools) throw unavailable();
@@ -184,7 +195,7 @@ export class PiToolProxy {
         if (!tools.taskOpen()) throw revokedLease();
         this.leases.resolveTool(request);
       };
-      const pending = tools.handle(route, body, check, detach).finally(() => this.pending.delete(pending));
+      const pending = tools.handle(route, body, check, detach, signal).finally(() => this.pending.delete(pending));
       this.pending.add(pending);
       return await Promise.race([pending, revoked]);
     } finally { detach(); }

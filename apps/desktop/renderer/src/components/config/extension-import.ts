@@ -1,17 +1,65 @@
 import { ApiError } from '../../api';
 import { T10, T11 } from './config-texts';
 
-export interface McpDraft {
-  name: string;
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-  description: string;
-}
+export type McpTransport = 'stdio' | 'streamable-http';
+
+export type McpDraft =
+  | {
+      transport: 'stdio';
+      name: string;
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+      description: string;
+    }
+  | {
+      transport: 'streamable-http';
+      name: string;
+      url: string;
+      headers: Record<string, string>;
+      description: string;
+    };
 
 export const COMMAND_MCP_RISK = '高风险：以当前用户权限执行本机命令，可访问工作空间外的文件';
 
+const HTTP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HTTP_HEADER_VALUE_FORBIDDEN = /[\r\n\0]/;
+const RESERVED_MCP_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'accept',
+  'content-type',
+  'mcp-session-id',
+  'mcp-protocol-version',
+]);
+const SENSITIVE_QUERY_NAME = /(?:key|token|secret|password|passwd|pwd|auth|bearer|cookie|credential|private)/i;
+
+export function isRemoteMcpConfig(config: Record<string, unknown>): boolean {
+  return config.transport === 'streamable-http' && typeof config.url === 'string';
+}
+
+export function isValidRemoteMcpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2000) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && parsed.username === '' && parsed.password === '' && parsed.hash === ''
+      && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function isCommandMcp(config: Record<string, unknown>): boolean {
+  if (isRemoteMcpConfig(config)) return false;
   const command = typeof config.command === 'string' ? config.command.replace(/^['"]|['"]$/g, '') : '';
   const args = Array.isArray(config.args) && config.args.every(arg => typeof arg === 'string') ? config.args as string[] : [];
   const leaf = command.split(/[\\/]/).at(-1)?.toLowerCase();
@@ -35,7 +83,26 @@ export function parseExtensionEnv(value: string): Record<string, string> | null 
   return null;
 }
 
-export type ExtensionField = 'name' | 'command' | 'env' | 'source';
+export function parseExtensionHeaders(value: string): Record<string, string> | null {
+  const parsed = parseExtensionEnv(value);
+  if (!parsed) return null;
+  const entries = Object.entries(parsed);
+  if (entries.length > 64) return null;
+  const seen = new Set<string>();
+  const normalized: Record<string, string> = {};
+  for (const [rawKey, item] of entries) {
+    const key = rawKey.trim();
+    if (!key || key.length > 200 || !HTTP_HEADER_NAME.test(key)) return null;
+    if (item.length > 4000 || HTTP_HEADER_VALUE_FORBIDDEN.test(item)) return null;
+    const lower = key.toLowerCase();
+    if (RESERVED_MCP_HEADERS.has(lower) || seen.has(lower)) return null;
+    seen.add(lower);
+    normalized[key] = item;
+  }
+  return normalized;
+}
+
+export type ExtensionField = 'name' | 'command' | 'env' | 'url' | 'headers' | 'source';
 export interface ExtensionIssue {
   field: ExtensionField;
   /** 纸笺分组：首错不在当前分组时展开完整表单。 */
@@ -43,14 +110,52 @@ export interface ExtensionIssue {
   message: string;
 }
 
-/** DL-205：MCP / Skill 新建与编辑共用的就地字段校验，返回顺序即首错聚焦顺序。 */
-export function extensionIssues(input: { kind: 'mcp' | 'skill'; name: string; command: string; env: string; source: string; nameRequired?: boolean }): ExtensionIssue[] {
+function sameOrigin(a: string, b: string): boolean {
+  try { return new URL(a.trim()).origin === new URL(b.trim()).origin; } catch { return false; }
+}
+
+function hasRedactedQuery(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (SENSITIVE_QUERY_NAME.test(key) && value === '***') return true;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+/** DL-205 / DL-274：MCP / Skill 新建与编辑共用的就地字段校验，返回顺序即首错聚焦顺序。 */
+export function extensionIssues(input: {
+  kind: 'mcp' | 'skill';
+  transport?: McpTransport;
+  name: string;
+  command?: string;
+  env?: string;
+  url?: string;
+  savedUrl?: string;
+  headers?: string;
+  source: string;
+  nameRequired?: boolean;
+}): ExtensionIssue[] {
   const issues: ExtensionIssue[] = [];
   // 扫描导入的 Skill 名称取自所选目录的 SKILL.md，导入入口没有名称输入；保存已有 Skill 仍用默认的必填校验。
   if (input.nameRequired !== false && !input.name.trim()) issues.push({ field: 'name', group: '名称', message: T10.name });
   if (input.kind === 'mcp') {
-    if (!input.command.trim()) issues.push({ field: 'command', group: '配置来源', message: T10.command });
-    if (!parseExtensionEnv(input.env)) issues.push({ field: 'env', group: '环境变量', message: T11 });
+    if (input.transport === 'streamable-http') {
+      const url = (input.url ?? '').trim();
+      const siteChanged = Boolean(input.savedUrl && url && isValidRemoteMcpUrl(url) && !sameOrigin(input.savedUrl, url));
+      if (!url) issues.push({ field: 'url', group: '服务地址', message: T10.url });
+      else if (!isValidRemoteMcpUrl(url)) issues.push({ field: 'url', group: '服务地址', message: '请填写有效的 http:// 或 https:// 地址，且不要包含账号密码。' });
+      else if (siteChanged && hasRedactedQuery(url)) issues.push({ field: 'url', group: '服务地址', message: '服务地址已更换，请重新填写地址中的密钥。' });
+      const parsedHeaders = parseExtensionHeaders(input.headers ?? '{}');
+      if (!parsedHeaders) issues.push({ field: 'headers', group: '请求头', message: '需要 JSON 对象，请求头名称合法、不使用协议保留头且不重名，值为不含换行的字符串' });
+      else if (siteChanged && Object.values(parsedHeaders).some(value => value === '***')) {
+        issues.push({ field: 'headers', group: '请求头', message: '服务地址已更换，请重新填写请求头中的密钥或移除占位符 ***。' });
+      }
+    } else {
+      if (!(input.command ?? '').trim()) issues.push({ field: 'command', group: '配置来源', message: T10.command });
+      if (!parseExtensionEnv(input.env ?? '')) issues.push({ field: 'env', group: '环境变量', message: T11 });
+    }
   } else if (!input.source.trim()) {
     issues.push({ field: 'source', group: '来源目录', message: T10.source });
   }
@@ -65,16 +170,54 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isRemoteType(value: unknown): boolean {
+  return value === 'http' || value === 'streamable-http' || value === 'streamableHttp';
+}
+
 export function parseMcpImport(raw: string): McpDraft[] {
   let data: unknown;
   try { data = JSON.parse(raw); } catch { throw new Error('请粘贴完整的 MCP JSON 配置。'); }
-  if (!record(data)) throw new Error('需要包含 mcpServers 或 command 的配置对象。');
-  const servers = 'mcpServers' in data ? data.mcpServers : { [String(data.name ?? '本地工具')]: data };
+  if (!record(data)) throw new Error('需要包含 mcpServers、command 或 url 的配置对象。');
+  const defaultName = 'url' in data ? '远程工具' : '本地工具';
+  const servers = 'mcpServers' in data ? data.mcpServers : { [String(data.name ?? defaultName)]: data };
   if (!record(servers) || !Object.keys(servers).length) throw new Error('配置中没有找到 MCP 服务。');
   return Object.entries(servers).map(([name, config]) => {
     if (!record(config)) throw new Error(`${name} 的服务配置无效。`);
-    if ('url' in config || (config.type && config.type !== 'stdio')) throw new Error(`${name} 使用远程连接，当前支持本地 stdio 服务。`);
-    const unsupported = Object.keys(config).filter(key => !['type','name','description','command','args','env'].includes(key));
+    const kind = config.transport ?? config.type;
+    if (kind === 'sse') {
+      throw new Error(`${name} 使用已废弃的旧 SSE 传输，当前仅支持标准 Streamable HTTP 远程 MCP。`);
+    }
+    const remote = 'url' in config || isRemoteType(kind);
+    if (remote) {
+      if (kind !== undefined && !isRemoteType(kind)) {
+        throw new Error(`${name} 的远程连接类型 ${String(kind)} 暂不支持，仅支持标准 Streamable HTTP。`);
+      }
+      if ('command' in config || 'args' in config || 'env' in config) {
+        throw new Error(`${name} 不能同时包含本地命令与远程地址配置。`);
+      }
+      const unsupported = Object.keys(config).filter(key => !['type', 'transport', 'name', 'description', 'url', 'headers'].includes(key));
+      if (unsupported.length) throw new Error(`${name} 含暂不支持的字段：${unsupported.join('、')}。`);
+      if (typeof config.url !== 'string' || !isValidRemoteMcpUrl(config.url)) {
+        throw new Error(`${name} 的远程地址 url 无效，请提供不含账号密码的 http:// 或 https:// 地址。`);
+      }
+      const rawHeaders = config.headers === undefined ? {} : config.headers;
+      if (!record(rawHeaders) || !Object.values(rawHeaders).every(value => typeof value === 'string')) {
+        throw new Error(`${name} 的 headers 应是键值均为文本的对象。`);
+      }
+      const headers = parseExtensionHeaders(JSON.stringify(rawHeaders));
+      if (!headers) throw new Error(`${name} 的 headers 包含非法请求头名称或重复键。`);
+      return {
+        transport: 'streamable-http' as const,
+        name,
+        url: config.url.trim(),
+        headers,
+        description: typeof config.description === 'string' ? config.description : '',
+      };
+    }
+    if (kind !== undefined && kind !== 'stdio') {
+      throw new Error(`${name} 的连接类型 ${String(kind)} 暂不支持。`);
+    }
+    const unsupported = Object.keys(config).filter(key => !['type', 'transport', 'name', 'description', 'command', 'args', 'env'].includes(key));
     if (unsupported.length) throw new Error(`${name} 含暂不支持的字段：${unsupported.join('、')}。`);
     if (typeof config.command !== 'string' || !config.command.trim()) throw new Error(`${name} 缺少启动命令 command。`);
     if (config.command.trim().toLowerCase() === 'nowadays-browser') throw new Error('角色浏览器已由应用管理，请在 MCP 目录中选择它。');
@@ -82,7 +225,14 @@ export function parseMcpImport(raw: string): McpDraft[] {
     const env = config.env === undefined ? {} : config.env;
     if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')) throw new Error(`${name} 的 args 应是字符串数组。`);
     if (!record(env) || !Object.values(env).every(value => typeof value === 'string')) throw new Error(`${name} 的 env 应是键值均为文本的对象。`);
-    return { name, command: config.command.trim(), args, env: env as Record<string,string>, description: typeof config.description === 'string' ? config.description : '' };
+    return {
+      transport: 'stdio' as const,
+      name,
+      command: config.command.trim(),
+      args,
+      env: env as Record<string, string>,
+      description: typeof config.description === 'string' ? config.description : '',
+    };
   });
 }
 
@@ -90,11 +240,19 @@ export function personalArgument(value: string) {
   return /(?:[A-Za-z]:[\\/]|^[/~]|<[^>]+>|\$\{[^}]+\}|your[_-]|path[/\\]to[/\\])/i.test(value);
 }
 
-export function mcpSummary(server: string, command: string, args: string[], env: Record<string,string> | null) {
+export function mcpSummary(server: string, command: string, args: string[], env: Record<string, string> | null) {
   const leaf = command.trim().replace(/^["']|["']$/g, '').split(/[\\/]/).at(-1) ?? '';
   const safeName = /^[\p{L}\p{N}_.+-]+(?: [\p{L}\p{N}_.+-]+)*$/u.test(leaf) ? leaf : '本地命令';
   const missing = Object.entries(env ?? {}).filter(([, value]) => !value.trim() || /<[^>]+>|\$\{[^}]+\}|your[_-]/i.test(value)).map(([key]) => key);
   return [server, safeName, `${args.length} 个参数`, ...(missing.length ? ['待补 ' + missing.join('、')] : [])].join(' · ');
+}
+
+export function remoteMcpSummary(server: string, url: string, headers: Record<string, string> | null) {
+  let host = '远程地址';
+  try { host = new URL(url.trim()).host || host; } catch { /* 保持兜底标签 */ }
+  const entries = Object.entries(headers ?? {});
+  const missing = entries.filter(([, value]) => !value.trim() || /<[^>]+>|\$\{[^}]+\}|your[_-]/i.test(value)).map(([key]) => key);
+  return [server, '远程 MCP', host, `${entries.length} 个请求头`, ...(missing.length ? ['待补 ' + missing.join('、')] : [])].join(' · ');
 }
 
 export function skillIssue(reason: unknown) {

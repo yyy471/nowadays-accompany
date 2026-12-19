@@ -72,6 +72,10 @@ export class NetworkProxySettingsService {
     this.network.setSettings(this.read());
   }
 
+  get outbound(): OutboundNetwork {
+    return this.network;
+  }
+
   async get(): Promise<NetworkProxySettingsView> {
     const settings = this.read();
     const route = await this.network.routeFor(this.probeUrl);

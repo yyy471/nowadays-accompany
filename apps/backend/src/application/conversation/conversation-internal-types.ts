@@ -1,4 +1,5 @@
 import type http from "node:http";
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import type { StreamCursor } from "../../domain/conversation-stream.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { AdminToolServices } from "../role/admin-services.js";
@@ -207,6 +208,7 @@ export interface ConversationContext {
   readonly isResourceUnderMaintenance: ((resourceId: string) => boolean) | null;
   readonly hasExternalWork: (roleId: string) => boolean;
   readonly adminServices: AdminToolServices | null;
+  readonly outbound?: OutboundNetwork;
   readonly onModelCallFinished: ((event: TokenUsageCallEvent) => void) | undefined;
   readonly onFeedChange?: ((topic: FeedTopic, roleId: string) => void) | undefined;
   readonly foregroundGuards: ForegroundGuards;

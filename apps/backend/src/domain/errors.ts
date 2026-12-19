@@ -218,11 +218,11 @@ export class ResourceCredentialConflictError extends AppError {
  * 旧密钥或旧引用会被发送到新服务，必须由用户重新确认。
  */
 export class ResourceCredentialStaleError extends AppError {
-  constructor(detail: { from: string; to: string }) {
+  constructor(detail: { from: string; to: string }, message?: string) {
     super(
       400,
       "RESOURCE_CREDENTIAL_STALE",
-      "服务地址已更换，请重新确认凭据：填写新密钥，或把 credentialRef 换成新的引用",
+      message ?? "服务地址已更换，请重新确认凭据：填写新密钥，或把 credentialRef 换成新的引用",
       detail,
     );
   }

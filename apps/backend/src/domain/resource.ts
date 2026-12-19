@@ -102,8 +102,86 @@ export const modelBaseConfigSchema = z
 
 export const modelConfigSchema = modelBaseConfigSchema;
 
-export const mcpConfigSchema = z
+export function isRemoteMcpUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return false;
+  }
+  if (url.username !== "" || url.password !== "") {
+    return false;
+  }
+  if (url.hash !== "") {
+    return false;
+  }
+  return url.hostname.length > 0;
+}
+
+/** 远程 MCP 地址仅允许 http/https（含本机与局域网），禁止内嵌账号密码与片段（DL-274）。 */
+export const remoteMcpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2000)
+  .refine(isRemoteMcpUrl, {
+    message: "url 必须是 http/https 地址，且不能包含账号密码或片段",
+  });
+
+const httpHeaderName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const httpHeaderValueForbidden = /[\r\n\0]/;
+/** 禁止用户通过自定义请求头覆盖传输层或 MCP 协议保留头（M-1）。 */
+const reservedMcpHeaders = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "upgrade",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "accept",
+  "content-type",
+  "mcp-session-id",
+  "mcp-protocol-version",
+]);
+
+export const mcpHeadersSchema = z
+  .record(z.string(), z.string().max(4000))
+  .superRefine((headers, ctx) => {
+    const entries = Object.entries(headers);
+    if (entries.length > 64) {
+      ctx.addIssue({ code: "custom", message: "请求头数量不能超过 64 项" });
+      return;
+    }
+    const seen = new Set<string>();
+    for (const [rawKey, value] of entries) {
+      const key = rawKey.trim();
+      if (!key || key.length > 200 || !httpHeaderName.test(key)) {
+        ctx.addIssue({ code: "custom", path: [rawKey], message: `请求头名称 ${rawKey} 无效` });
+      }
+      if (httpHeaderValueForbidden.test(value)) {
+        ctx.addIssue({ code: "custom", path: [rawKey], message: `请求头 ${rawKey} 包含非法控制字符` });
+      }
+      const lower = key.toLowerCase();
+      if (reservedMcpHeaders.has(lower)) {
+        ctx.addIssue({ code: "custom", path: [rawKey], message: `请求头 ${rawKey} 由协议保留，不能手动指定` });
+      }
+      if (seen.has(lower)) {
+        ctx.addIssue({ code: "custom", path: [rawKey], message: `请求头 ${rawKey} 存在忽略大小写的重复键` });
+      }
+      seen.add(lower);
+    }
+  })
+  .transform((headers) => Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.trim(), value])));
+
+export const stdioMcpConfigSchema = z
   .object({
+    transport: z.literal("stdio").optional(),
     command: z.string().min(1).max(2000),
     description: z.string().max(2000).optional(),
     args: z.array(z.string().max(2000)).max(200),
@@ -113,6 +191,31 @@ export const mcpConfigSchema = z
   .refine(({ command, args, env }) => command.trim().toLowerCase() !== managedBrowserCommand ||
     (command === managedBrowserCommand && !args.length && !Object.keys(env).length),
     { message: "角色浏览器由应用管理，不能配置启动参数或环境变量" });
+
+export const remoteMcpConfigSchema = z
+  .object({
+    transport: z.literal("streamable-http"),
+    url: remoteMcpUrlSchema,
+    description: z.string().max(2000).optional(),
+    headers: mcpHeadersSchema.optional().default({}),
+  })
+  .strict();
+
+export const mcpConfigSchema = z.union([stdioMcpConfigSchema, remoteMcpConfigSchema]);
+export type StdioMcpConfig = z.infer<typeof stdioMcpConfigSchema>;
+export type RemoteMcpConfig = z.infer<typeof remoteMcpConfigSchema>;
+export type McpConfig = z.infer<typeof mcpConfigSchema>;
+
+export function isRemoteMcpConfig(config: unknown): config is RemoteMcpConfig {
+  return !!config && typeof config === "object" && !Array.isArray(config) &&
+    (config as { transport?: unknown }).transport === "streamable-http" &&
+    typeof (config as { url?: unknown }).url === "string";
+}
+
+export function isStdioMcpConfig(config: unknown): config is StdioMcpConfig {
+  return !!config && typeof config === "object" && !Array.isArray(config) &&
+    typeof (config as { command?: unknown }).command === "string";
+}
 
 export const skillConfigSchema = z
   .object({

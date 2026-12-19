@@ -61,7 +61,7 @@ export async function manageSettings(input: AdminToolServices, args: unknown, si
       const saved = input.resources.get(resource());
       if (saved.kind !== "mcp" || !saved.enabled || isManagedPiResource(saved))
         throw new AppError(409, "MCP_UNAVAILABLE", "请选择启用的普通 MCP");
-      const probe = await probeMcp(mcpConfigSchema.parse(saved.config));
+      const probe = await probeMcp(mcpConfigSchema.parse(saved.config), input.proxy?.outbound, signal);
       return { ok: true, resourceId, toolCount: probe.tools.length, tools: probe.tools.map(t => t.name) };
     }
     case "skill_discover": return input.resources.discoverSkills(z.string().min(1).parse(config?.sourcePath));

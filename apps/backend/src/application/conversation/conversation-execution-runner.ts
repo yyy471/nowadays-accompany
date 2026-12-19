@@ -107,7 +107,7 @@ interface ExecutionDeps extends Pick<ConversationContext,
   | "state" | "roleAccess" | "appStore" | "appRoot" | "now" | "timeZone"
   | "activity" | "autonomy" | "exchanges" | "memory" | "memoryRuntime" | "stageVerifier" | "sceneExtraction"
   | "bindings" | "modelFactory" | "createTurnEngine" | "prompt" | "tokenCountCache" | "windowCycle"
-  | "adminServices" | "attachments" | "autoScenes" | "segmentAnnotation" | "batchDelivery" | "batchDelayMs"
+  | "adminServices" | "outbound" | "attachments" | "autoScenes" | "segmentAnnotation" | "batchDelivery" | "batchDelayMs"
   | "maxToolRounds" | "toolForegroundWaitMs" | "hasExternalWork" | "onFeedChange" | "onModelCallFinished"
   | "schedule" | "queueSegmentAnnotation" | "scheduleWindowCompaction"> {
   readonly scheduler: Pick<ConversationContext["scheduler"],
@@ -440,6 +440,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ...(this.ctx.adminServices === null
               ? {}
               : { admin: this.ctx.adminServices }),
+            ...(this.ctx.outbound ? { outbound: this.ctx.outbound } : {}),
           });
         },
         recall: directDialogue && replyChannel === "scene" && recallNeedsClock(pendingMessages)

@@ -1,15 +1,49 @@
 import { createHash } from "node:crypto";
 import { AppError } from "../domain/errors.js";
+import { isRemoteMcpConfig } from "../domain/resource.js";
 import type { McpServerConfig, McpToolClient, McpToolInfo } from "./client.js";
 
 // 工程代理与普通 MCP 工具共用启动凭据识别规则，防止工具在结果里回显。
 const sensitiveName = /(?:key|token|secret|password|passwd|pwd|auth|bearer|cookie|credential|private)/i;
 const publicOption = /^--(?:max-tokens|token-limit|tokens|auth-mode|sort-key)$/i;
+const authPrefix = /^(?:Bearer|Basic|Token|ApiKey)\s+(.+)$/i;
 function credentialValue(value: string | undefined): value is string {
   return !!value && value.trim().length >= 6 && !/^(?:true|false|none|null|off|on|enabled|disabled|default)$/i.test(value.trim());
 }
 
+export function isSensitiveMcpParamName(name: string): boolean {
+  return sensitiveName.test(name);
+}
+
 export function mcpPrivateValues(config: McpServerConfig): string[] {
+  if (isRemoteMcpConfig(config)) {
+    const values = new Set<string>();
+    const add = (raw: string | undefined) => {
+      const value = raw?.trim();
+      if (!credentialValue(value)) return;
+      values.add(raw!);
+      if (value !== raw) values.add(value);
+    };
+    for (const [key, raw] of Object.entries(config.headers)) {
+      if (!sensitiveName.test(key)) continue;
+      add(raw);
+      const stripped = authPrefix.exec(raw.trim())?.[1]?.trim();
+      add(stripped);
+      if (key.toLowerCase() === "cookie") {
+        for (const pair of raw.split(";")) {
+          const eq = pair.indexOf("=");
+          if (eq >= 0) add(pair.slice(eq + 1));
+        }
+      }
+    }
+    try {
+      const parsed = new URL(config.url);
+      for (const [key, value] of parsed.searchParams.entries()) {
+        if (sensitiveName.test(key)) add(value);
+      }
+    } catch { /* 无效 URL 在 schema 层已拦截 */ }
+    return [...values];
+  }
   const values = Object.entries(config.env)
     .filter(([key, value]) => sensitiveName.test(key) && credentialValue(value)).map(([, value]) => value);
   for (const [index, arg] of config.args.entries()) {
@@ -54,8 +88,33 @@ export function uniqueToolMap<T extends { name: string }>(tools: readonly T[]): 
   return result;
 }
 
-export async function discoverMcpTools(client: McpToolClient, resourceId: string, displayName: string) {
-  const tools = (await client.listTools()).map((info: McpToolInfo) => ({
+export function maskMcpPrivateText(text: string, privateValues: readonly string[]): string {
+  if (!text || !privateValues.length) return text;
+  let masked = text;
+  // 按长度倒序替换，确保带前缀的完整凭据先于子串被遮蔽。
+  const ordered = [...new Set(privateValues.filter(Boolean))].sort((a, b) => b.length - a.length);
+  for (const secret of ordered) {
+    if (masked.includes(secret)) masked = masked.split(secret).join("[redacted]");
+  }
+  return masked;
+}
+
+export function maskMcpPrivateValue<T>(value: T, privateValues: readonly string[]): T {
+  if (!privateValues.length || value === null || value === undefined) return value;
+  if (typeof value === "string") return maskMcpPrivateText(value, privateValues) as T;
+  if (Array.isArray(value)) return value.map((item) => maskMcpPrivateValue(item, privateValues)) as T;
+  if (typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      result[maskMcpPrivateText(key, privateValues)] = maskMcpPrivateValue(item, privateValues);
+    }
+    return result as T;
+  }
+  return value;
+}
+
+export async function discoverMcpTools(client: McpToolClient, resourceId: string, displayName: string, options?: { signal?: AbortSignal }) {
+  const tools = (await client.listTools(options)).map((info: McpToolInfo) => ({
     original: info.name,
     name: mcpToolName(resourceId, info.name),
     description: "[" + displayName + "] " + (info.description || info.name),

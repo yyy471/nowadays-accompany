@@ -1,7 +1,10 @@
 import { z } from "zod";
 import path from "node:path";
-import { managedBrowserCommand, managedPiCommand } from "../domain/resource.js";
+import { isRemoteMcpConfig, managedBrowserCommand, managedPiCommand, type McpConfig } from "../domain/resource.js";
+import { outboundFetch } from "../model/outbound-fetch.js";
+import type { OutboundNetwork } from "../model/outbound-network.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 export { managedPiCommand };
 
@@ -9,11 +12,7 @@ export function resolvePiEntry(root = process.env.NOWADAYS_PI_MCP_ROOT): string 
   return path.resolve(root || path.resolve(import.meta.dirname, "../../../pi-mcp"), "src", "server.mjs");
 }
 
-export interface McpServerConfig {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-}
+export type McpServerConfig = McpConfig;
 
 /** 目录发现只借用本轮的取消信号，新建的临时连接须及时登记回收。 */
 export interface McpDiscoveryContext {
@@ -57,71 +56,123 @@ export const engineeringSnapshot = z.union([
 
 export class McpToolClient {
   private closed = false;
+  private unhealthy = false;
 
-  private constructor(private readonly client: Client) {}
+  private constructor(
+    private readonly client: Client,
+    private readonly remote: {
+      terminateSession?: () => Promise<void>;
+      sessionId?: () => string | undefined;
+    } | null = null,
+  ) {}
 
   static async connect(
     config: McpServerConfig,
-    options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; signal?: AbortSignal; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void;
+    options: { isolatedEnv?: boolean; cwd?: string; timeoutMs?: number; signal?: AbortSignal; outbound?: OutboundNetwork; onClose?: () => void; onPiTerminal?: (receipt: PiReceipt) => void;
       onEngineeringTerminal?: (receipt: EngineeringReceipt) => void } = {},
   ): Promise<McpToolClient> {
     options.signal?.throwIfAborted();
-    if (config.command.trim().toLowerCase() === managedBrowserCommand) throw new Error("BROWSER_MANAGED_ONLY");
-    // MCP SDK 模块仅在真正连接工具服务时按需加载，避免拖慢后端冷启动（410 R2-12）。
-    const [{ Client }, { StdioClientTransport }] = await Promise.all([
-      import("@modelcontextprotocol/sdk/client/index.js"),
-      import("@modelcontextprotocol/sdk/client/stdio.js"),
-    ]);
-    const pi = config.command === managedPiCommand;
-    options.signal?.throwIfAborted();
-    const transport = new StdioClientTransport({
-      command: pi ? process.execPath : config.command,
-      args: pi ? [resolvePiEntry()] : config.args,
-      cwd: options.cwd ?? process.cwd(),
-      env: pi ? { PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
-        ...(process.platform === "win32" && { PATHEXT: ".COM;.EXE;.BAT;.CMD", SystemRoot: process.env.SystemRoot ?? "C:\\Windows" }),
-      } : config.env,
-      stderr: "pipe",
-    });
-    transport.stderr?.on("data", () => {});
-    const client = new Client(
+    if (!isRemoteMcpConfig(config) && config.command.trim().toLowerCase() === managedBrowserCommand) {
+      throw new Error("BROWSER_MANAGED_ONLY");
+    }
+    const client = new (await import("@modelcontextprotocol/sdk/client/index.js")).Client(
       { name: "nowadays-backend", version: "0.1.0" },
       { capabilities: {} },
     );
-    if (pi && (options.onPiTerminal || options.onEngineeringTerminal)) {
-      if (options.onPiTerminal) client.setNotificationHandler(piTerminal, event => options.onPiTerminal!(event.params));
-      if (options.onEngineeringTerminal) client.setNotificationHandler(engineeringTerminal, event => options.onEngineeringTerminal!(event.params));
-      client.onerror = error => console.error("PI_STDIO_PROTOCOL_ERROR", error.message);
+    let transport;
+    let remoteHandle: { terminateSession: () => Promise<void>; sessionId: () => string | undefined } | null = null;
+    if (isRemoteMcpConfig(config)) {
+      const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+      options.signal?.throwIfAborted();
+      const customFetch: FetchLike = (input, init) =>
+        outboundFetch(typeof input === "string" ? input : input.toString(), init, options.outbound);
+      const httpTransport = new StreamableHTTPClientTransport(new URL(config.url), {
+        fetch: customFetch,
+        ...(Object.keys(config.headers).length ? { requestInit: { headers: { ...config.headers } } } : {}),
+        // 按 DL-274 采用按需短连接，不静默重试长连重放。
+        reconnectionOptions: {
+          maxRetries: 0,
+          initialReconnectionDelay: 1000,
+          maxReconnectionDelay: 1000,
+          reconnectionDelayGrowFactor: 1,
+        },
+      });
+      transport = httpTransport;
+      remoteHandle = {
+        terminateSession: () => httpTransport.terminateSession(),
+        sessionId: () => httpTransport.sessionId,
+      };
+    } else {
+      // MCP SDK 模块仅在真正连接工具服务时按需加载，避免拖慢后端冷启动（410 R2-12）。
+      const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+      const pi = config.command === managedPiCommand;
+      options.signal?.throwIfAborted();
+      const stdio = new StdioClientTransport({
+        command: pi ? process.execPath : config.command,
+        args: pi ? [resolvePiEntry()] : config.args,
+        cwd: options.cwd ?? process.cwd(),
+        env: pi ? { PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
+          ...(process.platform === "win32" && { PATHEXT: ".COM;.EXE;.BAT;.CMD", SystemRoot: process.env.SystemRoot ?? "C:\\Windows" }),
+        } : config.env,
+        stderr: "pipe",
+      });
+      stdio.stderr?.on("data", () => {});
+      if (pi && (options.onPiTerminal || options.onEngineeringTerminal)) {
+        if (options.onPiTerminal) client.setNotificationHandler(piTerminal, event => options.onPiTerminal!(event.params));
+        if (options.onEngineeringTerminal) client.setNotificationHandler(engineeringTerminal, event => options.onEngineeringTerminal!(event.params));
+        client.onerror = error => console.error("PI_STDIO_PROTOCOL_ERROR", error.message);
+      }
+      transport = stdio;
+    }
+    const wrapper = new McpToolClient(client, remoteHandle);
+    if (remoteHandle) {
+      const prevError = client.onerror;
+      client.onerror = (error) => {
+        wrapper.unhealthy = true;
+        prevError?.(error);
+      };
     }
     if (options.onClose) client.onclose = options.onClose;
+    const connectControl = createTimedSignal(options.timeoutMs ?? 15_000, options.signal, "MCP_CONNECT_TIMEOUT");
     try {
-      await withTimeout(
-        client.connect(transport, options.signal ? { signal: options.signal } : undefined),
-        options.timeoutMs ?? 15_000,
-        "MCP_CONNECT_TIMEOUT",
-      );
+      await client.connect(transport, { signal: connectControl.signal });
       options.signal?.throwIfAborted();
     } catch (error) {
       await client.close().catch(() => {});
-      throw error;
+      throw connectControl.translateError(error);
+    } finally {
+      connectControl.cleanup();
     }
-    return new McpToolClient(client);
+    return wrapper;
   }
 
   get serverName() { return this.client.getServerVersion()?.name; }
   get serverVersion() { return this.client.getServerVersion()?.version; }
 
   get connected(): boolean {
-    return !this.closed && this.client.transport !== undefined;
+    return !this.closed && !this.unhealthy && this.client.transport !== undefined;
   }
 
-  async listTools(): Promise<McpToolInfo[]> {
+  async listTools(options: { signal?: AbortSignal } = {}): Promise<McpToolInfo[]> {
     const tools: McpToolInfo[] = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
     const deadline = Date.now() + 30_000;
     do {
-      const result = await withTimeout(this.client.listTools(cursor ? { cursor } : {}), Math.max(1, deadline - Date.now()), "MCP_LIST_TIMEOUT");
+      const remaining = Math.max(1, deadline - Date.now());
+      const control = createTimedSignal(remaining, options.signal, "MCP_LIST_TIMEOUT");
+      let result;
+      try {
+        result = await this.client.listTools(cursor ? { cursor } : {}, {
+          timeout: remaining,
+          signal: control.signal,
+        });
+      } catch (error) {
+        if (this.remote) this.unhealthy = true;
+        throw control.translateError(error);
+      } finally {
+        control.cleanup();
+      }
       tools.push(...result.tools.map(tool => ({
         name: tool.name, description: tool.description ?? "", inputSchema: tool.inputSchema,
         ...(tool.annotations?.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),
@@ -138,20 +189,30 @@ export class McpToolClient {
   async callTool(
     name: string,
     args: Record<string, unknown>,
-    options: { timeoutMs?: number; meta?: Record<string, unknown> } = {},
+    options: { timeoutMs?: number; meta?: Record<string, unknown>; signal?: AbortSignal } = {},
   ): Promise<McpToolCallResult> {
-    const result = await withTimeout(
-      this.client.callTool({ name, arguments: args, ...(options.meta && { _meta: options.meta }) }),
-      options.timeoutMs ?? 60_000,
-      "MCP_TOOL_TIMEOUT",
-    );
-    return {
-      isError: result.isError === true,
-      content: result.content,
-      ...(result.structuredContent === undefined
-        ? {}
-        : { structuredContent: result.structuredContent }),
-    };
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    const control = createTimedSignal(timeoutMs, options.signal, "MCP_TOOL_TIMEOUT");
+    try {
+      const result = await this.client.callTool(
+        { name, arguments: args, ...(options.meta && { _meta: options.meta }) },
+        undefined,
+        { timeout: timeoutMs, signal: control.signal },
+      );
+      return {
+        isError: result.isError === true,
+        content: result.content,
+        ...(result.structuredContent === undefined
+          ? {}
+          : { structuredContent: result.structuredContent }),
+      };
+    } catch (error) {
+      // 远程 HTTP 传输报错（断线、超时或服务端 session 丢失）后立即标记失活，促使连接池重建会话。
+      if (this.remote) this.unhealthy = true;
+      throw control.translateError(error);
+    } finally {
+      control.cleanup();
+    }
   }
 
   async close(): Promise<void> {
@@ -159,8 +220,39 @@ export class McpToolClient {
       return;
     }
     this.closed = true;
+    if (this.remote && !this.unhealthy && this.remote.sessionId?.()) {
+      await withTimeout(this.remote.terminateSession?.() ?? Promise.resolve(), 1_500, "MCP_SESSION_CLOSE_TIMEOUT").catch(() => {});
+    }
     await this.client.close();
   }
+}
+
+function createTimedSignal(timeoutMs: number, external: AbortSignal | undefined, timeoutCode: string) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort(external?.reason);
+  if (external) {
+    if (external.aborted) controller.abort(external.reason);
+    else external.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(timeoutCode));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(timer);
+      external?.removeEventListener("abort", onExternalAbort);
+    },
+    translateError(error: unknown): unknown {
+      if (timedOut) return new Error(timeoutCode);
+      if (error instanceof Error && /request timed out/i.test(error.message)) {
+        return new Error(timeoutCode);
+      }
+      return error;
+    },
+  };
 }
 
 function withTimeout<T>(

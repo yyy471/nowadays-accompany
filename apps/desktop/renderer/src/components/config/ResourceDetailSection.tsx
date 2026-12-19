@@ -9,8 +9,8 @@ import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { captureSavedSummary } from './sheet/save-feedback';
 import { BrowserSettings } from './BrowserSettings';
-import { ExtensionFields, SavedMcpProbe, parseExtensionEnv } from './ExtensionImport';
-import { COMMAND_MCP_RISK, extensionIssues, isCommandMcp } from './extension-import';
+import { ExtensionFields, SavedMcpProbe, parseExtensionEnv, parseExtensionHeaders } from './ExtensionImport';
+import { COMMAND_MCP_RISK, extensionIssues, isCommandMcp, isRemoteMcpConfig } from './extension-import';
 import { MediaGroup } from './MediaSheet';
 import { ModelNamePicker } from '../model/ModelNamePicker';
 import { SecretInput } from '../model/SecretInput';
@@ -610,7 +610,10 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const [name, setName] = useState(resource.name);
   const command = String(resource.config.command || '');
   const browser = resource.kind === 'mcp' && command === 'nowadays-browser';
+  const remote = resource.kind === 'mcp' && isRemoteMcpConfig(resource.config);
   const [env, setEnv] = useState(JSON.stringify(resource.config.env || {}, null, 2));
+  const [url, setUrl] = useState(String(resource.config.url || ''));
+  const [headers, setHeaders] = useState(JSON.stringify(resource.config.headers || {}, null, 2));
   const [sourcePath, setSourcePath] = useState(String(resource.config.sourcePath || ''));
   const [busy, setBusy] = useState(false);
   const [toggleBusy, setToggleBusy] = useState(false);
@@ -630,19 +633,34 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const deleteId = `extension-delete:${resource.resourceId}`;
   const isMcp = resource.kind === 'mcp';
   const kind = isMcp ? 'mcp' : 'skill';
+  const transport = remote ? 'streamable-http' : 'stdio';
   const variables = parseExtensionEnv(env);
-  const issues = extensionIssues({ kind, name, command, env, source: sourcePath });
+  const parsedHeaders = parseExtensionHeaders(headers);
+  const savedUrl = remote ? String(resource.config.url || '') : undefined;
+  const issues = extensionIssues({ kind, transport, name, command, env, url, savedUrl, headers, source: sourcePath });
   const fieldInvalid = issues.length > 0;
   const firstIssue = issues[0];
   const envSaved = JSON.stringify(resource.config.env || {}, null, 2);
   const envChanged = variables ? !sameExtensionEnv(variables, resource.config.env) : env !== envSaved;
-  const connectionChanges = isMcp ? [envChanged] : [];
+  const headersSaved = JSON.stringify(resource.config.headers || {}, null, 2);
+  const headersChanged = parsedHeaders ? !sameExtensionEnv(parsedHeaders, resource.config.headers) : headers !== headersSaved;
+  const urlChanged = remote && url.trim() !== String(resource.config.url || '');
+  const connectionChanges = isMcp ? (remote ? [urlChanged, headersChanged] : [envChanged]) : [];
   const count = [name.trim() !== resource.name, ...connectionChanges, !isMcp && sourcePath.trim() !== String(resource.config.sourcePath || '')].filter(Boolean).length;
+  // 外部刷新资源且当前无未保存草稿时同步表单状态，避免显示过时值。
+  useEffect(() => {
+    if (sheetApi.sheet?.id === sheetId || count > 0) return;
+    setName(resource.name);
+    setEnv(JSON.stringify(resource.config.env || {}, null, 2));
+    setUrl(String(resource.config.url || ''));
+    setHeaders(JSON.stringify(resource.config.headers || {}, null, 2));
+    setSourcePath(String(resource.config.sourcePath || ''));
+  }, [resource.name, resource.config]);
   const entries = (report?.references ?? []).filter(item => item.reason !== 'ROLE_BINDING' || item.bindingEnabled);
   const users = referenceUsers(entries, roles, activities, () => '已开启');
   const activeUsers = users.filter(item => item.state !== 'stopped');
   const names = users.map(item => `${item.name} · ${item.usages.join('、')}`);
-  const pauseNames = connectionChanges.some(Boolean) ? activeUsers.map(item => item.name) : [];
+  const pauseNames: string[] = [];
   // DL-205：折叠纸笺只显示一组，首错不在当前组时展开完整表单再聚焦。
   const expandAndFocus = () => {
     setShowErrors(true);
@@ -690,10 +708,16 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
         return;
       }
       const config = isMcp
-        ? { ...resource.config, env: variables }
+        ? remote
+          ? { ...resource.config, transport: 'streamable-http', url: url.trim(), headers: parsedHeaders }
+          : { ...resource.config, env: variables }
         : { ...resource.config, sourcePath: sourcePath.trim(), description: sourcePath.trim() === resource.config.sourcePath ? resource.config.description : undefined };
       const updated = await api<Resource>(path, { method: 'PATCH', body: { name: name.trim(), config } });
       savedRef.current = updated;
+      setName(updated.name);
+      setEnv(JSON.stringify(updated.config.env || {}, null, 2));
+      setUrl(String(updated.config.url || ''));
+      setHeaders(JSON.stringify(updated.config.headers || {}, null, 2));
       sheetApi.closeNow(undefined, `${updated.name} 已保存`);
       onUpdated(updated);
     } catch (error) {
@@ -706,15 +730,24 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
   const discard = () => {
     const saved = savedRef.current;
     setName(saved.name);
-    setEnv(JSON.stringify(saved.config.env || {}, null, 2)); setSourcePath(String(saved.config.sourcePath || '')); setWriteError(''); setShowErrors(false);
+    setEnv(JSON.stringify(saved.config.env || {}, null, 2));
+    setUrl(String(saved.config.url || ''));
+    setHeaders(JSON.stringify(saved.config.headers || {}, null, 2));
+    setSourcePath(String(saved.config.sourcePath || ''));
+    setWriteError('');
+    setShowErrors(false);
   };
-  const address = browser ? '内置受管 MCP' : isMcp ? '本地 MCP' : String(resource.config.sourcePath || '');
+  const address = browser ? '内置受管 MCP' : remote ? `远程 MCP · ${serviceHost(String(resource.config.url || ''))}` : isMcp ? '本地 MCP' : String(resource.config.sourcePath || '');
   const envKeys = Object.keys((resource.config.env || {}) as Record<string, unknown>);
+  const headerKeys = Object.keys((resource.config.headers || {}) as Record<string, unknown>);
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={trigger => open(undefined, trigger)}/>
     {!isMcp && onConfigure && <div className="config-actions"><Button size="sm" onClick={onConfigure}>去角色配置启用</Button></div>}
     {isMcp && active && <SavedMcpProbe managed={browser} onConfigure={onConfigure} key={version} resourceId={resource.resourceId} enabled={resource.enabled}/>}
-    {browser ? active && <BrowserSettings resource={resource}/> : isMcp ? <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
+    {browser ? active && <BrowserSettings resource={resource}/> : remote ? <>
+      <ServiceRow label="服务地址" value={String(resource.config.url || '')} onOpen={trigger => open('服务地址', trigger)}/>
+      <ServiceRow label="请求头" value={headerKeys.join('、') || '无'} status={headerKeys.length ? 'ok' : 'none'} statusText={headerKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('请求头', trigger)}/>
+    </> : isMcp ? <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
     {isMcp && isCommandMcp(resource.config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}</p>}
     <ServiceManagementRow name={resource.name} enabled={resource.enabled} busy={toggleBusy} disabled={write.busy || write.resuming || !report || (resource.enabled && !report.canDisable)} onChange={enabled => void run(enabled ? 'enable' : 'disable')}/>
     <ServiceUseRow entries={names} loading={!report} error={reportError}/>
@@ -724,7 +757,7 @@ function ExtensionManagement({ resource, onConfigure, roles, activities, active,
     {useActions.error && <p role="alert">{useActions.error}</p>}
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors && fieldInvalid} blockedReason={report ? !report.canUpdate ? '请先解除正在使用的绑定或任务。' : undefined : reportError || '正在检查占用…'} error={writeError} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void run('save')}/>}>
-      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} group={group} name={name} onName={setName} command={command} managed={browser} env={env} onEnv={setEnv} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
+      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} transport={transport} group={group} name={name} onName={setName} command={command} managed={browser} env={env} onEnv={setEnv} url={url} savedUrl={savedUrl} onUrl={setUrl} headers={headers} onHeaders={setHeaders} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
     </ServiceSheet>
     <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void run('delete')}/>
   </div>;

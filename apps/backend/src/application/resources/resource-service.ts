@@ -1,4 +1,5 @@
 import { canonicalModel } from "../../domain/model-providers.js";
+import { isSensitiveMcpParamName } from "../../mcp/tool-catalog.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { SkillLibrary } from "../../skills/skill-library.js";
@@ -478,7 +479,7 @@ export class ResourceService {
         : parseResourceConfig(
             current.kind,
             current.kind === "mcp"
-              ? mergeRedactedMcpEnv(current.config, input.config)
+              ? mergeRedactedMcpSecrets(current.config, input.config)
               : input.config,
           );
     if (config && isManagedBrowserResource(current) !== isManagedBrowserResource({ kind: current.kind, config })) {
@@ -1133,7 +1134,7 @@ export class ResourceService {
           );
     const redacted =
       record.kind === "mcp"
-        ? redactMcpEnv(record.config)
+        ? redactMcpSecrets(record.config)
         : { config: record.config, redacted: false };
     return {
       ...record,
@@ -1226,38 +1227,167 @@ export class ResourceService {
 }
 
 
-/** MCP 环境变量值不进入列表与选择器，只保留键名。 */
-function redactMcpEnv(config: Record<string, unknown>): {
+/** 去除查询串与片段，避免错误详情泄漏 URL 中的敏感查询参数。 */
+function publicOriginPath(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  try {
+    const parsed = new URL(raw);
+    parsed.username = parsed.password = parsed.search = parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+function redactRemoteUrlQuery(raw: unknown): { url: string | undefined; redacted: boolean } {
+  if (typeof raw !== "string") return { url: undefined, redacted: false };
+  try {
+    const parsed = new URL(raw);
+    let redacted = false;
+    const params = new URLSearchParams();
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (isSensitiveMcpParamName(key) && value !== "") {
+        params.append(key, REDACTED_VALUE);
+        redacted = true;
+      } else {
+        params.append(key, value);
+      }
+    }
+    if (!redacted) return { url: raw, redacted: false };
+    parsed.search = params.toString();
+    return { url: parsed.toString(), redacted: true };
+  } catch {
+    return { url: raw, redacted: false };
+  }
+}
+
+function mergeRedactedRemoteUrlQuery(currentUrl: unknown, nextUrl: unknown, sameOrigin: boolean): unknown {
+  if (typeof currentUrl !== "string" || typeof nextUrl !== "string") return nextUrl;
+  try {
+    const prev = new URL(currentUrl);
+    const next = new URL(nextUrl);
+    const prevByLower = new Map<string, string>();
+    for (const [key, value] of prev.searchParams.entries()) {
+      if (isSensitiveMcpParamName(key) && !prevByLower.has(key.toLowerCase())) {
+        prevByLower.set(key.toLowerCase(), value);
+      }
+    }
+    let changed = false;
+    const merged = new URLSearchParams();
+    for (const [key, value] of next.searchParams.entries()) {
+      if (isSensitiveMcpParamName(key) && value === REDACTED_VALUE) {
+        if (!sameOrigin) {
+          throw new ResourceCredentialStaleError(
+            { from: publicOriginPath(currentUrl), to: publicOriginPath(nextUrl) },
+            "远程服务地址已更换，请重新填写请求头或地址中的密钥",
+          );
+        }
+        const restored = prevByLower.get(key.toLowerCase());
+        merged.append(key, restored ?? value);
+        if (restored !== undefined) changed = true;
+      } else {
+        merged.append(key, value);
+      }
+    }
+    if (!changed) return nextUrl;
+    next.search = merged.toString();
+    return next.toString();
+  } catch (error) {
+    if (error instanceof ResourceCredentialStaleError) throw error;
+    return nextUrl;
+  }
+}
+
+/** MCP 环境变量、远程请求头及远程 URL 敏感查询参数的值不进入列表与选择器，只保留键名。 */
+function redactMcpSecrets(config: Record<string, unknown>): {
   config: Record<string, unknown>;
   redacted: boolean;
 } {
-  const env = config.env;
-  if (env === null || typeof env !== "object" || Array.isArray(env)) {
-    return { config, redacted: false };
+  const isRemote = config.transport === "streamable-http";
+  const field = isRemote ? "headers" : "env";
+  const record = config[field];
+  let redacted = false;
+  let nextConfig = config;
+  if (record !== null && typeof record === "object" && !Array.isArray(record)) {
+    const masked: Record<string, string> = {};
+    for (const key of Object.keys(record as Record<string, unknown>)) {
+      masked[key] = REDACTED_VALUE;
+    }
+    if (Object.keys(masked).length > 0) {
+      redacted = true;
+      nextConfig = { ...nextConfig, [field]: masked };
+    }
   }
-  const masked: Record<string, string> = {};
-  for (const key of Object.keys(env as Record<string, unknown>)) {
-    masked[key] = REDACTED_VALUE;
+  if (isRemote) {
+    const maskedUrl = redactRemoteUrlQuery(nextConfig.url);
+    if (maskedUrl.redacted && maskedUrl.url !== undefined) {
+      redacted = true;
+      nextConfig = { ...nextConfig, url: maskedUrl.url };
+    }
   }
-  return {
-    config: { ...config, env: masked },
-    redacted: Object.keys(masked).length > 0,
-  };
+  return { config: nextConfig, redacted };
+}
+
+function sameOriginUrl(a: unknown, b: unknown): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * 页面把脱敏后的配置原样提交时，`***` 代表「保持原值」，
- * 避免一次未编辑的保存把 MCP 环境变量覆盖成占位符。
+ * 避免一次未编辑的保存把 MCP 环境变量、远程请求头或 URL 敏感参数覆盖成占位符。
+ * 远程 MCP 更换不同站点（origin 变化）时禁止沿用旧请求头或 URL 密钥占位符。
  */
-function mergeRedactedMcpEnv(
+function mergeRedactedMcpSecrets(
   current: Record<string, unknown>,
   next: unknown,
 ): unknown {
   if (next === null || typeof next !== "object" || Array.isArray(next)) {
     return next;
   }
+  const nextRecord = next as Record<string, unknown>;
+  if (current.transport === "streamable-http" && nextRecord.transport === "streamable-http") {
+    const sameOrigin = sameOriginUrl(current.url, nextRecord.url);
+    const mergedUrl = mergeRedactedRemoteUrlQuery(current.url, nextRecord.url, sameOrigin);
+    const currentHeaders = current.headers;
+    const nextHeaders = nextRecord.headers;
+    if (
+      currentHeaders === null ||
+      typeof currentHeaders !== "object" ||
+      Array.isArray(currentHeaders) ||
+      nextHeaders === null ||
+      typeof nextHeaders !== "object" ||
+      Array.isArray(nextHeaders)
+    ) {
+      return { ...nextRecord, url: mergedUrl };
+    }
+    const previousByLower = new Map<string, string>();
+    for (const [key, value] of Object.entries(currentHeaders as Record<string, unknown>)) {
+      if (typeof value === "string") previousByLower.set(key.trim().toLowerCase(), value);
+    }
+    const merged: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(nextHeaders as Record<string, unknown>)) {
+      if (value === REDACTED_VALUE) {
+        if (!sameOrigin) {
+          throw new ResourceCredentialStaleError(
+            { from: publicOriginPath(current.url), to: publicOriginPath(nextRecord.url) },
+            "远程服务地址已更换，请重新填写请求头或地址中的密钥",
+          );
+        }
+        const previous = previousByLower.get(key.trim().toLowerCase());
+        merged[key] = previous ?? value;
+      } else {
+        merged[key] = value;
+      }
+    }
+    return { ...nextRecord, url: mergedUrl, headers: merged };
+  }
   const currentEnv = current.env;
-  const nextEnv = (next as Record<string, unknown>).env;
+  const nextEnv = nextRecord.env;
   if (
     currentEnv === null ||
     typeof currentEnv !== "object" ||
@@ -1278,7 +1408,7 @@ function mergeRedactedMcpEnv(
         ? previous
         : value;
   }
-  return { ...(next as Record<string, unknown>), env: merged };
+  return { ...nextRecord, env: merged };
 }
 
 function revisionOf(bindings: readonly RoleBindingRecord[]): string {

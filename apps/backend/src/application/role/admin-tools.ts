@@ -921,8 +921,10 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         if (config) {
           const current = resources.get(resourceId);
           if (current.kind === "mcp" && (Object.keys(asObject(current.config.env) ?? {}).length ||
-              needsCredentialEntry("app_resource_update", current.config.args)))
-            throw new AppError(409, "CREDENTIALS_VIA_SETTINGS_ONLY", "含环境变量或凭据参数的启动配置请在设置中修改");
+              Object.keys(asObject(current.config.headers) ?? {}).length ||
+              needsCredentialEntry("app_resource_update", current.config.args) ||
+              needsCredentialEntry("app_resource_update", current.config.url)))
+            throw new AppError(409, "CREDENTIALS_VIA_SETTINGS_ONLY", "含环境变量、请求头或凭据参数的 MCP 配置请在设置中修改");
           if (current.kind === "model" && current.config.credentialRef)
             throw new AppError(409, "CREDENTIALS_VIA_SETTINGS_ONLY", "含凭据引用的连接请在设置中修改");
         }

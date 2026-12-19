@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 
 export interface ToolOperations {
   taskOpen(): boolean;
-  handle(route: string, body: unknown, check: () => void, onDispatch: () => void): Promise<unknown>;
+  handle(route: string, body: unknown, check: () => void, onDispatch: () => void, signal?: AbortSignal): Promise<unknown>;
 }
 
 export interface LeasedTools extends ToolOperations {

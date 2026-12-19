@@ -472,7 +472,7 @@ function assembleBackendApp(
       engineeringPool.reportFailure(id, model, status === 429 ? retryAfter : null);
     }
   }, { ...options.piModelProxyOptions, outbound: outboundNetwork });
-  const toolProxy = new PiToolProxy(modelProxy, engineeringTools, config.appRoot);
+  const toolProxy = new PiToolProxy(modelProxy, engineeringTools, config.appRoot, outboundNetwork);
   const managedEngineering = new ManagedEngineering(modelProxy, toolProxy, engineeringPool, extensions.work, () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("PI_HTTP_SERVER_UNAVAILABLE");

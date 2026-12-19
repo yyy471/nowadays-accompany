@@ -40,7 +40,7 @@ export const ROOM_STAGE_HISTORY_LIMIT = 80;
 
 // 房间发言只借用当前任务的资源，续行和投递仍由原房间负责。
 interface RoomActorDeps extends Pick<ConversationContext,
-  | "appStore" | "appRoot" | "roleAccess" | "now" | "timeZone" | "activity" | "memory" | "adminServices"
+  | "appStore" | "appRoot" | "roleAccess" | "now" | "timeZone" | "activity" | "memory" | "adminServices" | "outbound"
   | "bindings" | "modelFactory" | "createTurnEngine" | "maxToolRounds" | "toolForegroundWaitMs" | "onModelCallFinished"> {
   readonly state: Pick<ConversationContext["state"], "inflightResources">;
   readonly scheduler: TaskResourceGrants;
@@ -309,7 +309,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       presentIds: [...turn.witnesses, "player"], recipientIds: turn.addressedTo ?? [] };
     const visibility = new ExperienceResolver(db, roleId, listeners);
     catalog = await loadAgentTools({ roleId, taskId, audience: listeners, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
-      appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices });
+      appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices, ...(ctx.outbound ? { outbound: ctx.outbound } : {}) });
     // 群聊只提交房间账本和席位私有记录，不向演员承诺会提交全局状态补丁。
     const { skillBriefs, warnings } = catalog;
     const tools = catalog.tools.filter(tool => tool.name !== "state_update");

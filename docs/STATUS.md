@@ -14,7 +14,9 @@
 
 - **通用角色对话与多阶段流转**　`2d75eeb` 建立同窗事实状态，`f8ce3ef` 接入双模型试验。单卡扩展仍空置，未改角色卡与群聊策略。见[现场提取试验](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊的前台演绎与现场提取试验)和[多轮实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md)。
 
-- **角色独立浏览器与 MCP 配置（DL-266～268）**　已完成实施与本窗口宿主机独立复核：内置受管 MCP `nowadays-browser`（五工具、独立 Profile、代理与 SSRF 边界、登录窗互斥、运行时休眠回收）及「设置 → MCP」归口与手动命令表单移除。宿主机 `verify.mjs fast` 9/9（后端 1,307 测、渲染器 408 测、`lint:ui` 0 违规）、定向 E2E 3/3（含 `managed-backend-shutdown`）及真实 Chrome 无头五工具冒烟全通过；真实可见登录窗口继承 Cookie、Edge、Fake-IP 代理与真实模型自主浏览待联调。见[专项记录](./archive/09-role-runtime-and-transfer/managed-browser.md)。
+- **远程 Streamable HTTP MCP（DL-76、DL-115、DL-274）**　已完成独立代码评审补修与离线复核：后端离线验收 21/21（含全量单测与 `review-typecheck`）、架构/`outboundFetch` 守卫、渲染器 `check`/454 测/`build` 及 4 项 Electron 设置 E2E 全通过；待真实第三方远程 MCP 联调。
+
+- **角色独立浏览器与 MCP 配置（DL-266～268）**　已完成实施与宿主机独立复核：内置受管 MCP `nowadays-browser` 与「设置 → MCP」归口。宿主机 `verify.mjs fast` 9/9、定向 E2E 3/3 及 Chrome 无头冒烟通过；可见登录窗继承 Cookie、Edge、Fake-IP 代理与真实模型自主浏览待联调。见[专项记录](./archive/09-role-runtime-and-transfer/managed-browser.md)。
 
 - **架构审视修复（DL-265）**　单房恢复、导演范围、计量补记、工程终态、扩展持久化、历史分页、检查点、进程与网络隔离已通过主进程离线复核。完整门禁 12/12，后端正式测试 1,299/1,299，Electron 37/37。真实服务、长期实库容量与安装包升级另验。[实施与复核](./archive/09-role-runtime-and-transfer/backend-architecture-review.md#11-架构故障修复与跨层复核)
 
@@ -55,7 +57,7 @@
 
 ### 桌面完成后推进
 
-- 远程 Streamable HTTP MCP（DL-115）与角色本体修订（DL-148）。
+- 角色本体修订（DL-148）。
 
 ## 验收基线与命令
 

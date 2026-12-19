@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { McpToolClient, type McpServerConfig } from "../../src/mcp/client.js";
+import type { StdioMcpConfig } from "../../src/domain/resource.js";
+import { McpToolClient } from "../../src/mcp/client.js";
 import { SkillLibrary } from "../../src/skills/skill-library.js";
 
 const backend = fileURLToPath(new URL("../../", import.meta.url));
@@ -118,7 +119,7 @@ try {
     models.push(await cli(port, ["resource", "create", "--kind", "model", "--json", `@examples/${file}`]));
   }
   const workspace = path.join(appRoot, "data", "roles", roleId, "workspace");
-  const mcp = JSON.parse(fs.readFileSync(path.join(backend, "examples/mcp-local.json"), "utf8")) as { config: McpServerConfig };
+  const mcp = JSON.parse(fs.readFileSync(path.join(backend, "examples/mcp-local.json"), "utf8")) as { config: StdioMcpConfig };
   mcp.config.command = process.execPath;
   mcp.config.args = ["--import", pathToFileURL(path.join(backend, "node_modules/tsx/dist/loader.mjs")).href, path.join(backend, "src/mcp/local-server.ts")];
   mcp.config.env.NOWADAYS_WORKSPACE = workspace;

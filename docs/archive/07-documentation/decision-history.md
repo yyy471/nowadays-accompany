@@ -367,6 +367,9 @@
 | 2026-12-16 | DL-269 | 用户确认群聊主线阶段证物采用三档房间策略 `StageEvidencePolicy = isolated \| allow_main_review \| allow_main_auto_apply`（默认 `isolated`），群聊经历按见证关系正常回流记忆，严禁直接复制群房 `stageId` 覆盖主线 `activeStageId`。补充 DL-236、DL-246。 |
 | 2026-12-16 | DL-270 | 用户确认回复被打断时以宿主持久发布的稳定正文单元 `Published` 为角色发言事实边界，`PresentationAck` 作为投递与防重播增强证据，未发布草稿统一作废不入记忆与剧情事实。补充 DL-78、DL-204。 |
 | 2026-12-16 | DL-271 | 用户确认开放后天相处偏好（`LearnedPreferences`）的查看、锁定与删除（删除写入抑制记录防止后台重新生成），作者角色卡核心设定（L4）保持只读。补充 DL-167、DL-179。 |
+| 2026-12-18 | DL-272 | 用户确认多阶段流转改为结构化证词契约与宿主硬护栏（废除领域动作白名单），普通规则单次复核、高门槛（`minimumDistinctEvents >= 3`）或回退边提供可选二次反证复核；保留 `minimumDistinctEvents: 1..16` 并对齐四层容量，物理上下文装不下时显式报 `EVIDENCE_BUDGET_EXCEEDED` 保持原阶段，不静默降门槛、不做跨百轮隐式计数状态机。补充 DL-235、DL-236。 |
+| 2026-12-18 | DL-273 | 用户确认群聊首批维持单轮见证边界、统一群聊与直聊判型，对 `minimumDistinctEvents > 1` 或 `progressive` 累计规则显式返回 `ROOM_ACCUMULATION_UNSUPPORTED`；跨轮同房累计后置独立设计，不削弱 DL-269 隔离边界。补充 DL-269。 |
+| 2026-12-19 | DL-274 | 用户按推荐方案确认远程 MCP 首版边界：仅支持标准 Streamable HTTP（不回退旧 HTTP+SSE）、无鉴权与静态自定义请求头（暂不做 OAuth 2.1）、允许 `http(s)://`（含本机与局域网，禁 URL 嵌账号密码）、全量走 `outboundFetch` 代理、请求头加密/脱敏并纳入 `mcpPrivateValues`、按需短连接且断线超时记 `unknown` 不盲目重试、可经租约代理共享给外部工程子代理；桌面「设置 → MCP」支持 JSON 粘贴导入与极简远程表单（不恢复本地手动命令行表单）。细化 DL-76、DL-115，补充 DL-195、DL-209、DL-268。 |
 
 ## 用户提供的参考底稿（未整体采纳）
 

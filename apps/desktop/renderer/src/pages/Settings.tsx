@@ -605,7 +605,7 @@ export function SettingsWorkspace({ page, roles, currentId, roleListError, retry
   })) : filtered.map(item => ({
     id: item.resourceId, name: item.name,
     subtitle: item.kind === 'model' ? `${savedModelNameOf(item) || '未选模型'} · ${serviceHost(String(item.config.baseUrl ?? ''))}`
-      : item.kind === 'mcp' ? item.config.command === 'nowadays-browser' ? '内置受管 MCP' : '本地 MCP'
+      : item.kind === 'mcp' ? item.config.command === 'nowadays-browser' ? '内置受管 MCP' : item.config.transport === 'streamable-http' ? `远程 MCP · ${serviceHost(String(item.config.url ?? ''))}` : '本地 MCP'
       : String(item.config.sourcePath ?? '').split(/[\\/]/).filter(Boolean).slice(-2).join('\\'),
     status: serviceStatus(item.enabled, item.kind === 'model' ? item.resourceId in catalogTests ? catalogTests[item.resourceId] : item.lastTest && !item.lastTest.stale ? item.lastTest.ok : null : undefined),
   }));

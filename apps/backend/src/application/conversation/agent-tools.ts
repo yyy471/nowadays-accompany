@@ -26,10 +26,11 @@ import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpDiscoveryContext, type McpToolInfo } from "../../mcp/client.js";
-import { managedBrowserCommand } from "../../domain/resource.js";
+import { isRemoteMcpConfig, managedBrowserCommand, mcpConfigSchema, type McpConfig } from "../../domain/resource.js";
+import type { OutboundNetwork } from "../../model/outbound-network.js";
 import { browserTools, type BrowserTool } from "../../mcp/browser/tools.js";
 import type { ManagedBrowser } from "../resources/managed-browser.js";
-import { mcpToolName, discoverMcpTools, invokeMcpTool, legacyMcpName, mcpPrivateValues } from "../../mcp/tool-catalog.js";
+import { mcpToolName, discoverMcpTools, invokeMcpTool, legacyMcpName, mcpPrivateValues, maskMcpPrivateText, maskMcpPrivateValue } from "../../mcp/tool-catalog.js";
 import { taskToolResources } from "../resources/task-tool-resources.js";
 import type { RolePaths } from "../../infra/backend-paths.js";
 import { captureToolImages } from "./tool-image-receipt.js";
@@ -85,6 +86,7 @@ export interface LoadAgentToolsInput {
   attachments?: MessageAttachmentService | null;
   /** 预置默认助手（夏澄）专用：内部管理工具依赖的应用服务。 */
   admin?: AdminToolServices | null;
+  outbound?: OutboundNetwork;
   readWebToolProjection?: WebToolProjection;
 }
 
@@ -308,10 +310,10 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
         warnings.push(`MCP 资源 ${resource.name} 配置不完整`);
         continue;
       }
-      if (config.command === managedPiCommand) {
+      if (!isRemoteMcpConfig(config) && config.command === managedPiCommand) {
         continue;
       }
-      if (config.command === managedBrowserCommand) {
+      if (!isRemoteMcpConfig(config) && config.command === managedBrowserCommand) {
         const browser = input.admin?.browser;
         if (browser) mcpTools.push(...browserTools.map(tool => mcpTool(paths, {
           ...tool, original: tool.name, name: mcpToolName(resource.resourceId, tool.name),
@@ -322,18 +324,23 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       try {
         const client = await McpToolClient.connect(
           withWorkspaceEnv(config, input.workspaceDir),
-          { cwd: input.workspaceDir, ...(input.signal && { signal: input.signal }) },
+          {
+            cwd: input.workspaceDir,
+            ...(input.signal && { signal: input.signal }),
+            ...(input.outbound && { outbound: input.outbound }),
+          },
         );
         // 初始化只做目录发现。发现期间其他分支失败时也能立即关闭连接。
         const close = () => client.close();
         release = input.registerCleanup?.(close) ?? close;
         input.signal?.throwIfAborted();
-        const serverTools = await discoverMcpTools(client, resource.resourceId, resource.name);
+        const serverTools = await discoverMcpTools(client, resource.resourceId, resource.name, input.signal ? { signal: input.signal } : undefined);
         input.signal?.throwIfAborted();
         const pool = new McpConnectionPool(
           input.appStore,
           resource.resourceId,
           input.workspaceDir,
+          input.outbound,
         );
         mcpPools.push(pool);
         mcpTools.push(
@@ -345,8 +352,9 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       } catch (error) {
         input.signal?.throwIfAborted();
         if (retained.has(resource.resourceId)) legacyComplete = false;
+        const secretValues = mcpPrivateValues(config);
         warnings.push(
-          `MCP 资源 ${resource.name} 不可用：${safeMessage(error)}`,
+          `MCP 资源 ${resource.name} 不可用：${maskMcpPrivateText(safeMessage(error), secretValues)}`,
         );
       } finally {
         await release?.().catch(() => {});
@@ -434,7 +442,7 @@ function skillLibraryFor(
 function readMcpConfig(
   appStore: AppStore,
   resourceId: string,
-): { command: string; args: string[]; env: Record<string, string> } | null {
+): McpConfig | null {
   let resource;
   try {
     resource = appStore.getResource(resourceId);
@@ -444,34 +452,19 @@ function readMcpConfig(
   if (resource.kind !== "mcp") {
     return null;
   }
-  const config = resource.config;
-  if (
-    typeof config.command !== "string" ||
-    !Array.isArray(config.args) ||
-    config.args.some((arg) => typeof arg !== "string")
-  ) {
-    return null;
-  }
-  const env =
-    config.env !== null &&
-    typeof config.env === "object" &&
-    !Array.isArray(config.env)
-      ? (config.env as Record<string, string>)
-      : {};
-  return {
-    command: config.command,
-    args: config.args as string[],
-    env,
-  };
+  const parsed = mcpConfigSchema.safeParse(resource.config);
+  return parsed.success ? parsed.data : null;
 }
 
 function withWorkspaceEnv(
-  config: { command: string; args: string[]; env: Record<string, string> },
+  config: McpConfig,
   workspaceDir: string,
-): { command: string; args: string[]; env: Record<string, string> } {
+): McpConfig {
+  if (isRemoteMcpConfig(config)) {
+    return config;
+  }
   return {
-    command: config.command,
-    args: config.args,
+    ...config,
     env: { ...config.env, NOWADAYS_WORKSPACE: workspaceDir },
   };
 }
@@ -1600,61 +1593,121 @@ interface McpConnectionEntry {
   closing: Promise<void> | null;
 }
 
-function mcpConfigFingerprint(config: {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-}): string {
+function mcpConfigFingerprint(config: McpConfig): string {
+  if (isRemoteMcpConfig(config)) {
+    const headers = Object.keys(config.headers)
+      .sort()
+      .map((key) => [key, config.headers[key]]);
+    return JSON.stringify(["streamable-http", config.url, headers]);
+  }
   const env = Object.keys(config.env)
     .sort()
     .map((key) => [key, config.env[key]]);
-  return JSON.stringify([config.command, config.args, env]);
+  return JSON.stringify(["stdio", config.command, config.args, env]);
 }
 
 class McpConnectionPool {
   private readonly entries: McpConnectionEntry[] = [];
+  private connecting: {
+    fingerprint: string;
+    controller: AbortController;
+    waiters: number;
+    abortedWaiters: number;
+    promise: Promise<McpConnectionEntry>;
+  } | null = null;
   private closed = false;
 
   constructor(
     private readonly appStore: AppStore,
     private readonly resourceId: string,
     private readonly workspaceDir: string,
+    private readonly outbound?: OutboundNetwork,
   ) {}
 
-  async acquire(): Promise<{
+  async acquire(signal?: AbortSignal): Promise<{
     client: McpToolClient;
     privateValues: string[];
     release: () => void;
   }> {
+    signal?.throwIfAborted();
     if (this.closed) {
       throw new AppError(409, "MCP_CHAIN_CLOSED", "MCP 连接已随任务链释放");
     }
     const config = readMcpConfig(this.appStore, this.resourceId);
-    if (config === null || config.command === managedPiCommand) {
+    if (config === null || (!isRemoteMcpConfig(config) && config.command === managedPiCommand)) {
       throw new AppError(502, "MCP_CONFIG_INVALID", "MCP 资源配置已不可用");
     }
     const fingerprint = mcpConfigFingerprint(config);
     let entry =
       this.entries.find((candidate) => !candidate.retired) ?? null;
-    if (entry === null || entry.fingerprint !== fingerprint || !entry.client.connected) {
-      if (entry !== null) {
-        this.retire(entry);
-      }
-      entry = {
-        fingerprint,
-        client: await McpToolClient.connect(
+    if (entry !== null && (entry.fingerprint !== fingerprint || !entry.client.connected)) {
+      this.retire(entry);
+      entry = null;
+    }
+    if (entry === null) {
+      let slot = this.connecting?.fingerprint === fingerprint ? this.connecting : null;
+      if (!slot) {
+        const controller = new AbortController();
+        const remote = isRemoteMcpConfig(config);
+        const created = McpToolClient.connect(
           withWorkspaceEnv(config, this.workspaceDir),
-          { cwd: this.workspaceDir },
-        ),
-        active: 0,
-        retired: false,
-        closing: null,
+          {
+            cwd: this.workspaceDir,
+            ...(this.outbound && { outbound: this.outbound }),
+            // 仅对远程 HTTP 建连透传取消信号；本地 stdio 沿用原有建连收敛与回收语义，避免 Windows 子进程异步退出占目录句柄。
+            ...(remote && { signal: controller.signal }),
+          },
+        ).then((client): McpConnectionEntry => ({
+          fingerprint,
+          client,
+          active: 0,
+          retired: false,
+          closing: null,
+        }));
+        const nextSlot = { fingerprint, controller, waiters: 0, abortedWaiters: 0, promise: created };
+        this.connecting = nextSlot;
+        nextSlot.promise = created.then(
+          async (connected) => {
+            if (this.connecting === nextSlot) this.connecting = null;
+            if (this.closed) {
+              await this.closeEntry(connected);
+              throw new AppError(409, "MCP_CHAIN_CLOSED", "MCP 连接已随任务链释放");
+            }
+            this.entries.push(connected);
+            return connected;
+          },
+          (error) => {
+            if (this.connecting === nextSlot) this.connecting = null;
+            throw error;
+          },
+        );
+        slot = nextSlot;
+      }
+      slot.waiters += 1;
+      let countedAbort = false;
+      const onAbort = () => {
+        if (countedAbort) return;
+        countedAbort = true;
+        slot!.abortedWaiters += 1;
+        if (slot!.abortedWaiters >= slot!.waiters) {
+          slot!.controller.abort(signal?.reason ?? new Error("ABORTED"));
+        }
       };
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        // 始终等待建连结算完成（含失败时的 client.close() 回收子进程/句柄），防止 Windows 临时目录 EPERM。
+        entry = await slot.promise;
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+      signal?.throwIfAborted();
       if (this.closed) {
-        await this.closeEntry(entry);
+        this.retire(entry);
         throw new AppError(409, "MCP_CHAIN_CLOSED", "MCP 连接已随任务链释放");
       }
-      this.entries.push(entry);
     }
     const acquired = entry;
     acquired.active += 1;
@@ -1679,8 +1732,13 @@ class McpConnectionPool {
 
   async close(): Promise<void> {
     this.closed = true;
+    const inflight = this.connecting;
+    if (inflight) {
+      inflight.controller.abort(new AppError(409, "MCP_CHAIN_CLOSED", "MCP 连接已随任务链释放"));
+      await inflight.promise.catch(() => {});
+    }
     await Promise.all(
-      this.entries.map((entry) => {
+      [...this.entries].map((entry) => {
         entry.retired = true;
         return entry.active === 0
           ? this.closeEntry(entry)
@@ -1698,7 +1756,10 @@ class McpConnectionPool {
 
   private closeEntry(entry: McpConnectionEntry): Promise<void> {
     if (entry.closing === null) {
-      entry.closing = entry.client.close().catch(() => {});
+      entry.closing = entry.client.close().catch(() => {}).finally(() => {
+        const index = this.entries.indexOf(entry);
+        if (index >= 0) this.entries.splice(index, 1);
+      });
     }
     return entry.closing;
   }
@@ -1725,10 +1786,12 @@ function mcpTool(
         return failedOutcome("EXECUTION_SUPERSEDED", "执行已被替代");
       }
       let release: (() => void) | null = null;
+      let privateValues: string[] = [];
       let dispatched = false;
       try {
-        const acquired = pool instanceof McpConnectionPool ? await pool.acquire() : null;
+        const acquired = pool instanceof McpConnectionPool ? await pool.acquire(context.signal) : null;
         release = acquired?.release ?? null;
+        privateValues = acquired?.privateValues ?? [];
         const start = () => {
           context.checkDispatch?.();
           context.onDispatch?.();
@@ -1738,32 +1801,33 @@ function mcpTool(
         const result = pool instanceof McpConnectionPool
           ? await invokeMcpTool(acquired!.client, info.original, args, start)
           : await pool.call(paths.roleId, info.original as BrowserTool, args, start, context.checkDispatch);
-        const receipt = await captureToolImages(paths, result, !result.isError, acquired?.privateValues);
+        const receipt = await captureToolImages(paths, result, !result.isError, privateValues);
         if (receipt) return {
           status: result.isError ? "failed" : "success",
           adaptedResult: receipt,
           ...(result.isError && { diagnosticCode: "MCP_TOOL_ERROR", error: { message: "MCP 工具返回错误" } }),
         };
-        const web = extractMcpWebFragments(result);
-        if (result.isError) {
+        const safeResult = privateValues.length ? maskMcpPrivateValue(result, privateValues) : result;
+        const web = extractMcpWebFragments(safeResult);
+        if (safeResult.isError) {
           return {
             status: "failed",
-            rawResponse: result,
-            adaptedResult: truncateText(adaptMcpContent(result.content, result.structuredContent), TOOL_RESULT_LIMIT),
+            rawResponse: safeResult,
+            adaptedResult: truncateText(adaptMcpContent(safeResult.content, safeResult.structuredContent), TOOL_RESULT_LIMIT),
             diagnosticCode: "MCP_TOOL_ERROR",
             error: { message: "MCP 工具返回错误" },
           };
         }
         const browserPage = !acquired && info.original === "browser_read"
-          ? result.structuredContent as { title: string; elements: string[] } : undefined;
+          ? safeResult.structuredContent as { title: string; elements: string[] } : undefined;
         return {
           status: "success",
-          rawResponse: result,
+          rawResponse: safeResult,
           adaptedResult: web.length > 0
             ? { kind: "web_reading", request: browserPage ? {
                 offset: Number(args.offset ?? 0), maxChars: Number(args.maxChars ?? DEFAULT_WEB_PAGE_CHARS),
               } : { offset: 0 }, ...(browserPage && { snapshot: { title: browserPage.title, elements: browserPage.elements } }) } satisfies WebReadingRequest
-            : truncateText(adaptMcpContent(result.content, result.structuredContent), TOOL_RESULT_LIMIT),
+            : truncateText(adaptMcpContent(safeResult.content, safeResult.structuredContent), TOOL_RESULT_LIMIT),
         };
       } catch (error) {
         if (
@@ -1782,9 +1846,12 @@ function mcpTool(
           if (error.code === "MCP_CHAIN_CLOSED") context.checkDispatch?.();
           return failedOutcome(error.code, error.message);
         }
-        if (!dispatched) return failedOutcome("MCP_CONNECTION_FAILED", "MCP 工具尚未派发，请检查连接");
+        if (!dispatched) {
+          if (context.signal.aborted) return failedOutcome("EXECUTION_SUPERSEDED", "执行已被替代");
+          return failedOutcome("MCP_CONNECTION_FAILED", "MCP 工具尚未派发，请检查连接");
+        }
         const code =
-          error instanceof Error && error.message.includes("TIMEOUT")
+          error instanceof Error && (error.message.includes("TIMEOUT") || /request timed out/i.test(error.message))
             ? "MCP_TOOL_TIMEOUT"
             : "MCP_TOOL_OUTCOME_UNKNOWN";
         return {
@@ -1794,7 +1861,7 @@ function mcpTool(
             message: "MCP 调用未能确认结果，不能当作成功或未执行",
           },
           diagnosticCode: code,
-          error: { message: safeMessage(error, "MCP 调用失败"), roleId: paths.roleId },
+          error: { message: maskMcpPrivateText(safeMessage(error, "MCP 调用失败"), privateValues), roleId: paths.roleId },
         };
       } finally {
         release?.();

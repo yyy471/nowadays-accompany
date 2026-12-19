@@ -585,6 +585,7 @@ export class ConversationService {
       hasExternalWork: roleId => sceneExtraction?.isBusy(roleId) === true || hasExternalWork(roleId),
       foregroundGuards: options.foregroundGuards,
       adminServices,
+      ...(options.outbound ? { outbound: options.outbound } : {}),
       onModelCallFinished,
       onFeedChange,
       inputStates: this.inputStates,

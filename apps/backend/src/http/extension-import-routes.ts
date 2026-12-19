@@ -25,7 +25,10 @@ function localRequest(request: IncomingMessage) {
   return readJsonBody(request);
 }
 
-export function registerExtensionImportRoutes(router: Router, { resources, browser }: Pick<ApiServices, "resources" | "browser">) {
+export function registerExtensionImportRoutes(
+  router: Router,
+  { resources, browser, networkProxySettings }: Pick<ApiServices, "resources" | "browser" | "networkProxySettings">,
+) {
   const endpoint = "/v1/resources/mcp/browser";
   router.add("GET", endpoint, ({ request, url }) => {
     assertLocal(request);
@@ -59,6 +62,6 @@ export function registerExtensionImportRoutes(router: Router, { resources, brows
     } else {
       draft = input;
     }
-    return { status: 200, body: await probeMcp(draft) };
+    return { status: 200, body: await probeMcp(draft, networkProxySettings.outbound) };
   });
 }
