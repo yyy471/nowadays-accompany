@@ -10,6 +10,7 @@ import path from "node:path";
 import { ReadableStream } from "node:stream/web";
 import test from "node:test";
 import { ModelBindingResolver } from "../../src/application/resources/model-binding-resolver.js";
+import { formatModelFailureReason, modelFailureDiagnostics } from "../../src/application/conversation/conversation-failure-diagnostics.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
 import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
@@ -257,6 +258,32 @@ test("Chat SSE 的 error 终态不能被 DONE 改写为成功，Pi 与主模型�
     receipt.push(Buffer.from(body));
     receipt.end();
     assert.deepEqual([receipt.completed, receipt.failed], [false, true]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("Responses 区分 HTTP 拒绝和流内工具声明错误，只保留安全原因码", async () => {
+  const error = { type: "invalid_request_error", code: "invalid_json_schema", param: "tools", message: "private detail" };
+  const cases = [
+    { status: 400, body: JSON.stringify({ error }), reason: "http:invalid_json_schema" },
+    { status: 200, body: sse({ type: "error", error }), reason: "sse_first_event:invalid_json_schema" },
+    { status: 200, body: sse({ type: "error", code: error.code, message: error.message }), reason: "sse_first_event:invalid_json_schema" },
+    { status: 200, body: sse({ type: "response.failed", response: { error } }), reason: "sse_first_event:invalid_json_schema" },
+    { status: 200, body: sse({ type: "error", code: "private code", message: error.message }), reason: "sse_first_event:RESPONSE_FAILED" },
+  ];
+  const server = await startRawServer(({ index }) => cases[index]!);
+  try {
+    const adapter = new HttpModelAdapter({ protocol: "openai-responses", baseUrl: server.baseUrl }, undefined);
+    for (const { reason, status } of cases) {
+      await assert.rejects(collect(adapter), (failure: unknown) => {
+        const diagnostics = modelFailureDiagnostics(failure, "");
+        assert.equal(formatModelFailureReason(diagnostics), reason);
+        assert.equal(diagnostics.httpStatus, status);
+        assert.doesNotMatch(JSON.stringify(failure), /private/);
+        return true;
+      });
+    }
   } finally {
     await server.close();
   }

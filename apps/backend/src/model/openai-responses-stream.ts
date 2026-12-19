@@ -5,6 +5,7 @@ import {
   type ModelRequest,
 } from "../domain/model.js";
 import { endpoint, serializeModelRequest } from "./protocol-serializers.js";
+import { safeUpstreamErrorCode } from "./response-body.js";
 import {
   isRecord,
   parseStreamJson,
@@ -62,7 +63,10 @@ export async function* streamOpenAiResponses(
       const body = isRecord(data.response) ? data.response : null;
       if (terminal.failed) {
         throw new ModelRequestFailedError("模型请求失败", {
-          reason: "RESPONSE_FAILED",
+          // 上游也会在 HTTP 200 后用 error 或 response.failed 拒绝请求。
+          phase: "stream",
+          status: response.status,
+          reason: safeUpstreamErrorCode(data.error ?? body?.error ?? data) ?? "RESPONSE_FAILED",
           ...(isVisionUnsupportedText(JSON.stringify(data)) ? { visionUnsupported: true } : {}),
         });
       }

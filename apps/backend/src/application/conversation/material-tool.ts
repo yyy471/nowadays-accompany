@@ -29,8 +29,13 @@ interface MaterialToolInput {
   } | null;
 }
 
+// Responses 不支持正则前瞻。只改工具声明，执行时仍由原校验器拦截设备保留名。
+const toolMaterialId = roleModuleMaterialKey.meta({
+  pattern: "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+  description: "作品 ID 不可使用 con、prn、aux、nul、com1 至 com9、lpt1 至 lpt9。",
+});
 const fields = {
-  id: roleModuleMaterialKey.optional(), revision: z.number().int().nonnegative().optional(),
+  id: toolMaterialId.optional(), revision: z.number().int().nonnegative().optional(),
   file: z.string().min(1).max(200).optional(), content: z.string().max(400000).optional(),
   find: z.string().min(1).max(400000).optional(), offset: z.number().int().nonnegative().optional(),
 };
@@ -38,7 +43,7 @@ const edit = z.strictObject({ ...fields,
   action: z.enum(["list", "plan", "read", "write", "replace", "revise", "review", "check", "build", "deliver"]),
   brief: z.string().trim().min(1).max(16000).optional(), edits: editsSchema.optional(),
 });
-const apply = z.strictObject({ id: roleModuleMaterialKey, revision: z.number().int().positive(),
+const apply = z.strictObject({ id: toolMaterialId, revision: z.number().int().positive(),
   action: z.enum(["preview", "confirm", "status"]), targetRoleId: z.string().uuid().optional(), previewId: z.string().uuid().optional(),
   scope: z.enum(["all", "books", "card", "append", "revise"]).optional(),
   stageIds: z.array(z.string().min(1)).min(1).max(20).optional(), expectedRevision: z.number().int().nonnegative().optional(),

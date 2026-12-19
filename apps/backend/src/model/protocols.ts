@@ -1,6 +1,6 @@
 import { providerHeaders, providerPath } from "../domain/model-providers.js";
 import { catalogCapabilities, type ModelCapabilities } from "../domain/model-capabilities.js";
-import { boundedBody, catalogBody, retryDelay } from "./response-body.js";
+import { boundedBody, catalogBody, retryDelay, safeUpstreamErrorCode } from "./response-body.js";
 import {
   ModelListIncompatibleError,
   ModelRedirectBlockedError,
@@ -357,23 +357,6 @@ function outboundRouteDetail(route: OutboundRoute): Record<string, string> {
     : { route: "direct", routeSource: route.reason };
 }
 
-const SAFE_UPSTREAM_REASONS = new Set([
-  "api_error",
-  "authentication_error",
-  "content_policy_violation",
-  "context_length_exceeded",
-  "insufficient_quota",
-  "invalid_api_key",
-  "invalid_request_error",
-  "not_found_error",
-  "overloaded_error",
-  "permission_error",
-  "rate_limit_error",
-  "rate_limit_exceeded",
-  "server_error",
-  "timeout",
-]);
-
 function safeUpstreamReason(status: number, body: string): string {
   let value: unknown;
   try {
@@ -381,27 +364,6 @@ function safeUpstreamReason(status: number, body: string): string {
   } catch {
     return `http_${status}`;
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return `http_${status}`;
-  }
-  const error = (value as { error?: unknown }).error;
-  if (error === null || typeof error !== "object" || Array.isArray(error)) {
-    return `http_${status}`;
-  }
-  const googleReason = mapGoogleErrorReason(error);
-  if (googleReason !== null) {
-    return googleReason;
-  }
-  for (const candidate of [
-    (error as { code?: unknown }).code,
-    (error as { type?: unknown }).type,
-  ]) {
-    if (
-      typeof candidate === "string" &&
-      SAFE_UPSTREAM_REASONS.has(candidate)
-    ) {
-      return candidate;
-    }
-  }
-  return `http_${status}`;
+  const error = isRecord(value) ? value.error : undefined;
+  return mapGoogleErrorReason(error) ?? safeUpstreamErrorCode(error) ?? `http_${status}`;
 }

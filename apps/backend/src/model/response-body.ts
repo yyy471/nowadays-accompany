@@ -1,4 +1,31 @@
 import { ModelListIncompatibleError, ModelRequestFailedError, ModelRequestTimeoutError } from "../domain/errors.js";
+import { isRecord } from "./sse-reader.js";
+
+const SAFE_UPSTREAM_REASONS = new Set([
+  "api_error",
+  "authentication_error",
+  "content_policy_violation",
+  "context_length_exceeded",
+  "insufficient_quota",
+  "invalid_api_key",
+  "invalid_json_schema",
+  "invalid_request_error",
+  "not_found_error",
+  "overloaded_error",
+  "permission_error",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "server_error",
+  "timeout",
+]);
+
+/** HTTP 错误体和流内错误共用白名单，优先采用具体错误码，不转发原文或参数。 */
+export function safeUpstreamErrorCode(error: unknown): string | undefined {
+  if (!isRecord(error)) return;
+  for (const value of [error.code, error.type]) {
+    if (typeof value === "string" && SAFE_UPSTREAM_REASONS.has(value)) return value;
+  }
+}
 
 /** 目录和错误体也受截止时间约束。主动取消 reader，兼容不传递 fetch 信号的代理。 */
 export async function boundedBody(response: Response, maxBytes: number, signal: AbortSignal, timeoutMs: number): Promise<Buffer> {

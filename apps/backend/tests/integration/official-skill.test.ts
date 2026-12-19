@@ -23,6 +23,7 @@ import { MaterialStore } from "../../src/skills/material-store.js";
 import { exportFiles } from "../../src/skills/export-files.js";
 import { openBusinessDatabase } from "../../src/storage/core/schema.js";
 import { RoleStopRequestedError } from "../../src/domain/errors.js";
+import { serializeModelRequest } from "../../src/model/protocols.js";
 
 const read = (file: string) => fs.readFileSync(path.join(officialDirectory, "examples/bookshop", file), "utf8");
 const project = projectSchema.parse(JSON.parse(read("project.json")));
@@ -239,6 +240,31 @@ function toolCaller(main: Awaited<ReturnType<ReturnType<typeof fixture>["catalog
   };
   return { call, ctx, windowId };
 }
+
+test("Responses 接收的材料工具声明不含前后查找，本地仍拒绝设备保留名", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-material-schema-"));
+  const f = fixture(root);
+  t.after(async () => { await f.app.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const main = await f.catalog();
+  t.after(() => main.close());
+  const { call } = toolCaller(main, f);
+  const wire = JSON.parse(serializeModelRequest("openai-responses", "https://api.openai.com/v1", {
+    modelName: "gpt-6.2-sol", system: "test", messages: [{ role: "user", content: "ping" }], tools: main.tools,
+  }));
+  for (const name of ["material", "app_material"]) {
+    const tool = wire.tools.find((item: { name: string }) => item.name === name);
+    assert.ok(tool, name);
+    const { pattern, maxLength } = tool.parameters.properties.id;
+    assert.equal(maxLength, 64);
+    assert.doesNotMatch(pattern, /\(\?<?[=!]/u);
+    assert.match("book-01", new RegExp(pattern));
+    assert.doesNotMatch("book--01", new RegExp(pattern));
+    const args = name === "material" ? { action: "list" } : { action: "status", revision: 1 };
+    for (const id of ["con", "com1", "lpt9", "aux", "a".repeat(65)]) {
+      await call(name, { ...args, id }, "MATERIAL_INVALID");
+    }
+  }
+});
 
 test("HTTP、CLI 和主角色仅切换无限额度时均保留限额，拒绝相同的越界额度", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-budget-entries-"));
