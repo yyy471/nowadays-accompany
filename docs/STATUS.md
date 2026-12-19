@@ -12,7 +12,7 @@
 
 - **直聊事实与目标分离**　`ed3dd52` 将现场事实与七种目标事件拆开，按原话核实发言人、步骤与阶段证据。固定样本正例 1/25 → 21/25，负例 25/25 未误记。能力问句仍保守处理，角色主动目标与文风收益待验证。见[事实与目标分离](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-事实与目标分离)。
 
-- **通用角色对话与多阶段流转**　`2d75eeb` 建立同窗事实状态，`f8ce3ef` 接入双模型试验。单卡扩展仍空置，未改角色卡与群聊策略。见[现场提取试验](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-16-直聊的前台演绎与现场提取试验)和[多轮实测](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md)。
+- **[群聊席位与自主经历](./archive/05-model-settings-and-dialogue/roleplay-quality-evaluation.md#2026-12-19-群聊席位与自主经历)**　群聊按当时的受话人复核，阶段切换当轮生效。独处与分享分开记账。单卡扩展仍空置。完整回归 12/12，Vertex 对照中接话对象和阶段首答改善，文风无稳定增益。
 
 - **远程 Streamable HTTP MCP（DL-76、DL-115、DL-274）**　已完成独立代码评审补修与离线复核：后端离线验收 21/21（含全量单测与 `review-typecheck`）、架构/`outboundFetch` 守卫、渲染器 `check`/454 测/`build` 及 4 项 Electron 设置 E2E 全通过；待真实第三方远程 MCP 联调。
 

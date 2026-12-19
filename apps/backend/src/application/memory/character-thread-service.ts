@@ -7,6 +7,7 @@ import {
 } from "../../domain/character-thread.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { CharacterThreadStore } from "../../storage/memory/character-thread-store.js";
+import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
 import { interactionSources } from "../../storage/memory/interaction-evidence.js";
 
 export class CharacterThreadService {
@@ -58,6 +59,19 @@ export class CharacterThreadService {
       const [basis] = interactionSources(this.db, this.roleId, [change.evidenceId]);
       if (!basis || basis.scopeKey !== t.scopeKey || basis.occurredAt < t.occurredAt ||
         t.sourceEvidenceIds.includes(change.evidenceId)) return;
+      if (basis.scopeKey.startsWith("room:")) {
+        // 默认只有共同见证权。变更要能回到同一组实际发言人和受话人，不能由同场旁人代为销账。
+        const refs = new ExperienceReferenceStore(this.db).many(this.roleId, [...t.sourceEvidenceIds, change.evidenceId]);
+        const next = refs.get(change.evidenceId);
+        const parties = new Set<string>();
+        for (const id of t.sourceEvidenceIds) {
+          const ref = refs.get(id);
+          if (!ref?.actorId || ref.status !== "completed") return;
+          parties.add(ref.actorId);
+          for (const to of ref.recipientIds) parties.add(to);
+        }
+        if (!next || !parties.has(basis.actorId) || next.recipientIds.length && !next.recipientIds.some(to => parties.has(to))) return;
+      }
       // 对他人的承诺不能用“淡忘”静默销账，须有新的、明确改变承诺的原话。
       if (t.kind === "promise" && !confirmsPromiseChange(t.description, basis.content, change.status)) return;
       return this.store.transition(t, change.status, change.reason, now, change.evidenceId);
@@ -78,20 +92,23 @@ export class CharacterThreadService {
     return { thread: t, sources, transitions: this.store.history(id) };
   }
 
-  review(query: string, now: string) {
-    const matches = this.store.list("direct", now, false, true).filter(t => threadMatches(t.description, query));
+  review(query: string, now: string, roomId?: string | null) {
+    const scope = roomId ? "room:" + roomId : "direct";
+    const matches = this.store.list(scope, now, false, true).filter(t => threadMatches(t.description, query));
     const refs = interactionSources(this.db, this.roleId, matches.flatMap(t => t.sourceEvidenceIds));
-    const valid = new Set(refs.map(ref => ref.evidenceId));
+    const valid = new Set(refs.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
     return matches.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => valid.has(id)))
       .slice(0, 6).map(({ threadId, revision, description, kind }) => ({ threadId, revision, description, kind }));
   }
 
   /** 先算相关性与寿命，再批量核验实际听众。主动分享也按用户在场裁选。 */
-  project(audience: ExperienceAudience, now: string, query: string, autonomous: boolean) {
+  project(audience: ExperienceAudience, now: string, query: string, autonomous: boolean, openEnded = autonomous) {
     const scope = audience.scope.kind === "room" ? "room:" + audience.scope.roomId : "direct";
-    const candidates = this.store.list(scope, now)
+    // 一次独处只轮换随后几小时的自主材料。用户亲自提到时仍可立即查回。
+    const consideredSince = autonomous ? new Date(Date.parse(now) - 6 * 3_600_000).toISOString() : undefined;
+    const candidates = this.store.list(scope, now, false, false, consideredSince)
       .map(t => ({ t, score: threadWeight(t, now), match: threadMatches(t.description, query) }))
-      .filter(row => row.score > 0 && (row.match || autonomous && row.score >= 0.12))
+      .filter(row => row.score > 0 && (row.match || openEnded && row.score >= 0.12))
       .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
     const sources = interactionSources(this.db, this.roleId, candidates.flatMap(row => row.t.sourceEvidenceIds), audience);
     const visible = new Set(sources.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
@@ -99,7 +116,22 @@ export class CharacterThreadService {
       .slice(0, autonomous ? 1 : 2);
   }
 
-  /** 只有预算器真正保留且模型已接受的条目进入冷却。无回应时逐次退让。 */
+  /** 模型看见、私下思考、真的告知用户分别记账。旧版次的重复回调不延长轮换。 */
+  considered(thread: CharacterThread, now: string) {
+    return this.db.transaction(() => {
+      const current = this.store.get(thread.threadId);
+      if (current?.revision === thread.revision && threadWeight(current, now))
+        return this.store.transition(current, current.status, "considered", now);
+    }).immediate();
+  }
+
+  /** 由主动分享的交付事务调用。发出不能证明用户忽略了它，更不能算已履约。 */
+  shared(thread: CharacterThread, now: string) {
+    this.store.transition(thread, thread.status, "shared", now, undefined,
+      { next: nextThreadReview(now, thread.ignoredCount), ignored: thread.ignoredCount });
+  }
+
+  /** 用户实际参与的互动才使用回应计数。 */
   delivered(thread: CharacterThread, now: string, engaged: boolean) {
     this.db.transaction(() => {
       const current = this.store.get(thread.threadId);

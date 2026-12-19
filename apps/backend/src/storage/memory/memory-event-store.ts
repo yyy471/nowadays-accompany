@@ -53,6 +53,16 @@ export class MemoryEventStore {
     return rows.map(mapEvent);
   }
 
+  /** 只在无指定任务的空闲回顾时选候选。近期读过的事件先让位，精炼后只考虑仍参与检索的材料。 */
+  reflectionCandidates(roleId: string, since: string, now: string) {
+    return this.db.prepare(`SELECT e.event_id id FROM memory_events e JOIN memory_search_documents d
+      ON d.role_id=e.role_id AND d.record_type='event' AND d.record_id=e.event_id
+      WHERE e.role_id=? AND e.occurred_at_start<=? AND NOT EXISTS (
+        SELECT 1 FROM memory_recalls r WHERE r.role_id=e.role_id AND r.record_type='event'
+        AND r.record_id=e.event_id AND r.recalled_at>?)
+      ORDER BY e.updated_at DESC, e.event_id LIMIT 12`).pluck().all(roleId, now, since) as string[];
+  }
+
   listRecentEvents(roleId: string, limit = 20, evidenceText = ""): RelatedEventBrief[] {
     const evidence = evidenceText.toLowerCase();
     const terms = memoryQueryTokens(evidence, "auto").filter(word => word.length >= 2);

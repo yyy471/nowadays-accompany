@@ -64,7 +64,8 @@ export class VerifiedStageTransitionPolicy implements StageTransitionPolicy {
 
   project(input: TransitionPrompt): StagePerformance | null {
     const { channel, entering, locked, writableSceneOutput } = input;
-    if (channel !== "scene" && channel !== "phone") return null;
+    // 群聊仅在席位换卡首棒复用当前权限提醒。提名和出边只归直聊现场。
+    if (channel !== "scene" && channel !== "phone" && !(channel === "group" && entering)) return null;
     return {
       entering, locked, currentTitle: this.title,
       review: this.canReview(channel, locked) ? {

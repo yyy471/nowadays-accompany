@@ -13,6 +13,7 @@ import { enrichRoomActor, type RoomActorInput } from "../../src/application/conv
 import type { RoomTurn } from "../../src/domain/room-turn.js";
 import { replaceWorldbooks } from "../../src/storage/role/worldbook-store.js";
 import { setTimeout as sleep } from "node:timers/promises";
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
 import { deferred } from "../fixtures/conversation-fixture.js";
@@ -55,6 +56,16 @@ test("点名能辨别多字姓名的唯一简称，列举、转述、同名及�
   assert.equal(address("青山，你和晨风分别说说。").called, undefined);
   assert.equal(address("@青山 @晨风 你们呢？").called, undefined);
   assert.equal(address("有人问过“晨风，你去吗？”").called, undefined);
+  for (const lead of ["我低下头，把围巾往上拉了拉。", "*我推开车门* ", "车要开了。我站在原地。", "我问："]) {
+    assert.equal(address(lead + "“晨风，你还上车吗？”").called, "b");
+    assert.equal(playerLineForActor(lead + "“晨风，你还上车吗？”", cast, "a"), "");
+  }
+  for (const lead of ["我听见她说。", "我念出纸上写的字。", "我想起他的原话。", "*我播放录音*", "我只是演练。", "司机问："]) {
+    assert.equal(address(lead + "“晨风，你还上车吗？”").called, undefined, lead);
+  }
+  const mixed = address("青山，你先别回答。我拉开车窗。“晨风，你还上车吗？”");
+  assert.equal(mixed.called, "b");
+  assert.deepEqual([...mixed.silent], ["a"]);
   assert.equal(address("青山，你呢？晨风，你也讲讲。").called, undefined);
   const both = address("青山，你怎么看，晨风你呢？");
   assert.deepEqual(both.targets, ["a", "b"]);
@@ -359,19 +370,26 @@ test("导演指定跨六棒原话时，演员能查到原话触发的本人世�
 });
 
 test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核失败时沿用原阶段", async () => {
-  const f = createRoomFixture();
+  const calls: string[] = [];
+  let respond: (content: string) => unknown = () => ({ approved: false });
+  const f = createRoomFixture({ async *stream(req) {
+    const raw = String(req.messages[0]!.content);
+    calls.push(raw);
+    yield { type: "text_delta", text: JSON.stringify(respond(raw)) };
+    yield { type: "completed", stopReason: "stop" };
+  } });
   try {
     const stageCardSet = {
       spec: "nowadays.stage-card-bundle/v1", name: "山岚", defaultStageId: "waiting",
       stages: [
         { stageId: "waiting", order: 1, title: "等信", profile: "在等来信。",
-          transitions: [{ toStageId: "received", trigger: "玩家递给山岚两封信封", exclude: "转述或交给旁人" }] },
-        { stageId: "received", order: 2, title: "收信", profile: "已经收妥。" },
+          transitions: [{ toStageId: "received", trigger: "玩家递给山岚两封信封", actorScope: "user", minimumDistinctEvents: 2, exclude: "转述或交给旁人" }] },
+        { stageId: "received", order: 2, title: "收信", profile: "已经收妥。",
+          transitions: [{ toStageId: "waiting", trigger: "玩家当众取回山岚手里的信封", actorScope: "user" }] },
       ],
     };
-    const { roleId } = createLegacyRole(f.app, {
-      displayName: "山岚", definition: { text: "山岚", payload: { stageCardSet } },
-    });
+    const roleId = f.secondId;
+    f.app.services.roles.updateDefinition(roleId, { definition: { text: "山岚", payload: { stageCardSet } } });
     const cast = [{ roleId, name: "山岚" }, { roleId: f.roleId, name: "阿澄" }];
     const witnesses = cast.map(s => s.roleId);
     function entry(seq: number, kind: "user" | "role", content: string): RoomTurn {
@@ -396,11 +414,11 @@ test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核�
         entry(17, "user", "我递给山岚第二封信封。"),
       ],
     };
-    const calls: string[] = [];
-    const check = (...evidenceSequences: number[]) => enrichRoomActor(input, f.app.roleAccess, async (_system, content) => {
-      calls.push(content);
-      return JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences });
-    });
+    const review = (answer: typeof respond, summary = async () => "") => {
+      respond = answer;
+      return enrichRoomActor(input, f.app.roleAccess, summary, f.app.conversation.stageVerifier);
+    };
+    const check = (...sequences: number[]) => review(raw => scriptedProof(raw, sequences));
     input.seat.stageLocked = true;
     await check(1, 17);
     assert.equal(calls.length, 0);
@@ -412,16 +430,71 @@ test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核�
     assert.match(calls[0]!, /"speaker":"阿澄","kind":"role","addressedTo":\["山岚"\]/);
     await check(2, 17);
     assert.equal(input.seat.stageId, "waiting", "缺席时的序号禁止作为证据");
-    await enrichRoomActor(input, f.app.roleAccess, async () => { throw new Error("TEST_VERIFIER_FAILURE"); });
-    assert.equal(input.seat.stageId, "waiting");
+    await review(() => ({ approved: true, ruleId: "rule-1", evidenceSequences: [1, 17] }));
+    assert.equal(input.seat.stageId, "waiting", "序号不能代替逐字正证");
+    await check(17);
+    assert.equal(input.seat.stageId, "waiting", "缺一件独立事件");
+    await check(17, 17);
+    assert.equal(input.seat.stageId, "waiting", "同一引文不可重复计数");
+    await review(raw => {
+      const proof = scriptedProof(raw, [1, 17]);
+      proof.events[0]!.evidence[0]!.quote = "山岚已经收信。";
+      return proof;
+    });
+    assert.equal(input.seat.stageId, "waiting", "通过也要核对原话");
+    const second = input.history.at(-1)!;
+    second.addressedTo = [f.roleId];
     await check(1, 17);
-    assert.equal(input.seat.stageId, "received");
+    assert.equal(input.seat.stageId, "waiting", "当前受话人是别人");
+    second.addressedTo = [roleId];
+    second.content = "山岚，我递给阿澄第二封信封。";
+    await check(1, 17);
+    assert.equal(input.seat.stageId, "waiting", "点名与实际对象须分开");
+    const quoteSecond = (quote: string) => review(raw => {
+      const proof = scriptedProof(raw, [1, 17]);
+      proof.events[1]!.evidence[0]!.quote = quote;
+      return proof;
+    });
+    second.content = "山岚，我把第二封信封递给阿澄。";
+    await quoteSecond("我把第二封信封递给");
+    assert.equal(input.seat.stageId, "waiting", "截短原话不可绕过同句中实际收件人");
+    second.witnesses = input.turn.witnesses = [roleId];
+    second.before!.present = [roleId];
+    await quoteSecond("我把第二封信封递给");
+    assert.equal(input.seat.stageId, "waiting", "仅一席在场时也不能领取给离场人的物品");
+    second.witnesses = input.turn.witnesses = second.before!.present = witnesses;
+    second.content = "山岚，等信封。" + "。".repeat(820) + "我递给山岚第二封信封。" + "。".repeat(820);
+    await quoteSecond("我递给山岚第二封信封。");
+    assert.doesNotMatch(calls.at(-1)!, /第二封信封/);
+    assert.equal(input.seat.stageId, "waiting", "不可引用没有送审的中段原话");
+    second.content = "阿澄在检票。我递给山岚第二封信封。";
+    await review(() => { throw new Error("TEST_VERIFIER_FAILURE"); });
+    assert.equal(input.seat.stageId, "waiting");
+    await quoteSecond("我递给山岚第二封信封。");
+    assert.equal(input.seat.stageId, "received", "相邻独立句中出现同伴不妨碍取证");
     assert.equal(input.seat.enteredAfter, 17);
+
+    const withdraw = entry(19, "user", "我当众取回山岚手里的信封。");
+    input.history = [withdraw];
+    input.turn.seq = 20;
+    const counter = (confirmed: boolean) => review(raw =>
+      raw.includes("【待反证的初次证词】") ? { confirmed } : scriptedProof(raw, [19]));
+    withdraw.witnesses = input.turn.witnesses = withdraw.before!.present = [roleId];
+    await counter(true);
+    assert.equal(input.seat.stageId, "received", "独处时自称当众不能满足公开条件");
+    withdraw.witnesses = input.turn.witnesses = withdraw.before!.present = witnesses;
+    await counter(false);
+    assert.match(calls.at(-1)!, /【待反证的初次证词】/);
+    assert.equal(input.seat.stageId, "received", "回退边须经独立反证");
+    assert.equal(input.seat.enteredAfter, 17);
+    await counter(true);
+    assert.equal(input.seat.stageId, "waiting");
+    assert.equal(input.seat.enteredAfter, 19);
     input.history = Array.from({ length: 80 }, (_, i) => entry(i + 18, "user", "车还没来。"));
     input.turn.seq = 98;
-    await enrichRoomActor(input, f.app.roleAccess, async () => { throw new Error("TEST_SUMMARY_FAILURE"); });
+    await review(respond, async () => { throw new Error("TEST_SUMMARY_FAILURE"); });
     assert.equal(input.seat.summarizedThrough, undefined);
-    await enrichRoomActor(input, f.app.roleAccess, async () => "在车站等车。");
+    await review(respond, async () => "在车站等车。");
     assert.equal(input.seat.summarizedThrough, 77);
     assert.equal(input.seat.summary, "在车站等车。");
   } finally { await f.close(); }
@@ -434,7 +507,7 @@ test("群聊演员采用已复核的新阶段，重演复核原话，直聊和�
       const raw = String(req.messages[0]!.content);
       reviews.push(raw);
       const sequence = JSON.parse(raw).evidence.at(-1).sequence;
-      yield { type: "text_delta", text: JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [sequence] }) };
+      yield { type: "text_delta", text: JSON.stringify(scriptedProof(raw, [sequence])) };
     } else {
       actors.push(req.system + (req.turnContext ?? ""));
       yield { type: "text_delta", text: "“记下了。”" };
@@ -456,6 +529,7 @@ test("群聊演员采用已复核的新阶段，重演复核原话，直聊和�
     rooms.submit(id, randomUUID(), "阿澄，今晚去哪里？");
     await until(() => rooms.view(id).turns[1]?.status === "completed");
     assert.match(actors[0]!, /正在等候回音/);
+    assert.doesNotMatch(actors[0]!, /此刻的起点/);
     assert.doesNotMatch(actors[0]!, /stageProposal|无署名回信|received/);
     rooms.submit(id, randomUUID(), "阿澄，我把信封递给你。");
     await until(() => rooms.view(id).turns[3]?.status === "completed");
@@ -465,12 +539,17 @@ test("群聊演员采用已复核的新阶段，重演复核原话，直聊和�
     assert.equal(reviews.length, 2);
     for (const prompt of actors.slice(1)) {
       assert.match(prompt, /已收到无署名回信/);
+      assert.match(prompt, /【此刻的起点】.*无需重走旧门槛/);
       assert.doesNotMatch(prompt, /stageProposal|正在等候回音/);
     }
     assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.progression?.currentStageId, "waiting");
     rooms.submit(id, randomUUID(), "晓枫，你也说说吧。");
     await until(() => rooms.view(id).turns[5]?.status === "completed");
-    assert.doesNotMatch(actors[3]!, /无署名回信|正在等候回音/);
+    assert.doesNotMatch(actors[3]!, /无署名回信|正在等候回音|此刻的起点/);
+    rooms.submit(id, randomUUID(), "阿澄，你把信放在哪儿？");
+    await until(() => rooms.view(id).turns[7]?.status === "completed");
+    assert.match(actors[4]!, /已收到无署名回信/);
+    assert.doesNotMatch(actors[4]!, /此刻的起点|stageProposal|正在等候回音/);
   } finally { await f.close(); }
 });
 
@@ -613,6 +692,31 @@ test("导演可把话说给上一位演员，跨棒接续玩家原话，重演�
   } finally {
     await f.close();
   }
+});
+
+test("同伴明确把选择交给本席时，接续本人原话并触发取舍，不冒充玩家要求", async t => {
+  const prompts: string[] = [];
+  const f = createRoomFixture({ async *stream(req) {
+    if (req.system.includes("你是群聊导演")) {
+      const { present } = JSON.parse(String(req.messages[0]!.content));
+      yield { type: "text_delta", text: JSON.stringify({ nextSpeakerRoleId: present[0].roleId, addressedTo: [present[1].roleId] }) };
+    } else {
+      prompts.push(req.system + (req.turnContext ?? ""));
+      yield { type: "text_delta", text: prompts.length === 1 ? "“晓枫，赶船还是留宿，你怎么选？”" : "“我想留下。”" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  t.after(f.close);
+  const rooms = f.app.services.rooms;
+  const id = rooms.create("码头", [f.roleId, f.secondId]).roomId;
+  rooms.submit(id, randomUUID(), "船刚刚进港。");
+  await until(() => rooms.view(id).turns[1]?.status === "completed");
+  end(rooms, id);
+  await until(() => rooms.view(id).turns[2]?.status === "completed");
+  assert.doesNotMatch(prompts[0]!, /【此刻的取舍】/);
+  assert.match(prompts[1]!, /接续第2棒 \[阿澄 对 晓枫\]/);
+  assert.match(prompts[1]!, /【此刻的取舍】/);
+  assert.deepEqual(rooms.view(id).turns[2]?.addressedTo, [f.roleId]);
 });
 test("同名成员按席位区分受话人，非法接话编号回退到见证的原话", async () => {
   let prompt = "";

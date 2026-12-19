@@ -11,6 +11,8 @@ export interface StageProofScope {
   /** 已送审规则决定可批准的边，完整出边只用于防止借用另一分支的证据。 */
   alternatives?: readonly StageEvidenceRule[];
   roleName?: string;
+  /** 额外限制只作用于正证。多人现场用原始棒次核对受话人与在场资格。 */
+  permitsEvidence?: (rule: StageEvidenceRule, item: StageQuote, span: Readonly<Span>) => boolean;
   messages: readonly StageEvidenceMessage[];
   freshAfterSequence: number;
   stageEnteredAfterSequence: number;
@@ -133,7 +135,7 @@ function checkProof(input: StageProofScope, rule: StageEvidenceRule, proof: Stag
       if (!isNew) continue;
       cited.add(turn.message_id);
       if (item.purpose === "background") continue;
-      if (!actorMatches(item, turn)) return "ACTOR_MISMATCH";
+      if (!actorMatches(item, turn) || input.permitsEvidence?.(rule, item, located) === false) return "ACTOR_MISMATCH";
       if (scope.inPerson && turn.channel !== "scene") return "CHANNEL_MISMATCH";
       if (item.sequence <= input.stageEnteredAfterSequence) return "STALE_EVIDENCE";
       if (item.criterionIndexes.some(index => !proof.criteriaChecks[index]!.requiredActors.includes(item.actor))) {

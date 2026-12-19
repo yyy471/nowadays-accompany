@@ -75,6 +75,7 @@ export interface LoadAgentToolsInput {
   memory: MemoryQueryService;
   autonomy?: AutonomyService | null;
   allowAutonomyShare?: boolean;
+  shareThread?: (topic: string | undefined, content: string) => string | undefined;
   /** 独处活动的写作场景，与是否允许主动分享分别判断。 */
   soloActivity?: boolean;
   reflection?: boolean;
@@ -134,7 +135,7 @@ export async function loadAgentTools(
 }
 
 type TurnToolBinding = Pick<LoadAgentToolsInput,
-  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "autonomy" | "allowAutonomyShare">;
+  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "autonomy" | "allowAutonomyShare" | "shareThread">;
 
 function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
   const { roleId, memory, audience } = input;
@@ -149,7 +150,7 @@ function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
 export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding): AgentToolCatalog {
   const memory = new Map(turnMemoryTools(input).map(t => [t.name, t]));
   const share = input.allowAutonomyShare && input.autonomy && base.tools.some(t => t.name === "autonomy_share")
-    ? autonomyShareTool(input.roleId, input.autonomy) : null;
+    ? autonomyShareTool(input.roleId, input.autonomy, input.shareThread) : null;
   return {
     ...base,
     get tools() {
@@ -246,7 +247,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
   if (input.autonomy !== null && input.autonomy !== undefined) {
     tools.push(autonomyScheduleTool(input.roleId, input.autonomy));
     if (input.allowAutonomyShare === true) {
-      tools.push(autonomyShareTool(input.roleId, input.autonomy));
+      tools.push(autonomyShareTool(input.roleId, input.autonomy, input.shareThread));
     }
   }
   const skillBriefs: SkillBrief[] = [];
@@ -1046,6 +1047,7 @@ function autonomyScheduleTool(
 export function autonomyShareTool(
   roleId: string,
   autonomy: AutonomyService,
+  shareThread?: LoadAgentToolsInput["shareThread"],
 ): ConversationTool {
   const conversationRevision = autonomy.shareRevision(roleId);
   return {
@@ -1090,7 +1092,7 @@ export function autonomyShareTool(
           const candidateId = context.internalStepKey ?? context.toolCallId;
           const shared = autonomy.shareMessage(roleId, {
             ...parsed.data,executionId:context.executionId,conversationRevision,...(candidateId && {candidateId}),
-          });
+          }, shareThread);
           return {
             status: "success",
             rawResponse: shared,

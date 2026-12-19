@@ -6,6 +6,7 @@ import type { StageCardItem } from "../../../../domain/stage-card.js";
 import type { MainStageScope, RoomStagePolicyState, StageEvidenceScope } from "../../../../domain/stage-evidence-scope.js";
 import { requiresRoomAccumulation } from "../../../../domain/stage-evidence-contract.js";
 import { roomNeedsReply, stageRuleScope, type StageEvidenceRule } from "./evidence.js";
+import { sentenceBoundary } from "./evidence-revisions.js";
 import { usableStageQuote } from "./evidence-source.js";
 
 export interface RoomStageSource {
@@ -34,6 +35,36 @@ export function sameMainEntry(frozen: MainStageScope, live: MainStageScope) {
 const exclusive = /(?<!非|不)独处|单独|二人世界|只有(?:他们|她们|我们|彼此|两|二)|私下|没有(?:其他人|旁人|第三人)|无人(?:在场|旁观)|\b(?:alone|in private|just the two)\b/iu;
 const publicEvent = /当众|公开场合|众人面前|非独处|(?<!没有|无)(?:旁人|第三人|其他人)在场|\bin public\b/iu;
 const indirect = /转述|转告|代为|替.{1,8}(?:说|表白|传话)|据说|听说|他(?:对你)?说|她(?:对你)?说|导演(?:说|建议)|旁白|开玩笑|当我没说|不算数|撤回|反悔|作废/u;
+
+function settingMatches(rule: StageEvidenceRule, turn: RoomTurn, id: string) {
+  const third = turn.witnesses.some(other => other !== id) || turn.before?.present.some(other => other !== id) ||
+    !!turn.before?.ledger?.positions.some(p => p.kind === "npc");
+  if (third && (exclusive.test(rule.trigger) || publicEvent.test(rule.exclude ?? ""))) return false;
+  if (!third && (publicEvent.test(rule.trigger) || exclusive.test(rule.exclude ?? ""))) return false;
+  return true;
+}
+
+/** 席位可跨棒取证。只认原棒次的身份与受话人，不能按今天的名单推测当时的对象。 */
+export function permitsSeatEvidence(rule: StageEvidenceRule, turn: RoomTurn, id: string,
+    span: { start: number; end: number }) {
+  if (!settingMatches(rule, turn, id)) return false;
+  const recipients = turn.addressedTo ?? [];
+  if (turn.kind === "role") return turn.speakerRoleId === id &&
+    (!stageRuleScope(rule, [rule]).involvesUser || !recipients.length || recipients.includes("player"));
+  if (turn.kind !== "user" || turn.trigger !== "user" || turn.speakerRoleId || (recipients.length && !recipients.includes(id))) return false;
+  // 模型可能只截取动作，省去同句中的实际对象。回到所引的完整句子，其他句仍可分别与不同人互动。
+  let offset = 0;
+  const action = turn.content.split(sentenceBoundary).filter(sentence => {
+    const start = offset;
+    offset += sentence.length;
+    return start < span.end && offset > span.start;
+  }).join("").normalize("NFKC").toLowerCase();
+  const mentioned = (turn.before?.cast ?? []).filter(member => member.name &&
+    action.includes(member.name.normalize("NFKC").toLowerCase()));
+  if (mentioned.some(member => member.roleId !== id)) return false;
+  return turn.witnesses.length === 1 || recipients.length === 1 ||
+    mentioned.some(member => member.roleId === id) || !stageRuleScope(rule, [rule]).interactive;
+}
 
 function playerStatement(turn: RoomTurn, roleId: string) {
   const name = turn.before?.cast?.find(s => s.roleId === roleId)?.name;
@@ -119,11 +150,7 @@ export function evaluateRoomStage(input: RoomStageProof): "stale" | "verify" | "
       reply.replyToRevision !== player.revision || reply.seq <= player.seq)) return "stale";
   const paired = roomNeedsReply(rule);
   if (paired !== !!reply || (reply && !hasRequiredReply(reply, rule.trigger))) return "stale";
-  const third = (turn: RoomTurn) => turn.witnesses.some(id => id !== frozen.roleId) ||
-    turn.before!.present.some(id => id !== frozen.roleId) ||
-    !!turn.before!.ledger?.positions.some(p => p.kind === "npc");
-  if ((exclusive.test(rule.trigger) || publicEvent.test(rule.exclude ?? "")) && sources.some(s => third(s.turn))) return "stale";
-  if ((publicEvent.test(rule.trigger) || exclusive.test(rule.exclude ?? "")) && sources.some(s => !third(s.turn))) return "stale";
+  if (!sources.every(s => settingMatches(rule, s.turn, frozen.roleId))) return "stale";
   const branch = stageRuleScope(rule, rules);
   for (const t of corrections) {
     if (t.seq <= player.seq || t.kind !== "user" || t.deleted || !t.witnesses.includes(frozen.roleId)) continue;

@@ -71,3 +71,22 @@ test("L2 只计共同见证、来源修订吻合的本人责任，明确交棒�
   const hidden = history.map(item => ({ ...item, witnesses: ["0", "1"] }));
   assert.deepEqual(rankSpeakers(ids, ids, hidden, [interaction], activity), rankSpeakers(ids, ids, [], [], new Map()));
 });
+
+test("同话题的公开往来可影响排序，不能抢走点名、打破沉默或通过旁白与缺席内容加权", () => {
+  const prior = { ...turn(1, "“我会修那座灯塔。”", "2"), addressedTo: ["0"] };
+  const other = turn(2, "“我去买船票。”", "1");
+  other.segments.push({ segmentId: "npc", text: "先去看看灯塔。", otherSpeaker: "船长" });
+  const latest = turn(3, "“灯塔的事有进展吗？”", "0");
+  const rank = (first = prior, last = latest) => rankSpeakers(["1", "2"], ids, [first, other, last], [], new Map());
+  assert.equal(rank()[0]?.roleId, "2");
+  assert.equal(rank()[0]?.topicLink, "exchanged");
+  assert.equal(rank()[1]?.topicLink, undefined);
+  assert.equal(rank({ ...prior, addressedTo: [] })[0]?.topicLink, "spoke");
+  assert.equal(localDecision(rank(), true).kind, "yield");
+  assert.equal(rank(prior, { ...latest, addressedTo: ["1"] })[0]?.roleId, "1");
+  for (const first of [{ ...prior, witnesses: ["0", "2"] }, { ...prior, deleted: true },
+    { ...prior, segments: [{ segmentId: "n", text: prior.content, kind: "narration" as const }] }]) {
+    assert.ok(rank(first).every(seat => !seat.topicLink));
+  }
+  assert.ok(rank(prior, turn(4, "“现在几点了？”", "0")).every(seat => !seat.topicLink));
+});

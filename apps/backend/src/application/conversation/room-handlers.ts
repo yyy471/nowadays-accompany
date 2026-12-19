@@ -88,7 +88,10 @@ export function createRoomHandlers(deps: {
       new TaskLifecycle(storage, anchor.roleId).roomReadiness(anchor)),
     taskInvalidated: anchor => roleAccess.withStore(anchor.roleId, storage =>
       new TaskLifecycle(storage, anchor.roleId).suspendRoomTask(anchor)),
-    enrich(input){return enrichRoomActor(input,roleAccess,(system,content)=>roomModel(input.seat.roleId,system,content,"review",input.signal));},
+    enrich(input) {
+      return enrichRoomActor(input, roleAccess,
+        (system, content) => roomModel(input.seat.roleId, system, content, "review", input.signal), conversation.stageVerifier);
+    },
     async actor(input){
       const { roleId } = input.seat;
       const player = input.history.at(-1), previous = input.history.at(-2);
@@ -145,13 +148,13 @@ export function createRoomHandlers(deps: {
         '发言人从 seats 选，优先让被直接叫到、问到的人接话。受话人从 present 选，可含上一位发言人，排除本人。玩家用 player，面向全场用 []。',
         '从 history 选实际接续的原话，分清谁在问谁、谁等谁回答。可以接续早先的玩家问题，也可让同伴彼此回应。只点出未决事项，别预写台词、动作、内心、亲疏关系和答案。',
         'history 只含共同见证的内容。有人新加入时，勿追问其缺席时的事。环境旁白 {"publicCue":"简短环境变化"} 只写所有人可感知的客观变化。',
-        'seats 按接话依据和节奏排序，未答数只供参考，不是轮班表。只决定这一棒，不代写台词或修改个人目标、阶段。',
+        'seats 按接话依据和节奏排序。topicLink 仅提示近期谈过这个话题（spoke）或曾就此对当前说话人发言（exchanged）。按原话判断是否值得接续，尊重拒绝与改口，不推断亲疏。',
         '轮到玩家回应或其他人只能重复、附和时，返回 {"yieldToPlayer":true}。remaining 是上限，不必用完。不要为了轮流说话而打断问答。',
       ].join("\n");
       const output = await roomModel(modelOwner, instruction, JSON.stringify({
-        seats: seats.map(({ roleId, addressed, handoff, openInteractionCount, recentSpeakingShare, activityBand }) =>
+        seats: seats.map(({ roleId, addressed, handoff, openInteractionCount, recentSpeakingShare, activityBand, topicLink }) =>
           shared.length ? { roleId, name: present.find(seat => seat.roleId === roleId)?.name,
-            addressed, handoff, openInteractionCount, recentSpeakingShare, activityBand } : { roleId }),
+            addressed, handoff, openInteractionCount, recentSpeakingShare, activityBand, topicLink } : { roleId }),
         present: present.map(({roleId,name}) => shared.length ? {roleId,name} : {roleId}),
         remaining, scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present,
           { boundary: last?.boundary ?? last?.before?.boundary }), present)),

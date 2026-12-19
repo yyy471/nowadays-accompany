@@ -31,12 +31,15 @@ export class CharacterThreadStore {
     return row && mapThread(row);
   }
 
-  list(scope: string, now: string, history = false, review = false) {
+  list(scope: string, now: string, history = false, review = false, consideredSince?: string) {
     const rows = this.db.prepare(select + ` AND scope_key=? AND ` + (history
       ? "kind='promise' AND status NOT IN ('revoked','candidate')"
       : `status IN ('active','cooled_off') AND (? OR next_eligible_at IS NULL OR next_eligible_at<=?)
-        AND (expires_at IS NULL OR expires_at>?)`) + " ORDER BY updated_at DESC,thread_id")
-      .all(this.roleId, scope, ...(history ? [] : [Number(review), now, now])) as Row[];
+        AND (expires_at IS NULL OR expires_at>?)`) +
+      (consideredSince ? ` AND NOT EXISTS (SELECT 1 FROM character_thread_transitions h
+        WHERE h.thread_id=t.thread_id AND h.reason='considered' AND h.created_at>?)` : "") +
+      " ORDER BY updated_at DESC,thread_id")
+      .all(this.roleId, scope, ...(history ? [] : [Number(review), now, now]), ...(consideredSince ? [consideredSince] : [])) as Row[];
     return rows.map(mapThread);
   }
 

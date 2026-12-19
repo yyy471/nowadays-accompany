@@ -1,3 +1,4 @@
+import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
@@ -85,6 +86,28 @@ export class LearnedPreferenceService {
         sourceEvidenceIds: sources.map(s => s.evidenceId), sources, effective, locked: p.status === "locked",
       }];
     });
+  }
+
+  /** 先核对权限和原件，再按原话中的对象选取。锁定保护记录，不能让无关话题常驻。 */
+  relevant(audience: ExperienceAudience, query: string) {
+    const text = preferenceKey(query);
+    if (!text) return [];
+    const anchors = adjacentTopicAnchors(query);
+    return this.list(audience).filter(pref => {
+      if (audience.scope.kind !== "room" || pref.subjectId !== "shared") return true;
+      // 群聊中“双方”不能把旁人的口味说成玩家与本席的共同偏好。
+      const authors = new Set(pref.sources.map(source => source.actorId));
+      return authors.size === 2 && authors.has("player") && authors.has(this.roleId);
+    }).map(pref => {
+      const topic = preferenceTopic(pref.canonicalKey);
+      const attribute = pref.canonicalKey.split(":").slice(0, -1).join("");
+      // 同等命中保留库中锁定、置信度和修订顺序。
+      const score = topic.length >= 2 && text.includes(topic) ? 3 :
+        [...anchors].some(word => topic.includes(word)) ? 2 :
+        attribute.length >= 2 && anchors.has(attribute) ? 1 : 0;
+      return { pref, score };
+    }).filter(item => item.score).sort((a, b) => b.score - a.score)
+      .slice(0, 2).map(item => item.pref);
   }
 
   manage(id: string, expectedRevision: number, action: "lock" | "unlock" | "delete", now: string) {

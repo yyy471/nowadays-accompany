@@ -208,7 +208,8 @@ function relationshipProject(count: number) {
       .replace("toStageId: trust", "toStageId: " + stages[i + 1]);
     if (group) text = text.replace("林夏经营", "【实名互认锚点】林夏经营").replace("若 {{user}}", "独处、双人单聊、多人同场分别回应在场者。若 {{user}}")
       .replace("留出对方", "严禁代写他人动作台词。留出对方");
-    if (phase !== "early") text = text.replace("（IF-THEN）\n", "（IF-THEN）\n【日常与亲密分流规则】未收到明确信号时照常聊天。\n");
+    // 模板在 Windows 上可能以 CRLF 检出。保留原换行，确保两种检出方式都能组装同一条规则。
+    if (phase !== "early") text = text.replace(/（IF-THEN）(\r?\n)/u, "$&【日常与亲密分流规则】未收到明确信号时照常聊天。$1");
     units.set("stages/" + id + ".md", text + samples.join("\n"));
   }
   return { plan, units };

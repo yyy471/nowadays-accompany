@@ -684,8 +684,8 @@ export class MemoryService {
     ]);
     return {
       roleName: this.store.roleName(roleId),
-      openThreads: evidenceText && !roomId ? new CharacterThreadService(this.store.getDatabase(),roleId)
-        .review(evidenceText,this.now().toISOString()) : [],
+      openThreads: evidenceText ? new CharacterThreadService(this.store.getDatabase(), roleId)
+        .review(evidenceText, this.now().toISOString(), roomId) : [],
       currentRound,
       refineCandidates: refineCandidates.filter(e => allowed.has("event:" + e.eventId)),
       summaryCandidates: summaryCandidates.filter(s => allowed.has("daily_summary:" + s.summaryId)),

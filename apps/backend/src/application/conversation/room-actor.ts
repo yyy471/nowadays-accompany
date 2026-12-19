@@ -1,5 +1,6 @@
+import { boundedDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
 import { sharedWith, type ExperienceAudience } from "../../domain/experience-visibility.js";
-import { ExperienceResolver } from "../memory/experience-resolver.js";
+import { BehaviorContextFactory } from "../memory/behavior-context-factory.js";
 import type { SpritePerformance } from "../../domain/appearance.js";
 import { ToolBackgroundedError } from "../../domain/errors.js";
 import { randomUUID } from "node:crypto";
@@ -15,8 +16,10 @@ import { resolveSceneBackground } from "../../domain/scene-background.js";
 import { prepareScenePatchesForTurn, type SceneLedgerPatch } from "../../domain/scene-ledger.js";
 import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { isRelevantStageEvidence } from "./stage-verification-evidence.js";
-import { parseVerifierDecision, stageVerifierSystem } from "./stage-progression-verifier.js";
-import { stageRules } from "./roleplay/stages/evidence-policy.js";
+import type { StageProgressionVerifier } from "./stage-progression-verifier.js";
+import { minimumStageEvents } from "../../domain/stage-evidence-contract.js";
+import type { StageEvidenceMessage } from "./roleplay/stages/evidence.js";
+import { permitsSeatEvidence, stageRules } from "./roleplay/stages/evidence-policy.js";
 import type { RoomStagePolicyState } from "../../domain/stage-evidence-scope.js";
 import { resolveTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
@@ -31,6 +34,7 @@ import { RoomSegmentStream, type RoomDirective } from "./room-publication.js";
 import type { ModelMessage } from "../../domain/model.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { actorScene, castName, namedRoomScene, updateRoomLedger, publicRoomLedger, type RoomLedger } from "./room-ledger.js";
+import { roomOwnSpeech } from "../../domain/room-interaction.js";
 import { playerLineForActor } from "./room-address.js";
 import { asksAboutOutcome, startsLaterScene } from "./dialogue-continuity.js";
 import type { GoalEvidenceContext } from "../../domain/goal-evidence.js";
@@ -106,15 +110,18 @@ function sourceName(t: RoomTurn) {
   return t.speakerRoleId ? speakerName(t, t.speakerRoleId) ?? t.name : t.kind === "user" ? "玩家" : "旁白";
 }
 
-function describeTurn(t: RoomTurn, maxChars: number) {
+function describeTurn(t: RoomTurn, radius: number) {
   const scene = (t.afterLedger ?? t.before?.ledger)?.timeAndScene;
-  const text = roomRoleText(t.content, t);
-  return {
+  const content = roomRoleText(t.content, t);
+  const visibleRanges = content.length > radius * 2
+    ? [[0, radius], [content.length - radius, content.length]] as const : undefined;
+  const text = visibleRanges?.map(([start, end]) => content.slice(start, end)).join("［中段省略］") ?? content;
+  return { content, visibleRanges, excerpt: {
     sequence: t.seq, speaker: sourceName(t), kind: t.kind, addressedTo: recipientNames(t),
     present: t.witnesses.flatMap(id => speakerName(t, id) ?? []), witnessCount: t.witnesses.length,
     createdAt: t.createdAt, storyTime: scene?.storyTime || undefined, location: scene?.location || undefined,
-    text: text.length > maxChars ? text.slice(0, maxChars / 2) + "［中段省略］" + text.slice(-maxChars / 2) : text,
-  };
+    text,
+  } };
 }
 
 export function historyLabel(t: RoomTurn) {
@@ -144,6 +151,7 @@ export interface RoomReplyAnchor {
 
 export interface RoomHistoryProjection {
   committed: ModelMessage[];
+  ownAddresses?: string;
   anchor?: RoomReplyAnchor;
   currentRequest?: ModelMessage;
 }
@@ -182,9 +190,22 @@ export function projectRoomHistory(input: RoomActorInput, limit: number): RoomHi
     currentRequest = { role: "user", content: "【群聊调度】轮到" + actor + "对" + audience + "回应。",
       source: { currentAppRequest: true } };
   }
-  if (!target) return { committed, currentRequest };
+  // 本人的 assistant 正文保持原样。只有多人现场才需在尾部恢复旧话的受话人，接续目标已有单独标记。
+  const addressed = turn.witnesses.length > 1 ? recent.filter(t => t !== target && t.speakerRoleId === seat.roleId &&
+    t.addressedTo?.length && recipientNames(t).length === t.addressedTo.length).slice(-4).map(t => {
+    const speech = t.segments.length ? roomOwnSpeech(t) : roomRoleText(t.content, t);
+    return { 棒次: t.seq, 当时说给: recipientNames(t), ...(speech && { 原话节选: boundedDialogueExcerpt(speech, 64) }) };
+  }) : [];
+  // 连续对同一个人说话时只标出对象，不反复加强旧态度。多人交替时才需用短引文消歧。
+  const same = addressed.length && addressed.every(row =>
+    JSON.stringify(row.当时说给) === JSON.stringify(addressed[0]!.当时说给));
+  const ownAddresses = same
+    ? JSON.stringify({ 棒次: addressed.map(row => row.棒次), 当时说给: addressed[0]!.当时说给 })
+    : JSON.stringify(addressed);
+  const result = { committed, currentRequest, ...(addressed.length && { ownAddresses }) };
+  if (!target) return result;
   const inVisibleHistory = recent.includes(target);
-  return { committed, currentRequest, anchor: {
+  return { ...result, anchor: {
     turnId: target.turnId, revision: target.revision, sequence: target.seq, speaker: sourceName(target),
     recipients: recipientNames(target), inVisibleHistory,
     ...(!inVisibleHistory && { quotedText: boundedQuote(target) }),
@@ -199,7 +220,8 @@ export function roomReplyHint(anchor: RoomReplyAnchor | undefined): string {
     "结合其后的变化，把话说给本棒受话人。";
 }
 
-export async function enrichRoomActor(input: RoomActorInput, access: ConversationContext["roleAccess"], model: (system: string, content: string) => Promise<string>) {
+export async function enrichRoomActor(input: RoomActorInput, access: ConversationContext["roleAccess"],
+    model: (system: string, content: string) => Promise<string>, verifier: Pick<StageProgressionVerifier, "reviewSeatEvidence">) {
   const { seat, turn } = input;
   const history = witnessedHistory(input);
   const actor = speakerName(turn, seat.roleId) ?? seat.name;
@@ -220,31 +242,41 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
     const recent = current.slice(-12);
     const targets = new Set(stage.transitions.filter(rule => recent.some(t => isRelevantStageEvidence(t.content, rule)))
       .map(rule => rule.toStageId));
-    const rules = stageRules({ roleId: seat.roleId, target: "room", seatRoleId: seat.roleId, roomId: input.roomId,
+    const alternatives = stageRules({ roleId: seat.roleId, target: "room", seatRoleId: seat.roleId, roomId: input.roomId,
       currentStageId: stage.stageId, cardRevision: role.definitionRevision,
       stageEntryId: [input.roomId, seat.roleId, seat.enteredAfter ?? 0].join("/"),
-      policy: input.stagePolicy?.policy ?? "isolated", policyRevision: input.stagePolicy?.revision ?? 0 }, stage, set.stages)
-      .filter(rule => targets.has(rule.toStageId));
+      policy: input.stagePolicy?.policy ?? "isolated", policyRevision: input.stagePolicy?.revision ?? 0 }, stage, set.stages);
+    const rules = alternatives.filter(rule => targets.has(rule.toStageId));
     if (rules.length) {
       // 累计事件可能被其他人多轮对话隔开。带回近期之前的相关原话，摘要和导演意图均不作证据。
       const earlier = current.slice(0, -12).filter(t => rules.some(rule => isRelevantStageEvidence(t.content, rule) ||
-        rule.exclude && isRelevantStageEvidence(t.content, { ...rule, trigger: rule.exclude }))).slice(-8);
-      const evidence = [...earlier, ...recent];
-      const system = [
-        stageVerifierSystem,
-        "只复核 actor 本人的群聊阶段。按 JSON 的 sequence、speaker、addressedTo、present 核对当事人、受话人与在场者。",
-        "玩家仅指 kind=user。分清谁对谁做了什么，旁人受到的照顾、表白、承诺等不能算给本人。已有身份不能代替新发生的经历。独处条件须核对当时的在场名单。",
-      ].join("\n");
-      const raw = await review(system, {
-        actor, currentStage: stage.title, rules, evidence: evidence.map(t => describeTurn(t, 1600)),
+        rule.exclude && isRelevantStageEvidence(t.content, { ...rule, trigger: rule.exclude }))).slice(-Math.max(8, ...rules.map(r => minimumStageEvents(r) * 2)));
+      const bySequence = new Map<number, RoomTurn>();
+      const messages: StageEvidenceMessage[] = [];
+      const evidence = [...earlier, ...recent].map(t => {
+        const { content, visibleRanges, excerpt: { text, ...meta } } = describeTurn(t, 800);
+        const contextOnly = t.kind !== "user" && (t.kind !== "role" || t.speakerRoleId !== seat.roleId);
+        if (!contextOnly) {
+          bySequence.set(t.seq, t);
+          messages.push({ message_id: t.turnId, sequence: t.seq, content, status: t.status, created_at: t.createdAt,
+            sender: t.kind === "user" ? "user" : "assistant", channel: "scene", round_key: t.replyToTurnId ?? t.turnId,
+            ...(visibleRanges && { visibleRanges }) });
+        }
+        return { ...meta, content: text, ...(contextOnly && { contextOnly }) };
       });
-      const verdict = parseVerifierDecision(raw, rules, new Map(evidence.map(t => [t.seq, t.turnId])), seat.enteredAfter);
-      if (verdict?.approved) {
-        const rule = rules.find(r => r.ruleId === verdict.ruleId)!;
-        const cited = evidence.filter(t => verdict.evidenceMessageIds.includes(t.turnId));
-        const needsPlayer = /玩家|用户|主角|\b(?:user|player)\b/iu.test(rule.trigger);
-        if ((!needsPlayer || cited.some(t => t.kind === "user")) &&
-            cited.some(t => recent.includes(t)) &&
+      const entered = seat.enteredAfter;
+      const stageId = seat.stageId;
+      const freshAfterSequence = recent[0]!.seq - 1;
+      if (messages.some(m => m.sequence > freshAfterSequence)) {
+        const content = JSON.stringify({ actor, currentStage: stage.title, rules, freshAfterSequence, evidence });
+        const verdict = await verifier.reviewSeatEvidence(seat.roleId, content, {
+          roleName: actor, rules, alternatives, messages, anchorSequence: recent.at(-1)!.seq,
+          stageEnteredAfterSequence: entered ?? 0, freshAfterSequence, receipts: [],
+          permitsEvidence: (rule, item, span) => permitsSeatEvidence(rule, bySequence.get(item.sequence)!, seat.roleId, span),
+        }, input.signal).catch(() => null);
+        input.signal.throwIfAborted();
+        const rule = verdict?.approved && rules.find(r => r.ruleId === verdict.ruleId);
+        if (rule && !seat.stageLocked && seat.stageId === stageId && seat.enteredAfter === entered &&
             access.withStore(seat.roleId, s => s.business.getRole(seat.roleId).definitionRevision) === role.definitionRevision) {
           seat.stageId = rule.toStageId;
           seat.enteredAfter = turn.seq - 1;
@@ -257,7 +289,7 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
     const older = unsummarized.slice(0, 60);
     const summary = await review(
       "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、自己的意图和改主意的缘由、关系变化和未决事项。分清谁提议、谁实际同意了哪些条件、哪些已兑现或撤回。区分转述与亲见，勿猜测他人心意。",
-      { actor, previous: permittedSummary(seat, turn) ?? "", turns: older.map(t => describeTurn(t, 600)) },
+      { actor, previous: permittedSummary(seat, turn) ?? "", turns: older.map(t => describeTurn(t, 300).excerpt) },
     );
     if (summary.trim()) {
       seat.summaryWitnessIds = turn.witnesses.filter(id => older.every(t => t.witnesses.includes(id)));
@@ -307,7 +339,6 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const listeners: ExperienceAudience = { actorId: roleId, scope: {kind: "room", roomId, revision: turn.revision},
       ...(clock?.clockMode === "story" && {storyTime: clock.storyTime}),
       presentIds: [...turn.witnesses, "player"], recipientIds: turn.addressedTo ?? [] };
-    const visibility = new ExperienceResolver(db, roleId, listeners);
     catalog = await loadAgentTools({ roleId, taskId, audience: listeners, continuationResourceIds, appStore: ctx.appStore, roleAccess: ctx.roleAccess, memory: ctx.memory,
       appRoot: ctx.appRoot, workspaceDir: storage.paths.workspaceDir, admin: ctx.adminServices, ...(ctx.outbound ? { outbound: ctx.outbound } : {}) });
     // 群聊只提交房间账本和席位私有记录，不向演员承诺会提交全局状态补丁。
@@ -326,12 +357,21 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       history.slice().reverse().find(t => t.kind === "user" || t.speakerRoleId === roleId);
     const roomPlayerLine = exchange && exchange.kind === "user" && exchange.turnId === input.activePlayerTurnId
       ? playerLineForActor(exchange.content, exchange.before?.cast ?? [], roleId) : undefined;
+    // 直接接续同伴的提问时也可回看自己的取舍。不把对方的话记成玩家指令或目标回执。
+    const peerLine = target?.kind === "role" && target.speakerRoleId && target.speakerRoleId !== roleId &&
+      target.addressedTo?.includes(roleId) && turn.addressedTo?.includes(target.speakerRoleId)
+      ? playerLineForActor(roomOwnSpeech(target), target.before?.cast ?? [], roleId) : "";
+    const decisionReplies = history.filter(t => t.speakerRoleId === roleId &&
+      (!t.addressedTo?.length || t.addressedTo.some(id => turn.addressedTo?.includes(id))))
+      .slice(-4).map(roomOwnSpeech).filter(Boolean);
     const laterScene = !!roomPlayerLine && (!!exchange && exchange.boundary?.sourceTurnId === exchange.turnId ||
       startsLaterScene([{ content: roomPlayerLine }]));
     // 定向接续可能隔了数棒，召回与世界书同时使用原话和近况。
     const queryTurns = history.slice(-3).filter(t => t !== target);
     if (target) queryTurns.unshift(target);
     const query = queryTurns.map(t => historyLabel(t) + "：" + t.content).join("\n");
+    const behavior = new BehaviorContextFactory(db, roleId, listeners,
+      { mode: "room", query: peerLine || roomPlayerLine || "" });
     const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query, clock?.clockMode === "story", input.signal, ctx.now(), listeners);
     check();
     const books = readWorldbookRuntime(db, roleId);
@@ -359,15 +399,15 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const booksForTurn = turnWorldbook(db, roleId, executionId, books, false, {
       scope:{kind:"room",id:roomId},channel:"scene",sources,
     });
-    const buildPrompt = () => {
+    const buildPrompt = (_messages: readonly ModelMessage[], round: number) => {
       holdOutput = lifecycle.holdsOutput(taskId);
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
       const summary = permittedSummary(seat, turn);
       const prompt = ctx.prompt.buildSystemPrompt({
-        roleContext: { ...role, state: roleState }, ...visibility.prompt(recall, now()),
+        roleContext: { ...role, state: roleState }, ...behavior.create(recall, now(), round),
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
-        autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies,
+        autonomy: null, segmentHalt: null, dialogueMode: "story", replyChannel: "scene", groupChat: true, recentReplies, decisionReplies,
         room: {
           cast: [
             "房间：" + name + "。本棒发言人：" + actor + "。本棒受话人：" + audience + "。",
@@ -375,6 +415,9 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
             others.length ? "另有" + others.join("、") + "在场。即便只对玩家说话，也按设定中有人在场时的分寸，独处限定的称呼和举止不要带到人前。" : "",
           ],
           replyHint: roomReplyHint(projection.anchor),
+          stageChanged: seat.enteredAfter === turn.seq - 1,
+          ...(peerLine && { peerLine }),
+          ...(projection.ownAddresses && { ownAddresses: projection.ownAddresses }),
           ...(projection.anchor?.quotedText && { quotedTurnId: projection.anchor.turnId }),
           ...(turn.beatIntent && { suggestion: turn.beatIntent }),
           ...(summary && { summary }),
@@ -396,7 +439,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const runner = ctx.createTurnEngine({ ...turnHost(store, storage.business, storage.paths), tools, maxToolRounds: ctx.maxToolRounds,
       resolveModel: () => resolveTurnModel(ctx, roleId, binding),
       prepareModelMessages: (messages, options) =>
-        attachToolImages(storage, executionId, visibility.projectMessages(messages, now()), options?.visionSupported !== false),
+        attachToolImages(storage, executionId, behavior.visibility.projectMessages(messages, now()), options?.visionSupported !== false),
       // 仅恢复同一群聊委托已保存的工具回执，不能把任何私聊正文带到房间。
       selectEvidence: context => input.pendingTask && context.initialRound ? findAgentEvidence(
         db, { roleId, windowId: roomId, taskId: input.pendingTask.taskId, scope: "window" },

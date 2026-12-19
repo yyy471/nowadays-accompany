@@ -1,4 +1,4 @@
-import type { OpenInteraction, RoomInteractionSignals } from "../../domain/room-interaction.js";
+import { roomOwnSpeech, type OpenInteraction, type RoomInteractionSignals } from "../../domain/room-interaction.js";
 import type { RoomTurn } from "../../domain/room-turn.js";
 import { playerAddress, playerSpeech } from "./room-address.js";
 
@@ -14,8 +14,7 @@ export function roomInteractionSignals(turn: RoomTurn): RoomInteractionSignals {
   const requests: RoomInteractionSignals["requests"] = [];
   if (turn.kind === "narrator" || turn.status !== "completed" || turn.deleted) return { requests, declined: false };
   const cast = turn.before?.cast ?? [];
-  const speech = turn.kind === "user" ? playerSpeech(turn.content) : turn.segments
-    .filter(segment => segment.kind !== "narration" && !segment.otherSpeaker).map(segment => segment.text).join("\n");
+  const speech = turn.kind === "user" ? playerSpeech(turn.content) : roomOwnSpeech(turn);
   const declared = (turn.addressedTo ?? []).filter(id => turn.witnesses.includes(id) && id !== turn.speakerRoleId);
   for (const sentence of speech.split(/(?<=[。!?！？;；\n])/u)) {
     const kind = requestKind(sentence);

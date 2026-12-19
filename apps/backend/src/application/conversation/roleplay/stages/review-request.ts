@@ -96,7 +96,7 @@ const verifierInstructions = (use: "direct" | "main-room" | "trial"): string => 
   use !== "trial" ? proofInstructions : '通过时只输出合法 JSON：{"approved":true,"ruleId":"rule-1","evidenceSequences":[42,43],"reason":"简短中文判定理由"}。evidenceSequences 仅填写材料中直接支撑该条规则的真实 #序号。未通过时输出 {"approved":false,"reason":"简短中文判定理由"}。',
 ].join("\n");
 
-// 房间席位与素材试演不能提交主线，继续使用各自的简版证据协议。
+// 仅素材试演保留简版协议。实际席位与主线均要求逐条举证。
 export const stageVerifierSystem = verifierInstructions("trial");
 const directStageVerifierSystem = verifierInstructions("direct");
 const cumulativeStageVerifierSystem = [

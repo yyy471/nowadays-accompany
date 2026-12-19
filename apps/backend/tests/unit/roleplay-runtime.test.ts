@@ -230,6 +230,12 @@ test("流转首轮只衔接本轮生效的设定，旧阶段和新阶段均不�
   assert.doesNotMatch(first.turnRequired!, /现场指针归零/);
   assert.doesNotMatch(JSON.stringify(first), /只接收信号|完成校准|stageProposal/);
   assert.deepEqual(first.stablePrefix, runtime.create({ ...base, activeStageId: "b" }).stablePrefix);
+  const seat = runtime.create({ ...base, groupChat: true, activeStageId: "a",
+    room: { cast: ["本人在场"], replyHint: "", stageChanged: true }, ...source });
+  assert.deepEqual(entryLayers(seat), ["requiredFooter"]);
+  assert.match(seat.requiredFooter!, /保留本人的用词、节奏和立场/);
+  assert.doesNotMatch(first.requiredFooter!, /接住同伴的话/);
+  assert.doesNotMatch(JSON.stringify(seat), /现场指针归零|stageProposal|完成校准/);
   for (const prompt of [
     runtime.create({ ...base, activeStageId: "b", ...source }),
     runtime.create({ ...base, groupChat: true, stageJustChanged: true, ...source }),

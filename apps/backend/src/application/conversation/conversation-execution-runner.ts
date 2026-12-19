@@ -1,10 +1,7 @@
 import { rebuildStoryProgress } from "./story-progress.js";
-import { CharacterThreadService } from "../memory/character-thread-service.js";
-import { LearnedPreferenceService } from "../memory/learned-preference-service.js";
-import { threadMatches, type CharacterThread } from "../../domain/character-thread.js";
+import { BehaviorContextFactory } from "../memory/behavior-context-factory.js";
 import { isReflectionWakeId } from "./autonomy-reflection.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
-import { ExperienceResolver } from "../memory/experience-resolver.js";
 import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
@@ -367,18 +364,23 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? { actorId: roleId, scope: {kind: "exchange", sessionId: exchangeTurn.sessionId},
             presentIds: [roleId, exchangeContext.peerId], recipientIds: [exchangeContext.peerId] }
         : directAudience(roleId, windowId, replyChannel);
-      const turnTools = {
-        roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
-        allowAutonomyShare: autonomy !== null,
-        soloActivity: autonomy !== null && !exchangeTurn,
-        reflection: !!autonomy?.wakeId && isReflectionWakeId(autonomy.wakeId),
-      };
-      const visibility = new ExperienceResolver(storage.business.db, roleId, audience);
+      const reflection = !!autonomy?.wakeId && isReflectionWakeId(autonomy.wakeId);
       // 互聊意图带有内部 UTC 时间戳，只取对方、话题和发言原文作检索。
       const extraQuery = exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
         .filter((part): part is string => typeof part === "string" && part.length > 0).join(" ");
+      const userLine = pendingMessages.map(message => message.content).join("\n");
+      const behavior = new BehaviorContextFactory(storage.business.db, roleId, audience,
+        exchangeTurn ? { mode: "passive" } :
+        autonomy ? { mode: "autonomy", query: extraQuery, reflection } :
+        directDialogue ? { mode: "direct", query: userLine || storyQuery || extraQuery, userLine } : { mode: "passive" });
+      const turnTools = {
+        roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
+        allowAutonomyShare: autonomy !== null, soloActivity: autonomy !== null && !exchangeTurn, reflection,
+        shareThread: (topic: string | undefined, body: string) => behavior.shareThread(topic, body),
+      };
       const recallFor = (signal: AbortSignal, storyClock = false) => this.ctx.prompt.autoRecall(
-        roleId, execution.executionId, pendingMessages, recent, extraQuery, storyClock, signal, new Date(roundNowIso), audience);
+        roleId, execution.executionId, pendingMessages, recent, behavior.recallQuery(extraQuery, roundNowIso),
+        storyClock, signal, new Date(roundNowIso), audience);
       const verifier = directDialogue && replyChannel === "scene" ? this.ctx.stageVerifier : null;
       const borrowed = replyToolSource ? undefined : cachedCatalog?.catalog;
       catalog = borrowed ?? null;
@@ -632,29 +634,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ? { enabled: resolvedPreset.hasAnySceneFeatureForGuardrails, state: promptSceneState,
               incomplete: uncertainKeys.length > 0, uncertainKeys } : null,
       });
-      const threadService = new CharacterThreadService(storage.business.db,roleId);
-      const preferenceService = new LearnedPreferenceService(storage.business.db,roleId);
-      const userQuery = pendingMessages.map(message => message.content).join("\n");
-      const interactionQuery = userQuery || storyQuery || extraQuery;
-      let projectedThreads: CharacterThread[] = [];
-      // 每次工具续轮都从当前库重新投影。偏好不进入静态前缀、周期摘要或检索缓存。
-      const interactionContext = (round: number) => {
-        if (exchangeTurn || !directDialogue && !autonomy) return {};
-        const now = this.ctx.now().toISOString();
-        const promiseHistory = directDialogue && threadService.recallPromise(userQuery,audience,now);
-        projectedThreads = round === 0 && !promiseHistory
-          ? threadService.project(audience,now,interactionQuery,!!autonomy) : [];
-        const preferences = preferenceService.list(audience).slice(0,2);
-        return {
-          // 卡和本轮日期保持冻结。日记写入在工具轮间已提交，每次按同一受众重读，失败仍投影原件。
-          ...(includeReflection && { reflectionContext:
-            this.ctx.prompt.buildReflectionBrief(storage, roleId, initialRoleMeta.displayName, roundNowIso) }),
-          ...(promiseHistory && {promiseHistory}),
-          ...(projectedThreads.length && { characterThreads: projectedThreads.map(thread => threadService.describe(thread)) }),
-          ...(preferences.length && {learnedPreferences:preferences.map(p =>
-            (p.subjectId === "player" ? "用户" : p.subjectId === "shared" ? "双方" : "自己") + " · " + JSON.stringify(p.description))}),
-        };
-      };
       let previousStep = "";
       let holdOutput = false;
       let heldOutput = false;
@@ -695,8 +674,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           : null;
         const prompt: AgentRoundPrompt = roleplay.assembleRound({
           roleState: currentRoleContext,
-          ...visibility.prompt(activeRecall, this.ctx.now().toISOString()),
-          ...interactionContext(round),
+          ...behavior.create(activeRecall, this.ctx.now().toISOString(), round),
+          // 日记写入在工具轮间已提交，按同一受众重读，失败仍投影原件。
+          ...(includeReflection && { reflectionContext:
+            this.ctx.prompt.buildReflectionBrief(storage, roleId, initialRoleMeta.displayName, roundNowIso) }),
           ...(storyContinue && {storyProgress: rebuildStoryProgress(storage.business.db, roleId, windowId,
             this.ctx.now().toISOString(), promptSceneState && replyChannel === "scene" ? sceneGroups : undefined, uncertainKeys)}),
           recallWarning: activeRecall.warning,
@@ -820,7 +801,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               roleId, windowId, executionId: execution.executionId, taskId, signal: running.controller.signal,
             }) : messages;
             const withTurn = attachTurnImages(
-              prepareModelWebReadings(storage.business.db, roleId, visibility.projectMessages(refreshed, this.ctx.now().toISOString())),
+              prepareModelWebReadings(storage.business.db, roleId, behavior.visibility.projectMessages(refreshed, this.ctx.now().toISOString())),
               options?.visionSupported === false ? undefined : attachmentImages,
             );
             return attachToolImages(
@@ -832,10 +813,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             );
           },
           onModelAccepted: (accepted) => {
-            for (const [index,thread] of projectedThreads.entries()) {
-              if (accepted.retainedBlocks.includes("memory.thread." + index))
-                threadService.delivered(thread,this.ctx.now().toISOString(),threadMatches(thread.description,userQuery));
-            }
+            behavior.accepted(accepted.retainedBlocks, this.ctx.now().toISOString());
             new MemoryStore(storage.business.db).recordDeliveries(roleId, accepted.executionId, accepted.memoryReads, this.ctx.now().toISOString());
             recordAcceptedWebReadings(storage.business.db, {
               ...accepted,

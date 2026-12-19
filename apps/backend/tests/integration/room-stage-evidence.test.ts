@@ -37,7 +37,7 @@ function setup(t: TestContext, policy: StageEvidencePolicy, options: {
     } else if (req.system.includes("严格复核器")) {
       if (req.system.includes("群聊阶段")) {
         const source = JSON.parse(String(req.messages[0]!.content)).evidence;
-        text = JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [source[0].sequence] });
+        text = JSON.stringify(scriptedProof(String(req.messages[0]!.content), [source[0].sequence]));
       } else {
         const line = /^#(\d+) 用户：/mu.exec(String(req.messages[0]!.content));
         text = JSON.stringify(scriptedProof(String(req.messages[0]!.content), [Number(line?.[1])]));

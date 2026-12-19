@@ -42,7 +42,7 @@ function wire(protocol: ModelProtocol, data: RoomActorInput, options: {
     prompt: {
       required: "角色", stablePrefix: "演员身份" + data.seat.name, sessionStable: options.stage ?? "现场文风",
       cycleStable: data.seat.summary ?? "", optional: [],
-      turnRequired: "本轮提示 " + roomReplyHint(projection.anchor),
+      turnRequired: "本轮提示 " + roomReplyHint(projection.anchor) + (projection.ownAddresses ?? ""),
     },
     request: { modelName: options.model ?? "offline", system: "",
       tools: [{ name: options.tool ?? "lookup", description: "查阅", inputSchema: { type: "object" } }],
@@ -69,6 +69,47 @@ test("room_reply_target_does_not_mutate_committed_history", () => {
     assert.doesNotMatch(first + second, /接续原话·/);
     assert.match(second, /第3棒.*晓枫 对 玩家/);
   }
+});
+
+test("多位受话人只用本人台词辨认旧话，旁白和代演配角不作近端引文", () => {
+  const a = line(4, "a", "“我的红伞归你。”");
+  const data = input(5, [a, line(5, null, "两把伞给谁？")]);
+  const b = data.history[1]!;
+  b.content = "*他收起票根。*“我的蓝伞归你。”店员道：“黄伞留在店里。”";
+  b.segments = [
+    { segmentId: "a", kind: "narration", text: "他收起票根。" },
+    { segmentId: "b", kind: "speech", text: "我的蓝伞归你。" },
+    { segmentId: "c", kind: "speech", text: "黄伞留在店里。", otherSpeaker: "店员" },
+  ];
+  assert.doesNotMatch(projectRoomHistory(data, 80).ownAddresses!, /原话节选/);
+  b.addressedTo = ["b"];
+  const projection = projectRoomHistory(data, 80);
+  assert.match(projection.ownAddresses!, /晓枫.*蓝伞.*玩家.*红伞/);
+  assert.doesNotMatch(projection.ownAddresses!, /黄伞|票根/);
+  assert.ok(projection.committed.some(m => m.content === b.content));
+});
+
+test("本人旧承诺只变更受话人时，四种协议的尾部能区分对象，历史正文保持干净", () => {
+  const data = input(4, [line(4, null, "刚才你答应带给谁？")]);
+  const promise = data.history[1]!;
+  promise.content = "明天我给你带一份。";
+  for (const p of protocols) {
+    promise.addressedTo = ["b"];
+    const a = wire(p, data);
+    const clue = projectRoomHistory(data, 80).ownAddresses!;
+    assert.match(clue, /晓枫/);
+    assert.doesNotMatch(clue, /t2|roleId/);
+    promise.addressedTo = ["player"];
+    const b = wire(p, data);
+    assertPrefix(a, b, "明天我给你带一份。", p);
+    assert.notEqual(a, b);
+    assert.match(projectRoomHistory(data, 80).ownAddresses!, /玩家/);
+  }
+  promise.witnesses = ["a"];
+  assert.equal(projectRoomHistory(data, 80).ownAddresses, undefined);
+  promise.witnesses = ["a","b"];
+  data.seat.summarizedThrough = 2;
+  assert.equal(projectRoomHistory(data, 80).ownAddresses, undefined);
 });
 
 test("room_summarized_target_is_quoted_only_in_tail", () => {

@@ -1712,6 +1712,10 @@ function searchResults(
     }
     if (mode === "auto" && type === "event") {
       snippet = eventSnippet(store, roleId, id, body, tokens, localClock);
+    } else if (mode === "auto" && type === "diary") {
+      // 日记标题来自首行。短篇若只截命中行，可能重复标题并漏掉下一段的行动、改口或尚未尝试的说明。
+      const compact = body.replace(/\s+/gu, " ").trim();
+      snippet = compact.length <= AUTO_BRIEF_CHARS ? compact : makeSnippet(body, tokens);
     } else {
       snippet = makeSnippet(body, tokens);
     }
@@ -1750,7 +1754,7 @@ function makeSnippet(body: string, tokens: readonly string[]): string {
   return `${bestStart > 0 ? "…" : ""}${snippet}${bestEnd < body.length ? "…" : ""}`;
 }
 
-const AUTO_EVENT_CHARS = 400;
+const AUTO_BRIEF_CHARS = 400;
 
 interface EventPart {
   kind: MemoryClaimRecord["kind"] | "summary" | "feeling";
@@ -1763,7 +1767,7 @@ interface EventPart {
 function eventSnippet(store: MemoryStore, roleId: string, id: string, body: string, tokens: readonly string[],
   localClock?: ReturnType<typeof createLocalClockFormatter>): string {
   const compact = body.replace(/\s+/gu, " ").trim();
-  const fits = compact.length <= AUTO_EVENT_CHARS;
+  const fits = compact.length <= AUTO_BRIEF_CHARS;
   if (fits && !body.includes("\n") && !body.includes("） ")) return compact;
 
   // 仅按索引的实际顺序对齐结构。精炼后不再取档案里的原摘要，也不从用户文字猜测线索类别。
@@ -1806,7 +1810,7 @@ function eventSnippet(store: MemoryStore, roleId: string, id: string, body: stri
     const omitSummary = summary && parts.some(p => p.source && p.text === summary.text);
     const rendered = parts.filter(p => !(omitSummary && p === summary))
       .map(p => p.source + p.text).join(" ").replace(/\s+/gu, " ").trim();
-    if (rendered.length <= AUTO_EVENT_CHARS) return rendered;
+    if (rendered.length <= AUTO_BRIEF_CHARS) return rendered;
   }
   const chosen = new Set([relevant]);
   for (const extra of [
@@ -1819,7 +1823,7 @@ function eventSnippet(store: MemoryStore, roleId: string, id: string, body: stri
   if (summary && [...chosen].some(p => p.source && p.text === summary.text)) chosen.delete(summary);
 
   // 短句先完整保留，余量留给长段；呈现时仍按原始顺序，避免将后来的反转写成起因。
-  let remaining = AUTO_EVENT_CHARS - (chosen.size - 1);
+  let remaining = AUTO_BRIEF_CHARS - (chosen.size - 1);
   const ordered = [...chosen].sort((a, b) => a.text.length + a.source.length - b.text.length - b.source.length);
   return ordered.map((part, index) => {
     const budget = Math.floor(remaining / (ordered.length - index));

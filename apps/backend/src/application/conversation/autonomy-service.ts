@@ -382,7 +382,8 @@ export class AutonomyService {
     for (const id of ids) this.settleShare(roleId,id);
   }
 
-  shareMessage(roleId:string, input:ProactiveShareInput):ShareReceipt {
+  shareMessage(roleId: string, input: ProactiveShareInput,
+      shareThread?: (topic: string | undefined, content: string) => string | undefined): ShareReceipt {
     const content = input.content.trim();
     if (!content) throw new AppError(400,"AUTONOMY_SHARE_EMPTY","主动分享内容不能为空");
     const id = input.candidateId ?? createHash("sha256").update(JSON.stringify([input.executionId,content])).digest("hex");
@@ -394,15 +395,17 @@ export class AutonomyService {
       const existing = candidates.get(id);
       if (existing) {
         if (existing.executionId!==input.executionId || existing.content!==content || existing.topicKey!==topicKey ||
-          existing.threadId!==input.threadId || existing.expiresAt!==expiresAt || JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds))
+          ((!shareThread || input.threadId) && existing.threadId!==input.threadId) || existing.expiresAt!==expiresAt || JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds))
           throw new AppError(409,"SHARE_CANDIDATE_CONFLICT","该分享编号已用于不同内容");
         return;
       }
       const window = business.getDefaultWindow(roleId);
       const presence = new SceneLedgerStore(business.db,roleId).getWindowState(window.windowId,window.dialogueMode).state.contactPresence;
+      // 只在首次建候选时绑定。重放沿用原来的来源，不能因新一次唤醒改变归属。
+      const threadId = input.threadId ?? shareThread?.(input.topicKey, content);
       candidates.insert({
         candidateId:id,roleId,content,topicKey,executionId:input.executionId,sourceEvidenceIds:ids,
-        ...(input.threadId && {threadId:input.threadId}),preferredChannel:presence==="face_to_face"?"scene":"phone",
+        ...(threadId && {threadId}),preferredChannel:presence==="face_to_face"?"scene":"phone",
         conversationRevision:input.conversationRevision ?? candidates.revision(window.windowId),
         createdAt:this.now().toISOString(),...(expiresAt && {expiresAt}),status:"pending",
       });
@@ -453,6 +456,7 @@ export class AutonomyService {
         });
         if (activity) autonomy.linkShare(activity.activityId, message.messageId, now);
         candidates.resolve(candidateId,"delivered","DELIVERED",now,message.messageId);
+        if (thread) new CharacterThreadService(db,roleId).shared(thread,now);
         return {receipt:{candidateId,windowId,messageId:message.messageId,status:"delivered"} satisfies ShareReceipt,
           message,executionId:c.executionId};
       }).immediate();

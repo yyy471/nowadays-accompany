@@ -107,7 +107,7 @@ export const stageReference: ContextProvider = ({ stage, input, policy }, draft)
   if (!stage) return;
   if (stage.entering) {
     const handoff = input.stageHandoff;
-    if (policy.sceneReply && handoff?.sources.length) {
+    if (policy.sceneReply && !policy.groupChat && handoff?.sources.length) {
       const evidenceIds = handoff.messageIds?.map(messageSource);
       const render = (covered: (key: string) => boolean) => {
         const visible = (index: number) => !evidenceIds?.[index] || !covered(evidenceIds[index]!);

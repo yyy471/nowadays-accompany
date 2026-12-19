@@ -75,6 +75,11 @@ export interface RoleplayPromptInput extends ExperienceContext {
   room?: {
     cast: readonly string[];
     replyHint: string;
+    /** 席位由房间复核后首次发言，与直聊主线的交接各自独立。 */
+    stageChanged?: boolean;
+    ownAddresses?: string;
+    /** 只用于接续同伴交来的选择，不可当作玩家输入。 */
+    peerLine?: string;
     quotedTurnId?: string;
     suggestion?: string;
     summary?: string;

@@ -34,7 +34,8 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
   const defaultPacing = !authoredVoice && (policy.resolvedPreset?.replyPacing ?? "auto") === "auto";
   const stage = card.transition.project({
     channel: policy.kind, locked: input.sceneLedger?.state.progression?.stageLocked === true,
-    entering: input.stageJustChanged === true, writableSceneOutput: policy.writableSceneOutput,
+    entering: policy.groupChat ? input.room?.stageChanged === true : input.stageJustChanged === true,
+    writableSceneOutput: policy.writableSceneOutput,
     displayName: input.roleContext.displayName, userName: userCallName,
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });

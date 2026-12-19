@@ -3,11 +3,18 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { CharacterThreadService } from "../../src/application/memory/character-thread-service.js";
 import { MemoryInvalidationService } from "../../src/application/memory/memory-invalidation-service.js";
-import { threadWeight, type ThreadProposal } from "../../src/domain/character-thread.js";
+import { threadMatches, threadWeight, type ThreadProposal } from "../../src/domain/character-thread.js";
 import { directAudience } from "../../src/domain/experience-visibility.js";
 import { CharacterThreadStore } from "../../src/storage/memory/character-thread-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { interactionMessage } from "../fixtures/interaction-evidence.js";
+
+test("人称与安排动词不能让无关近况接管决定，具体话题仍能接回", () => {
+  const prior = "我准备把新做的陶杯留给自己。";
+  assert.equal(threadMatches(prior, "手头的事你自己安排就行。"), false);
+  assert.equal(threadMatches(prior, "明天准备做点什么？"), false);
+  assert.equal(threadMatches(prior, "那个陶杯最后给谁了？"), true);
+});
 
 const start = "2026-11-01T00:00:00.000Z", day = "2026-11-02T00:00:00.000Z", later = "2026-11-25T00:00:00.000Z";
 function setup(t: TestContext) {

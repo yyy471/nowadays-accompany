@@ -1,3 +1,11 @@
+import type { RoomTurn } from "./room-turn.js";
+
+/** 旁白和临时配角的话不能用来推断席位本人的打算。 */
+export function roomOwnSpeech(turn: RoomTurn) {
+  return turn.segments.filter(segment => segment.kind !== "narration" && !segment.otherSpeaker)
+    .map(segment => segment.text).join("\n");
+}
+
 export const ROOM_INTERACTION_WINDOW = 8;
 
 export interface OpenInteraction {

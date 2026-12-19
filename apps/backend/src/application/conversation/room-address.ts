@@ -1,3 +1,5 @@
+import { qualifiesObservation } from "../../domain/dialogue-fact-classifier.js";
+import { quoteSpanAt } from "../../domain/dialogue-markup.js";
 import type { RoomSeat } from "../../domain/room-turn.js";
 
 type Member = Pick<RoomSeat, "roleId" | "name">;
@@ -6,9 +8,23 @@ const silence = /^(?:请|麻烦)?(?:也|都|先|暂时|这次|这回){0,3}(?:(?:
 const first = /^(?:请)?先(?:来)?(?:说|回答|作答|答|讲|发言|开口|谈)/u;
 const following = /^(?:请)?(?:接着|随后|然后|再|最后|接下来)(?:来)?(?:说|回答|作答|答|讲|发言|开口|谈)/u;
 
-// 整段以引号写出的台词仍由玩家本人说。叙述中嵌入的引文不参与点名或临场提醒。
+// 支持独立台词和第一人称动作后的台词。转述、书面引用、假设等不参与点名或临场提醒。
 export function playerSpeech(text: string): string {
   const original = normalize(text);
+  const start = original.search(/[“「『"]/u);
+  if (start > 0) {
+    const end = original[start] === '"' ? original.indexOf('"', start + 1) + 1 :
+      quoteSpanAt(original, start, original.length)?.end;
+    const lead = original.slice(0, start).trim();
+    const action = /(?:^|[。!?]\s*)(?:(?:我|i\b)[^。!?*]*[。!?]|\*(?:我|i\b)[^*]+\*)$/u.exec(lead);
+    const direct = /^(?:我(?:说|问|答道|回答)|i (?:say|ask|reply))\s*[:,]$/u.test(lead);
+    if (end === original.length && (direct || action && !qualifiesObservation(lead, "") &&
+        !/读|写|转告|复述|回想|想起|录音|回放|播放|心想|默念|听见|听到/u.test(lead))) {
+      // 只去掉紧邻台词的动作。早一分句若另有点名或静默要求，仍交给同一次消歧。
+      const prefix = action?.index ? lead.slice(0, action.index + 1) : "";
+      return prefix + original.slice(start + 1, -1);
+    }
+  }
   return /^[“「『"]([^”」』"]+)[”」』"]$/u.exec(original)?.[1] ??
     original.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, " ");
 }

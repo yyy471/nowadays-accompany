@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { memoryQueryTokens } from "./memory-query-tokens.js";
+import { adjacentTopicAnchors } from "./memory-query-tokens.js";
 
 export const threadProposalSchema = z.object({
   kind: z.enum(["promise", "open_loop", "personal_wish", "concern"]),
@@ -74,12 +74,18 @@ export function nextThreadReview(now: string, ignored: number) {
   return new Date(Date.parse(now) + hour * Math.min(168, 6 * 2 ** Math.min(ignored, 5))).toISOString();
 }
 
-const genericWords = new Set(["喜欢", "想要", "答应", "承诺", "约定", "说好", "约好", "兑现", "一起", "完成", "取消", "记得"]);
+// 只有人称、日程或承诺动词重合时，不足以认领具体话题，更不能核销另一件约定。
+const genericWords = new Set([
+  "喜欢", "想要", "答应", "承诺", "约定", "说好", "约好", "兑现", "一起", "完成", "取消", "记得",
+  "自己", "对方", "本人", "大家", "提醒", "myself", "yourself",
+]);
 
 export function threadMatches(description: string, query: string): boolean {
-  const text = description.toLowerCase();
-  return memoryQueryTokens(query, "auto").some(token =>
-    token.length >= 2 && !genericWords.has(token) && text.includes(token));
+  const text = description.normalize("NFKC").toLowerCase();
+  for (const token of adjacentTopicAnchors(query)) {
+    if (!genericWords.has(token) && text.includes(token)) return true;
+  }
+  return false;
 }
 
 /** 疑问、否定和假设均不足以核销承诺。要求同一句原话同时点明对象和变化。 */

@@ -133,8 +133,11 @@ export const recall: ContextProvider = ({ input }, draft) => {
   if (input.recallBriefs.length) {
     draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）：", 0, { recallPart: "heading" });
     for (const [index, brief] of input.recallBriefs.entries()) {
+      const diary = brief.type === "diary";
+      const title = diary && brief.snippet.startsWith(brief.title) ? "个人日记" : brief.title;
+      const note = diary ? "（私人记录。只按原文回想，打算不等于做过，也不能推断对方知情。）" : "";
       draft.add("optional", "memory.brief." + index, "长期记忆概况",
-        `- [${brief.type}] ${brief.title}${brief.experienceDate ? `〔经历日期 ${brief.experienceDate}〕` : ""}（id=${brief.id}）：${truncate(brief.snippet, 500)}`,
+        `- [${brief.type}] ${title}${brief.experienceDate ? `〔经历日期 ${brief.experienceDate}〕` : ""}（id=${brief.id}）：${truncate(brief.snippet, 500)}${note}`,
         0, {
           ...(brief.evidenceIds?.length && { evidenceIds: brief.evidenceIds }),
           recall: { type: brief.type, id: brief.id, ...(brief.retrievalId ? { retrievalId: brief.retrievalId } : {}) },
