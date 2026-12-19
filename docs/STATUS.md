@@ -39,7 +39,7 @@
 | 第五阶段全页优化（DL-147、DL-219～220、DL-249） | 启动选角、首页与其余 12 区域（配置、衣柜、对话、工程、设置、昼夜反向、Windows 居中）已自验；待独立复核。[设计系统记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的改版与复验) |
 | 表情语气、微动作与 AVG 剧场（DL-247～248） | 单人/群聊微动作、双布局剧场、原位回复与点名已自验；待独立复核与真实音色试听。[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作) |
 | 群聊房间与受话人（DL-246） | 导演、演员、窄窗舞台与受话人接话已离线门禁自验；待独立复核。[房间验收](./archive/05-model-settings-and-dialogue/group-chat-director-development-plan.md#六实施与离线验收) |
-| 现场台词与双角色盲读 | 纸面旁白与配角署名已做 Vertex 三轮盲读自评；待独立复核。[样本与评语](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1212-现场台词归属与双角色盲读) |
+| 现场台词与双角色盲读 | 纸面旁白与配角署名已做 Vertex 三轮盲读自评，独立复核及第 12.12 节样本同步待办。[此前的文风对照](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#129-正式回复的文风盲读与耗时2026-12-09) |
 | 世界书与预设独立标签（DL-245） | 目录直选、草稿同步与宽窄布局已自验；待独立复核。[实施与自验](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#10-dl-245-世界书与对话预设标签) |
 | 桌面附件与手机渠道（DL-232～233） | 补齐桌面附件操作 E2E，逐项核查第二阶段短信、通知与照片。[工作包](./archive/05-model-settings-and-dialogue/conversation-attachments-and-phone.md) |
 | 对话诊断与出站代理（DL-209、DL-234） | 独立复核分阶段诊断/单次补答及三档代理、绕过名单与 30 秒上限。[诊断](./archive/05-model-settings-and-dialogue/vertex-scene-failure-investigation.md) · [代理规范](./specs/outbound-network.md) |
