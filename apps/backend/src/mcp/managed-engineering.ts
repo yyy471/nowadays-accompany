@@ -42,10 +42,19 @@ function publicResult(job: EngineeringJob) {
     verification: job.verification, inputDigest: job.inputDigest, outputDigest: job.outputDigest, acceptance: job.acceptance };
 }
 
+// SDK 会把握手取消包装为和超时相同的错误码。只认发起该次发现的信号及它本身的取消原因。
+function cancelledDiscovery(error: unknown, signal?: AbortSignal): boolean {
+  if (!signal?.aborted || signal.reason?.name !== "AbortError") return false;
+  return error === signal.reason || (error instanceof Error && error.name === "McpError" &&
+    "code" in error && error.code === -32001 && (!("data" in error) || error.data === undefined) &&
+    error.message === `MCP error -32001: ${String(signal.reason)}`);
+}
+
 export class ManagedEngineering {
   private readonly sessions = new EngineeringSessions();
   private readonly jobs = new Map<string, ActiveJob>();
   private readonly clients = new Map<string, Promise<McpToolClient>>();
+  private readonly discoverySignals = new WeakMap<Promise<McpToolClient>, AbortSignal>();
   private readonly stopping = new Set<Promise<void>>();
   private closing = false;
   private listeners = new Set<() => void>();
@@ -73,8 +82,13 @@ export class ManagedEngineering {
           if (pending) this.interruptConnection(pending);
         },
       });
-      this.clients.set(roleId, pending);
-      void pending.catch(() => { if (this.clients.get(roleId) === pending) this.clients.delete(roleId); });
+      const connection = pending;
+      this.clients.set(roleId, connection);
+      if (signal) this.discoverySignals.set(connection, signal);
+      void connection.then(
+        () => this.discoverySignals.delete(connection),
+        () => { if (this.clients.get(roleId) === connection) this.clients.delete(roleId); },
+      );
     }
     return pending;
   }
@@ -466,7 +480,14 @@ export class ManagedEngineering {
     const cleanup = (async () => {
       const results = await Promise.allSettled(cancellations);
       for (const r of results) if (r.status === "rejected") console.warn("PI_STOP_CANCEL_FAILED", r.reason);
-      const client = await pending;
+      let client: McpToolClient;
+      try {
+        client = await pending;
+      } catch (error) {
+        // 桌面退出会同时停止对话准备。未派发工程的握手由连接层清理，失败仍交回原调用方。
+        if (this.closing && !ids.length && cancelledDiscovery(error, this.discoverySignals.get(pending))) return;
+        throw error;
+      }
       try { await client.close(); } finally { this.interruptConnection(pending); }
     })();
     this.stopping.add(cleanup);

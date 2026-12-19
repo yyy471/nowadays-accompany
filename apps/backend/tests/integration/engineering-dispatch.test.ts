@@ -162,6 +162,37 @@ test("真实工程丢终态通知后按原连接回读，迟到通知、取消�
   } finally { await f.close(); }
 });
 
+test("停机与 Pi 初始握手交叠，只接收同一准备信号的主动取消，不吞真实超时和关闭错误", async t => {
+  for (const mode of ["sdk", "native", "timeout", "unrelated", "close"] as const) {
+    const f = await setup();
+    const pi = f.app.services.pi;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const error = Object.assign(new Error(mode === "timeout" ? "MCP error -32001: Request timed out" :
+      "MCP error -32001: AbortError: This operation was aborted"), { name: "McpError", code: -32001,
+      data: mode === "timeout" ? { timeout: 500 } : undefined });
+    const connect = t.mock.method(McpToolClient, "connect", async () => {
+      await Promise.resolve();
+      if (mode !== "close") throw mode === "native" ? signal.reason : error;
+      return { serverName: "nowadays-pi", serverVersion: "2",
+        close: async () => { throw error; } } as unknown as McpToolClient;
+    });
+    try {
+      f.app.services.engineeringPool.update({ members: f.members });
+      const tools = pi.tools(f.roleId, null, { signal, registerCleanup() {} });
+      assert.equal(connect.mock.callCount(), 1);
+      const stopping = pi.close();
+      if (mode !== "unrelated") controller.abort();
+      await assert.rejects(tools);
+      if (mode === "sdk" || mode === "native") await stopping;
+      else await assert.rejects(stopping, failure => failure === error);
+    } finally {
+      connect.mock.restore();
+      await f.close();
+    }
+  }
+});
+
 test("登记后订阅者同步停止父任务，既不派工也不向服务端发送停止或查询", async t => {
   const f = await setup();
   try {
