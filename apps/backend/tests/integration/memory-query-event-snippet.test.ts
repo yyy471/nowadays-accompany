@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { MemoryQueryService, type MemoryQueryServiceOptions } from "../../src/application/memory/memory-query-service.js";
 import type { RoleAccess } from "../../src/application/role/role-access.js";
+import { directAudience } from "../../src/domain/experience-visibility.js";
 import type { MemoryClaimRecord } from "../../src/domain/memory.js";
 import { registerMessageEvidence } from "../../src/storage/memory/evidence.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
@@ -42,7 +43,7 @@ function setup() {
     roleId, title: "交接", summary, subjectiveExperience, occurredAtStart: now, occurredAtEnd: null,
     experienceDate: now.slice(0, 10), tags: {}, currentRound: 0, evidenceIds: [evidenceId], now, claims,
   }).eventId;
-  return { roleId, business, store, service, claim, create };
+  return { roleId, windowId: window.windowId, business, store, service, claim, create };
 }
 
 test("只有自动召回的入选事件补齐来源、现行摘要、有效更正和承诺", async t => {
@@ -135,6 +136,56 @@ test("长摘要保留末句反转，文字里的标签不提升为线索，短�
   const short = query.search(roleId, { query: "只读目录" }, { mode: "auto" }).items[0]!.snippet;
   assert.match(short, /角色承诺.*只读目录/u);
   assert.equal(short.match(/只读目录/gu)?.length, 1);
+});
+
+test("自动召回只换算可核准的来源时刻，索引、正文中的时间和手动查询保持原样", async t => {
+  const { roleId, windowId, business, store, service, claim, create } = setup();
+  t.after(() => business.close());
+  const stamp = "2026-12-11T17:05:00.000Z";
+  const value = "天蓝画册保留原始编号 " + stamp;
+  const eventId = create("存档安排。", [{ ...claim("user_quote", value), sourceAt: stamp }]);
+  const document = store.getSearchDocument(roleId, "event", eventId)!.body;
+  const request = { query: "天蓝画册" };
+  for (const [timeZone, expected] of [["Asia/Shanghai", "2026-12-12 01:05"], ["America/New_York", "2026-12-11 12:05"]] as const) {
+    const query = service(undefined, { timeZone });
+    const auto = query.search(roleId, request, { mode: "auto" }).items[0]!;
+    assert.ok(auto.snippet.includes("用户原话（本地 " + expected));
+    assert.ok(auto.snippet.includes(value));
+    assert.ok(auto.snippet.length <= 400);
+    assert.deepEqual((await query.searchHybrid(roleId, request, { mode: "auto" })).items[0], auto);
+    for (const storyTime of ["", "次日，天将明"]) {
+      const audience = { ...directAudience(roleId, windowId, "scene"), storyTime };
+      const story = query.search(roleId, request, { mode: "auto", audience }).items[0]!;
+      assert.ok(story.snippet.includes("用户原话（" + stamp));
+      assert.ok(story.snippet.includes(value));
+      assert.deepEqual((await query.searchHybrid(roleId, request, { mode: "auto", audience })).items[0], story);
+    }
+    for (const mode of ["agent", "manual"] as const) {
+      const item = query.search(roleId, request, { mode }).items[0]!;
+      assert.ok(item.snippet.includes("用户原话（" + stamp));
+    }
+  }
+  assert.equal(store.getSearchDocument(roleId, "event", eventId)!.body, document);
+});
+
+test("旧记录的短时间戳换算后重新按展示长度选取，只有日期的来源不补造本地钟点", async t => {
+  const { roleId, business, store, service, claim, create } = setup();
+  t.after(() => business.close());
+  const query = service(undefined, { timeZone: "Asia/Shanghai" });
+  const letters = Array.from("甲乙丙丁戊己庚辛壬癸午");
+  const id = create("短。", letters.map((text, i) =>
+    ({ ...claim("user_quote", text), sourceAt: "2026-12-31T18:" + (10 + i) + "Z" })));
+  assert.ok(store.getSearchDocument(roleId, "event", id)!.body.length <= 400);
+  const request = { query: "午" };
+  const item = query.search(roleId, request, { mode: "auto" }).items[0]!;
+  assert.equal(item.id, id);
+  assert.ok(item.snippet.length <= 400);
+  assert.match(item.snippet, /本地 2027-01-01 02:20[^）]*） 午/u);
+  assert.deepEqual((await query.searchHybrid(roleId, request, { mode: "auto" })).items[0], item);
+  create("日期。", [{ ...claim("user_quote", "薄荷绿"), sourceAt: "2026-12-31" }]);
+  const day = query.search(roleId, { query: "薄荷绿" }, { mode: "auto" }).items[0]!;
+  assert.ok(day.snippet.includes("用户原话（2026-12-31"));
+  assert.ok(!day.snippet.includes("本地"));
 });
 
 test("向量请求途中撤回的文字不从旧候选泄漏，简短的有效内容只出现一次", async t => {

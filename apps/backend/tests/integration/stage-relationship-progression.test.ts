@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -76,9 +77,8 @@ test("未提名的逐渐熟悉按剧情时间复核，切换保留经历并拒�
         reviews.push(prompt);
         const messages = [...prompt.matchAll(/^#(\d+) (?:用户|角色)：/gmu)].map((m) => Number(m[1]));
         // 第三次复核模拟错误裁决，拿上个阶段的全部旧事实申请再次推进。
-        yield { type: "text_delta", text: JSON.stringify(reviews.length === 1 ? { approved: false } : {
-          approved: true, ruleId: "rule-1", evidenceSequences: reviews.length === 4 ? messages.slice(-2) : messages.slice(0, 4),
-        }) };
+        yield { type: "text_delta", text: JSON.stringify(reviews.length === 1 ? { approved: false }
+          : scriptedProof(prompt, reviews.length === 4 ? messages.slice(-2) : messages.slice(0, 4))) };
       } else {
         scenes.push(request);
         const storyTime = ["第一天下午", "第三天清晨", "第四天晚上", "第五天晚上"][scenes.length - 1];

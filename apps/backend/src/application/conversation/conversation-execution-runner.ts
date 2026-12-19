@@ -77,7 +77,7 @@ import {
 } from "./conversation-failure-diagnostics.js";
 import { attachToolImages } from "./tool-image-projection.js";
 import { recentDecisions, sceneHandoff } from "./roleplay/continuity.js";
-import { autonomyShareTool, loadAgentTools, worldbookLookupTool } from "./agent-tools.js";
+import { loadAgentTools, rebindTaskTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
   hasRecentBoundary, keepsReturningToTopic, storyContextQuery,
@@ -204,28 +204,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               return reservation;
             },
           };
-    // 复用的任务目录可能来自自主执行、带有 autonomy_share；本轮是用户直接执行
-    // （autonomy === null，与新建目录的 allowAutonomyShare 同判据）时只在派发合同
-    // 里过滤该工具，不改写缓存目录本身，也不提前关闭其资源。purpose 只用于计量。
-    const perRunCatalog = (base: AgentToolCatalog, reused: boolean): AgentToolCatalog => {
-      // 后台任务复用工具目录时，分享的对话修订仍以本次执行开始时为准。
-      const share = autonomy && reused && this.ctx.autonomy && base.tools.some(t => t.name === "autonomy_share")
-        ? autonomyShareTool(roleId, this.ctx.autonomy) : null;
-      if (autonomy !== null && !share) return base;
-      const refreshEngineering = base.refreshEngineering;
-      return {
-        get tools() {
-          return share ? base.tools.map(tool => tool.name === "autonomy_share" ? share : tool)
-            : base.tools.filter(tool => tool.name !== "autonomy_share");
-        },
-        skillBriefs: base.skillBriefs,
-        warnings: base.warnings,
-        ...(refreshEngineering === undefined
-          ? {}
-          : { refreshEngineering }),
-        close: () => base.close(),
-      };
-    };
     let catalog: AgentToolCatalog | null = null;
     let pausedForBudget = false;
     let pausedByDecision = false;
@@ -389,6 +367,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? { actorId: roleId, scope: {kind: "exchange", sessionId: exchangeTurn.sessionId},
             presentIds: [roleId, exchangeContext.peerId], recipientIds: [exchangeContext.peerId] }
         : directAudience(roleId, windowId, replyChannel);
+      const turnTools = {
+        roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
+        allowAutonomyShare: autonomy !== null,
+        soloActivity: autonomy !== null && !exchangeTurn,
+        reflection: !!autonomy?.wakeId && isReflectionWakeId(autonomy.wakeId),
+      };
       const visibility = new ExperienceResolver(storage.business.db, roleId, audience);
       // 互聊意图带有内部 UTC 时间戳，只取对方、话题和发言原文作检索。
       const extraQuery = exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
@@ -442,18 +426,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             return borrowed;
           }
           return loadAgentTools({
-            signal, registerCleanup,
-            roleId,
+            signal, registerCleanup, ...turnTools,
             taskId: input.taskId ?? null,
             readWebToolProjection: readWebHistoryProjection,
             appStore: this.ctx.appStore,
             roleAccess: this.ctx.roleAccess,
-            memory: this.ctx.memory,
-            autonomy: this.ctx.autonomy,
             exchanges: this.ctx.exchanges,
-            exchangeTurn, audience,
-            allowAutonomyShare: autonomy !== null,
-            reflection: !!autonomy?.wakeId && isReflectionWakeId(autonomy.wakeId),
             continuationResourceIds,
             ...(legacyResourceIds && { legacyResourceIds }),
             appRoot: this.ctx.appRoot,
@@ -597,7 +575,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       }
       const inheritedBackgroundCount = sceneBackgrounds.length;
-      const baseCatalog = catalog === null ? null : perRunCatalog(catalog, !!borrowed);
+      const baseCatalog = borrowed ? rebindTaskTools(borrowed, turnTools) : catalog;
       const hasKnownWorldbook = !matchableWorldbookEntries(worldbookSnapshot).next().done;
       const stageHandoff = replyChannel === "scene" && stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
         ? sceneHandoff(recent, pendingMessages,
@@ -643,16 +621,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ...(directDialogue && {scope:{kind:"direct",id:windowId}}), channel:replyChannel, sources:worldbookSources,
       });
       const worldbookEnabled = hasKnownWorldbook && booksForTurn.enabled;
-      const reflectionContext =
-        autonomy !== null &&
-        exchangeContext === null &&
-        (autonomy.wakeId === null || !isFirstActivationWake(autonomy.wakeId))
-          ? this.ctx.prompt.buildReflectionBrief(
-              storage,
-              roleId,
-              store.getRoleContext().displayName,
-            )
-          : null;
+      const includeReflection = autonomy !== null && exchangeContext === null &&
+        (autonomy.wakeId === null || !isFirstActivationWake(autonomy.wakeId));
       const roleplay = this.ctx.prompt.runtime.forExecution({
         roleContext: initialRoleMeta, cardRuntime, nowIso: roundNowIso, stageJustChanged, pendingMessages,
         dialogueMode, storyContinue, dialoguePreset: resolvedPreset, replyChannel, sceneOutputMode: sceneOutput.mode,
@@ -674,9 +644,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ? threadService.project(audience,now,interactionQuery,!!autonomy) : [];
         const preferences = preferenceService.list(audience).slice(0,2);
         return {
+          // 卡和本轮日期保持冻结。日记写入在工具轮间已提交，每次按同一受众重读，失败仍投影原件。
+          ...(includeReflection && { reflectionContext:
+            this.ctx.prompt.buildReflectionBrief(storage, roleId, initialRoleMeta.displayName, roundNowIso) }),
           ...(promiseHistory && {promiseHistory}),
-          ...(projectedThreads.length && {characterThreads:projectedThreads.map(t =>
-            JSON.stringify({类别:t.kind,内容:t.description,剧情期限:t.storyDeadline}))}),
+          ...(projectedThreads.length && { characterThreads: projectedThreads.map(thread => threadService.describe(thread)) }),
           ...(preferences.length && {learnedPreferences:preferences.map(p =>
             (p.subjectId === "player" ? "用户" : p.subjectId === "shared" ? "双方" : "自己") + " · " + JSON.stringify(p.description))}),
         };
@@ -757,7 +729,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
                   intent: autonomy.intent,
                   resumed: autonomy.resumed,
                 },
-          ...(reflectionContext === null ? {} : { reflectionContext }),
           outfitBrief: replyChannel === "phone" ? null : outfitBrief,
           segmentHalt: haltKind,
           windowContextState: exchangeTurn ? null : cycle.state,

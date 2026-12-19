@@ -18,6 +18,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { scenarios } from "./rp-scenarios.mjs";
 import { trialCards, runtimeCards } from "./rp-transfer.mjs";
 import { plainRoles } from "./rp-experience.mjs";
+import { recordUsage, summarizeCalls } from "./rp-call-stats.mjs";
 
 const { positionals: [batch, ...cases], values } = parseArgs({
   allowPositionals: true,
@@ -95,10 +96,7 @@ function trackExtraction(run, save) {
     try {
       for await (const event of extractionPort.stream(req)) {
         if (event.type === "text_delta" && draft.length <= 6144) draft += event.text;
-        if (event.type === "usage") {
-          if (event.inputTokens !== undefined) call.input = event.inputTokens;
-          if (event.outputTokens !== undefined) call.output = event.outputTokens;
-        }
+        if (event.type === "usage") recordUsage(call, event);
         if (event.type === "completed") call.stop = event.stopReason;
         yield event;
       }
@@ -121,23 +119,6 @@ function trackExtraction(run, save) {
   } };
 }
 
-function summarizeCalls(calls) {
-  const count = items => ({
-    calls: items.length,
-    failed: items.filter(c => c.error || c.status === "failed").length,
-    input: items.reduce((n, c) => n + (c.input ?? 0), 0),
-    output: items.reduce((n, c) => n + (c.output ?? 0), 0),
-    missingUsage: items.filter(c => c.input === undefined || c.output === undefined).length,
-    totalMs: items.reduce((n, c) => n + (c.ms ?? 0), 0),
-  });
-  const auxiliary = calls.filter(c => c.kind === "scene_extraction");
-  return {
-    primary: count(calls.filter(c => c.kind === "scene" || c.kind === "phone")),
-    extraction: { ...count(auxiliary), withCandidate: auxiliary.filter(c => c.hasPatch).length,
-      rejected: auxiliary.reduce((n, c) => n + (c.rejectedCount ?? 0), 0) },
-    other: count(calls.filter(c => !["scene", "phone", "scene_extraction"].includes(c.kind))),
-  };
-}
 const plainStart = 3+trialCards.length;
 const names = ["千叶诗织","温言","温晴",...trialCards.map(s=>s.name),...plainRoles.map(([name])=>name)];
 const world = [{id:"store", name:"沈汀街", enabled:true, entries:[
@@ -189,7 +170,7 @@ async function play(id) {
   if(process.env.RP_LOW==="1")run.sampling={reasoningEffort:"low"};
   if(windowCycle)run.windowCycle=windowCycle;
   const save = () => {
-    if (sceneExperiment) run.byPurpose = summarizeCalls(run.calls);
+    run.byPurpose = summarizeCalls(run.calls);
     fs.writeFileSync(file,JSON.stringify(run,null,2));
   };
   let app;
@@ -209,7 +190,7 @@ async function play(id) {
         }
         const call = { turn:run.turns.length, chars:req.system?.length, tools:req.tools?.length, size:req.messages.length,
           stage:req.system?.match(/<role_card [^>]*stage="([^"]+)"/u)?.[1],
-          kind:req.system?.startsWith("你是记忆整理器")?"memory":req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":req.system?.includes("Verifier")?"verifier":req.system?.includes("群聊导演")?"director":
+          kind:req.system?.startsWith("你是记忆整理器")?"memory":req.system?.includes("滚动摘要")&&req.system.length<100?"compaction":/Verifier|StageCounterCheck/u.test(req.system)?"verifier":req.system?.includes("群聊导演")?"director":
             run.turns.at(-1)?.channel==="phone"?"phone":run.turns.at(-1)?.channel==="scene"?"scene":"other" };
         run.calls.push(call);
         const context=(req.turnContext??"")+"\n"+(req.system??"");
@@ -245,10 +226,7 @@ async function play(id) {
         try {
           for await (const event of port.stream(req)) {
             if(event.type==="text_delta"&&(call.continuity||call.kind==="verifier"||((goals||experience)&&call.kind==="scene")))draft+=event.text;
-            if(event.type==="usage"){
-              if(event.inputTokens!==undefined)call.input=event.inputTokens;
-              if(event.outputTokens!==undefined)call.output=event.outputTokens;
-            }
+            if(event.type==="usage")recordUsage(call,event);
             if(sceneExperiment && event.type==="text_delta" && call.firstTextMs===undefined)call.firstTextMs=Date.now()-t;
             if(event.type==="completed")call.stop=event.stopReason;
             if(event.type==="tool_call")(call.used??=[]).push(event.name??event.call?.name);
@@ -261,7 +239,12 @@ async function play(id) {
             try {
               const result=JSON.parse(draft);
               if(typeof result.approved==="boolean")call.approved=result.approved;
-              if(Array.isArray(result.evidenceSequences))call.evidenceSequences=result.evidenceSequences.filter(Number.isSafeInteger);
+              if(typeof result.confirmed==="boolean")call.confirmed=result.confirmed;
+              const events = Array.isArray(result.events) ? result.events : [];
+              const sequences = Array.isArray(result.evidenceSequences) ? result.evidenceSequences : [];
+              const cited = events.flatMap(event => Array.isArray(event?.evidence)
+                ? event.evidence.map(item => item?.sequence) : []);
+              call.evidenceSequences = [...new Set([...sequences, ...cited].filter(Number.isSafeInteger))];
             } catch { call.unparsed=true; }
           }
           if(call.continuity)call.continuityClosed=/<nd-continuity>[\s\S]*?<\/nd-continuity>/iu.test(draft);
@@ -374,11 +357,26 @@ async function play(id) {
         if (latest.length && (step.before || step.after)) {
           step.stageReceipt = app.roleAccess.withStore(roleId, ({ business }) => business.db.prepare(`
             SELECT json_extract(s.snapshot_json,'$.replyStageId') AS used,
+              json_extract(s.change_flags_json,'$.stageVerification.code') AS budgetRejection,
               c.status AS review, c.attempt_count AS attempts, c.applied_rule_id AS appliedRule
             FROM message_scene_snapshots s
             LEFT JOIN stage_verification_candidates c ON c.anchor_message_id = s.message_id AND c.role_id = s.role_id
             WHERE s.role_id = ? AND s.window_id = ? AND s.message_id = ?`)
             .get(roleId, w, latest.at(-1).messageId)) ?? null;
+          // 模型批准、宿主验真与实际提交是三件事。取同一锚点的全部尝试，不导出原始响应或引文。
+          if (step.stageReceipt) step.stageReceipt.diagnostics = app.roleAccess.withStore(roleId, ({ business }) =>
+            business.db.prepare(`
+              SELECT json_extract(raw_response_json,'$.rawResponse.attempt') AS attempt,
+                json_extract(raw_response_json,'$.rawResponse.step') AS step,
+                json_extract(raw_response_json,'$.rawResponse.eventCount') AS eventCount,
+                json_extract(raw_response_json,'$.rawResponse.modelApproved') AS modelApproved,
+                json_extract(raw_response_json,'$.rawResponse.hostSupported') AS hostSupported,
+                json_extract(raw_response_json,'$.rawResponse.rejectionCode') AS rejectionCode,
+                json_extract(raw_response_json,'$.rawResponse.finalDecision') AS finalDecision
+              FROM model_calls WHERE role_id = ?
+                AND json_extract(raw_response_json,'$.rawResponse.anchorMessageId') = ?
+                AND json_extract(raw_response_json,'$.rawResponse.purpose') = 'stage_verification'
+              ORDER BY rowid`).all(roleId, latest.at(-1).messageId));
         }
         step.relation=s.relationshipAndTone;
         if (sceneExperiment) {

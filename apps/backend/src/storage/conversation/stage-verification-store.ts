@@ -1,3 +1,4 @@
+import { maxStageEvidenceSequences } from "../../domain/stage-evidence-contract.js";
 import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -191,7 +192,10 @@ export class StageVerificationStore {
         AND m.sequence < (SELECT sequence FROM messages WHERE message_id = ?)
       ORDER BY m.sequence DESC LIMIT 1`).get(this.roleId, candidate.windowId, candidate.stageEntryId,
         candidate.cardRevision, candidate.fromStageId, candidate.anchorMessageId) as CandidateRow | undefined;
-    return row?.status === "failed" && row.proposalJson !== null ? mapCandidate(row) : null;
+    if (row?.status !== "failed" || row.proposalJson === null) return null;
+    const prior = mapCandidate(row);
+    // 上轮物理预算不足是已结算结果。下一轮有新证据仍可召回，但不能仅凭旧提名反复唤醒。
+    return this.getBudgetRejection(prior.anchorMessageId) ? null : prior;
   }
 
   hasReviewedProposal(candidate: StageVerificationCandidate): boolean {
@@ -236,6 +240,28 @@ export class StageVerificationStore {
     this.db.prepare(`UPDATE stage_verification_candidates SET status = ?, updated_at = ?
       WHERE role_id = ? AND anchor_message_id = ? AND evidence_version = ? AND status = 'running'`
     ).run(status, now, this.roleId, anchorMessageId, evidenceVersion);
+  }
+
+  /** 预算预检可能没有任何模型请求。复用原现场快照的扩展标志，不写虚假用量或污染提名。 */
+  recordBudgetRejection(anchorMessageId: string, evidenceVersion: number, ruleIds: readonly string[]): void {
+    if (!ruleIds.length) return;
+    this.db.prepare(`UPDATE message_scene_snapshots SET change_flags_json =
+      json_set(change_flags_json, '$.stageVerification', json(@diagnostic))
+      WHERE message_id = @anchorMessageId AND role_id = @roleId AND EXISTS (
+        SELECT 1 FROM stage_verification_candidates c WHERE c.anchor_message_id = @anchorMessageId
+          AND c.role_id = @roleId AND c.status = 'running' AND c.evidence_version = @evidenceVersion)`
+    ).run({ anchorMessageId, roleId: this.roleId, evidenceVersion, diagnostic: JSON.stringify({
+      code: "EVIDENCE_BUDGET_EXCEEDED", evidenceVersion, ruleIds,
+    }) });
+  }
+
+  getBudgetRejection(anchorMessageId: string) {
+    const result = this.db.prepare(`SELECT json_extract(change_flags_json, '$.stageVerification')
+      FROM message_scene_snapshots WHERE role_id = ? AND message_id = ?`).pluck()
+      .get(this.roleId, anchorMessageId);
+    return typeof result === "string"
+      ? JSON.parse(result) as { code: "EVIDENCE_BUDGET_EXCEEDED"; evidenceVersion: number; ruleIds: string[] }
+      : null;
   }
 
   screenOut(anchorMessageId: string, evidenceVersion: number, now: string): void {
@@ -315,7 +341,7 @@ export class StageVerificationStore {
       .get({ ...candidate, roleId: this.roleId, after: entry.stageEnteredAfterSequence }) as { sequence: number } | undefined;
     if (!anchor) return { reason: "ANCHOR_MISSING" };
     const ids = input.evidenceMessageIds;
-    if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) return { reason: "EVIDENCE_INVALID" };
+    if (!ids.length || ids.length > maxStageEvidenceSequences(rule) || new Set(ids).size !== ids.length) return { reason: "EVIDENCE_INVALID" };
     // 既往证据可以作补充。锚后的更正会触发重判，但不能替这次角色落笔提供新正证。
     const matched = this.db.prepare(`SELECT m.message_id AS id, m.sequence, m.sender, m.channel, m.content
       FROM messages m WHERE m.message_id IN (SELECT value FROM json_each(?) WHERE type = 'text')

@@ -161,13 +161,21 @@ export class RoomStageEvidenceService {
       const frozen = { ...item.scope, policy: live.policy, policyRevision: live.policyRevision };
       const sources = readSources(room, store, frozen, player ? [player, turn] : [turn]);
       const candidates = main.rules.flatMap(rule => {
-        if (assess(room, main, frozen, sources, rule.ruleId, rule.toStageId) !== "verify") return [];
+        const outcome = assess(room, main, frozen, sources, rule.ruleId, rule.toStageId);
+        if (outcome !== "verify" && outcome !== "accumulation_unsupported") return [];
         const candidate = store.prepare(frozen, rule.ruleId, rule.toStageId, sources.map(s => s.ref), this.stamp());
-        return candidate ? [{ candidate, rule }] : [];
+        if (!candidate) return [];
+        if (outcome === "accumulation_unsupported") {
+          // 在投递准备事务中留痕。没有发生模型调用，不伪造调用或消耗其他出边的权限。
+          store.change(candidate, "rejected", "ROOM_ACCUMULATION_UNSUPPORTED", this.stamp());
+          return [];
+        }
+        return [{ candidate, rule }];
       });
       if (!candidates.length) return expire();
       const preset = new RoleDialoguePresetStore(db, roleId).getConfig();
-      return { frozen, candidates, sources, guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules) : [] };
+      return { frozen, candidates, sources, identity: { roleName: main.name, alternatives: main.rules },
+        guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules) : [] };
     }).immediate());
   }
 
@@ -176,7 +184,7 @@ export class RoomStageEvidenceService {
     const batch = this.prepare(room, item);
     if (!batch) return;
     const { frozen, candidates, sources, guardrails } = batch;
-    const verdict = await this.verifier.reviewRoomEvidence(frozen, candidates.map(c => c.rule), sources, guardrails, signal)
+    const verdict = await this.verifier.reviewRoomEvidence(frozen, candidates.map(c => c.rule), sources, guardrails, signal, batch.identity)
       .catch(() => null);
     if (signal.aborted || this.closed || !this.exists(item.roleId) || !room.db.open) return;
     const roleId = item.roleId;
@@ -198,11 +206,14 @@ export class RoomStageEvidenceService {
           continue;
         }
         if (checked.outcome === "verify") {
-          store.change(c, "rejected", verdict ? "INSUFFICIENT_EVIDENCE" : "VERIFICATION_FAILED", this.stamp());
+          store.change(c, "rejected", !verdict ? "VERIFICATION_FAILED" :
+            !verdict.approved && verdict.reason ? verdict.reason : "INSUFFICIENT_EVIDENCE", this.stamp());
         } else if (checked.outcome === "review_required") {
           store.change(c, "review_required", "VERIFIED", this.stamp());
-        } else {
+        } else if (checked.outcome === "apply") {
           this.apply(store, c, checked.main);
+        } else {
+          store.change(c, "rejected", "ROOM_ACCUMULATION_UNSUPPORTED", this.stamp());
         }
       }
     }).immediate());
@@ -245,6 +256,10 @@ export class RoomStageEvidenceService {
         const room = lookup(c.scope.roomId);
         const checked = this.check(storage, store, room, c, false, false);
         if (!checked) { store.change(c, "stale", "CONTEXT_CHANGED", this.stamp()); return []; }
+        if (checked.outcome === "accumulation_unsupported") {
+          store.change(c, "rejected", "ROOM_ACCUMULATION_UNSUPPORTED", this.stamp());
+          return [];
+        }
         const { main, sources } = checked;
         const audience = directAudience(roleId, c.scope.windowId, "scene");
         if (!sources.every(s => experiencePermission(s.ref, audience).mayDisclose)) return [];
@@ -266,6 +281,10 @@ export class RoomStageEvidenceService {
       if (c.status !== "review_required") return;
       const room = lookup(c.scope.roomId);
       const checked = this.check(storage, store, room, c, false, true);
+      if (checked?.outcome === "accumulation_unsupported") {
+        store.change(c, "rejected", "ROOM_ACCUMULATION_UNSUPPORTED", this.stamp());
+        return;
+      }
       if (checked?.outcome !== "apply") { store.change(c, "stale", "CONTEXT_CHANGED", this.stamp()); return; }
       if (action === "reject") store.change(c, "rejected", "USER_REJECTED", this.stamp());
       else {

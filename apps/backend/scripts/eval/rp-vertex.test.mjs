@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { HttpModelAdapter } from "../../src/model/protocols.ts";
+import { scriptedProof } from "../../tests/fixtures/stage-proof.ts";
 
 // 加载真实脚本和临时应用。先替换协议入口，所有路径都只能收到离线帧。
 function fixture(t, { caseId = "boothPhone", response } = {}) {
@@ -16,7 +17,7 @@ function fixture(t, { caseId = "boothPhone", response } = {}) {
   t.mock.method(HttpModelAdapter.prototype, "stream", async function* (request) {
     const extracting = request.messages[0]?.content.includes('"sources":{');
     calls.push({ extracting, request, target: this.config.baseUrl, key: this.credential });
-    yield { type: "usage", inputTokens: extracting ? 11 : 31 };
+    yield { type: "usage", inputTokens: extracting ? 11 : 31, ...(extracting && { reasoningTokens: 0 }) };
     const text = response ? response(extracting, calls.filter(c => c.extracting === extracting).length, request) : extracting
       ? '{"changes":[{"field":"location","source":"R1","quote":"她走进车站","value":"车站"}]}'
       : request.system.includes("Verifier") ? '{"approved":false}'
@@ -52,7 +53,7 @@ test("分支联调区分触发当轮用卡、复核结果和下次承接，不�
     response(_, turn, request) {
       if (request.system.includes("Verifier")) {
         const source = Number(request.messages[0].content.match(/#(\d+) 用户：/u)?.[1]);
-        return JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [source] });
+        return JSON.stringify(scriptedProof(request.messages[0].content, [source]));
       }
       return turn === 1 ? "我接过授权书，逐项登记。" : "每份附一枚朱砂叶签。";
     },
@@ -61,6 +62,9 @@ test("分支联调区分触发当轮用卡、复核结果和下次承接，不�
   assert.deepEqual(run.turns.map(step => [step.stageReceipt.used, step.stageReceipt.review, step.after]),
     [["stage_1", "applied", "stage_2"], ["stage_2", null, "stage_2"]]);
   assert.equal(run.turns[0].stageReceipt.appliedRule, "rule-1");
+  const proof = run.turns[0].stageReceipt.diagnostics[0];
+  assert.deepEqual([proof.step, proof.modelApproved, proof.hostSupported, proof.finalDecision], ["proof", 1, 1, "applied"]);
+  assert.equal(run.calls.find(c => c.kind === "verifier").evidenceSequences.length, 1);
   const actor = calls.filter(c => !c.request.system.includes("Verifier"));
   assert.doesNotMatch(JSON.stringify(actor[0].request), /朱砂叶签|白铜日晷/u);
   assert.match(JSON.stringify(actor[1].request), /朱砂叶签/u);
@@ -85,6 +89,9 @@ test("默认不转发，显式试验按用途分开统计同型号与 DeepSeek�
   const { invoke, calls, primary, auxiliary } = fixture(t);
   const baseline = await invoke([]);
   assert.equal(baseline.sceneExtraction, undefined);
+  assert.equal(baseline.byPurpose.primary.reasoningTokens, null);
+  assert.equal(baseline.byPurpose.primary.unknownReasoningCalls, 4);
+  assert.equal(baseline.byPurpose.primary.zeroReasoningCalls, 0);
   assert.ok(calls.length && calls.every(c => !c.extracting && c.key === primary));
   for (const [mode, model] of [["shadow", "same"], ["assisted", "deepseek"], ["deferred", "deepseek"]]) {
     const run = await invoke(["--scene-extraction=" + mode, "--scene-model=" + model,
@@ -94,6 +101,10 @@ test("默认不转发，显式试验按用途分开统计同型号与 DeepSeek�
     assert.equal(run.byPurpose.extraction.failed, 0);
     assert.equal(run.byPurpose.extraction.input, 33);
     assert.equal(run.byPurpose.extraction.output, 36);
+    assert.equal(run.byPurpose.extraction.reasoningTokens, 0);
+    assert.equal(run.byPurpose.extraction.zeroReasoningCalls, 3);
+    assert.equal(run.byPurpose.extraction.unknownReasoningCalls, 0);
+    assert.equal(run.byPurpose.extraction.costUsd, null);
     assert.equal(run.byPurpose.primary.calls, 4);
     assert.equal(run.turns[0].location, mode === "shadow" ? "门厅" : "车站");
     if (mode === "deferred") {
@@ -135,6 +146,7 @@ test("目标联调分开统计候选与实际入账，过滤未知步骤和引�
   for (const mode of ["shadow", "assisted", "deferred"]) {
     const run = await invoke(["--scene-extraction=" + mode, "--scene-model=same"]);
     const extracted = run.calls.filter(c => c.kind === "scene_extraction");
+    assert.ok(extracted.every(call => call.reasoningTokens === 0));
     assert.equal(extracted.length, run.turns.length);
     assert.equal(extracted.length, calls.filter(c => c.extracting).length);
     assert.equal(run.byPurpose.extraction.calls, extracted.length);

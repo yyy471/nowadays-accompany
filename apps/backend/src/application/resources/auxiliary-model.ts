@@ -21,7 +21,7 @@ export async function collectModelText(
   port: ModelPort,
   request: ModelRequest,
   options: {
-    incomplete: () => Error;
+    incomplete: (stopReason?: string) => Error;
     unexpectedTool?: () => Error;
     cancelled?: () => Error;
     onUsage: (usage: ModelUsage) => void;
@@ -46,7 +46,7 @@ export async function collectModelText(
     if (event.type === "text_delta") text += event.text;
     if (event.type === "completed") {
       if (isIncompleteCompletion(event) || !["stop", "completed", "end_turn", "stop_sequence"].includes(event.stopReason.toLowerCase())) {
-        throw options.incomplete();
+        throw options.incomplete(event.stopReason);
       }
       complete = true;
     }

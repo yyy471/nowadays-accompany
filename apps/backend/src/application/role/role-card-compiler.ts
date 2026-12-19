@@ -277,7 +277,7 @@ function compileActiveStage(
       }
     }
     if (sceneBlocks.length > 0) {
-      sceneBlocks.push("正文直接输出台词与动作，不要用 XML 标签包裹回复。");
+      sceneBlocks.push("直接输出正文，不要用 XML 标签包裹回复。");
       sceneXml = sceneBlocks.join("\n");
     }
   }

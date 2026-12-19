@@ -131,6 +131,10 @@ async function request(route, options = {}) {
   return body;
 }
 const jsonReq = (body, method = 'POST') => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const assistedRule = {
+  toStageId: 'stage_2', trigger: '归还蓝皮手抄本', exclude: '复述不算。',
+  evidenceMode: 'progressive', actorScope: 'mutual', minimumDistinctEvents: 3,
+};
 
 function startFakeOpenAi() {
   return new Promise(resolve => {
@@ -159,7 +163,7 @@ function startFakeOpenAi() {
                 profile: '克制、机警的旧书店管理员。',
                 style: '说话温和。',
                 examples: [{ title: '书店试探', user: '这本书借我看看。', assistant: '她把书脊轻轻压回柜台里：“非卖品。”' }],
-                transitions: [{ toStageId: 'stage_2', trigger: '归还蓝皮手抄本' }],
+                transitions: [assistedRule],
               },
               {
                 stageId: 'stage_2', order: 2, title: '信任共谋',
@@ -333,22 +337,37 @@ async function run() {
   await until(() => ev(`!!document.querySelector('.config-role-switch')`), 'role-config-loaded');
   await pickRole(createdRole.roleId);
   await until(() => ev(`document.querySelector('${editor} .config-stage-card-box')?.innerText.includes('2 阶段 · 2 开场白')`), 'stage-editor-visible');
+  const roleRoute = '/v1/roles/' + createdRole.roleId;
+  const saveProfile = async () => {
+    await click(element('.config-profile-actions button:last-child'));
+    await until(() => ev("!document.querySelector('.config-profile-actions')"), 'profile-saved');
+  };
+  const beforeRename = await request(roleRoute);
+  assert.deepEqual(beforeRename.definition.payload.stageCardSet.stages[0].transitions, [assistedRule]);
+  await ev(setValue(element(`${editor} input[aria-label="显示名"]`), '林栖（旧书店）'));
+  await saveProfile();
+  const renamed = await request(roleRoute);
+  assert.equal(renamed.displayName, '林栖（旧书店）');
+  assert.equal(renamed.definitionRevision, beforeRename.definitionRevision + 1);
+  assert.deepEqual(renamed.definition.payload.stageCardSet, {
+    ...beforeRename.definition.payload.stageCardSet, name: renamed.displayName,
+  }, '仅改显示名后，角色卡中未编辑的流转证据字段应原样保留');
+
   await ev(setValue(element(`${editor} .config-stage-fields input`), '初见（已修订）'));
   await ev(setValue(element(`${editor} .config-stage-subitem textarea`), '在雨夜归还失踪的蓝皮手抄本并说出暗语'));
   await ev(setValue(element(`${editor} .config-stage-subitem input`), '仅嘴上提及手抄本或拒不出示实物'));
 
   assert.equal(await ev(`!!${button('导出 Nowadays JSON', editor)}`), false);
 
-  await until(() => ev("!!document.querySelector('.config-profile-actions')"), 'profile-dirty-actions');
-  await ev("document.querySelector('.config-profile-actions button:last-child').click()");
-  await until(() => ev("!document.querySelector('.config-profile-actions')"), 'profile-saved');
+  await saveProfile();
 
   const exportRoute = `/v1/roles/${createdRole.roleId}/transfer/export`;
   const { preview: cardPreview } = await request(exportRoute, jsonReq({ action: 'preview', modules: ['card'] }));
   const { result: cardExport } = await request(exportRoute, jsonReq({ action: 'confirm', previewId: cardPreview.previewId, destination: temp }));
   const exportedCard = JSON.parse(fs.readFileSync(path.join(cardExport.directory, 'card', 'card.json'), 'utf8'));
-  assert.equal(exportedCard.stages[0].transitions[0].trigger, '在雨夜归还失踪的蓝皮手抄本并说出暗语');
-  assert.equal(exportedCard.stages[0].transitions[0].exclude, '仅嘴上提及手抄本或拒不出示实物');
+  assert.deepEqual(exportedCard.stages[0].transitions, [{
+    ...assistedRule, trigger: '在雨夜归还失踪的蓝皮手抄本并说出暗语', exclude: '仅嘴上提及手抄本或拒不出示实物',
+  }]);
 
   // 为林栖绑定模型并恢复活动；同时准备无预设开场白的故事模式角色「雪夜守林人」（version === 0）
   await request(`/v1/roles/${createdRole.roleId}/bindings`, jsonReq({
@@ -470,7 +489,6 @@ async function run() {
   await until(() => ev(`document.querySelector('${editor} .config-stage-card-box')?.innerText.includes('1 阶段')`), 'reimport-1-stage-reflected');
 
   // 给含 stage_1 的已有角色添一张酒馆 PNG，仅取阶段内容。
-  const roleRoute = '/v1/roles/' + createdRole.roleId;
   const beforeAppend = await request(roleRoute);
   const priorCard = beforeAppend.definition.payload.stageCardSet;
   const beforeBooks = await request(roleRoute + '/worldbooks');

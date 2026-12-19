@@ -434,6 +434,71 @@ test("DL-208：自主主动分享登记待回复，按原 taskId 答复后原子
   }
 });
 
+test("按分享锚点接回晚间回顾任务时，工具定义和实际记忆写入权限按本轮身份恢复", { timeout: 30_000 }, async t => {
+  let clock = Date.parse("2026-11-11T05:00:00Z");
+  const requests: ModelRequest[] = [];
+  const model: ModelPort = {
+    async *stream(request): AsyncIterable<ModelEvent> {
+      requests.push(request);
+      const tool = (name: string, args: Record<string, unknown>): ModelEvent =>
+        ({ type: "tool_call", callId: randomUUID(), name, arguments: args });
+      switch (requests.length) {
+        case 2:
+          yield tool("autonomy_share", { content: "明天再一起整理好吗？", topicKey: "整理" });
+          break;
+        case 3:
+          yield tool("task_control", { action: "pause", reason: "等你确认。" });
+          break;
+        case 5:
+          yield tool("memory_write", { action: "rethink", rethink: {
+            factCandidates: [], threadCandidates: [], preferenceCandidates: [], unresolvedConflicts: [],
+          } });
+          break;
+        case 6:
+          yield tool("memory_write", { action: "propose_preference", preference: {} });
+          break;
+        default:
+          yield { type: "text_delta", text: "“好。”" };
+          yield { type: "completed", stopReason: "stop" };
+          return;
+      }
+      yield { type: "completed", stopReason: "tool_calls" };
+    },
+  };
+  const f = createFixtureWithModel(model, {
+    now: () => new Date(clock), timeZone: "Asia/Shanghai",
+    autonomyReflection: { eveningJitterMaxMs: 0, idleBaseMs: 86_400_000, idleJitterMaxMs: 0,
+      startupDelayBaseMs: 0, startupJitterMaxMs: 0 },
+  });
+  t.after(() => f.close());
+  const { app, roleId } = f;
+  submit(f, "今天没空整理抽屉了。");
+  await app.conversation.waitForIdle(roleId);
+  clock = Date.parse("2026-11-11T13:05:00Z");
+  app.conversation.refreshWakeTimer(roleId);
+  await waitUntil(() => app.conversation.listTasks(roleId).some(row => !!row.awaitingReply));
+  await app.conversation.waitForIdle(roleId);
+  const paused = app.conversation.listTasks(roleId).find(row => row.awaitingReply);
+  assert.ok(paused?.awaitingReply?.messageId);
+  submit(f, "明天再收吧。", paused.awaitingReply.messageId);
+  await app.conversation.waitForIdle(roleId);
+  const schema = (n: number) => requests[n - 1]!.tools.find(tool => tool.name === "memory_write")?.inputSchema;
+  assert.match(JSON.stringify(schema(2)), /rethink/u);
+  assert.match(JSON.stringify(schema(2)), /propose_preference/u);
+  assert.match(JSON.stringify(schema(2)), /日记正文用自己的口吻/u);
+  assert.ok(schema(1));
+  assert.doesNotMatch(JSON.stringify(schema(1)), /rethink|propose_preference|日记正文用自己的口吻/u);
+  assert.deepEqual(schema(5), schema(1));
+  assert.ok(!requests[4]!.tools.some(tool => tool.name === "autonomy_share"));
+  const results = requests.flatMap(req => req.messages.filter(m => m.role === "tool" && m.toolName === "memory_write"));
+  assert.match(JSON.stringify(results), /不支持的 action：rethink/u);
+  assert.match(JSON.stringify(results), /不支持的 action：propose_preference/u);
+  assert.doesNotMatch(JSON.stringify(results), /submitted/u);
+  const resumed = withStorage(f, ({ business }) => business.db.prepare(
+    "SELECT 1 FROM execution_tasks WHERE task_id = ? AND relation = 'continues'").get(paused.taskId));
+  assert.ok(resumed);
+});
+
 test("DL-208：用户触发的普通 task_pause 仍暂停并保留可见回复，但不登记待回复", { timeout: 60_000 }, async () => {
   const fixture = createFixtureWithModel(createUserPauseModel());
   addSearchMcp(fixture);

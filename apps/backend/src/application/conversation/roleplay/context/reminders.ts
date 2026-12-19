@@ -5,7 +5,7 @@ import { groupTurn } from "./group-turn.js";
 import type { ContextProvider } from "./provider.js";
 
 export const reminders: ContextProvider = (frame, draft) => {
-  const { input, policy, projection, userMessages, localClock, macroContext } = frame;
+  const { input, policy, projection, authoredVoice, userMessages, localClock, macroContext } = frame;
   const { antiOmniscience, roleplay, guardrailsEnabled, resolvedPreset, phoneReply, sceneReply, writableSceneOutput,
     hasSpriteOrVoiceTag, inlinePerf, directCharacterReply, groupChat, sceneFeatureActive, channelScope } = policy;
   let requiredFooter: string;
@@ -50,10 +50,6 @@ export const reminders: ContextProvider = (frame, draft) => {
     ? input.sceneLedger?.state.goals ?? [] : [];
   if (roleplay && directCharacterReply) {
     if (guardrailsEnabled) requiredFooter += "尊重当事人当前的意愿和限制，沉默不代表同意。";
-    if (!examples && (input.dialogueMode ?? "chat") === "chat" && (resolvedPreset?.replyPacing ?? "auto") === "auto" &&
-        guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
-      requiredFooter += "按自己的说话习惯回应眼前最要紧的事，说到需要对方接话就停。";
-    }
     const asking = userMessages.some(asksAboutOutcome);
     if (guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
       const recent = frame.stage?.entering || input.continuity ? [] : input.decisionReplies ?? input.recentReplies ?? [];
@@ -64,7 +60,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       if (!frame.stage?.entering && (input.previousUserAt || input.recentReplies?.length)) {
         requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走。条件变了可以改主意。";
       }
-      if (phoneReply ? !projection.phoneVoiceHint : !projection.hasAuthorStyle) {
+      if (!authoredVoice) {
         requiredFooter += "设定留白处可以有眼下的小偏好，别补造往事。措辞和话量符合身份、能力与交情。";
       }
     }
@@ -74,8 +70,10 @@ export const reminders: ContextProvider = (frame, draft) => {
     }
   }
   if (roleplay && antiOmniscience && sceneReply && !examples) {
-    requiredFooter += (resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头能拍到的事。") +
-      "对方的决定和行动留给对方。照角色的方式表达，不在正文解说性格标签。";
+    if (!frame.sceneExpression?.speechOnly) {
+      requiredFooter += resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "如有旁白，只写镜头能拍到的事。";
+    }
+    requiredFooter += "对方的决定和行动留给对方。照角色的方式表达，不在正文解说性格标签。";
   }
   if (roleplay && groupChat) requiredFooter += groupTurn(frame, draft, goals);
   const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)

@@ -741,6 +741,54 @@ test("排队与分块暂存均可停止，空间不足或改源时拒绝写入�
   assert.ok(fs.readFileSync(path.join(media, files[0]!)).equals(fs.readFileSync(file)), "大图跨块写入后字节完全一致");
 });
 
+test("阶段流转从 JSON 导入、追加 Markdown、模块导出再导入到重开角色库，保留显式证据和旧规则缺省", async t => {
+  const { root, app, transfer } = setup(t);
+  const { roleCards, roles } = app.services;
+  const card = {
+    spec: "nowadays.stage-card-bundle/v1", name: "校对员", defaultStageId: "draft", greetings: [],
+    stages: [
+      { stageId: "draft", order: 1, title: "草稿", profile: "核对图纸。", examples: [], transitions: [
+        { toStageId: "signed", trigger: "共同核验并签署。", exclude: "代签不算。", evidenceMode: "progressive", actorScope: "mutual", minimumDistinctEvents: 3 },
+      ] },
+      { stageId: "signed", order: 2, title: "签署", profile: "保留原稿。", examples: [], transitions: [
+        { toStageId: "draft", trigger: "退回修改。" },
+      ] },
+    ],
+  };
+  const { role } = await roleCards.importNewRole({ files: [{ fileName: "card.json", data: Buffer.from(JSON.stringify(card)) }] });
+  assert.deepEqual(role.definition.payload.stageCardSet, card);
+  const extra = await roleCards.parseFiles([{ fileName: "review.md", data: Buffer.from([
+    "---", "stageId: review", "title: 复查", "transitions:",
+    "  - evidenceMode: event", "    minimumDistinctEvents: 16", "    actorScope: role",
+    "    trigger: 核完附录。", "    toStageId: signed", "---", "## 核心设定", "复查附录。",
+  ].join("\n")) }], { forStageAppend: true });
+  const expected = { ...card, stages: [...card.stages, {
+    stageId: "review", order: 3, title: "复查", profile: "复查附录。", examples: [],
+    transitions: [{ toStageId: "signed", trigger: "核完附录。", evidenceMode: "event", actorScope: "role", minimumDistinctEvents: 16 }],
+  }] };
+  roleCards.appendExistingRoleStages(role.roleId, {
+    expectedRevision: role.definitionRevision, stageCardSet: extra.stageCardSet, selectedStageIds: ["review"],
+  });
+  assert.deepEqual(roles.getRole(role.roleId).definition.payload.stageCardSet, expected);
+  const out = await transfer.previewModuleExport(role.roleId, ["card"]);
+  const { directory } = await transfer.confirmModuleExport(role.roleId, out.previewId, root);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, "card/card.json"), "utf8")), expected);
+  const incoming = await transfer.previewModuleImport({
+    source: directory, entry: "create", target: { kind: "new" }, selection: [{ module: "card", id: "card" }],
+  });
+  assert.deepEqual(incoming.stageCardSet, expected);
+  assert.ok(incoming.previewId);
+  const restored = await transfer.confirmModuleImport(incoming.previewId);
+  assert.notEqual(restored.roleId, role.roleId);
+  await app.close();
+  const reopened = createBackendApp(app.config, { disableMemoryRuntime: true, disablePresetAssistant: true });
+  try {
+    for (const id of [role.roleId, restored.roleId]) {
+      assert.deepEqual(reopened.services.roles.getRole(id).definition.payload.stageCardSet, expected);
+    }
+  } finally { await reopened.close(); }
+});
+
 test("导出预览说明衣柜回退，重导入仅含实际写出的当前服装", async t => {
   const { root, app, transfer } = setup(t);
   const { roleId } = app.services.roles.createRole({ displayName: "目标", definition: { text: "试衣" } });

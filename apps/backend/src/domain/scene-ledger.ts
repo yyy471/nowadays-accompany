@@ -326,6 +326,13 @@ export const sceneLedgerPatchSchema = z.object({
 });
 
 export type SceneLedgerPatch = z.infer<typeof sceneLedgerPatchSchema>;
+/** 同轮多条内联补丁可以分别归属不同迁移者。只在本轮提交期间按补丁实例绑定。 */
+export type SceneMovingActor = "role" | "protagonist" | `npc:${string}`;
+export type SceneMovements = ReadonlyMap<SceneLedgerPatch, ReadonlySet<SceneMovingActor>>;
+
+export function sceneMovingActor(person: { name: string; kind: ScenePresentKind }): SceneMovingActor {
+  return person.kind === "npc" ? `npc:${person.name}` : person.kind;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -594,6 +601,8 @@ function autoSummary(
  * - 最终变化标记结合前后差异与补丁显式标记。
  */
 export interface ScenePatchMergeOptions {
+  /** 仅由宿主按本轮公开原文给出。空集合表示没有确认移动的人，缺省沿用整场切换语义。 */
+  movedActors?: ReadonlySet<SceneMovingActor> | undefined;
   /** 仅允许写入当前执行冻结预设启用的系统分组；缺省保持对所有可写内置分组放行。 */
   allowedBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>;
   /** 允许的自定义结构化字段声明表；传入时未知或未启用键将被静默丢弃。 */
@@ -757,17 +766,31 @@ export function prepareSceneForNextTurn(
 export function prepareScenePatchesForTurn(
   state: WindowSceneState,
   patches: readonly SceneLedgerPatch[],
-): readonly { patch: SceneLedgerPatch; goalTurn: NonNullable<ScenePatchMergeOptions["goalTurn"]> }[] {
-  const place = patches.find(patch => patch.timeAndScene?.location !== undefined ||
-    patch.timeAndScene?.subLocation !== undefined)?.timeAndScene;
+  movements?: SceneMovements,
+) {
+  const first = patches.find(patch => patch.timeAndScene?.location !== undefined ||
+    patch.timeAndScene?.subLocation !== undefined);
+  const place = first?.timeAndScene;
   const ordered = place && place !== patches[0]?.timeAndScene &&
-    ((place.location !== undefined && place.location !== state.timeAndScene.location) ||
+    ((first && movements?.get(first)?.size) || (place.location !== undefined && place.location !== state.timeAndScene.location) ||
      (place.subLocation !== undefined && place.subLocation !== state.timeAndScene.subLocation))
     ? [{ timeAndScene: { location: place.location, subLocation: place.subLocation } }, ...patches] : patches;
   const completedAtStart = completedGoalTitles(state.goals);
-  return ordered.map((patch, index) => ({
-    patch, goalTurn: { completedAtStart, finalPatch: index === ordered.length - 1 },
-  }));
+  let { location, subLocation } = state.timeAndScene;
+  return ordered.map((patch, index) => {
+    const time = patch.timeAndScene;
+    const movedActors = movements?.get(index === 0 && first ? first : patch);
+    const repeat = index > 0 && (time?.location ?? location) === location &&
+      (time?.subLocation ?? subLocation) === subLocation;
+    if (time?.location !== undefined && location !== time.location) {
+      location = time.location;
+      subLocation = "";
+    }
+    subLocation = time?.subLocation ?? subLocation;
+    // 提到前面的抵达与原标签是同一次换场，不能再次抹掉本轮刚写入的站位。
+    return { patch, movedActors: movedActors && repeat ? new Set<SceneMovingActor>() : movedActors,
+      goalTurn: { completedAtStart, finalPatch: index === ordered.length - 1 } };
+  });
 }
 
 type PresentEntry = WindowSceneState["present"][number];
@@ -864,9 +887,16 @@ export function mergeSceneLedgerPatch(
       scene.fixedAppearance = "";
       scene.lightingAndEnv = "";
     }
-    if ((relocated || movedWithin) && allowGroup("present_and_spatial")) {
-      next.spatialRelations = "";
+    const moved = options.movedActors;
+    const clearPositions = moved === undefined ? relocated || movedWithin :
+      moved.size > 0 && (location !== undefined || subLocation !== undefined);
+    if (clearPositions && allowGroup("present_and_spatial")) {
+      // 仅指向未移动者的站位描述可沿用。共同距离随任一参与者移动失效。
+      const named = next.present.filter(person => next.spatialRelations.includes(person.name) ||
+        (person.position && person.position === next.spatialRelations));
+      if (!moved || !named.length || named.some(person => moved.has(sceneMovingActor(person)))) next.spatialRelations = "";
       for (const entry of next.present) {
+        if (moved && !moved.has(sceneMovingActor(entry))) continue;
         entry.position = "";
         if (!entry.actionOngoing) entry.action = "";
       }

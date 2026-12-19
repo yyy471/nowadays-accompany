@@ -1,3 +1,5 @@
+import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
+import { boundedDialogueExcerpt, projectDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { directAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
@@ -6,7 +8,6 @@ import { ReflectionOpportunityStore } from "../../storage/conversation/reflectio
 import type Database from "better-sqlite3";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
-import { diaryTitle } from "../../storage/memory/memory-store-types.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { RoleActivityGate } from "../../domain/role-activity.js";
@@ -631,21 +632,78 @@ export function localDateHourMs(
 const REFLECTION_CHAT_MAX_MESSAGES = 50;
 const REFLECTION_CHAT_MAX_CHARS = 10_000;
 const REFLECTION_EVENT_MAX_ITEMS = 8;
+const REFLECTION_DIARY_MAX_ITEMS = 8;
+
+function reflectionTitle(content: string, date: string) {
+  return boundedDialogueExcerpt(content.trim().split(/\r?\n/u, 1)[0]?.trim() || date, 120);
+}
 
 /**
  * DL-225：组装自主反思 / 晚间回顾的 Layer 4 材料：
  * 今日日记概况与近期日记标题、今日事件与日摘要（至多 8 条）、今日直聊近期原话（至多 50 条 / 10,000 字符），
  * 以及非强迫性日记写改说明。
  */
-export function buildReflectionContextBlock(
-  db: Database.Database,
-  input: {
-    roleId: string;
-    roleName: string;
-    timeZone: string | undefined;
-    nowIso: string;
-  },
-): string {
+interface ReflectionInput {
+  roleId: string;
+  roleName: string;
+  timeZone: string | undefined;
+  nowIso: string;
+}
+
+interface ReflectionMessage {
+  sender: string;
+  channel: keyof typeof MESSAGE_CHANNEL_LABELS;
+  status: string;
+  content: string;
+  created_at: string;
+  window_id: string;
+  window_kind: string;
+  window_source: string;
+  sequence: number;
+  evidence_id: string | null;
+}
+
+/** 跨日接续只回查同主窗紧邻的用户原话。只读前一段，不让旧提醒重新触发，也不从角色自己的答复倒推出用户经历。 */
+function earlierStatements(messages: readonly ReflectionMessage[], today: string,
+  input: ReflectionInput, resolver: ExperienceResolver): string | undefined {
+  const main = messages.filter(m => m.window_kind === "main" && m.window_source === "nowadays");
+  const day = (m: ReflectionMessage) => localDateFromIso(m.created_at, input.timeZone);
+  const boundary = main.findIndex(m => day(m) < today);
+  // 今天刚延续上次的话题时，过去的原话才有必要另列。对话已展开则交给常规检索。
+  if (boundary <= 0 || boundary > 4) return;
+  const current = main.slice(0, boundary);
+  const query = current.filter(m => m.sender === "user" && day(m) === today).map(m => m.content).join(" ");
+  if (!query) return;
+  const first = current.at(-1)!;
+  const date = day(main[boundary]!);
+  const history: ReflectionMessage[] = [];
+  for (let i = boundary; i < Math.min(boundary + 4, main.length); i++) {
+    const row = main[i]!;
+    // 撤回或遗失的中间消息可能是改口，不跳过缺口去恢复更早的旧说法。
+    if (row.window_id !== first.window_id || row.sequence !== main[i - 1]!.sequence - 1 || day(row) !== date) break;
+    if (row.sender !== "user") continue;
+    if (row.status !== "received" || !row.evidence_id || !resolver.evidence(row.evidence_id)) break;
+    history.unshift(row);
+    if (history.length === 2) break;
+  }
+  if (!history.length) return;
+  // 只按实际可见的节选判断相关性。从首句命中处起保留后续改口，别把前一个无关话题也带进来。
+  const terms = adjacentTopicAnchors(query.slice(0, 1_000));
+  const excerpts = history.map(m => ({ channel: m.channel, ...projectDialogueExcerpt(m.content.trim(), 220) }));
+  const start = excerpts.findIndex(row => {
+    for (const word of adjacentTopicAnchors(row.source)) if (terms.has(word)) return true;
+    return false;
+  });
+  if (start < 0) return;
+  return [`【此前同窗来句 · ${date}】用户当时的说法。按先后核对限定和改口，不能据此推断后来发生了什么。`,
+    ...excerpts.slice(start).map(m => MESSAGE_CHANNEL_LABELS[m.channel] + " 用户 " + JSON.stringify(m.display))].join("\n");
+}
+
+export function buildReflectionContextBlock(db: Database.Database, input: ReflectionInput): string {
+  return buildReflectionProjection(db, input).full;
+}
+
+export function buildReflectionProjection(db: Database.Database, input: ReflectionInput) {
   const today = localDateFromIso(input.nowIso, input.timeZone);
   // 同一个自主模型可以直接发起分享，材料在送入模型前按玩家受众裁选。
   const resolver = new ExperienceResolver(db, input.roleId, directAudience(input.roleId, "", "scene"));
@@ -659,9 +717,10 @@ export function buildReflectionContextBlock(
       `SELECT diary_id, content, experience_date, updated_at
          FROM diaries
         WHERE role_id = ? AND experience_date = ?
-        ORDER BY occurred_at ASC, diary_id ASC`,
+        ORDER BY updated_at DESC, occurred_at DESC, diary_id DESC
+        LIMIT ?`,
     )
-    .all(input.roleId, today) as Array<{
+    .all(input.roleId, today, REFLECTION_DIARY_MAX_ITEMS + 1) as Array<{
       diary_id: string;
       content: string;
       experience_date: string;
@@ -680,27 +739,37 @@ export function buildReflectionContextBlock(
       content: string;
       experience_date: string;
     }>;
+  const brief = [...lines, "【今日日记状态】"];
   lines.push("【今日日记状态】");
   if (todayDiaries.length === 0) {
     lines.push("- 今天还没有写过日记。");
+    brief.push(lines.at(-1)!);
   } else {
+    let listed = 0;
     for (const row of todayDiaries) {
       if (!resolver.canRead("diary", row.diary_id)) continue;
-      const title = diaryTitle(row.content, row.experience_date);
-      const preview = row.content.replace(/\s+/g, " ").trim().slice(0, 200);
+      if (listed >= REFLECTION_DIARY_MAX_ITEMS) {
+        lines.push("［较早日记未展开，需要时再检索］");
+        break;
+      }
+      const title = reflectionTitle(row.content, row.experience_date);
+      if (listed++ === 0) brief.push(`- [今天已有] diaryId=${row.diary_id} 标题「${title}」`);
+      const preview = boundedDialogueExcerpt(row.content.replace(/\s+/g, " ").trim(), 200);
       lines.push(
         `- [今天已有] diaryId=${row.diary_id}（更新于 ${row.updated_at}）标题「${title}」摘要：${preview}`,
       );
     }
   }
   if (recentPastDiaries.length > 0) {
+    const index = lines.length;
     lines.push("【近期日记标题（前几日参考）】");
     for (const row of recentPastDiaries) {
       if (!resolver.canRead("diary", row.diary_id)) continue;
       lines.push(
-        `- [${row.experience_date}] ${diaryTitle(row.content, row.experience_date)}（diaryId=${row.diary_id}）`,
+        `- [${row.experience_date}] ${reflectionTitle(row.content, row.experience_date)}（diaryId=${row.diary_id}）`,
       );
     }
+    if (lines.length > index + 1) brief.push(lines[index]!, lines[index + 1]!);
   }
 
   // 2) 今日已整理事件与日摘要（合计至多 8 条）
@@ -736,32 +805,39 @@ export function buildReflectionContextBlock(
       subjective_experience: string;
       occurred_at_start: string;
     }>;
+  const eventIndex = lines.length;
   lines.push("【今日已整理事件与日摘要】");
   if (todaySummaries.length === 0 && todayEvents.length === 0) {
     lines.push("- 今天尚未整理出长期事件或日摘要（近期对话仍在下方近期直聊中保留）。");
   } else {
     for (const s of todaySummaries) {
       if (!resolver.canRead("daily_summary", s.summary_id)) continue;
-      const topicPart = s.topic ? `（${s.topic}）` : "";
+      const topicPart = s.topic ? `（${boundedDialogueExcerpt(s.topic, 100)}）` : "";
       lines.push(
-        `- [日摘要 ${s.summary_id}]${topicPart} ${s.summary.replace(/\s+/g, " ").trim().slice(0, 240)}`,
+        `- [日摘要 ${s.summary_id}]${topicPart} ${boundedDialogueExcerpt(s.summary.replace(/\s+/g, " ").trim(), 240)}`,
       );
     }
     for (const ev of [...todayEvents].reverse()) {
       if (!resolver.canRead("event", ev.event_id)) continue;
       const feeling = ev.subjective_experience
-        ? `｜内心感受：${ev.subjective_experience.replace(/\s+/g, " ").trim().slice(0, 120)}`
+        ? `｜内心感受：${boundedDialogueExcerpt(ev.subjective_experience.replace(/\s+/g, " ").trim(), 120)}`
         : "";
       lines.push(
-        `- [事件 ${ev.event_id}] ${ev.title}：${ev.summary.replace(/\s+/g, " ").trim().slice(0, 220)}${feeling}`,
+        `- [事件 ${ev.event_id}] ${boundedDialogueExcerpt(ev.title, 100)}：${boundedDialogueExcerpt(ev.summary.replace(/\s+/g, " ").trim(), 220)}${feeling}`,
       );
     }
   }
 
+  // 缩减分支也要约束日记和摘要，不让早期记录耗尽本轮可用预算。
+  if (lines.length > eventIndex + 1) brief.push(lines[eventIndex]!, lines.at(-1)!);
+
   // 3) 今日近期直聊对话记录（跨普通窗口，最多 50 条、总长不超过 10,000 字符）
   const rawMessages = db
     .prepare(
-      `SELECT m.sender, m.channel, m.status, m.content, m.created_at, w.window_id, w.kind AS window_kind
+      `SELECT m.sender, m.channel, m.status, m.content, m.created_at, w.window_id, w.kind AS window_kind,
+              w.source AS window_source, m.sequence,
+              (SELECT er.evidence_id FROM evidence_records er WHERE er.role_id=w.role_id
+                 AND er.source_kind='message' AND er.source_id=m.message_id LIMIT 1) AS evidence_id
          FROM messages m
          JOIN windows w ON w.window_id = m.window_id
         WHERE w.role_id = ?
@@ -772,16 +848,9 @@ export function buildReflectionContextBlock(
         ORDER BY m.created_at DESC, m.sequence DESC
         LIMIT 250`,
     )
-    .all(input.roleId) as Array<{
-      sender: string;
-      channel: keyof typeof MESSAGE_CHANNEL_LABELS;
-      status: string;
-      content: string;
-      created_at: string;
-      window_id: string;
-      window_kind: string;
-    }>;
+    .all(input.roleId) as ReflectionMessage[];
   const selectedMessages: string[] = [];
+  const shortMessages: string[] = [];
   let totalChars = 0;
   for (const msg of rawMessages) {
     if (localDateFromIso(msg.created_at, input.timeZone) !== today) {
@@ -801,21 +870,21 @@ export function buildReflectionContextBlock(
     // 状态与渠道写在摘录前，避免超长回复裁剪后把半句话当成完整表态。
     const interrupted = msg.status === "interrupted" ? "[回复中断，未完成]" : "";
     const prefix = `- [${hhmm} ${windowTag}] ${MESSAGE_CHANNEL_LABELS[msg.channel]}${interrupted} ${speaker}：`;
-    const budgetLeft = REFLECTION_CHAT_MAX_CHARS - totalChars - prefix.length;
+    const budgetLeft = REFLECTION_CHAT_MAX_CHARS - totalChars - prefix.length - selectedMessages.length;
     if (budgetLeft <= 0) {
       break;
     }
+    if (shortMessages.length < 4) shortMessages.push(prefix + boundedDialogueExcerpt(body, 200));
     if (body.length > budgetLeft) {
-      if (selectedMessages.length > 0) {
-        break;
-      }
-      body = `${body.slice(0, Math.max(1, budgetLeft - 1))}…`;
+      if (budgetLeft < 80) break;
+      body = boundedDialogueExcerpt(body, budgetLeft);
     }
     const line = `${prefix}${body}`;
     selectedMessages.push(line);
     totalChars += line.length;
   }
   lines.push("【今日直聊近期原话】");
+  brief.push(lines.at(-1)!);
   if (selectedMessages.length === 0) {
     lines.push("- 今天还没有发生直接对话。");
   } else {
@@ -825,7 +894,12 @@ export function buildReflectionContextBlock(
   }
 
   lines.push(
-    "【回顾指引】可用 memory_query({ action: 'diary', diaryId }) 看旧日记正文；如想记录或补充，可用 memory_write({ action: 'diary', mode: 'create' | 'append' | 'rewrite', diaryId?, content, eventIds? }) 新写、向今日已有 diaryId 追加一段，或在需要收束整理时重写。也可以只调用 state_update 或 autonomy_schedule 记下后续安排；若不想动笔或无需发消息，不必硬写日记，直接安静结束即可（不要用记忆回顾材料当作用户刚发来的指令）。",
+    "【回顾指引】日记和摘要是当时的记录，意向、猜测和感受不代表已办成。标有［中段省略］的节选如影响决定，先查原文和后续更正。可用 memory_query({ action: 'diary', diaryId }) 看旧日记正文；如想记录或补充，可用 memory_write({ action: 'diary', mode: 'create' | 'append' | 'rewrite', diaryId?, content, eventIds? }) 新写、向今日已有 diaryId 追加一段，或在需要收束整理时重写。也可以只调用 state_update 或 autonomy_schedule 记下后续安排；若不想动笔或无需发消息，不必硬写日记，直接安静结束即可（不要用记忆回顾材料当作用户刚发来的指令）。",
   );
-  return lines.join("\n");
+  const full = lines.join("\n");
+  // 模型实际窗口不够时才启用。使用同一次受众过滤和原文，不能通过重采样换入别的经历。
+  const compact = [...brief, "［仅列最近节选，早先记录未展开］",
+    ...shortMessages.reverse(), lines.at(-1)!].join("\n");
+  const earlier = earlierStatements(rawMessages, today, input, resolver);
+  return { full, compact: compact.length < full.length ? compact : full, ...(earlier && { earlier }) };
 }

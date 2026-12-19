@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -183,7 +184,11 @@ function verifierApproval(request: ModelRequest, ruleId: string, reason: string)
   const material = String(request.messages[0]?.content);
   const latestSceneUser = [...material.matchAll(/^#(\d+) 用户：/gmu)].at(-1);
   assert.ok(latestSceneUser, "通过复核须引用请求中的现场用户消息");
-  return JSON.stringify({ approved: true, ruleId, evidenceSequences: [Number(latestSceneUser[1])], reason });
+  const proof = scriptedProof(material, [Number(latestSceneUser[1])], ruleId);
+  if (material.includes("[原文中段省略]")) {
+    proof.events[0]!.evidence[0]!.quote = "敌方撕毁停火协议并发动夜袭。";
+  }
+  return JSON.stringify({ ...proof, reason });
 }
 
 function createFakePngWithTextChunks(chunks: Array<{ type: "tEXt" | "zTXt"; keyword: string; text: string }>): Buffer {
@@ -1550,6 +1555,11 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     now: () => new Date(clockMs),
     modelPortFactory: () => ({
       async *stream(req: ModelRequest) {
+        if (req.system.includes("StageCounterCheck")) {
+          yield { type: "text_delta", text: '{"confirmed":true}' };
+          yield { type: "completed", stopReason: "stop" };
+          return;
+        }
         if (req.system.includes("严格复核器（Verifier）")) {
           verifierRequests.push(req);
           verifierCalls += 1;

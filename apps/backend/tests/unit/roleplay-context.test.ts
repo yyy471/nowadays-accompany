@@ -198,3 +198,25 @@ test("运行器追加信息与预算器动态材料按送达顺序留痕，派�
   assert.equal(selected.contextTrace?.[1]?.source, "tools");
   assert.doesNotMatch(JSON.stringify(selected.contextTrace), /明天见|未完成|站台|2026-12/);
 });
+
+test("自主回顾只在必要上下文放不下时压缩原话，并按实际投递量追踪", () => {
+  const compact = "日记编号 27\n［节选］仍未交接";
+  const full = "日记编号 27\n" + "一段当天的经历。".repeat(300) + "仍未交接";
+  const prompt = assembler.assemble([
+    block("stablePrefix", "card.core", "主线当前阶段与风格"),
+    block("turnRequired", "activity.autonomy", "清点记录"),
+    { ...block("turnRequired", "activity.reflection", full), reductionPolicy: "bounded" },
+  ]);
+  prompt.sessionReductions = [{ layer: "turnRequired", full, compact, minimumOnly: true }];
+  for (const protocol of protocols) {
+    const actual = select(prompt, 48_000, protocol);
+    assert.ok(actual.turnContext?.includes(full));
+    const small = select(prompt, actual.budgetUsed + reserve - 1, protocol);
+    assert.equal(small.system, actual.system);
+    assert.equal(small.turnContext, "清点记录\n" + compact);
+    const item = small.contextTrace?.find(row => row.id === "activity.reflection");
+    assert.equal(item?.status, "compacted");
+    assert.equal(item?.selectedChars, compact.length);
+    assert.ok(prompt.turnRequired?.includes(full));
+  }
+});

@@ -194,6 +194,41 @@ test("后轮原样确认同一地点也能挡住旧地点，未变值不伪造�
   assert.equal(f.current().state.timeAndScene.location, "咖啡馆");
 });
 
+test("个人换场的隐含写入只依赖本人站位，手改另一人不阻断地点，重复结算不再写入", t => {
+  const f = setup(t);
+  const { present } = initial();
+  f.edit({ present: [...present, { ...present[0]!, name: "访客", kind: "protagonist", position: "柜台旁" }] });
+  const job = f.deliver("*她走进书房。*");
+  const edited = f.edit({ present: f.current().state.present.map(p => p.kind === "protagonist" ? { ...p, position: "门外" } : p) });
+  const move = { timeAndScene: { location: "书房" } };
+  assert.equal(f.commit(job, move).status, "applied");
+  const deps = f.fields.dependencies(job.messageId).filter(e => e.key === "place").map(e => e.dependency);
+  assert.ok(deps.includes("position:role"));
+  assert.ok(!deps.includes("position:protagonist"));
+  const saved = f.current();
+  assert.equal(saved.version, edited.version + 1);
+  assert.equal(saved.state.timeAndScene.location, "书房");
+  assert.deepEqual(saved.state.present.map(p => p.position), ["", "门外"]);
+  assert.deepEqual(f.ledger.getMessageSnapshot(job.messageId)?.snapshot.present.map(p => p.position), ["", "柜台旁"]);
+  assert.equal(settleSceneExtraction(f.db, job, { patch: move, rejected: [] }, now), null);
+  assert.deepEqual(f.current(), saved);
+});
+
+test("异步抵达晚于本人站位手改或用户锁修改时，站位和关联地点不能倒写", t => {
+  const f = setup(t);
+  const job = f.deliver("*她走进书房。*");
+  const move = { timeAndScene: { location: "书房" } };
+  const edited = f.edit({ present: [{ ...f.current().state.present[0]!, position: "柜台后" }] });
+  const rejected = f.commit(job, move);
+  assert.equal(rejected.status, "stale");
+  assert.ok(rejected.fields?.conflicts.includes("place"));
+  assert.deepEqual(f.current(), edited);
+  const next = f.deliver("*她走进书房。*");
+  const locked = f.edit({ userLocked: { windowRules: ["不许换场"], protagonistAppearance: "戴帽" } });
+  assert.equal(f.commit(next, move).status, "stale");
+  assert.deepEqual(f.current(), locked);
+});
+
 test("后轮原样确认手持物也推进来源，前轮只能合入独立档案", t => {
   const f = setup(t);
   const first = f.deliver("*她拿起书本。小青穿着蓝色外套。*"), second = f.deliver("*她拿着旧手袋。*");

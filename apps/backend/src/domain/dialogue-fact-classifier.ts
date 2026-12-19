@@ -27,7 +27,7 @@ export interface DialogueFact {
 
 type Status = Omit<DialogueFact, "source" | "proposalSequence">;
 const unknown: Status = { statement: "statement", commitment: "unknown", action: "unknown", result: "unknown" };
-const hypothetical = /假如|假设|假装|要是|演练|台词|排练时|\b(?:pretend|suppose|hypothetically)\b/iu;
+const hypothetical = /假如|假设|假装|要是|演练|台词|排练时|梦(?:里|中|到|见)|想象(?:中|里|了|着|过)|脑海(?:里|中)|\b(?:pretend|suppose|hypothetically)\b/iu;
 const hearsay = /听说|据说|传言|传闻|据称|据传|听.{0,12}(?:讲|说|提)|\b(?:reportedly|rumou?r|heard that)\b/iu;
 const relayed = /(?:回信|回电|回复|答复|通知|来信|回函|回执|邮件)(?:里|中|上)?(?:说|写|明确|表示|确认|[：:])|\b(?:replied|responded)\b/iu;
 const reported = /[“「『‘"”」』’\n]|(?<!\d)[：:]|(?:说[，,]|[^我]说(?:我|他|她)|告诉我|提到|通知我|来信|(?:收到|发来).{0,12}(?:消息|通知|短信|邮件|来信)|转述|原话|转发|引用|声称|说过|他(?:们)?说|她(?:们)?说|写道|\bsaid\b)/iu;
@@ -39,6 +39,10 @@ const limit = /(?:(?:^|我|[，,。])(?:只|仅)(?!要|有)|不管|不含|不包
 const request = /(?:(?<address>你们?(?:能|可以|愿意|来|去)?)(?:帮[忙我]?|替|负责|代为|陪|来一趟)|你(?:能|可以|愿意)[^。？?]{0,12}(?:来|参加|过来)吗|请你|麻烦你|要不要一起|要不咱们|\b(?:can|will|would|could) you (?:please|help|join|take care of)\b)/iu;
 const negative = /(?:没|不|非|未(?!来)|无法|拒绝|\b(?:no|not|never|didn't|haven't|can't|cannot)\b)/iu;
 const intention = /(?:打算|准备|计划|我想|希望|我会|我将|回头|到时|明天|下周|以后|决定要|等会儿|待会儿|\b(?:plan|intend|want|will|tomorrow)\b)/iu;
+// “决定了”只完成了决定。已经、刚刚、了等体貌标记不能把意向投成后续行动。
+const decided = /^(?:我(?:们)?(?:已经|已|刚刚?|当场|现在|终于|才|早已)*(?:想好|打定主意|下定决心|决定(?!书)|打算|选定了?要|有意)|i(?:['’]ve| have)?(?: just| already| finally)* (?:decided|resolved|intended|planned|wanted|made up my mind)\b)|(?:确认|核实)(?:了|过)?(?:自己|本人|我)?[^，,。!?！？]{0,24}(?:意愿|意向|打算|愿望|想法)(?:了|的事)?[。!！]?$/iu;
+// have 还可表持有、疑问或尚未发生；just 还可表示“只是”。未能判明谓语时保留原话。
+const observedPast = /^i (?:have )?(?:(?:just|already) )*(?!need\b|indeed\b)[\p{L}]{2,}ed(?:[.!]?$|\s+(?:an?|the|this|that|these|those|my|your|our|his|her|their|it|them)\b)/iu;
 const agrees = /^(?:我(?:只|仅)?(?:答应|负责|承诺|愿意|同意)(?!你|他|她|让|过|的)|我只管|交给我(?:吧|了)?[。！!]?$|i (?:agree|promise|accept)\b)/iu;
 export const shortYes = /^(?:好[啊呀吧的]?|行[啊呀吧]?|可以|没问题|同意|就这么定|yes|ok(?:ay)?)[。.!！]?$/iu;
 const refuses = /^(?:我(?:还是)?(?:去不了|来不了|不去了|不来了|不同意|不答应|不愿意|拒绝|退出|办不到|做不到|不接|不干了)|不行|算了|no\b|i (?:refuse|decline)\b)/iu;
@@ -99,7 +103,7 @@ export function classifyDialogueFact(source: StatementSource, responding: boolea
   }
   if (limited) return { ...unknown, statement: "limit" };
   if (/^(?:请你|麻烦你|能否|要不|你帮我)/u.test(s)) return { ...unknown, statement: "proposal" };
-  if (intention.test(s)) return { ...unknown, statement: "intention" };
+  if (intention.test(s) || decided.test(s)) return { ...unknown, statement: "intention" };
   // 本人台词可以表态，但不能自行证实跳过的行动。远程陈述不能替代眼前见证。
   if (source.speaker !== "user" || source.channel !== "scene") return unknown;
   if (/^[^，,。.!！；;]{0,20}当着(?:你我|咱俩|我们(?:俩)?|你和我|我和你)的面[^，,。.!！；;]+了/u.test(s) && !negative.test(s)) {
@@ -114,9 +118,10 @@ export function classifyDialogueFact(source: StatementSource, responding: boolea
   if (/^(?:我(?:刚|已经)(?:确认|核实)(?:了|过)|(?:我们?)?亲眼确认|我们?(?:已经|刚)(?:核对无误|确认无误|完成|办妥|做完))/u.test(s)) {
     return { ...unknown, result: "confirmed" };
   }
-  if (/[，,]/u.test(s)) return unknown;
+  // “有了/拥有”只说明状态，不足以推断它如何取得或某个外在动作已经发生。
+  if (/[，,]/u.test(s) || /^(?:我们?|咱俩)(?:刚刚?|已经|已|现在|终于)*(?:有了?|拥有|觉得|以为|知道|想起|意识到)/u.test(s)) return unknown;
   if (/正在|刚开始|开始了|着手|进行中/iu.test(s)) return { ...unknown, action: "started" };
-  if (/(?:已[经把将]|刚刚|完毕|妥了|了|过了|i (?:just|have)\b)/iu.test(s)) return { ...unknown, action: "observed" };
+  if (/(?:已[经把将]|刚刚|完毕|妥了|了)/u.test(s) || observedPast.test(s)) return { ...unknown, action: "observed" };
   return unknown;
 }
 

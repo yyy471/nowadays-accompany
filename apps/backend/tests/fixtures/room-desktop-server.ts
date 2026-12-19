@@ -1,3 +1,4 @@
+import { scriptedProof } from "./stage-proof.js";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
@@ -16,7 +17,7 @@ const f=createRoomFixture({async *stream(req){
   else if (req.system.includes("严格复核器")) {
     const main = req.system.includes("独立复核群聊证据");
     const sequence = main ? JSON.parse(String(req.messages[0]!.content)).evidence[0].sequence : 0;
-    yield { type: "text_delta", text: JSON.stringify({ approved: main, ruleId: "rule-1", evidenceSequences: [sequence] }) };
+    yield { type: "text_delta", text: JSON.stringify(main ? scriptedProof(req.messages[0]!.content, [sequence]) : { approved: false }) };
   }
   else if (actors++ === 0) {
     yield { type: "text_delta", text: '[[nd:sprite=微笑;voice=严肃]]“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。' };

@@ -12,6 +12,7 @@ import type {
   ConversationMessageView,
   RecallBrief,
 } from "../../domain/conversation.js";
+import type { CycleMessage } from "./window-context-cycle.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
 import { sequenceSource } from "../../domain/prompt-budget.js";
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
@@ -19,7 +20,7 @@ import { localDateFromIso } from "../../storage/memory/evidence.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
-import { buildReflectionContextBlock } from "./autonomy-reflection.js";
+import { buildReflectionProjection } from "./autonomy-reflection.js";
 import { recallContextQuery } from "./dialogue-continuity.js";
 import { RoleplayRuntimeFactory } from "./roleplay/roleplay-runtime.js";
 import type { CardExtensionSlot } from "./roleplay/card-runtime.js";
@@ -57,12 +58,13 @@ export class ConversationPromptBuilder {
     storage: RoleStorage,
     roleId: string,
     roleName: string,
-  ): string {
-    return buildReflectionContextBlock(storage.business.db, {
+    nowIso: string,
+  ) {
+    return buildReflectionProjection(storage.business.db, {
       roleId,
       roleName,
       timeZone: this.ctx.timeZone,
-      nowIso: this.ctx.now().toISOString(),
+      nowIso,
     });
   }
 
@@ -120,7 +122,7 @@ export class ConversationPromptBuilder {
   }
 
   buildMessages(
-    recent: readonly ConversationMessageView[],
+    recent: readonly CycleMessage[],
     pendingMessages: readonly ClaimedMessage[],
   ): ModelMessage[] {
     // 重试可能同时领取旧问题和新请求。按窗口序号合并，保留旧问题与中断回复的因果顺序。
@@ -142,7 +144,7 @@ export class ConversationPromptBuilder {
         model: {
           role: message.sender,
           content: text,
-          source: source(message),
+          source: message.autonomous ? { ...source(message), messageChannel: "autonomy" } : source(message),
         },
       }];
     });

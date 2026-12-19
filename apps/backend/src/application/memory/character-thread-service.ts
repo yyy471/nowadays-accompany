@@ -1,3 +1,4 @@
+import { boundedDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
@@ -12,6 +13,16 @@ export class CharacterThreadService {
   private readonly store: CharacterThreadStore;
   constructor(private readonly db: Database.Database, private readonly roleId: string) {
     this.store = new CharacterThreadStore(db, roleId);
+  }
+
+  private person(id: string) {
+    return id === "player" ? "用户" : id === this.roleId ? "本人" : "其他参与者";
+  }
+
+  /** 涉及对象来自记忆候选，不代表这些人都发过言、作过承诺或已经履行。 */
+  describe(thread: CharacterThread) {
+    return JSON.stringify({ 类别: thread.kind, 涉及: [...new Set(thread.subjectIds.map(id => this.person(id)))],
+      内容: thread.description, 剧情期限: thread.storyDeadline });
   }
 
   propose(input: ThreadProposal, now: string) {
@@ -115,7 +126,7 @@ export class CharacterThreadService {
         const ref = record.sources.find(item => item.evidenceId === id);
         if (!ref) return;
         const time = ref.storyTime ? "剧情时间 " + ref.storyTime : ref.occurredAt;
-        return time + " " + JSON.stringify(ref.content.slice(0, 160));
+        return time + " " + this.person(ref.actorId) + "原话 " + JSON.stringify(boundedDialogueExcerpt(ref.content, 160));
       };
       return [quote(first), latest?.evidenceId !== first && latest && latest.createdAt + " " + latest.reason + " " + quote(latest.evidenceId)]
         .filter(Boolean).join(" → ");

@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { AppError } from "./errors.js";
 import {
   buildStageCardSummaryText,
+  MAX_STAGE_EVENTS,
   parseNowadaysStageCardSet,
   STAGE_CARD_BUNDLE_SPEC,
+  stageTransitionRuleSchema,
   type NowadaysStageCardSet,
   type StageCardGreeting,
   type StageCardItem,
@@ -240,55 +242,92 @@ interface ParsedMarkdownFrontmatter {
   body: string;
 }
 
+const MARKDOWN_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+function parseMarkdownTransition(fields: Record<string, unknown>, index: number): StageTransitionRule {
+  const parsed = stageTransitionRuleSchema.safeParse(fields);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0]!;
+  const field = issue.path.join(".");
+  const reason = field === "minimumDistinctEvents" ? `须为 1 到 ${MAX_STAGE_EVENTS} 之间的整数`
+    : issue.code === "invalid_value" ? `须为 ${issue.values.join("、")} 之一` : issue.message;
+  throw new AppError(400, "STAGE_CARD_INVALID", `阶段文件头 transitions[${index}].${field} 格式不合法，${reason}`);
+}
+
+function frontmatterValue(raw: string): string {
+  // 引号内的 # 属于原文。未加引号时只把行首或空白后的 # 当作备注。
+  const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/u.exec(raw);
+  return (quoted?.[2] ?? raw.replace(/(?:^|\s)#.*$/u, "")).trim();
+}
+
+function readTransitionList(lines: readonly string[], start: number): StageTransitionRule[] {
+  const items: Record<string, unknown>[] = [];
+  let listIndent: number | undefined;
+  let fieldIndent: number | undefined;
+  for (let i = start; i < lines.length; i += 1) {
+    const line = lines[i]!.trimEnd();
+    const row = line.trimStart();
+    if (!row || row.startsWith("#")) continue;
+    const indent = line.length - row.length;
+    const marker = /^-\s*/u.exec(row)?.[0];
+    if (marker) {
+      listIndent ??= indent;
+      if (indent !== listIndent) continue;
+      items.push({});
+      fieldIndent = undefined;
+    } else {
+      if (!indent || listIndent === undefined || indent < listIndent) break;
+      // 旧卡续行的缩进宽度不一，以本条首个续行确定字段层级。更深的键只属于扩展对象。
+      fieldIndent ??= indent;
+      if (indent !== fieldIndent) continue;
+    }
+    const content = row.slice(marker?.length ?? 0);
+    if (!content || content.startsWith("#")) continue;
+    const kv = /^([a-zA-Z0-9_]+)\s*:\s*(.*)$/u.exec(content);
+    if (!kv || !Object.hasOwn(stageTransitionRuleSchema.shape, kv[1]!)) {
+      // 列表首键本身就是扩展时，其子键绝不能成为本条规则的第一个续行。
+      if (marker) fieldIndent = indent + marker.length;
+      continue;
+    }
+    const fields = items.at(-1)!;
+    const field = kv[1]!;
+    if (Object.hasOwn(fields, field)) {
+      throw new AppError(400, "STAGE_CARD_INVALID", `阶段文件头 transitions[${items.length - 1}].${field} 重复`);
+    }
+    const value = frontmatterValue(kv[2]!);
+    if (field === "exclude" && !value) continue;
+    fields[field] = field === "minimumDistinctEvents" && /^\d+$/.test(value) ? Number(value) : value;
+  }
+  return items.map(parseMarkdownTransition);
+}
+
 export function parseSimpleFrontmatter(text: string): ParsedMarkdownFrontmatter {
-  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
+  const match = MARKDOWN_FRONTMATTER.exec(text);
   if (!match) return { body: text };
   const yaml = match[1]!;
-  const body = match[2]!;
+  const body = text.slice(match[0].length);
   const out: ParsedMarkdownFrontmatter = { body };
-  const lines = yaml.split("\n");
+  const lines = stripOuterIndentationShell(yaml).split(/\r?\n/);
+  let seenTransitions = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    const kv = /^([a-zA-Z0-9_]+)\s*:\s*(.*)$/.exec(line.trim());
+    const kv = /^([a-zA-Z0-9_]+)\s*:\s*(.*)$/.exec(line.trimEnd());
     if (!kv) continue;
     const key = kv[1]!;
-    const val = kv[2]!.replace(/^["']|["']$/g, "").trim();
+    const val = frontmatterValue(kv[2]!);
     if (key === "stageId" && val) out.stageId = val;
     else if (key === "order" && /^\d+$/.test(val)) out.order = Number(val);
     else if (key === "title" && val) out.title = val;
     else if (key === "pov" && (val === "auto" || val === "first_person" || val === "third_person")) {
       out.pov = val;
-    } else if (key === "transitions" && (!val || val === "[]")) {
-      if (val === "[]") {
-        out.transitions = [];
-        continue;
+    } else if (key === "transitions") {
+      if (seenTransitions) throw new AppError(400, "STAGE_CARD_INVALID", "阶段文件头 transitions 重复");
+      seenTransitions = true;
+      if (val === "[]") out.transitions = [];
+      else if (!val) {
+        const transitions = readTransitionList(lines, i + 1);
+        if (transitions.length) out.transitions = transitions;
       }
-      // 简单 YAML 列表项支持:
-      // - toStageId: stage_2
-      //   trigger: ...
-      //   exclude: ...
-      const items: StageTransitionRule[] = [];
-      let cur: Partial<StageTransitionRule> | null = null;
-      while (i + 1 < lines.length && /^\s+[-]?\s*[a-zA-Z]/.test(lines[i + 1]!)) {
-        i += 1;
-        const sub = lines[i]!;
-        const listStart = /^\s*-\s*toStageId\s*:\s*(.+)$/.exec(sub);
-        if (listStart) {
-          if (cur?.toStageId && cur.trigger) items.push(cur as StageTransitionRule);
-          cur = { toStageId: listStart[1]!.replace(/^["']|["']$/g, "").trim() };
-          continue;
-        }
-        const subKv = /^\s+([a-zA-Z0-9_]+)\s*:\s*(.+)$/.exec(sub);
-        if (subKv && cur) {
-          const sKey = subKv[1]!;
-          const sVal = subKv[2]!.replace(/^["']|["']$/g, "").trim();
-          if (sKey === "toStageId") cur.toStageId = sVal;
-          else if (sKey === "trigger") cur.trigger = sVal;
-          else if (sKey === "exclude") cur.exclude = sVal;
-        }
-      }
-      if (cur?.toStageId && cur.trigger) items.push(cur as StageTransitionRule);
-      if (items.length > 0) out.transitions = items;
     }
   }
   return out;
@@ -608,10 +647,12 @@ function parseGreetingsSection(content: string, stageId: string): StageCardGreet
 }
 
 function splitSingleMarkdownIntoMultiStageBlocks(raw: string): string[] {
-  const lines = raw.split("\n");
+  // 文件头内的 # 是备注，只在正文按一级标题划分阶段。
+  const header = MARKDOWN_FRONTMATTER.exec(raw)?.[0] ?? "";
+  const lines = raw.slice(header.length).split("\n");
   const blocks: string[][] = [];
   let inFence = false;
-  let current: string[] = [];
+  let current: string[] = header ? [header.trimEnd()] : [];
   let h1Count = 0;
 
   for (const line of lines) {

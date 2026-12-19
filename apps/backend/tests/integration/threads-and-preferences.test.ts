@@ -182,7 +182,7 @@ test("直聊最终模型请求只用软性尾部，投递后冷却，删除后�
     return { thread, pref };
   });
   await send("红茶准备好了吗");
-  assert.match(wire.join(""), /可自然忽略的牵挂.*周末带红茶去公园/);
+  assert.match(wire.join(""), /可自然忽略的牵挂.*涉及.*用户.*周末带红茶去公园/);
   assert.match(wire.join(""), /【相处偏好】.*见面时偏爱红茶/);
   app.roleAccess.withStore(roleId, ({ business }) => {
     assert.ok(new CharacterThreadStore(business.db, roleId).get(thread.threadId)?.lastRaisedAt);

@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -13,7 +14,7 @@ interface Evidence {
 }
 
 function setup(t: TestContext, transitions: StageTransitionRule[], options: {
-  review: (lines: Evidence, index: number) => Promise<{ ruleId: string; evidenceSequences: number[] } | null>;
+  review: (lines: Evidence, index: number) => Promise<{ ruleId: string; evidenceSequences: number[]; background?: number[] } | null>;
   reply?: (index: number) => string;
   next?: StageTransitionRule[];
 }) {
@@ -21,14 +22,25 @@ function setup(t: TestContext, transitions: StageTransitionRule[], options: {
   let replies = 0;
   const fixture = createFixtureWithModel({
     async *stream(request) {
-      if (request.system.includes("严格复核器（Verifier）")) {
+      if (request.system.includes("StageCounterCheck")) {
+        yield { type: "text_delta", text: '{"confirmed":true}' };
+      } else if (request.system.includes("严格复核器（Verifier）")) {
         const prompt = String(request.messages[0]!.content);
         const find = (pattern: RegExp) => [...prompt.matchAll(pattern)].map(match => Number(match[1]));
         const decision = await options.review({
           user: find(/^#(\d+) 用户：/gmu), actor: find(/^#(\d+) 角色：/gmu),
           later: find(/^#(\d+) 用户\[待答\]：/gmu),
         }, reviews.push(prompt));
-        yield { type: "text_delta", text: JSON.stringify({ approved: !!decision, ...decision }) };
+        const proof = decision && scriptedProof(prompt, decision.evidenceSequences, decision.ruleId);
+        if (proof && decision?.background?.length) {
+          const all = proof.events.flatMap(e => e.evidence);
+          const background = all.filter(q => decision.background!.includes(q.sequence));
+          const positive = all.filter(q => !decision.background!.includes(q.sequence));
+          proof.criteriaChecks[0]!.requiredActors = ["user"];
+          proof.events = [{ ...proof.events[0]!, evidence: [...positive,
+            ...background.map(q => ({ ...q, purpose: "background" as const }))] }];
+        }
+        yield { type: "text_delta", text: JSON.stringify(proof ?? { approved: false }) };
       } else {
         const index = ++replies;
         yield { type: "text_delta", text: options.reply?.(index) ?? "“我听到了。”" };
@@ -69,7 +81,9 @@ const propose = (index: number, to = "second") =>
 
 test("强行批准不能把问句、转述、跳时、条件或角色编造的主角行动变成事实", async t => {
   const f = setup(t, [{ toStageId: "second", trigger: "用户封存原稿。", exclude: "旁人代办。" }], {
-    review: async ({ user, actor }) => ({ ruleId: "rule-1", evidenceSequences: [user.at(-1)!, actor.at(-1)!] }),
+    // 代说消息也被引用，但只能作背景；它不能补足任何一项用户正证。
+    review: async ({ user, actor }) => ({ ruleId: "rule-1", evidenceSequences: [user.at(-1)!, actor.at(-1)!],
+      background: [actor.at(-1)!] }),
     reply: index => "*你已经封存原稿。*" + propose(index),
   });
   const negatives = ["听说我封存了原稿。", "如果明天放晴，我就封存原稿。", "我封存过原稿吗？",
@@ -217,7 +231,9 @@ test("具体出边独立核对，不能借同目标规则或另一条提名的�
 test("已驳回轮次和上个阶段的旧话不能借当前无关发言重复申请，重新发生后仍可回退", async t => {
   const f = setup(t, [{ toStageId: "second", trigger: "用户交回钥匙。" }], {
     next: [{ toStageId: "initial", trigger: "用户领取钥匙。" }],
-    review: async ({ user }, index) => index === 1 ? null : { ruleId: "rule-1", evidenceSequences: user },
+    // 模拟错把旧正证和新背景合在一起申请，新鲜度必须落在核心事实。
+    review: async ({ user }, index) => index === 1 ? null : { ruleId: "rule-1", evidenceSequences: user,
+      background: user.filter(id => id !== (index % 2 === 0 ? user.at(-2) : user.at(-1))) },
     reply: index => "“嗯。”" + propose(index, index <= 3 ? "second" : "initial"),
   });
   assert.equal(await f.say("我刚交回了钥匙。"), "initial");

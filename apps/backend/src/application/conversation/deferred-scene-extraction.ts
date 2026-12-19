@@ -11,6 +11,8 @@ import {
   canExtractScene, extractedPatch, type SceneExtractionInput, type SceneExtractionResult,
 } from "./roleplay/scene-extraction/index.js";
 import { sceneReplyKey, sceneSourceKey } from "./roleplay/scene-source.js";
+import { reconcileHeldItems } from "./roleplay/scene-extraction/handoff.js";
+import { reconcileScenePlacement } from "./roleplay/scene-extraction/placement.js";
 
 export const SCENE_EXTRACTION_CONCURRENCY = 2;
 
@@ -85,15 +87,22 @@ function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExt
   result: SceneExtractionResult, now: string): Settlement {
   const current = material(db, queue, job);
   if (!current) return { status: "stale" };
-  if (!result.patch && !result.rejected.length) return { status: "empty" };
   const { head, chain, ledger, conversation, sources, input, expectedVersion } = current;
   const { messageId, windowId, dialogueMode, stageEntryId, executionId } = head;
   const wasInvalid = chain.length === 1 && ledger.hasInvalidPatch(windowId, messageId);
   const checked = extractedPatch.safeParse(result.patch);
   const patch = checked.success && Object.values(checked.data).some(value => value !== undefined) ? checked.data : null;
+  // 先前任务可在本轮发布后改写本轮快照。空结果也复核本人已交出的物品，不借未通过的补丁写入。
+  const empty = !result.patch && !result.rejected.length;
+  const patches = patch ? [patch] : [];
+  const grounded = !head.resetScene && (patch || empty) ? reconcileHeldItems(input, patches) : patches;
+  if (empty && !grounded.length) return { status: "empty" };
+  const placement = reconcileScenePlacement(input, grounded);
+  const confirmed = placement.patches[0];
   if (!queue.relocate(head, expectedVersion, now)) return { status: "stale" };
   const fields = ledger.commitExtractedFields({
-    windowId, dialogueMode, stageEntryId, expectedVersion, chain, patch, invalid: !patch, now,
+    windowId, dialogueMode, stageEntryId, expectedVersion, chain, patch: confirmed ?? null,
+    movedActors: confirmed && placement.movements.get(confirmed), invalid: !confirmed, now,
     allowedBuiltinGroups: input.preset.enabledBuiltinGroups,
     goalEvidence: {
       assisted: true, checkProgress: true,

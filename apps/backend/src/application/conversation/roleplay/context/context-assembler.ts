@@ -96,7 +96,7 @@ export function traceContextSelection(
     }
     const parts = blocks.filter(block => block.layer === layer);
     const texts = parts.map(block => block.content);
-    if (layer === "sessionStable" || layer === "requiredFooter") {
+    if (layer === "sessionStable" || layer === "turnRequired" || layer === "requiredFooter") {
       // 按真实被替换的层记录。卡核与末尾的边界摘录可能有完全相同的原文。
       for (const { full, compact, layer: target = "sessionStable" } of reductions) {
         if (layer !== target) continue;

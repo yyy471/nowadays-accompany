@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { failedCall, summarizeCalls } from "./rp-call-stats.mjs";
 
 function spoken(text) {
   return Array.from(text.matchAll(/“[^”]+”|「[^」]+」|『[^』]+』/gu), m => m[0].slice(1,-1)).join("\n");
@@ -38,8 +39,8 @@ export function review(runs, actor) {
     const cast=new Set(run.turns.flatMap(t=>t.replies.map(a=>a.name)).filter(Boolean));
     result.cases++;
     result.totalRequests+=run.calls.length;
-    result.completedRequests+=run.calls.filter(c=>c.stop).length;
-    result.failedRequests+=run.calls.filter(c=>c.error).length;
+    result.completedRequests+=run.calls.filter(c=>c.stop && !failedCall(c)).length;
+    result.failedRequests+=run.calls.filter(failedCall).length;
     for(const [i,t] of run.turns.entries()) {
       result.turns++;
       if(t.after && t.before!==t.after)result.stageChanges.push([run.id,i+1,t.before,t.after]);
@@ -80,7 +81,7 @@ export function review(runs, actor) {
       }
     }
   }
-  return result;
+  return { ...result, byPurpose: summarizeCalls(runs.flatMap(run => run.calls)) };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url) {

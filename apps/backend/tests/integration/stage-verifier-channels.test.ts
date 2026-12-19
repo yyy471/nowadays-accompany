@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -17,7 +18,7 @@ import { addBinding, createFixtureWithModel, deferred, type Fixture, withStorage
 
 function verdict(prompt: string, approved: boolean, ruleId = "rule-1"): string {
   const sequence = Number(prompt.match(/#(\d+) 用户："/u)?.[1]);
-  return JSON.stringify(approved ? { approved, ruleId, evidenceSequences: [sequence] } : { approved });
+  return JSON.stringify(approved ? scriptedProof(prompt, [sequence], ruleId) : { approved });
 }
 
 function configureStageCard({ app, roleId, windowId }: Fixture, transitions: StageTransitionRule[]): void {
@@ -173,7 +174,7 @@ test("1.B 保留同目标独立排除条件，技术重试拒绝越界证据并�
         const prompt = String(request.messages[0]?.content);
         requests.push(prompt);
         const text = requests.length === 1 ? "私密无效回包" : requests.length === 2
-          ? JSON.stringify({ approved: true, ruleId: "rule-2", evidenceSequences: [999_999] })
+          ? JSON.stringify(scriptedProof(prompt, [999_999], "rule-2"))
           : verdict(prompt, true, "rule-2");
         yield { type: "text_delta", text };
       } else {
@@ -232,7 +233,7 @@ test("1.B 无提名时按不同的照拂经历补判，闲聊期间不发请求"
         ].map((pattern) => Number(prompt.match(pattern)?.[1]));
         const approved = separateMoments.every(Number.isSafeInteger);
         yield { type: "text_delta", text: JSON.stringify(approved
-          ? { approved, ruleId: "rule-1", evidenceSequences: separateMoments } : { approved }) };
+          ? scriptedProof(prompt, separateMoments.flatMap(n => [n, n + 1])) : { approved }) };
       } else {
         yield { type: "text_delta", text: "“我记住了。”" };
       }
@@ -283,7 +284,7 @@ test("无提名的累计任务跨轮取证，保留已撤销的记录并等待�
           Number(quotes.find((match) => match[2] === JSON.stringify(fact))?.[1]));
         const approved = ids.every(Number.isSafeInteger) && prompt.includes(corrected);
         yield { type: "text_delta", text: JSON.stringify(approved
-          ? { approved, ruleId: "rule-1", evidenceSequences: ids } : { approved }) };
+          ? scriptedProof(prompt, ids) : { approved }) };
       } else {
         yield { type: "text_delta", text: "“我把原话记下了。”" };
       }
@@ -326,7 +327,7 @@ test("1.B 含蓄邀请只触发送审，明确拒绝不换卡，后来接受才�
         reviews.push(prompt);
         const sequence = Number(prompt.match(/#(\d+) 用户："这次我张开双臂等你。"/u)?.[1]);
         const decision = Number.isSafeInteger(sequence) && prompt.includes("好，来抱一下。")
-          ? {approved:true, ruleId:"rule-1", evidenceSequences:[sequence]} : {approved:false};
+          ? scriptedProof(prompt, [sequence, sequence + 1]) : {approved:false};
         yield {type:"text_delta",text:JSON.stringify(decision)};
       } else {
         yield {type:"text_delta",text:accept ? "“好，来抱一下。”" : "“先别靠近。”"};
@@ -485,7 +486,12 @@ test("1.B 从慢操作的同任务续行取得已确认回执，主模型无提�
         reviews.push(prompt);
         assert.match(prompt, /持久工具回执.*\n[^\n]+计时器已开始/u);
         const anchor = Number(prompt.match(/现场锚 #(\d+)/u)?.[1]);
-        yield { type: "text_delta", text: JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [anchor] }) };
+        const row = JSON.parse(prompt.split("【已交付现场的持久工具回执】\n")[1]!.split("\n")[0]!);
+        const proof = scriptedProof(prompt, [anchor]);
+        proof.criteriaChecks[0]!.requiredActors = ["environment"];
+        proof.events[0]!.evidence = [{ actor: "environment", sequence: anchor, quote: row.value, receiptId: row.id,
+          purpose: "direct_action", criterionIndexes: [0] }];
+        yield { type: "text_delta", text: JSON.stringify(proof) };
       } else if (++primaryCalls === 1) {
         const tool = request.tools.find(({ name }) => name.endsWith("start_timer"));
         assert.ok(tool);

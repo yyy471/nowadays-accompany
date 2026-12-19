@@ -104,7 +104,13 @@ test("有向边只交给未锁定的直聊现场，末阶段、跨渠道、回�
   const scene = runtime.create({ ...base, userCallName: "维护员" });
   assert.match(scene.sessionStable!, /stageProposal/);
   assert.match(scene.turnRequired!, /目标 b.*维护员在场完成校准.*口头承诺不算/);
-  assert.doesNotMatch(JSON.stringify(scene), /播音许可|转播出去|传入会场/);
+  assert.doesNotMatch(JSON.stringify(scene), /播音许可|转播出去|传入会场|证据要求=/);
+  const limited = structured(true);
+  Object.assign(limited.definitionPayload.stageCardSet.stages[0]!.transitions[0]!, {
+    actorScope: "mutual", evidenceMode: "progressive", minimumDistinctEvents: 3,
+  });
+  assert.match(runtime.create(input(limited)).turnRequired!, /双方各自参与.*渐进变化.*至少 3 件独立事件/);
+  assert.doesNotMatch(JSON.stringify(runtime.create({ ...input(limited), replyChannel: "phone" })), /证据要求=/);
   const state = createEmptyWindowSceneState("chat");
   state.progression = { currentStageId: "a", stageLocked: true };
   const autonomy = { intent: "整理日志", resumed: false };
@@ -211,7 +217,15 @@ test("流转首轮只衔接本轮生效的设定，旧阶段和新阶段均不�
   const base = input(structured(true));
   const source = { stageHandoff: { sources: ["现场指针归零。"] } };
   const first = runtime.create({ ...base, activeStageId: "b", stageJustChanged: true, ...source });
-  assert.ok(first.contextBlocks?.some(b => b.id === "stage.entry"));
+  const entryLayers = (prompt: typeof first) => prompt.contextBlocks?.filter(b => b.id === "stage.entry").map(b => b.layer);
+  assert.deepEqual(entryLayers(first), ["requiredFooter"]);
+  assert.doesNotMatch(first.turnRequired!, /当前设定已生效/u);
+  assert.match(first.requiredFooter!, /生效前的答复与记录.*尚未做的事.*【当前设定】/su);
+  for (const channel of [{ replyChannel: "phone" }, { segmentHalt: "round_limit" }] as const) {
+    const fallback = runtime.create({ ...base, activeStageId: "b", stageJustChanged: true, ...source, ...channel });
+    assert.deepEqual(entryLayers(fallback), ["turnRequired"]);
+    assert.doesNotMatch(fallback.requiredFooter ?? "", /此刻的起点/u);
+  }
   assert.ok(first.contextBlocks?.some(b => b.id === "stage.sources" && b.layer === "optional" && b.content.includes("现场指针归零")));
   assert.doesNotMatch(first.turnRequired!, /现场指针归零/);
   assert.doesNotMatch(JSON.stringify(first), /只接收信号|完成校准|stageProposal/);
@@ -241,4 +255,66 @@ test("直聊的事实边界由渠道、护栏和历史控制，跨轮提醒不�
   assert.equal(note({ ...next, groupChat: true }), undefined);
   assert.equal(note({ ...next, autonomy: { intent: "整理", resumed: false } }), undefined);
   assert.equal(note({ ...next, segmentHalt: "round_limit" }), undefined);
+});
+
+test("直聊按渠道共用作者节奏，无例句也不能被缺省收束或短信口吻覆盖", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const style = "用长篇独白讲完一整件事，不等听者回应。";
+  const voices = [structured(false, style), structured(true, style)];
+  for (const card of voices) card.definitionPayload.stageCardSet.stages[0]!.examples = [];
+  for (const role of [{ ...textRole, definitionText: "文风：" + style }, ...voices]) {
+    const turn = runtime.create(input(role));
+    assert.match(turn.sessionStable!, /依照当前角色卡作者/);
+    assert.doesNotMatch(turn.requiredFooter!, /说到需要对方接话就停|话够了就停/);
+    assert.ok(!turn.contextBlocks?.some(block => block.id === "dialogue.beat"));
+    assert.equal([turn.sessionStable, turn.stablePrefix].join("").split(style).length, 2);
+    const phone = runtime.create({ ...input(role), replyChannel: "phone" });
+    assert.match(phone.sessionStable!, /纯口语短消息/);
+  }
+  const simple = input(textRole);
+  const auto = runtime.create(simple);
+  assert.equal(auto.contextBlocks?.filter(block => block.id === "dialogue.beat").length, 1);
+  const preset = createDefaultRoleDialoguePresetConfig();
+  preset.replyPacing = "rich";
+  const rich = runtime.create({ ...simple, dialoguePreset: resolveEffectiveRolePreset(preset) });
+  assert.ok(!rich.contextBlocks?.some(block => block.id === "dialogue.beat"));
+  const gap = runtime.create({ ...simple, laterScene: true });
+  assert.doesNotMatch(gap.requiredFooter!, /挑实际对话里最近发生/);
+  assert.match(gap.requiredFooter!, /没有依据/);
+});
+
+test("现场的明确对白范围由卡片、节奏和近端提醒共用，普通正文不强制升格，跨渠道独立", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  for (const role of [{ ...textRole, definitionText: "Style: Dialogue only. No narration." },
+    { ...textRole, definitionPayload: { writing_style: "Reply in dialogue only, without stage directions." } },
+    structured(false, "只写台词。不写旁白。"), structured(true, "Dialogue only. No stage directions."),
+    structured(false, "Reply only in dialogue without stage directions.")]) {
+    const rich = createDefaultRoleDialoguePresetConfig();
+    const preset = { ...resolveEffectiveRolePreset(rich), replyPacing: "rich" as const };
+    const turn = runtime.create({ ...input(role), dialoguePreset: preset });
+    assert.match(turn.sessionStable!, /现场正文只写角色说出口的台词/);
+    assert.doesNotMatch(turn.sessionStable!, /可见动作和环境用单星号|充分展开神态|铺开对白、动作|写清移动|再写动作|输出台词与动作/);
+    assert.match(turn.sessionStable!, /展开/);
+    assert.doesNotMatch(turn.requiredFooter!, /旁白只写镜头|内心描写只限自己/);
+    const story = runtime.create({ ...input(role), dialogueMode: "story", storyContinue: true,
+      dialoguePreset: { ...preset, dialogueMode: "story" } });
+    assert.match(story.sessionStable!, /现场正文只写角色说出口的台词/);
+    assert.doesNotMatch(story.sessionStable!, /组织旁白|充分展开神态|铺开对白、动作/);
+    assert.match(JSON.stringify(story.contextBlocks), /没有新的玩家发言/u);
+    const phone = runtime.create({ ...input(role), dialoguePreset: preset, replyChannel: "phone" });
+    assert.doesNotMatch(phone.sessionStable!, /现场正文只写|现场默认|多拍互动/);
+    assert.match(phone.sessionStable!, /纯口语短消息/);
+  }
+  for (const definitionText of [
+    "只用方言讲旧事，千言万语也不写旁白。",
+    "Moss is an actor. Dialogue only. No narration.",
+    "Style: When at home, dialogue only. No narration.",
+    "Style: In a previous production she was told ‘dialogue only’. No narration.",
+    "Style: Don't use dialogue only. No stage directions when texting.",
+    "Style: Dialogue only. When at home, dialogue only, no narration.",
+  ]) {
+    const unstructured = runtime.create(input({ ...textRole, definitionText }));
+    assert.doesNotMatch(unstructured.sessionStable!, /现场正文只写角色说出口的台词/);
+    assert.match(unstructured.sessionStable!, /允许旁白时/);
+  }
 });

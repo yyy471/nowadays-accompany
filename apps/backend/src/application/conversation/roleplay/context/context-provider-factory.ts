@@ -4,7 +4,10 @@ import { capabilities, cardSupplement, exampleBoundary, identity } from "./ident
 import {
   directSession, performance, phoneSession, presetItems, privateSession, sceneSchema, sceneSession, stageInstructions,
 } from "./session.js";
-import { attire, continuity, currentInput, rollingSummary, sceneState, stagePerformance, stageReference, stateAndClock } from "./turn.js";
+import {
+  attire, channelEntry, continuity, currentInput, rollingSummary, sceneEntry, sceneState, stagePerformance,
+  stageReference, stateAndClock,
+} from "./turn.js";
 import { autonomy, closing, task } from "./activity.js";
 import { experience, experienceBoundary, recall, turnGrounding } from "./evidence.js";
 import { reminders } from "./reminders.js";
@@ -32,6 +35,9 @@ export class ContextProviderFactory {
     providers.push(stateAndClock);
     if (policy.sceneFeatureActive) providers.push(sceneState);
     if (projection.onDemandReference) providers.push(cardReference);
+    const normalReply = !input.autonomy && !policy.exchange && !input.segmentHalt;
+    const enteringScene = stage?.entering && normalReply && policy.roleplay && policy.sceneReply;
+    if (stage?.entering && !enteringScene) providers.push(channelEntry);
     if (stage) providers.push(stageReference);
     providers.push(currentInput);
     if (input.taskBrief || input.continuation) providers.push(task);
@@ -39,10 +45,11 @@ export class ContextProviderFactory {
     providers.push(attire);
     if (policy.directCharacterReply && policy.roleplay && policy.antiOmniscience) providers.push(experience);
     providers.push(recall, closing);
-    if (!input.autonomy && !policy.exchange && !input.segmentHalt) {
+    if (normalReply) {
       providers.push(reminders);
       const grounded = policy.roleplay && policy.directCharacterReply && policy.antiOmniscience;
       if (grounded) providers.push(turnGrounding);
+      if (enteringScene) providers.push(sceneEntry);
       if (policy.roleplay && stage) providers.push(stagePerformance);
       if (grounded && (input.interval || input.accountSources?.length)) providers.push(experienceBoundary);
     }

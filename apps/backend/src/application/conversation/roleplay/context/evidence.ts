@@ -117,7 +117,7 @@ export function addInteractionHints(
     "【承诺回查】仅作历史原话核对，不推断后来履行情况。" + input.promiseHistory);
   for (const [index,line] of (input.characterThreads ?? []).entries()) {
     draft.add("optional","memory.thread." + index,"相关关注线",
-      "【可自然忽略的牵挂】不必催促或声称已经办到。" + line,-1);
+      "【可自然忽略的牵挂】涉及的人未必是答应的人，是否履行看实际记录。" + line,-1);
   }
   for (const [index,line] of (input.learnedPreferences ?? []).entries()) {
     draft.add("optional","memory.preference." + index,"后天相处偏好",
@@ -153,7 +153,7 @@ export const recall: ContextProvider = ({ input }, draft) => {
 };
 
 /** 只给出叙事事实的归属原则，不从邀请、工种或某个动作猜测本轮应作的选择。 */
-export const turnGrounding: ContextProvider = ({ policy, userMessages, input, projection, stage, gap }, draft) => {
+export const turnGrounding: ContextProvider = ({ policy, userMessages, input, defaultPacing, stage, gap }, draft) => {
   const facts: string[] = [];
   if (policy.sceneReply && userMessages.length) {
     facts.push("用户明确叙述的当场动作和可见结果更新上一刻的状态，从结果接下去。分清现场、转述和假设。");
@@ -162,7 +162,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, pr
   if (input.previousUserAt || gap || input.recentReplies?.length || input.storyContinue) {
     facts.push("打算也不等于完成。");
     if (gap && !input.interval) {
-      facts.push("问起共同经历，挑实际对话里最近发生的一件小事回忆，保留原来的时间和次数。示例只借口吻，跳过的时段留在叙事之外。");
+      facts.push("问起共同经历，只回忆实际对话或已核实记录能支持的部分，保留原来的时间和次数。没有依据时可以记不清。示例只借口吻，跳过的时段留在叙事之外。");
       if (policy.sceneReply) facts.push("旁白也跟着人物此刻的所见所闻。");
     }
     if (!input.interval && (gap || input.continuity?.checkingProgress || input.previousProposal)) {
@@ -170,10 +170,9 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, pr
     }
   }
   draft.add("requiredFooter", "dialogue.grounding", "本轮当事人、行动和进度的依据", facts.join(""));
-  if ((!input.dialogueMode || input.dialogueMode === "chat") && (policy.resolvedPreset?.replyPacing ?? "auto") === "auto" &&
-      (policy.phoneReply ? !projection.phoneVoiceHint : !projection.hasAuthorStyle)) {
+  if (defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
     draft.add("requiredFooter", "dialogue.beat", "无作者节拍时按本轮对话需要收束",
-      "像正在交谈一样，先把眼前那句话接住。让人听出你自己的心思，话够了就停，留下一拍给对方。不必复盘事情始末。");
+      "按人物一贯的说法接住眼前的话。长短看当下情境和对方的要求，不必复盘事情始末。");
   }
   // 只有越过空白或重核约定时才单列。承接新身份本身不意味着有空白需要补问。
   if (policy.lightweight || policy.proseOnly || input.interval || !input.allowContinuityRecord || !userMessages.length || input.storyContinue ||

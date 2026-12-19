@@ -43,7 +43,10 @@ export const task: ContextProvider = ({ input, policy }, draft) => {
       }
     }
     turnRequiredLines.push(
-      "任务决策：默认回复完成后按「回复完成」结束；目标尚未完成且需暂停时调用 task_control(action=\"pause\")；已达成或失败时调用 task_control(action=\"finish\")。",
+      input.autonomy
+        ? "自己的安排想好或本次记录写好后，直接用自己的话收尾即可，系统会结束本次活动。无需专门调用工具结案。"
+        : "普通回复完成后自动收尾。如需结案，目标已达成或失败时调用 task_control。",
+      "若调用 task_control，暂停用 pause 并填 reason。结束用 finish，须同时填 status（completed 或 failed）和 endReason。",
     );
   }
   draft.add("turnRequired", "task.current", "任务目标、收尾与续行", turnRequiredLines);
@@ -61,10 +64,11 @@ export const autonomy: ContextProvider = ({ input, policy }, draft) => {
         : "可以实际使用已启用工具做事并保存真实成果；需要时调用 autonomy_share 主动分享到主对话，或调用 autonomy_schedule 安排下一次，也可以不调用工具。",
       "可以保留尚无下一步的兴趣，等自己想继续或出现新线索再行动。",
       "不要虚构用户发言、离线经历或未实际发生的工具结果。",
+      ...(!exchange ? ["[自主记录] 是自己当时的内部记录。记下想法不等于已告诉对方，任务收尾和时间流逝也不能证明计划已落实。"] : []),
     );
     if (!exchange) {
       turnRequiredLines.push(
-        "自主活动窗口里的收尾文字用户看不到。暂停后若确实需要用户拍板或补充信息，先在调用 task_control(action=\"pause\") 之前用 autonomy_share 把具体问题发到主对话；只是内部阶段完成或按计划稍后继续，保留进度摘要即可，不必额外分享。",
+        "自主活动窗口里的收尾文字用户看不到。暂停后若确实需要用户拍板或补充信息，先在调用 task_control 暂停之前用 autonomy_share 把具体问题发到主对话；只是内部阶段完成或按计划稍后继续，保留进度摘要即可，不必额外分享。",
       );
     }
     if (input.autonomy.resumed) {
@@ -72,11 +76,15 @@ export const autonomy: ContextProvider = ({ input, policy }, draft) => {
         "这是额度恢复或中断后继续的自主任务；先结合最新情况与已有结果重新评估，不重复已完成操作。",
       );
     }
-    if (!exchange && input.reflectionContext) {
-      turnRequiredLines.push(input.reflectionContext);
-    }
   }
   draft.add("turnRequired", "activity.autonomy", "本次自主活动与反思", turnRequiredLines);
+  if (!exchange && input.autonomy && input.reflectionContext) {
+    const { full, compact, earlier } = input.reflectionContext;
+    draft.add("turnRequired", "activity.reflection", "同受众下的日记、事件与近期原话", full, 0,
+      { reductionPolicy: "bounded" });
+    if (earlier) draft.add("optional", "activity.earlier", "上次相关来句与改口", earlier, 5);
+    if (full !== compact) draft.reductions.push({ layer: "turnRequired", full, compact, minimumOnly: true });
+  }
   if (exchange && input.exchangeSpoken?.length) draft.add("optional", "activity.spoken", "互聊本人已发表的回复",
     "与本次互聊有关、你曾向用户发表的回复摘录（按发言时间核对更正；只证明你当时这样说过）：" + JSON.stringify(input.exchangeSpoken), 10);
 };

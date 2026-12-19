@@ -25,6 +25,9 @@ export interface WindowCyclePolicy {
   triggerNewMessages?: number;
 }
 
+/** 同一份消息供近期原话和滚动摘要使用，来源由持久窗口决定，不能按本轮任务的计费类型反推。 */
+export type CycleMessage = ConversationMessageView & { readonly autonomous?: true };
+
 export interface ProposedWindowCompaction {
   windowId: string;
   roleId: string;
@@ -36,7 +39,7 @@ export interface ProposedWindowCompaction {
   /** 切换后新周期的左边界消息序号（已对齐完整交互起点）。 */
   proposedLeftSequence: number;
   /** 待移出并纳入新摘要的公开消息列表。 */
-  evictedMessages: ConversationMessageView[];
+  evictedMessages: CycleMessage[];
   /** 触发时的最新已提交序号。 */
   latestCommittedSequence: number;
 }
@@ -44,7 +47,7 @@ export interface ProposedWindowCompaction {
 export interface CycleHistorySelection {
   state: WindowContextStateRecord;
   /** 固定左边界向右追加的已提交公开历史消息（不含 pending 与 generating）。 */
-  messages: ConversationMessageView[];
+  messages: CycleMessage[];
   /** 当前周期内自左边界/起算点后新增的公开消息数 n。 */
   newMessagesCount: number;
   /** 是否达到阈值应触发后台整理（或被显式提前触发）。 */
@@ -81,7 +84,7 @@ export interface WindowSummaryCompactorInput {
   windowId: string;
   previousSummary: string;
   previousCoveredUntilSequence: number;
-  evictedMessages: readonly ConversationMessageView[];
+  evictedMessages: readonly CycleMessage[];
   targetCoveredUntilSequence: number;
   signal: AbortSignal;
 }
@@ -107,6 +110,7 @@ interface WindowContextStateRow {
 }
 
 interface CommittedMessageRow {
+  autonomous: 0 | 1;
   channel: "scene" | "phone";
   message_id: string;
   window_id: string;
@@ -189,13 +193,14 @@ function listCommittedPublicMessages(
   windowId: string,
   fromSequence: number,
   pendingIds: ReadonlySet<string>,
-): ConversationMessageView[] {
+): CycleMessage[] {
   const firstPending = pendingIds.size === 0 ? null : db.prepare(
     "SELECT MIN(sequence) AS sequence FROM messages WHERE window_id = ? AND message_id IN (SELECT value FROM json_each(?))",
   ).get(windowId, JSON.stringify([...pendingIds])) as { sequence: number | null };
   const rows = db
     .prepare(
-      `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel
+      `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel,
+              (SELECT w.source = 'nowadays-autonomy' FROM windows w WHERE w.window_id = m.window_id) AS autonomous
        FROM messages m
        WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
          AND sequence >= ?
@@ -218,6 +223,7 @@ function listCommittedPublicMessages(
       windowId: row.window_id,
       sender: row.sender,
       channel: row.channel,
+      ...(row.autonomous && { autonomous: true as const }),
       content: row.content,
       status: row.status,
       sequence: row.sequence,

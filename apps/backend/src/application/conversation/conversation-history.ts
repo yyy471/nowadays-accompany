@@ -45,16 +45,17 @@ interface HistoryRow {
   content: string;
   occurredAt: string;
   background: 0 | 1;
-  channel: "scene" | "phone" | null;
+  channel: "scene" | "phone" | "autonomy" | null;
   memoryReads?: MemoryDelivery[];
 }
 
 // 可直接追溯业务主键；窗口与任务范围均以执行／消息归属关联表验证。
-// 原话和世界书按当前可见内容读取，旧内部回执保留于执行记录，不作为引文来源。
+// 原话和世界书按当前可见内容读取。发起或回复互聊的回执也含话题与参与者，只有原会话可从专用通道取回。
 const historyRowsSql = `
   WITH matches AS (
     SELECT 'message' AS kind, m.message_id AS id, ev.evidence_id AS evidenceId,
-           m.sender AS label, m.status, m.content, m.created_at AS occurredAt, 0 AS background, m.channel AS channel
+           m.sender AS label, m.status, m.content, m.created_at AS occurredAt, 0 AS background,
+           CASE WHEN w.source = 'nowadays-autonomy' THEN 'autonomy' ELSE m.channel END AS channel
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id
@@ -84,7 +85,7 @@ const historyRowsSql = `
       LEFT JOIN evidence_records ev ON ev.role_id = x.role_id AND ev.source_kind = 'tool_result'
         AND ev.source_id = t.tool_call_id
      WHERE x.role_id = @roleId
-       AND t.tool_name <> 'worldbook_lookup'
+       AND t.tool_name NOT IN ('worldbook_lookup', 'role_chat_reply', 'app_role_chat_start')
        AND ((@scope = 'window' AND x.window_id = @windowId)
          OR (@scope = 'task' AND t.task_id = @taskId))
     UNION ALL
@@ -102,7 +103,7 @@ const historyRowsSql = `
            json_extract(s.payload_json, '$.outcome'), s.created_at, 0, NULL
       FROM execution_stream_events s
      WHERE s.role_id = @roleId AND s.event_type = 'tool_result_saved'
-       AND json_extract(s.payload_json, '$.toolName') NOT IN ('worldbook_lookup', 'history_lookup')
+       AND json_extract(s.payload_json, '$.toolName') NOT IN ('worldbook_lookup', 'history_lookup', 'role_chat_reply', 'app_role_chat_start')
        AND NOT (json_extract(s.payload_json, '$.toolName') = 'memory_query'
          AND COALESCE(json_extract(s.payload_json, '$.outcome.adaptedResult.action'),
                       json_extract(s.payload_json, '$.outcome.rawResponse.action'), '') IN ('evidence', 'summary_evidence'))

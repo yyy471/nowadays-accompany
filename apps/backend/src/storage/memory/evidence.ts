@@ -131,8 +131,11 @@ export function localDateTimeLabelFromIso(
   iso: string,
   timeZone?: string,
 ): { localDate: string; localTime: string; weekday: string; label: string } {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) throw new Error(`INVALID_TIMESTAMP:${iso}`);
+  return createLocalClockFormatter(timeZone)(iso);
+}
+
+/** 每份请求复用一个时区格式化器。消息与经历共用同一套当地日历。 */
+export function createLocalClockFormatter(timeZone?: string) {
   const formatter = new Intl.DateTimeFormat("en-US", {
     ...(timeZone ? { timeZone } : {}),
     year: "numeric",
@@ -143,19 +146,23 @@ export function localDateTimeLabelFromIso(
     minute: "2-digit",
     hourCycle: "h23",
   });
-  const parts = formatter.formatToParts(date);
-  const value = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find((part) => part.type === type)?.value ?? "";
-  const localDate = `${value("year")}-${value("month")}-${value("day")}`;
-  const rawHour = value("hour");
-  const hour = rawHour === "24" ? "00" : rawHour;
-  const localTime = `${hour}:${value("minute")}`;
-  const weekday = WEEKDAY_ZH[value("weekday")] ?? value("weekday");
-  return {
-    localDate,
-    localTime,
-    weekday,
-    label: weekday ? `${localDate} ${weekday} ${localTime}` : `${localDate} ${localTime}`,
+  return (iso: string) => {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) throw new Error(`INVALID_TIMESTAMP:${iso}`);
+    const parts = formatter.formatToParts(date);
+    const value = (type: Intl.DateTimeFormatPartTypes): string =>
+      parts.find((part) => part.type === type)?.value ?? "";
+    const localDate = `${value("year")}-${value("month")}-${value("day")}`;
+    const rawHour = value("hour");
+    const hour = rawHour === "24" ? "00" : rawHour;
+    const localTime = `${hour}:${value("minute")}`;
+    const weekday = WEEKDAY_ZH[value("weekday")] ?? value("weekday");
+    return {
+      localDate,
+      localTime,
+      weekday,
+      label: weekday ? `${localDate} ${weekday} ${localTime}` : `${localDate} ${localTime}`,
+    };
   };
 }
 

@@ -121,3 +121,15 @@ test("明确承诺放弃须有新原话，旧约定仍可查证原话、时间�
   const wish = service.propose({ ...proposal, kind: "personal_wish", description: "学习绘画", sourceEvidenceIds: [source("学绘画")] }, start)!;
   assert.equal(service.change({ ...change, threadId: wish.threadId, evidenceId: source("先不学了", day), reason: "想改学音乐" }, day)?.status, "abandoned");
 });
+
+test("牵挂注明涉及对象，回查单列真实发言者和晚于句首的更正，均不得暴露编号", t => {
+  const { roleId, service, source, proposal, audience } = setup(t);
+  const text = "明天我带合唱谱。" + "🎼".repeat(140) + "说错了，只答应帮你询问谱子。";
+  const thread = service.propose({ ...proposal, subjectIds: [roleId, "player"], sourceEvidenceIds: [source(text)] }, start)!;
+  const hint = service.describe(thread);
+  assert.deepEqual(JSON.parse(hint).涉及, ["本人", "用户"]);
+  const history = service.recallPromise("约好的合唱谱呢", audience, day)!;
+  assert.match(history, /用户原话.*我带合唱谱.*［中段省略］.*说错了/u);
+  assert.doesNotMatch(history, /[\uD800-\uDFFF]/u);
+  assert.ok(![roleId, thread.threadId, ...thread.sourceEvidenceIds].some(id => (history + hint).includes(id)));
+});

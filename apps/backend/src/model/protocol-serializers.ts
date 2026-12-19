@@ -1,7 +1,7 @@
 import { chatOutputField, chatUsageOptions, openAiOfficial } from "../domain/model-providers.js";
 import {
   APPLICATION_TRIGGER_INPUT,
-  modelMessageChannelPrefix,
+  modelMessageText,
   type ModelMessage,
   type ModelRequest,
   type ModelServiceConfig,
@@ -51,23 +51,20 @@ export function serializeModelRequest(
 ): string {
   const requiresChatReasoning = request.tools.length > 0 && (provider === "deepseek" || provider === "mimo");
   const messages = request.messages.map((original): ModelMessage => {
-    const channelPrefix = modelMessageChannelPrefix(original);
-    const datePrefix = channelPrefix && original.source?.sentAt && !original.source.currentUserRequest
-      ? /^\[消息发送日 \d{4}-\d{2}-\d{2}\]\n/u.exec(original.content)?.[0] ?? "" : "";
-    const message = channelPrefix
-      ? { ...original, content: datePrefix + channelPrefix + original.content.slice(datePrefix.length) }
-      : original;
+    const content = modelMessageText(original);
+    const message = content === original.content ? original : { ...original, content };
     if (message.role === "assistant" && message.continuation?.resourceId !== undefined &&
         message.continuation.resourceId !== request.resourceId) {
       const { continuation: _previous, ...text } = message;
       return text;
     }
     if (message.role !== "tool" || message.source?.historical !== true) return message;
+    const label = message.toolName === "task_control" ? "任务状态记录（只证明任务操作）" : "已保存的工具事实";
     return {
       // Messages API 合并相邻 assistant 内容。历史回执若与当前原生调用相邻，
       // 会把无签名文本拼到 thinking 块之前；回执属于应用交给模型的数据。
       role: protocol === "anthropic-messages" || protocol === "google-gemini" || requiresChatReasoning ? "user" : "assistant",
-      content: `已保存的工具事实 [${message.source.toolCallId ?? message.source.internalStepKey ?? message.toolCallId}]（${message.toolName ?? "工具"}）：${message.content}`,
+      content: `${label} [${message.source.toolCallId ?? message.source.internalStepKey ?? message.toolCallId}]（${message.toolName ?? "工具"}）：${message.content}`,
       ...(message.source.ephemeralEvidence === true ? { source: { ephemeralEvidence: true } } : {}),
     };
   });

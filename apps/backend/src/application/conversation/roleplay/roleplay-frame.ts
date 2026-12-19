@@ -1,3 +1,4 @@
+import { resolveSceneExpression } from "../../../domain/dialogue-preset.js";
 import { localDateTimeLabelFromIso } from "../../../storage/memory/evidence.js";
 import type { CardRuntime } from "./card-runtime.js";
 import type { ChannelPolicyFactory } from "./channel-policy.js";
@@ -27,6 +28,10 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     channel: policy.cardChannel, displayName: input.roleContext.displayName, userMessages, userCallName,
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });
+  // 各提供方共享当前渠道的文风来源。是否有示例不等于作者是否规定了写法。
+  const sceneExpression = policy.sceneReply ? resolveSceneExpression(projection.style) : undefined;
+  const authoredVoice = policy.phoneReply ? !!projection.phoneVoiceHint : projection.hasAuthorStyle;
+  const defaultPacing = !authoredVoice && (policy.resolvedPreset?.replyPacing ?? "auto") === "auto";
   const stage = card.transition.project({
     channel: policy.kind, locked: input.sceneLedger?.state.progression?.stageLocked === true,
     entering: input.stageJustChanged === true, writableSceneOutput: policy.writableSceneOutput,
@@ -34,7 +39,7 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });
   return {
-    input, settings, policy, card, projection, userMessages, localClock, previousClock, gap, macroContext, stage,
+    input, settings, policy, card, projection, sceneExpression, authoredVoice, defaultPacing, userMessages, localClock, previousClock, gap, macroContext, stage,
   };
 }
 

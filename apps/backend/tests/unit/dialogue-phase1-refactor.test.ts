@@ -847,6 +847,56 @@ test("§8.2 #4 unit + P1R-04 流式超限思考块按累计总长截断，P1R-03
   assert.ok(nonLayered.budgetUsed <= nonLayered.budgetLimit);
 });
 
+test("已选历史同日跨时段时按当地钟点分组，剧情模式、当前输入、渠道和原文不受影响", () => {
+  const rows = [
+    { role: "user" as const, content: "先到河边", source: { messageId: "a", messageChannel: "scene" as const, sentAt: "2026-12-11T17:30:00Z" } },
+    { role: "assistant" as const, content: "好", source: { messageId: "b", messageChannel: "scene" as const, sentAt: "2026-12-11T17:35:00Z" } },
+    { role: "user" as const, content: "再去河边", source: { messageId: "c", messageChannel: "phone" as const, sentAt: "2026-12-12T11:08:00Z" } },
+    { role: "assistant" as const, content: "收到", source: { messageId: "d", messageChannel: "phone" as const, sentAt: "2026-12-12T11:09:00Z" } },
+    { role: "user" as const, content: "第二次是什么时候？", source: { messageId: "e", sentAt: "2026-12-12T14:00:00Z", currentUserRequest: true } },
+  ];
+  const original = structuredClone(rows);
+  const build = (story = false, first = 0) => selectAgentContext({
+    protocol: "anthropic-messages", baseUrl: "https://api.anthropic.com/v1", resuming: false, evidenceQuery: "",
+    prompt: {
+      required: "人物", stablePrefix: "人物", optional: [],
+      ...(story ? {} : { dialogueClock: { today: "2026-12-12", timeZone: "Asia/Shanghai" } }),
+    },
+    request: { modelName: "claude-sonnet-4-5", system: "", tools: [], messages: rows.slice(first) },
+  });
+  const sent = build().messages;
+  assert.deepEqual(sent.map(m => m.content), [
+    "[消息发送日 2026-12-12]\n[发送时刻 01:30]\n先到河边", "好", "[发送时刻 19:08]\n再去河边", "收到", "第二次是什么时候？",
+  ]);
+  assert.equal(sent[2]?.source?.messageChannel, "phone");
+  assert.equal(build(false, 2).messages[0]?.content, "[消息发送日 2026-12-12]\n再去河边");
+  assert.deepEqual(build(true).messages.map(m => m.content), rows.map(m => m.content));
+  assert.deepEqual(rows, original);
+});
+
+test("可缩减说明腾出空间后，带有时刻投影的完整历史能替代摘要", () => {
+  const body = "年轮。".repeat(242) + "末段";
+  const full = "可减。".repeat(130);
+  const build = (sessionStable: string, limit: number) => selectAgentContext({
+    protocol: "anthropic-messages", baseUrl: "https://api.anthropic.com/v1", resuming: false, evidenceQuery: "",
+    maxInputChars: limit + 64, maxOutputChars: 64,
+    prompt: { required: "人物", stablePrefix: "人物", optional: [], sessionStable,
+      sessionReductions: [{ full, compact: "短句", minimumOnly: false }],
+      dialogueClock: { today: "2026-12-20", timeZone: "Asia/Shanghai" } },
+    request: { modelName: "claude-sonnet-4-5", system: "", tools: [], messages: [
+      { role: "user", content: "指定接续", source: { messageId: "a", sentAt: "2026-12-20T00:05Z", replyTarget: true } },
+      { role: "assistant", content: body, source: { messageId: "b", sentAt: "2026-12-20T04:43Z" } },
+      { role: "user", content: "最近一次。", source: { messageId: "c", sentAt: "2026-12-20T11:11Z" } },
+      { role: "user", content: "本轮", source: { messageId: "d", currentUserRequest: true } },
+    ] },
+  });
+  const complete = build("短句", 50000);
+  const reduced = build(full, complete.budgetUsed + 8);
+  assert.deepEqual(reduced.messages, complete.messages);
+  assert.equal(reduced.messages[1]?.content, "[发送时刻 12:43]\n" + body);
+  assert.equal(reduced.system, complete.system);
+});
+
 test("§8.2 #5 + P1R-05/07 完整直聊工具数量（11 无 Skill / 12 含 Skill）与序列化体积降幅 >= 50%，消除 state_update 换装引导冲突", async () => {
   const fixture = createFixture([]);
   try {

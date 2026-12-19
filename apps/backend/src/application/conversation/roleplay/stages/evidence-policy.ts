@@ -4,8 +4,9 @@ import { directAudience, experiencePermission } from "../../../../domain/experie
 import type { RoomTurn } from "../../../../domain/room-turn.js";
 import type { StageCardItem } from "../../../../domain/stage-card.js";
 import type { MainStageScope, RoomStagePolicyState, StageEvidenceScope } from "../../../../domain/stage-evidence-scope.js";
-import { stageRuleScope, type StageEvidenceRule } from "./evidence.js";
-import { supportsStageTransition } from "./verification.js";
+import { requiresRoomAccumulation } from "../../../../domain/stage-evidence-contract.js";
+import { roomNeedsReply, stageRuleScope, type StageEvidenceRule } from "./evidence.js";
+import { usableStageQuote } from "./evidence-source.js";
 
 export interface RoomStageSource {
   turn: RoomTurn;
@@ -18,7 +19,7 @@ export function stageRules(scope: StageEvidenceScope, stage: StageCardItem, stag
   if (scope.target === "room" ? !scope.roomId || scope.seatRoleId !== scope.roleId : !scope.windowId) return [];
   return stage.transitions.flatMap((rule, index) => {
     const target = stages.find(s => s.stageId === rule.toStageId);
-    return target ? [{ ...rule, ruleId: "rule-" + (index + 1), targetTitle: target.title }] : [];
+    return target ? [{ ...rule, ruleId: "rule-" + (index + 1), targetTitle: target.title, ...(target.order < stage.order ? { backEdge: true } : {}) }] : [];
   });
 }
 
@@ -104,7 +105,7 @@ export interface RoomStageProof {
 }
 
 /** DL-269 同一判定用于送审、异步回包和人工确认。任何允许提交的结果都须在写事务内重新取得。 */
-export function evaluateRoomStage(input: RoomStageProof): "stale" | "verify" | "review_required" | "apply" {
+export function evaluateRoomStage(input: RoomStageProof): "stale" | "verify" | "review_required" | "accumulation_unsupported" | "apply" {
   const { frozen, current, policy, sources, rules, corrections } = input;
   if (frozen.policy === "isolated" || policy.policy === "isolated" || policy.revision !== current.policyRevision ||
       frozen.policyRevision !== policy.revision || current.policy !== policy.policy || !sameMainEntry(frozen, current) ||
@@ -116,7 +117,7 @@ export function evaluateRoomStage(input: RoomStageProof): "stale" | "verify" | "
   const reply = sources[1]?.turn;
   if (reply && (reply.kind !== "role" || reply.replyToTurnId !== player.turnId ||
       reply.replyToRevision !== player.revision || reply.seq <= player.seq)) return "stale";
-  const paired = /双方|彼此|互相|相互|(?:角色|\{\{char\}\}).{0,12}(?:接受|同意|答应|回应|拒绝|确认|(?:向|对|给)(?:玩家|用户|\{\{user\}\}))|\b(?:both|mutual)\b/iu.test(rule.trigger);
+  const paired = roomNeedsReply(rule);
   if (paired !== !!reply || (reply && !hasRequiredReply(reply, rule.trigger))) return "stale";
   const third = (turn: RoomTurn) => turn.witnesses.some(id => id !== frozen.roleId) ||
     turn.before!.present.some(id => id !== frozen.roleId) ||
@@ -130,16 +131,13 @@ export function evaluateRoomStage(input: RoomStageProof): "stale" | "verify" | "
         (branch.mentions(t.content) && /不是|没有|不曾|并非|排练|假装/u.test(t.content)) ||
         branch.differentBranch(t.content)) return "stale";
   }
-  const messages = sources.map(({turn, ref}) => ({
-    message_id: ref.evidenceId, sequence: turn.seq,
-    content: turn.kind === "user" ? playerStatement(turn, frozen.roleId) : turn.content,
-    sender: turn.kind === "user" ? "user" as const : "assistant" as const,
-    channel: "scene" as const, round_key: player.turnId, created_at: turn.createdAt,
-  }));
-  // 主线和直聊共用对假设、排除词、其他分支及角色代说的宿主校验。
-  if (!supportsStageTransition({ rule, rules, messages, evidenceMessageIds: sources.map(s => s.ref.evidenceId),
-    freshAfterSequence: player.seq - 1, stageEnteredAfterSequence: player.seq - 1,
-    anchorSequence: reply?.seq ?? player.seq, receipts: [] })) return "stale";
+  // 这里只判断送审资格。主线的引文、条件和计数由结构化复核统一校验。
+  const statement = playerStatement(player, frozen.roleId);
+  if (!usableStageQuote({
+    message_id: player.turnId, sequence: player.seq, sender: "user", content: statement,
+    channel: "scene", round_key: player.turnId, created_at: player.createdAt,
+  }, { start: 0, end: statement.length }, branch)) return "stale";
+  if (requiresRoomAccumulation(rule)) return "accumulation_unsupported";
   if (!input.verified) return "verify";
   return input.confirmed || (frozen.policy === "allow_main_auto_apply" && policy.policy === "allow_main_auto_apply")
     ? "apply" : "review_required";

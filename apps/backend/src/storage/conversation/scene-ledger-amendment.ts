@@ -29,6 +29,7 @@ export interface SceneAmendmentInput {
   stageEntryId: string;
   chain: readonly AmendmentTurn[];
   patch: SceneLedgerPatch | null;
+  movedActors?: ScenePatchMergeOptions["movedActors"];
   invalid: boolean;
   goalEvidence: NonNullable<ScenePatchMergeOptions["goalEvidence"]>;
   allowedBuiltinGroups: NonNullable<ScenePatchMergeOptions["allowedBuiltinGroups"]>;
@@ -151,7 +152,9 @@ export function amendSceneFrames(input: SceneAmendmentInput, originals: readonly
     goalEvidence: { ...input.goalEvidence, assisted: true, checkProgress: true },
   };
   const patch = amendmentPatch(parsed.data, input.chain[0]!.protectPlace);
-  const merged = mergeSceneLedgerPatch(head.snapshot, { ...patch, changeFlags: head.changeFlags }, options);
+  // 迁移主体仅限队首这次提交。后继按各自已交付的镜头重放。
+  const merged = mergeSceneLedgerPatch(head.snapshot, { ...patch, changeFlags: head.changeFlags },
+    { ...options, movedActors: input.movedActors });
   const changed = extractChangedSectionKeys(head.snapshot, merged.state);
   if (!changed.length) {
     // 正式来源和临时编号的核对结果可能不同。全拒时保留原快照，不能把旧目标当成本轮已通过。

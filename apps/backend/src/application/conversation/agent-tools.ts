@@ -74,6 +74,8 @@ export interface LoadAgentToolsInput {
   memory: MemoryQueryService;
   autonomy?: AutonomyService | null;
   allowAutonomyShare?: boolean;
+  /** 独处活动的写作场景，与是否允许主动分享分别判断。 */
+  soloActivity?: boolean;
   reflection?: boolean;
   continuationResourceIds?: readonly string[];
   legacyResourceIds?: readonly string[];
@@ -129,15 +131,49 @@ export async function loadAgentTools(
   }
 }
 
+type TurnToolBinding = Pick<LoadAgentToolsInput,
+  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "autonomy" | "allowAutonomyShare">;
+
+function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
+  const { roleId, memory, audience } = input;
+  const exchange = input.exchangeTurn || audience?.scope.kind === "exchange";
+  if (exchange) return [memoryQueryTool(roleId, memory, ["search", "event", "evidence"], audience)];
+  const query = memoryQueryTool(roleId, memory, ALL_MEMORY_QUERY_ACTIONS, audience);
+  if (audience?.scope.kind === "room") return [query];
+  return [memoryWriteTool(roleId, memory, audience, input), query];
+}
+
+/** 任务目录保留外部资源。每次执行按当前唤醒身份和听众重建本地工具的定义与执行闭包。 */
+export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding): AgentToolCatalog {
+  const memory = new Map(turnMemoryTools(input).map(t => [t.name, t]));
+  const share = input.allowAutonomyShare && input.autonomy && base.tools.some(t => t.name === "autonomy_share")
+    ? autonomyShareTool(input.roleId, input.autonomy) : null;
+  return {
+    ...base,
+    get tools() {
+      // 仅替换原目录已有的席位，不能因重新绑定增加授权或丢失动态刷新的工程工具。
+      return base.tools.flatMap(tool => {
+        if (tool.name === "autonomy_share") return share ? [share] : [];
+        if (tool.source === "memory" && (tool.name === "memory_query" || tool.name === "memory_write")) {
+          const current = memory.get(tool.name);
+          return current ? [current] : [];
+        }
+        return [tool];
+      });
+    },
+    close: () => base.close(),
+  };
+}
+
 async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnectionPool[]): Promise<AgentToolCatalog> {
   const warnings: string[] = [];
+  const memory = turnMemoryTools(input);
   const tools: ConversationTool[] = [
     // 房间原文由本棒历史和带见证校验的 evidence 提供，禁止跨窗查词与回执绕过听众。
     ...(input.audience?.scope.kind === "room" ? [] : [
       historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
-      memoryWriteTool(input.roleId, input.memory, input.audience, input.reflection),
     ]),
-    memoryQueryTool(input.roleId, input.memory, ALL_MEMORY_QUERY_ACTIONS, input.audience),
+    ...memory,
     stateUpdateTool(input.roleId, input.roleAccess),
     wardrobeListTool(input.roleId, input.roleAccess),
     taskControlTool(input.roleId, input.roleAccess),
@@ -165,7 +201,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
         return { status: "success", adaptedResult: result };
       }),
     };
-    return { tools: [reply, memoryQueryTool(input.roleId, input.memory, ["search", "event", "evidence"], input.audience)], skillBriefs: [], warnings: [], close: async () => {} };
+    return { tools: [reply, ...memory], skillBriefs: [], warnings: [], close: async () => {} };
   }
   let adminSeat = false;
   const extensions = input.admin?.extensions;
@@ -730,7 +766,7 @@ function memoryWriteTool(
   roleId: string,
   memory: MemoryQueryService,
   audience?: ExperienceAudience,
-  reflection = false,
+  { reflection = false, soloActivity = false }: Pick<TurnToolBinding, "reflection" | "soloActivity"> = {},
 ): ConversationTool {
   return {
     name: "memory_write",
@@ -750,7 +786,11 @@ function memoryWriteTool(
           enum: ["create", "append", "rewrite"],
         },
         diaryId: { type: "string" },
-        content: { type: "string" },
+        // 正文边界只在独处时提示，接回直聊后仍使用普通工具定义。
+        content: soloActivity ? {
+          type: "string",
+          description: "日记正文用自己的口吻。只把有见闻、来信或执行结果支持的进展写成经过。[自主记录] 里的打算，未见后续就写当时想做什么、为什么，已有后续则依原话。",
+        } : { type: "string" },
         occurredAt: { type: "string" },
         eventIds: { type: "array", items: { type: "string" } },
         eventId: { type: "string" },

@@ -1,5 +1,6 @@
 import type { WorldbookBook } from './components/config/role/worldbook-validation';
 import type { SpritePerformance } from '../../../backend/src/domain/sprite-performance';
+import type { StageTransitionRule } from '../../../backend/src/domain/stage-card';
 
 export interface AccountsResponse {
   accounts: Array<{ accountId: string; nickname: string; signature?: string; avatarDataUrl?: string; avatarSource?: 'local' | 'remote' }>;
@@ -31,11 +32,7 @@ export interface RoleStateResponse { state: Record<string, unknown>; stateVersio
 
 export type StageNarrationPov = 'auto' | 'first_person' | 'third_person';
 
-export interface StageTransitionRule {
-  toStageId: string;
-  trigger: string;
-  exclude?: string;
-}
+export type { StageTransitionRule };
 
 export interface StageExampleItem {
   turns?: Array<{ speaker: 'user' | 'assistant'; content: string }>;

@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -174,7 +175,7 @@ test("RP-07 假设不换阶段，触发轮冻结原卡，独立核准后才使�
   const f = createFixtureWithModel({ async *stream(req) {
     if (req.system.includes("严格复核器")) {
       const evidence = req.messages[0]!.content.match(/#(\d+) 用户："我亲手把铜钥匙交还给你。"/u);
-      yield* reply(JSON.stringify({ approved: !!evidence, ruleId: "rule-1", evidenceSequences: evidence ? [+evidence[1]!] : [] }));
+      yield* reply(JSON.stringify(evidence ? scriptedProof(req.messages[0]!.content, [+evidence[1]!]) : { approved: false }));
     } else {
       actors.push(req.system + req.turnContext);
       yield* reply("“我听着。”");

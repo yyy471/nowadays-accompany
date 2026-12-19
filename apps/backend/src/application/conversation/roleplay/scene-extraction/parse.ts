@@ -4,8 +4,9 @@ import {
   changeSchema, extractedPatch, fieldGroups, goalEventSchema, legacyGoalSchema,
   type DiagnosticField, type ExtractionMetrics, type GoalEvent, type SceneChange, type SceneExtractionInput, type SceneExtractionResult,
 } from "./contract.js";
-import { evidenceOffset, explicitHandoff, finalContactAction, indexEvidence, validEvidence } from "./evidence.js";
+import { beforeRelocation, confirmedReleases, evidenceSpan, finalContactAction, indexEvidence, validEvidence } from "./evidence.js";
 import { projectGoals } from "./goals.js";
+import { selectHeldItem } from "./handoff.js";
 import { turnSources } from "./prompt.js";
 
 // 最外层拒绝多余键。两个区块单独检查类型与容量，避免一处失误吞掉另一组有效证据。
@@ -106,7 +107,8 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
     else reject("INVALID_GOAL", "goal");
   }
   const selected = new Map<string, SceneChange | null>();
-  const latestOffsets = new Map<string, number>();
+  const heldItems = new Map<string, SceneChange[]>();
+  const latestSpans = new Map<string, ReturnType<typeof evidenceSpan>>();
   const evidence = indexEvidence(input, sources);
   for (const raw of records.data ?? []) {
     if (raw && typeof raw === "object" && "field" in raw && raw.field === "goal") {
@@ -128,20 +130,27 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
     }
     const key = changeKey(change.data);
     const { field } = change.data;
+    if (field === "holding" || field === "release") {
+      const group = heldItems.get(key);
+      if (group) group.push(change.data);
+      else heldItems.set(key, [change.data]);
+      continue;
+    }
     if (orderedFields.has(field)) {
       if (!validEvidence(input, change.data, evidence)) {
         reject("INVALID_EVIDENCE", field);
         continue;
       }
-      const offset = evidenceOffset(change.data, sources);
-      const previous = latestOffsets.get(key);
-      if (previous === undefined || offset > previous) {
-        latestOffsets.set(key, offset);
+      const span = evidenceSpan(change.data, sources);
+      const previous = latestSpans.get(key);
+      const order = previous ? span.sourceIndex - previous.sourceIndex || span.valueStart - previous.valueStart : 1;
+      if (order > 0) {
+        latestSpans.set(key, span);
         selected.set(key, change.data);
         if (previous !== undefined) reject("SUPERSEDED", field);
         continue;
       }
-      if (offset < previous) {
+      if (order < 0) {
         reject("SUPERSEDED", field);
         continue;
       }
@@ -151,10 +160,17 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
       selected.set(key, null);
     } else selected.set(key, change.data);
   }
+  // 持物先按固定人物顺序结算，使补丁的人物顺序和采纳字段也不依赖候选排列。
+  const observations = new Map<string, SceneChange | null>();
+  for (const key of ["role:holding", "protagonist:holding"]) {
+    const group = heldItems.get(key);
+    if (group) observations.set(key, selectHeldItem(input, evidence, group, reject));
+  }
+  for (const [key, change] of selected) observations.set(key, change);
   const goalFailures: string[] = [];
   const upsertGoals = projectGoals(input, sources, goalEvents, goalFailures);
   for (const code of goalFailures) reject(code, "goal");
-  const patch = selected.size ? projectObservations(input, evidence, selected, reject, metrics) : {};
+  const patch = observations.size ? projectObservations(input, evidence, observations, reject, metrics) : {};
   if (upsertGoals.length) {
     patch.upsertGoals = upsertGoals;
     for (const _goal of upsertGoals) metrics.appliedFields.push("goal");
@@ -165,35 +181,20 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
 function projectObservations(input: SceneExtractionInput, evidence: ReturnType<typeof indexEvidence>,
   selected: Map<string, SceneChange | null>, reject: (code: string, field: DiagnosticField) => void,
   metrics: ExtractionMetrics): SceneLedgerPatch {
-  const { sources } = evidence;
-  if (input.preset.enabledBuiltinGroups.has("present_and_spatial")) {
-    for (const actor of input.scene.present) {
-      if (!actor.holding || actor.kind === "npc") continue;
-      const key = actor.kind + ":holding";
-      const candidate = selected.get(key);
-      if (candidate === null || candidate?.field === "release") continue;
-      const source = actor.kind === "role" ? "R1" : "U" + input.userLines.length;
-      const handoff = explicitHandoff(source, evidence);
-      if (!handoff || !validEvidence(input, handoff, evidence)) continue;
-      if (candidate) {
-        // 仅纠正把这一句交出原物误标为持有的候选，保留真实持物和冲突的原处理。
-        if (candidate.source !== source || candidate.value !== handoff.value ||
-            !candidate.quote.includes(handoff.quote) || !sources.get(source)?.includes(candidate.quote) ||
-            validEvidence(input, candidate, evidence)) continue;
-        reject("INVALID_EVIDENCE", candidate.field);
-      }
-      selected.set(key, handoff);
-    }
+  for (const { person, change } of confirmedReleases(input, evidence)) {
+    const key = person.kind + ":holding";
+    if (selected.has(key)) continue;
+    // 原文可在发布时独立结算放置。解析阶段只补全有接收方的交接，不借错误的代演候选新增放置。
+    if (!/[交递](?:给你|到你手[中里上])$/u.test(change.quote)) continue;
+    selected.set(key, change);
   }
   const patch: SceneLedgerPatch = {};
-  const arrived = Math.max(-1, ...(["location", "subLocation"] as const).map(field => {
-    const change = selected.get(field);
-    return change && input.scene.timeAndScene[field] !== change.value ? evidenceOffset(change, sources) : -1;
-  }));
   for (const change of selected.values()) {
     if (!change) continue;
-    if (!orderedFields.has(change.field) && !validEvidence(input, change, evidence)) reject("INVALID_EVIDENCE", change.field);
-    else if ((change.field === "position" || change.field === "spatialRelations") && evidenceOffset(change, sources) < arrived) {
+    if (change.field !== "holding" && change.field !== "release" &&
+        !orderedFields.has(change.field) && !validEvidence(input, change, evidence)) reject("INVALID_EVIDENCE", change.field);
+    else if ((change.field === "position" || change.field === "spatialRelations") &&
+        beforeRelocation(evidenceSpan(change, evidence.sources), change.source === "R1" ? "role" : "protagonist", evidence.places)) {
       reject("BEFORE_RELOCATION", change.field);
     } else if (!appendChange(patch, finalContactAction(input, change, evidence), input)) reject("CONFLICTING_CHANGE", change.field);
     else metrics.appliedFields.push(change.field);

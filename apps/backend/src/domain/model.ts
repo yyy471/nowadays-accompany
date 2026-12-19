@@ -70,12 +70,38 @@ export const MESSAGE_CHANNEL_LABELS = { scene: "[现场]", phone: "[短信]" } a
 export function modelMessageChannelPrefix(message: ModelMessage): string {
   const channel = message.source?.messageChannel;
   if (message.role === "tool" || channel === undefined) return "";
+  if (channel === "autonomy") return "[自主记录]\n";
   return channel === "scene" && message.source?.currentUserRequest ? "" : `${MESSAGE_CHANNEL_LABELS[channel]}\n`;
 }
 
+/** 标记本次出站实际附加的日期行。仅有 sentAt 不代表正文开头的日期来自宿主。 */
+export function withMessageSendDate(message: ModelMessage, date: string | undefined, localTime?: string): ModelMessage {
+  const projectedDatePrefix = (date ? `[消息发送日 ${date}]\n` : "") +
+    (localTime ? `[发送时刻 ${localTime}]\n` : "");
+  if (!projectedDatePrefix) return message;
+  return {
+    ...message,
+    source: { ...message.source, projectedDatePrefix },
+    content: projectedDatePrefix + message.content,
+  };
+}
+
+/** 历史原文不改写。预算估算和四种协议使用同一份带来源的出站正文。 */
+export function modelMessageText(message: ModelMessage): string {
+  const prefix = modelMessageChannelPrefix(message);
+  if (!prefix) return message.content;
+  const projected = message.source?.projectedDatePrefix;
+  const date = projected && message.content.startsWith(projected) ? projected : "";
+  const body = message.content.slice(date.length);
+  // 仅当来源已由宿主确认为自主发言时，复用模型自己在开头写出的同名独立标签。
+  if (message.role === "assistant" && message.source?.messageChannel === "autonomy" &&
+      /^\[自主记录\]\r?\n/u.test(body)) return message.content;
+  return date + prefix + body;
+}
+
 export interface ModelMessageSource {
-  /** 对话渠道独立于正文，供出站标注、摘要与历史重建使用。 */
-  messageChannel?: "scene" | "phone";
+  /** 出站时单独标记独处记录，不改变原消息或新增面向用户的对话渠道。 */
+  messageChannel?: "scene" | "phone" | "autonomy";
   /** 本条实际包含的记忆，供出站确认记账，不进入厂商协议。 */
   memoryReads?: MemoryDelivery[];
   /** 当前内部查证的世界书引用版本，不随厂商请求正文送出。 */
@@ -88,6 +114,8 @@ export interface ModelMessageSource {
   replyTarget?: boolean;
   /** 原消息发送时间。跨日时用于本次出站投影，原文及回查引用保持独立。 */
   sentAt?: string;
+  /** 只存在于选定历史的投影副本中，供渠道标签定位，原始消息不写入。 */
+  projectedDatePrefix?: string;
   toolCallId?: string;
   internalStepKey?: string;
   evidenceId?: string;

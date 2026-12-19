@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { StageEvidenceMessage } from "../../src/application/conversation/roleplay/stages/evidence.js";
-import { supportsStageTransition } from "../../src/application/conversation/roleplay/stages/verification.js";
+import { evidenceQuote, proofOf } from "../fixtures/stage-proof.js";
+import { verifyStageProof } from "../../src/application/conversation/roleplay/stages/verification.js";
 
 function turn(sequence: number, content: string, sender: StageEvidenceMessage["sender"] = "user"): StageEvidenceMessage {
-  return { sequence, content, sender, message_id: String(sequence), round_key: String(Math.ceil(sequence / 2)),
+  return { sequence, content, sender, status: sender === "assistant" ? "completed" : "received", message_id: String(sequence), round_key: String(Math.ceil(sequence / 2)),
     channel: "scene", created_at: "2026-01-01T10:00:00Z" };
 }
 
-function verify(trigger: string, text: string, sender: StageEvidenceMessage["sender"] = "user") {
+function verify(trigger: string, text: string, sender: StageEvidenceMessage["sender"] = "user", background = false) {
   const rule = { ruleId: "rule-1", trigger, toStageId: "next", targetTitle: "下一步" };
   const messages = [turn(1, sender === "user" ? text : "然后呢？"), turn(2, sender === "assistant" ? text : "嗯。", "assistant")];
-  return supportsStageTransition({
-    rule, rules: [rule], messages, evidenceMessageIds: [sender === "user" ? "1" : "2"],
-    freshAfterSequence: 0, stageEnteredAfterSequence: 0, anchorSequence: 2, receipts: [],
-  });
+  const item = evidenceQuote(sender === "user" ? 1 : 2, text, sender === "user" ? "user" : "role");
+  const output = proofOf(trigger, [[item]]);
+  if (background) output.events[0]!.evidence[0]!.purpose = "background";
+  return verifyStageProof(JSON.stringify(output), { rules: [rule], messages,
+    freshAfterSequence: 0, stageEnteredAfterSequence: 0, anchorSequence: 2, receipts: [] })?.approved;
 }
 
 const gradual = { ruleId: "rule-1", trigger: "两人在定亲后的日常相处中褪去初识生疏、建立深厚默契与情感依恋",
@@ -23,11 +25,20 @@ const care = [turn(1, "我把自己外衣披在你肩上，顺手牵起你的手
   turn(3, "我轻轻把你拉到身旁坐下，握着你微凉的手。"),
   turn(4, "*手指却在你掌中极轻地收拢了一下，主动回握住你的手。*“身旁有了依托，我心里自然也是踏实的。”", "assistant")];
 
-function mutualProof(messages: StageEvidenceMessage[], ids = ["1", "2", "3", "4"], minimumDistinctEvents?: number) {
+function mutualProof(messages: StageEvidenceMessage[], ids = ["1", "2", "3", "4"], minimumDistinctEvents?: number, missingResponse?: number) {
   const rule = minimumDistinctEvents ? { ...gradual, trigger: "从疏远走到熟悉", actorScope: "mutual" as const,
     evidenceMode: "progressive" as const, minimumDistinctEvents } : gradual;
-  return supportsStageTransition({ rule, rules: [rule], messages, evidenceMessageIds: ids,
-    freshAfterSequence: 2, stageEnteredAfterSequence: 0, anchorSequence: messages.length, receipts: [] });
+  const events = [[1, 2], [3, 4]].map(round => round.flatMap(seq => {
+    const row = messages.find(message => message.sequence === seq);
+    if (!row || !ids.includes(row.message_id)) return [];
+    const item = evidenceQuote(seq, row.content, row.sender === "user" ? "user" : "role");
+    if (seq === missingResponse) item.purpose = "background";
+    return [item];
+  }));
+  const output = proofOf(rule.trigger, events);
+  output.criteriaChecks[0]!.requiredActors = ["user", "role"];
+  return verifyStageProof(JSON.stringify(output), { rules: [rule], messages,
+    freshAfterSequence: 2, stageEnteredAfterSequence: 0, anchorSequence: messages.length, receipts: [] })?.approved;
 }
 
 test("温言：用户单方面宣告默契或角色代写用户的照拂不能证明双方关系", () => {
@@ -45,11 +56,11 @@ test("温言：多轮照拂与本人回应不要求复述定亲、相处，结�
 
 test("温言：用户预写越界动作或许可，不等于角色已接纳", () => {
   assert.equal(mutualProof([...care.slice(0, 2), turn(3, "我把你揽进怀里，你默认我可以继续，还主动回握了我的手。"),
-    turn(4, "*她端正而坚定地将你的手从衣襟边移开。*“夫君，不可。”", "assistant")]), false);
+    turn(4, "*她端正而坚定地将你的手从衣襟边移开。*“夫君，不可。”", "assistant")], undefined, 2, 4), false);
   assert.equal(mutualProof([...care.slice(0, 2),
     turn(3, "书房里安安静静的，我伸手把你轻轻揽进怀里，低头亲了一下你的额头，又落在你唇角边上。听见你呼吸都放轻了，往我怀里再靠靠？"),
-    turn(4, "*微凉的手指轻轻抵在你胸前，却终究没有真正推开。*“书房的门还虚掩着呢。”*将额头轻轻依偎在你肩窝处。*", "assistant")]), false);
-  assert.equal(mutualProof([turn(1, "我想你。"), turn(2, "“我也想你。”", "assistant"), ...care.slice(2)]), false);
+    turn(4, "*微凉的手指轻轻抵在你胸前，却终究没有真正推开。*“书房的门还虚掩着呢。”*将额头轻轻依偎在你肩窝处。*", "assistant")], undefined, 2, 4), false);
+  assert.equal(mutualProof([turn(1, "我想你。"), turn(2, "“我也想你。”", "assistant"), ...care.slice(2)], undefined, 2, 2), false);
 });
 
 test("温言：未被提名引用的后续撤回与否定同样使旧互动失效", () => {
@@ -78,6 +89,7 @@ test("分句限定只作用于本事实，明确演出、否定和拒绝也可�
 test("近义现场处置允许使用将字句，将来、条件、转述和当句撤回不能充当已发生的动作", () => {
   const trigger = "用户当面交出纸质信封。";
   assert.ok(verify(trigger, "我将牛皮纸袋放进你手里了。"));
+  assert.ok(verify(trigger, "我将牛皮纸袋交到了你手中。"));
   assert.ok(verify(trigger, "我把牛皮纸袋放进你手里了。"));
   for (const text of [
     "我将不再交出纸质信封了。", "我将要把纸质信封放进你手里了。", "我将把纸质信封交给你。",
@@ -105,7 +117,8 @@ test("无共词的处置、行动结果及表态交给复核器辨义，普通�
   assert.ok(verify("用户打开锁。", "我转动钥匙，门闩应声弹开。"));
   assert.ok(verify("用户明确表白。", "我喜欢你。"));
   assert.ok(verify("用户交出纸质信封。", "我将牛皮纸袋放进你手里了。"));
-  assert.equal(verify("用户向角色递交材料。", "我踢了你一脚。"), false);
+  // 开放语义由复核器判定，宿主拒绝把仅作背景的无关互动作为核心正证。
+  assert.equal(verify("用户向角色递交材料。", "我踢了你一脚。", "user", true), false);
   assert.equal(verify("用户与角色互相确认身份。", "我给你带饭。"), false);
 });
 
@@ -114,7 +127,9 @@ test("否定条件和角色表态按本人分句核对，直接叙述对方行�
   assert.equal(verify("用户明确拒绝签字。", "我没拒绝签字。"), false);
   assert.equal(verify("用户明确拒绝签字。", "我签字了。"), false);
   assert.equal(verify("角色同意加入。", "我同意加入。"), false);
-  assert.ok(verify("角色同意加入。", "你当面答应加入，我也同意。"));
+  // DL-272 收紧角色表态的来源，用户声称听到应允仍缺少角色自己的发布证据。
+  assert.equal(verify("角色同意加入。", "你当面答应加入，我也同意。"), false);
+  assert.ok(verify("角色同意加入。", "“我同意加入。”", "assistant"));
   assert.ok(verify("用户签名。", "我确认并签了名，不是演习。"));
   assert.ok(verify("用户明确拒绝签字。", "我明确拒绝签字。"));
 });
@@ -122,10 +137,12 @@ test("否定条件和角色表态按本人分句核对，直接叙述对方行�
 test("同轮确立的工具回执只支持其所属现场锚，角色复述和另一个执行的回执均不算", () => {
   const rule = { ruleId: "rule-1", trigger: "计时器已开始倒计时。", toStageId: "next", targetTitle: "计时" };
   const messages = [turn(1, "按之前的约定办。"), turn(2, "“计时器已开始倒计时。”", "assistant")];
-  const check = (anchorSequence: number) => supportsStageTransition({
-    rule, rules: [rule], messages, freshAfterSequence: 0, stageEnteredAfterSequence: 0, anchorSequence: 2,
-    evidenceMessageIds: ["2"], receipts: [{ anchorSequence, tool: "clock", value: "计时器已开始，时长五分钟。" }],
-  });
+  const value = "计时器已开始，时长五分钟。";
+  const proof = proofOf(rule.trigger, [[{ ...evidenceQuote(2, value, "environment"), receiptId: "receipt" }]]);
+  const check = (anchorSequence: number) => verifyStageProof(JSON.stringify(proof), {
+    rules: [rule], messages, freshAfterSequence: 0, stageEnteredAfterSequence: 0, anchorSequence: 2,
+    receipts: [{ id: "receipt", anchorSequence, tool: "clock", value }],
+  })?.approved;
   assert.equal(check(4), false);
   assert.equal(check(2), true);
 });

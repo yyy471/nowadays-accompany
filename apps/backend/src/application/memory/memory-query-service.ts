@@ -44,7 +44,7 @@ import {
   DEFAULT_DIARY_SEGMENT_CHARS,
   MAX_DIARY_SEGMENT_CHARS,
 } from "../../domain/memory.js";
-import { localDateFromIso, sha256 } from "../../storage/memory/evidence.js";
+import { createLocalClockFormatter, localDateFromIso, sha256 } from "../../storage/memory/evidence.js";
 import { MemoryStore, type MemoryStatus } from "../../storage/memory/memory-store.js";
 import { DiaryWriteRecovery, readDiaryFile, safeWorkspacePath } from "./diary-write-recovery.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
@@ -547,7 +547,7 @@ export class MemoryQueryService {
         })
         .sort(compareHybridItems);
       const visible = new ExperienceResolver(db, roleId, context.audience).select(ranked, request.limit ?? 20, context.mode === "manual");
-      const items = searchResults(store, roleId, visible, tokens, context.mode, true);
+      const items = searchResults(store, roleId, visible, tokens, context, this.timeZone, true);
       const retrievalId = randomUUID();
       signal?.throwIfAborted();
       store.saveRetrieval({
@@ -1203,7 +1203,7 @@ export class MemoryQueryService {
     }
     items.sort(compareSearchItems);
     const visible = new ExperienceResolver(db, roleId, context.audience).select(items, request.limit ?? 20, mode === "manual");
-    return searchResults(store, roleId, visible, tokens, mode);
+    return searchResults(store, roleId, visible, tokens, context, this.timeZone);
   }
 
   /**
@@ -1698,8 +1698,10 @@ async function embedWithTimeout(
 /** 先排名再取概况，只有自动入选的事件才需要读取线索结构。 */
 function searchResults(
   store: MemoryStore, roleId: string, selected: readonly RankedMemory[],
-  tokens: readonly string[], mode: SearchContext["mode"], recheck = false,
+  tokens: readonly string[], { mode, audience }: SearchContext, timeZone: string | undefined, recheck = false,
 ): MemorySearchItem[] {
+  // 剧情时钟可为空串。继续自动选取来源证词，但不向剧情投影现实本地时间。
+  const localClock = mode === "auto" && audience?.storyTime === undefined ? createLocalClockFormatter(timeZone) : undefined;
   const items: MemorySearchItem[] = [];
   for (const { type, id, title, body, experienceDate } of selected) {
     let snippet: string;
@@ -1709,7 +1711,7 @@ function searchResults(
       if (!current || current.title !== title || current.body !== body) continue;
     }
     if (mode === "auto" && type === "event") {
-      snippet = eventSnippet(store, roleId, id, body, tokens);
+      snippet = eventSnippet(store, roleId, id, body, tokens, localClock);
     } else {
       snippet = makeSnippet(body, tokens);
     }
@@ -1754,23 +1756,31 @@ interface EventPart {
   kind: MemoryClaimRecord["kind"] | "summary" | "feeling";
   start: number;
   source: string;
+  textStart: number;
   text: string;
 }
 
-function eventSnippet(store: MemoryStore, roleId: string, id: string, body: string, tokens: readonly string[]): string {
+function eventSnippet(store: MemoryStore, roleId: string, id: string, body: string, tokens: readonly string[],
+  localClock?: ReturnType<typeof createLocalClockFormatter>): string {
   const compact = body.replace(/\s+/gu, " ").trim();
   const fits = compact.length <= AUTO_EVENT_CHARS;
-  if (fits && !body.includes("\n")) return compact;
+  if (fits && !body.includes("\n") && !body.includes("） ")) return compact;
 
   // 仅按索引的实际顺序对齐结构。精炼后不再取档案里的原摘要，也不从用户文字猜测线索类别。
   const event = store.getEvent(roleId, id);
   const parts: EventPart[] = [];
   let offset = 0;
-  const add = (kind: EventPart["kind"], value: string, source = "") => {
+  const add = (kind: EventPart["kind"], value: string, source = "", at?: string) => {
     if (!value || !body.startsWith(value, offset)) return;
     const end = offset + value.length;
     if (end !== body.length && body[end] !== "\n") return;
-    parts.push({ kind, start: offset, source, text: value.slice(source.length) });
+    // 只替换已按原文及偏移核准的来源头。索引、命中坐标、检索排序及引文本身仍用原始材料。
+    let display = source;
+    if (localClock && at && source.includes("（" + at) && /T.*(?:Z|[+-]\d{2}:?\d{2})$/iu.test(at) && Number.isFinite(Date.parse(at))) {
+      const clock = localClock(at);
+      display = source.replace("（" + at, `（本地 ${clock.localDate} ${clock.localTime}`);
+    }
+    parts.push({ kind, start: offset, textStart: offset + source.length, source: display, text: value.slice(source.length) });
     offset = end + 1;
   };
   if (event.lifecycleStatus === "active") {
@@ -1779,7 +1789,7 @@ function eventSnippet(store: MemoryStore, roleId: string, id: string, body: stri
   }
   for (const claim of searchableClaims(store.listEventClaims(roleId, id))) {
     const line = claimSearchText(claim);
-    add(claim.kind, line, line.slice(0, line.indexOf("） ") + 2));
+    add(claim.kind, line, line.slice(0, line.indexOf("） ") + 2), claim.correctionSource ? claim.recordedAt : claim.sourceAt);
   }
   // 旧格式无法精确对齐时仍只从可检索正文摘录。
   if (!parts.length || offset <= body.length) return fits ? compact : makeSnippet(body, tokens);
@@ -1791,7 +1801,14 @@ function eventSnippet(store: MemoryStore, roleId: string, id: string, body: stri
   const recent = parts.slice().reverse();
   const relevant = recent.find(part => part.start <= hit)!;
   const summary = parts.find(p => p.kind === "summary");
-  const chosen = new Set(fits ? parts : [relevant]);
+  if (fits) {
+    // 本地时刻的来源头可能比短格式时间戳更长。超出预算时按命中项重新选择，不能保留全部来源再硬截正文。
+    const omitSummary = summary && parts.some(p => p.source && p.text === summary.text);
+    const rendered = parts.filter(p => !(omitSummary && p === summary))
+      .map(p => p.source + p.text).join(" ").replace(/\s+/gu, " ").trim();
+    if (rendered.length <= AUTO_EVENT_CHARS) return rendered;
+  }
+  const chosen = new Set([relevant]);
   for (const extra of [
     summary,
     // 仍有效的更正单独保留，后来的感想不能覆盖对约定、地点等事实的修订。
@@ -1800,14 +1817,13 @@ function eventSnippet(store: MemoryStore, roleId: string, id: string, body: stri
     recent.find(p => p.kind === "commitment"),
   ]) if (extra) chosen.add(extra);
   if (summary && [...chosen].some(p => p.source && p.text === summary.text)) chosen.delete(summary);
-  if (fits) return [...chosen].map(p => p.source + p.text).join(" ").replace(/\s+/gu, " ").trim();
 
   // 短句先完整保留，余量留给长段；呈现时仍按原始顺序，避免将后来的反转写成起因。
   let remaining = AUTO_EVENT_CHARS - (chosen.size - 1);
   const ordered = [...chosen].sort((a, b) => a.text.length + a.source.length - b.text.length - b.source.length);
   return ordered.map((part, index) => {
     const budget = Math.floor(remaining / (ordered.length - index));
-    const anchor = part === relevant ? Math.max(0, hit - part.start - part.source.length) : 0;
+    const anchor = part === relevant ? Math.max(0, hit - part.textStart) : 0;
     const value = part.source + eventExcerpt(part.text, anchor, budget - part.source.length);
     remaining -= value.length;
     return { start: part.start, value };

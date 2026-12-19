@@ -640,3 +640,48 @@ test("整理耗时计入直聊静默，跨重启合并待反思且只领取一�
     await fixture.close();
   }
 });
+
+for (const mode of ["create", "append", "rewrite", "rejected"] as const) {
+  test("自主工具续轮按相同受众重新读取今日材料 " + mode, async t => {
+    const requests: ModelRequest[] = [];
+    const old = "原始判断交接完毕。";
+    const update = "更正，原来只是排演，尚未交接。";
+    let clock = Date.parse("2026-11-10T04:11:00.000Z");
+    let diaryId: string | undefined;
+    const f = createFixtureWithModel({
+      async *stream(req) {
+        requests.push(req);
+        if (requests.length === 1) {
+          yield { type: "tool_call", name: "memory_write", callId: randomUUID(), arguments: {
+            action: "diary", mode: mode === "rejected" ? "rewrite" : mode,
+            ...(diaryId && { diaryId: mode === "rejected" ? randomUUID() : diaryId }), content: update,
+          } };
+          yield { type: "completed", stopReason: "tool_calls" };
+        } else yield* stopReply("把经过记清楚。");
+      },
+    }, { now: () => new Date(clock) });
+    t.after(() => f.close());
+    const { app, roleId } = f;
+    if (mode !== "create") {
+      diaryId = app.services.memory.createDiary(roleId, {
+        content: old + "📝".repeat(145) + "末尾有附注。", occurredAt: new Date(clock).toISOString(),
+      }).diaryId;
+    }
+    app.services.autonomy.scheduleWake(roleId, { wakeAt: new Date(clock + 60_000).toISOString(), intent: "整理记录" });
+    clock += 60_000;
+    assert.equal(app.conversation.runDueAutonomy(roleId), true);
+    await app.conversation.waitForQuiescent(roleId);
+    assert.equal(requests.length, 2);
+    const section = (i: number) => requests[i]!.turnContext!.split("【今日日记状态】")[1]!.split("【")[0]!;
+    const before = section(0), after = section(1);
+    if (diaryId) {
+      assert.match(before, /原始判断.*［中段省略］.*末尾有附注/u);
+      assert.doesNotMatch(before, /[\uD800-\uDFFF]/u);
+    } else assert.match(before, /还没有写过/);
+    assert.doesNotMatch(after, /还没有写过/);
+    assert.equal(after.includes(update), mode !== "rejected");
+    assert.equal(after.includes(old), mode === "append" || mode === "rejected");
+    if (mode === "rejected") assert.equal(after, before);
+    assert.equal(requests[0]!.system, requests[1]!.system);
+  });
+}

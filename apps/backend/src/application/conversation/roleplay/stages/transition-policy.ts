@@ -1,5 +1,6 @@
 import { renderDialoguePresetText } from "../../../../domain/dialogue-preset.js";
 import type { StageTransitionRule } from "../../../../domain/stage-card.js";
+import { minimumStageEvents } from "../../../../domain/stage-evidence-contract.js";
 import type { ChannelKind } from "../runtime-types.js";
 
 export interface StageTransitionPolicy {
@@ -32,6 +33,17 @@ export class NoStageTransitionPolicy implements StageTransitionPolicy {
   canReview() { return false; }
   accepts() { return false; }
   project() { return null; }
+}
+
+// 仅投影作者明示的约束，不给自然语言旧卡追加默认次数或指定主体。
+function authoredLimits(rule: StageTransitionRule) {
+  const fields: string[] = [];
+  if (rule.actorScope) fields.push({ role: "角色本人", user: "用户本人", mutual: "双方各自参与" }[rule.actorScope]);
+  if (rule.evidenceMode === "progressive") fields.push("渐进变化");
+  if (rule.minimumDistinctEvents !== undefined || rule.evidenceMode === "progressive") {
+    fields.push("至少 " + minimumStageEvents(rule) + " 件独立事件");
+  }
+  return fields.length ? " | 证据要求=" + fields.join("，") : "";
 }
 
 /** 提名只提供线索。是否换卡必须由独立复核确认，且落库前再核对阶段、版本、锁和证据。 */
@@ -79,7 +91,7 @@ export class VerifiedStageTransitionPolicy implements StageTransitionPolicy {
     return [
       `【${this.stageId}（${JSON.stringify(this.title)}）可达条件，仅供核对提名】`,
       ...this.transitions.map(rule =>
-        `- 目标 ${rule.toStageId} | 触发条件=${render(rule.trigger)}${rule.exclude ? ` | 排除=${render(rule.exclude)}` : ""}`),
+        `- 目标 ${rule.toStageId} | 触发条件=${render(rule.trigger)}${rule.exclude ? ` | 排除=${render(rule.exclude)}` : ""}${authoredLimits(rule)}`),
       "按实际发生的事逐条核对。命中排除项的情形不计。假设、转述、演练和时间流逝都不能代替履行。",
     ].join("\n");
   }

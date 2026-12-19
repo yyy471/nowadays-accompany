@@ -32,6 +32,7 @@ import {
   type SceneChangeFlags,
   type SceneLedgerPatch,
   type ScenePatchMergeOptions,
+  type SceneMovements,
   type SceneUserLocked,
   type WindowSceneState,
 } from "../../domain/scene-ledger.js";
@@ -374,6 +375,7 @@ export class SceneLedgerStore {
     replyStageEntryId?: string | null | undefined;
     replyCardRevision?: number | null | undefined;
     patches: readonly SceneLedgerPatch[];
+    movements?: SceneMovements;
     goalEvidence?: ScenePatchMergeOptions["goalEvidence"];
     laterSceneFromVersion?: number;
     capturedBlocks: readonly { itemId: string; content: string }[];
@@ -423,8 +425,8 @@ export class SceneLedgerStore {
 
       // 生成期间手工修订过的快照优先，不能用开始时的跳时判断清空新站位。
       nextState = prepareSceneForNextTurn(nextState, mergeOptions, input.laterSceneFromVersion === latest.version);
-      for (const { patch, goalTurn } of prepareScenePatchesForTurn(nextState, input.patches)) {
-        const merged = mergeSceneLedgerPatch(nextState, patch, { ...mergeOptions, goalTurn });
+      for (const { patch, goalTurn, movedActors } of prepareScenePatchesForTurn(nextState, input.patches, input.movements)) {
+        const merged = mergeSceneLedgerPatch(nextState, patch, { ...mergeOptions, goalTurn, movedActors });
         nextState = merged.state;
         const flags = merged.changeFlags;
         changeFlags = {
@@ -781,6 +783,7 @@ export class SceneLedgerStore {
           job.messageId !== chain[0]!.messageId || job.sequence !== chain[0]!.sequence ||
           job.version > expectedVersion || job.dialogueMode !== dialogueMode)) return null;
       const selected = job && selectFieldCommit(this.fields, job, originals[0]!.snapshot, input);
+      if (selected?.result.stale) return { record: latest, fields: selected.result };
       const { frames, lastChanged, invalid } = amendSceneFrames(selected ? { ...input, patch: selected.patch } : input, originals);
       const finish = (record: WindowSceneStateRecord) => ({
         record, fields: job && selected ? finishFieldCommit(this.fields, job, originals[0]!.snapshot,

@@ -29,7 +29,7 @@ export const phoneSession: ContextProvider = ({ projection, policy }, draft) => 
   draft.add("sessionStable", "channel.phone", "短信表达与可见范围", sessionLines);
 };
 
-export const sceneSession: ContextProvider = ({ input, policy, card, projection }, draft) => {
+export const sceneSession: ContextProvider = ({ input, policy, card, projection, sceneExpression }, draft) => {
   const examples = projection.sceneExamples;
   const protect = card.kind === "staged" || examples?.requested || projection.clockScene;
   if (examples && !protect) {
@@ -49,7 +49,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection 
   const mode = input.dialogueMode ?? "chat";
   const pacing = resolvedPreset?.replyPacing ?? "auto";
   const naturalGroupTurn = groupChat && pacing === "auto" && !hasAuthorStyle;
-  if (mode === "story") {
+  if (mode === "story" && !sceneExpression?.speechOnly) {
     sessionLines.push(
       naturalGroupTurn ? "这是多人轮流说话的故事现场，保留本人的视角。" : STORY_MODE_PROMPT_TEXT,
       "故事中引号外的客观叙述按旁白处理；书名用书名号，旁白中的普通词语无需加引号。",
@@ -58,7 +58,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection 
   // 群聊保留现场的故事格式。缺省节奏按一棒发言处理，避免每个席位各写一段完整情节。
   sessionLines.push(naturalGroupTurn
     ? "接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。"
-    : buildReplyPacingInstruction(mode, pacing, hasAuthorStyle));
+    : buildReplyPacingInstruction(mode, pacing, hasAuthorStyle, sceneExpression?.speechOnly));
   if (hasAuthorStyle && !examples && (!groupChat || card.activeStageId !== null)) {
     sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
   }
@@ -69,7 +69,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection 
       : presetPov;
   sessionLines.push(
     buildSceneReplyFormatInstruction({
-      ...(projection.style ? { sceneStyle: projection.style } : {}),
+      ...(sceneExpression && { expression: sceneExpression }),
       ...(resolvedPreset === null
         ? { narrationPov: effectivePov }
         : {
@@ -80,14 +80,16 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection 
       ...(input.dialogueMode === undefined ? {} : { dialogueMode: input.dialogueMode }),
     }),
   );
-  if (examples && activeGuardrailRules.length) {
+  if ((examples || sceneExpression?.speechOnly) && activeGuardrailRules.length) {
     // 作者已给出演法，只留下启用的事实边界，不再逐条讲解通用文风。
     const rules = resolvedPreset?.guardrailRules;
-    if (sceneFeatureActive && (rules?.spatialContinuity ?? true)) sessionLines.push("接续在场位置、接触和持物，写清移动与交接。");
+    if (sceneFeatureActive && (rules?.spatialContinuity ?? true)) sessionLines.push(sceneExpression?.speechOnly
+      ? "说话时记得在场的位置与持物，别把没做过的事说成已经做完。" : "接续在场位置、接触和持物，写清移动与交接。");
     if (rules?.antiOmniscience ?? true) draft.add("sessionStable", "channel.authorCausality", "作者示例下的事实边界",
       "即兴限于当下，旧事以本人见闻和确证为准。承诺不等于履行，若有跳时则留白。",
       0, { sourceKey: "rule:causality" });
-    if (rules?.antiRepetition ?? true) sessionLines.push("延续已有姿态，变化时再写动作。");
+    if (rules?.antiRepetition ?? true) sessionLines.push(sceneExpression?.speechOnly
+      ? "接着对方的新话说，别重复上一回的句尾。" : "延续已有姿态，变化时再写动作。");
     if (sceneFeatureActive && (rules?.emotionalDrive ?? true)) sessionLines.push("让眼前得失落在人物的言行里。");
     if (sceneFeatureActive && (rules?.attireAndStageBoundary ?? true)) sessionLines.push("遵守当前身份权限和实际穿着。");
   } else if (activeGuardrailRules.length > 0) {

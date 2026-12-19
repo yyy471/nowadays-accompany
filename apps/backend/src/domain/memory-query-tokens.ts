@@ -21,3 +21,25 @@ export function memoryQueryTokens(query: string, mode: "auto" | "agent" | "manua
   }
   return [...tokens];
 }
+
+// 跨日补句没有常规检索的排序与相似度门槛，单独去掉常见的计划、询问和指代词。
+// 不改变记忆搜索的召回范围，英文按词匹配，避免在另一个词内部命中。
+const weakAnchors = new Set(
+  "准备 打算 事情 安排 现在 这里 那里 还是 需要 觉得 后面 之后 然后 最后 开始 结束 一直 那样 这样 about after before could have just that then they this what when where with would your will today yesterday tomorrow".split(" "),
+);
+const functionHan = /[你我他她它的了着过已未不是能会要再且又并与或和在也由将把为于之这那哪有吗吧呢呀啊么让去来还都一二两三四五六七八九十]/u;
+
+export function adjacentTopicAnchors(value: string): Set<string> {
+  const text = value.normalize("NFKC").toLowerCase();
+  const anchors = new Set(memoryQueryTokens(text, "auto").filter(token =>
+    !weakAnchors.has(token) && (/\p{Script=Han}/u.test(token) ? token.length >= 2 : token.length >= 4 && /\p{L}/u.test(token))));
+  // 两个相邻单字有时共同构成一个低频词。只拼分词器落单的字，不跨标点或指代词。
+  let previous = "";
+  for (const { segment } of wordSegmenter.segment(text)) {
+    const unit = /^\p{Script=Han}$/u.test(segment) && !functionHan.test(segment) ? segment : "";
+    const pair = previous + unit;
+    if (previous && unit && !queryFillers.has(pair) && !weakAnchors.has(pair)) anchors.add(pair);
+    previous = unit;
+  }
+  return anchors;
+}

@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -26,6 +27,7 @@ const script = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { 
 async function openConversation(t: TestContext, options: {
   staged?: boolean;
   blockSecond?: boolean;
+  handoff?: boolean;
   nominate?: boolean;
   approve?: boolean;
 } = {}) {
@@ -60,6 +62,12 @@ async function openConversation(t: TestContext, options: {
         await release.promise;
       }
       const { sources } = JSON.parse(request.messages[0]!.content as string);
+      if (options.handoff) {
+        yield* script(index === 1 ? JSON.stringify({ changes: [
+          { field: "holding", value: "纸袋", source: "R1", quote: "她握着纸袋" },
+        ] }) : empty);
+        return;
+      }
       yield* script(sources.R1 === arrived ? proposal : sources.U1 === second ? started : empty);
     },
   };
@@ -74,7 +82,7 @@ async function openConversation(t: TestContext, options: {
         reviews.push(String(request.messages[0]?.content));
         const sequence = Number(reviews.at(-1)!.match(/#(\d+) 用户：/u)?.[1]);
         yield* script(options.approve
-          ? JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [sequence] })
+          ? JSON.stringify(scriptedProof(reviews.at(-1)!, [sequence]))
           : '{"approved":false}');
         return;
       }
@@ -86,6 +94,10 @@ async function openConversation(t: TestContext, options: {
       const hint = options.nominate
         ? '[[nd:scene]]{"stageProposal":{"to":"open","evidence":"用户当面递出了纸质信封。"}}[[/nd:scene]]'
         : "";
+      if (options.handoff) {
+        yield* script(primary.length === 1 ? "*她握着纸袋。*" : "*她把纸袋交给你。*");
+        return;
+      }
       yield* script(primary.length === 1 ? arrived + hint : "“嗯。”");
     },
   };
@@ -397,3 +409,21 @@ for (const mode of ["same", "changed", "disabled"] as const) {
     assert.equal(f.aux.length, expected ? 2 : 1);
   });
 }
+
+test("前轮持物迟于本轮交出，空候选也要按原文核对本轮的新快照，重开不再持有", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t, { handoff: true });
+  f.send("你手里是什么？");
+  await f.begun.promise;
+  f.send("我来吧。");
+  await f.idle();
+  const [before, after] = f.replies();
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.aux.length, 2);
+  assert.equal(f.snapshot(before!.messageId)?.snapshot.present.find(p => p.kind === "role")?.holding, "纸袋");
+  assert.equal(f.snapshot(after!.messageId)?.snapshot.present.find(p => p.kind === "role")?.holding, "");
+  assert.equal(f.job(after!.messageId)?.status, "applied");
+  await f.restart();
+  assert.equal(f.ledger().state.present.find(p => p.kind === "role")?.holding, "");
+  assert.equal(f.ledger().state.present.some(p => p.kind === "protagonist" && p.holding === "纸袋"), false);
+});

@@ -145,6 +145,7 @@ export interface ConversationServiceOptions {
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
   sceneExtraction?: SceneExtractionOptions;
+  stageCounterCheck?: boolean;
   /** 默认 HTTP 适配器使用当前应用的策略，仍须在首次唤醒前检查凭据。 */
   outbound?: OutboundNetwork;
   memoryRuntime?: MemoryRuntime | null;
@@ -525,6 +526,7 @@ export class ConversationService {
       closed: false,
     };
     const stageVerifier = new StageProgressionVerifier({
+      stageCounterCheck: options.stageCounterCheck ?? true,
       roleAccess,
       bindings,
       modelFactory,
@@ -1721,7 +1723,7 @@ export class ConversationService {
       .map((msg) => {
         const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
         const speaker = msg.sender === "user" ? "用户" : "角色";
-        const channel = msg.channel === "phone" ? "短信" : "现场";
+        const channel = msg.autonomous ? "自主记录" : msg.channel === "phone" ? "短信" : "现场";
         const trailer = msg.status === "interrupted" ? "[以上回复中断，未完成]" : null;
         const body = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
         return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`;
@@ -1732,6 +1734,9 @@ export class ConversationService {
       "按序号理清谁说了什么、做了什么。发送时间只用于核对消息先后，剧情时间以原文为准，勿用设备日期推进剧情。保留现场与短信的来源，区分亲历和转述。",
       "保留角色自己的打算、已有动机和未决事项。记录重要选择时连同当时在意的得失和后来改主意的缘由，不把一次选择写成固定性格。分清提议、约定和实际进展，勿将计划写成已完成。对方只同意一部分时留下范围和条件，未回应的请求仍是单方提议。中断的回复只记已说出的部分，勿补写后文。",
       "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体回应、转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
+      ...(input.evictedMessages.some(m => m.autonomous)
+        ? ["本窗口是独处时的内部记录。包括旧摘要在内，自己的想法和收尾说明不代表向用户说过，任务结束也不能证明计划已履行。"]
+        : []),
       ...(input.previousSummary.trim().length > 0
         ? [`已有历史摘要（覆盖至 #${input.previousCoveredUntilSequence}）：\n${input.previousSummary.trim()}`]
         : []),

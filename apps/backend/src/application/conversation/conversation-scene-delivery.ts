@@ -11,6 +11,8 @@ import { pendingSceneSignals } from "../../domain/scene-field-overlay.js";
 import type { PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
 import type { OutfitBrief } from "./roleplay/prompt-input.js";
 import type { SceneOutputDraft } from "./roleplay/scene-output.js";
+import { reconcileHeldItems } from "./roleplay/scene-extraction/handoff.js";
+import { reconcileScenePlacement } from "./roleplay/scene-extraction/placement.js";
 import { sceneReplyKey, sceneSourceKey } from "./roleplay/scene-source.js";
 
 interface SceneTurn {
@@ -102,7 +104,7 @@ export function commitTurnScene(input: SceneTurn & {
       return;
     }
     // 手机和后台回复保留实际用卡；它们不推进现场账本的锚点。
-    if (replyChannel === "phone" || sceneLedgerStore === null || resolvedPreset === null) {
+    if (replyChannel === "phone" || sceneLedgerStore === null || sceneStateRecord === null || resolvedPreset === null) {
       if (replyStageSnapshot !== undefined) {
         (sceneLedgerStore ?? new SceneLedgerStore(db, execution.roleId)).saveMessageSnapshot({
           messageId: replyMessage.messageId,
@@ -119,6 +121,7 @@ export function commitTurnScene(input: SceneTurn & {
     }
     const { patches: collectedScenePatches, captures: collectedCapturedBlocks, invalid: invalidScenePatch } = sceneOutput;
     let baseVersion = sceneStateRecord?.version;
+    let commitScene = sceneStateRecord.state;
     if (checkpoint) {
       const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
       if (sceneOutput.stale || !sameSceneVersion(input, latest.version) || checkpoint.stageEntryId !== latest.stageEntryId ||
@@ -131,6 +134,8 @@ export function commitTurnScene(input: SceneTurn & {
         return;
       }
       baseVersion = latest.version;
+      // 先前轮次可能刚补入了另一个持物，不能用生成前的旧物去清除它。
+      commitScene = latest.state;
     }
     const hasStoredLedger = (sceneStateRecord?.version ?? 0) > 0;
     if (
@@ -161,11 +166,17 @@ export function commitTurnScene(input: SceneTurn & {
     const lastArrival = lastSegment === undefined ? undefined : sceneBackgrounds
       .slice(inheritedBackgroundCount).reverse().find(point => point.offset <= lastSegment.startOffset)?.background;
     // 本轮没有新地点时才补写中断处。否则中断地点会被误当成本轮新站位、陈设的归属地。
-    const hasPlace = lastArrival !== undefined || collectedScenePatches.some(patch => patch.timeAndScene?.location !== undefined);
+    const publishedPlace = lastArrival && locationPatch(lastArrival);
+    const source = {
+      roleName: input.turn.initialRoleMeta.displayName, preset: resolvedPreset,
+      scene: commitScene, userLines: pendingMessages.map(m => m.content), reply: replyMessage.content,
+    };
+    const grounded = resetScene || invalidScenePatch ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
+    const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);
+    const hasPlace = lastArrival !== undefined || placement.patches.some(patch => patch.timeAndScene?.location !== undefined);
     const patches = [
       ...(interruptedPlace && !hasPlace ? [interruptedPlace] : []),
-      ...collectedScenePatches,
-      ...(lastArrival === undefined ? [] : [locationPatch(lastArrival)]),
+      ...placement.patches,
     ];
     const updated = sceneLedgerStore.commitTurnSceneState({
       outfitId: inlineOutfitId ?? (typeof stateOutfitId === "string" ? stateOutfitId : initialOutfitBrief?.current?.outfitId),
@@ -190,6 +201,7 @@ export function commitTurnScene(input: SceneTurn & {
         },
       } : {}),
       patches,
+      movements: placement.movements,
       capturedBlocks: collectedCapturedBlocks,
       allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
       allowedCustomSchemas: resolvedPreset.allowedCustomSchemas,

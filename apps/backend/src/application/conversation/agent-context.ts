@@ -1,4 +1,4 @@
-import { modelMessageChannelPrefix } from "../../domain/model.js";
+import { modelMessageText, withMessageSendDate } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import { memorySource, PromptSources, type PromptBudgetReport } from "../../domain/prompt-budget.js";
 import { contextTerms } from "./context-terms.js";
@@ -28,7 +28,7 @@ import {
 } from "../../domain/worldbook.js";
 import { renderWebReadingPrefix, webReadingCandidates, webReadingRequest } from "../../domain/web-reading.js";
 import { serializeModelRequest } from "../../model/protocols.js";
-import { createLocalDateFormatter } from "../../storage/memory/evidence.js";
+import { createLocalClockFormatter } from "../../storage/memory/evidence.js";
 import { readsInExcerpt } from "../memory/memory-read-projection.js";
 import {
   DEFAULT_AGENT_INPUT_CHARS,
@@ -86,17 +86,23 @@ interface SelectionInput {
   evidenceQuery: string;
 }
 export function selectAgentContext(input: SelectionInput): SelectedAgentContext {
-  return selectForWire(input, false);
+  return selectForWire(input, false).request;
+}
+
+interface WireSelection {
+  request: SelectedAgentContext;
+  // 只在本次预算重选中使用组序号。日期和时刻会复制消息来源，不能借来源引用或正文相同推断原组获选。
+  completeRecent: number[];
 }
 
 function selectForWire(
   input: SelectionInput,
   exactOnly: boolean,
   appliedReductions: NonNullable<AgentSystemPrompt["sessionReductions"]> = [],
-): SelectedAgentContext {
+): WireSelection {
   const layered = input.prompt.stablePrefix !== undefined;
   // 始终从原始消息重算预算与送达信息。只替换编译器生成的区段，保留其后追加的群聊约束。
-  const reduceSession = (minimumExceeded: boolean): SelectedAgentContext | undefined => {
+  const reduceSession = (minimumExceeded: boolean): WireSelection | undefined => {
     const { sessionReductions } = input.prompt;
     if (!layered || !sessionReductions?.length) return;
     // 先合并末尾重复提醒。只有编译器显式提供的可缩减段才能替换。
@@ -210,7 +216,17 @@ function selectForWire(
   for (const key of unique.duplicates) sources.duplicates.add(key);
   const groups = allGroups.filter(group => !skipped.has(group.index));
   const clock = input.prompt.dialogueClock;
-  const formatDate = clock ? createLocalDateFormatter(clock.timeZone) : null;
+  const formatClock = clock ? createLocalClockFormatter(clock.timeZone) : undefined;
+  // 每次试算预算都可能删去整组历史。只复用时区换算结果，不缓存哪一条是首条消息。
+  const calendar = new Map<string, { localDate: string; localTime: string }>();
+  const sentClock = (iso: string) => {
+    if (!formatClock) return;
+    const cached = calendar.get(iso);
+    if (cached) return cached;
+    const value = formatClock(iso);
+    calendar.set(iso, value);
+    return value;
+  };
 
   const selected = new Map<number, ModelMessage[]>();
   for (const group of groups) {
@@ -252,26 +268,34 @@ function selectForWire(
     const ordered = [...selected.entries()]
       .sort(([a], [b]) => a - b)
       .flatMap(([, group]) => group);
-    // Layer 3 日期切换标从首条带 sentAt 的已提交历史起标（含当天），游标跳过 ephemeralEvidence（B-08）。
-    const messages = ordered.map((message) => {
-      const source = message.source;
-      if (!clock || !formatDate || !source?.sentAt || source.currentUserRequest || source.currentAppRequest) {
-        return message;
+    // 同一当地日的历史跨小时才补钟点。只从实际选中的已提交消息算，不让临时证据推进日期。
+    const firstHour = new Map<string, string>();
+    const multiHour = new Set<string>();
+    const timed = ordered.map(message => {
+      const src = message.source;
+      if (!src?.sentAt || src.currentUserRequest || src.currentAppRequest) return;
+      const sent = sentClock(src.sentAt);
+      if (!sent || src.ephemeralEvidence) return sent;
+      const hour = sent.localTime.slice(0, 2);
+      if (!firstHour.has(sent.localDate)) firstHour.set(sent.localDate, hour);
+      else if (firstHour.get(sent.localDate) !== hour) multiHour.add(sent.localDate);
+      return sent;
+    });
+    let lastHour = "";
+    const messages = ordered.map((message, i) => {
+      const sent = timed[i];
+      if (!clock || !sent) return message;
+      const { localDate: date, localTime } = sent;
+      if (date !== clock.today) hasCrossDay = true;
+      if (message.source?.ephemeralEvidence) {
+        return date !== clock.today ? withMessageSendDate(message, date) : message;
       }
-      const date = formatDate(source.sentAt);
-      if (date !== clock.today) {
-        hasCrossDay = true;
-      }
-      if (source.ephemeralEvidence === true) {
-        return date !== clock.today
-          ? { ...message, content: `[消息发送日 ${date}]\n${message.content}` }
-          : message;
-      }
-      if (lastCommittedDate !== date) {
-        lastCommittedDate = date;
-        return { ...message, content: `[消息发送日 ${date}]\n${message.content}` };
-      }
-      return message;
+      const changedDay = lastCommittedDate !== date;
+      const hour = localTime.slice(0, 2);
+      const mark = multiHour.has(date) && (changedDay || lastHour !== hour);
+      lastCommittedDate = date;
+      lastHour = hour;
+      return withMessageSendDate(message, changedDay ? date : undefined, mark ? localTime : undefined);
     });
     const dateNote =
       hasCrossDay && clock
@@ -339,7 +363,7 @@ function selectForWire(
       message.role === "tool" && message.source?.historical === true ? 24 : 0;
     const tokens =
       estimateTextTokens(
-        modelMessageChannelPrefix(message) + message.content,
+        modelMessageText(message),
         input.protocol, request.modelName, input.provider,
       ) +
       (toolText.length > 0 ? estimateTextTokens(toolText, input.protocol, request.modelName, input.provider) : 0) +
@@ -562,10 +586,8 @@ function selectForWire(
   if (missedRecent.length || missedWorldbooks.size) {
     const smaller = reduceSession(false);
     if (smaller && (
-      missedRecent.some(group => group.messages.every(original =>
-        smaller.messages.some(m => m === original || (original.source !== undefined &&
-          m.source === original.source && m.content.endsWith(original.content))))) ||
-      smaller.worldbookSelection.some(item => item.status === "included" && missedWorldbooks.has(worldbookEntryKey(item)))
+      missedRecent.some(group => smaller.completeRecent.includes(group.index)) ||
+      smaller.request.worldbookSelection.some(item => item.status === "included" && missedWorldbooks.has(worldbookEntryKey(item)))
     )) return smaller;
   }
   const combined = new Set<ModelMessage>();
@@ -820,7 +842,11 @@ function selectForWire(
     // AgentGraph 通过对象解构把其余字段交给模型。诊断只允许显式读取，不能随展开运算进入请求。
     Object.defineProperty(result, "contextTrace", { value: trace });
   }
-  return result;
+  return {
+    request: result,
+    completeRecent: reservedRecentGroups.filter(group => selected.get(group.index) === group.messages)
+      .map(group => group.index),
+  };
 }
 
 function worldbookLookupBody(

@@ -25,7 +25,7 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput, protect
     if (!input.chain[0]!.protectPlace && (location !== undefined || subLocation !== undefined)) {
       // 换场引发的陈设、光照和站位清理也是写操作，须和地点一起检查。
       const implicit = mergeSceneLedgerPatch(state, { timeAndScene: { location, subLocation } },
-        { allowedBuiltinGroups: allowed }).state;
+        { allowedBuiltinGroups: allowed, movedActors: input.movedActors }).state;
       const affected = changedSceneFields(state, implicit).filter(key => key !== "place");
       add("place", p => {
         p.timeAndScene = { ...p.timeAndScene, location, subLocation };
@@ -108,7 +108,9 @@ export function selectFieldCommit(store: SceneFieldStore, job: SceneExtractionJo
   const patch: SceneLedgerPatch = {};
   for (const unit of units) if (!conflicts.has(unit.key)) unit.write(patch);
   const result: SceneFieldCommitResult = {
-    applied: [], skipped: [], conflicts: [], stale: false, resultingVersion: input.expectedVersion,
+    applied: [], skipped: [], conflicts: [], resultingVersion: input.expectedVersion,
+    // 原文有有效候选，但每个写入都输给新版本时，应与模型明确报告无变化区分。
+    stale: targets.size > 0 && [...targets].every(key => conflicts.has(key)),
   };
   for (const { key, status } of rows) {
     if (status === "invalidated") result.skipped.push(key);

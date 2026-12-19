@@ -120,3 +120,77 @@ test("指定角色本人的动作可无提名送审，角色原话不能替代�
   rows[1]!.channel = "phone";
   assert.deepEqual(selectStageEvidenceRules([departure], { ...input, rounds: [rows] }), []);
 });
+
+test("累计协作同一阶段可承接双方改述的下一件事，无需提名或重说原规则", () => {
+  const rule: StageEvidenceRule = { ...inspection, trigger: "用户核对两张图纸并签字，角色分别复核并签字。",
+    actorScope: "mutual", minimumDistinctEvents: 2 };
+  const a = round(1, "我核对了第一张图纸，签了名字。");
+  const b = round(2, "我重算了第二份的跨度，在右下角署名。");
+  b[1]!.content = "“我也量了净宽，落了款。”";
+  const candidate = { ...input, rounds: [a, b], freshAfterSequence: 2 };
+  assert.deepEqual(selectStageEvidenceRules([rule], candidate), [rule]);
+  assert.deepEqual(selectStageEvidenceRules([rule], { ...candidate, stageEnteredAfterSequence: 2 }), []);
+  assert.deepEqual(selectStageEvidenceRules([rule], { ...candidate, rounds: [a, round(2, "今天天气怎么样？")] }), []);
+  const other = { ...rule, trigger: "用户上报两次险情，角色逐次处置", ruleId: "other" };
+  assert.deepEqual(selectStageEvidenceRules([other], candidate), []);
+  assert.deepEqual(selectStageEvidenceRules([rule], { ...candidate, rounds: [a, [b[1]!]] }), []);
+});
+
+test("累计共同动作可按双方反复提到的具体事物召回，同字、单人转述或上一阶段不能单独触发", () => {
+  const rule: StageEvidenceRule = { ...inspection, trigger: "双方共同完成两次装箱。", actorScope: "mutual" };
+  const unrelated = { ...rule, ruleId: "other", toStageId: "other", trigger: "双方共同完成两次装订。" };
+  const a = round(1, "我把北仓的书放进木箱。");
+  a[1]!.content = "*乔迦盖好北仓木箱的箱盖。*";
+  const b = round(2, "我把南仓的瓷杯放进木箱。");
+  b[1]!.content = "*乔迦扣紧南仓木箱的搭扣。*";
+  const pick = (rounds: StageEvidenceMessage[][], freshAfterSequence = 2, stageEnteredAfterSequence = 0) =>
+    selectStageEvidenceRules([rule, unrelated], { ...input, rounds, freshAfterSequence, stageEnteredAfterSequence });
+  assert.deepEqual(pick([a, b]), [rule]);
+  assert.deepEqual(pick([a, b], 2, 2), []);
+  assert.deepEqual(pick([a, round(2, b[0]!.content)]), []);
+  assert.deepEqual(pick([a, b.map(m => ({ ...m, channel: "phone" }))]), []);
+  assert.deepEqual(pick([a, [b[0]!, { ...b[1]!, status: "interrupted" }]]), []);
+  const together = round(1, a[0]!.content + b[0]!.content);
+  together[1]!.content = a[1]!.content + b[1]!.content;
+  assert.deepEqual(pick([together], 0), [rule]);
+  assert.deepEqual(pick([together, round(2, "还在下雨。")]), []);
+});
+
+test("连续本人表态仅作为累计表态边的候选，不能靠旁人重复应答或跳过被打断的回复", () => {
+  const reaction: StageEvidenceRule = { ...inspection, trigger: "角色两次分别表态。" };
+  const other = { ...reaction, toStageId: "other", ruleId: "other", trigger: "角色两次独立取得资格。" };
+  const a = round(1, "北仓呢？");
+  const b = round(2, "南仓呢？");
+  a[1]!.content = "“我接受北仓的安排。”";
+  b[1]!.content = "“我同意南仓的分配。”";
+  const candidate = { ...input, rounds: [a, b], freshAfterSequence: 2 };
+  assert.deepEqual(selectStageEvidenceRules([reaction, other], candidate), [reaction]);
+  assert.deepEqual(selectStageEvidenceRules([reaction], { ...candidate, stageEnteredAfterSequence: 2 }), []);
+  b[1]!.status = "interrupted";
+  assert.deepEqual(selectStageEvidenceRules([reaction], candidate), []);
+});
+
+test("同段作答和间隔一轮的两次表态都可送审，阶段入口以前的表态仍然不算", () => {
+  const rule: StageEvidenceRule = { ...inspection, trigger: "角色分别回答两项动议。", actorScope: "role", minimumDistinctEvents: 2 };
+  const a = round(1, "东岸呢？");
+  const b = round(3, "西岸呢？");
+  a[1]!.content = "“我赞成东岸方案。”";
+  b[1]!.content = "“我反对西岸方案。”";
+  const candidate = { ...input, rounds: [a, round(2, "还有茶吗？"), b], freshAfterSequence: 4 };
+  assert.deepEqual(selectStageEvidenceRules([rule], candidate), [rule]);
+  assert.deepEqual(selectStageEvidenceRules([rule], { ...candidate, stageEnteredAfterSequence: 2 }), []);
+  b[1]!.content = a[1]!.content + b[1]!.content;
+  assert.deepEqual(selectStageEvidenceRules([rule], { ...candidate, rounds: [b] }), [rule]);
+});
+
+test("累计协作不靠重复出现的无关物件普遍送审，仍允许显式提名", () => {
+  const rule: StageEvidenceRule = { ...inspection, trigger: "双方共同安装两扇木门。", actorScope: "mutual", minimumDistinctEvents: 2 };
+  const rounds = ["楼上", "楼下"].map((place, i) => {
+    const pair = round(i + 1, "我修好了" + place + "的台灯。");
+    pair[1]!.content = "*她拧上" + place + "台灯的灯罩。*";
+    return pair;
+  });
+  const candidate = { ...input, rounds, freshAfterSequence: 2 };
+  assert.deepEqual(selectStageEvidenceRules([rule], candidate), []);
+  assert.deepEqual(selectStageEvidenceRules([rule], { ...candidate, nominatedTarget: rule.toStageId }), [rule]);
+});

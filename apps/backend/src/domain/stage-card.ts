@@ -4,6 +4,7 @@ import { AppError } from "./errors.js";
 /** Nowadays 统一规范多阶段角色卡协议标识（DL-235 / DL-236）。 */
 export const STAGE_CARD_BUNDLE_SPEC = "nowadays.stage-card-bundle/v1" as const;
 export const MAX_STAGE_CARD_COUNT = 20;
+export const MAX_STAGE_EVENTS = 16;
 export const MAX_STAGE_CARD_TOTAL_CHARS = 400_000;
 
 export interface StageTransitionRule {
@@ -90,7 +91,7 @@ export const stageTransitionRuleSchema = z.object({
   exclude: z.string().trim().min(1).max(8_000).optional(),
   evidenceMode: z.enum(["event", "progressive"]).optional(),
   actorScope: z.enum(["user", "role", "mutual"]).optional(),
-  minimumDistinctEvents: z.number().int().min(1).max(16).optional(),
+  minimumDistinctEvents: z.number().int().min(1).max(MAX_STAGE_EVENTS).optional(),
 });
 
 export const stageExampleItemSchema = z.object({

@@ -1,21 +1,32 @@
 import { qualifiesObservation, requiresIndependentEvidence } from "../../../../domain/dialogue-fact-classifier.js";
 import { QUOTE_PAIRS } from "../../../../domain/dialogue-markup.js";
 import { segmentMessage } from "../../../../domain/message-segments.js";
+import { sceneMovingActor, type SceneMovingActor } from "../../../../domain/scene-ledger.js";
 import { correctionSignal } from "../../recall-history-retrieval.js";
 import { introducesExample, isLaterScene, mentionsInterval, startsWithSceneDate } from "../time-scope.js";
+import { releaseInSource } from "./release.js";
+import { heldBySource } from "./holding.js";
 import type { SceneChange, SceneExtractionInput } from "./contract.js";
 
 const indirect = /若|似乎|仿佛|多半|猜|说|提起|写着|传闻|回忆|记得|曾经|昨[天晚]|之前|上次|当时|早已|早就|梦见|将要|想|待会|稍后|即将|还要|可否|请你|约[好定在]|负责|[上下]个?(?:月|星期|周)|[明后](?:早|晚|天|年)/u;
 const negative = /不|没|未|并非|\b(?:not|never)\b/iu;
-const question = /[?？吗呢吧]/u;
+const question = /[?？]|[吗呢吧](?=$|[\s，,。.!！；;])/u;
 const privateOrPermission = /同意|应允|答应|允许|接受|默认|承诺|好感|内心|心[想底情]|(?<![掌手])心[里中]|暗自|潜台词|喜欢|爱上/u;
 // 任务结果只走目标证据校验，跨渠道送达要有对应的真实记录。
 const outcome = /成功|失败|办妥|完成|做完|发(?:了)?(?:出去|过去)/u;
 const otherAction = /(?<!当着)[你您](?:们)?(?:已|在|正|拿|到|坐|站|把|将|握)|(?:见|看到|看着|提醒|要求|吩咐)[你您]/u;
 const reversal = /撤回|改口|改成|更正|作废|取消|说错|反悔|算了|不算数/u;
-const arrival = /(?:抵达|到达|[走踏步迈进][进入到]|[来回赶跑]到|到了|身处|位于|站在|坐在|停在|置身|(?:我|咱|她|他)们?(?:还|仍然?|已经|现在)?在)(?:了|着|这家|那家)?$/u;
-const movedAgain = /走进|走入|进入|回到|抵达|来到|离开|走出/u;
-const letGo = /[交递][给到]|[放搁][下回到在]|[立靠]在|丢下|松开|还给|交还/u;
+const arrive = /抵达|到达|[走踏步迈进][进入到]|[来回赶跑]到|到了/u;
+const move = new RegExp(arrive.source + "|离开|走出", "u");
+const posture = /站在|坐在|停在/u;
+const situated = new RegExp(posture.source + "|身处|位于|置身", "u");
+const suffix = "(?:了|着|这家|那家)?";
+const arrival = new RegExp("(?:" + arrive.source + "|" + situated.source +
+  "|[我咱她他]们?(?:还|仍然?|已经|现在)?在)" + suffix + "$", "u");
+const placePredicate = new RegExp("(?:" + move.source + "|" + situated.source + "|(?<!现)在)" + suffix, "gu");
+const movementBefore = new RegExp("(?:" + move.source + ")" + suffix + "$", "u");
+const eventBreak = /[。！？!?\n，,；;]|随后|接着|然后|转身|起身|迈步/gu;
+export const sightLine = /目光|视线|眼神|[看望瞥盯朝][向着]|扫过|望去|指向|指了指/u;
 
 // 长引语可能被切成多个句段，只有第一个句段紧跟开引号。
 function quotedUserText(text: string, offset: number): boolean {
@@ -40,9 +51,137 @@ export function indexEvidence(input: SceneExtractionInput, sources: ReadonlyMap<
     parts.set(id, segments.filter(part => !part.otherSpeaker && (id === "R1"
       ? part.kind === "narration" : !quotedUserText(text, part.startOffset))));
   }
-  return { sources, parts };
+  const places = [...sources].flatMap(([id, text], index) =>
+    indexPlaces(input, id, index, text, parts.get(id) ?? []));
+  return { sources, parts, places };
 }
-type Evidence = ReturnType<typeof indexEvidence>;
+export type Evidence = ReturnType<typeof indexEvidence>;
+
+/** 相对编号顺序和偏移均取宿主原文。区间右端不含，分句号只在同一条消息内比较。 */
+export function spanAt(sourceIndex: number, text: string, valueStart: number, valueEnd: number) {
+  const prefix = text.slice(0, valueStart);
+  return {
+    sourceIndex, valueStart, valueEnd, clauseIndex: prefix.match(eventBreak)?.length ?? 0,
+    isExplicitMovement: movementBefore.test(prefix),
+  };
+}
+
+export function evidenceSpan(change: SceneChange, sources: ReadonlyMap<string, string>) {
+  const text = sources.get(change.source)!;
+  const start = text.indexOf(change.quote) + change.quote.indexOf(change.value);
+  return spanAt([...sources.keys()].indexOf(change.source), text, start, start + change.value.length);
+}
+
+type Span = ReturnType<typeof spanAt>;
+interface PlaceEvent extends Span {
+  source: string;
+  /** 指代的先行项包含配角，实际有权更新地点的主体另行收窄。 */
+  subjects: readonly SceneMovingActor[];
+  actors: readonly SceneMovingActor[];
+  arrival: boolean;
+  posture: boolean;
+}
+
+export function beforeRelocation(span: Span, kind: SceneMovingActor, places: readonly PlaceEvent[]): boolean {
+  return places.some(move => move.isExplicitMovement && move.actors.includes(kind) &&
+    (span.sourceIndex < move.sourceIndex || (span.sourceIndex === move.sourceIndex &&
+      span.clauseIndex < move.clauseIndex && span.valueEnd <= move.valueStart)));
+}
+
+/** 单人站位不能引用同一句中配角的姿势，包括省略了上个分句主语的连续描述。 */
+export function misplacedPosture(evidence: Evidence, source: string, start: number, end: number): boolean {
+  return evidence.places.some(p => p.source === source && p.posture &&
+    p.valueStart < end && start < p.valueEnd &&
+    !p.actors.includes(source === "R1" ? "role" : "protagonist"));
+}
+
+// 先定位主语再核对来源。不能把前句明确点名的两个配角在省略或改用代词后变为角色和主角。
+function placeSubjects(input: SceneExtractionInput, source: string, head: string, previous: PlaceEvent | undefined,
+  sentenceStart: number, isPosture: boolean): readonly SceneMovingActor[] {
+  const clauses = head.split(eventBreak);
+  const modifiers = /^(?:又|再|随即|慢慢|缓缓|已经|终于|重新|一起|一同|独自|一个人|都|刚刚?|此刻|现在|仍然?|还|\s)+/u;
+  const speaker = source === "R1" ? "role" : "protagonist";
+  for (let i = clauses.length - 1; i >= 0; i--) {
+    const clause = clauses[i]!.trim().replace(modifiers, "");
+    if (!clause) continue;
+    const direct = i === clauses.length - 1;
+    if ((!direct || isPosture) && clause.match(placePredicate)) return previous?.subjects ?? [];
+    if (previous && previous.valueStart >= sentenceStart) {
+      const pronoun = /^(两人|二人|他|她)/u.exec(clause)?.[0];
+      if (pronoun && !clause.slice(pronoun.length).replace(modifiers, "")) {
+        const count = pronoun === "两人" || pronoun === "二人" ? 2 : 1;
+        return previous.subjects.length === count ? previous.subjects : [];
+      }
+    }
+    const kinds = new Set<SceneMovingActor>();
+    for (const term of clause.split(/[和与及、跟]/u)) {
+      const subject = /^(众人|大家|所有人|全员|一行人|我们|咱们|两人|二人|[我你您她他](?!们))/u.exec(term)?.[0]
+        ?? [input.roleName, ...input.scene.present.map(p => p.name)].find(name => name && term.startsWith(name));
+      if (!subject || (direct && term.slice(subject.length).replace(modifiers, ""))) return [];
+      if (/^(众人|大家|所有人|全员|一行人)$/u.test(subject)) return ["role", "protagonist",
+        ...input.scene.present.filter(person => person.kind === "npc").map(sceneMovingActor)];
+      if (/^(我们|咱们|两人|二人)$/u.test(subject)) return ["role", "protagonist"];
+      const named = input.scene.present.find(person => person.name === subject);
+      const kind = subject === "我" ? speaker : subject === "你" || subject === "您"
+        ? (speaker === "role" ? "protagonist" : "role")
+        : subject === input.roleName || subject === "她" || subject === "他" ? "role"
+        : named && sceneMovingActor(named);
+      if (!kind) return [];
+      kinds.add(kind);
+    }
+    return [...kinds];
+  }
+  if (/随后|接着|然后/u.test(head)) return previous?.subjects ?? [];
+  return isPosture && source === "R1" ? ["role"] : [];
+}
+
+/** 用同一套已发布旁白、否定和转述边界建立换场索引。无主或被否定的句子只能排除候选。 */
+function indexPlaces(input: SceneExtractionInput, source: string, sourceIndex: number, text: string,
+  parts: ReturnType<typeof segmentMessage>): PlaceEvent[] {
+  const result: PlaceEvent[] = [];
+  // 预先切分原文，长段旁白中的每个地点只扫描到下一谓语或句界。
+  const breaks = [...text.matchAll(eventBreak)];
+  const lastCorrection = [...text.matchAll(new RegExp(reversal.source, "gu"))].at(-1)?.index ?? -1;
+  let clauseIndex = 0, sentenceStart = 0, sentenceEnd = -1, directEnd = -1;
+  for (const part of parts) {
+    const predicates = [...part.text.matchAll(placePredicate)];
+    for (const [i, match] of predicates.entries()) {
+      const start = part.startOffset + match.index;
+      while (clauseIndex < breaks.length && breaks[clauseIndex]!.index < start) {
+        const separator = breaks[clauseIndex++]!;
+        if (/[。！？!?\n]/u.test(separator[0])) sentenceStart = separator.index + 1;
+      }
+      if (start >= sentenceEnd) {
+        sentenceEnd = start + text.slice(start, part.endOffset).match(/^[^。！？!?\n]*[。！？!?]?/u)![0].length;
+        const line = text.slice(sentenceStart, sentenceEnd).replace(/^[”」』’*\s]+/u, "");
+        const direct = beforeQuestion(line);
+        directEnd = !negative.test(direct) && !indirectObservation(direct) && !requiresIndependentEvidence(direct)
+          ? sentenceEnd - line.length + direct.length : -1;
+      }
+      const valueStart = start + match[0].length;
+      const until = Math.min(breaks[clauseIndex]?.index ?? part.endOffset,
+        part.startOffset + (predicates[i + 1]?.index ?? part.text.length));
+      const gaze = text.slice(valueStart, until).search(sightLine);
+      const valueEnd = gaze < 0 ? until : valueStart + gaze;
+      const isPosture = posture.test(match[0]);
+      const previous = result.at(-1);
+      let subjects: readonly SceneMovingActor[] = [];
+      if (valueStart <= directEnd && start > lastCorrection) {
+        if (previous?.clauseIndex === clauseIndex) {
+          if (isPosture) subjects = previous.subjects;
+        } else {
+          const prior = breaks[clauseIndex - 3];
+          const head = text.slice(Math.max(sentenceStart, prior ? prior.index + prior[0].length : 0), start);
+          subjects = placeSubjects(input, source, head.replace(/^[”」』’*\s]+/u, ""), previous, sentenceStart, isPosture);
+        }
+      }
+      const actors = subjects.includes(source === "R1" ? "role" : "protagonist") ? subjects : [];
+      result.push({ source, sourceIndex, clauseIndex, valueStart, valueEnd, subjects, actors,
+        isExplicitMovement: move.test(match[0]), arrival: !/^(离开|走出)/u.test(match[0]), posture: isPosture });
+    }
+  }
+  return result;
+}
 
 /** 问句须另有受话人和动作。追问真伪、记忆或来源仍是在核实前半句。 */
 function beforeQuestion(text: string): string {
@@ -124,15 +263,13 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
   sentence: string, previous: string, tail: string) {
   const before = quote.slice(0, quote.indexOf(value));
   if (field === "location" || field === "subLocation") {
-    if (source !== "R1" && !/^(?:我|咱|此刻|现在|走进|到达|抵达|来到)/u.test(sentence)) return false;
     return arrival.test(before) && !/^(?:旁的|附近的|门外的|方向|的照片)/u.test(tail) &&
-      !/(?:等|要|让|请|希望|叫)(?:我|你|他|她|我们|他们)?(?:再)?(?:走进|到达|进入|抵达)/u.test(sentence) &&
-      !movedAgain.test(tail);
+      !/(?:等|要|让|请|希望|叫)(?:我|你|他|她|我们|他们)?(?:再)?(?:走进|到达|进入|抵达)/u.test(sentence);
   }
   if (field === "storyTime") return sceneTime(source, sentence, value);
   if (field === "spatialRelations" || field === "position") {
     if ((/[放搁坐躺蹲站停落]下[。！!]?$/u.test(value) && !seated.test(value)) ||
-        /目光|视线|眼神|[看望瞥盯朝][向着]|扫过|望去|指向|指了指/u.test(sentence)) return false;
+        sightLine.test(sentence)) return false;
     if (field === "spatialRelations") return hasSpatialReference(value) || seated.test(value);
   }
   if (field === "weather") return /雨|雪|风|晴|阴|云|雷|雾|霜|冰雹|天色|阳光|天气/u.test(value);
@@ -140,17 +277,9 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
   if (field === "appearance" || field === "clothing") {
     return !!name && quote.includes(name) && input.scene.characterProfiles.some(p => p.status === "present" && p.name === name);
   }
-  if (field === "position" || field === "action" || field === "holding" || field === "release") {
+  // release 已按原持有者、精确物名和整段末态单独核实。
+  if (field === "position" || field === "action") {
     if (!isActor(input, source, sentence, previous)) return false;
-    if (field === "release") {
-      const kind = source === "R1" ? "role" : "protagonist";
-      const held = input.scene.present.find(p => p.kind === kind)?.holding;
-      // 只能清空本人确实持有、且本次交出的同一件物品。不根据别人伸手或愿望清空。
-      return !!held && !/[、，,和及]/u.test(held) && letGo.test(quote) &&
-        (value === held || (value.length >= 2 && held.endsWith(value)));
-    }
-    if (field === "holding") return !letGo.test(tail) &&
-      /握|持|拿|捧|提着|抱|拎|攥|夹着|托着|手上|手中|手里|接过/u.test(quote);
     if (field === "position") return !/把|将|放下|搁下|手指|指尖/u.test(sentence) &&
       (seated.test(value) || arrival.test(before) || (hasSpatialReference(value) && /在|靠|坐|站|倚|躺|蹲|停|挨/u.test(quote)));
   }
@@ -162,6 +291,10 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const { sources, parts } = evidence;
   const text = sources.get(source);
   if (!text || !quote.includes(value) || !/[\p{L}\p{N}]/u.test(value)) return false;
+  if (field === "release") {
+    const release = releaseInSource(input, source, text);
+    if (!release || release.value !== value || !quote.includes(release.quote)) return false;
+  }
   const index = text.indexOf(quote);
   if (index < 0 || text.indexOf(quote, index + 1) >= 0) return false;
   const marker = quote.startsWith("*") && quote.endsWith("*") ? 1 : 0;
@@ -174,7 +307,16 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const at = index + quote.indexOf(value);
   const until = at + value.length;
   if (at < start || until > end || quote.indexOf(value, quote.indexOf(value) + 1) >= 0) return false;
-  const left = (text.slice(0, at).match(/[^。！？!?]*$/u)?.[0] ?? "").replace(/^[”」』’*\s]+/u, "");
+  if (field === "location" || field === "subLocation") {
+    const place = evidence.places.find(p => p.source === source && p.valueStart === at && p.arrival);
+    if (!place?.actors.length || place.actors.some(kind =>
+      beforeRelocation({ ...place, valueEnd: until }, kind, evidence.places))) return false;
+  }
+  if ((field === "position" || field === "spatialRelations") && misplacedPosture(evidence, source, at, until)) return false;
+  const lead = text.slice(0, at).match(/[^。！？!?]*$/u)![0];
+  const nextLine = lead.lastIndexOf("\n") + 1;
+  const left = (source === "R1" && nextLine && !introducesExample(lead.slice(0, nextLine))
+    ? lead.slice(nextLine) : lead).replace(/^[”」』’*\s]+/u, "");
   const right = /[。！？!?]$/u.test(value) ? "" : text.slice(until, part.endOffset).match(/^[^。！？!?\n]*[。！？!?]?/u)?.[0] ?? "";
   const line = left + value + right;
   const direct = beforeQuestion(line);
@@ -186,9 +328,13 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const continuation = right.slice(after.length);
   const clause = (before + value + after).trim().replace(/^\*/u, "");
   const contextBefore = previous.replace(/^(赶在|抢在|在)([^，,；;。！？]{2,48})之前([，,])/u, "$1$2$3");
+  // 英语所有格与缩写里的撇号不结束引述。只规整用于判断的副本，匹配位置仍来自原文。
+  const observation = contextBefore + clause;
+  const assertion = field === "holding" ? observation.replace(/(?<=[a-z])’(?=[a-z])/giu, "'") : observation;
   if (question.test(clause) || negative.test(clause) ||
-      indirectObservation(contextBefore + clause, continuation) || privateOrPermission.test(direct) ||
-      requiresIndependentEvidence(direct) || outcome.test(clause) || reversal.test(text.slice(start)) || otherAction.test(clause)) return false;
+      indirectObservation(assertion, continuation) || privateOrPermission.test(direct) ||
+      // 交出的是完整匹配的旧持物，只清本人手持，不对物品或去向中的同名外部业务词授予写权。
+      (field !== "release" && requiresIndependentEvidence(direct)) || outcome.test(clause) || reversal.test(text.slice(start)) || otherAction.test(clause)) return false;
   if (source === "R1" && (field === "action" || field === "note") && /已[经]?/u.test(clause)) return false;
   if (negative.test(previous.replaceAll("不得不", "")) && !(source === "R1" && (field === "tone" || roleSubject(input, clause)))) return false;
   const rest = direct.slice(left.length + value.length + after.length);
@@ -196,18 +342,14 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const proof = text.slice(Math.max(start, at - before.length), Math.min(end, until + after.length));
   const tail = field === "holding" || field === "location" || field === "subLocation"
     ? followingEvents(evidence, source, until, field === "holding") : "";
+  if (field === "holding") return heldBySource({
+    roleName: source === "R1" ? input.roleName : undefined, value, quote: proof, sentence: clause,
+    previous, earlier: text.slice(0, at - left.length), tail,
+    implicitActor: isActor(input, source, clause, previous),
+  });
   // “站在窗边看向门外”只有窗边是站位。检查指向时读到候选末尾，不能借后面的动作，也不能被它抹掉。
   const context = field === "position" || field === "spatialRelations" ? (before + value).trim() : clause;
   return observedValue({ ...change, quote: proof }, input, context, previous, tail);
-}
-
-export function evidenceOffset(change: SceneChange, sources: ReadonlyMap<string, string>): number {
-  let offset = 0;
-  for (const [source, text] of sources) {
-    if (source === change.source) return offset + text.indexOf(change.quote) + change.quote.indexOf(change.value);
-    offset += text.length;
-  }
-  return -1;
 }
 
 export function finalContactAction(input: SceneExtractionInput, change: SceneChange, evidence: Evidence): SceneChange {
@@ -230,15 +372,13 @@ export function finalContactAction(input: SceneExtractionInput, change: SceneCha
   return last;
 }
 
-/**
- * 明确交出只由原持有者的本人原句证明，不用接收方的候选推断。
- * 只处理最后一条本人原文中唯一的直接交接。递到身旁、只伸手和交出别的物品都不清空。
- */
-export function explicitHandoff(source: string, evidence: Evidence): SceneChange | null {
-  const text = evidence.sources.get(source);
-  if (!text) return null;
-  const matches = [...text.matchAll(/[把将]([^，,。！？!?\n]{2,48})[交递](?:给你|到你手[中里上])/gu)];
-  const transfer = matches[0];
-  if (matches.length !== 1 || !transfer || /拿回|接回|收回|取回/u.test(text.slice(transfer.index))) return null;
-  return { field: "release", source, quote: transfer[0], value: transfer[1]! };
+export function confirmedReleases(input: SceneExtractionInput, evidence: Evidence) {
+  if (!input.preset.enabledBuiltinGroups.has("present_and_spatial")) return [];
+  return input.scene.present.flatMap(person => {
+    if (!person.holding || person.kind === "npc" ||
+        input.scene.present.some(p => p !== person && p.kind === person.kind)) return [];
+    const source = person.kind === "role" ? "R1" : "U" + input.userLines.length;
+    const change = releaseInSource(input, source, evidence.sources.get(source) ?? "");
+    return change && validEvidence(input, change, evidence) ? [{ person, change }] : [];
+  });
 }

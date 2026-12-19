@@ -2,7 +2,7 @@ import { createHash, randomInt, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { standardScripts } from "./rp-standard-scripts.ts";
 
-function freeze(value) {
+export function freeze(value) {
   if (value && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
     Object.freeze(value);
@@ -69,7 +69,15 @@ export function validateRuns(matrix, records) {
   return byId;
 }
 
-function visible(record) {
+// 展示字段中混入未清理的协议或分组标签时拒绝出包，由确定性检查另行定位。
+export function assertBlindText(value) {
+  if (typeof value === "string" &&
+      /<\/?(?:nd-continuity|think(?:ing)?|thought)\b|\[\[\/?nd:|\bArm\s+[ABCD]\b|^\s*[【\[]?[ABCD]\s*组(?:[】\]]|\s|[：:])/iu.test(value)) {
+    throw Error("RP_BLIND_CONTAMINATION");
+  }
+}
+
+export function visible(record) {
   if (!Array.isArray(record.performance) || !record.performance.length) throw Error("RP_NO_PERFORMANCE");
   return record.performance.map(row => {
     if (typeof row.text !== "string" || !row.text.trim()) throw Error("RP_INVALID_PERFORMANCE");
@@ -81,28 +89,36 @@ function visible(record) {
     for (const key of ["visibleMs", "playMs"]) {
       if (Number.isFinite(row[key]) && row[key] >= 0) view[key] = row[key];
     }
-    // 展示字段中混入未清理的协议或分组标签时拒绝出包，由确定性检查另行定位。
-    if (Object.values(view).some(value => typeof value === "string" &&
-        /<\/?(?:nd-continuity|think(?:ing)?|thought)\b|\[\[\/?nd:|\bArm\s+[ABCD]\b|^\s*[【\[]?[ABCD]\s*组(?:[】\]]|\s|[：:])/iu.test(value))) {
-      throw Error("RP_BLIND_CONTAMINATION");
-    }
+    Object.values(view).forEach(assertBlindText);
     return view;
   });
 }
 
 export function makeBlindPairs(matrix, records) {
   const byId = validateRuns(matrix, records);
+  return blindPairs(matrix, byId, scale, (left, right, controlId) => {
+    const { card, authorExamples, initialScene } = matrix.controls[controlId];
+    return { card, authorExamples, plot: initialScene.plot,
+      ...(initialScene.cast.length && { participants: initialScene.cast }),
+      left: visible(left), right: visible(right) };
+  });
+}
+
+// 固定矩阵和小样本试验只共用配对与盲化。两者的控制项、评分表和结论边界独立。
+export function blindPairs(matrix, byId, rubric, render) {
   const tasks = [], pairs = [];
-  // 同一剧本、档位和采样号内做六种无序配对。缺席的组不补造结果。
-  for (const controlId of Object.keys(matrix.controls)) for (let sample = 1; sample <= matrix.samples; sample++) {
-    const ids = Object.keys(arms).map(a => [controlId, sample, a].join("/")).filter(id => byId.has(id));
+  const groups = new Map();
+  for (const { controlId, sample, runId } of matrix.runs) {
+    if (!byId.has(runId)) continue;
+    const group = JSON.stringify([controlId, sample]);
+    if (!groups.has(group)) groups.set(group, { controlId, ids: [] });
+    groups.get(group).ids.push(runId);
+  }
+  for (const { controlId, ids } of groups.values()) {
     for (let i = 0; i < ids.length; i++) for (const other of ids.slice(i + 1)) {
       const [left, right] = randomInt(2) ? [ids[i], other] : [other, ids[i]];
       const id = randomUUID();
-      const { card, authorExamples, initialScene } = matrix.controls[controlId];
-      tasks.push({ id, card, authorExamples, plot: initialScene.plot,
-        ...(initialScene.cast.length && { participants: initialScene.cast }),
-        left: visible(byId.get(left)), right: visible(byId.get(right)) });
+      tasks.push({ id, ...render(byId.get(left), byId.get(right), controlId) });
       pairs.push({ id, left, right });
     }
   }
@@ -110,10 +126,10 @@ export function makeBlindPairs(matrix, records) {
     const j = randomInt(i + 1);
     [tasks[i], tasks[j]] = [tasks[j], tasks[i]];
   }
-  return { packet: { scale, range: [1, 5], tasks }, key: { designId: matrix.designId, pairs } };
+  return { packet: { scale: rubric, range: [1, 5], tasks }, key: { designId: matrix.designId, pairs } };
 }
 
-export function decodeRatings(matrix, key, ratings) {
+export function decodeBlindPairs(matrix, key, ratings) {
   if (key.designId !== matrix.designId) throw Error("RP_DESIGN_MISMATCH");
   const runs = new Map(matrix.runs.map(r => [r.runId, r]));
   const pairs = new Map(), seen = new Set();
@@ -131,6 +147,13 @@ export function decodeRatings(matrix, key, ratings) {
     const review = JSON.stringify([r.id, r.reviewer]);
     if (!pair || typeof r.reviewer !== "string" || !r.reviewer.trim() || reviewed.has(review)) throw Error("RP_RATING_INVALID");
     reviewed.add(review);
+    return { pair, rating: structuredClone(r) };
+  });
+}
+
+export function decodeRatings(matrix, key, ratings) {
+  const decoded = decodeBlindPairs(matrix, key, ratings);
+  for (const { pair, rating: r } of decoded) {
     const notes = r.breaks ?? [];
     if (!Array.isArray(notes) || notes.some(n => !["left", "right"].includes(n.side) ||
         typeof n.position !== "string" || !n.position.trim() || typeof n.reason !== "string" || !n.reason.trim())) {
@@ -142,6 +165,6 @@ export function decodeRatings(matrix, key, ratings) {
       if (!Number.isInteger(value) || value < 1 || value > 5) throw Error("RP_SCORE_INVALID");
     }
     if ((r.left.group === null) !== (r.right.group === null)) throw Error("RP_SCORE_UNPAIRED");
-    return { pair, rating: structuredClone(r) };
-  });
+  }
+  return decoded;
 }

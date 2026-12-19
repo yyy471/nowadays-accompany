@@ -120,7 +120,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
     uncertainKeys?: readonly string[];
   } | null;
   /** DL-225：自主反思与晚间回顾专用的 Layer 4 今日回顾材料（绝不进入直聊与 Layer 1/2）。 */
-  reflectionContext?: string | null;
+  reflectionContext?: { full: string; compact: string; earlier?: string } | null;
   /** 本执行冻结的当前时间戳 ISO；传入后跨工具轮/跨零点仍保持日期一致（B-08）。 */
   nowIso?: string;
   userCallName?: string;

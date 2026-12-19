@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { reconcileHeldItems } from "../../src/application/conversation/roleplay/scene-extraction/handoff.js";
 import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import { createEmptyWindowSceneState, mergeSceneLedgerPatch, normalizeWindowSceneState } from "../../src/domain/scene-ledger.js";
 import {
@@ -304,6 +305,84 @@ function observed(field: string, value: string, quote = value) {
   return { field, source: "R1", value, quote };
 }
 
+test("同句静态地点和站位共享引文，长短站位与候选顺序不影响采信", () => {
+  const line = "她坐在窗台旁";
+  const place = observed("subLocation", "窗台", line);
+  for (const value of ["坐在窗台旁", "窗台旁"]) {
+    const position = observed("position", value, line);
+    const relation = observed("spatialRelations", value, line);
+    for (const changes of [[place, position, relation], [relation, position, place]]) {
+      const result = parse(input(`*🌧️。她坐在窗台旁。*`), ...changes);
+      assert.deepEqual(result.rejected, []);
+      assert.equal(result.patch?.timeAndScene?.subLocation, "窗台");
+      assert.equal(result.patch?.upsertPresent?.[0]?.position, value);
+      assert.equal(result.patch?.spatialRelations, value);
+    }
+  }
+});
+
+test("同名地点的明确抵达也使本人上一分句的站位失效，不抹掉抵达后的动作和另一人站位", () => {
+  for (const separator of ["，随后", "。她", "；接着", "然后", "转身", "起身", "迈步", "\n她"]) {
+    const turn = input(`*她站在窗边${separator}走进书房坐在桌前。*`, ["我站在门边。"]);
+    turn.scene.timeAndScene.location = "书房";
+    const place = observed("location", "书房", "走进书房");
+    const old = observed("position", "窗边", "她站在窗边");
+    const user = { ...observed("position", "门边", "我站在门边"), source: "U1" };
+    const result = parse(turn, old, place, user, { ...old, field: "spatialRelations" });
+    assert.deepEqual(result.rejected, ["BEFORE_RELOCATION", "BEFORE_RELOCATION"], separator);
+    assert.deepEqual(result.patch?.upsertPresent, [{ name: "用户", kind: "protagonist", position: "门边" }]);
+    assert.equal(parse(turn, observed("position", "坐在桌前"), place, old).patch?.upsertPresent?.[0]?.position, "坐在桌前");
+  }
+});
+
+test("配角或不明主体的移动不能冒领全局地点，也不能撤销两位当事人已发生的抵达与站位", () => {
+  for (const subject of ["小林", "那位访客", "有人", "她看见小林", "随后小林"]) {
+    const line = `她坐在窗台旁，${subject}走进书房`;
+    const turn = input(`*${line}。*`);
+    for (const field of ["location", "subLocation"]) {
+      const result = parse(turn, observed("position", "窗台旁", "她坐在窗台旁"), observed(field, "书房", "走进书房"));
+      assert.deepEqual(result.rejected, ["INVALID_EVIDENCE"], line);
+      assert.equal(result.patch?.timeAndScene, undefined);
+      assert.equal(result.patch?.upsertPresent?.[0]?.position, "窗台旁");
+    }
+    assert.equal(parse(input(`*她走进车站，${subject}走进书房。*`), location).patch?.timeAndScene?.location, "车站", line);
+    assert.equal(parse(input(`*${subject}走进前厅，随后走进车站。*`), location).patch, null, line);
+    const other = input(`*她站在窗边，${subject}坐在桌前。*`);
+    for (const value of ["桌前", "坐在桌前"]) {
+      assert.equal(parse(other, observed("position", value, "坐在桌前")).patch, null, line);
+    }
+  }
+});
+
+test("换场只影响实际行动者，跨消息按来源先后判断，整场抵达使双方旧站位同时过期", () => {
+  const user = { ...observed("position", "门边", "我站在门边"), source: "U1" };
+  const role = observed("position", "窗边", "她站在窗边");
+  const own = parse(input("*她站在窗边，随后走进车站。*", ["我站在门边。"]), user, location, role);
+  assert.deepEqual(own.patch?.upsertPresent, [{ name: "用户", kind: "protagonist", position: "门边" }]);
+  const all = parse(input("*她站在窗边，众人走进车站。*", ["我站在门边。"]), user, location, role);
+  assert.deepEqual(all.rejected, ["BEFORE_RELOCATION", "BEFORE_RELOCATION"]);
+  assert.deepEqual(all.patch, { timeAndScene: { location: "车站" } });
+  const later = parse(input("*她站在窗边。*", ["我站在门边。", "我走进车站。"]), role, user, { ...location, source: "U2" });
+  assert.deepEqual(later.rejected, ["BEFORE_RELOCATION"]);
+  assert.deepEqual(later.patch?.upsertPresent, [{ name: "小舟", kind: "role", position: "窗边" }]);
+});
+
+test("同句代词只承接人数相符的先行主语，显式点名优先，吧台的吧不是语气词", () => {
+  const scene = normalizeWindowSceneState({ present: [
+    { kind: "role", name: "小舟" }, { kind: "npc", name: "向导" }, { kind: "npc", name: "旅人" },
+  ] });
+  for (const [prefix, accepted] of [
+    ["向导站在路边，他随后", false], ["向导和旅人站在路边，两人随后", false],
+    ["小舟和旅人站在路边，二人随后", true], ["向导站在路边，小舟随后", true],
+  ] as const) {
+    const result = parse({ ...input(`*${prefix}走进车站。*`), scene }, location);
+    assert.equal(!!result.patch, accepted, prefix);
+  }
+  const room = "她走进吧台区";
+  assert.equal(parse(input(`*${room}。*`), observed("subLocation", "吧台区", room)).patch?.timeAndScene?.subLocation, "吧台区");
+  assert.equal(parse(input(`*${room}吧。*`), observed("subLocation", "吧台区", room)).patch, null);
+});
+
 test("诗织 T6：时间状语之后的抽手是现实动作，历史、假设与转述不能落地", () => {
   const action = observed("action", "将手指抽了回来");
   const turn = input("*赶在微烫的热意顺着手背蔓延之前，她慢条斯理地将手指抽了回来，微凉的指尖离开时极轻地擦过你的手心。*");
@@ -507,4 +586,117 @@ test("宿主接收的候选也按严格嵌套白名单校验，不能恢复被�
     { upsertGoals: [{ title: "折纸船", step: "done", basis: "开始折纸船", progress: "折完", status: "completed" }] },
     { userLocked: {} }, { stageProposal: {} }, { present: [] }, { roleAttire: {} }, { custom: {} },
   ]) assert.equal(extractedPatch.safeParse(invalid).success, false);
+});
+
+test("递交、放置需同一主语和物品、已发生且未取回，短引文或其他字段不能改变判定", () => {
+  const check = (text: string, clear: boolean, role = false, holding = "量尺") => {
+    const owner = { name: role ? "小舟" : "用户", kind: role ? "role" : "protagonist", holding };
+    const scene = normalizeWindowSceneState({ present: [owner, { kind: "npc", name: "旁人", holding: "量尺" }] });
+    const turn = { ...(role ? input("*" + text + "*") : input("*她站在窗边。*", [text])), scene };
+    const quote = text.split(/[，。]/u).find(part => part.includes("量尺"))!;
+    const release = { source: role ? "R1" : "U1", field: "release", value: "量尺", quote };
+    assert.equal(parse(turn, release).patch?.upsertPresent?.[0]?.holding, clear ? "" : undefined, text + holding);
+    const partial = { name: owner.name, position: "窗边" };
+    for (const patches of [[], [{ present: [partial] }], [{ upsertPresent: [partial] }]]) {
+      const after = reconcileHeldItems(turn, patches).reduce((s, p) => mergeSceneLedgerPatch(s, p).state, scene);
+      assert.equal(after.present[0]?.holding, clear ? "" : holding, text + holding);
+    }
+  };
+  check("我把量尺递给你。", true);
+  check("小舟把量尺搁回车上。", true, true);
+  check("旁人转过身。小舟把量尺交给你。", true, true);
+  check("她把量尺交到你手里。", true, true, "一把量尺");
+  for (const held of ["手套跟量尺", "右手提书 左手握着量尺", "另一把量尺和量尺", "备用量尺"]) {
+    check("我把量尺递给你。", false, false, held);
+  }
+  for (const [held, item] of [["一条丝巾", "一卷丝巾"], ["一双手套", "一只手套"], ["一百枚铜钱", "一千枚铜钱"]] as const) {
+    const user = "我把" + item + "递给你。";
+    const scene = normalizeWindowSceneState({ present: [{ kind: "protagonist", name: "用户", holding: held }] });
+    const source = { ...input("*她点了点头。*", [user]), scene };
+    assert.deepEqual(reconcileHeldItems(source, []), []);
+    assert.equal(parse(source, { field: "release", source: "U1", value: item, quote: user }).patch, null);
+  }
+  for (const text of ["我妹妹把量尺递给你。", "我请人把量尺递给你。", "我看着邻居把量尺交给你。",
+    "我把量尺递给你的事还得商量。", "我把量尺放在两指之间。", "我把量尺递给你，旋即抽了回来。",
+    "我把量尺交给你。我又把它要了回来。", "我把量尺交给你。前一句是假的，我一直拿在手里。",
+    "我把量尺交给你。你把它还给我，我又接住了。", "我把量尺交给你。其实我没有这么做。", "我把量尺递到你面前。", "我把量尺交到你手里前先核对。"]) {
+    check(text, false);
+  }
+  for (const text of ["小舟的学徒把量尺递给你。", "路人把量尺递给你。", "旁人坐下，她把量尺递给你。",
+    "旁人走来。她把量尺递给你。", "旁人走来。把量尺放下。",
+    "她把量尺递给你，但没有松手。", "她把量尺递给你，仍握着一头。", "她把量尺交给你。又要了回来。"]) {
+    check(text, false, true);
+  }
+});
+
+test("已落账的交出可幂等复核，不能带出新持有人、复活离场者或覆盖手中换入的新物", () => {
+  const content = "她把量尺递给你";
+  const turn = input("*" + content + "。*");
+  const release = { field: "release", value: "量尺", source: "R1", quote: content };
+  for (const held of ["", "量尺"]) {
+    const owner = { name: "小舟", kind: "role" as const, holding: held };
+    const scene = normalizeWindowSceneState({ present: [owner] });
+    const source = { ...turn, scene };
+    if (!held) {
+      assert.deepEqual(parse(source, release), { patch: null, rejected: [] });
+      assert.deepEqual(parse({ ...source, reply: "*她没有把量尺递给你。*" }, release).rejected, ["INVALID_EVIDENCE"]);
+    }
+    for (const patch of [{ present: [] }, { removePresentNames: ["小舟"] },
+      { upsertPresent: [{ ...owner, holding: "纸袋" }] }, { present: [{ ...owner, holding: "纸袋" }] }]) {
+      assert.deepEqual(reconcileHeldItems(source, [patch]), [patch]);
+    }
+  }
+});
+
+test("原文直称唯一主角姓名可以交出，不能按称呼前缀、配角重名或角色名认领", () => {
+  const give = (name: string, line: string, npc = "旁人") => {
+    const scene = normalizeWindowSceneState({ present: [
+      { name, kind: "protagonist", holding: "一柄折扇" }, { name: npc, kind: "npc", holding: "一柄折扇" },
+    ] });
+    const source = { ...input("*她点点头。*", [line]), scene };
+    return reconcileHeldItems(source, [])[0]?.upsertPresent?.[0];
+  };
+  assert.equal(give("来客", "来客把折扇递给你。")?.holding, "");
+  assert.equal(give("来客", "*旁人转过身。来客把折扇递给你。*")?.holding, "");
+  assert.equal(give("来客", "来客的同伴把折扇递给你。"), undefined);
+  assert.equal(give("来客", "来客把折扇递给你。", "来客"), undefined);
+  assert.equal(give("小舟", "小舟把折扇递给你。"), undefined);
+});
+
+test("持有人按原句主语和物品所在的手判断，不能把亲属、旁观和后续脱手算作本人持有", () => {
+  for (const [source, text, accepted] of [
+    ["U1", "短笛一直在我手里", true],
+    ["U1", "我哥哥手里拿着短笛", false],
+    ["U1", "短笛在你的手里", false],
+    ["U1", "我看见你拿着短笛", false],
+    ["R1", "小舟的邻居捧着短笛", false],
+    ["R1", "短笛仍在小舟手里", true],
+    ["R1", "她把短笛拿起", true],
+    ["R1", "她的妹妹抱着短笛", false],
+    ["R1", "她握着短笛，后来被人抽走了", false],
+  ] as const) {
+    const turn = source === "R1" ? input("*" + text + "。*") : input("*她点头。*", [text + "。"]);
+    const result = parse(turn, { ...holding, source, quote: text.split("，")[0] });
+    assert.equal(result.patch?.upsertPresent?.[0]?.holding, accepted ? "短笛" : undefined, text);
+  }
+});
+
+test("持物先验各自引文再判冲突，候选乱序、虚假交出和问句截短不能抹掉真值", () => {
+  const scene = normalizeWindowSceneState({ present: [{ name: "旅人", kind: "protagonist", holding: "丝巾" }] });
+  const actual = { source: "U1", field: "holding", value: "灯笼", quote: "灯笼还在我手中" };
+  const other = { source: "U1", field: "holding", value: "手套", quote: "我妹妹握着手套" };
+  const claimed = { source: "U1", field: "release", value: "丝巾", quote: "把丝巾递给你" };
+  for (const prefix of ["", "如果我把丝巾递给你。", "我把丝巾递给你了吗？"]) {
+    const turn = { ...input("*她点头。*", [prefix + "我妹妹握着手套。灯笼还在我手中。"]), scene };
+    const result = parse(turn, other, claimed, actual);
+    assert.equal(result.patch?.upsertPresent?.[0]?.holding, "灯笼", prefix);
+    assert.deepEqual(result.rejected, ["INVALID_EVIDENCE", "INVALID_EVIDENCE"]);
+    assert.deepEqual(parse(turn, actual, claimed, other), result);
+    assert.deepEqual(parse(turn, claimed, other, actual), result);
+  }
+  const conflict = { ...input("*她点头。*", ["我握着手套。灯笼还在我手中。"]), scene };
+  const second = { ...other, quote: "我握着手套" };
+  const ambiguous = { patch: null, rejected: ["CONFLICTING_CHANGE"] };
+  assert.deepEqual(parse(conflict, second, actual), ambiguous);
+  assert.deepEqual(parse(conflict, actual, second), ambiguous);
 });

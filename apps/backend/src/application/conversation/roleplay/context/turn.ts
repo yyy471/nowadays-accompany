@@ -12,9 +12,8 @@ export const rollingSummary: ContextProvider = ({ input }, draft) => {
   draft.add("cycleStable", "history.summary", "本窗口滚动摘要", formatWindowRollingSummary(input.windowContextState ?? null));
 };
 
-export const continuity: ContextProvider = ({ input, policy, projection }, draft) => {
+export const continuity: ContextProvider = ({ input, policy, defaultPacing }, draft) => {
   const { phoneReply, resolvedPreset, groupChat } = policy;
-  const { hasAuthorStyle } = projection;
   const turnRequiredLines: string[] = [];
   if ((resolvedPreset?.guardrailRules.antiRepetition ?? true)) {
     const hint = recentExpressionHint(input.recentReplies ?? [], phoneReply);
@@ -22,8 +21,7 @@ export const continuity: ContextProvider = ({ input, policy, projection }, draft
     if (input.repeatedTopic || (groupChat && input.roomPlayerLine && keepsReturningToTopic(input.recentReplies ?? [], [input.roomPlayerLine]))) {
       turnRequiredLines.push("最近自己反复提过同一件事。对方若换了话题，就让旧事暂时搁着，别每轮都绕回去催答。对方重新提起、到了约定时间或影响眼前选择时，再接上。");
     }
-    if ((resolvedPreset?.replyPacing ?? "auto") === "auto" &&
-        (phoneReply ? !projection.phoneVoiceHint : !hasAuthorStyle && (input.dialogueMode !== "story" || groupChat))) {
+    if (defaultPacing && (phoneReply || input.dialogueMode !== "story" || groupChat)) {
       const rhythm = recentRhythmHint(input.recentReplies ?? [], phoneReply);
       if (rhythm) turnRequiredLines.push(rhythm);
     }
@@ -94,11 +92,20 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   draft.add("turnRequired", "scene.state", "当前启用的场景账本快照", turnRequiredLines);
 };
 
+export const channelEntry: ContextProvider = (_, draft) => {
+  draft.add("turnRequired", "stage.entry", "此渠道首次承接当前设定",
+    "当前设定已生效，沿用已发生的事实和仍有效的承诺。直接以现在的身份回应，无需重走旧门槛。物品、位置、行动进度接上实况，尚缺的交接可以此刻亲手去做。");
+};
+
+/** 现场首答可能同时看到生效前的旧台词、旧推断和途中短信，在历史之后说明哪些约束仍有效。 */
+export const sceneEntry: ContextProvider = (_, draft) => {
+  draft.add("requiredFooter", "stage.entry", "现场首次承接当前设定",
+    "【此刻的起点】当前设定已生效，沿用已发生的事实、仍有效的承诺和物品位置。生效前的答复与记录只反映当时的情况。若先前的等待、猜测或限制与当前设定冲突，以当前设定为准，无需重走旧门槛。用眼前的选择体现已有的身份和许可。尚未做的事从眼前接着做，不能凭空补作已完成。");
+};
+
 export const stageReference: ContextProvider = ({ stage, input, policy }, draft) => {
   if (!stage) return;
   if (stage.entering) {
-    draft.add("turnRequired", "stage.entry", "此渠道首次承接当前设定",
-      "当前设定已生效，沿用已发生的事实和仍有效的承诺。直接以现在的身份回应，无需重走旧门槛。物品、位置、行动进度接上实况，尚缺的交接可以此刻亲手去做。");
     const handoff = input.stageHandoff;
     if (policy.sceneReply && handoff?.sources.length) {
       const evidenceIds = handoff.messageIds?.map(messageSource);

@@ -1,3 +1,4 @@
+import { scriptedProof } from "../fixtures/stage-proof.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -21,6 +22,7 @@ async function until(check: () => boolean, label: string) {
 function setup(t: TestContext, policy: StageEvidencePolicy, options: {
   gate?: ReturnType<typeof deferred<void>>; deny?: boolean; other?: boolean; trigger?: string; reply?: string;
   namesake?: boolean;
+  limits?: { minimumDistinctEvents?: number; evidenceMode?: "progressive" | "event"; actorScope?: "mutual" };
 } = {}) {
   const reviews: string[] = [], direct: string[] = [];
   const f = createRoomFixture({ async *stream(req) {
@@ -30,15 +32,15 @@ function setup(t: TestContext, policy: StageEvidencePolicy, options: {
       reviews.push(body);
       if (options.gate) await options.gate.promise;
       const batch = JSON.parse(body);
-      text = JSON.stringify({ approved: !options.deny, ruleId: "rule-1",
-        evidenceSequences: batch.evidence.map((x: { sequence: number }) => x.sequence) });
+      text = JSON.stringify(options.deny ? { approved: false }
+        : scriptedProof(body, batch.evidence.map((x: { sequence: number }) => x.sequence)));
     } else if (req.system.includes("严格复核器")) {
       if (req.system.includes("群聊阶段")) {
         const source = JSON.parse(String(req.messages[0]!.content)).evidence;
         text = JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [source[0].sequence] });
       } else {
         const line = /^#(\d+) 用户：/mu.exec(String(req.messages[0]!.content));
-        text = JSON.stringify({ approved: true, ruleId: "rule-1", evidenceSequences: [Number(line?.[1])] });
+        text = JSON.stringify(scriptedProof(String(req.messages[0]!.content), [Number(line?.[1])]));
       }
     } else if (req.system.includes("你是群聊导演")) text = "{}";
     else direct.push(JSON.stringify([req.system, req.turnContext, req.messages]));
@@ -52,7 +54,7 @@ function setup(t: TestContext, policy: StageEvidencePolicy, options: {
     roles.updateDefinition(id, { definition: { text: "旅伴", payload: { stageCardSet: {
       spec: "nowadays.stage-card-bundle/v1", name: "旅伴", defaultStageId: "first",
       stages: [
-        { stageId: "first", title: "相识", order: 1, profile: "普通朋友", transitions: [{ toStageId: "main", trigger }] },
+        { stageId: "first", title: "相识", order: 1, profile: "普通朋友", transitions: [{ toStageId: "main", trigger, ...options.limits }] },
         { stageId: "main", title: "相恋", order: 2, profile: "主线恋人设定" },
         { stageId: "seat", title: "同游", order: 3, profile: "同行者", transitions: [{ toStageId: "seatOnly", trigger }] },
         { stageId: "seatOnly", title: "房内结伴", order: 4, profile: "仅房内结伴" },
@@ -104,6 +106,35 @@ test("isolated 保留亲历与独立席位，升档不追溯，直聊新表白�
   assert.equal(f.reviews.length, 0);
   await f.message("我现在当面向你表白。");
   assert.equal(f.stage(), "main");
+});
+
+for (const limits of [{ minimumDistinctEvents: 2 }, { evidenceMode: "progressive", minimumDistinctEvents: 1 }] as const) {
+  test("群聊需要跨轮累计时保存专用拒绝原因，重投不重审 " + JSON.stringify(limits), async t => {
+    const f = setup(t, "allow_main_auto_apply", { limits });
+    await f.say();
+    await f.drained();
+    f.rooms.recover();
+    await f.drained();
+    assert.equal(f.status(), "rejected");
+    assert.equal(f.db(db => db.prepare("SELECT reason FROM main_stage_evidence_candidates").pluck().get()),
+      "ROOM_ACCUMULATION_UNSUPPORTED");
+    assert.equal(f.count("main_stage_evidence_candidates"), 1);
+    assert.equal(f.reviews.length, 0);
+    assert.equal(f.stage(), "first");
+  });
+}
+
+test("两人共同的单轮工作要等本人回复封存，主线只消费一次双方引文", async t => {
+  const f = setup(t, "allow_main_auto_apply", { trigger: "两人共同签收画册", reply: "“我也签好了。”" });
+  await f.say("阿澄，我签收了画册。");
+  await f.drained();
+  assert.equal(f.reviews.length, 0);
+  f.rooms.end(f.roomId, randomUUID());
+  await f.drained();
+  assert.equal(f.reviews.length, 1);
+  assert.equal(f.stage(), "main");
+  assert.equal(f.count("main_stage_candidate_sources"), 2);
+  assert.equal(f.count("stage_evidence_consumptions"), 1);
 });
 
 test("自动档只以主线出边提交，独立复核不见席位私有状态，首次直聊承接群聊原话", async t => {

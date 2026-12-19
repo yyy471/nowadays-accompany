@@ -89,6 +89,8 @@ export interface BackendAppOptions {
   modelPortFactory?: ChatModelPortFactory;
   /** 仅宿主显式指定模型和授权角色后才启用现场提取试验。 */
   sceneExtraction?: SceneExtractionOptions;
+  /** 高门槛或回退流转在宿主通过后可额外核查一次反证，默认开启。 */
+  stageCounterCheck?: boolean;
   memoryModelFactory?: MemoryModelFactory;
   memoryWindowBaseMessages?: number;
   memoryTriggerStepMessages?: number;
@@ -520,6 +522,7 @@ function assembleBackendApp(
         : { toolForegroundWaitMs: options.toolForegroundWaitMs }),
       outbound: outboundNetwork,
       ...(options.modelPortFactory === undefined ? {} : { modelPortFactory: options.modelPortFactory }),
+      ...(options.stageCounterCheck === undefined ? {} : { stageCounterCheck: options.stageCounterCheck }),
       ...(options.sceneExtraction === undefined ? {} : { sceneExtraction: options.sceneExtraction }),
       ...(options.windowCycle === undefined
         ? {}

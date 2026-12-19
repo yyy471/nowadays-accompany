@@ -181,3 +181,21 @@ test("直聊目标中应允之后的履行情况仍未知，其他使用方保�
   assert.match(formatSceneStateForPrompt(scene, { directDialogue: true }), /已应允，是否履行未知/u);
   assert.match(formatSceneStateForPrompt(scene), /已应允，未履行/u);
 });
+
+test("中英文的意愿、所属、问话和未行动不能因为体貌或助动词升级为现场履行", () => {
+  for (const quote of ["我已经想好去爬山了。", "我已经决定去看展了。", "我已经确认了自己出发的意愿。",
+    "I have decided to sign.", "I have yet to choose a route.", "I have a question.", "I just need a minute.",
+    "I have mixed feelings.", "I have unopened letters.", "I have unfinished business.",
+    "我已经有了一个想法。", "我已经在脑海里想象了这一幕。", "我已经在梦里来过这里三次了。"]) {
+    const record = fact(quote);
+    assert.equal(record.action, "unknown", quote);
+    assert.equal(record.result, "unknown", quote);
+    assert.equal(hasFactUpdate(replay(line(1, quote))), false, quote);
+  }
+  assert.equal(fact("我已经决定出发。").statement, "intention");
+  assert.equal(fact("I have signed the map.").action, "observed");
+  assert.equal(fact("I just checked the parcel.").action, "observed");
+  assert.equal(fact("I have unlocked the gate.").action, "observed");
+  assert.equal(fact("我已经把决定书放在桌上了。").action, "observed");
+  assert.equal(fact("我已经确认了收件地址。").result, "confirmed");
+});

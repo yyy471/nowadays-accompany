@@ -102,6 +102,9 @@ export function normalizeStageCardSetForSave(
         toStageId: rule.toStageId,
         trigger: rule.trigger.trim(),
         ...(cleanOpt(rule.exclude) ? { exclude: cleanOpt(rule.exclude) } : {}),
+        ...(rule.evidenceMode !== undefined ? { evidenceMode: rule.evidenceMode } : {}),
+        ...(rule.actorScope !== undefined ? { actorScope: rule.actorScope } : {}),
+        ...(rule.minimumDistinctEvents !== undefined ? { minimumDistinctEvents: rule.minimumDistinctEvents } : {}),
       })),
     })),
     greetings: cardSet.greetings.map(g => ({

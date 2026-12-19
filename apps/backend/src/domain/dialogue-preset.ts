@@ -89,9 +89,13 @@ export const replyPacingSchema = z.enum(["auto", "concise", "balanced", "rich"])
 export type ReplyPacing = z.infer<typeof replyPacingSchema>;
 
 export function buildReplyPacingInstruction(
-  mode: "chat" | "story", pacing: ReplyPacing, hasAuthorStyle: boolean,
+  mode: "chat" | "story", pacing: ReplyPacing, hasAuthorStyle: boolean, speechOnly = false,
 ): string {
   if (pacing === "auto" && hasAuthorStyle) return "依照当前角色卡作者的叙事风格与示例节拍安排篇幅和段落。";
+  if (speechOnly && pacing !== "auto") {
+    if (pacing === "rich") return "只用人物说出口的话充分展开本轮内容，保留自己的语气和节奏。";
+    return pacing === "concise" ? "用一两句台词回应。" : "用一段自然对白接住眼前的话。";
+  }
   if (pacing === "concise") {
     return mode === "story"
       ? "用一个紧凑短段完成当前情节节拍，集中写必要的对白或动作。"
@@ -165,9 +169,35 @@ export function filterPresetItemsByChannel<T extends { channelScope?: PresetProm
   });
 }
 
+/** 只解释作者的风格栏。现场正文、收束节奏和提醒共用同一份表达范围。 */
+export function resolveSceneExpression(style = "") {
+  // 保留分段器本来支持的作者标记。只识别明确的全局用法，引用例句和条件规则仍按原卡理解。
+  const clauses = style.split(/[。；！？\n]/u).filter(line =>
+    !/短信|手机|线上|私信|微信|若|如果|仅在|只在|除非|当.{0,18}时|时(?:才|[，,：:]|用)|场合|例如|反例|示例|有时|可选|均可|任选|未必|不必|无需/u.test(line))
+    .flatMap(line => line.split(/[，,]/u));
+  const instructions = clauses.filter(line => !/禁止|别|勿|不|避免|严禁|无需|无须/u.test(line));
+  const quotes = instructions
+    .filter(line =>
+      /(?:台词|说话|对白|对话).{0,12}(?:用|以)|(?:用|以).{0,15}(?:台词|对白|对话)/u.test(line))
+    .flatMap(line => [line.includes("「」") && "「...」", line.includes("『』") && "『...』"].filter(Boolean));
+  const quote = quotes.length && quotes.every(q => q === quotes[0]) ? quotes[0] : "中文双引号“...”";
+  const speechOnly = instructions.some(line => /(?:只写|仅输出|只输出|只允许).{0,20}(?:台词|对白)/u.test(line)) &&
+      clauses.some(line => /^(?:[-*※\s]*)(?:不写|禁止|不要|不得)(?:写|加入|添加|出现|输出)?(?:任何)?旁白[。*\s]*$/u.test(line));
+  // 英文风格栏同样只接受无条件、独立成句的指令，不能拿场景中的一句对白充当全局设定。
+  const english = style.split(/[.;\n]/u).map(s => s.trim()).filter(Boolean);
+  const dialogue = /^(?:(?:speak|reply|write|respond|output)\s+(?:in\s+)?)?(?:only\s+(?:in\s+)?(?:dialogue|speech)|(?:dialogue|speech)\s+only)(,?\s+(?:without|no)\s+(?:narration|stage directions))?$/iu;
+  const noDirections = english.some(line => /^(?:no|without)\s+(?:narration|stage directions)$/iu.test(line));
+  const spoken = english.some(line => {
+    const match = dialogue.exec(line);
+    return !!match && (!!match[1] || noDirections);
+  });
+  return { quote, speechOnly: speechOnly || spoken };
+}
+
 /** 按视角与内心描写策略拼装现场客观白描指令，消除对第三人称角色卡的冲突。 */
 export function buildSceneReplyFormatInstruction(options: {
   sceneStyle?: string;
+  expression?: ReturnType<typeof resolveSceneExpression>;
   narrationPov?: NarrationPov;
   interiority?: InteriorityMode;
   replyPacing?: ReplyPacing;
@@ -189,21 +219,11 @@ export function buildSceneReplyFormatInstruction(options: {
     interiority === "allow_inline"
       ? "不要用括号夹带动作，允许适量自然的内心感受穿插。"
       : "不要用括号夹带动作，也不要在公开正文展开角色内心独白。";
-  // 保留分段器本来支持的作者标记。只识别明确的全局用法，引用例句和条件规则仍按原卡理解。
-  const clauses = (options.sceneStyle ?? "").split(/[。；！？\n]/u).filter(line =>
-    !/短信|手机|线上|私信|微信|若|如果|仅在|只在|除非|当.{0,18}时|时(?:才|[，,：:]|用)|场合|例如|反例|示例|有时|可选|均可|任选|未必|不必|无需/u.test(line))
-    .flatMap(line => line.split(/[，,]/u));
-  const instructions = clauses.filter(line => !/禁止|别|勿|不|避免|严禁|无需|无须/u.test(line));
-  const quotes = instructions
-    .filter(line =>
-      /(?:台词|说话|对白|对话).{0,12}(?:用|以)|(?:用|以).{0,15}(?:台词|对白|对话)/u.test(line))
-    .flatMap(line => [line.includes("「」") && "「...」", line.includes("『』") && "『...』"].filter(Boolean));
-  const quote = quotes.length && quotes.every(q => q === quotes[0]) ? quotes[0] : "中文双引号“...”";
-  if (instructions.some(line => /(?:只写|仅输出|只输出|只允许).{0,20}(?:台词|对白)/u.test(line)) &&
-      clauses.some(line => /^(?:[-*※\s]*)(?:不写|禁止|不要|不得)(?:写|加入|添加|出现|输出)?(?:任何)?旁白[。*\s]*$/u.test(line))) {
+  const { quote, speechOnly } = options.expression ?? resolveSceneExpression(options.sceneStyle);
+  if (speechOnly) {
     return "现场正文只写角色说出口的台词，用" + quote + "括住，不加旁白和动作。";
   }
-  return `现场回复${povClause}。人物实际说出口的话用${quote}括住，可见动作和环境用单星号 *...* 标出。${shortClause}${interiorClause}`;
+  return `正文遵循角色卡明示的语言和表达范围。人物实际说出口的话用${quote}括住。允许旁白时才写动作和环境，用单星号 *...* 标出，${povClause}。${shortClause}${interiorClause}`;
 }
 
 export interface BuiltinSceneGroupDetail {

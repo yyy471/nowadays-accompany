@@ -21,6 +21,9 @@ test("评读分开统计同一角色的重复、渠道、称呼和失败调用�
   assert.equal(result.alternating,2);
   assert.equal(result.completedRequests,1);
   assert.equal(result.failedRequests,1);
+  assert.equal(result.byPurpose.all.reasoningTokens,null);
+  assert.equal(result.byPurpose.all.unknownReasoningCalls,2);
+  assert.equal(result.byPurpose.timeouts.calls,1);
   assert.throws(()=>review([{...example,ok:false}]),/INCOMPLETE_CASE/u);
 });
 
