@@ -56,12 +56,26 @@ async function run() {
       await wait("document.querySelector('.ui-page-dock .ui-menu-trigger')?.getClientRects().length>0", '主导航就绪');
       await click('更多', "document.querySelector('.ui-page-dock .ui-menu-trigger')");
       await click('扩展', "[...document.querySelectorAll('.ui-menu-panel:not([inert]) .ui-menu-item')].find(b=>b.textContent.trim()==='扩展')");
+      await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+      // 按结束事件验证时序，避免按墙钟断言。纸幕先收起时不能卸载还在飞行的纸飞机。
+      await ev(`(() => {
+        window.storyArrivalEvents = [];
+        function record(event) {
+          if (!event.target.matches('.story-arrival')) return;
+          window.storyArrivalEvents.push(event.animationName);
+          if (event.animationName === 'story-unfold') document.removeEventListener('animationend', record, true);
+        }
+        document.addEventListener('animationend', record, true);
+      })()`);
       await click('互动故事');
       await click('开启第一部故事', "document.querySelector('.story-prologue .story-cta')");
       const compose = "document.querySelector('[aria-label=与创作搭档对话]')";
       const transcript = "document.querySelector('.story-discussion')";
       const notes = "document.querySelector('.story-work-notes .story-notes-body')";
       await wait(`!!${compose}`, '进入共创');
+      await wait("window.storyArrivalEvents.includes('story-unfold') && !document.querySelector('.story-arrival')", '纸飞机完整退出');
+      assert.ok(await ev("window.storyArrivalEvents.includes('story-peel')"));
+      await cmd('Emulation.setEmulatedMedia', { features: [] });
       await click('创作资料');
       await click('公开链接', "document.querySelector('[role=dialog] input[type=url]')");
       await insert('https://station.invalid/');

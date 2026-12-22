@@ -18,8 +18,9 @@ export function StoryBrand({ title, back, label, disabled }: { title: string; ba
 export function StoryEntrance({ reduced }: { reduced: boolean }) {
   const [finished, finish] = useState(reduced);
   if (finished || reduced) return null;
+  // 纸幕伪元素比飞机先收起，两段动画的事件目标都是容器。
   return <div className="story-arrival" aria-hidden="true"
-    onAnimationEnd={event => { if (event.target === event.currentTarget) finish(true); }}>
+    onAnimationEnd={event => { if (event.animationName === 'story-unfold') finish(true); }}>
     <div className="story-flight"><PaperPlane /></div>
   </div>;
 }
