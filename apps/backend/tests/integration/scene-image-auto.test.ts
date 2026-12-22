@@ -19,7 +19,7 @@ class SceneDecisionModel implements ModelPort {
   decisions = 0;
   async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
     let answer = "车门开了，海上的第一道光照在站台上。";
-    if (request.system.includes("这是自动判图")) {
+    if (request.system.includes("这是自动判图") || request.system.includes('本次指定 layerMode="background"')) {
       this.decisions++;
       const { segments } = JSON.parse(request.messages[0]!.content);
       answer = JSON.stringify(this.decisions === 1
@@ -408,4 +408,68 @@ test("img2img 热替换服饰参考图：在途任务按固定旧图完成，旧
   assert.ok(fs.existsSync(newPath), "新参考图不应被清理");
   const kept = await fetch(`${base}${referenceEndpoint}`);
   assert.deepEqual(Buffer.from(await kept.arrayBuffer()), newPicture);
+});
+
+test("三轮快聊只生成最新一张，规划中的旧轮和排队中的旧轮都留下跳过原因", { timeout: 15_000 }, async t => {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const planner = new FixedSceneImagePlanner();
+  const generator = new FakeSceneImageGenerator({ background: { width: 32, height: 32 } });
+  const planned: string[] = [];
+  let drawn = 0;
+  const f = createFixtureWithModel(new SceneDecisionModel(), {
+    sceneImagePlanner: { async plan(input) {
+      planned.push(input.messageId);
+      if (planned.length === 1) { started.resolve(); await release.promise; }
+      return planner.plan(input);
+    } },
+    sceneImageGenerator: { generate(input) { drawn++; return generator.generate(input); } },
+  });
+  t.after(async () => { release.resolve(); await f.close(); });
+  configure(f);
+  const messages: string[] = [];
+  for (const content of ["到站了吗？", "多坐一会儿。", "一起下车吧。"]) {
+    f.app.conversation.submitMessage(f.roleId, f.windowId, { content, submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    await f.app.conversation.waitForIdle(f.roleId);
+    messages.push(f.app.services.messages.list(f.roleId, f.windowId, null, 100)
+      .items.filter(item => item.sender === "assistant").at(-1)!.messageId);
+    if (messages.length === 1) await started.promise;
+  }
+  release.resolve();
+  await f.app.services.sceneImages.waitForIdle(f.roleId);
+  const tasks = withStorage(f, s => new SceneImageStore(s.business.db, f.roleId).listForMessages(f.windowId, messages));
+  assert.deepEqual(planned, [messages[0], messages[2]]);
+  assert.deepEqual(tasks.map(task => task.errorCode), ["SCENE_IMAGE_AUTO_SUPERSEDED", "SCENE_IMAGE_AUTO_SUPERSEDED", null]);
+  assert.deepEqual(tasks.map(task => task.status), ["skipped", "skipped", "succeeded"]);
+  assert.equal(drawn, 1);
+});
+
+test("自动纯背景复用世界书已有地点图，保留用户主动绘制的权利", async t => {
+  const model = new SceneDecisionModel();
+  const f = createFixtureWithModel(model, {
+    sceneImageGenerator: new FakeSceneImageGenerator({ background: { width: 32, height: 32 } }),
+  });
+  t.after(() => f.close());
+  configure(f);
+  const [task] = await reply(f);
+  assert.equal(task!.errorCode, "SCENE_IMAGE_AUTO_NOT_SELECTED");
+  // 模拟已保存快照的自动任务恢复，故意让离线规划器再次建议绘制同一背景。
+  withStorage(f, s => {
+    s.business.db.prepare("UPDATE message_segments SET background_json=? WHERE message_id=?")
+      .run(JSON.stringify({ location: "站台", subLocation: "", category: "outdoor", assetId: "a".repeat(64) }), task!.messageId);
+    s.business.db.prepare("UPDATE scene_image_tasks SET status='queued',error_code=NULL,error_summary=NULL WHERE task_id=?")
+      .run(task!.taskId);
+  });
+  const images = f.app.services.sceneImages;
+  images.dispatchAutomatic(f.roleId, f.windowId);
+  await images.waitForIdle(f.roleId);
+  const reused = images.getTask(f.roleId, f.windowId, task!.taskId);
+  assert.equal(reused.status, "skipped");
+  assert.match(reused.errorSummary!, /世界书背景/);
+  assert.equal(reused.result, null);
+  const { task: manual } = images.requestManual(f.roleId, f.windowId, task!.messageId,
+    { layerMode: "background", idempotencyKey: randomUUID() });
+  await images.waitForIdle(f.roleId);
+  const drawn = images.getTask(f.roleId, f.windowId, manual.taskId);
+  assert.equal(drawn.status, "succeeded", drawn.errorSummary ?? undefined);
 });

@@ -273,7 +273,10 @@ export function buildSceneImagePlanPrompt(
     '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","focus":{"subject":"视觉焦点主体","region":"焦点部位","position":"焦点在画面中的位置","ratio":"焦点占画面比例","occlusion":"遮挡状态"},"layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
     "纯背景的 characterActions 返回 [] 并省略 cast。无具体出镜者时 characterActions 也可为 []。动作项中没有素材支撑的表情、视线或手持物可省略。",
     ...(input.trigger === "auto" ? [
-      "这是自动判图。结合前文判断本轮是否确有明显场景变化或值得纪念且能够用画面表达的情节。",
+      "这是自动判图。日常交流优先用已有背景、立绘和表情。只是提到新地点、准备出门、普通对话、微小神态或重复前一个动作时跳过。",
+      "纯背景用肯定句写清画面里仅有的地貌、建筑陈设、光线、空置区域及反射内容，前景留净给立绘。避免在描述里反复列出要排除的主体。",
+      "实际抵达且缺少合适的地点图时才考虑 background。hasBackdrop 表示已有地点图，光线和环境仍适用时直接沿用。无需为了结束动作再画一张。",
+      "角色立绘难以表现的互动或重要转折才用 full_scene，选一个最有表现力的瞬间。起点不得早于动作开始，结束、松手、换装或离场后的句段不属于这张图。短动作可以只占一句。",
       '普通闲聊、重复场景请返回 {"draw":false,"reason":"本轮具体原因"}。值得画时在上述方案增加 "draw":true。',
     ] : []),
     "规则：",
@@ -313,6 +316,11 @@ export function buildSceneImagePlanPrompt(
       ordinal: segment.ordinal,
       kind: segment.kind,
       ...(segment.outfitId ? { outfitId: segment.outfitId } : {}),
+      ...(segment.background && input.trigger === "auto" ? {
+        location: segment.background.location,
+        subLocation: segment.background.subLocation,
+        hasBackdrop: !!segment.background.assetId,
+      } : {}),
       text: truncate(segment.text, MAX_SEGMENT_TEXT_CHARS),
     })),
   });

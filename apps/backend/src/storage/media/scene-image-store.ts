@@ -424,6 +424,17 @@ export class SceneImageStore {
     return row ? mapTask(row) : null;
   }
 
+  /** 只比较同窗口里仍然有效的自动轮次。手动画面、未发出的草稿、撤回的回复都不能挤掉当前任务。 */
+  hasNewerAutomatic(windowId: string, messageId: string): boolean {
+    const hit = this.db.prepare(`SELECT 1 FROM scene_image_tasks t
+      JOIN messages m ON m.message_id=t.message_id AND m.window_id=t.window_id
+      JOIN messages original ON original.message_id=? AND original.window_id=t.window_id
+      WHERE t.role_id=? AND t.window_id=? AND t.trigger_source='auto'
+        AND m.sequence>original.sequence AND ${LIVE_MESSAGE_SQL} LIMIT 1`)
+      .get(messageId, this.roleId, windowId);
+    return !!hit;
+  }
+
   previousAutomaticGeneration(windowId: string): string | null {
     const row = this.db.prepare(`SELECT max(updated_at) AS last FROM scene_image_tasks
       WHERE role_id=? AND window_id=? AND trigger_source='auto' AND plan_json IS NOT NULL

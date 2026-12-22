@@ -702,6 +702,7 @@ export class SceneImageService {
         storage.business.getWindow(roleId, windowId).dialogueMode,
         task.executionId,
       );
+      if (skipSuperseded(store, task, sceneSnapshot, this.nowIso())) return null;
       const img2img = config?.settings?.modelType === "img2img";
       const settings = config?.settings;
       const attire = sceneSnapshot?.state.roleAttire;
@@ -836,6 +837,10 @@ export class SceneImageService {
           segments,
         );
         const end = segments.find(segment => segment.segmentId === planned.endSegmentId);
+        if (task.trigger === "auto" && planned.layerMode === "background" && end?.background?.assetId &&
+            !prepared.sceneSnapshot?.changeFlags?.lightingChanged) {
+          throw new SceneImageNotSelected("当前地点已有可用的世界书背景。");
+        }
         const last = segments.at(-1);
         const actualClothing = planned.layerMode === "full_scene" &&
           (end?.segmentId === last?.segmentId || (prepared.sceneSnapshot?.changeFlags?.outfitChanged === false &&
@@ -883,13 +888,12 @@ export class SceneImageService {
       }
     }
 
-    const generating = this.roleAccess.withStore(roleId, (storage) =>
-      new SceneImageStore(storage.business.db, roleId).markGenerating(
-        taskId,
-        plan,
-        this.nowIso(),
-      ),
-    );
+    const generating = this.roleAccess.withStore(roleId, (storage) => {
+      const store = new SceneImageStore(storage.business.db, roleId);
+      // 规划本身也可能耗时。发图前再核对一次，生成中的任务不能在后续回复到来时重复派发。
+      if (skipSuperseded(store, task, prepared.sceneSnapshot, this.nowIso())) return null;
+      return store.markGenerating(taskId, plan, this.nowIso());
+    });
     if (generating === null) {
       return;
     }
@@ -1221,6 +1225,14 @@ function pinnedReferencesFrom(
   return pinned;
 }
 
+function skipSuperseded(store: SceneImageStore, task: SceneImageTaskRecord,
+  snapshot: SceneImageSnapshotContext | null, now: string): boolean {
+  if (task.trigger !== "auto" || snapshot?.changeFlags?.majorBeat ||
+      !store.hasNewerAutomatic(task.windowId, task.messageId)) return false;
+  store.failTask(task.taskId, "SCENE_IMAGE_AUTO_SUPERSEDED", "已推进到后续回复，跳过未发出的普通画面。", now, "skipped");
+  return true;
+}
+
 function normalizePlan(
   plan: SceneImagePlanRecord,
   task: SceneImageTaskRecord,
@@ -1247,6 +1259,18 @@ function normalizePlan(
   }
   const layerMode: SceneImageLayerMode =
     task.trigger === "manual" ? task.layerMode : plan.layerMode;
+  // 规划的最后一句是生成时的衣着和环境依据。向前只能延伸到同一处、同一套造型。
+  let first = start;
+  if (task.trigger === "auto") {
+    for (let i = segments.indexOf(end); i >= 0; i--) {
+      const segment = segments[i]!;
+      if (segment.ordinal < start.ordinal || segment.background?.location !== end.background?.location ||
+          segment.background?.subLocation !== end.background?.subLocation ||
+          segment.background?.assetId !== end.background?.assetId ||
+          (layerMode === "full_scene" && segment.outfitId !== end.outfitId)) break;
+      first = segment;
+    }
+  }
   return {
     description,
     ...(layerMode === "full_scene" && plan.cast !== undefined ? { cast: plan.cast } : {}),
@@ -1254,7 +1278,7 @@ function normalizePlan(
     ...(plan.shot === undefined ? {} : { shot: plan.shot }),
     ...(plan.shotTone === undefined ? {} : { shotTone: plan.shotTone }),
     layerMode,
-    startSegmentId: start.segmentId,
+    startSegmentId: first.segmentId,
     endSegmentId: end.segmentId,
   };
 }
