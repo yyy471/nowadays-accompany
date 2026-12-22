@@ -94,6 +94,9 @@ export function chooseVisuals<T>(candidates: VisualCandidate<T>[], shot: ShotCon
 export function referenceInstructions(rows: { info: VisualInfo; subject: string }[], offset = 0) {
   const types = { person: "人物面容、发型与比例", place: "地点空间与建筑", creature: "生物体态与纹理",
     item: "物品形制与材质", faction: "组织标记与服饰语言", other: "可见特征" };
-  return rows.map(({ info, subject }, i) => "\n参考图 " + (offset + i + 1) + " 仅参考「" + subject + "」的" + types[info.kind] +
+  const labels = rows.map(({ info, subject }, i) => "\n参考图 " + (offset + i + 1) + " 仅参考「" + subject + "」的" + types[info.kind] +
     (info.version ? "（" + info.version + "）" : "") + "。画面中的动作、构图、画法和永久现状遵从本次叙述，不还原旧状态。").join("");
+  return rows.some(row => row.info.kind === "person")
+    ? labels + "\n每份人像只属于标明的一个人。不可把这个人的脸、衣着、配色、饰物或身体特征复制给其他人。不得因为参考图里另有同伴就把他们画进来。"
+    : labels;
 }

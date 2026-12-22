@@ -68,9 +68,11 @@ test("陪伴预览按全局档位附零到三图，仅附已知且匹配的条�
     assert.deepEqual(req.images, pictures.slice(0, n));
     assert.equal(req.prompt.replaceAll("\r", ""), preview.prompt);
     assert.equal(req.prompt.match(/参考图 \d/g)?.length ?? 0, n);
+    assert.equal(req.prompt.includes("每份人像只属于"), n > 0);
   }
   await sceneImageSettings.preview(roleId, { prompt, layer: "background" });
   assert.deepEqual(requests.at(-1)!.images, [pictures[2]]);
+  assert.doesNotMatch(requests.at(-1)!.prompt, /每份人像只属于/);
   fail();
   await assert.rejects(sceneImageSettings.preview(roleId, { prompt }), { code: "IMAGE_REFERENCE_REJECTED" });
   assert.equal(requests.length, 6);
@@ -101,14 +103,16 @@ test("同一个独立生图服务可用于故事。试画参考按顺序传送�
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0]!.images, ids.map(asset => stories.studioImage(asset.id).data));
   assert.match(requests[0]!.prompt, /参考图 1 .*秦青.*\r?\n参考图 2 .*主角.*\r?\n参考图 3 .*滨海站/);
+  assert.doesNotMatch(requests[0]!.prompt, /没有人像参考/);
   state = await stories.projectVisual(state.revision, { action: "permission", id: ids[0]!.id, permission: "display" }, signal);
   state = await stories.proof(state.revision, randomUUID(), signal);
   assert.equal(requests[1]!.images.length, 2);
   assert.match(requests[1]!.prompt, /参考图 1 .*主角/);
+  assert.match(requests[1]!.prompt, /仅「主角」有人像参考。.*「秦青」没有人像参考/);
   limit(0);
   await stories.proof(state.revision, randomUUID(), signal);
   assert.equal(requests[2]!.images.length, 0);
-  assert.doesNotMatch(requests[2]!.prompt, /参考图 \d/);
+  assert.doesNotMatch(requests[2]!.prompt, /参考图 \d|每份人像只属于|没有人像参考/);
   limit(3);
   const opened = stories.publish(stories.list().project.revision);
   const edited = stories.edit(opened.id, opened.revision, { kind: "fact", subject: "主角", detail: "左手永久缺失。" });

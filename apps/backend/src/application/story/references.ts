@@ -63,6 +63,21 @@ export function storyReferences({ book, current, turn, input, model, local, shot
   const references = selected.map(v => v.image);
   const attachments = selected.map(row => ({ id: row.info.id, label: row.subject }));
   let guidance = referenceInstructions(selected);
+  // 双人封面中，单人定妆容易同时影响两张脸。为没有人像资料的一方在参考说明旁重申文字依据。
+  if (input.kind === "cover" && people.length === 2 && hero) {
+    const companion = people.find(name => name !== "主角");
+    const faces = selected.filter(v => v.info.kind === "person");
+    const only = faces.length === 1 ? faces[0]?.subject : undefined;
+    const person = book.world.people.find(p => p.name === companion);
+    if (person && only && (only === "主角" || only === person.name)) {
+      const other = only === "主角" ? person.name : "主角";
+      const description = only === "主角" ? person.appearance : book.page.protagonist;
+      const appearance = description.match(/^[^\n]{1,160}[。！？]/u)?.[0];
+      guidance += "\n双人封面分开造型。左侧是主角，右侧是「" + person.name + "」。仅「" + only + "」有人像参考。"
+        + "「" + other + "」没有人像参考，只按自己的文字档案另画，面孔和服装要能一眼区分。"
+        + (appearance ? "复核档案中的外形。" + appearance + "若外形已变，服从最新现状。" : "");
+    }
+  }
   if (style && sample) {
     attachments.push({ id: sample, label: "画风参考" });
     const index = references.push(style);
