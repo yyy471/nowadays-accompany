@@ -1,5 +1,6 @@
 import type { Artwork, PaintInput, StoryHead, StoryTurn } from "./story.js";
 import { currentVolume } from "./story-state.js";
+import type { ShotPlan } from "./story-shots.js";
 import type { StoryPatch } from "./story-writing.js";
 
 export function automaticShots(head: StoryHead, turn: StoryTurn, patch: StoryPatch, firstVisit: boolean, latest?: number) {
@@ -12,12 +13,13 @@ export function automaticShots(head: StoryHead, turn: StoryTurn, patch: StoryPat
   const arrival = turn.arrival ?? begin;
   if (options.drawing === "places") return firstVisit ? [arrival] : [];
   if (options.drawing === "keyframes") {
-    if (firstVisit) return [arrival];
-    if (patch.major || (patch.keyframe && (latest === undefined || turn.sequence - latest >= 3))) return [key];
+    // 同场只占一个名额。若关键动作在抵达之前，只有重大事件优先于新地点。
+    if (firstVisit) return [usable(patch.keyframe) && (key >= arrival || patch.major) ? key : arrival];
+    if (patch.major || (usable(patch.keyframe) && (latest === undefined || turn.sequence - latest >= 3))) return [key];
     return [];
   }
   const shots = patch.shots.filter(usable).map(i => begin + i - 1);
-  return [...new Set([begin, arrival, ...shots, key])].sort((a, b) => a - b);
+  return [...new Set([begin, arrival, ...shots, ...(turn.cuts ?? []).filter(c => c.place).map(c => c.frame), key])].sort((a, b) => a - b);
 }
 
 export function dimensions(model: string, portrait: boolean, highest: boolean) {
@@ -34,10 +36,11 @@ export function departureScene(turn: StoryTurn, previous?: StoryHead): StoryTurn
 }
 
 /** 插画描述只取这一时刻可见的状态。定妆图不能冲掉新近发生的事实。 */
-export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, portraits: Artwork[], nearby: StoryTurn[] = []) {
+export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, portraits: Artwork[], nearby: StoryTurn[] = [], shot?: ShotPlan) {
   const { world, page } = head;
   const portrait = input.kind === "portrait";
   const cover = input.kind === "cover";
+  const environment = shot?.display.kind === "environment";
   const arrival = turn.arrival ?? 0;
   const first = !portrait && !cover && input.frame >= arrival ? arrival : 0;
   const start = Math.max(first, input.frame - 3);
@@ -48,6 +51,15 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const cast = world.people.filter(p => portrait ? p.name === input.name :
     turn.people.includes(p.name) || recent.some(f => f.speaker === p.name || f.text.includes(p.name)));
   const people = cast.slice(0, 8).map(p => [p.name, p.appearance.slice(0, 330), p.condition.slice(0, 220)]);
+  if (environment) {
+    return [
+      "无人环境空镜。高预算二次元动画电影，细腻材质、空间透视与自然光影。不要人物、人影、文字或界面。",
+      page.genre, turn.clock, turn.place,
+      shot.composition || "展现地点的整体环境与地标，保留下方暗部。",
+      ...world.lore.filter(a => a.title === turn.place).map(a => a.text.slice(0, 600)),
+      ...world.facts.filter(f => turn.place.includes(f.subject)).map(f => f.detail),
+    ].join("\n");
+  }
   const brief = [
     "Single integrated anime film still. Painterly, precise expressive faces, elegant tapered ink lines, rich cel shading, delicate material detail, atmospheric perspective and cinematic lighting. A carefully staged moment, grounded anatomy, natural hands and gaze.",
     "高预算半厚涂二次元动画电影质感，克制的冷暖对比和体积光。保持当地生活和服装的时代感。禁止拼贴、分屏、文字、气泡、题字、字幕、水印、界面和任何前景立绘叠加。",
@@ -64,6 +76,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
       (earlier.length > 2200 ? earlier.slice(0, 1300) + "…" + earlier.slice(-900) : earlier),
     !portrait && world.visual && "以美术笔记校对主角、道具的颜色、结构和损伤，保留已经明确的细节 " + world.visual.slice(0, 1400),
     !portrait && "当前分镜 " + JSON.stringify(recent).slice(-1800),
+    shot?.composition && "本镜的构图与动作，以分镜当时已发生的事实为准 " + shot.composition,
     input.direction && "画面调整意图 " + input.direction.slice(0, 800),
     portraits.length > 0 && "按顺序附有以下人物的定妆参考图。保留可见五官、发型、轮廓与服饰，按现状更正动作。参考图只影响角色一致性 " + portraits.map(p => p.name).join("、"),
     "以下现状优先于一切旧印象与调整要求。严格遵守伤势、身体缺失、衣物、地点与持物限制。不可自行修复、加回肢体或展示不可能的动作。避免血腥特写，必要时换构图。" + JSON.stringify(world.facts),

@@ -1,4 +1,5 @@
 import test from "node:test";
+import Database from "better-sqlite3";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
@@ -70,4 +71,33 @@ test("双库中断恢复、重复开演与损坏隔离，删除只影响一部",
   library.recover();
   assert.equal(existsSync(path.join(root, "stories", a)), false);
   assert.equal(library.list().length, 0);
+});
+
+test("故事库 V1 升级保留原图，场景期限重开后仍生效，复制为封面不继承动作", t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "nd-story-illustration-"));
+  const app = new AppStore(path.join(root, "app.sqlite"));
+  const library = new StoryLibrary(app.db, root);
+  t.after(() => { library.close(); app.close(); rmSync(root, { force: true, recursive: true }); });
+  const draft = demoProject();
+  library.saveProject(0, draft);
+  const id = library.publish(1, draft.plan!, draft.options, now);
+  const item = { id: randomUUID(), turnId: library.get(id).latest().id, kind: "scene" as const, frame: 0,
+    selected: false, name: "", created: now, volume: 1 };
+  const image = { media: "image/png", data: Buffer.from("old") };
+  library.get(id).insertImage(item, image);
+  library.close();
+  const legacy = new Database(path.join(root, "stories", id, "business.sqlite"));
+  try { legacy.exec("ALTER TABLE artwork DROP COLUMN display; PRAGMA user_version=1"); }
+  finally { legacy.close(); }
+  const book = library.get(id);
+  assert.deepEqual(book.image(item.id), image);
+  assert.equal(book.artwork()[0]!.display, undefined);
+  const next = { ...item, frame: 1, id: randomUUID(), display: { kind: "moment" as const, through: 1 } };
+  book.insertImage(next, image);
+  const cover = book.asCover(next);
+  library.close();
+  const art = library.get(id).artwork();
+  assert.deepEqual(art.find(a => a.id === next.id)?.display, next.display);
+  assert.equal(art.find(a => a.id === cover)?.display, undefined);
+  assert.deepEqual(library.get(id).image(cover), image);
 });

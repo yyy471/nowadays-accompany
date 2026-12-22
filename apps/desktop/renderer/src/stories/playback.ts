@@ -1,3 +1,4 @@
+import { stageTimeline } from '../../../../backend/src/domain/story-stage';
 import { artPath, type Artwork, type Bookmark, type StoryCard, type StoryDetail, type StoryFrame, type TurnInput } from './story-api';
 import type { Book, Frame, Shelf } from './story';
 
@@ -32,6 +33,7 @@ export function anchor(book: Book, end: number): Anchor {
 /** 整卷正文和词条只随正式内容更新。预览接管时只改副本，失败后仍能恢复原文。 */
 export function readingCopy(turns: StoryDetail['turns'], world: StoryDetail['world']) {
   return {
+    timeline: stageTimeline(turns),
     frames: turns.flatMap(t => t.frames.map((f, frame) => ({ ...f, turnId: t.id, frame }))),
     people: world.people.map(p => p.name),
     terms: [world.place, ...world.lore.map(entry => entry.title)].filter(Boolean),
@@ -55,29 +57,39 @@ function flatten(story: StoryDetail, saved: Frame[], pending?: Pending): Frame[]
   return frames.concat(pending.frames.map((f, frame) => ({ ...f, turnId: input.requestId, frame })));
 }
 
-export function visibleArt(story: StoryDetail, turnId: string, frame: number): Artwork | undefined {
-  const turn = story.turns.find(t => t.id === turnId);
+export function visibleArt(story: StoryDetail, turnId: string, frame: number,
+  timeline = stageTimeline(story.turns), pending?: Pending): Artwork | undefined {
+  const { turns, artwork, retired } = story;
+  const last = turns.at(-1);
+  if (!last) return;
+  const current = turns.find(t => t.id === turnId);
+  // 流式正文尚无新场记。改写或中途接管只从保留的原文取景，已过的动作不跟随直播。
+  const cut = !current && pending?.input.anchor;
+  const target = current ?? (pending?.input.kind === 'rewrite' ? turns.at(-2) : last);
+  if (!target) return;
+  const line = current ? frame : cut ? cut.frame : target.frames.length - 1;
+  const floor = !current || current === last ? story.validFrom : current.imageFrom ?? 1;
   const volume = story.volumes.at(-1)!;
-  const floor = !turn || turn.id === story.turns.at(-1)!.id ? story.validFrom : turn.imageFrom ?? 1;
-  const order = new Map(story.turns.map(t => [t.id, t.sequence]));
-  const locations = new Map(story.turns.map((t, i) => [t.id, { turn: t, previous: story.turns[i - 1] }]));
-  function location(id: string, index: number) {
-    const source = locations.get(id);
-    if (!source) return undefined;
-    const { turn: reading, previous } = source;
-    return index < (reading.arrival ?? 0) ? previous?.place : reading.place;
+  const order = new Map(turns.map(t => [t.id, t.sequence]));
+  const sequence = (art: Artwork) => order.get(art.turnId) ?? art.sequence ?? -1;
+  const eligible = (art: Artwork) =>
+    art.volume === volume.number && !retired?.includes(art.id) && sequence(art) >= floor;
+  const candidates = artwork.filter(a => a.kind === 'scene' && eligible(a) &&
+    (current || a.display?.kind !== 'moment') && !(cut && a.turnId === cut.turnId && a.frame === line &&
+      cut.offset < target.frames[line].text.length));
+  candidates.sort((a, b) => sequence(b) - sequence(a) || b.frame - a.frame);
+  let environment: Artwork | undefined;
+  for (const art of candidates) {
+    if (!timeline.valid(art, target, line)) continue;
+    if (art.display?.kind !== 'environment' || (art.turnId === target.id && art.frame === line)) return art;
+    environment ??= art;
   }
-  const here = location(turnId, frame) ?? story.turns.at(-1)?.place;
-  const valid = (art: Artwork) => {
-    if (art.volume !== volume.number || story.retired?.includes(art.id)) return false;
-    const there = location(art.turnId, art.frame);
-    if (art.kind === 'scene' && there && here && there !== here) return false;
-    const seq = order.get(art.turnId) ?? art.sequence ?? -1;
-    return seq >= floor && (!turn || seq < turn.sequence || (seq === turn.sequence && art.frame <= frame));
-  };
-  const scenes = story.artwork.filter(a => a.kind === 'scene' && valid(a));
-  scenes.sort((a, b) => (order.get(a.turnId)! - order.get(b.turnId)!) || (a.frame - b.frame));
-  return scenes.at(-1) ?? story.artwork.find(a => a.id === volume.cover && valid(a));
+  if (environment || !current) return environment;
+  // 开卷首帧及新卷尚未抵达时的过渡。封面不能在正文或空镜退场后反复出现。
+  if (frame !== 0) return;
+  return artwork.find(a => a.kind === 'cover' && a.id === volume.cover && eligible(a) &&
+    ((current === turns[0] && a.turnId === current.id && a.frame === 0) ||
+      (!order.has(a.turnId) && sequence(a) < current.sequence && frame < (current.arrival ?? 0))));
 }
 
 export function playback(story: StoryDetail, progress: Bookmark, pending?: Pending,
@@ -88,7 +100,7 @@ export function playback(story: StoryDetail, progress: Bookmark, pending?: Pendi
   const current = frames[index];
   const volume = story.volumes.at(-1)!;
   const { world } = story;
-  const art = visibleArt(story, current.turnId!, current.frame!);
+  const art = visibleArt(story, current.turnId!, current.frame!, saved.timeline, pending);
   const { people, terms } = saved;
   const person = world.people.find(p => p.present);
   return {

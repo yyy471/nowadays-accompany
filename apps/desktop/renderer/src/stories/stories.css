@@ -264,6 +264,8 @@
   pointer-events: none;
 }
 .story-reader .story-art { z-index: -1; }
+.story-reader[data-rest="true"] .story-art { opacity: .32; }
+.story-reader[data-rest="true"] { background: linear-gradient(145deg, var(--ink), color-mix(in srgb, var(--ink) 82%, var(--gold))); }
 .story-reader[data-hidden="true"]::before { opacity: 0; }
 .story-app .story-opening {
   display: grid;

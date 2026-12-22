@@ -7,9 +7,9 @@ import { demoProject } from "../fixtures/story-fixture.js";
 import type { PaintTask } from "../../src/application/story/painter.js";
 import type { PaintInput, StoryOptions } from "../../src/domain/story.js";
 
-function setup(t: TestContext, options: Partial<StoryOptions> = {}, draw?: (task: PaintTask) => Promise<void>) {
+function setup(t: TestContext, options: Partial<StoryOptions> = {}, draw?: (task: PaintTask) => Promise<void>, model?: ScriptedChatModel) {
   const images: PaintTask[] = [];
-  const writer = new ScriptedChatModel([[
+  const writer = model ?? new ScriptedChatModel([[
     { type: "text_delta", text: '【旁白】旧桥断了。\n【秦青】“走吧。”\n【旁白】我们到了山脚。\n@@\n' +
       '{"beat":"到山脚","place":"山脚","arrival":3,"facts":[{"subject":"旧桥","detail":"损毁"}],"shots":[1,2,3,48],"keyframe":2,"major":true}' },
     { type: "completed", stopReason: "stop" },
@@ -207,4 +207,80 @@ test("手改永久事实后撤回一轮，修正仍在且新时间线不复用�
   assert.ok(restored.retired?.includes(earlier.requestId));
   const next = paint();
   assert.equal((await done()).artwork[0]!.id, next.requestId);
+});
+
+function answer(text: string) {
+  return [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }] as const;
+}
+const handoff = "【旁白】列车开进东站。\n【旁白】秦青递给我一把铜钥匙。\n【旁白】我把钥匙装好。\n@@\n" +
+  '{"beat":"递钥匙","place":"东站","arrival":1,"keyframe":2,"major":true,"present":["秦青"],"shots":[2]}';
+const composition = '{"shots":[{"line":1,"kind":"environment","composition":"站台与车灯"},{"line":2,"kind":"moment","through":2,"subjects":["秦青"],"composition":"交接时站台仍清晰可见"}]}';
+
+test("初到与交接同轮，关键帧只画交接，电影档一起规划，空镜无人物资料", async t => {
+  for (const drawing of ["keyframes", "cinema", "places"] as const) {
+    const writer = new ScriptedChatModel([[...answer(handoff)], [...answer(composition)]]);
+    const { images, advance, done } = setup(t, { drawing }, undefined, writer);
+    await done();
+    await advance();
+    const story = await done();
+    const scenes = story.artwork.filter(a => a.kind === "scene");
+    assert.deepEqual(scenes.map(a => a.frame), drawing === "cinema" ? [0, 1] : drawing === "places" ? [0] : [1]);
+    assert.equal(writer.requests.length, 2);
+    assert.match(writer.requests[1]!.system, /画面导演/);
+    assert.equal(story.costs.requests, images.length + 2);
+    assert.equal(story.costs.automatic, images.length, "文字规划不占本卷图片额度");
+    if (drawing !== "keyframes") {
+      assert.equal(scenes[0]!.display?.kind, "environment");
+      const env = images[drawing === "places" ? 0 : 1]!;
+      assert.deepEqual(env.references, []);
+      assert.match(env.prompt, /站台与车灯/);
+      assert.doesNotMatch(env.prompt, /秦青|阿黎|钥匙|红色大衣/);
+    }
+    if (drawing !== "places") {
+      assert.deepEqual(scenes.at(-1)!.display, { kind: "moment", through: 1, subjects: ["秦青"] });
+      assert.match(images.at(-1)!.prompt, /交接时站台仍清晰可见/);
+      assert.doesNotMatch(images.at(-1)!.prompt, /装好/);
+    }
+  }
+});
+
+test("快读时撤掉未派发的普通旧图，手动与重要镜头保留，队列让出自动名额", async t => {
+  const gate = deferred<void>();
+  const writer = new ScriptedChatModel([
+    [...answer(handoff.replace('"major":true', '"major":false'))],
+    [...answer("【旁白】桥上炸起一道光。\n@@\n" + '{"beat":"闪光","keyframe":1,"major":true}')],
+    [...answer('{"shots":[{"line":1,"kind":"tableau","composition":"桥面被照亮"}]}')],
+  ]);
+  const { done, images, paint, advance, detail } = setup(t, { drawing: "keyframes", imageLimit: 2 }, () => gate.promise, writer);
+  await tick();
+  await advance();
+  const old = detail().turns[1]!;
+  assert.equal(detail().painting, 2);
+  paint({ turnId: old.id, frame: 2, direction: "手动保留" });
+  await advance();
+  assert.equal(detail().painting, 3);
+  gate.resolve();
+  const final = await done();
+  assert.equal(writer.requests.length, 3);
+  assert.equal(final.costs.automatic, 2);
+  assert.equal(images.length, 3);
+  assert.match(images[1]!.prompt, /手动保留/);
+  assert.match(images[2]!.prompt, /桥面被照亮/);
+  assert.equal(final.artwork.at(-1)?.display?.kind, "tableau");
+  assert.equal(final.artwork.some(a => a.turnId === old.id && a.frame === 1), false);
+});
+
+test("规划异常只按原镜头绘制一次，零额度不发起规划", async t => {
+  for (const imageLimit of [0, 1]) {
+    const writer = new ScriptedChatModel([[...answer(handoff)], [...answer("未返回可用镜头")]]);
+    const { done, advance, images } = setup(t, { drawing: "places", imageLimit }, undefined, writer);
+    await advance();
+    const final = await done();
+    assert.equal(writer.requests.length, imageLimit + 1);
+    assert.equal(images.length, imageLimit);
+    if (imageLimit) {
+      assert.match(final.imageError!, /规划不可用/);
+      assert.match(images[0]!.prompt, /无人环境空镜/);
+    }
+  }
 });

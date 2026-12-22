@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, ControlButton, Icon, Textarea, useMotionPolicy, type IconName } from '../ui';
-import { artCover, fallbackArt, imageOf, localArt } from './art';
+import { artCover, fallbackArt, imageOf, readingFallback } from './art';
 import { anchor } from './playback';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
@@ -52,7 +52,7 @@ interface ReaderProps {
 }
 
 function Backdrop({ src, book }: { src: string; book: Book }) {
-  const recover = (image: HTMLImageElement) => fallbackArt(image, localArt(book.motif, book.id, book.volumeNumber));
+  const recover = (image: HTMLImageElement) => fallbackArt(image, readingFallback(book));
   const [shown, setShown] = useState(src);
   return <>
     <img className="story-art" src={shown} alt="" onError={e => recover(e.currentTarget)} />
@@ -229,8 +229,8 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }
 
   return <main className="story-stage story-reader" data-novel={book.novel && !hidden}
-    data-hidden={hidden} data-compose={compose} aria-label={book.title}>
-    <Backdrop src={art} book={book} key={session?.story.validFrom} />
+    data-hidden={hidden} data-compose={compose} data-rest={!!session && !opening && !book.picture} aria-label={book.title}>
+    <Backdrop src={art} book={book} key={session && !opening && !book.picture ? 'rest' : session?.story.validFrom} />
     <div ref={probe} className="story-body story-probe" data-speaker={!!speaker} aria-hidden="true" />
     {opening ? <ControlButton className="story-opening" onClick={begin} aria-label="进入正文">
       <strong>{book.title}</strong><span>{book.volume}　{book.scene}</span>

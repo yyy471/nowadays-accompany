@@ -93,6 +93,18 @@ export interface StoryVolume {
   motif?: TitlePage["motif"];
   cover: string | null;
 }
+/** 画面记录只影响演出，不写回人物状态。分镜下标均从零开始。 */
+export interface StageCut {
+  frame: number;
+  place?: string;
+  people?: string[];
+  environment?: boolean;
+}
+export interface ShotDisplay {
+  kind: "environment" | "tableau" | "moment";
+  through?: number;
+  subjects?: string[];
+}
 export interface StoryTurn {
   id: string;
   volume: number;
@@ -101,6 +113,7 @@ export interface StoryTurn {
   imageFrom?: number;
   /** 当前轮真正换景的首个分镜（含玩家原文，零起算）。 */
   arrival?: number;
+  cuts?: StageCut[];
   frames: StoryFrame[];
   action: string;
   summary: string;
@@ -115,6 +128,7 @@ export type ArtworkKind = "scene" | "cover" | "portrait";
 export interface Artwork {
   id: string;
   kind: ArtworkKind;
+  display?: ShotDisplay;
   sequence?: number;
   volume: number;
   turnId: string;
@@ -137,7 +151,7 @@ export interface LibraryData {
   project: { revision: number; draft: StoryProject | null };
   models: Array<{ name: string; resourceId: string; modelName: string; protocol: string }>;
 }
-export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "scene" | "portrait" | "cover";
+export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "scene" | "portrait" | "cover";
 export interface StoryCosts {
   requests: number;
   images: number;

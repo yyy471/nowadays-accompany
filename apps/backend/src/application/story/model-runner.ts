@@ -94,7 +94,7 @@ export class StoryModels {
     if (writer.maxInput && task.system.length + task.user.length > writer.maxInput) {
       throw new AppError(409, "STORY_CONTEXT_FULL", "核心设定与近期经历超出当前模型容量，请精简设定或更换长上下文模型。");
     }
-    const direct = task.purpose === "director";
+    const direct = task.purpose === "director" || task.purpose === "visual-plan";
     const signal = AbortSignal.any([task.signal, AbortSignal.timeout(direct ? 30000 : 155000)]);
     return this.run(task, async report => {
       let text = "";

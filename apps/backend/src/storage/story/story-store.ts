@@ -15,7 +15,7 @@ CREATE TABLE turns(sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, volume
 CREATE INDEX turns_in_volume ON turns(volume, sequence);
 CREATE TABLE artwork(id TEXT PRIMARY KEY, kind TEXT NOT NULL, volume INTEGER NOT NULL,
   turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE, frame INTEGER NOT NULL, name TEXT NOT NULL,
-  selected INTEGER NOT NULL, created TEXT NOT NULL, media TEXT NOT NULL, bytes BLOB NOT NULL);
+  selected INTEGER NOT NULL, created TEXT NOT NULL, media TEXT NOT NULL, bytes BLOB NOT NULL, display TEXT CHECK(json_valid(display) OR display IS NULL));
 CREATE INDEX artwork_source ON artwork(turn_id,frame);
 `;
 const EXECUTION = `
@@ -41,11 +41,13 @@ export class StoryStore {
   private readonly db: Database.Database;
   private readonly execution: Database.Database;
   constructor(directory: string, create: boolean) {
-    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 1, BUSINESS, {},
+    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 2, BUSINESS, {
+      1: db => db.exec("ALTER TABLE artwork ADD COLUMN display TEXT CHECK(json_valid(display) OR display IS NULL)"),
+    },
       ["book", "turns", "artwork"], [], [
         { table: "book", columns: ["state", "progress", "revision"] },
         { table: "turns", columns: ["id", "header", "content", "previous"] },
-        { table: "artwork", columns: ["id", "turn_id", "bytes"] },
+        { table: "artwork", columns: ["id", "turn_id", "bytes", "display"] },
       ], { create }).db;
     try {
       this.execution = openVersionedDatabase(path.join(directory, "execution.sqlite"), 1, EXECUTION, {},
@@ -134,10 +136,10 @@ export class StoryStore {
   }
 
   artwork(): Artwork[] {
-    return this.db.prepare(`SELECT a.id,a.kind,a.volume,a.turn_id AS turnId,a.frame,a.name,a.selected,a.created,t.sequence
+    return this.db.prepare(`SELECT a.id,a.kind,a.volume,a.turn_id AS turnId,a.frame,a.name,a.selected,a.created,a.display,t.sequence
       FROM artwork a JOIN turns t ON t.id=a.turn_id ORDER BY a.rowid`).all().map(row => {
-      const item = row as Artwork;
-      return { ...item, selected: Boolean(item.selected) };
+      const { display, ...item } = row as Omit<Artwork, "display"> & { display: string | null };
+      return { ...item, selected: Boolean(item.selected), ...(display && { display: JSON.parse(display) }) };
     });
   }
   image(id: string): StoryImage | null {
@@ -147,13 +149,13 @@ export class StoryStore {
     if (item.kind === "scene") {
       this.db.prepare("DELETE FROM artwork WHERE kind='scene' AND turn_id=? AND frame=?").run(item.turnId, item.frame);
     }
-    this.db.prepare("INSERT INTO artwork VALUES(?,?,?,?,?,?,?,?,?,?)").run(item.id, item.kind, item.volume, item.turnId,
-      item.frame, item.name, Number(item.selected), item.created, image.media, image.data);
+    this.db.prepare("INSERT INTO artwork VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(item.id, item.kind, item.volume, item.turnId,
+      item.frame, item.name, Number(item.selected), item.created, image.media, image.data, item.display ? JSON.stringify(item.display) : null);
   }
   asCover(item: Artwork): string {
     if (item.kind === "cover") return item.id;
     const id = randomUUID();
-    this.db.prepare(`INSERT INTO artwork SELECT ?, 'cover', volume, turn_id, frame, name, 0, created, media, bytes
+    this.db.prepare(`INSERT INTO artwork SELECT ?, 'cover', volume, turn_id, frame, name, 0, created, media, bytes, NULL
       FROM artwork WHERE id=?`).run(id, item.id);
     return id;
   }

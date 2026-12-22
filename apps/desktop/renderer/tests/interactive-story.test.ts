@@ -163,3 +163,64 @@ test('到达的首个分镜前仍在原场景，之后不能沿用异地旧图�
   story.validFrom = 2;
   assert.equal(visibleArt(story, '2', 0), undefined);
 });
+
+function station() {
+  const story = novel();
+  story.validFrom = 1;
+  story.turns = Array.from({ length: 22 }, (_, i) => ({
+    ...story.turns[1], id: String(i + 1), sequence: i + 1, imageFrom: 1,
+    people: ['秦青', '林岚'], place: '东站', clock: '夜',
+  }));
+  const shot = (id: string, turnId: string, frame: number, display: Artwork['display']): Artwork =>
+    ({ id, turnId, frame, display, name: '', selected: false, created: '', volume: 1, kind: 'scene' });
+  story.artwork = [shot('empty', '1', 0, { kind: 'environment' }),
+    shot('waiting', '1', 1, { kind: 'tableau', subjects: ['秦青'] })];
+  return { story, shot };
+}
+
+test('同地长谈可跨二十轮。交接提前到不剧透、迟到不闪回，动作结束后仍可回看', () => {
+  const { story, shot } = station();
+  const moment = shot('handoff', '21', 1, { kind: 'moment', through: 1 });
+  assert.equal(visibleArt(story, '22', 0)?.id, 'waiting');
+  story.artwork.push(moment);
+  assert.equal(visibleArt(story, '21', 0)?.id, 'waiting');
+  assert.equal(visibleArt(story, '21', 1)?.id, 'handoff');
+  assert.equal(visibleArt(story, '22', 0)?.id, 'waiting');
+  assert.equal(visibleArt(story, '21', 1)?.id, 'handoff');
+  story.turns[21].cuts = [{ frame: 1 }];
+  assert.equal(visibleArt(story, '22', 1)?.id, 'empty');
+});
+
+test('镜外配角离开无需换图，画中人离开又回来不恢复旧动作，环境显著变化后空镜失效', () => {
+  const { story } = station();
+  story.turns[3].cuts = [{ frame: 1, people: ['秦青'] }];
+  story.turns[4].cuts = [{ frame: 1, people: ['林岚'] }];
+  assert.equal(visibleArt(story, '4', 1)?.id, 'waiting');
+  assert.equal(visibleArt(story, '5', 0)?.id, 'waiting');
+  assert.equal(visibleArt(story, '5', 1)?.id, 'empty');
+  assert.equal(visibleArt(story, '6', 1)?.id, 'empty');
+  story.turns[6].clock = '清晨';
+  story.turns[6].cuts = [{ frame: 1, environment: true }];
+  assert.equal(visibleArt(story, '7', 0)?.id, 'empty');
+  assert.equal(visibleArt(story, '7', 1), undefined);
+  assert.equal(visibleArt(story, '8', 0), undefined);
+});
+
+test('离开重访仅复用空镜，未到不切场，流式改写不能显示被弃用的动作或卷封', () => {
+  const { story, shot } = station();
+  story.turns[1].arrival = 1;
+  story.turns[1].place = '书店';
+  assert.equal(visibleArt(story, '2', 0)?.id, 'waiting');
+  assert.equal(visibleArt(story, '2', 1), undefined);
+  assert.equal(visibleArt(story, '3', 0)?.id, 'empty');
+  story.artwork = [{ ...shot('cover', '1', 0, undefined), kind: 'cover' },
+    shot('old', '22', 0, { kind: 'moment' })];
+  assert.equal(visibleArt(story, '1', 1), undefined);
+  assert.equal(visibleArt(story, '5', 1), undefined);
+  assert.equal(visibleArt(story, '22', 0)?.id, 'old');
+  assert.equal(visibleArt(story, 'new', 0), undefined);
+  assert.equal(playback(story, { ...story.progress, turnId: 'new' }, {
+    input: { requestId: 'new', revision: 3, kind: 'rewrite', text: '' },
+    since: 1, frames: [{ text: '重新出发。', speaker: '' }],
+  }).picture, undefined);
+});

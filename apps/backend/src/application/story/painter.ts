@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
+import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
+import { stageTimeline } from "../../domain/story-stage.js";
 import { currentVolume } from "../../domain/story-state.js";
 import { automaticShots, departureScene, dimensions, imageBrief } from "../../domain/story-art.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -20,7 +22,16 @@ export interface PaintTask {
   usage: (input: number, output: number, estimate?: number) => void;
 }
 export type StoryImageGenerator = (task: PaintTask) => Promise<StoryImage>;
+interface Batch {
+  frames: number[];
+  original: StoryTurn;
+  places: boolean;
+  event: boolean;
+  plans?: Map<number, ShotPlan>;
+}
 interface Job {
+  batch?: Batch;
+  priority: "manual" | "important" | "ordinary";
   input: PaintInput;
   book: StoryHead;
   turn: StoryTurn;
@@ -60,15 +71,26 @@ export class StoryPainter {
 
   scenes(id: string, { turn, patch, firstVisit }: Publication) {
     this.automatic(id, (store, head) => {
-      const prior = store.artwork().reverse().find(a => a.volume === turn.volume && a.kind !== "portrait");
+      // 后续同场闲谈依然需要建场图。已过期的普通动作图和已换景的旧图让出名额。
+      for (const job of this.jobs.get(id) ?? []) {
+        if (job.priority !== "ordinary" || job.dispatched || job.turn.id === turn.id) continue;
+        const obsolete = job.volume !== turn.volume || job.turn.sequence < head.validFrom ||
+          job.turn.place !== turn.place || !store.turn(job.turn.id) || job.batch?.event ||
+          turn.cuts?.some(c => c.environment || c.place || c.people);
+        if (obsolete) job.controller.abort();
+      }
+      const prior = store.artwork().reverse().find(a => a.volume === turn.volume && a.kind === "scene");
       const published = prior && store.turn(prior.turnId)?.sequence;
       const last = (this.jobs.get(id) ?? []).reduce((latest, job) => {
-        if (job.volume !== turn.volume || job.input.kind === "portrait" || job.controller.signal.aborted) return latest;
+        if (job.volume !== turn.volume || job.input.kind !== "scene" || job.controller.signal.aborted) return latest;
         return Math.max(latest, job.turn.sequence);
       }, published ?? 0) || undefined;
+      const batch: Batch = { original: turn, places: head.options.drawing === "places", frames: [],
+        event: patch.keyframe > 0 || patch.major };
       for (const frame of automaticShots(head, turn, patch, firstVisit, last)) {
         this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "scene",
-          turnId: turn.id, frame, name: "", direction: "" }, true);
+          turnId: turn.id, frame, name: "", direction: "" }, true, batch,
+          patch.major || head.options.drawing === "cinema" || batch.places);
       }
     });
   }
@@ -83,7 +105,7 @@ export class StoryPainter {
     } catch (error) { this.errors.set(id, storyFailure(error).message); }
   }
 
-  enqueue(id: string, input: PaintInput, automatic = false) {
+  enqueue(id: string, input: PaintInput, automatic = false, batch?: Batch, important = false) {
     if (this.closed || this.removed.has(id)) throw revisionConflict();
     const store = this.library.get(id);
     const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
@@ -118,10 +140,24 @@ export class StoryPainter {
     const historical = input.kind === "scene" && turn.id !== store.latest().id;
     const book = historical ? store.atTurn(turn.sequence) : head;
     store.start(input.requestId, "paint", fingerprint, this.now().toISOString());
-    const scene = input.kind === "scene" && input.frame < (turn.arrival ?? 0)
-      ? departureScene(turn, store.previous(turn.id)?.head) : turn;
-    queue.push({ input, book, turn: scene, volume, automatic, model: options.painter, historical,
-      slot, dispatched: false, controller: new AbortController() });
+    let scene = turn;
+    if (input.kind === "scene") {
+      const before = departureScene(turn, store.previous(turn.id)?.head);
+      if (input.frame < (turn.arrival ?? 0)) scene = before;
+      if (turn.cuts?.length) {
+        const previous = { ...before, id: "", sequence: turn.sequence - 1, cuts: [], arrival: 0 };
+        const at = stageTimeline([previous, turn]).at(turn.id, input.frame);
+        if (at) scene = { ...scene, people: at.people, place: at.place, clock: at.clock };
+      }
+    }
+    const priority = !automatic ? "manual" : important || !batch ? "important" : "ordinary";
+    const job: Job = { input, book, turn: scene, volume, automatic, model: options.painter, historical,
+      slot, dispatched: false, controller: new AbortController(), priority, ...(batch && { batch }) };
+    batch?.frames.push(input.frame);
+    // 正在处理的队首保持不动。其余按手动、重要、普通排队，同一组电影镜头保留原顺序。
+    const rank = { manual: 0, important: 1, ordinary: 2 };
+    const next = queue.findIndex((j, i) => i > 0 && rank[j.priority] > rank[priority]);
+    queue.splice(next < 0 ? queue.length : next, 0, job);
     this.errors.delete(id);
     this.jobs.set(id, queue);
     if (!this.running.has(id)) this.launch(id, store, queue);
@@ -161,6 +197,29 @@ export class StoryPainter {
     }
   }
 
+  private async plan(job: Job, signal: AbortSignal): Promise<ShotPlan | undefined> {
+    const { book, batch, input, volume } = job;
+    if (input.kind !== "scene") return;
+    const fallback: ShotPlan = { display: batch?.places
+      ? { kind: "environment" } : batch && !batch.event && book.options.drawing === "keyframes"
+        ? { kind: "tableau" } : { kind: "moment", through: input.frame }, composition: "" };
+    if (!batch) return fallback;
+    const model = book.options.writer;
+    if (!batch.plans && model) {
+      // 同一部书串行消费，首个获准发出的镜头负责规划。格式异常时保留已定分镜，不二次请求。
+      batch.plans = new Map();
+      try {
+        const text = await this.models.text({ owner: book.id, volume, model, purpose: "visual-plan", signal,
+          ...shotPrompt(book, batch.original, batch.frames, batch.places) });
+        batch.plans = parseShots(text, batch.frames, batch.original, batch.places);
+      } catch {
+        signal.throwIfAborted();
+        this.errors.set(book.id, "画面规划不可用，本组按原分镜绘制。");
+      }
+    }
+    return batch.plans?.get(input.frame) ?? fallback;
+  }
+
   private async draw(store: StoryStore, job: Job) {
     const { turn, book, input, volume, historical, model, automatic, controller } = job;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240000)]);
@@ -170,20 +229,28 @@ export class StoryPainter {
       const state = store.read().manuscript.head;
       if (!current || current.frames[input.frame]?.text !== turn.frames[input.frame]!.text) return false;
       // 发出后才发生的变化只阻止旧图复用到现在。旧场景和封面留在画册，定妆候选失效。
-      if (!historical && turn.sequence < state.validFrom && !(received && input.kind !== "portrait")) return false;
+      if (!historical && turn.sequence < state.validFrom &&
+        !(received && input.kind !== "portrait") && !(input.kind === "scene" && job.priority !== "ordinary")) return false;
       if (input.kind === "cover" && (currentVolume(state).number !== volume || currentVolume(state).cover !== currentVolume(book).cover)) return false;
       return true;
     };
     if (!valid()) return false;
-    const high = store.read().manuscript.head.options.drawing === "cinema" && input.kind !== "portrait";
-    const refs = /^gpt-image-/i.test(model.modelName) ? store.artwork().filter(a => {
+    const shot = await this.plan(job, signal);
+    if (!valid()) return false;
+    const high = book.options.drawing === "cinema" && input.kind !== "portrait";
+    if (shot?.display.subjects) {
+      const visible = shot.display.subjects.filter(name => turn.people.includes(name));
+      if (visible.length) shot.display.subjects = visible;
+      else delete shot.display.subjects;
+    }
+    const refs = shot?.display.kind !== "environment" && /^gpt-image-/i.test(model.modelName) ? store.artwork().filter(a => {
       if (a.kind !== "portrait" || book.retired?.includes(a.id)) return false;
       const seq = store.turn(a.turnId)?.sequence;
       if (!seq || seq > turn.sequence || seq < book.validFrom) return false;
       if (input.kind === "portrait") return input.base ? input.base === a.id : a.selected && a.name === input.name;
-      return a.selected && turn.people.includes(a.name);
+      return a.selected && (shot?.display.subjects ?? turn.people).includes(a.name);
     }).slice(-2) : [];
-    const prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6));
+    const prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6), shot);
     const references = refs.map(a => store.image(a.id)!).filter(Boolean);
     const size = dimensions(model.modelName, input.kind === "portrait", high);
     job.dispatched = true;
@@ -202,7 +269,7 @@ export class StoryPainter {
     });
     if (!valid(true)) return false;
     const item: Artwork = { id: input.requestId, kind: input.kind, turnId: turn.id, frame: input.frame,
-      volume, name: input.name, selected: false, created: this.now().toISOString() };
+      volume, name: input.name, selected: false, created: this.now().toISOString(), ...(shot && { display: shot.display }) };
     return store.publishImage(item, image, state => {
       if (turn.sequence < state.head.validFrom) return false;
       currentVolume(state.head).cover = item.id;

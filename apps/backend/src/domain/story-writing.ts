@@ -116,6 +116,13 @@ const storyPatch = z.object({
   facts: z.array(consequence).max(60).default([]),
   backstage: context, memory: context,
   arrival: z.number().int().min(0).optional(),
+  // 演出标注是可选增强。即使模型填错，也不能阻止正文和现场落库。
+  cuts: z.array(z.object({
+    line: z.number().int().positive(),
+    place: z.string().trim().min(1).max(160).optional(),
+    people: z.array(z.string().trim().min(1).max(160)).max(100).optional(),
+    environment: z.boolean().optional(),
+  })).max(60).catch([]).optional(),
   shots: z.array(z.number().int().min(1)).max(40).default([]),
   keyframe: z.number().int().min(0).default(0),
   major: z.boolean().default(false),

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
+import { stageCuts } from "../../domain/story-stage.js";
 import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
@@ -72,6 +73,7 @@ function sourceFor(store: StoryStore, request: TurnInput): ReadingSource {
   if (!prior) world.summary = summary;
   const cut: StoryTurn = { ...before, frames, summary, focus: world.focus, place: world.place,
     clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name) };
+  if (cut.cuts) cut.cuts = cut.cuts.filter(c => c.frame < frames.length);
   if (cut.arrival !== undefined && cut.arrival >= frames.length) delete cut.arrival;
   return { ...base, book, recent: [...recent.slice(0, -1), cut], cut };
 }
@@ -226,6 +228,8 @@ export class StoryNarrator {
       place: world.place, clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name),
       created: this.now().toISOString(),
     };
+    const cuts = stageCuts(patch, turn);
+    if (cuts.length) turn.cuts = cuts;
     store.mutate(request.revision, edition => {
       if (source.rewrite) store.removeTurn(source.before.id);
       if (source.cut) store.truncate(source.cut);

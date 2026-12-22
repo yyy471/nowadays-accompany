@@ -115,6 +115,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     c.awaiting ? "玩家正在回应重大抉择。可另提方案、追问或拒绝。只承接已表明的决定，不准把试探当成同意。" : "",
     action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
     writerProtocol,
+    options.painter ? '场记可另给 cuts 数组，只有新画面已出现才记。每项如 {"line":3,"place":"抵达地点","people":["当时在场者"],"environment":true}。line 从本次你写的第 1 行起算。只填发生变化的字段。每次实际抵达写 place，人员进出写当时全体在场者（主角除外），同地可见昼夜、天气、环境显著变化写 environment=true。起身、分开等使旧姿态不再成立时只填 line。闲聊、提及地点或打算出门不切场。初抵即有重要动作时优先将 keyframe 定在能同时表现两者的行。' : "",
     options.drawing === "cinema" && options.painter
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");

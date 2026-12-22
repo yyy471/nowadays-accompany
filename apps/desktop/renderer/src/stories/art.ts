@@ -1,3 +1,4 @@
+import neutral from '../assets/scene-backgrounds/neutral.webp';
 import tide from './tide.svg?raw';
 import sky from './sky.svg?raw';
 import eclipse from './eclipse.svg?raw';
@@ -30,9 +31,14 @@ export function fallbackArt(image: HTMLImageElement, local: string) {
   if (image.getAttribute('src') !== local) image.src = local;
 }
 
+export function readingFallback(book: Book) {
+  return book.artOnly && book.frames.length ? neutral : localArt(book.motif, book.id, book.volumeNumber);
+}
+
 export function imageOf(book: Book, shelf: Shelf) {
-  return book.picture || (book.artOnly ? undefined : shelf.photos?.[book.motif]) || localArt(book.motif, book.id, book.volumeNumber);
+  return book.picture || (book.artOnly ? undefined : shelf.photos?.[book.motif]) || readingFallback(book);
 }
 export function artCover(book: Book, shelf: Shelf) {
-  return book.coverUrl || (book.cover ? covers[book.cover].graphic : imageOf(book, shelf));
+  return book.coverUrl || (book.cover ? covers[book.cover].graphic : book.artOnly
+    ? localArt(book.motif, book.id, book.volumeNumber) : imageOf(book, shelf));
 }
