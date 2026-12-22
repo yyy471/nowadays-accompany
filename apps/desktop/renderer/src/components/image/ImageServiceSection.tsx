@@ -71,6 +71,9 @@ export function ImageServiceSection({
   probeDisabled,
 }: Props) {
   const saved = selectedService?.choices;
+  // 本地工作流的 model_path 也可能是服务端目录。保留读取、探测与路径输入，能力仍在全局按完整路径设置。
+  const cloud = selectedService?.config.protocol === 'openai-images';
+  const names = saved?.map(row => row.modelName) ?? [];
   const capacity = saved?.find(row => row.modelName === form.modelPath)?.referenceLimit ?? 0;
   if (!hasAvailableService) return <MediaServiceStart kind="生图" services={services} missing={missingSelectedService} onOpen={onOpenImageSettings}/>;
   return <>
@@ -102,6 +105,8 @@ export function ImageServiceSection({
     <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => onPatch({ modelType: e.target.value as ImageForm['modelType'] })}>
       <option value="text2img">文生图</option><option value="img2img">图生图</option>
     </Select></Field>
+    {form.modelType === 'img2img' && !capacity &&
+      <p role="status" className="nd-appearance-hint">此型号未开启参考图。请在「型号与画面导演」中设置，否则只使用可用的文生图工作流。</p>}
     {selectedService && <WorkflowPicker key={JSON.stringify([form.serviceId, selectedService.config.baseUrl, selectedService.updatedAt])} form={form} busy={busy || !selectedService.enabled} onPatch={onPatch} error={fieldError('workflow')}/>}
     {!form.workflows && form.workflow && <>
     <Field label="ComfyUI 工作流" error={fieldError('workflow')} hint={form.workflow ? '可以另选一个 API 格式的 JSON 文件来替换当前工作流。' :
@@ -122,8 +127,8 @@ export function ImageServiceSection({
       hint={capacity ? '最多参考 ' + capacity + ' 张已授权图片，工作流可能进一步限制。' : '仅文生图。可在「型号与画面导演」中更改。'}
       value={form.modelPath}
       onChange={value => onPatch({ modelPath: value })}
-      savedOnly={!!saved}
-      models={saved ? saved.map(row => row.modelName) : models}
+      savedOnly={cloud}
+      models={cloud ? names : [...new Set([...models, ...names.filter(name => name !== selectedService?.config.modelName)])]}
       listBusy={listBusy}
       testBusy={testBusy}
       notice={notice}

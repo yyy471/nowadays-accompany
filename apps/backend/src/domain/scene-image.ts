@@ -160,6 +160,7 @@ export interface SceneImageSnapshotContext {
 
 export interface SceneImagePlannerInput {
   useVisualDirector?: boolean;
+  artDirection?: string | undefined;
   trigger?: SceneImageTrigger;
   roleId: string;
   windowId: string;
@@ -205,6 +206,7 @@ export interface SceneImageConfigSnapshot {
   settings: SceneImageSettingsRecord | null;
   service: {
     protocol: ImageServiceProtocol;
+    referenceLimit?: number;
     baseUrl: string;
     timeoutMs: number | null;
   } | null;
@@ -248,6 +250,7 @@ export interface SceneImageOutfitRef {
 }
 
 export interface GeneratedSceneImage {
+  referenceGuidance?: string;
   data: Buffer;
   mediaType: string;
   width: number;

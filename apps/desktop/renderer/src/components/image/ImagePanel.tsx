@@ -463,7 +463,7 @@ export function ImagePanel({
     const picked = services.find(item => item.serviceId === serviceId);
     patch({
       serviceId,
-      modelPath: picked ? savedImageModelOf(picked) || (picked.config.protocol === "openai-images" ? "gpt-image-1" : "") : "",
+      modelPath: picked ? savedImageModelOf(picked) || picked.choices?.[0]?.modelName || "" : "",
       ...(picked?.config.protocol === "openai-images" && { workflow: null, workflows: null, outputNodeId: null, modelType: "text2img" }),
     });
   };

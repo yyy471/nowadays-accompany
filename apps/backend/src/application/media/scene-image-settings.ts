@@ -76,6 +76,7 @@ export type AnchorPromptModelFactory = (
 import type { MediaMaintenance } from './media-maintenance.js';
 
 export interface SceneImageSettingsServiceOptions {
+  visuals?: import("../../scene/comfyui-generator.js").SceneVisuals;
   outbound?: OutboundNetwork;
   mediaMaintenance?: MediaMaintenance;
   now?: () => Date;
@@ -124,7 +125,7 @@ const DEFAULT_PREVIEW_PROMPT = "半身肖像，柔和自然光，背景简洁，
 
 /**
  * 角色生图配置：服务在全局维护，角色只选模型、锚点提示词与采样参数。
- * 首版只支持文生图，支持由绑定对话模型读取锚点图生成基础/服饰提示词。
+ * 画面按授权参考世界书图片。绑定对话模型可读取锚点图生成基础和服饰提示词。
  */
 export class SceneImageSettingsService {
   private readonly mediaMaintenance: MediaMaintenance | undefined;
@@ -133,6 +134,7 @@ export class SceneImageSettingsService {
   private readonly previewTimeoutMs: number;
   private readonly anchorPromptTimeoutMs: number;
   private readonly generator: ComfyUiImageGenerator;
+  private readonly visuals: SceneImageSettingsServiceOptions["visuals"];
   private readonly appearance: AppearanceService;
   private readonly bindings: ModelBindingResolver | null;
   private readonly modelFactory: AnchorPromptModelFactory;
@@ -155,7 +157,8 @@ export class SceneImageSettingsService {
     this.previewTimeoutMs = options.previewTimeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS;
     this.anchorPromptTimeoutMs =
       options.anchorPromptTimeoutMs ?? DEFAULT_ANCHOR_PROMPT_TIMEOUT_MS;
-    this.generator = options.generator ?? new ComfyUiImageGenerator(options.outbound);
+    this.visuals = options.visuals;
+    this.generator = options.generator ?? new ComfyUiImageGenerator(options.outbound, options.visuals);
     this.appearance = options.appearance ?? new AppearanceService(roleAccess);
     this.bindings = options.bindings ?? null;
     this.modelFactory =
@@ -319,7 +322,7 @@ export class SceneImageSettingsService {
       throw new ImageServiceDisabledError(input.serviceId);
     }
     if (service.config.protocol === "openai-images" && (input.workflow || input.workflows || input.modelType !== "text2img")) {
-      throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
+      throw new AppError(400, "CLOUD_TEXT_ONLY", "云端型号不接收 ComfyUI 工作流，参考图上限请在模型服务中设置");
     }
     if (service.config.protocol === "openai-images") validateCloudImageSize(input.modelPath, input.width, input.height);
     this.assertWorkflowMode(input);
@@ -366,7 +369,7 @@ export class SceneImageSettingsService {
     });
     if (connection.record.config.protocol === "openai-images") {
       if (input.workflow || input.workflows || input.modelType !== "text2img" || kind === "reference") {
-        throw new AppError(400, "CLOUD_TEXT_ONLY", "云端生图只支持文生图");
+        throw new AppError(400, "CLOUD_TEXT_ONLY", "云端型号不接收 ComfyUI 工作流，参考图上限请在模型服务中设置");
       }
       validateCloudImageSize(input.modelPath, input.width, input.height);
       return this.imageServices.probeConnection(connection, defaultComfyWorkflow());
@@ -435,8 +438,10 @@ export class SceneImageSettingsService {
     let generated;
     try {
       if (input.previewId) this.previews.set(input.previewId, job);
-      const reference = input.layer !== "background" && runtime.settings.modelType === "img2img" && outfitId ? this.readReference(roleId, outfitId) : undefined;
-      generated = await this.generator.generate(runtime, prompt, signal, reference, input.layer, input.previewId ? stage => { job.stage = stage; } : undefined);
+      const limit = this.visuals?.capacity(runtime.settings, runtime.service);
+      const reference = limit !== 0 && input.layer !== "background" && runtime.settings.modelType === "img2img" && outfitId ? this.readReference(roleId, outfitId) : undefined;
+      generated = await this.generator.generate(runtime, prompt, signal, reference, input.layer, input.previewId ? stage => { job.stage = stage; } : undefined,
+        input.serviceDraft ? undefined : { text: input.prompt ?? "" });
       signal.throwIfAborted();
     } catch (error) {
       if (job.controller.signal.aborted) throw new AppError(409, "IMAGE_PREVIEW_CANCELED", "本地已取消，远端是否已停止请查看服务队列");
@@ -458,7 +463,7 @@ export class SceneImageSettingsService {
       height: inspected.height,
       byteSize: generated.data.length,
       dataBase64: generated.data.toString("base64"),
-      prompt,
+      prompt: prompt + (generated.referenceGuidance ?? ""),
     };
   }
 

@@ -35,6 +35,7 @@ import { isAdminSeat } from "../domain/admin-seat.js";
 import { PiModelProxy, type PiModelProxyOptions } from "../mcp/model-proxy.js";
 import { ModelBindingResolver, withVerifiedRoute } from "../application/resources/model-binding-resolver.js";
 import { createEngineeringToolHost } from "../application/conversation/engineering-tool-host.js";
+import { SceneVisualLibrary } from "../application/media/scene-visuals.js";
 import { ModelDirectory } from "../application/resources/model-directory.js";
 import { ModelService } from "../application/resources/model-service.js";
 import { CredentialResolver } from "../application/resources/credential-resolver.js";
@@ -352,10 +353,12 @@ function assembleBackendApp(
   clearEmbeddingSelection = (resourceId) => {
     memoryEmbeddingSettings.clearResource(resourceId);
   };
+  const sceneVisuals = new SceneVisualLibrary(modelDirectory, roleAccess);
   const sceneImageSettings = new SceneImageSettingsService(
     roleAccess,
     imageServices,
     {
+      visuals: sceneVisuals,
       now,
       bindings,
       mediaMaintenance,
@@ -649,6 +652,7 @@ function assembleBackendApp(
     },
   });
   const configuredSceneGenerator = new ConfiguredSceneImageGenerator({
+    visuals: sceneVisuals,
     outbound: outboundNetwork,
     source: sceneImageSettings.source,
   });
@@ -755,7 +759,7 @@ function assembleBackendApp(
   roomBusy=id=>rooms.isRunning(id);
   stopRoomRole=id=>rooms.stopRole(id);
   const storyLibrary = new StoryLibrary(appStore.db, config.dataRoot);
-  modelDirectory.migrate(storyLibrary);
+  modelDirectory.migrate(storyLibrary, id => sceneImageSettings.source.getSettings(id));
   const storyCalls = new StoryCalls(appStore.db);
   const storyModels = new StoryModels(storyCalls, id => resourceService.claimModelCall(null, id), model => {
     modelDirectory.require("text", model);

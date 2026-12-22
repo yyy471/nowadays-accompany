@@ -55,7 +55,7 @@ import { FakeSceneImageGenerator } from "../../scene/fake-generator.js";
 import { FixedSceneImagePlanner } from "../../scene/fixed-planner.js";
 import {
   availableSceneImageLayers,
-  resolveSceneImageGenerationPrompt,
+  resolveSceneImageGenerationPrompt, chosenBrush,
 } from "../../scene/comfyui-generator.js";
 
 const MAX_SCENE_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -703,7 +703,7 @@ export class SceneImageService {
         task.executionId,
       );
       if (skipSuperseded(store, task, sceneSnapshot, this.nowIso())) return null;
-      const img2img = config?.settings?.modelType === "img2img";
+      const img2img = config?.settings?.modelType === "img2img" && config?.service?.referenceLimit !== 0;
       const settings = config?.settings;
       const attire = sceneSnapshot?.state.roleAttire;
       const attireOverride = attireClothingOverride(attire);
@@ -736,7 +736,7 @@ export class SceneImageService {
         textAnchors,
         pinnedReference, referenceError,
         reference:
-          outfit === null || img2img || textAnchors
+          outfit === null || settings || img2img || textAnchors
             ? null
             : store.characterReferenceForOutfit(outfit.outfitId),
         context: store.listContextMessages(
@@ -812,6 +812,7 @@ export class SceneImageService {
                 executionId: task.executionId,
                 content: prepared.content,
                 useVisualDirector: prepared.config?.settings?.useVisualDirector ?? false,
+                artDirection: prepared.config?.settings ? chosenBrush(prepared.config.settings) : undefined,
                 segments,
                 outfit: outfitInput,
                 segmentOutfits: [...prepared.earlierOutfits.values()].map(item => ({
@@ -929,10 +930,12 @@ export class SceneImageService {
       const earlier = frameOutfitId ? prepared.earlierOutfits.get(frameOutfitId) : undefined;
       const frameOutfit = earlier ?? outfitInput;
       if (plan.layerMode === "full_scene") {
-        if (!earlier && prepared.referenceError) throw prepared.referenceError;
+        if (!earlier && prepared.referenceError && !prepared.config?.settings?.workflows?.person &&
+            !prepared.config?.service?.referenceLimit) throw prepared.referenceError;
         if (earlier) {
           references = this.roleAccess.withStore(roleId, storage => {
             const pinned = prepared.config?.pinnedReferences?.[earlier.outfitId];
+            if (prepared.config?.service?.referenceLimit === 0) return [];
             if (prepared.config?.settings?.modelType === "img2img") {
               return [pinned ? readSceneReferenceByRecord(storage, { outfitId: earlier.outfitId, ...pinned })
                 : readSceneReference(storage, roleId, earlier.outfitId)];

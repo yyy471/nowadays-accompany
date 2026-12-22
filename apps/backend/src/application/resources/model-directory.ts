@@ -47,22 +47,35 @@ export class ModelDirectory {
   }
 
   /** 首次升级仅收录原已绑定的准确型号。旧定妆和画风授权不扩展到新世界书。 */
-  migrate(library: StoryLibrary) {
+  migrate(library: StoryLibrary, roleSettings?: (roleId: string) => { serviceId: string; modelType: string; modelPath: string } | null) {
     if (this.store.getMeta(key) !== null) return;
     const settings = this.read();
     const sources = this.sources();
-    const register = (kind: ModelUse, model?: ModelIdentity | null) => {
+    const register = (kind: ModelUse, model?: ModelIdentity | null, legacyWorkflow = false) => {
       if (!model) return;
       const found = sources.find(row => row.service.resourceId === model.resourceId && row.service.uses.includes(kind));
       if (!found || model.endpoint && model.endpoint !== found.service.endpoint ||
           settings.entries.some(row => row.kind === kind && matchesModel(row, model))) return;
       settings.entries.push({ ...identity(model), endpoint: found.service.endpoint, kind, origin: "legacy",
-        referenceLimit: kind === "image" && /^gpt-image-/i.test(model.modelName) ? 2 : 0 });
+        referenceLimit: legacyWorkflow ? 1 : kind === "image" && /^gpt-image-/i.test(model.modelName) ? 2 : 0 });
     };
     for (const options of library.existingBindings()) {
       register("text", options.writer);
       register("text", options.director);
       register("image", options.painter);
+    }
+    if (roleSettings) {
+      for (const { service } of sources) {
+        if (service.protocol !== "comfyui") continue;
+        for (const roleId of this.store.listRoleIdsByMediaService("image", service.resourceId)) {
+          try {
+            const bound = roleSettings(roleId);
+            if (bound?.serviceId === service.resourceId && bound.modelType === "img2img") {
+              register("image", { resourceId: bound.serviceId, modelName: bound.modelPath }, true);
+            }
+          } catch { /* 损坏的角色保持停用，不推定图片权限。 */ }
+        }
+      }
     }
     this.store.setMeta(key, JSON.stringify(settings));
   }
@@ -113,6 +126,16 @@ export class ModelDirectory {
     return this.list();
   }
 
+  sameEndpoint(service: ModelSource, address: string) {
+    return service.endpoint === fingerprint(service.protocol, address);
+  }
+
+  local(resourceId: string) {
+    const source = this.store.listResources("model").find(r => r.resourceId === resourceId) ??
+      new ImageServiceStore(this.store.db).find(resourceId);
+    return localEndpoint(String(source?.config.baseUrl ?? ""));
+  }
+
   director() {
     const { models, director } = this.list();
     return modelOption(models, "text", director);
@@ -123,4 +146,12 @@ export class ModelDirectory {
     if (!model) throw unavailable();
     return model;
   }
+}
+
+/** 只认主机回环地址。局域网、私有域名和远程 ComfyUI 均需云端授权。 */
+export function localEndpoint(address: string) {
+  try {
+    const host = new URL(address).hostname;
+    return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
+  } catch { return false; }
 }

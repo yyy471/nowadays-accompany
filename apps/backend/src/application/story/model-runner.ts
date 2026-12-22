@@ -31,7 +31,7 @@ interface Accounting {
 }
 
 export function storyFailure(error: unknown): AppError {
-  if (error instanceof AppError && (error.code.startsWith("STORY_") || error.code === "MODEL_CHOICE_UNAVAILABLE")) return error;
+  if (error instanceof AppError && (error.code.startsWith("STORY_") || error.code === "MODEL_CHOICE_UNAVAILABLE" || error.code === "IMAGE_REFERENCE_REJECTED")) return error;
   if (error instanceof Error && error.name === "AbortError") return new AppError(409, "STORY_CANCELLED", "已停止，保留原有故事。");
   if (error instanceof Error && error.name === "TimeoutError") return new AppError(504, "STORY_TIMEOUT", "这次等待过久，已保留原稿。");
   if (error instanceof AppError) {

@@ -72,7 +72,7 @@ export function ModelDirectory({ open, close, changed }: { open: boolean; close:
           </Field>
           {rows.map(row => <div className="model-directory-item" key={row.kind + '/' + row.modelName}>
             <div><strong>{row.modelName}</strong><small>{row.kind === 'text' ? '文字' : '生图'}
-              {row.origin === 'default' ? ' · 服务默认' : row.origin === 'legacy' ? ' · 旧故事沿用' : ''}
+              {row.origin === 'default' ? ' · 服务默认' : row.origin === 'legacy' ? ' · 旧配置沿用' : ''}
             </small></div>
             {row.kind === 'image' && <Field label="参考图">
               <Select aria-label={row.modelName + ' 参考图'} value={row.referenceLimit} disabled={busy || !service.enabled}

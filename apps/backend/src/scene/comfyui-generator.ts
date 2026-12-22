@@ -29,7 +29,14 @@ import { brushText } from "../domain/illustration-style.js";
 import { sceneImageSettingsSchema, type SceneImageSettingsInput, type SceneImageSettingsRecord } from "../domain/scene-image-settings.js";
 import { ComfyUiClient } from "./comfyui-client.js";
 
+export interface SceneVisuals {
+  capacity(settings: SceneImageSettingsRecord, service: ImageServiceRecord): number;
+  select(runtime: SceneImageRuntime, context: { text: string; people?: string[] | undefined; background: boolean; limit: number }):
+    { references: Array<{ media: string; data: Buffer }>; guidance: string };
+}
+
 export interface SceneImageRuntime {
+  referenceLimit?: number;
   settings: SceneImageSettingsRecord;
   service: ImageServiceRecord;
   token: string | undefined;
@@ -99,7 +106,7 @@ function aspectWord(width: number, height: number): string {
 type PromptSettings = Pick<SceneImageSettingsRecord, "basePrompt" | "modelType" | "artStyle">;
 
 /** 空值沿用旧角色的拼装。空字符串表示玩家明确把画法交给模型。 */
-function chosenBrush(settings: PromptSettings): string | undefined {
+export function chosenBrush(settings: PromptSettings): string | undefined {
   const style = settings.artStyle;
   if (!style) return;
   if (style.preset === "portrait") return style.detail?.trim() || undefined;
@@ -264,7 +271,8 @@ export interface SceneImageLayerAvailability {
 /** 生成和图层菜单共同核对实际分支、输入映射和服饰参考图。 */
 function requireLayerWorkflow(settings: SceneImageSettingsInput, layer: SceneImageLayerMode, hasReference: boolean,
   prompt?: string, seed?: number) {
-  const kind = layer === "background" ? "background" : primaryWorkflow(settings);
+  const kind = layer === "background" ? "background" : !hasReference && settings.workflows?.person
+    ? "person" : primaryWorkflow(settings);
   const selected = selectWorkflow(settings, kind, prompt, seed);
   if (!selected) {
     if (!settings.workflows && kind === "background")
@@ -331,7 +339,7 @@ export function resolveSceneImageRuntime(
 
 /** 按角色配置调用 ComfyUI 出图；预览与正式过场图共用这一条路径。 */
 export class ComfyUiImageGenerator {
-  constructor(private readonly outbound?: OutboundNetwork) {}
+  constructor(private readonly outbound?: OutboundNetwork, private readonly visuals?: SceneVisuals) {}
 
   async generate(
     runtime: SceneImageRuntime,
@@ -340,29 +348,42 @@ export class ComfyUiImageGenerator {
     reference?: SceneImageReferenceImage,
     layer: SceneImageLayerMode = "full_scene",
     onProgress?: (stage: string) => void,
+    scene?: { text: string; people?: string[] | undefined },
   ): Promise<GeneratedSceneImage> {
     const { settings, service } = runtime;
+    const current = this.visuals?.capacity(settings, service);
+    const limit = Math.min(runtime.referenceLimit ?? 3, current ?? (service.config.protocol === "comfyui" ? 1 : 0));
     if (service.config.protocol === "openai-images") {
       if (settings.modelType !== "text2img" || reference || settings.workflows || settings.workflow) {
-        throw new AppError(422, "CLOUD_TEXT_ONLY", "云端生图只支持文生图，不上传工作流和参考图");
+        throw new AppError(422, "CLOUD_TEXT_ONLY", "云端型号不接收 ComfyUI 工作流或未授权的服饰图片");
       }
+      const chosen = limit && scene ? this.visuals?.select(runtime, {
+        ...scene, background: layer === "background", limit,
+      }) : undefined;
       onProgress?.("云端生成中");
       const deadline = AbortSignal.timeout(service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS);
-      return generateCloudImage(service.config.baseUrl, runtime.token, {
-        model: settings.modelPath, prompt, width: settings.width, height: settings.height,
+      const image = await generateCloudImage(service.config.baseUrl, runtime.token, {
+        model: settings.modelPath, prompt: prompt + (chosen?.guidance ?? ""), width: settings.width, height: settings.height,
+        ...(chosen?.references.length && { references: chosen.references }),
       }, signal ? AbortSignal.any([deadline, signal]) : deadline, this.outbound).catch(error => {
         if (deadline.aborted) throw new ImageGenerationTimeoutError(service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS);
         throw error;
       });
+      return chosen?.guidance ? { ...image, referenceGuidance: chosen.guidance } : image;
     }
     const client = new ComfyUiClient({
       outbound: this.outbound,
       baseUrl: service.config.baseUrl, token: runtime.token,
       generationTimeoutMs: service.config.timeoutMs ?? DEFAULT_GENERATION_TIMEOUT_MS,
     });
-    const patched = requireLayerWorkflow(settings, layer, !!reference, prompt, settings.seed ?? randomInt(0, 2_147_483_647));
-    if (patched.image && reference) {
-      patched.image.inputs[patched.image.key] = await client.uploadReference(reference.data, reference.mediaType, signal);
+    // 工作流图片槽只有一个。已指定的服饰优先，缺失时可使用本镜头已授权的世界书对象。
+    const chosen = !reference && limit && scene && layer === "full_scene" && settings.modelType === "img2img"
+      ? this.visuals?.select(runtime, { ...scene, background: false, limit: 1 }) : undefined;
+    const asset = chosen?.references[0];
+    const source = reference ?? (asset && { mediaType: asset.media, data: asset.data });
+    const patched = requireLayerWorkflow(settings, layer, !!source && limit > 0, prompt + (chosen?.guidance ?? ""), settings.seed ?? randomInt(0, 2_147_483_647));
+    if (patched.image && source && limit > 0) {
+      patched.image.inputs[patched.image.key] = await client.uploadReference(source.data, source.mediaType, signal);
     }
     const image = await client.run(patched.workflow, {
       signal,
@@ -373,6 +394,7 @@ export class ComfyUiImageGenerator {
     return {
       data: image.data,
       mediaType: image.mediaType,
+      ...(chosen?.guidance && { referenceGuidance: chosen.guidance }),
       width: settings.width,
       height: settings.height,
     };
@@ -380,6 +402,7 @@ export class ComfyUiImageGenerator {
 }
 
 export interface ConfiguredSceneImageGeneratorOptions {
+  visuals?: SceneVisuals;
   outbound?: OutboundNetwork;
   source: SceneImageRuntimeSource;
   /**
@@ -401,7 +424,7 @@ export class ConfiguredSceneImageGenerator
   private readonly comfy: ComfyUiImageGenerator;
 
   constructor(private readonly options: ConfiguredSceneImageGeneratorOptions) {
-    this.comfy = options.generator ?? new ComfyUiImageGenerator(options.outbound);
+    this.comfy = options.generator ?? new ComfyUiImageGenerator(options.outbound, options.visuals);
   }
 
   /** 任务接收时固定配置；未配置且无测试回退时直接拒绝，不创建任务。 */
@@ -414,6 +437,7 @@ export class ConfiguredSceneImageGenerator
       return { version: 1, settings: null, service: null };
     }
     const service = this.options.source.findServiceRecord(settings.serviceId);
+    const limit = service && this.options.visuals?.capacity(settings, service);
     return {
       version: 1,
       settings,
@@ -422,6 +446,7 @@ export class ConfiguredSceneImageGenerator
           ? null
           : {
               protocol: service.config.protocol,
+              ...(limit != null && { referenceLimit: limit }),
               baseUrl: service.config.baseUrl,
               timeoutMs: service.config.timeoutMs ?? null,
             },
@@ -446,7 +471,10 @@ export class ConfiguredSceneImageGenerator
       shotTone: input.shotTone,
       canvas: input.canvas,
     });
-    return this.comfy.generate(runtime, prompt, input.signal, input.references?.[0], input.layerMode);
+    return this.comfy.generate(runtime, prompt, input.signal, input.references?.[0], input.layerMode, undefined, {
+      text: [input.prompt, input.shot?.scene, input.shot?.composition, input.shot?.focus?.subject].filter(Boolean).join("\n"),
+      people: input.cast?.map(p => p.name),
+    });
   }
 
   /**
@@ -489,6 +517,7 @@ export class ConfiguredSceneImageGenerator
     }
     return {
       settings: snapshot.settings,
+      ...(snapshot.service.referenceLimit !== undefined && { referenceLimit: snapshot.service.referenceLimit }),
       service: {
         ...record,
         config: {

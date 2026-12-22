@@ -463,6 +463,7 @@ const FAILURE_TEXT: Record<string, string> = {
   RESOURCE_CREDENTIAL_CONFLICT: "直填密钥与引用只能二选一。",
   ROLES_NOT_STOPPED: "还有角色处于活动状态，请先暂停相关角色后再修改全局生图服务。",
   OUTFIT_NOT_FOUND: "当前选择的服饰不存在，刷新后重试。",
+  IMAGE_REFERENCE_REJECTED: "服务拒绝了带图请求。请检查型号、上限和图片编辑接口，未自动重试。",
   SCENE_REFERENCE_WORKFLOW_REQUIRED: "图生图需要导入带 LoadImage 的 ComfyUI API 工作流。",
   SCENE_REFERENCE_MISSING: "目标服饰还没有上传图生图参考图，请先上传后再试。",
   SCENE_REFERENCE_UNAVAILABLE: "保存的服饰参考图不可读，请重新上传。",

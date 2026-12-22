@@ -1,5 +1,5 @@
 import { storyBrush } from "./illustration-style.js";
-import type { Artwork, PaintInput, StoryHead, StoryTurn } from "./story.js";
+import type { PaintInput, StoryHead, StoryTurn } from "./story.js";
 import { currentVolume } from "./story-state.js";
 import type { ShotPlan } from "./story-shots.js";
 import type { StoryPatch } from "./story-writing.js";
@@ -37,7 +37,7 @@ export function departureScene(turn: StoryTurn, previous?: StoryHead): StoryTurn
 }
 
 /** 插画描述只取这一时刻可见的状态。定妆图不能冲掉新近发生的事实。 */
-export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, portraits: Artwork[], nearby: StoryTurn[] = [], shot?: ShotPlan) {
+export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, nearby: StoryTurn[] = [], shot?: ShotPlan) {
   const { world, page } = head;
   const portrait = input.kind === "portrait";
   const cover = input.kind === "cover";
@@ -73,7 +73,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
         ? "无字电影海报，人物和环境自然融合，视觉重点偏中上方，左下保留柔和的暗部留白。只用当下可见信息，不预示未来。卷名仅用于参考 " + currentVolume(head).title
         : "构图主体放在中上区域，画面下部留出不抢眼的环境。仅画最后一个分镜的现场，之前几行帮助理解，台词无需画成字。人物无需正面看镜头。",
     !portrait && "时间与场所 " + turn.clock + "，" + turn.place,
-    !portrait && "主角的已知形象 " + page.protagonist.slice(0, 600),
+    !portrait && shot?.hero !== false && "主角的已知形象 " + page.protagonist.slice(0, 600),
     "可入镜的角色资料，按构图选取。台词和旁白仅提及的人物不入镜 " + JSON.stringify(people),
     !portrait && earlier && "已有场景旁白仅用于延续物件和外观，禁止再演旧动作 " +
       (earlier.length > 2200 ? earlier.slice(0, 1300) + "…" + earlier.slice(-900) : earlier),
@@ -81,7 +81,6 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
     !portrait && "当前分镜 " + JSON.stringify(recent).slice(-1800),
     shot?.composition && "本镜的构图与动作，以分镜当时已发生的事实为准 " + shot.composition,
     input.direction && "画面调整意图 " + input.direction.slice(0, 800),
-    portraits.length > 0 && "按顺序附有以下人物的定妆参考图。保留可见五官、发型、轮廓与服饰，按现状更正动作。参考图只影响角色一致性 " + portraits.map(p => p.name).join("、"),
     "以下现状优先于一切旧印象与调整要求。严格遵守伤势、身体缺失、衣物、地点与持物限制。不可自行修复、加回肢体或展示不可能的动作。避免血腥特写，必要时换构图。" + JSON.stringify(world.facts),
   ].filter(Boolean);
   return brief.join("\n");

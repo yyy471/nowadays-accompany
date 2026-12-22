@@ -52,7 +52,13 @@ export async function generateCloudImage(baseUrl: string, token: string | undefi
     }
   }
   const response = await cloudMediaRequest(baseUrl, token, form ? "/images/edits" : "/images/generations",
-    signal, form ?? options, outbound);
+    signal, form ?? options, outbound).catch(error => {
+    if (form && error instanceof AppError && error.code === "CLOUD_MEDIA_FAILED" &&
+        [400, 404, 405, 413, 415, 422].includes(Number((error.details as { status?: number })?.status))) {
+      throw new AppError(422, "IMAGE_REFERENCE_REJECTED", "服务拒绝了带图请求。请核对型号、参考图上限和图片编辑接口。本次没有自动重试。");
+    }
+    throw error;
+  });
   const result = await json(response, signal, 46 * 1024 * 1024);
   const usage = result?.usage;
   if (input.onUsage && Number.isSafeInteger(usage?.input_tokens) && usage.input_tokens >= 0 &&

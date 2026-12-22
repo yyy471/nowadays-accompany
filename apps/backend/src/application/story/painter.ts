@@ -1,10 +1,9 @@
-import { storyImageLimit } from "../../domain/model-directory.js";
+import { storyReferences } from "./references.js";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
 import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
 import { stageTimeline } from "../../domain/story-stage.js";
-import { activeStyleImage } from "../../domain/illustration-style.js";
 import { currentVolume, firstEdition } from "../../domain/story-state.js";
 import { automaticShots, departureScene, dimensions, imageBrief } from "../../domain/story-art.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -75,11 +74,14 @@ export class StoryPainter {
     const cancel = new AbortController();
     const { turn, edition } = firstEdition("proof", requestId, this.now().toISOString(), draft.plan, options);
     const input: PaintInput = { kind: "cover", turnId: turn.id, frame: 0, direction: "", name: "", revision, requestId };
-    const sample = storyImageLimit(this.directory.require("image", options.painter)) > 0 && activeStyleImage(options);
-    const prompt = imageBrief(edition.manuscript.head, turn, input, []) +
-      "\n使用当前开篇场所和主角形象，选取能成为首卷封面的构图。" + (sample ? styleInstruction(1) : "");
+    const book = edition.manuscript.head;
+    if (draft.visuals) book.visuals = draft.visuals;
+    const { references, guidance } = storyReferences({ book, current: book, turn, input,
+      model: this.directory.require("image", options.painter), local: this.directory.local(options.painter.resourceId),
+      load: id => this.library.studioImage(id) });
+    const prompt = imageBrief(book, turn, input) + "\n使用当前开篇场所和主角形象，选取能成为首卷封面的构图。" + guidance;
     const task = this.render({ owner: "proof", volume: 0, model: options.painter, purpose: "proof", automatic: false,
-      callId: requestId }, prompt, sample ? [this.library.studioImage(sample)] : [], options.drawing === "cinema",
+      callId: requestId }, prompt, references, options.drawing === "cinema",
       AbortSignal.any([cancel.signal, signal, AbortSignal.timeout(240000)]));
     this.trial = { task, cancel };
     try {
@@ -160,6 +162,8 @@ export class StoryPainter {
     const turn = store.turn(input.turnId);
     if (!turn?.frames[input.frame] || head.revision !== input.revision) throw revisionConflict();
     if (!options.painter) throw new AppError(409, "STORY_PAINTER_REQUIRED", "请先在本部故事设置中选择绘影服务。");
+    // 型号已不可用时，连后台分镜规划也不要派发。
+    this.directory.require("image", options.painter);
     const volume = input.kind === "scene" ? turn.volume : currentVolume(head).number;
     const queue = this.jobs.get(id) ?? [];
     if (automatic && options.imageLimit !== null) {
@@ -288,24 +292,10 @@ export class StoryPainter {
       // 明确的空名单代表无人需要定妆参考。只有缺少标注时才按当时的在场名单回退。
       shot.display.subjects = shot.display.subjects.filter(name => turn.people.includes(name));
     }
-    const limit = storyImageLimit(this.directory.require("image", model));
-    const refs = shot?.display.kind !== "environment" && limit > 0 ? store.artwork().filter(a => {
-      if (a.kind !== "portrait" || book.retired?.includes(a.id)) return false;
-      const seq = store.turn(a.turnId)?.sequence;
-      if (!seq || seq > turn.sequence || seq < book.validFrom) return false;
-      if (input.kind === "portrait") return input.base ? input.base === a.id : a.selected && a.name === input.name;
-      return a.selected && (shot?.display.subjects ?? turn.people).includes(a.name);
-    }).slice(-limit) : [];
-    let prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6), shot);
-    const references = refs.map(a => store.image(a.id)!).filter(Boolean);
-    // 优先为出镜人物保留定妆名额。仅在明确授权的模型和当前作品内取样，纯背景不带人像。
-    const selected = activeStyleImage({ ...book.options, painter: model });
-    const current = store.read().manuscript.head;
-    if (selected && selected === activeStyleImage(current.options) && references.length < limit &&
-        shot?.display.kind !== "environment" && (current.validFrom === book.validFrom)) {
-      const sample = store.image(selected);
-      if (sample) prompt += styleInstruction(references.push(sample));
-    }
+    const { references, guidance } = storyReferences({ book, current: store.read().manuscript.head, turn, input,
+      model: this.directory.require("image", model), local: this.directory.local(model.resourceId), shot,
+      portraits: () => store.artwork(), load: id => store.image(id) ?? undefined });
+    const prompt = imageBrief(book, turn, input, store.turns(turn.volume, 6), shot) + guidance;
     job.dispatched = true;
     const image = await this.render({ owner: book.id, volume, purpose: input.kind, model, automatic },
       prompt, references, high, signal);
@@ -357,8 +347,4 @@ export class StoryPainter {
     this.trial?.cancel.abort();
     await Promise.allSettled([...this.running.values(), this.trial?.task]);
   }
-}
-
-function styleInstruction(index: number) {
-  return "\n第 " + index + " 张是画风参考图，仅参考线条、比例、笔触、材质和上色。不要复制图中人物、服饰、动作、场景或光照。当前分镜和永久事实优先。";
 }
