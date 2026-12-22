@@ -393,7 +393,7 @@ export class SceneImageService {
       const hasReference =
         outfit !== null &&
         sceneReference(storage, roleId, outfit.outfitId) !== null;
-      const support = availableSceneImageLayers(settings, hasReference);
+      const support = availableSceneImageLayers(settings, hasReference, config?.service?.referenceLimit);
       if (support.unavailable.length === 0) {
         return { layers: support.layers };
       }
@@ -937,8 +937,8 @@ export class SceneImageService {
             const pinned = prepared.config?.pinnedReferences?.[earlier.outfitId];
             if (prepared.config?.service?.referenceLimit === 0) return [];
             if (prepared.config?.settings?.modelType === "img2img") {
-              return [pinned ? readSceneReferenceByRecord(storage, { outfitId: earlier.outfitId, ...pinned })
-                : readSceneReference(storage, roleId, earlier.outfitId)];
+              const record = pinned ? { outfitId: earlier.outfitId, ...pinned } : sceneReference(storage, roleId, earlier.outfitId);
+              return record ? [readSceneReferenceByRecord(storage, record)] : [];
             }
             if (prepared.config?.settings?.modelType === "text2img") return [];
             return this.loadReferenceImages(

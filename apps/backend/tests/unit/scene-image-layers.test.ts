@@ -157,6 +157,16 @@ test("图生图工作流可用但目标服饰缺少参考图时只支持纯背�
   ));
 });
 
+test("型号禁用参考图时，即使已上传服饰，图层菜单也不能误导用户重复上传", () => {
+  const result = availableSceneImageLayers({
+    modelType: "img2img", workflow: referenceWorkflow() as unknown as Record<string, unknown>,
+    outputNodeId: null, modelPath: "moss_image_sft_int8.safetensors",
+  }, true, 0);
+  assert.deepEqual(result.layers, ["background"]);
+  assert.equal(result.unavailable[0]!.layer, "full_scene");
+  assert.match(result.unavailable[0]!.reason, /型号与画面导演/);
+});
+
 test("文生图的自定义工作流不可解析时也不提供图层", () => {
   const result = availableSceneImageLayers(
     {

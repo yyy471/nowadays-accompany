@@ -465,6 +465,15 @@ test("outfit references are owned, replaceable and sent to the connected img2img
     graph["13"] = {class_type:"VAEEncode",inputs:{pixels:["12",0],vae:["3",0]}};
     graph["9"]!.inputs.latent_image=["13",0];
     assert.equal((await api(context.base, "PUT", base, settingsBody(context, {modelType:"img2img", workflow:graph}))).status, 200);
+    // 新建服务尚未授权。选择工作流不能绕开全局的仅文字限制。
+    const directory = context.fixture.app.services.modelDirectory;
+    const endpointId = directory.list().services.find(s => s.resourceId === context.serviceId)!.endpoint;
+    const model = { resourceId: context.serviceId, endpoint: endpointId, modelName: settingsBody(context).modelPath };
+    const previewFirst = () => api(context.base, "POST", base + "/preview", { outfitId: first });
+    const blocked = await previewFirst();
+    assert.equal((blocked.body.error as { code: string }).code, "SCENE_REFERENCE_DISABLED");
+    assert.equal(context.comfy.requests.filter(r => r.url === "/upload/image").length, 0);
+    directory.update({ action: "save", model, kind: "image", referenceLimit: 1 });
     const missing = await api(context.base, "POST", base + "/preview", {outfitId:second});
     assert.equal((missing.body.error as {code:string}).code, "SCENE_REFERENCE_MISSING");
     assert.equal(context.comfy.workflows.length,0);
@@ -476,10 +485,60 @@ test("outfit references are owned, replaceable and sent to the connected img2img
     assert.match(String(submitted["12"]?.inputs.image), /^nowadays\/[a-f0-9]{64}\.png$/);
     assert.equal(submitted["6"], undefined);
     assert.deepEqual(submitted["9"]?.inputs.latent_image,["13",0]);
+    directory.update({ action: "save", model, kind: "image", referenceLimit: 0 });
+    assert.equal(((await previewFirst()).body.error as { code: string }).code, "SCENE_REFERENCE_DISABLED");
+    assert.equal(context.comfy.requests.filter(r => r.url === "/upload/image").length, 1);
+    assert.equal(context.comfy.workflows.length, 1);
     assert.equal((await api(context.base,"DELETE",endpoint(first))).status,200);
     assert.equal((await fetch(context.base + endpoint(first))).status,404);
     assert.deepEqual((await api(context.base,"GET",base+"/references")).body.items,[]);
   } finally { await context.close(); }
+});
+
+test("旧服饰工作流升级保留单图，调回仅文字后与未上传时均可走已绑定人物分支", async t => {
+  const context = await setup();
+  t.after(() => context.close());
+  const { fixture, comfy, serviceId } = context;
+  const { roleId, app } = fixture;
+  const { sceneImageSettings, modelDirectory } = app.services;
+  const target = "/v1/roles/" + roleId + "/scene-image";
+  const slot = { name: "人物", hash: "f".repeat(64), source: "file", output: "11", negativeMode: "keep",
+    mapping: { prompt: "11.text" }, graph: { "11": { class_type: "FixtureSaveImage", inputs: { text: "" } } } };
+  const reference = { ...slot, name: "服饰", mapping: { prompt: "11.text", image: "1.image" }, graph: {
+    "11": { class_type: "FixtureSaveImage", inputs: { text: "", images: ["1", 0] } },
+    "1": { class_type: "LoadImage", inputs: { image: "stored.png" } },
+  } };
+  const outfitId = await createTestOutfit(context, "候车");
+  const put = await api(context.base, "PUT", target, settingsBody(context, {
+    modelType: "img2img", workflows: { person: slot, reference },
+  }));
+  assert.equal(put.status, 200);
+  // 在隔离夹具中模拟首次升级，按生产入口扫描已有绑定。
+  app.appStore.db.prepare("DELETE FROM app_meta WHERE key=?").run("model-directory-v1");
+  const { StoryLibrary } = await import("../../src/storage/story/story-library.js");
+  const library = new StoryLibrary(app.appStore.db, fixture.root);
+  t.after(() => library.close());
+  const migrate = () => modelDirectory.migrate(library, id => sceneImageSettings.source.getSettings(id));
+  migrate();
+  const row = modelDirectory.require("image", { resourceId: serviceId, modelName: settingsBody(context).modelPath });
+  assert.equal(row.origin, "legacy");
+  assert.equal(row.referenceLimit, 1);
+  const run = async () => {
+    const preview = await api(context.base, "POST", target + "/preview", { outfitId, prompt: "站台" });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body.error));
+    return comfy.workflows.at(-1) as Record<string, unknown>;
+  };
+  assert.equal((await run())["1"], undefined);
+  const png = await sharp({ create: { width: 16, height: 24, channels: 3, background: "red" } }).png().toBuffer();
+  const form = new FormData();
+  form.append("image", new Blob([new Uint8Array(png)], { type: "image/png" }), "候车.png");
+  assert.equal((await configFetch(context.base + target + "/outfits/" + outfitId + "/reference", { method: "PUT", body: form })).status, 200);
+  assert.ok((await run())["1"]);
+  modelDirectory.update({ action: "save", kind: "image", referenceLimit: 0,
+    model: { resourceId: serviceId, modelName: row.modelName, endpoint: row.endpoint } });
+  migrate();
+  assert.equal((await run())["1"], undefined);
+  assert.deepEqual(comfy.requests.filter(r => r.url === "/upload/image").map(r => r.body), [png]);
 });
 
 test("img2img 保存校验多纯背景分支，生成纯背景按需隔离参考图或报缺", { timeout: 30_000 }, async () => {

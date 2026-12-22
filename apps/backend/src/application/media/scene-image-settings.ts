@@ -43,7 +43,7 @@ import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { SceneImageSettingsStore } from "../../storage/media/scene-image-settings-store.js";
-import { discardReferenceFile, hasUnfinishedSceneImageTasks, MAX_SCENE_REFERENCE_BYTES, readSceneReference, removeSceneReference, requireReferenceOutfit, saveSceneReference, sceneReference, type SceneReference } from "../../storage/media/scene-reference.js";
+import { discardReferenceFile, hasUnfinishedSceneImageTasks, MAX_SCENE_REFERENCE_BYTES, readSceneReference, readSceneReferenceByRecord, removeSceneReference, requireReferenceOutfit, saveSceneReference, sceneReference, type SceneReference } from "../../storage/media/scene-reference.js";
 import {
   composeSceneImagePrompt,
   ComfyUiImageGenerator,
@@ -439,7 +439,12 @@ export class SceneImageSettingsService {
     try {
       if (input.previewId) this.previews.set(input.previewId, job);
       const limit = this.visuals?.capacity(runtime.settings, runtime.service);
-      const reference = limit !== 0 && input.layer !== "background" && runtime.settings.modelType === "img2img" && outfitId ? this.readReference(roleId, outfitId) : undefined;
+      // 缺少服饰图时，允许生成器继续核对已授权的场景素材和人物文生图分支。
+      const reference = limit !== 0 && input.layer !== "background" && runtime.settings.modelType === "img2img" && outfitId
+        ? this.roleAccess.withStore(roleId, storage => {
+          const row = sceneReference(storage, roleId, outfitId);
+          return row ? readSceneReferenceByRecord(storage, row) : undefined;
+        }) : undefined;
       generated = await this.generator.generate(runtime, prompt, signal, reference, input.layer, input.previewId ? stage => { job.stage = stage; } : undefined,
         input.serviceDraft ? undefined : { text: input.prompt ?? "" });
       signal.throwIfAborted();

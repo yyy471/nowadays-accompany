@@ -269,8 +269,9 @@ export interface SceneImageLayerAvailability {
 }
 
 /** 生成和图层菜单共同核对实际分支、输入映射和服饰参考图。 */
-function requireLayerWorkflow(settings: SceneImageSettingsInput, layer: SceneImageLayerMode, hasReference: boolean,
-  prompt?: string, seed?: number) {
+function requireLayerWorkflow(settings: SceneImageSettingsInput, layer: SceneImageLayerMode, available: boolean,
+  referenceLimit?: number, prompt?: string, seed?: number) {
+  const hasReference = available && referenceLimit !== 0;
   const kind = layer === "background" ? "background" : !hasReference && settings.workflows?.person
     ? "person" : primaryWorkflow(settings);
   const selected = selectWorkflow(settings, kind, prompt, seed);
@@ -282,6 +283,9 @@ function requireLayerWorkflow(settings: SceneImageSettingsInput, layer: SceneIma
     const reasons = { background: "尚未绑定背景工作流", reference: "需要参考图工作流和服饰参考图", person: "尚未绑定人物工作流" };
     throw new AppError(422, "SCENE_WORKFLOW_REQUIRED", reasons[kind]);
   }
+  if (selected.image && referenceLimit === 0) {
+    throw new AppError(422, "SCENE_REFERENCE_DISABLED", "此型号仅允许文生图。请在「设置 → 模型 → 型号与画面导演」为该型号开启参考图，或绑定人物文生图工作流。");
+  }
   if (selected.image && !hasReference)
     throw new AppError(422, "SCENE_REFERENCE_MISSING", "目标回复的服饰没有可用的图生图参考图");
   return selected;
@@ -291,6 +295,7 @@ export function availableSceneImageLayers(
   settings: Pick<SceneImageSettingsRecord, "modelType" | "workflow" | "outputNodeId" | "modelPath" | "workflows"> &
     Partial<SceneImageSettingsInput>,
   hasReference: boolean,
+  referenceLimit?: number,
 ): SceneImageLayerAvailability {
   const layers: SceneImageLayerMode[] = [];
   const unavailable: SceneImageLayerAvailability["unavailable"] = [];
@@ -298,7 +303,7 @@ export function availableSceneImageLayers(
   const input = { ...sceneImageSettingsSchema.parse({ serviceId: "preview", modelType: settings.modelType }), ...settings };
   for (const layer of ["background", "full_scene"] as const) {
     try {
-      requireLayerWorkflow(input, layer, hasReference);
+      requireLayerWorkflow(input, layer, hasReference, referenceLimit);
       layers.push(layer);
     } catch (error) {
       if (!(error instanceof AppError)) throw error;
@@ -381,7 +386,7 @@ export class ComfyUiImageGenerator {
       ? this.visuals?.select(runtime, { ...scene, background: false, limit: 1 }) : undefined;
     const asset = chosen?.references[0];
     const source = reference ?? (asset && { mediaType: asset.media, data: asset.data });
-    const patched = requireLayerWorkflow(settings, layer, !!source && limit > 0, prompt + (chosen?.guidance ?? ""), settings.seed ?? randomInt(0, 2_147_483_647));
+    const patched = requireLayerWorkflow(settings, layer, !!source, limit, prompt + (chosen?.guidance ?? ""), settings.seed ?? randomInt(0, 2_147_483_647));
     if (patched.image && source && limit > 0) {
       patched.image.inputs[patched.image.key] = await client.uploadReference(source.data, source.mediaType, signal);
     }

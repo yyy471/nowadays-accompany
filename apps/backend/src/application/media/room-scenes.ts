@@ -23,7 +23,7 @@ export class RoomSceneGenerator {
         !sharedWith(turn.witnesses, turn.before?.present ?? turn.witnesses, [id]))
       return { layers: [], reason: "没有可用的生图服务或已完成的角色发言" };
     const reference = !!outfit && this.deps.access.withStore(id, s => !!sceneReference(s, id, outfit));
-    const support = availableSceneImageLayers(config.settings, reference);
+    const support = availableSceneImageLayers(config.settings, reference, config.service?.referenceLimit);
     const multiple = turn.witnesses.length > 1;
     const layers = support.layers.filter(l => !multiple || l === "background");
     return { layers, reason: multiple ? "当前工作流只接收一张角色参考图，多人画面保留舞台立绘。" : support.unavailable.map(u => u.reason).join("；") };
@@ -43,8 +43,8 @@ export class RoomSceneGenerator {
     if (!roleId || !config?.settings || !this.options(turn, config).layers.includes(layer))
       throw new AppError(409, "ROOM_SCENE_LAYER_UNAVAILABLE", "此房间当前无法生成所选图层");
     const outfitId = turn.seatSnapshot?.outfitId ?? null;
-    const references = layer === "full_scene" && outfitId && config.settings.modelType === "img2img"
-      ? this.deps.access.withStore(roleId, s => [readSceneReference(s, roleId, outfitId)]) : [];
+    const references = layer === "full_scene" && outfitId && config.settings.modelType === "img2img" && config.service?.referenceLimit !== 0
+      ? this.deps.access.withStore(roleId, s => sceneReference(s, roleId, outfitId) ? [readSceneReference(s, roleId, outfitId)] : []) : [];
     const prompt = (layer === "background" ? "绘制无人环境：" : "绘制当前现场：") + turn.content;
     const inputHash = createHash("sha256").update(JSON.stringify({
       roomId, roleId, witnesses: turn.witnesses, layer, config, prompt, promptVersion: 1,
