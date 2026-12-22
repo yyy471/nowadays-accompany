@@ -41,7 +41,7 @@ export type Article = z.infer<typeof article>;
 export const consequence = z.object({ subject: name, detail: z.string().trim().min(1).max(1800) });
 export type Consequence = z.infer<typeof consequence>;
 export const storyWorld = z.object({
-  clock: short, place: short, focus: detail, party: detail, background: detail, summary: detail,
+  clock: short, place: short, visual: detail, focus: detail, party: detail, background: detail, summary: detail,
   people: z.array(character).max(500).default([]),
   lore: z.array(article).max(1000).default([]),
   facts: z.array(consequence).max(1000).default([]),
@@ -80,6 +80,8 @@ export interface StoryTurn {
   id: string;
   volume: number;
   sequence: number;
+  /** 本轮以前最近一次外观或永久变化的起点。 */
+  imageFrom?: number;
   frames: StoryFrame[];
   action: string;
   summary: string;
@@ -134,6 +136,7 @@ export interface StoryHead {
   finished: boolean;
   /** 事实更正后，之前的插画只在对应历史位置可见。 */
   validFrom: number;
+  retired?: string[];
 }
 export interface StoryDetail extends StoryHead {
   progress: Bookmark;
@@ -143,6 +146,7 @@ export interface StoryDetail extends StoryHead {
   interrupted: boolean;
   painting: number;
   imageError: string | null;
+  changes: Array<{ seq: number; label: string; previous: string; next: string }>;
 }
 export const storyEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("rename"), title: name }),
@@ -168,7 +172,7 @@ export const turnInput = z.object({
 export type TurnInput = z.infer<typeof turnInput>;
 export const paintInput = z.object({
   revision, requestId: storyId, kind: z.enum(["scene", "cover", "portrait"]),
-  turnId: storyId, frame: revision, name: short, direction: detail,
+  turnId: storyId, frame: revision, name: short, direction: detail, base: storyId.optional(),
 }).strict();
 export type PaintInput = z.infer<typeof paintInput>;
 

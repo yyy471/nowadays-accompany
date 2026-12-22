@@ -2,7 +2,8 @@ import { AppError } from "../../domain/errors.js";
 import { currentVolume, type Edition } from "../../domain/story-state.js";
 import { replace, restoreBefore } from "../../domain/story-continuity.js";
 import type { StoryNarrator } from "./narrator.js";
-import type { StoryEvent, TurnInput } from "../../domain/story.js";
+import type { StoryPainter } from "./painter.js";
+import type { PaintInput, StoryEvent, TurnInput } from "../../domain/story.js";
 import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StoryTurn } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -38,6 +39,7 @@ export class StoryService {
     private readonly library: StoryLibrary,
     private readonly calls: StoryCalls,
     readonly narrator: StoryNarrator,
+    private readonly painter: StoryPainter,
     private readonly models: () => LibraryData["models"],
     private readonly now: () => Date,
   ) {}
@@ -46,7 +48,8 @@ export class StoryService {
   project(revision: number, draft: StoryProject | null) { return this.library.saveProject(revision, draft); }
 
   async turn(id: string, request: TurnInput, emit: (event: StoryEvent) => void, signal: AbortSignal) {
-    await this.narrator.turn(id, request, emit, signal);
+    const result = await this.narrator.turn(id, request, emit, signal);
+    if (result) this.painter.scenes(id, result);
     emit({ type: "published", story: this.detail(id) });
   }
   async stop(id: string, requestId: string, keep?: TurnInput["anchor"]) {
@@ -59,15 +62,30 @@ export class StoryService {
     const { draft } = this.library.project();
     if (!draft?.plan) throw new AppError(409, "STORY_PLAN_REQUIRED", "请先审阅并保存开篇企划。");
     const id = this.library.publish(revision, draft.plan, draft.options, this.now().toISOString());
+    this.painter.cover(id);
     return this.detail(id);
   }
 
+  paint(id: string, input: PaintInput) {
+    this.painter.enqueue(id, input);
+    return this.media(id);
+  }
+  stopPainting(id: string) {
+    this.painter.cancel(id);
+    return this.media(id);
+  }
+  media(id: string) {
+    const store = this.library.get(id);
+    const { head } = store.read().manuscript;
+    return { revision: head.revision, artwork: store.artwork(), volumes: head.volumes,
+      costs: this.calls.costs(id, currentVolume(head).number), ...this.painter.status(id) };
+  }
   detail(id: string, visit = false): StoryDetail {
     const store = this.library.get(id, visit);
-    const { manuscript: { head }, progress } = store.read();
+    const { manuscript: { head, continuity }, progress } = store.read();
     const volume = currentVolume(head).number;
     return { ...head, progress, turns: readVolume(store, volume), artwork: store.artwork(),
-      costs: this.calls.costs(id, volume), interrupted: store.interrupted(), painting: 0, imageError: null };
+      costs: this.calls.costs(id, volume), interrupted: store.interrupted(), changes: continuity.updateLog ?? [], ...this.painter.status(id) };
   }
 
   history(id: string, volume: number) {
@@ -101,6 +119,7 @@ export class StoryService {
   edit(id: string, revision: number, edit: StoryEdit): StoryDetail {
     if (this.narrator.busy(id)) throw busy();
     const store = this.library.get(id);
+    let retire = false;
     store.mutate(revision, edition => {
       const { head, continuity } = edition.manuscript;
       const { world } = head;
@@ -113,7 +132,7 @@ export class StoryService {
           const changed = !old || JSON.stringify({ ...old, locked: false }) !== JSON.stringify({ ...edit.person, locked: false });
           replace(world.people, p => p.name, { ...edit.person, locked: changed || edit.person.locked });
           if (old && (old.appearance !== edit.person.appearance || old.condition !== edit.person.condition)) {
-            head.validFrom = store.latest().sequence;
+            retire = true;
           }
           break;
         }
@@ -128,8 +147,7 @@ export class StoryService {
           replace(continuity.corrections ??= [], f => f.subject, fact);
           world.facts = world.facts.filter(f => f.subject !== fact.subject);
           if (fact.detail) world.facts.push(fact);
-          head.validFrom = store.latest().sequence;
-          volume.cover = null;
+          retire = true;
           break;
         }
         case "focus":
@@ -137,16 +155,17 @@ export class StoryService {
           continuity.handback = 0;
           continuity.dwell = 0;
           break;
-        case "cover":
-          if (edit.asset && !store.artwork().some(art => art.id === edit.asset && art.volume === volume.number && art.kind !== "portrait")) {
-            throw new AppError(409, "STORY_COVER_INVALID", "请选择当前卷已公开的画面。");
-          }
-          volume.cover = edit.asset;
+        case "cover": {
+          const asset = store.artwork().find(art => art.id === edit.asset && art.volume === volume.number &&
+            art.kind !== "portrait" && !head.retired?.includes(art.id));
+          if (edit.asset && !asset) throw new AppError(409, "STORY_COVER_INVALID", "请选择当前卷已公开的有效画面。");
+          volume.cover = asset ? store.asCover(asset) : null;
           if (edit.motif) head.page.motif = edit.motif;
           break;
+        }
         case "portrait": {
           const art = store.artwork().find(item => item.id === edit.asset && item.kind === "portrait");
-          if (!art) throw new AppError(409, "STORY_PORTRAIT_INVALID", "请选择这部故事的定妆图。");
+          if (!art || head.retired?.includes(art.id)) throw new AppError(409, "STORY_PORTRAIT_INVALID", "请选择这部故事的定妆图。");
           store.choosePortrait(art);
           break;
         }
@@ -165,15 +184,25 @@ export class StoryService {
           break;
         case "undo": this.undo(store, edition); break;
       }
+      if (retire) {
+        const latest = store.latest();
+        head.validFrom = latest.sequence;
+        head.retired = [...new Set([...(head.retired ?? []), ...store.artwork().filter(a => a.turnId === latest.id).map(a => a.id)])];
+        volume.cover = null;
+      }
     });
+    if (retire) this.painter.cancel(id);
+    if (edit.kind === "cover") this.painter.cancel(id, false, true);
     this.library.sync(store.read().manuscript.head);
+    if (edit.kind === "volume" || edit.kind === "resume") this.painter.cover(id);
     return this.detail(id);
   }
 
   remove(id: string, revision: number) {
     if (this.narrator.busy(id)) throw busy();
     this.library.remove(id, revision);
+    this.painter.cancel(id, true);
   }
   recover() { this.library.recover(); }
-  async close(): Promise<void> { await this.narrator.close(); this.library.close(); }
+  async close(): Promise<void> { await Promise.all([this.narrator.close(), this.painter.close()]); this.library.close(); }
 }

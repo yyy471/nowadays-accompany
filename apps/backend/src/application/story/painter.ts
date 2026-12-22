@@ -1,0 +1,218 @@
+import { createHash, randomUUID } from "node:crypto";
+import { AppError } from "../../domain/errors.js";
+import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
+import { currentVolume } from "../../domain/story-state.js";
+import { automaticShots, dimensions, imageBrief } from "../../domain/story-art.js";
+import type { StoryCalls } from "../../storage/story/story-calls.js";
+import type { StoryLibrary } from "../../storage/story/story-library.js";
+import { revisionConflict, type StoryImage, type StoryStore } from "../../storage/story/story-store.js";
+import { StoryModels, storyFailure } from "./model-runner.js";
+import type { Publication } from "./narrator.js";
+
+export interface PaintTask {
+  model: StoryModel;
+  prompt: string;
+  width: number;
+  height: number;
+  quality: "medium" | "high";
+  references: StoryImage[];
+  signal: AbortSignal;
+  usage: (input: number, output: number, estimate?: number) => void;
+}
+export type StoryImageGenerator = (task: PaintTask) => Promise<StoryImage>;
+interface Job {
+  input: PaintInput;
+  book: StoryHead;
+  turn: StoryTurn;
+  model: StoryModel;
+  volume: number;
+  automatic: boolean;
+  historical: boolean;
+  controller: AbortController;
+  slot: string;
+  dispatched: boolean;
+}
+
+/** 同部作品串行出图，文字完全独立。关闭后既不自动补发也不重复收费。 */
+export class StoryPainter {
+  private readonly jobs = new Map<string, Job[]>();
+  private readonly running = new Map<string, Promise<void>>();
+  private readonly errors = new Map<string, string>();
+  private readonly removed = new Set<string>();
+  private closed = false;
+  constructor(
+    private readonly library: StoryLibrary, private readonly calls: StoryCalls,
+    private readonly models: StoryModels, private readonly generate: StoryImageGenerator, private readonly now: () => Date,
+  ) {}
+
+  status(id: string) {
+    return { painting: this.jobs.get(id)?.filter(j => !j.controller.signal.aborted).length ?? 0, imageError: this.errors.get(id) ?? null };
+  }
+
+  cover(id: string) {
+    this.automatic(id, (store, head) => {
+      const first = store.latest();
+      this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "cover", turnId: first.id,
+        frame: 0, name: "", direction: "" }, true);
+    });
+  }
+
+  scenes(id: string, { turn, patch, firstVisit }: Publication) {
+    this.automatic(id, (store, head) => {
+      const prior = store.artwork().reverse().find(a => a.volume === turn.volume && a.kind !== "portrait");
+      const last = prior && store.turn(prior.turnId)?.sequence;
+      for (const frame of automaticShots(head, turn, patch, firstVisit, last)) {
+        this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "scene",
+          turnId: turn.id, frame, name: "", direction: "" }, true);
+      }
+    });
+  }
+
+  private automatic(id: string, work: (store: StoryStore, head: StoryHead) => void) {
+    // 画面队列故障不得将已落库的正文误报为失败。
+    try {
+      const store = this.library.get(id);
+      const { head, continuity } = store.read().manuscript;
+      if (!head.options.painter || head.options.drawing === "manual" || continuity.unsettled) return;
+      work(store, head);
+    } catch (error) { this.errors.set(id, storyFailure(error).message); }
+  }
+
+  enqueue(id: string, input: PaintInput, automatic = false) {
+    if (this.closed || this.removed.has(id)) throw revisionConflict();
+    const store = this.library.get(id);
+    const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    const previous = store.request(input.requestId);
+    if (previous) {
+      if (previous.kind === "paint" && previous.fingerprint === fingerprint) return;
+      throw new AppError(409, "STORY_PAINT_CONFLICT", "这次绘影的内容已经改变，请重新发起。");
+    }
+    const { manuscript: { head } } = store.read();
+    const { options } = head;
+    const turn = store.turn(input.turnId);
+    if (!turn?.frames[input.frame] || head.revision !== input.revision) throw revisionConflict();
+    if (!options.painter) throw new AppError(409, "STORY_PAINTER_REQUIRED", "请先在本部故事设置中选择绘影服务。");
+    const volume = input.kind === "scene" ? turn.volume : currentVolume(head).number;
+    const queue = this.jobs.get(id) ?? [];
+    if (automatic && options.imageLimit !== null) {
+      const pending = queue.filter(j => j.automatic && j.volume === volume && !j.dispatched && !j.controller.signal.aborted).length;
+      if (pending + this.calls.costs(id, volume).automatic >= options.imageLimit) return;
+    }
+    const slot = [input.kind, volume, input.kind === "scene" ? input.turnId + "/" + input.frame : input.name].join("/");
+    if (queue.some(j => j.slot === slot && !j.controller.signal.aborted)) {
+      throw new AppError(409, "STORY_PAINT_BUSY", "这张画面正在绘制中。");
+    }
+    if (input.kind === "portrait" && !head.world.people.some(p => p.name === input.name)) {
+      throw new AppError(404, "STORY_PERSON_MISSING", "请选择已有的人物。");
+    }
+    if (input.base && (input.kind !== "portrait" || !store.artwork().some(art =>
+      art.id === input.base && art.name === input.name && art.kind === "portrait" && !head.retired?.includes(art.id)))) {
+      throw new AppError(409, "STORY_REFERENCE_INVALID", "请从此人的有效定妆图中选择参考。");
+    }
+    const historical = input.kind === "scene" && turn.id !== store.latest().id;
+    const book = historical ? store.atTurn(turn.sequence) : head;
+    store.start(input.requestId, "paint", fingerprint, this.now().toISOString());
+    queue.push({ input, book, turn, volume, automatic, model: options.painter, historical,
+      slot, dispatched: false, controller: new AbortController() });
+    this.errors.delete(id);
+    this.jobs.set(id, queue);
+    if (!this.running.has(id)) this.launch(id, store, queue);
+  }
+
+  private launch(id: string, store: StoryStore, queue: Job[]) {
+    const work = Promise.resolve().then(() => this.drain(id, store, queue)).catch(error => {
+      queue.length = 0;
+      if (!this.removed.has(id)) this.errors.set(id, storyFailure(error).message);
+    }).finally(() => {
+      this.running.delete(id);
+      const removed = this.removed.delete(id);
+      if (!removed && queue.length) this.launch(id, store, queue);
+      else this.jobs.delete(id);
+    });
+    this.running.set(id, work);
+  }
+
+  private async drain(id: string, store: StoryStore, queue: Job[]) {
+    while (queue.length && !this.removed.has(id)) {
+      const job = queue[0]!;
+      const key = job.input.requestId;
+      try {
+        const accepted = await this.draw(store, job);
+        if (this.removed.has(id)) return;
+        store.settle(key, accepted ? "published" : "cancelled");
+        if (accepted && job.input.kind === "cover") this.library.sync(store.read().manuscript.head);
+      } catch (error) {
+        if (this.removed.has(id)) return;
+        const failure = storyFailure(error);
+        const cancelled = job.controller.signal.aborted;
+        store.settle(key, cancelled ? "cancelled" : "failed", failure.code);
+        if (!cancelled) this.errors.set(id, failure.code === "STORY_TIMEOUT"
+          ? "绘影等待超时，已保留旧画面。可稍后手动重绘。"
+          : failure.code === "STORY_MODEL_FAILED" ? "绘影未能完成，已保留原画。请检查绘影服务。" : failure.message);
+      } finally { queue.shift(); }
+    }
+  }
+
+  private async draw(store: StoryStore, job: Job) {
+    const { turn, book, input, volume, historical, model, automatic, controller } = job;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240000)]);
+    const valid = () => {
+      if (signal.aborted) return false;
+      const current = store.turn(turn.id);
+      const state = store.read().manuscript.head;
+      if (!current || current.frames[input.frame]?.text !== turn.frames[input.frame]!.text) return false;
+      if (!historical && turn.sequence < state.validFrom) return false;
+      if (input.kind === "cover" && (currentVolume(state).number !== volume || currentVolume(state).cover !== currentVolume(book).cover)) return false;
+      return true;
+    };
+    if (!valid()) return false;
+    const high = store.read().manuscript.head.options.drawing === "cinema" && input.kind !== "portrait";
+    const refs = /^gpt-image-/i.test(model.modelName) ? store.artwork().filter(a => {
+      if (a.kind !== "portrait" || book.retired?.includes(a.id)) return false;
+      const seq = store.turn(a.turnId)?.sequence;
+      if (!seq || seq > turn.sequence || seq < book.validFrom) return false;
+      if (input.kind === "portrait") return input.base ? input.base === a.id : a.selected && a.name === input.name;
+      return a.selected && turn.people.includes(a.name);
+    }).slice(-2) : [];
+    const prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6));
+    const references = refs.map(a => store.image(a.id)!).filter(Boolean);
+    const size = dimensions(model.modelName, input.kind === "portrait", high);
+    job.dispatched = true;
+    const image = await this.models.run({ owner: book.id, volume, purpose: input.kind, model, automatic }, async report => {
+      const image = await this.generate({ model, prompt, signal, references, ...size, quality: high ? "high" : "medium",
+        usage(inputTokens, outputTokens, estimate) {
+          report.usage({ inputTokens, outputTokens });
+          if (estimate !== undefined) report.estimate(estimate);
+        } }).catch(error => {
+        if (signal.aborted) throw signal.reason;
+        throw error;
+      });
+      signal.throwIfAborted();
+      report.first();
+      return image;
+    });
+    if (!valid()) return false;
+    const item: Artwork = { id: input.requestId, kind: input.kind, turnId: turn.id, frame: input.frame,
+      volume, name: input.name, selected: false, created: this.now().toISOString() };
+    return store.publishImage(item, image, state => {
+      currentVolume(state.head).cover = item.id;
+      return true;
+    }, historical);
+  }
+
+  cancel(id: string, remove = false, coverOnly = false) {
+    for (const job of this.jobs.get(id) ?? []) {
+      if (!coverOnly || job.input.kind === "cover") job.controller.abort();
+    }
+    if (remove) {
+      if (this.running.has(id)) this.removed.add(id);
+      this.jobs.delete(id);
+    }
+    this.errors.delete(id);
+  }
+  async close() {
+    this.closed = true;
+    for (const id of this.jobs.keys()) this.cancel(id);
+    await Promise.allSettled(this.running.values());
+  }
+}

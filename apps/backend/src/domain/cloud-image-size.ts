@@ -11,7 +11,7 @@ export function validateCloudImageSize(model: string, width: number, height: num
   if (sizes && !sizes.includes(size)) {
     throw new AppError(400, "CLOUD_IMAGE_SIZE_INVALID", "该模型支持的图片尺寸为 " + sizes.join("、"));
   }
-  if (["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"].includes(name)) {
+  if (["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"].includes(name)) {
     const pixels = width * height;
     if (width % 16 !== 0 || height % 16 !== 0 || Math.max(width, height) > 3840 ||
         Math.max(width, height) > 3 * Math.min(width, height) || pixels < 655360 || pixels > 8294400) {

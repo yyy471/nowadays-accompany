@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
 import path from "node:path";
 import { AppError } from "../../domain/errors.js";
-import type { Artwork, Bookmark, StoryTurn, TurnHeader } from "../../domain/story.js";
+import { randomUUID } from "node:crypto";
+import type { Artwork, Bookmark, StoryHead, StoryTurn, TurnHeader } from "../../domain/story.js";
 import type { Edition, Manuscript } from "../../domain/story-state.js";
 import { openVersionedDatabase } from "../core/schema-verify.js";
 
@@ -113,6 +114,12 @@ export class StoryStore {
     const raw = this.db.prepare("SELECT previous FROM turns WHERE id=?").pluck().get(id) as string | null;
     return raw ? JSON.parse(raw) : null;
   }
+  /** 下一轮的前像即本轮末尾。回画旧事绝不借用未来人物与设定。 */
+  atTurn(sequence: number): StoryHead {
+    const raw = this.db.prepare("SELECT previous FROM turns WHERE sequence>? ORDER BY sequence LIMIT 1")
+      .pluck().get(sequence) as string | undefined;
+    return raw ? (JSON.parse(raw) as Manuscript).head : this.read().manuscript.head;
+  }
   removeTurn(id: string): void { this.db.prepare("DELETE FROM turns WHERE id=?").run(id); }
 
   /** 接管时保留用户确实看到的部分，未读后缀和依赖它的画面一起退出。 */
@@ -140,15 +147,23 @@ export class StoryStore {
     this.db.prepare("INSERT INTO artwork VALUES(?,?,?,?,?,?,?,?,?,?)").run(item.id, item.kind, item.volume, item.turnId,
       item.frame, item.name, Number(item.selected), item.created, image.media, image.data);
   }
+  asCover(item: Artwork): string {
+    if (item.kind === "cover") return item.id;
+    const id = randomUUID();
+    this.db.prepare(`INSERT INTO artwork SELECT ?, 'cover', volume, turn_id, frame, name, 0, created, media, bytes
+      FROM artwork WHERE id=?`).run(id, item.id);
+    return id;
+  }
+
   choosePortrait(art: Artwork): void {
     this.db.prepare("UPDATE artwork SET selected=(id=?) WHERE kind='portrait' AND name=?").run(art.id, art.name);
   }
   /** 自动画面不改变用户修订号。用提交时的最新封面意图判断迟到结果。 */
-  publishImage(item: Artwork, image: StoryImage, applyCover: (book: Manuscript) => boolean): boolean {
+  publishImage(item: Artwork, image: StoryImage, applyCover: (book: Manuscript) => boolean, historical = false): boolean {
     return this.db.transaction(() => {
       const { manuscript } = this.read();
       const turn = this.turn(item.turnId);
-      if (!turn || !turn.frames[item.frame] || turn.sequence < manuscript.head.validFrom) return false;
+      if (!turn || !turn.frames[item.frame] || (!historical && turn.sequence < manuscript.head.validFrom)) return false;
       this.insertImage(item, image);
       if (item.kind === "cover" && applyCover(manuscript)) {
         this.db.prepare("UPDATE book SET state=? WHERE singleton=1").run(JSON.stringify(manuscript));

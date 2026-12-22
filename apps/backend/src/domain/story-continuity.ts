@@ -100,6 +100,8 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     c.awaiting && !action ? "玩家尚未答复重大抉择。可以让其他人物自然反应，探索可行办法，不准代选或重复追问。" : "",
     action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
     writerProtocol,
+    options.drawing === "cinema" && options.painter
+      ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
   const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers),
     仅作者可见: c.backstage, 独立导演建议: direction || undefined, 本次输入原文: action || undefined });
@@ -157,7 +159,7 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   }
   const result = storyWorld.safeParse({
     ...world, people: [...people.values()], lore: [...lore.values()], facts,
-    clock: patch.clock || world.clock, place: patch.place || world.place, party: patch.party ?? world.party,
+    clock: patch.clock || world.clock, visual: patch.visual || world.visual, place: patch.place || world.place, party: patch.party ?? world.party,
     summary: patch.summary || world.summary, background: patch.background ?? world.background,
     focus: world.focus || patch.focus || "",
   });

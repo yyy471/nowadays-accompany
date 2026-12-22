@@ -205,7 +205,7 @@ export class StoryNarrator {
     next.continuity.unsettled = partial;
     const world = next.head.world;
     const turn: StoryTurn = {
-      id: request.requestId, volume, sequence, frames, action: source.action, summary: patch.beat, focus: world.focus,
+      id: request.requestId, volume, sequence, imageFrom: next.head.validFrom, frames, action: source.action, summary: patch.beat, focus: world.focus,
       place: world.place, clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name),
       created: this.now().toISOString(),
     };
@@ -213,6 +213,7 @@ export class StoryNarrator {
       if (source.rewrite) store.removeTurn(source.before.id);
       if (source.cut) store.truncate(source.cut);
       const current = currentVolume(next.head);
+      current.cover = currentVolume(edition.manuscript.head).cover;
       if (current.cover && !store.image(current.cover)) current.cover = null;
       store.addTurn(turn, source.book);
       edition.manuscript = next;

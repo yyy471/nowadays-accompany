@@ -63,6 +63,9 @@ import {
 } from "../application/media/scene-image-service.js";
 import { createHttpServer } from "../http/server.js";
 import type { ApiServices } from "../http/api-services.js";
+import { StoryPainter, type StoryImageGenerator } from "../application/story/painter.js";
+import { generateCloudImage } from "../model/cloud-media.js";
+import { AppError } from "../domain/errors.js";
 import { StoryModels } from "../application/story/model-runner.js";
 import { StoryNarrator } from "../application/story/narrator.js";
 import { StoryLibrary } from "../storage/story/story-library.js";
@@ -92,6 +95,7 @@ export interface BackendAppOptions {
   createTurnEngine?: import("../application/conversation/turn-engine.js").TurnEngineFactory;
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
+  storyImageGenerator?: StoryImageGenerator;
   /** 仅宿主显式指定模型和授权角色后才启用现场提取试验。 */
   sceneExtraction?: SceneExtractionOptions;
   /** 高门槛或回退流转在宿主通过后可额外核查一次反证，默认开启。 */
@@ -751,7 +755,25 @@ function assembleBackendApp(
     return { adapter: modelPortFactory(binding), maxInput: maxInputTokens ?? maxInputChars, maxOutput: maxOutputTokens };
   }, now);
   const storyNarrator = new StoryNarrator(storyLibrary, storyModels, now);
-  const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, () =>
+  const storyPainter = new StoryPainter(storyLibrary, storyCalls, storyModels, options.storyImageGenerator ?? (async task => {
+    const { config: service, resourceId, modelName } = bindings.resolveDirector(task.model.resourceId, task.model.modelName);
+    if (!["openai-responses", "openai-chat"].includes(service.protocol)) {
+      throw new AppError(400, "STORY_IMAGE_PROTOCOL", "绘影需要支持 OpenAI 图片接口的服务。");
+    }
+    const image = await generateCloudImage(service.baseUrl, credentials.boundValue(resourceId, service), {
+      model: modelName, prompt: task.prompt, width: task.width, height: task.height, references: task.references,
+      ...(/^gpt-image-/i.test(modelName) ? { quality: task.quality } : {}),
+      onUsage: ({ inputTokens, outputTokens, imageTokens }) => {
+        // 仅按已知的官方型号公开单价估算，兼容站与未知单价不显示虚构金额。
+        const official = new URL(service.baseUrl).hostname === "api.openai.com" && /^gpt-image-2\.6-(flare|sunburst)$/.test(modelName);
+        const estimate = official && imageTokens !== null ?
+          ((inputTokens - imageTokens) * 5 + imageTokens * 8 + outputTokens * 30) / 1_000_000 : undefined;
+        task.usage(inputTokens, outputTokens, estimate);
+      },
+    }, task.signal, outboundNetwork);
+    return { media: image.mediaType, data: image.data };
+  }), now);
+  const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, storyPainter, () =>
     appStore.listResources("model").filter(r => r.enabled).map(r => ({
       resourceId: r.resourceId, name: r.name,
       protocol: String(r.config.protocol ?? ""), modelName: String(r.config.modelName ?? ""),

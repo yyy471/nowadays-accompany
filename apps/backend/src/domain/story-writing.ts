@@ -25,7 +25,7 @@ export function planPrompt(draft: StoryProject, instruction: string) {
     "opening 直接从一个正在发生的场面开演。让一个有意愿的人、一件看得见的事和一个值得追读的变化自然出现，穿插旁白和对白，给主角行动空间。不要罗列背景。所有现状、地点、summary 和 focus 均以开篇最后一刻为准，明确什么已经做完、什么尚待决定。主角台词的 speaker 一律用我，别把主角放入配角列表。卷名直接用标题，不带第几卷。",
     "修订时只改受影响内容，保留用户锁住的条目和其他好内容。motif 只表示无图封面的图形意象，tide 为灯塔、sky 为列车、eclipse 为日食。",
     '只输出一个 JSON 对象，禁止 Markdown。所有值为中文字符串，present 为布尔值。格式如下',
-    '{"title":"片名","genre":"简短题材","motif":"tide","premise":"简介","protagonist":"主角","volume":"首卷名","outline":"当前规划","world":{"clock":"故事时间","place":"当前地点","focus":"眼下想做的事","party":"同伴、资源与势力","background":"已公开的世界动态","summary":"开场摘要","people":[{"name":"称呼","identity":"身份","appearance":"视觉特征、衣着与常用物品","nature":"性格、矛盾和语气","condition":"现状","bond":"与主角关系","evidence":"已知共同经历","present":true}],"lore":[{"title":"标题","category":"分类","text":"基础规则和例子"}],"facts":[]},"opening":[{"speaker":"","text":"旁白或动作"},{"speaker":"姓名","text":"“对白”"}]}',
+    '{"title":"片名","genre":"简短题材","motif":"tide","premise":"简介","protagonist":"主角","volume":"首卷名","outline":"当前规划","world":{"clock":"故事时间","place":"当前地点","visual":"美术连续性，主角形象、重要器物的颜色和形制、地点辨识特征","focus":"眼下想做的事","party":"同伴、资源与势力","background":"已公开的世界动态","summary":"开场摘要","people":[{"name":"称呼","identity":"身份","appearance":"视觉特征、衣着与常用物品","nature":"性格、矛盾和语气","condition":"现状","bond":"与主角关系","evidence":"已知共同经历","present":true}],"lore":[{"title":"标题","category":"分类","text":"基础规则和例子"}],"facts":[]},"opening":[{"speaker":"","text":"旁白或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
   return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 本次要求: instruction || "请直接完成初版企划。" }) };
 }
@@ -75,12 +75,13 @@ export function parsePlan(text: string, draft: StoryProject) {
 const context = z.string().trim().max(3000).optional();
 const storyPatch = z.object({
   beat: z.string().trim().min(1).max(1000),
-  summary: context, place: context, clock: context, party: context, focus: context, background: context,
+  summary: context, place: context, visual: context, clock: context, party: context, focus: context, background: context,
   present: z.array(z.string().trim().min(1).max(160)).max(100).optional(),
   people: z.array(character.partial().required({ name: true })).max(60).default([]),
   lore: z.array(article).max(50).default([]),
   facts: z.array(consequence).max(60).default([]),
   backstage: context, memory: context,
+  shots: z.array(z.number().int().min(1)).max(40).default([]),
   keyframe: z.number().int().min(0).default(0),
   major: z.boolean().default(false),
   invite: z.boolean().default(false),
@@ -140,8 +141,8 @@ export const writerProtocol = [
   "【角色称呼】“只放该人物说出口的台词。”",
   "动作与台词分行，主角用我作标签。只写这次的新进展，不复述用户刚发的行动和对白。",
   "正文结束后，独立一行写 @@，再输出一份合法的 JSON 场记。然后停笔。不要在正文中展示场记。",
-  '{"beat":"这次实际发生的事及直接结果","summary":"本卷至此的精炼连续摘要","clock":"时间","place":"地点","intent":"same","focus":"片段结束后主角尚未达成的下一步","present":["在场人物名，主角除外"],"party":"当前同伴、归属、资源","background":"已传到主角耳中的大势变化","people":[{"name":"确切称呼","identity":"已知身份","appearance":"可见特征与衣着","nature":"显露的个性及习惯","condition":"最近可知现状","bond":"关系","evidence":"关系变化的具体经历","present":true}],"lore":[{"title":"条目名","category":"分类","text":"已揭示的设定"}],"facts":[{"subject":"具体受影响者和部位或事项","detail":"已成事实的不可逆变化及其限制"}],"backstage":"未揭露的真实因果、他人知情边界、未了暗线与动向，合并旧有未结事项","memory":"跨场景要记住的约定、误会与旧事的连续短记","keyframe":0,"major":false,"invite":false}',
-  "beat、summary、present 和 backstage 必填，其余只提交有变化的字段。people 保持原名，新增人物写足形象与独立动机。facts 只登记永久改变，保留受伤、死亡、失去与已毁的历史。不得将预案当成发生过的事实。世界书和其他公开字段绝不能包含秘密。",
+  '{"beat":"这次实际发生的事及直接结果","summary":"本卷至此的精炼连续摘要","clock":"时间","place":"地点","visual":"保留原有主角、器物和环境的外观细节，更新已发生的外观改变","intent":"same","focus":"片段结束后主角尚未达成的下一步","present":["在场人物名，主角除外"],"party":"当前同伴、归属、资源","background":"已传到主角耳中的大势变化","people":[{"name":"确切称呼","identity":"已知身份","appearance":"可见特征与衣着","nature":"显露的个性及习惯","condition":"最近可知现状","bond":"关系","evidence":"关系变化的具体经历","present":true}],"lore":[{"title":"条目名","category":"分类","text":"已揭示的设定"}],"facts":[{"subject":"具体受影响者和部位或事项","detail":"已成事实的不可逆变化及其限制"}],"backstage":"未揭露的真实因果、他人知情边界、未了暗线与动向，合并旧有未结事项","memory":"跨场景要记住的约定、误会与旧事的连续短记","keyframe":0,"major":false,"invite":false}',
+  "beat、summary、present 和 backstage 必填，其余只提交有变化的字段。people 保持原名，新增人物写足形象与独立动机。facts 只登记永久改变，保留受伤、死亡、失去与已毁的历史。visual 是持续合并的公开美术笔记，保留已知颜色、服装、形制、工具、损坏和显著特征。不得将预案当成发生过的事实。世界书和其他公开字段绝不能包含秘密。",
   "intent 和 focus 必填，逐项核对旧目标是否已在正文完成。已经达成或失去前提的事不再作为目标，把 intent 设为 resolved。intent 取值有 same（不变）、choose（玩家亲自明确转向）、interest（方向性行动，focus 写所指的新方向）、resolved（当前小目标已达成，给出顺势的新焦点）。保持同一目标时沿用原措辞。",
   "keyframe 是本次最值得画的一行，从 1 开始，普通延续用 0。major 表示重大转折，invite 仅在本次确实到了必须由玩家表态时为 true。",
 ].join("\n");

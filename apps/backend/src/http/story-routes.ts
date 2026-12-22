@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bookmark, revision, storyEdit, storyId, storyProject, turnInput } from "../domain/story.js";
+import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, turnInput } from "../domain/story.js";
 import { storyFailure } from "../application/story/model-runner.js";
 import type { ServerResponse } from "node:http";
 import type { ApiServices } from "./api-services.js";
@@ -89,6 +89,11 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     const data = parseBody(change, await readJsonBody(request));
     return { status: 200, body: stories.edit(id(params), data.revision, data.edit) };
   });
+  router.add("GET", "/v1/stories/:id/media", ({ params }) => ({ status: 200, body: stories.media(id(params)) }));
+  router.add("POST", "/v1/stories/:id/images/stop", ({ params }) => ({ status: 200, body: stories.stopPainting(id(params)) }));
+  router.add("POST", "/v1/stories/:id/images", async ({ params, request }) => ({
+    status: 202, body: stories.paint(id(params), parseBody(paintInput, await readJsonBody(request))),
+  }));
   router.add("GET", "/v1/stories/:id/images/:asset", ({ params }) => {
     const image = stories.image(id(params), parseBody(storyId, params.asset));
     return { status: 200, body: image.data, contentType: image.media, cacheControl: "private, no-store" };
