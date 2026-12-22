@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Button, ControlButton, Disclosure, Field, Icon, Input, Select, Textarea, useConfirm } from '../ui';
+import { Button, ControlButton, Disclosure, Field, Icon, Input, SearchInput, Select, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
 import { StoryVisuals } from './StoryVisuals';
+import { currentVisual } from './playback';
 import { SourceList } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import type { Reading } from './useReading';
@@ -25,12 +26,15 @@ export function People({ term, session, world, editable, quick, details }: Recor
   const [direction, say] = useState('');
   const [error, report] = useState('');
   const [busy, wait] = useState(false);
-  const person = world.people.find(p => p.name === selected) ?? world.people[0];
+  const [query, filter] = useState('');
+  const roster = world.people.filter(p => [p.name, p.identity, p.bond].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const person = roster.find(p => p.name === selected) ?? roster[0];
   const name = person?.name;
   const list = story.artwork.filter(a => a.kind === 'portrait' && a.name === name && !story.retired?.includes(a.id));
   const usable = list.filter(item => (item.sequence ?? 0) >= story.validFrom);
   const official = usable.find(item => item.selected);
   const current = list.find(item => item.id === portrait) ?? official ?? usable.at(-1);
+  const illustration = currentVisual(story, 'person', name);
   const historical = current && !usable.includes(current);
   const facts = world.facts.filter(f => f.subject.includes(name) || f.detail.includes(name));
   async function request(work: () => Promise<void>) {
@@ -40,7 +44,7 @@ export function People({ term, session, world, editable, quick, details }: Recor
   }
   if (editing) return <PersonForm initial={editing} immutable={!!editing.name} cancel={() => form(undefined)}
     existing={world.people.filter(p => p.name !== editing.name).map(p => p.name)} save={async value => {
-      await edit({ kind: 'person', person: value }); choose(value.name); form(undefined);
+      await edit({ kind: 'person', person: value }); choose(value.name); filter(''); form(undefined);
     }} />;
   if (quick && term && term !== person?.name) return <p>{term} 的档案将在读完本轮后更新。</p>;
   if (quick && person) return <>
@@ -51,23 +55,30 @@ export function People({ term, session, world, editable, quick, details }: Recor
     <Button onClick={() => details(name)}>查看档案</Button>
   </>;
   return <>
-    <div className="story-row">
+    <div className="story-row story-record-toolbar">
       <small>{world.people.length} 位已知人物　·　{world.people.filter(p => p.present).length} 位在场</small>
       <StoryVisuals story={story} disabled={!editable} world={world} list={story.visuals} sources={story.sources}
         initial={{ target: 'person', subject: name }} apply={edit => session.edit({ kind: 'visual', edit })} />
       <Button size="sm" icon="plus" disabled={!editable} onClick={() => form(emptyPerson())}>添加人物</Button>
     </div>
     <div className="story-columns">
-      <nav className="story-index" aria-label="人物名单">
-        {world.people.map(row => <ControlButton key={row.name} className="story-index-item" aria-current={row.name === name}
-          onClick={() => { choose(row.name); show(undefined); say(''); report(''); }}>
-          <strong>{row.name}</strong><small>{row.present ? '在场' : '离场'}{row.locked ? ' · 已保护' : ''}</small>
-        </ControlButton>)}
-      </nav>
+      <div className="story-catalog">
+        <SearchInput label="检索人物" placeholder="姓名、身份或关系" value={query} clear={{ label: '清除人物检索', onClear: () => filter('') }}
+          onChange={e => { filter(e.target.value); show(undefined); say(''); report(''); }} />
+        <nav className="story-index" aria-label="人物名单">
+          {roster.map(row => <ControlButton key={row.name} className="story-index-item" aria-current={row.name === name}
+            onClick={() => { choose(row.name); show(undefined); say(''); report(''); }}>
+            <strong>{row.name}</strong><small>{row.present ? '在场' : '离场'}{row.locked ? ' · 已保护' : ''}</small>
+          </ControlButton>)}
+        </nav>
+      </div>
       {person ? <>
         <div className="story-portrait story-stack">
           {current ? <img src={artPath(story.id, current.id)} alt={name + '定妆'} /> :
-            <div className="story-silhouette"><Icon name="user" size={100} /><small>尚未定妆</small></div>}
+            illustration ? <>
+              <img src={artPath(story.id, illustration.id)} alt={name + '当前参考'} />
+              <small>视觉资料 · {illustration.version || '当前参考'}</small>
+            </> : <div className="story-silhouette"><Icon name="user" size={82} /><small>尚未定妆</small></div>}
           {(list.length > 1 || list.length > usable.length) && <div className="story-film">
             {list.map((item, i) => <ControlButton key={item.id} className="story-tile" aria-pressed={current?.id === item.id} onClick={() => show(item.id)}>
               <img loading="lazy" src={artPath(story.id, item.id)} alt="" />{!usable.includes(item) ? '旧版 ' + (i + 1) : item.selected ? '使用中' : '版本 ' + (i + 1)}
@@ -89,7 +100,7 @@ export function People({ term, session, world, editable, quick, details }: Recor
           {story.painting > 0 && <small role="status">后台绘影中 · {story.painting} 张</small>}
           {(error || story.imageError) && <p role="alert">{error || story.imageError}</p>}
         </div>
-        <div className="story-stack story-file">
+        <div className="story-stack story-file" key={name}>
           <div className="story-row"><h2>{name}</h2>
             <Button size="sm" icon="edit" disabled={!editable} onClick={() => form(person)}>编辑档案</Button></div>
           {([['身份', person.identity], ['形象', person.appearance], ['性格与动机', person.nature],
@@ -97,10 +108,21 @@ export function People({ term, session, world, editable, quick, details }: Recor
             text && <div key={label}><small>{label}</small><p>{text}</p></div>)}
           {facts.map(f => <div className="story-thread" key={f.subject + f.detail}><strong>{f.subject}</strong><p>{f.detail}</p></div>)}
         </div>
-      </> : <p>还有许多人，等着在路上相遇。</p>}
+      </> : <p>{query ? '没有匹配的人物。' : '还有许多人，等着在路上相遇。'}</p>}
     </div>
-    <Disclosure title="主角与队伍"><div className="story-stack"><p>{story.page.protagonist}</p><p>{world.party}</p></div></Disclosure>
+    <Disclosure title="主角与队伍"><div className="story-stack story-file">
+      <RecordImage story={story} subject="主角" target="hero" />
+      <p>{story.page.protagonist}</p><p>{world.party}</p></div></Disclosure>
   </>;
+}
+
+function RecordImage({ story, subject, target }: { story: Reading['story']; subject: string; target: 'hero' | 'lore' }) {
+  const visual = currentVisual(story, target, subject);
+  if (!visual) return null;
+  return <figure className="story-record-image">
+    <img src={artPath(story.id, visual.id)} alt={subject + '当前参考'} />
+    {visual.version && <figcaption>{visual.version}</figcaption>}
+  </figure>;
 }
 
 function Facts({ world, editable, session }: Omit<RecordProps, 'term'>) {
@@ -145,7 +167,10 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
   const [editing, form] = useState<Article>();
   const nameOf = (a: Article) => a.category || '其他';
   const categories = [...new Set(world.lore.map(nameOf))];
-  const list = world.lore.filter(a => (!category || nameOf(a) === category) && (a.title + a.text).includes(filter.trim()));
+  const matches = world.lore.filter(a => [a.title, nameOf(a), a.text, ...(a.keywords ?? [])]
+    .join(' ').toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const list = matches.filter(a => !category || nameOf(a) === category);
+  const count = (c: string) => c ? matches.filter(a => nameOf(a) === c).length : matches.length;
   const item = list.find(a => a.title === title) ?? list[0];
   const related = world.lore.filter(a => item && a.title !== item.title && (item.text.includes(a.title) || a.text.includes(item.title)));
   const log = story.changes.filter(c => c.label === item?.title && (editable || c.seq < story.turns.at(-1)!.sequence));
@@ -154,8 +179,8 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
       await edit({ kind: 'lore', article: value }); select(value.title); group(''); search(''); form(undefined);
     }} />;
   return <>
-    <div className="story-row story-wrap">
-      <h3>{world.place || '当前世界'}</h3><small>{world.clock}</small>
+    <div className="story-row story-record-toolbar">
+      <div><h3>{world.place || '当前世界'}</h3><small>{world.clock}　·　{world.lore.length} 条设定</small></div>
       <StoryVisuals story={story} disabled={!editable} world={world} list={story.visuals} sources={story.sources}
         initial={{ target: 'lore', subject: item?.title }} apply={edit => session.edit({ kind: 'visual', edit })} />
       <WorldReviewPanel id={story.id} world={world} disabled={!editable} prepare={async () => story.revision}
@@ -165,30 +190,40 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
         }} />
       <Button size="sm" icon="plus" disabled={!editable} onClick={() => form({ ...emptyArticle(), category })}>添加设定</Button>
     </div>
-    <div className="story-pair">
-      <Field label="分类"><Select value={category} onChange={e => group(e.target.value)}>
-        <option value="">全部分类</option>{categories.map(c => <option key={c} value={c}>{c}</option>)}
-      </Select></Field>
-      <Field label="搜索设定"><Input value={filter} placeholder="名称或内容" onChange={e => search(e.target.value)} /></Field>
+    <div className="story-filter">
+      <div className="story-category-picker">
+        <Field label="分类"><Select value={category} onChange={e => group(e.target.value)}>
+          <option value="">全部分类 · {matches.length}</option>{categories.map(c => <option key={c} value={c}>{c} · {count(c)}</option>)}
+        </Select></Field>
+      </div>
+      <SearchInput label="搜索设定" value={filter} placeholder="搜索名称、正文或关键词" onChange={e => search(e.target.value)}
+        clear={{ label: '清除设定检索', onClear: () => search('') }} />
     </div>
-    <div className="story-columns story-articles">
+    <div className="story-columns story-world-columns">
+      <nav className="story-index story-categories" aria-label="世界书分类">
+        {['', ...categories].map(c => <ControlButton key={c} className="story-index-item" aria-current={c === category}
+          onClick={() => group(c)}><strong>{c || '全部分类'}</strong><small>{count(c)}</small></ControlButton>)}
+      </nav>
       <nav className="story-index" aria-label="世界书条目">
         {list.map(row => <ControlButton key={row.title} className="story-index-item" aria-current={row.title === item?.title}
           onClick={() => select(row.title)}>
           <strong>{row.title}</strong><small>{nameOf(row)}{row.locked ? ' · 已保护' : ''}</small>
         </ControlButton>)}
       </nav>
-      {item ? <article className="story-stack story-file">
+      {item ? <article className="story-stack story-file" key={item.title}>
         <div className="story-row"><h2>{item.title}</h2><Button size="sm" icon="edit" disabled={!editable}
           onClick={() => form(item)}>编辑设定</Button></div>
+        <RecordImage story={story} subject={item.title} target="lore" />
         <p>{item.text}</p>
-        {!!related.length && <div className="story-row story-wrap"><small>关联条目</small>
+        {!!related.length && <div className="story-row story-wrap story-related"><small>关联条目</small>
           {related.map(a => <Button key={a.title} size="sm" onClick={() => { group(''); search(''); select(a.title); }}>{a.title}</Button>)}</div>}
         {!!log.length && <Disclosure title="修订记录"><div className="story-stack">
           {log.slice().reverse().map((v, i) => <div key={i}><small>第 {v.seq} 段　{v.previous ? '更新' : '初次记录'}</small>
             {v.previous && <p>{v.previous}</p>}<p>{v.next}</p></div>)}
         </div></Disclosure>}
-      </article> : <p>没有匹配的条目。</p>}
+      </article> : <div className="story-stack"><p>没有匹配的条目。</p>
+        {(category || filter) && <Button size="sm" onClick={() => { group(''); search(''); }}>查看全部设定</Button>}
+      </div>}
     </div>
     {!!story.sources?.length && <Disclosure title="创作资料" description={story.sources.length + ' 份'}>
       <SourceList sources={story.sources} />

@@ -10,8 +10,8 @@ import { remainingThemeTime } from '../src/ui/theme-deadline';
 const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom' });
 after(() => vite.close());
 const { Button, scheduleBusySpinner } = await vite.ssrLoadModule('/src/ui/foundation.tsx');
-const { menuKeyIndex, menuPlacement } = await vite.ssrLoadModule('/src/ui/menu.tsx');
-const { SearchInput } = await vite.ssrLoadModule('/src/ui/controls.tsx');
+const { DropdownMenu, menuKeyIndex, menuPlacement } = await vite.ssrLoadModule('/src/ui/menu.tsx');
+const { SearchInput, Textarea } = await vite.ssrLoadModule('/src/ui/controls.tsx');
 
 test('可清除搜索只在受控、非空且可编辑时提供独立按钮', () => {
   const clear = { label: '清空检索', onClear: () => {} };
@@ -24,6 +24,21 @@ test('可清除搜索只在受控、非空且可编辑时提供独立按钮', ()
   for (const props of [{ value: '' }, { clear: undefined }, { disabled: true }, { readOnly: true }, { value: undefined }]) {
     assert.doesNotMatch(render(props), /<button/u);
   }
+});
+
+test('手稿沿用行内输入行为和原生文本域语义', () => {
+  const html = renderToStaticMarkup(createElement(Textarea, { 'aria-label': '手稿', variant: 'manuscript', maxLength: 512 }));
+  assert.match(html, /<textarea[^>]+ui-textarea-inline ui-textarea-manuscript/u);
+  assert.match(html, /aria-label="手稿"/u);
+  assert.match(html, /maxLength="512"/iu);
+});
+
+test('紧凑菜单只画图标，触发器保留可访问名称和标题', () => {
+  const html = renderToStaticMarkup(createElement(DropdownMenu, { label: '管理作品', triggerLayout: 'icon', items: [] }));
+  assert.match(html, /aria-label="管理作品"/u);
+  assert.match(html, /title="管理作品"/u);
+  assert.doesNotMatch(html, /ui-menu-trigger-label/u);
+  assert.match(html, /aria-haspopup="menu"/u);
 });
 
 test('菜单按真实高度选边，上开相对触发器定位，两侧保留视口边距', () => {

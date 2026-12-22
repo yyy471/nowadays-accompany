@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Checkbox, Disclosure, Field, Input, Modal, Select } from '../ui';
+import { Button, Checkbox, ControlButton, Disclosure, Field, Icon, Input, Modal, Select } from '../ui';
 import { errorText } from '../lib/error-text';
 import { stories, type LibraryData, type SourceDocument, type StoryResearch } from './story-api';
 import { textDocuments } from './reference-files';
@@ -24,9 +24,10 @@ interface Props {
   change: (next: StoryResearch) => void;
   searches: LibraryData['searches'];
   disabled: boolean;
+  mast?: boolean;
 }
 
-export function StorySources({ research, searches = [], change, disabled }: Props) {
+export function StorySources({ research, searches = [], change, disabled, mast }: Props) {
   const [opened, show] = useState(false);
   const [link, type] = useState('');
   const [problem, report] = useState('');
@@ -56,9 +57,11 @@ export function StorySources({ research, searches = [], change, disabled }: Prop
     finally { if (request.current === op) { request.current = null; wait(false); } }
   }
   return <>
-    <Button size="sm" variant="ghost" disabled={disabled} onClick={() => show(true)}>
+    {mast ? <ControlButton className="story-link" aria-label="创作资料" title="创作资料" disabled={disabled} onClick={() => show(true)}>
+      <Icon name="folder" /><span>创作资料{source.sources.length ? ' · ' + source.sources.length : ''}</span>
+    </ControlButton> : <Button size="sm" variant="ghost" disabled={disabled} onClick={() => show(true)}>
       创作资料{source.sources.length ? ' · ' + source.sources.length : ''}
-    </Button>
+    </Button>}
     <Modal open={opened} title="创作资料" onClose={close}>
       <div className="ui-modal-content story-stack">
         <label><Checkbox checked={source.online} disabled={busy} onChange={e => change({ ...source, online: e.target.checked })} />

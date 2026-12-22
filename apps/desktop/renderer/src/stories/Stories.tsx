@@ -5,12 +5,15 @@ import { errorText } from '../lib/error-text';
 import { stories, type LibraryData, type StoryDetail } from './story-api';
 import { poster, type Appearance } from './playback';
 import { useReading } from './useReading';
+import { StoryEntrance } from './StoryImprint';
 import { Library } from './Library';
 import { Reader } from './Reader';
 import { StoryStudio } from './StoryStudio';
 import type { Book, Shelf } from './story';
 import './stories.css';
 import './workspace.css';
+import './library.css';
+import './reader.css';
 
 const preferenceKey = 'nowadays.story.appearance';
 function readPreferences(night: boolean): Appearance {
@@ -86,6 +89,7 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
   }
   return <StoryConfiguration.Provider value={configure}><UiThemeScope theme="xiacheng" preset={prefs.night ? 'nightwave' : 'daylight'}
     motion={reduced ? 'reduced' : 'full'} className="story-app">
+    <StoryEntrance reduced={reduced} />
     {!library ? <main className="story-stage story-wait" aria-busy={!problem}>
       <p role="status">{problem || '正在打开书架…'}</p>
       {problem && <Button onClick={refresh}>重试</Button>}

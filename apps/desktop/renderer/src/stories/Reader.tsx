@@ -12,7 +12,7 @@ import { advance, nextTurn, pageEnd, takeOver, type Book, type Shelf } from './s
 import { Passage, ReaderPanel, type Panel } from './ReaderPanel';
 
 const resources = [
-  ['人物', 'user'], ['世界书', 'notebook'], ['脉络', 'activity'], ['卷册', 'folder'], ['画册', 'image'],
+  ['人物', 'user'], ['世界书', 'book'], ['脉络', 'branch'], ['卷册', 'books'], ['画册', 'image'],
 ] as const;
 const letters = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
 const sentences = new Intl.Segmenter('zh-CN', { granularity: 'sentence' });
@@ -94,7 +94,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const count = done ? parts.length : progress.key === key ? progress.count : 0;
   const last = book.index === book.end && end === text.length;
   const hasMore = session ? !finished : book.end < book.frames.length - 1;
-  const compose = !finished && (writing || (last && done));
+  const compose = !finished && writing;
   const art = opening ? artCover(book, shelf) : imageOf(book, shelf);
   const complete = () => reveal({ key, count: Infinity });
   const openPanel = useCallback((value: Panel, name = '') => { play(false); chooseTerm(name); show(value); }, []);
@@ -146,7 +146,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }, [writing]);
 
   function send() {
-    if (!book.draft.trim()) return;
+    if (!book.draft.trim() || asking || session?.saving) return;
     play(false);
     if (session) void session.turn('speak', anchor(book, end));
     else patch(takeOver(book, end));
@@ -229,7 +229,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }
 
   return <main className="story-stage story-reader" data-novel={book.novel && !hidden}
-    data-hidden={hidden} data-compose={compose} data-rest={!!session && !opening && !book.picture} aria-label={book.title}>
+    data-hidden={hidden} data-compose={compose} data-busy={busy} data-rest={!!session && !opening && !book.picture} aria-label={book.title}>
     <Backdrop src={art} book={book} key={session && !opening && !book.picture ? 'rest' : session?.story.validFrom} />
     <div ref={probe} className="story-body story-probe" data-speaker={!!speaker} aria-hidden="true" />
     {opening ? <ControlButton className="story-opening" onClick={begin} aria-label="进入正文">
@@ -239,12 +239,12 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         onClick={() => { play(false); step(); }} />
       {!hidden && <>
         <header className="story-tools" data-visible={tools || book.novel}>
-          {tool('返回选书', 'chev-left', back, book.volume + ' · ' + book.scene)}
+          {tool('返回选书', 'arrow-left', back, book.volume + ' · ' + book.scene)}
           <nav aria-label="故事资料">{resources.map(([name, icon]) => tool(name, icon, () => openPanel(name), name))}</nav>
           <nav aria-label="阅读工具">
             {tool('历史记录', 'history', () => openPanel('历史记录'))}
             {tool(auto ? '暂停' : '自动播放', auto ? 'stop' : 'play', () => { write(false); play(!auto); }, undefined, auto)}
-            {tool(book.novel ? '切到剧场' : '切到小说', book.novel ? 'image' : 'notebook', () => {
+            {tool(book.novel ? '切到剧场' : '切到小说', book.novel ? 'image' : 'book', () => {
               play(false); complete(); patch({ novel: !book.novel });
             })}
             {tool('隐藏界面', 'expand', () => { play(false); hide(true); })}
@@ -254,7 +254,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         {book.novel ? <div className="story-novel" ref={novel}>
           <Passage book={book} end={end} onPerson={lookup} />
         </div> : <div className="story-caption" key={key}>
-          {speaker && <div className="story-speaker">{speaker === book.person || book.people?.includes(speaker)
+          {speaker && <div className="story-speaker"><span aria-hidden="true" className="story-bookmark" />{speaker === book.person || book.people?.includes(speaker)
             ? <ControlButton className="story-name" onClick={() => lookup(speaker)}>{speaker}</ControlButton> : speaker}</div>}
           <div className="story-body">
             {speaker ? <Passage inline={parts.slice(0, count).join('')} book={book} end={end} onPerson={lookup} /> : parts.slice(0, count).map((part, i) =>
@@ -267,16 +267,24 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         {session?.notice && <div className="story-warning story-toast" role="status">{session.notice}
           <Button size="sm" variant="ghost" onClick={() => session.noticeText('')}>知道了</Button>
         </div>}
+        {session && session.story.painting > 0 && <div className="story-painting" role="status"><Icon name="palette" />绘制中</div>}
         <div className="story-controls">
           {!compose && <div className="story-row">
             {finished ? <ControlButton className="story-link" onClick={() => openPanel('卷册')}>已完结 · 卷册</ControlButton>
-              : <ControlButton className="story-link" onClick={() => focus()}><Icon name="edit" size={16} />接管</ControlButton>}
+              : <ControlButton className="story-link" aria-label="接管" title={book.draft ? '接着写未发送的行动' : '接管主角，也可以直接打字'}
+                  onClick={() => focus()}><Icon name="pen" />{book.draft ? '继续输入' : '接管'}</ControlButton>}
             {busy && <ControlButton className="story-link" onClick={() => session?.interrupt()}>
               <Elapsed since={pending?.since} label="停止书写" />
             </ControlButton>}
-            {(!last || !done) && <ControlButton className="story-link" onClick={() => { play(false); step(); }}>
-              {auto ? '自动播放中' : !done ? '显示全文' : end < text.length ? '下一页' : '下一段'}<Icon name="chev-down" size={16} />
-            </ControlButton>}
+            {(!last || !done) ? <ControlButton className="story-cta" onClick={() => { play(false); step(); }}>
+              {auto ? '自动播放中' : !done ? '显示全文' : end < text.length ? '下一页' : '下一段'}<Icon name="arrow-right" />
+            </ControlButton> : !busy && !finished && (session?.story.awaitingChoice
+              ? <ControlButton className="story-cta" onClick={() => focus()}>轮到你决定<Icon name="pen" /></ControlButton>
+              : hasMore ? <ControlButton className="story-cta" disabled={asking || session?.saving} onClick={() => {
+                  if (session) void session.turn('continue');
+                  else patch(nextTurn(book));
+                }}>继续故事<Icon name="arrow-right" /></ControlButton>
+              : !session && <span className="story-end">试阅已读完</span>)}
           </div>}
           <div className="story-compose" data-open={compose}>
             {ideas && session && <div className="story-ideas" aria-live="polite">
@@ -301,14 +309,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               <Button size="sm" icon="send" disabled={!book.draft.trim() || asking || session?.saving} onClick={send}>发送</Button>
             </div>
             {compose && (busy ? <Button onClick={() => session?.interrupt()}><Elapsed since={pending?.since} label="停止书写" /></Button>
-              : !last ? <Button onClick={() => { write(false); dismissIdeas(); }}>收起</Button>
-              : session?.story.awaitingChoice ? <Button onClick={() => focus()}>轮到你决定</Button>
-              : hasMore ? <Button variant="primary" disabled={asking || session?.saving} onClick={() => {
-                  if (session) void session.turn('continue');
-                  else patch(nextTurn(book));
-                  write(false); dismissIdeas();
-                }}>继续故事</Button>
-              : !session && <span className="story-end">试阅已读完</span>)}
+              : <Button onClick={() => { write(false); dismissIdeas(); }}>收起</Button>)}
           </div>
         </div>
       </>}

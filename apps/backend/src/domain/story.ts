@@ -63,7 +63,7 @@ export const storyWorld = z.object({
 export type StoryWorld = z.infer<typeof storyWorld>;
 
 export const titlePage = z.object({
-  title: name, genre: name, premise: detail, motif: z.enum(["tide", "sky", "eclipse"]).default("tide"),
+  title: name, genre: name, premise: detail, motif: z.enum(["tide", "sky", "eclipse", "court"]).default("tide"),
   protagonist: z.string().trim().min(1).max(3000),
 });
 export type TitlePage = z.infer<typeof titlePage>;
@@ -177,6 +177,8 @@ export interface Artwork {
   created: string;
 }
 export interface StoryCard extends Pick<TitlePage, "title" | "genre" | "motif"> {
+  /** 旧目录在下次同步作品时补齐，只使用无剧透的题记。 */
+  premise?: string;
   id: string;
   revision: number;
   cover: string | null;

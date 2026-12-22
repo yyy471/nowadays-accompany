@@ -62,7 +62,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
 );
 Select.displayName = 'Select';
 
-type TextareaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & { variant?: 'default' | 'inline' };
+type TextareaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & { variant?: 'default' | 'inline' | 'manuscript' };
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
   ({ variant = 'default', className, id, 'aria-describedby': describedBy, 'aria-invalid': invalid, ...props }, ref) => {
@@ -70,7 +70,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
     return <textarea {...props} ref={ref} id={id ?? field?.id}
       aria-describedby={classes(describedBy, field?.hintId, field?.errorId) || undefined}
       aria-invalid={invalid ?? field?.invalid}
-      className={classes(variant === 'inline' ? 'ui-textarea-inline' : 'ui-textarea', className)} />;
+      className={classes(variant === 'default' ? 'ui-textarea' : 'ui-textarea-inline', variant === 'manuscript' && 'ui-textarea-manuscript', className)} />;
   }
 );
 Textarea.displayName = 'Textarea';

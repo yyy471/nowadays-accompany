@@ -1,5 +1,5 @@
 /** 选书和阅读只依赖公开的显示数据，分镜与书页共享同一正文位置。 */
-export type Motif = 'tide' | 'sky' | 'eclipse';
+export type Motif = 'tide' | 'sky' | 'eclipse' | 'court';
 export interface Plan {
   title: string;
   genre: string;
@@ -19,6 +19,7 @@ export interface Book extends Plan {
   id: string;
   artOnly: boolean;
   needsRepair?: boolean;
+  finished?: boolean;
   volumeNumber?: number;
   coverUrl?: string;
   picture?: string;
@@ -56,9 +57,10 @@ export function visit(books: Book[], book: Book) {
   return [book, ...books.filter(row => row.id !== book.id)];
 }
 
-export function slots(count: number, index: number) {
-  if (count < 3) return Array.from({ length: count }, (_, i) => i);
-  return [-1, 0, 1].map(delta => (index + delta + count) % count);
+/** 按页换书，尾页不足时向前补齐，选中项始终在可见范围。 */
+export function slots(count: number, index: number, columns = 4) {
+  const first = Math.max(0, Math.min(count - columns, Math.floor(index / columns) * columns));
+  return Array.from({ length: Math.min(count, columns) }, (_, i) => first + i);
 }
 
 export function advance(book: Book, nextOffset: number): Book {

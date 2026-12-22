@@ -316,6 +316,11 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   resize: none;
   scrollbar-width: thin;
 }
+[data-ui-theme="xiacheng"] .ui-textarea-manuscript {
+  min-height: 2lh;
+  max-height: 4lh;
+  font: inherit;
+}
 [data-ui-theme="xiacheng"] :where(.ui-textarea-inline)::placeholder { color: var(--nd-semantic-color-text-muted); }
 [data-ui-theme="xiacheng"] textarea.ui-textarea-inline:focus-visible {
   outline: var(--nd-component-focus-width) solid transparent;
@@ -374,6 +379,12 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .ui-menu-trigger { display: inline-flex; justify-content: center; align-items: center; gap: var(--nd-semantic-space-icon-label); min-height: var(--nd-semantic-size-control); padding: 8px 12px; border: 1px solid var(--nd-semantic-color-line-control); border-radius: var(--nd-semantic-radius-action); color: var(--nd-semantic-color-text); background: var(--nd-semantic-color-surface); font-size: var(--nd-semantic-type-control-size); cursor: pointer; }
 [data-ui-theme="xiacheng"] .ui-menu-trigger-icon { display: grid; place-items: center; flex-shrink: 0; }
 [data-ui-theme="xiacheng"] .ui-menu-trigger-label { white-space: nowrap; }
+[data-ui-theme="xiacheng"] .ui-menu[data-icon-only] > .ui-menu-trigger {
+  color: inherit; padding: 4px; border-color: transparent; background: transparent;
+}
+[data-ui-theme="xiacheng"] .ui-menu[data-icon-only] > .ui-menu-trigger:is(:hover,[aria-expanded="true"]) {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
 [data-ui-theme="xiacheng"] .ui-menu-panel[data-closing] { pointer-events: none; }
 [data-ui-theme="xiacheng"] .ui-menu-panel { position: absolute; right: 0; top: calc(100% + 8px); z-index: var(--nd-semantic-layer-popover); width: min(256px,calc(100vw - 32px)); max-height: min(420px,60dvh); overflow: auto; padding: 8px; border: 1px solid var(--nd-semantic-color-line-control); border-radius: var(--nd-component-menu-radius); box-shadow: var(--nd-component-menu-shadow); background: var(--nd-component-menu-background); }
 [data-ui-theme="xiacheng"] .ui-menu-item { display: flex; align-items: center; gap: var(--nd-semantic-space-icon-label); width: 100%; min-height: var(--nd-semantic-size-hit); padding: 8px 12px; text-align: left; border: 0; border-radius: var(--nd-semantic-radius-action); color: var(--nd-semantic-color-text); background: var(--nd-semantic-color-transparent); font-size: var(--nd-semantic-type-control-size); cursor: pointer; }

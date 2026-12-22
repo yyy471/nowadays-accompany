@@ -324,14 +324,14 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 | `ConfirmButton` / `CancelButton` | `actions.tsx` | 默认文案「确认」(primary) / 「取消」(default)，其余同 `Button` |
 | `IconButton` | `actions.tsx` | 必填 `icon`、`label`（成为 `aria-label` 与 `title`），`size` 默认 17。已有底色的工具栏可用 `variant="ghost"` |
 | `ControlButton` | `controls.tsx` | 无外观的按钮原语（`type="button"`），用于导航/折叠触发；业务动作不用它 |
-| `Input` / `Checkbox` / `Select` / `Textarea` | `controls.tsx` | 在 `Field` 内自动取得 `id`、`aria-describedby`、`aria-invalid`。回复栏已有底色且需要限高时用 `Textarea variant="inline"`，显示一至两行，更多内容在框内滚动 |
+| `Input` / `Checkbox` / `Select` / `Textarea` | `controls.tsx` | 在 `Field` 内自动取得 `id`、`aria-describedby`、`aria-invalid`。回复栏已有底色且需要限高时用 `Textarea variant="inline"`，显示一至两行。共创长输入用 `Textarea variant="manuscript"`，随版面字体显示两至四行，更多内容在框内滚动 |
 | `Field` | `controls.tsx` | `label`（必填）、`hint`、`error`、`id`；错误态自动加 `field-invalid` 并置 `aria-invalid` |
 | `SettingRow` | `controls.tsx` | 适合标签和单个控件横排的设置项，沿用 `Field` 的标签、提示和错误关联 |
 | `EditableCombobox` | `editable-combobox.tsx` | 接受任意输入及候选。传 `value`、`onChange`、`options`、`listLabel`，有专属筛选规则时传 `filterOptions` |
 | `SearchInput` | `controls.tsx` | 必填 `label`（`aria-label`），内置搜索图标。受控输入可传 `clear={{ label, onClear }}`。清空由调用方更新值，组件恢复输入焦点。只读、禁用或空值时隐藏清除按钮 |
 | `Switch` | `switch.tsx` | 受控开关（`role="switch"`）；`busy` 时显示「更新中…」并拦截重复触发 |
 | `Disclosure` | `disclosure.tsx` | 折叠时内容保持挂载并设为 `inert`，焦点回到触发器。居中布局需要固定触发位置时可用 `reserveSpace` 按内容实际高度留位，普通折叠区默认回收空间 |
-| `DropdownMenu` | `menu.tsx` | 操作菜单（支持自定义触发器）；不用于账号选择或页面导航语义 |
+| `DropdownMenu` | `menu.tsx` | 就地操作菜单。紧凑位置用 `triggerLayout="icon"`，提供 `label` 和明确的触发名称。账号选择和页面导航另用对应组件 |
 | `Modal` / `ModalLayerProvider` | `modal.tsx` / `modal-layers.tsx` | 应用级持有弹窗栈，自带背景 `inert` 隔离、焦点陷阱、Esc、焦点恢复与进退场 |
 | `ConfirmProvider` + `useConfirm()` | `confirm.tsx` | 异步并发排队的确认对话框，必须在 `ConfirmProvider` 内。取消后默认回到入口。需要返回编辑时可传 `cancelFocus`，宿主解除隔离后再取当前可见的目标控件 |
 | `Card` / `Empty` / `ErrorNote` / `StatePill` / `Tag` | `foundation.tsx` | 卡片、空态、错误提醒（`role="alert"`）、实例状态胶囊与标签 |
@@ -410,9 +410,12 @@ iframe 使用 `sandbox="allow-scripts"`。宿主按当前元素的 `contentWindo
 - 手动打开后聚焦文本框，Esc 收起、保留草稿并返回入口。输入法选字时不接管 Esc。只对编辑区做短淡入，收起、快速反向或卸载时由浏览器取消过渡，减少动效时直接切换。
 - 群聊以席签区分当前发言人和已点名的下一位。720×540 最多显示两位立绘，保留全部席签。人物脸肩和席签只点名，点空白舞台或正文仍推进台词。布局切换沿用同一段阅读与语音状态（DL-246、DL-247）。
 
-### 9.4 互动故事（DL-300～315）
+### 9.4 互动故事（DL-300～315、DL-329）
 
-- 独立选书和人景合一的剧场保留电影构图。选书按作品数量使用序幕、全幅、双部主次斜切或三部循环。16∶9 原画以人物和主要地标为裁切重心。剧场保留底部渐变和左对齐字幕，长文按实际排版分页。单人及群聊的立绘、纸面与席签仍按 §9.3。
+- 从扩展进入时只演一次纸飞机揭幕，遮罩不拦点击。纸页、墨色、朱红与印刷字体引用 `--nd-semantic-storybook-{page,text,accent,action,backdrop,print}`，昼夜各有纸色与墨色，电影字幕沿用固定暖白。动效沿用 `linger` 和 `theme-reveal`，不创建新时长档。
+- 选书以当前作品的一幅画和书名、题材、卷次、简介为中心，下方是作品目录。每行按宽度展示两至四部，单部隐藏计数。选中不改变排序。封面和共创插画使用本地资源，进入模式不请求生成服务。
+- 共创采用双栏，左边讨论，右边核对构想和作品画风。窄窗折入「故事构想」。书架与共创均可用键盘完成。世界书宽窗按分类、条目、正文三栏阅读，窄窗用 `Field` + `Select` 选分类。
+- 阅读保留人景合一的电影构图、底部渐变和左对齐字幕，无图时显示抽象水彩。长文按实际排版分页。接管和推进常驻右下，输入时展开编辑。单人及群聊的立绘、纸面与席签仍按 §9.3。
 - 创建参考分组编辑样板，使用 `Field`、`Textarea`、`Select` 和 `Disclosure`。小说和历史使用 `ReadingArea`，管理用 `DropdownMenu`，资料、删除和焦点恢复复用公共弹窗及确认。海报与播放区域用 `ControlButton` 承接专属构图。
 - 720×540 时收起工具文字，保留可访问名称和键盘路径。减少动效时直接呈现终态。详见[故事首版交互和范围](../archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#5-前端边界与独立生图路线)。
 

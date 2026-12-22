@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { advance, nextTurn, pageEnd, slots, startBook, takeOver, visit, type Plan } from '../src/stories/story';
-import { afterChange, anchor, durableMark, mark, playback, readingCopy, visibleArt } from '../src/stories/playback';
+import { afterChange, anchor, currentVisual, durableMark, mark, playback, readingCopy, visibleArt } from '../src/stories/playback';
 import { newProject, validOptions } from '../src/stories/preferences';
 import type { Artwork, StoryDetail, StoryTurn } from '../src/stories/story-api';
 
@@ -16,8 +16,11 @@ test('选书按部计数，双部保持顺序，三部以上首尾切换不出�
   assert.deepEqual(slots(1, 0), [0]);
   assert.deepEqual(slots(2, 0), [0, 1]);
   assert.deepEqual(slots(2, 1), [0, 1]);
-  assert.deepEqual(slots(3, 0), [2, 0, 1]);
-  assert.deepEqual(slots(8, 7), [6, 7, 0]);
+  assert.deepEqual(slots(3, 0), [0, 1, 2]);
+  assert.deepEqual(slots(8, 7), [4, 5, 6, 7]);
+  assert.deepEqual(slots(7, 4), [3, 4, 5, 6]);
+  assert.deepEqual(slots(7, 6, 2), [5, 6]);
+  assert.deepEqual(slots(9, 4, 3), [3, 4, 5]);
   const a = startBook(plan, 'a');
   const b = { ...startBook(plan, 'b'), draft: '带上信', offset: 2 };
   const books = [a, b];
@@ -92,6 +95,21 @@ function novel(): StoryDetail {
     turns: [turn(1, ['走吧！']), turn(2, ['门开了。', '风吹进来。'])],
   };
 }
+
+test('档案展示仅本地的当前参考，过滤过去和未读的形象与其他对象', () => {
+  const story = novel();
+  const data = {
+    id: 'pic', objectId: 'p', kind: 'place', current: true, target: 'lore', subject: '车站',
+    version: '初版', origin: '本人上传', permission: 'display', epoch: 0, volume: 1, since: 2,
+  } as const;
+  story.visuals = [data];
+  assert.equal(currentVisual(story, 'lore', '车站'), data);
+  assert.equal(currentVisual(story, 'person', '车站'), undefined);
+  for (const change of [{ current: false }, { since: 1 }, { since: 3 }, { volume: 2 }, { epoch: 1 }]) {
+    story.visuals = [{ ...data, ...change }];
+    assert.equal(currentVisual(story, 'lore', '车站'), undefined);
+  }
+});
 
 test('接管按看过的字截断，待发布的分镜和书签不覆盖旧稿', () => {
   const story = novel();

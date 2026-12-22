@@ -122,6 +122,11 @@ async function run() {
       await wait("document.querySelector('.story-sheet')?.innerText.includes('2 位人物')", '完成世界书与人物分稿');
       await size(1280, 800);
       await click('视觉资料');
+      const targetMenu = "[...document.querySelectorAll('[role=dialog] select')].find(s => s.options[0]?.text === '主角')";
+      await click('参考图对象', targetMenu);
+      for (let i = 0; i < 3; i++) await press('ArrowDown', 40);
+      await press('Enter', 13);
+      await wait(`(${targetMenu}).selectedOptions[0].text.includes('车票')`, '选择车票条目');
       const sourceMenu = "[...document.querySelectorAll('.visual-editor select')].find(s => s.options[0]?.text === '从本机选择')";
       await click('网页候选', sourceMenu);
       await press('ArrowDown', 40);
@@ -171,6 +176,12 @@ async function run() {
       await click('开始故事');
       await wait(`!!${stage}`, '剧场出现');
       await end();
+      await click('世界书');
+      await wait("document.querySelector('.story-record-image img[alt=车票当前参考]')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
+      await click('生活分类', "[...document.querySelectorAll('.story-categories button')].find(b=>b.innerText.includes('生活'))");
+      await wait("document.querySelector('.story-file h2')?.innerText.includes('沿途住宿')", '按分类查看世界书');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '收起世界书');
       await click('阅读设置');
       await click('作品画风');
       await wait("document.querySelector('.story-style-reference img')?.naturalWidth===640", '开演后读取独立参考图');
@@ -197,6 +208,7 @@ async function run() {
       const original = await ev(`${art}.src`);
       await end();
       await wait(`document.querySelector('.story-reader')?.dataset.rest==='true' && ${art}.naturalWidth>0`, '已经离开动作，恢复阅读背景');
+      assert.equal(await ev("[...document.querySelector('.story-reader').childNodes].some(n=>n.nodeType===3 && n.textContent.trim())"), false);
       if (await ev("!!document.querySelector('.story-tools[data-visible=false]')")) {
         await press('Escape', 27);
         await wait("!!document.querySelector('.story-tools[data-visible=true]')", '唤出剧场工具栏');
@@ -218,6 +230,8 @@ async function run() {
       await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '胶片选择显示正确图片');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]') && !!document.querySelector('.story-reader[data-rest=true]')", '关闭画册不改变进度');
+      await click('接管');
+      await wait("!!document.querySelector('.story-compose[data-open=true]')", '展开接管后输入');
       await click('行动灵感');
       await click('翻开时刻表。');
       const draft = "document.querySelector('[aria-label=接管主角]')";
@@ -235,10 +249,20 @@ async function run() {
       await wait("innerWidth===720 && document.querySelector('.story-novel').getBoundingClientRect().right<=720", '窄窗排版');
       await click('人物');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('秦青')", '人物档案');
+      await click('检索人物', "document.querySelector('input[aria-label=检索人物]')");
+      await insert('驿站主人');
+      await wait("document.querySelector('.story-file h2')?.innerText.includes('林岚')", '用身份查找人物');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起档案');
       await click('返回选书');
-      await click('继续阅读', "document.querySelector('.story-poster[aria-current=true]')");
+      await click('管理作品', "document.querySelector('.story-feature-actions [aria-haspopup]')");
+      await click('重命名');
+      await click('修改作品名称', "document.querySelector('[role=dialog] input')");
+      await press('End', 35);
+      await insert('续篇');
+      await click('保存');
+      await wait("document.querySelector('.story-heading h1')?.innerText.endsWith('续篇') && !document.querySelector('[role=dialog]')", '作品改名显示在封面');
+      await click('继续阅读', "document.querySelector('.story-feature .story-cta')");
       await wait("document.querySelector('.story-novel')?.innerText.includes('翻开时刻表。')", '小说模式与原文恢复');
       await click('卷册');
       await click('起草编年史');

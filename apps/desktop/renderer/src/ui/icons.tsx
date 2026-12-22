@@ -48,9 +48,31 @@ export type IconName =
   | 'sun'
   | 'moon'
   | 'edit'
+  | 'arrow-left'
+  | 'arrow-right'
+  | 'book'
+  | 'books'
+  | 'branch'
+  | 'pen'
+  | 'palette'
+  | 'mute'
+  | 'spark'
+  | 'paper-plane'
   | 'notebook';
 
 const ICONS: Record<IconName, ReactNode> = {
+  'arrow-left': <path d="M20 12H4m7-7-7 7 7 7" />,
+  'arrow-right': <path d="M4 12h16m-7-7 7 7-7 7" />,
+  book: <path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14" />,
+  books: <path d="m2 8 10-5 10 5-10 5L2 8Zm0 4 10 5 10-5M2 16l10 5 10-5" />,
+  branch: <><circle cx="12" cy="5" r="2.7" /><circle cx="5" cy="18.5" r="2.7" /><circle cx="19" cy="18.5" r="2.7" />
+    <path d="M12 8v4m-7 4v-1a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v1" /></>,
+  pen: <><path d="m15 8 4-5a1.8 1.8 0 0 1 2.5 2.5L17 10m-7 1 5-3 2 2-3.5 5.5L10 11ZM2 22l3.2-9.4L10 11l3.5 4.5-2.1 4.1L2 22Zm0 0 5-5" /><circle cx="8.5" cy="15.8" r="1" /></>,
+  palette: <><path d="M12 21.5A9.5 9.5 0 1 1 21.5 12c0 3-1.7 4.1-4.8 3.5-3-.6-4.1.7-2.9 3.3.6 1.4.2 2.7-1.8 2.7Z" />
+    <circle cx="7" cy="13" r="1" /><circle cx="9" cy="8" r="1" /><circle cx="14" cy="7" r="1" /><circle cx="17.5" cy="11" r="1" /></>,
+  mute: <path d="M4 9v6h4l5 4V5L8 9H4Zm13 1 4 4m0-4-4 4" />,
+  spark: <path d="m12 2 2 6 5-3-2 5 5 2-5 2 2 5-5-3-2 6-2-6-5 3 2-5-5-2 5-2-2-5 5 3 2-6Z" />,
+  'paper-plane': <path d="m2 11 20-8-6.5 18-4.7-6.3L7 18v-5l11-7-9 8" />,
   overview: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="2" />

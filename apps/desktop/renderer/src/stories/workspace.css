@@ -71,8 +71,8 @@
   place-content: center;
   justify-items: center;
   gap: 14px;
-  min-height: min(46dvh, 530px);
-  background: linear-gradient(150deg, var(--nd-semantic-color-canvas), transparent);
+  min-height: min(35dvh, 370px);
+
   color: var(--nd-semantic-color-line-control);
 }
 .story-stack .story-film { overflow-x: auto; justify-content: safe center; padding: 6px; }
@@ -99,12 +99,12 @@
 .story-app[data-motion="full"] .story-crossfade { animation: nd-check-in var(--nd-semantic-motion-scene) var(--ease) both; }
 .story-reader .story-name { display: inline; }
 .story-commit small { word-break: break-word; }
-.story-app .story-poster .story-heading strong { overflow-wrap: anywhere; }
 @media (max-width: 860px) {
   .story-columns { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .story-index { display: flex; overflow-x: auto; }
   .story-index .story-index-item { flex: 0 0 136px; }
   .story-index .story-index-item img { max-height: 64px; }
+  .story-portrait { order: 1; }
   .story-silhouette { min-height: 154px; }
   .story-portrait > img { max-height: 40dvh; }
   .story-row { flex-wrap: wrap; }
@@ -114,4 +114,80 @@
   .story-status { display: none; }
   .story-sheet { padding: 18px; }
   .story-wait { flex-direction: column; }
+}
+
+/* 档案延续书页的栏线和索引色。分类、名单和正文各自滚动，窄窗换为横向名单。 */
+.story-record-toolbar {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.story-record-toolbar > :first-child { margin-right: auto; }
+.story-record-toolbar > div:first-child { flex: 1 1 10em; }
+.story-record-toolbar h3 { font: 730 20px/1.5 var(--nd-semantic-storybook-print); }
+.story-record-toolbar small { font-size: 14px; }
+.story-archive-header { border-left: 4px solid var(--nd-semantic-storybook-accent); padding-left: 16px; }
+.story-archive-header h2 { font-family: var(--nd-semantic-storybook-print); }
+.story-columns.story-world-columns { grid-template-columns: minmax(140px, 1fr) minmax(190px, 1.3fr) minmax(0, 3.1fr); gap: 18px; }
+.story-catalog { display: grid; gap: 16px; }
+.story-index .story-index-item, .story-directory .story-index-item {
+  border-radius: var(--nd-semantic-radius-chip);
+  padding: 12px 14px;
+  gap: 4px;
+  color: var(--nd-semantic-storybook-text);
+}
+.story-index .story-index-item[aria-current="true"] {
+  background: color-mix(in srgb, var(--nd-semantic-storybook-accent) 8%, transparent);
+  border-left-color: var(--nd-semantic-storybook-accent);
+}
+.story-index .story-index-item strong, .story-directory .story-index-item strong {
+  font: 740 17px/1.5 var(--nd-semantic-storybook-print);
+}
+.story-index { scrollbar-width: thin; overscroll-behavior: contain; }
+.story-index.story-categories { gap: 4px; }
+.story-categories .story-index-item {
+  display: flex;
+  gap: 4px;
+  justify-content: space-between;
+  align-items: center;
+}
+.story-categories .story-index-item strong { font-size: 15px; font-weight: 660; }
+.story-categories .story-index-item small { font-variant-numeric: tabular-nums; }
+.story-stack .story-related { justify-content: start; }
+.story-stack .story-file { gap: 15px; color: var(--nd-semantic-storybook-text); }
+.story-stack .story-file p { color: inherit; font: 530 17px/1.92 var(--nd-semantic-storybook-print); }
+.story-file small { color: var(--nd-semantic-storybook-accent); font-weight: 650; font-size: 14px; }
+.story-file h2, .story-directory h3 {
+  font: 810 clamp(21px, 1.88vw, 32px)/1.45 var(--nd-semantic-storybook-print);
+  color: var(--nd-semantic-storybook-text);
+}
+.story-file > .story-row:first-child { padding-bottom: 12px; border-bottom: 1px solid var(--nd-semantic-color-line-control); }
+.story-category-picker { display: none; }
+.story-record-image { margin: 0; }
+.story-record-image img { display: block; max-width: 100%; max-height: 30dvh; object-fit: contain; }
+.story-record-image figcaption { margin-top: 6px; font-size: 13px; color: var(--nd-semantic-color-text-muted); }
+.story-directory h3 { border-bottom: 1px solid var(--nd-semantic-color-line-decorative); padding-bottom: 10px; }
+.story-stack.story-directory { gap: 12px; }
+.story-directory .story-index-item:hover { border-color: var(--nd-semantic-storybook-accent); }
+.story-silhouette {
+  background: var(--nd-semantic-storybook-page) url('./art/grain.webp') center / 530px;
+  background-blend-mode: multiply;
+}
+@media (min-width: 861px) {
+  .story-columns .story-file {
+    max-height: 56dvh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding: 2px 12px 14px 24px;
+    border-left: 1px solid var(--nd-semantic-color-line-decorative);
+  }
+}
+@media (max-width: 860px) {
+  .story-columns.story-world-columns { grid-template-columns: minmax(0, 1fr); }
+  .story-index.story-categories { display: none; }
+  .story-filter { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 1.6fr); align-items: end; gap: 12px; }
+  .story-category-picker { display: block; }
+  .story-index { max-height: 144px; }
+  .story-index .story-index-item { padding: 8px 10px; }
+  .story-index .story-index-item strong { font-size: 16px; }
+  .story-record-toolbar { gap: 8px; }
 }

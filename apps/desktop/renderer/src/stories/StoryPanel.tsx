@@ -53,9 +53,9 @@ function Settings({ session, models, shelf, patch, change, close }: Props) {
       </Select>
     </Field>
     <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
-    <Switch label="晚风主题" checked={shelf.night} onCheckedChange={night => change({ night })} />
+    <Switch label="夜间模式" checked={shelf.night} onCheckedChange={night => change({ night })} />
     <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
-    <Switch label="选书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
+    <Switch label="翻书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
     <StoryArtStyle models={models} options={options} change={update} live={{ id: story.id, data, upload }} />
     <StorySettings models={models} options={options} change={next => {
       if (next.painter?.endpoint !== options.painter?.endpoint || next.painter?.resourceId !== options.painter?.resourceId || next.painter?.modelName !== options.painter?.modelName) upload('');
@@ -176,7 +176,7 @@ export function StoryPanel(props: Props) {
   const info = { session, world, editable, term };
   const read = (number: number, turn?: string) => { target({ number, turn }); open('历史记录'); };
   const columns = ['人物', '世界书', '卷册'].includes(panel);
-  return <Modal open title={panel} onClose={close} eyebrow={book.title}
+  return <Modal open headerClassName="story-archive-header" title={panel} onClose={close} eyebrow={book.title}
     backdropClassName={history && !wide ? 'story-drawer' : ''}
     className={canExpand && wide ? 'story-wide' : columns || gallery ? 'story-records' : ''}
     headerExtra={canExpand && <Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>

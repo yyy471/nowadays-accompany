@@ -1,30 +1,20 @@
-import neutral from '../assets/scene-backgrounds/neutral.webp';
-import tide from './tide.svg?raw';
-import sky from './sky.svg?raw';
-import eclipse from './eclipse.svg?raw';
+import neutral from './art/quiet.webp';
+import tide from './art/forest.webp';
+import sky from './art/train.webp';
+import eclipse from './art/stars.webp';
+import court from './art/campus.webp';
 import type { Book, Motif, Shelf } from './story';
 
-const drawings = { tide, sky, eclipse };
-const svg = (source: string) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source);
 export const covers: Record<Motif, { label: string; graphic: string }> = {
-  tide: { label: '灯塔', graphic: svg(tide) },
-  sky: { label: '列车', graphic: svg(sky) },
-  eclipse: { label: '日食', graphic: svg(eclipse) },
+  tide: { label: '雾中灯塔', graphic: tide },
+  sky: { label: '海岸列车', graphic: sky },
+  eclipse: { label: '群星之间', graphic: eclipse },
+  court: { label: '夏日庭院', graphic: court },
 };
 
-/** 只换内置插画的天空色阶。作品改名和昼夜切换不影响封面，卷次改变时保留意象。 */
-export function localArt(motif: Motif, id: string, volume?: number) {
-  if (!volume) return covers[motif].graphic;
-  let seed = 0;
-  for (const letter of id) seed = (Math.imul(seed, 31) + letter.charCodeAt(0)) >>> 0;
-  const hue = (seed % 360 + 137 * (volume - 1)) % 360;
-  const stops = [`hsl(${hue}, 49%, 16%)`, `hsl(${hue + 9}, 42%, 37%)`, `hsl(${hue + 21}, 50%, 68%)`,
-    `hsl(${hue}, 45%, 18%)`];
-  if (motif !== 'tide') stops.splice(3, 0, 'hsl(37, 87%, 78%)');
-  let i = 0;
-  const art = drawings[motif].replace(/<linearGradient[\s\S]*?<\/linearGradient>/, gradient =>
-    gradient.replace(/stop-color="[^"]+"/g, match => i < stops.length ? 'stop-color="' + stops[i++] + '"' : match));
-  return svg(art);
+/** 作品已选意象跨卷沿用。实际场景只显示已读原画，不把封面当成剧情现场。 */
+export function localArt(motif: Motif) {
+  return covers[motif].graphic;
 }
 
 export function fallbackArt(image: HTMLImageElement, local: string) {
@@ -32,7 +22,7 @@ export function fallbackArt(image: HTMLImageElement, local: string) {
 }
 
 export function readingFallback(book: Book) {
-  return book.artOnly && book.frames.length ? neutral : localArt(book.motif, book.id, book.volumeNumber);
+  return book.artOnly && book.frames.length ? neutral : localArt(book.motif);
 }
 
 export function imageOf(book: Book, shelf: Shelf) {
@@ -40,5 +30,5 @@ export function imageOf(book: Book, shelf: Shelf) {
 }
 export function artCover(book: Book, shelf: Shelf) {
   return book.coverUrl || (book.cover ? covers[book.cover].graphic : book.artOnly
-    ? localArt(book.motif, book.id, book.volumeNumber) : imageOf(book, shelf));
+    ? localArt(book.motif) : imageOf(book, shelf));
 }

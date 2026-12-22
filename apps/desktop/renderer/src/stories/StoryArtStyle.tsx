@@ -118,8 +118,8 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
   return <>
     <ControlButton className="story-model-link story-style-link" aria-label={label} disabled={disabled}
       onClick={() => { example(false); report(''); show(true); }}>
-      {sample || proof ? <img src={proof ? studioImage(proof.asset) : sample} alt="" /> : <Icon name="image" size={24} />}
-      <span><strong>{label}</strong><small>{subtitle} · {name}</small></span>
+      {!studio && !live ? <Icon name="palette" size={26} /> : sample || proof ? <img src={proof ? studioImage(proof.asset) : sample} alt="" /> : <Icon name="image" size={24} />}
+      <span><strong>{label}</strong><small>{subtitle !== '默认' && subtitle + ' · '}{name}</small></span>
       <Icon name="chev-right" />
     </ControlButton>
     <Modal open={open} title={label} closeDisabled={!!working} onClose={() => show(false)} className="story-style-dialog">

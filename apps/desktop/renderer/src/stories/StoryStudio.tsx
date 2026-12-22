@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, ControlButton, Disclosure, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
 import { covers } from './art';
@@ -6,6 +6,7 @@ import { stories, type LibraryData, type PublicPreview, type StoryDetail, type S
 import { newProject, validOptions } from './preferences';
 import { Elapsed, StorySettings } from './StorySettings';
 import { StoryArtStyle } from './StoryArtStyle';
+import { StoryBrand } from './StoryImprint';
 import { StoryWorkshop } from './StoryWorkshop';
 import { StoryVisuals } from './StoryVisuals';
 import { StorySources } from './StorySources';
@@ -237,22 +238,26 @@ export function StoryStudio({ library, back, start }: Props) {
     try { await persist(draft); start(await stories.publish(revision.current)); }
     catch (cause) { error(cause); wait(false); }
   }
+  const header = (actions?: ReactNode) => <header className="story-mast">
+    <StoryBrand title={creating ? '故事构思' : review ? '首卷企划' : '故事共创'}
+      label="返回选书" back={() => leave(false)} disabled={busy || !!pending} />
+    <div className="story-work-actions">
+      {status && <span className="story-status" role="status">{status}</span>}
+      {!!hasWork && !creating &&
+        <ControlButton className="story-link story-discard" disabled={busy || !!pending} onClick={() => leave(true)}>放弃草稿</ControlButton>}
+      {actions}
+    </div>
+  </header>;
   return <main className="story-stage story-studio" aria-label="创作故事">
-    <img className="story-art" src={covers[plan?.motif ?? 'tide'].graphic} alt="" />
-    <header className="story-mast">
-      <ControlButton className="story-link" disabled={busy || !!pending} onClick={() => leave(false)}><Icon name="chev-left" />返回选书</ControlButton>
-      {status && <span className="story-status">{status}</span>}
-      {hasWork && !creating &&
-        <ControlButton className="story-link" disabled={busy || !!pending} onClick={() => leave(true)}>放弃草稿</ControlButton>}
-    </header>
-    {!progress && !review ? <StoryWorkshop searches={library.searches} draft={draft} patch={patch} models={library.models} ready={modelReady && valid}
+    {(progress || review) && header()}
+    {!progress && !review ? <StoryWorkshop header={header} searches={library.searches} draft={draft} patch={patch} models={library.models} ready={modelReady && valid}
       pending={pending} busy={busy} error={problem} send={discuss} stop={() => request.current?.abort()}
       generate={generate} review={() => inspect(true)} />
     : <div className={creating ? 'story-canvas' : 'story-review-frame'} key={creating ? 'progress' : candidate ? 'candidate' : String(review)}>
       <section className={creating ? 'story-sheet story-stack' : 'story-sheet story-review'}>
         {progress ? <>
           <div className="story-intro" aria-live="polite">
-            <span>互动故事　／　构思中</span>
+            <span className="story-bookmark" aria-hidden="true" />
             <h1>{progress.title || '正在铺开故事…'}</h1>
             <p>{progress.premise || draft.idea}</p>
           </div>
@@ -268,10 +273,10 @@ export function StoryStudio({ library, back, start }: Props) {
         </> : plan && <>
           <section className="story-stack story-review-body">
             <div className="story-intro">
-              <span>互动故事　／　{candidate ? '修订预览' : '首卷企划'}</span>
+              <span className="story-bookmark" aria-hidden="true" />{candidate && <span>修订预览</span>}
               <h1>{plan?.title || '首卷企划'}</h1>
               <p>{candidate && draft.plan ? '即将调整' + (difference(draft.plan, candidate) || '部分细节') + '。采用后才会替换当前草稿。'
-                : '开篇从这里开始。你可以直接修改，也可以让创作搭档调整。'}</p>
+                : '可以直接修改下方内容，或用「局部修订」请搭档调整。'}</p>
             </div>
             <Review plan={plan} update={updatePlan} />
           </section>
@@ -285,7 +290,7 @@ export function StoryStudio({ library, back, start }: Props) {
               {!!plan.review?.length && <Disclosure title="搭档审读记录" description="生成企划时的检查结果">
                 <div className="story-stack">{plan.review.map((note, i) => <p key={i}>{note}</p>)}</div>
               </Disclosure>}
-              <div className="story-row story-wrap">
+              <div className="story-review-index">
                 <Button icon="notebook" onClick={() => openRecords(true)}>人物与世界</Button>
                 {!candidate && <StoryVisuals world={plan.world} list={draft.visuals} sources={draft.research?.sources} disabled={busy || !valid}
                   apply={async edit => {
@@ -308,7 +313,7 @@ export function StoryStudio({ library, back, start }: Props) {
                     display(project.draft); setStatus('补充已保存');
                   }} />}
               </div>
-              <Modal open={records} onClose={() => openRecords(false)} title="人物与世界" eyebrow={plan.title}>
+              <Modal open={records} headerClassName="story-archive-header" onClose={() => openRecords(false)} title="人物与世界" eyebrow={plan.title}>
                 <div className="ui-modal-content story-stack"><PlanRecords world={plan.world}
                   save={change => updatePlan({ world: { ...plan.world, ...change } })} /></div>
               </Modal>
@@ -331,7 +336,7 @@ export function StoryStudio({ library, back, start }: Props) {
               </> : <>
                 <small>{draft.proof?.asCover ? '试画已选作首卷封面，不再重复绘制。' : draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
                   ? '开演后会自动绘制封面。' : '可随时调整阅读与绘影。'}</small>
-                <Button icon="play" variant="primary" disabled={!modelReady || !valid} busy={busy} onClick={publish}>开始故事</Button>
+                <ControlButton className="story-cta" disabled={!modelReady || !valid || busy} onClick={publish}>{busy ? '正在开篇…' : '开始故事'}<Icon name="arrow-right" /></ControlButton>
               </>}
             </div>
           </aside>

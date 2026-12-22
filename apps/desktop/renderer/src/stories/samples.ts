@@ -1,15 +1,13 @@
 import { startBook, type Frame, type Motif, type Plan, type Shelf } from './story';
-import light from './tide.svg';
-import railway from './sky.svg';
-import eclipse from './eclipse.svg';
+import { covers as artwork } from './art';
 import tide from '../../../../../docs/design/digital-life/story-cinema/tide.jpg';
 import sky from '../../../../../docs/design/digital-life/story-cinema/sky.jpg';
 
 /** 已有故事样片的三组公开片段，仅随独立试阅入口加载。 */
 export const covers: Record<Motif, { label: string; graphic: string; photo?: string }> = {
-  tide: { label: '灯塔', graphic: light, photo: tide },
-  sky: { label: '列车', graphic: railway, photo: sky },
-  eclipse: { label: '日食', graphic: eclipse },
+  ...artwork,
+  tide: { ...artwork.tide, photo: tide },
+  sky: { ...artwork.sky, photo: sky },
 };
 export function imageOf(motif: Motif, artOnly: boolean) {
   const art = covers[motif];

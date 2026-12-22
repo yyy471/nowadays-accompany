@@ -81,6 +81,9 @@ export function EditorSample() {
       </EditorGroup>
       <EditorGroup title="其他选项" description="多行内容用 Textarea。与表单一并保存的勾选项用 Checkbox。">
         <Field label="补充说明"><Textarea rows={3} /></Field>
+        <Field label="创作手稿" hint="文字跟随所在版面，最多自动长到四行。">
+          <Textarea variant="manuscript" rows={2} placeholder="下一站去哪里？" />
+        </Field>
         <Field label="行内回复" hint="已有底色的回复栏用 inline，长句在栏内滚动。">
           <div className="lab-inline-reply">
             <Textarea ref={replyInput} variant="inline" rows={1} placeholder="写一条回复…" />
@@ -162,8 +165,11 @@ export function FeedbackSample() {
         queueSwitch(() => { setChecked(next); setSwitchBusy(false); });
       }} />
     </EditorGroup>
-    <EditorGroup title="菜单、弹窗和确认" description="DropdownMenu 承接就地操作。详情用 Modal，需要决策时用 useConfirm。">
+    <EditorGroup title="菜单、弹窗和确认" description="DropdownMenu 承接就地操作。空间有限可用有名称的图标菜单。详情用 Modal，需要决策时用 useConfirm。">
       <div className="lab-actions">
+        <DropdownMenu label="更多示例操作" triggerLayout="icon" items={[
+          { id: 'open', label: '查看详情', onSelect: () => setOpen(true) },
+        ]} />
         <Button onClick={() => setOpen(true)}>打开详情弹窗</Button>
         <Button variant="danger" onClick={event => void removeSample(event.currentTarget)}>移除样例</Button>
       </div>

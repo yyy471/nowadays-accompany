@@ -12,9 +12,9 @@ export type Anchor = NonNullable<TurnInput['anchor']>;
 
 export function poster(card: StoryCard): Book {
   return {
-    id: card.id, volumeNumber: card.volumeNumber ?? 1, title: card.title, genre: card.genre, motif: card.motif, needsRepair: card.needsRepair,
+    id: card.id, volumeNumber: card.volumeNumber ?? 1, title: card.title, genre: card.genre, motif: card.motif, needsRepair: card.needsRepair, finished: card.finished,
     coverUrl: card.cover ? artPath(card.id, card.cover) : undefined, artOnly: true, scene: '', volume: '',
-    person: '', place: '', fact: '', goal: '', bond: '', premise: '', opening: '', frames: [],
+    person: '', place: '', fact: '', goal: '', bond: '', premise: card.premise ?? '', opening: '', frames: [],
     locked: false, index: 0, end: 0, offset: 0, speed: 1, reveal: true, draft: '', novel: false,
   };
 }
@@ -55,6 +55,14 @@ function flatten(story: StoryDetail, saved: Frame[], pending?: Pending): Frame[]
     }
   }
   return frames.concat(pending.frames.map((f, frame) => ({ ...f, turnId: input.requestId, frame })));
+}
+
+/** 只在已公开的时间范围内显示当前资料。仅供查看的授权也可在本地展示。 */
+export function currentVisual(story: StoryDetail, target: 'person' | 'hero' | 'lore', subject: string) {
+  const cursor = story.turns.find(t => t.id === story.progress.turnId);
+  if (!cursor) return;
+  return story.visuals?.find(v => v.current && v.target === target && v.subject === subject &&
+    v.since >= story.validFrom && v.since <= cursor.sequence && v.volume <= cursor.volume && v.epoch === (story.visualEpoch ?? 0));
 }
 
 export function visibleArt(story: StoryDetail, turnId: string, frame: number,

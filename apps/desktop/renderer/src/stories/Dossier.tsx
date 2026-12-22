@@ -109,7 +109,7 @@ export function PlanRecords({ world, save }: { world: StoryWorld; save: (patch: 
     existing={lore.filter((_, i) => i !== selected.index).map(p => p.title)} save={value => {
       const next = [...lore]; next[selected.index] = value; save({ lore: next }); cancel();
     }} />;
-  return <div className="story-stack">
+  return <div className="story-stack story-directory">
     <div className="story-pair">
       <Field label="分类"><Select value={visible} onChange={e => choose(e.target.value)}>
         <option value="">全部资料</option>

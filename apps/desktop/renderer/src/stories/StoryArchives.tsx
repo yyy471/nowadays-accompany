@@ -143,8 +143,8 @@ export function Volumes({ session, editable, world, read }: ArchivesProps) {
     <div className="story-columns story-articles">
       <nav className="story-index" aria-label="全部卷册">{story.volumes.map(v => <ControlButton key={v.number} className="story-index-item"
         aria-current={v.number === number} onClick={() => select(v.number)} disabled={preparing}>
-        <img alt="" loading="lazy" src={v.cover ? artPath(story.id, v.cover) : localArt(v.motif ?? story.page.motif, story.id, v.number)}
-          onError={e => fallbackArt(e.currentTarget, localArt(v.motif ?? story.page.motif, story.id, v.number))} />
+        <img alt="" loading="lazy" src={v.cover ? artPath(story.id, v.cover) : localArt(v.motif ?? story.page.motif)}
+          onError={e => fallbackArt(e.currentTarget, localArt(v.motif ?? story.page.motif))} />
         <small>第 {v.number} 卷</small><strong>{v.title}</strong>
       </ControlButton>)}</nav>
       <div className="story-file story-stack">

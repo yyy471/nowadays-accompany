@@ -12,6 +12,7 @@ type Project = LibraryData["project"];
 
 function card(head: StoryHead): StoryCard {
   return { id: head.id, revision: head.revision, title: head.page.title, genre: head.page.genre,
+    premise: Array.from(head.page.premise).slice(0, 120).join(""),
     motif: head.page.motif, cover: currentVolume(head).cover, volumeNumber: head.volumes.length,
     finished: head.finished, needsRepair: false };
 }

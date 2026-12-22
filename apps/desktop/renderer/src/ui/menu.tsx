@@ -32,7 +32,7 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
   selectedPage?: string; triggerAriaLabel?: string; boundaryRef?: RefObject<HTMLElement | null>;
   /** 公共触发器扩展：Dock等场景可提供图标、布局与装饰，不复制菜单。 */
   triggerIcon?: IconName; triggerRef?: Ref<HTMLButtonElement>; triggerClassName?: string;
-  triggerLayout?: 'inline' | 'stacked'; triggerDecoration?: ReactNode;
+  triggerLayout?: 'inline' | 'stacked' | 'icon'; triggerDecoration?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [present, setPresent] = useState(false);
@@ -199,13 +199,15 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     if (typeof triggerRef === 'function') triggerRef(node);
     else if (triggerRef) (triggerRef as { current: HTMLButtonElement | null }).current = node;
   };
-  return <div className="ui-menu" ref={root}>
-    <ControlButton className={`ui-menu-trigger${triggerClassName ? ` ${triggerClassName}` : ''}`} ref={setTrigger} data-current={currentLabel ? true : undefined} aria-label={triggerAriaLabel ?? (currentLabel ? `${label}，当前页面：${currentLabel}` : undefined)} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
+  const iconOnly = triggerLayout === 'icon';
+  const icon = triggerIcon ?? (iconOnly ? 'more' : undefined);
+  return <div className="ui-menu" data-icon-only={iconOnly || undefined} ref={root}>
+    <ControlButton className={`ui-menu-trigger${triggerClassName ? ` ${triggerClassName}` : ''}`} ref={setTrigger} title={iconOnly ? triggerAriaLabel ?? label : undefined} data-current={currentLabel ? true : undefined} aria-label={triggerAriaLabel ?? (currentLabel ? `${label}，当前页面：${currentLabel}` : iconOnly ? label : undefined)} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={() => { if (open) requestClose(); else requestOpen('selected'); }}
       onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); requestOpen(event.key === 'ArrowUp' ? 'last' : 'first'); } }}>
-      {triggerIcon ? <span className="ui-menu-trigger-icon" aria-hidden="true"><Icon name={triggerIcon} size={20} /></span> : null}
-      <span className="ui-menu-trigger-label">{triggerLayout !== 'stacked' && selectedPage && currentLabel ? currentLabel : label}</span>
-      {triggerIcon || triggerLayout === 'stacked' ? null : <Icon name="chevron" size={16} />}
+      {icon ? <span className="ui-menu-trigger-icon" aria-hidden="true"><Icon name={icon} size={iconOnly ? 32 : 20} /></span> : null}
+      {!iconOnly && <span className="ui-menu-trigger-label">{triggerLayout !== 'stacked' && selectedPage && currentLabel ? currentLabel : label}</span>}
+      {icon || triggerLayout === 'stacked' ? null : <Icon name="chevron" size={16} />}
       {triggerDecoration}
     </ControlButton>
     {present ? <div className="ui-menu-panel" role="menu" tabIndex={-1} aria-label={label} id={id} ref={panel} style={position} onKeyDown={keyboard}
