@@ -69,7 +69,7 @@
 | `POST /v1/roles/:roleId/scene-image/probe` | 无写锁，JSON | 可传 `serviceId` 或 `serviceDraft` 之一，以及模型参数、`workflow` 或 `workflows` 和用途 `kind`。不写回草稿 | `409 SCENE_IMAGE_NOT_CONFIGURED`、`400 IMAGE_WORKFLOW_INVALID`、`400 SCENE_WORKFLOW_MODE_CONFLICT` |
 | `POST /v1/roles/:roleId/scene-image/preview` | 无写锁；JSON | `{ previewId?, layer?, prompt?, outfitId?, serviceDraft?, settings?\|平铺草稿 }`（`settings` 兼容完整 `autoGenerateEnabled`/`autoCooldownMinutes` 表单字段）；返回 `dataBase64` 样图（不入历史） | `400 IMAGE_WORKFLOW_INVALID`（含样图超 8 MiB）、`409 SCENE_IMAGE_NOT_CONFIGURED`/`IMAGE_SERVICE_DISABLED`、`400 SCENE_REFERENCE_WORKFLOW_REQUIRED`、`422 SCENE_REFERENCE_MISSING` |
 | `GET/DELETE /v1/roles/:roleId/scene-image/preview/:previewId` | 无配置写锁 | 根据角色和试画 UUID 查询进度或取消本次试画，已结束或不匹配返回空状态 | 原请求取消后返回 `409 IMAGE_PREVIEW_CANCELED` |
-| `POST /v1/roles/:roleId/scene-image/anchor-prompts` | 无写锁；JSON 或 `multipart/form-data`（`payload`+可选图片 `image`） | 调用角色已绑定且启用的 `chat_model` 视觉能力提炼 `base` 或指定 `outfitId` 的锚点提示词，支持传 `previousPrompt` 反复重生成；返回 `{ target, outfitId, prompt, source }` | `400 SCENE_IMAGE_ANCHOR_IMAGE_REQUIRED`/`IMAGE_DECODE_FAILED`/`MULTIPLE_ANCHOR_IMAGES`、`404 OUTFIT_NOT_FOUND`、`409 SCENE_IMAGE_CHAT_MODEL_REQUIRED`/`RESOURCE_MAINTENANCE`、`502 MODEL_REQUEST_FAILED` |
+| `POST /v1/roles/:roleId/scene-image/anchor-prompts` | 无写锁；JSON 或 `multipart/form-data`（`payload`+可选图片 `image`） | 用已启用的对话模型读取图片。支持原有 `base`、`outfit` 和分开的 `appearance`、`style`、`base-style`。返回 `{ target, outfitId, prompt, source }`，联合提取另返回 `style` | `400 SCENE_IMAGE_ANCHOR_IMAGE_REQUIRED`/`IMAGE_DECODE_FAILED`/`MULTIPLE_ANCHOR_IMAGES`、`404 OUTFIT_NOT_FOUND`、`409 SCENE_IMAGE_CHAT_MODEL_REQUIRED`/`RESOURCE_MAINTENANCE`、`502 MODEL_REQUEST_FAILED` |
 
 ### 2.2 外部上游协议规范
 
@@ -140,7 +140,7 @@
 
 3. **对话模型视觉提炼基础与服饰锚点提示词**（[scene-image-settings.ts](../../apps/backend/src/application/media/scene-image-settings.ts) · [model.ts](../../apps/backend/src/domain/model.ts) · [protocols.ts](../../apps/backend/src/model/protocols.ts) · [google-gemini.ts](../../apps/backend/src/model/google-gemini.ts) · [ImagePanel.tsx](../../apps/desktop/renderer/src/components/image/ImagePanel.tsx)）：
    - `ModelMessage`（`role: "user"`）支持可选多模态附件 `images: ModelImageAttachment[]`，在 `openai-chat`（`image_url` Data URI）、`openai-responses`（`input_image`）、`anthropic-messages`（`base64` `image`）与 `google-gemini`（`inlineData`）协议适配层统一序列化。
-   - `POST /v1/roles/:roleId/scene-image/anchor-prompts` 按角色绑定的活跃对话模型（通过 `ModelBindingResolver` + `claim` / 维护锁保护）读取角色外观立绘（`target: "base"` 优先当前服饰主页立绘，其次任一主页立绘或差分；`target: "outfit"` 读取对应 `outfitId` 主页立绘或首张差分）或用户上传的单张参考图（上限 32 MiB，支持 PNG/JPEG/WebP），生成并清洗一行中文全角逗号分隔提示词；支持传入草稿中已有的 `previousPrompt` 供用户多次点击重生成并立刻在同页配合「测试生图」验证效果，结果仅写入前端草稿直至点击保存。
+   - `POST /v1/roles/:roleId/scene-image/anchor-prompts` 使用本角色绑定的对话模型，沿用资源占用和维护锁。默认优先当前服饰主页立绘，再取其他主页立绘或差分。服饰请求按 `outfitId` 取图。上传只允许一张 PNG、JPEG 或 WebP，最大 32 MiB。可传 `previousPrompt` 再生成。只取画法用 `style`，只取外貌用 `appearance`。经确认可用 `base-style` 一次分别提取两者，缺少分隔时保留原稿。提取结果只改草稿，点保存后生效。获准提取不代表授权随绘影发送原图。
    - 角色配置「模型 → 生图」面板的「提示词」组展示服饰锚点提示词卡片（含立绘缩略图与生成／重生成／传参考图按钮）及负向提示词。尺寸、步数、CFG、采样器、调度器与种子位于「参数」组。
 
 ### 3.3 ComfyUI 工作流按节点类型打补丁与运行时回退策略
@@ -154,7 +154,7 @@
    - 内置模板与历史单图由 `applyWorkflowParams` 深拷贝选定分支后按 `class_type`（而非写死节点 id）匹配打补丁，且**只修改节点 `inputs` 中已存在的键**，防止把未知键塞给自定义工作流引起 ComfyUI 400 校验错误：加载器优先级 `MOSSImageHFLoader.model_path` > `MOSSImageUNETLoader.unet_name` > `CheckpointLoaderSimple.ckpt_name` > `UNETLoader.unet_name`；采样器兼容 `KSampler` / `KSamplerAdvanced`（`seed` / `noise_seed`），并沿 `positive` / `negative` 连线追踪写入对应 `CLIPTextEncode.text`；尺寸写入首个含 `width`、`height` 的 `Empty*` 潜空间节点；输出优先使用指定 `outputNodeId` 否则查找 `SaveImage`。
 2. **提示词拼装与快照隔离**（[comfyui-generator.ts](../../apps/backend/src/scene/comfyui-generator.ts#L49-L259)）：
    - DL-230 按定格时刻逐人合并造型。主角色使用目标服饰与外貌锚点，配角使用本人的档案。场景快照记录轮末仍有效的差异；若定格在换装过程中，根据句段恢复当时的动作阶段。愿望、假设、遮挡及旧图自行添加的细节不更新造型。
-   - 当前实现沿用 DL-193 修订前的方式，文生图以换行拼接画风、出镜人物、当前服饰和本镜头。**固定**的是柔细线稿、渐层上色、材质和空间深度的画法，以及有人物时眼睛、头发、皮肤和衣褶的画法。[DL-325](../digital-life-direction-decisions.md#dl-325-陪伴角色独立画风与双模型对照验收) 已确认改为按角色保存画风并适配不同生图方式，待接入。新版验收见[双模型对照](../archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#双模型对照验收)。
+   - 按 [DL-325](../digital-life-direction-decisions.md#dl-325-陪伴角色独立画风与双模型对照验收) 每个角色独立保存 `artStyle`（预设与可选画法文字）。换装、切换服务和换场保留画法，写入 `null` 恢复原画法。新老角色未选择时沿用旧模板。人物图、纯背景与图生图使用同一画法，跟随模型时不追加固定画风。手写负向词与工作流内的保留策略优先。选定画风后系统自带负向词排除可能冲突的风格限制。角色库 V70 中的 `art_style_json` 作为可选列随角色包迁移，缺省时保持旧版时间线指纹。
    - **随剧情变化**的是出镜者及其可见外貌、穿着和镜头。规划器以 `basePrompt` 与目标回复的服饰锚点为默认，结合前文逐人输出 `cast`，保留可见的五官、头发、服装层次及材质等细节，结果完整替换默认锚点。DL-229 将镜头拆为 `scene`、`characterActions`、`composition`、`lighting`，由画布宽高辅助构图。自动规划的镜头统一从用户双眼观察，手改直出保留原文。结构化镜头的服装段逐人使用规划后的可见穿着，禁止在拼装阶段再次附加整套默认衣柜提示词。场景交代陈设和空间层次，动作交代人物站位及与物件的接触，光照交代光源方向与具体受光部位。画风、人物及服饰后依序接入场景、动作、构图和光照。文生图中 `cast` 与逐人动作按姓名一一对应。纯背景省略人物外貌、服饰和动作。
    - 设置页试画共用上述拼装器，使用草稿锚点和手填镜头。缺少对话模型的手动任务沿用固定规划兜底。角色配置允许自定义、清空或恢复 [DL-229 默认负向提示词](../digital-life-direction-decisions.md#dl-229-过场图分项规划与可编辑负向提示词补充-dl-193dl-228)。已保存的值原样保留。对话重画提交的 `negativePrompt` 覆盖该任务快照中的负向词，显式空字符串表示清空。采样参数沿用角色配置。
    - `ConfiguredSceneImageGenerator` 在角色**未配置**生图数据时回退占位生成器，以保留离线原型能力；一旦存在 `role_scene_image_settings`（或任务快照中锁定了配置），若服务被删除（`409 SCENE_IMAGE_NOT_CONFIGURED`）、停用（`409 IMAGE_SERVICE_DISABLED`）或执行前站址发生跨站变更（`409 SCENE_IMAGE_SERVICE_CHANGED`），必须明确失败，不得静默退回占位图。
