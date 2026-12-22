@@ -44,6 +44,7 @@ const SUITE = [
   "engineering-executors.e2e.cjs",
   "role-exchanges.e2e.cjs",
   "group-rooms.e2e.cjs",
+  "interactive-story.e2e.cjs",
   "extension-ui-slots.e2e.cjs",
   "pack3-entry.e2e.cjs",
   "theme-transition.e2e.cjs",
