@@ -27,11 +27,21 @@
 }
 .extension-page :is(h1,h2) { font-family: var(--nd-semantic-font-heading); }
 .extension-heading {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
   align-items: center;
-  gap: var(--nd-semantic-space-icon-label);
   margin-block-end: var(--nd-semantic-space-field-group);
+}
+/* 标题延续目录的整行边界，右侧操作组独立对齐。 */
+.extension-heading h1, .extension-heading-actions { grid-area: 1 / 1; }
+.extension-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: var(--nd-semantic-space-icon-label);
+}
+@media (max-width: 35rem) {
+  .extension-heading { row-gap: var(--nd-semantic-space-icon-label); }
+  .extension-heading-actions { grid-row: 2; justify-self: start; flex-wrap: wrap; }
 }
 .extension-page .extension-catalog {
   gap: var(--nd-semantic-space-field-group);
@@ -40,7 +50,7 @@
 }
 .extension-catalog h2 { display: flex; align-items: center; gap: var(--nd-semantic-space-icon-label); }
 .extension-catalog h2 svg { color: var(--nd-semantic-color-entry); }
-.extension-page h1 { scroll-margin-block-start: var(--nd-primitive-space-3); flex: 1; min-width: 0; font-size: var(--nd-semantic-type-page-size); line-height: var(--nd-semantic-type-page-line); margin: 0; }
+.extension-page h1 { scroll-margin-block-start: var(--nd-primitive-space-3); min-width: 0; font-size: var(--nd-semantic-type-page-size); line-height: var(--nd-semantic-type-page-line); margin: 0; }
 .extension-page h2 { font-size: var(--nd-semantic-type-subtitle-size); line-height: var(--nd-semantic-type-subtitle-line); margin: 0; }
 .extension-page p { color: var(--nd-semantic-color-text-muted); margin: 0; }
 .extension-page ul { list-style: none; margin: 0; padding: 0; }

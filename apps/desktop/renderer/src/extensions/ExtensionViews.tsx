@@ -248,11 +248,13 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
   return <UiThemeScope theme="xiacheng" className="extension-page">
     <header className="extension-heading">
       <h1>扩展与挂件</h1>
-      <Button icon="notebook" variant="primary" onClick={onStories}>互动故事</Button>
-      {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
-        {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" variant={view === next ? 'primary' : 'ghost'}
-          aria-pressed={view === next} onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}
-      </div>}
+      <div className="extension-heading-actions">
+        <Button icon="notebook" variant="primary" onClick={onStories}>互动故事</Button>
+        {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
+          {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" variant={view === next ? 'primary' : 'ghost'}
+            aria-pressed={view === next} onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}
+        </div>}
+      </div>
     </header>
     <div ref={root} className="extension-layout" data-view={view} data-has-slots={hasSlots || undefined}>
       <section className="extension-catalog" tabIndex={-1} aria-labelledby="extension-catalog-heading">
