@@ -161,3 +161,16 @@ test("只在首访地点绘影时，开卷不另收封面次数", async t => {
   assert.equal(story.artwork[0]!.kind, "scene");
   assert.equal(story.costs.automatic, 1);
 });
+
+test("手改永久事实后撤回一轮，修正仍在且新时间线不复用矛盾旧图", async t => {
+  const { id, advance, paint, done, detail, stories } = setup(t);
+  const earlier = paint();
+  await done();
+  await advance();
+  stories.edit(id, detail().revision, { kind: "fact", subject: "秦青", detail: "左臂戴着固定支架" });
+  const restored = stories.edit(id, detail().revision, { kind: "undo" });
+  assert.deepEqual(restored.world.facts, [{ subject: "秦青", detail: "左臂戴着固定支架" }]);
+  assert.ok(restored.retired?.includes(earlier.requestId));
+  const next = paint();
+  assert.equal((await done()).artwork[0]!.id, next.requestId);
+});

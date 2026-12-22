@@ -125,9 +125,12 @@ export class StoryStore {
   /** 接管时保留用户确实看到的部分，未读后缀和依赖它的画面一起退出。 */
   truncate(turn: StoryTurn): void {
     const { frames, action: _action, ...header } = turn;
+    const original = this.turn(turn.id);
+    const firstUnseen = original?.frames[frames.length - 1]?.text === frames.at(-1)?.text
+      ? frames.length : frames.length - 1;
     this.db.prepare("UPDATE turns SET header=?, content=? WHERE id=?")
       .run(JSON.stringify(header), JSON.stringify(turn), turn.id);
-    this.db.prepare("DELETE FROM artwork WHERE turn_id=? AND frame>=?").run(turn.id, frames.length);
+    this.db.prepare("DELETE FROM artwork WHERE turn_id=? AND frame>=?").run(turn.id, firstUnseen);
   }
 
   artwork(): Artwork[] {

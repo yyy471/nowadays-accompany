@@ -92,7 +92,8 @@ export class StoryService {
     const latest = turns.at(-1)!;
     const previousWorld = latest.volume === volume ? store.previous(latest.id)?.head.world : undefined;
     return { ...head, progress, turns, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
-      costs: this.calls.costs(id, volume), interrupted: store.interrupted(), changes: continuity.updateLog ?? [], ...this.painter.status(id) };
+      costs: this.calls.costs(id, volume), interrupted: store.interrupted(),
+      awaitingChoice: !!continuity.awaiting, changes: continuity.updateLog ?? [], ...this.painter.status(id) };
   }
 
   history(id: string, volume: number) {
@@ -116,11 +117,22 @@ export class StoryService {
     if (!previous || turn.volume !== currentVolume(edition.manuscript.head).number || edition.manuscript.head.finished) {
       throw new AppError(409, "STORY_UNDO_UNAVAILABLE", "仅能撤回本卷开篇之后的最新一轮。");
     }
+    const revised = edition.manuscript.continuity.appearanceRevision !== previous.continuity.appearanceRevision;
     store.removeTurn(turn.id);
     edition.manuscript = restoreBefore(edition.manuscript, previous);
     const volume = currentVolume(edition.manuscript.head);
     if (volume.cover && !store.image(volume.cover)) volume.cover = null;
+    if (revised) this.invalidateImages(store, edition);
     edition.progress = lastPosition(store, edition.progress);
+  }
+
+  private invalidateImages(store: StoryStore, edition: Edition) {
+    const { head, continuity } = edition.manuscript;
+    const latest = store.latest();
+    head.validFrom = latest.sequence;
+    head.retired = [...new Set([...(head.retired ?? []), ...store.artwork().filter(a => a.turnId === latest.id).map(a => a.id)])];
+    currentVolume(head).cover = null;
+    continuity.appearanceRevision = head.revision + 1;
   }
 
   edit(id: string, revision: number, edit: StoryEdit): StoryDetail {
@@ -159,6 +171,8 @@ export class StoryService {
         }
         case "focus":
           world.focus = world.direction = edit.focus;
+          continuity.manualDirection = { value: edit.focus, revision: revision + 1 };
+          continuity.awaiting = false;
           continuity.drift = [];
           continuity.handback = 0;
           continuity.dwell = 0;
@@ -192,12 +206,7 @@ export class StoryService {
           break;
         case "undo": this.undo(store, edition); break;
       }
-      if (retire) {
-        const latest = store.latest();
-        head.validFrom = latest.sequence;
-        head.retired = [...new Set([...(head.retired ?? []), ...store.artwork().filter(a => a.turnId === latest.id).map(a => a.id)])];
-        volume.cover = null;
-      }
+      if (retire) this.invalidateImages(store, edition);
     });
     if (retire) this.painter.cancel(id);
     if (edit.kind === "cover") this.painter.cancel(id, false, true);

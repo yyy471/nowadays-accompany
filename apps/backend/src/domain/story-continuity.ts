@@ -19,10 +19,15 @@ export function restoreBefore(current: Manuscript, previous: Manuscript): Manusc
     world.facts = world.facts.filter(f => f.subject !== change.subject);
     if (change.detail) world.facts.push(change);
   }
-  return {
-    head: { ...head, world, validFrom: Math.min(head.validFrom, previous.head.validFrom) },
-    continuity: { ...previous.continuity, corrections: current.continuity.corrections ?? [] },
-  };
+  const { manualDirection, appearanceRevision, corrections } = current.continuity;
+  const continuity = { ...previous.continuity, corrections: corrections ?? [] };
+  if (manualDirection && manualDirection.revision !== previous.continuity.manualDirection?.revision) {
+    world.direction = world.focus = manualDirection.value;
+    Object.assign(continuity, { manualDirection, drift: [], awaiting: false, dwell: 0, handback: 0 });
+  }
+  const changed = appearanceRevision !== previous.continuity.appearanceRevision;
+  if (appearanceRevision !== undefined) continuity.appearanceRevision = appearanceRevision;
+  return { head: { ...head, world, validFrom: changed ? head.validFrom : previous.head.validFrom }, continuity };
 }
 
 /** 只对检索材料做预算裁切。锁定项、已确认正史和永久变化永远单独保留。 */
@@ -97,7 +102,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     "重要事件先在密档留真实因果，伏笔可被提前发现、错过或失效。不要提前固定处理方法与结局。",
     background + "。节奏偏好为" + pace + "。",
     dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
-    c.awaiting && !action ? "玩家尚未答复重大抉择。可以让其他人物自然反应，探索可行办法，不准代选或重复追问。" : "",
+    c.awaiting ? "玩家正在回应重大抉择。可另提方案、追问或拒绝。只承接已表明的决定，不准把试探当成同意。" : "",
     action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
     writerProtocol,
     options.drawing === "cinema" && options.painter

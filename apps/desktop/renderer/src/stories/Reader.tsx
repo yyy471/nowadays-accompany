@@ -290,7 +290,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               <ControlButton className="story-link" title="行动灵感" aria-label="行动灵感" aria-expanded={ideas}
                 disabled={busy} onClick={inspiration}><Icon name="bolt" /></ControlButton>
               <Textarea variant="inline" maxLength={32000} rows={1} ref={input}
-                aria-label="接管主角" placeholder="说点什么，或描述你的行动…" value={book.draft}
+                aria-label="接管主角" placeholder={session?.story.awaitingChoice ? '说出你的决定，也可以追问、拒绝或另提办法…' : '说点什么，或描述你的行动…'} value={book.draft}
                 onChange={e => patch({ draft: e.target.value })}
                 onFocus={() => { play(false); write(true); }}
                 onKeyDown={e => {
@@ -300,6 +300,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
             </div>
             {compose && (busy ? <Button onClick={() => session?.interrupt()}><Elapsed since={pending?.since} label="停止书写" /></Button>
               : !last ? <Button onClick={() => { write(false); dismissIdeas(); }}>收起</Button>
+              : session?.story.awaitingChoice ? <Button onClick={() => focus()}>轮到你决定</Button>
               : hasMore ? <Button variant="primary" disabled={asking || session?.saving} onClick={() => {
                   if (session) void session.turn('continue');
                   else patch(nextTurn(book));

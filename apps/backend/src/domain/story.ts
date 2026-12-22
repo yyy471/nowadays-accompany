@@ -151,6 +151,7 @@ export interface StoryDetail extends StoryHead {
   artwork: Artwork[];
   costs: StoryCosts;
   interrupted: boolean;
+  awaitingChoice?: boolean;
   painting: number;
   imageError: string | null;
   changes: Array<{ seq: number; label: string; previous: string; next: string }>;

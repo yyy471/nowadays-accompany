@@ -7,6 +7,8 @@ export interface Continuity {
   dwell: number;
   handback: number;
   awaiting?: boolean;
+  manualDirection?: { revision: number; value: string };
+  appearanceRevision?: number;
   unsettled?: boolean;
   drift?: string[];
   updateLog?: Array<{ seq: number; label: string; previous: string; next: string }>;

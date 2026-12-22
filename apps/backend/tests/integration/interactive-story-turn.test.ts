@@ -174,3 +174,41 @@ test("站位变化沿用原地点，真正转场映射到抵达行，再次返�
   assert.equal(second?.turn.frames[second.turn.arrival!]!.text, "海湾就在眼前。");
   assert.equal((await move(3))?.firstVisit, false);
 });
+
+test("重大抉择只在必须表态时阻止重复付费，允许提出第三种办法并交回导演", async t => {
+  const model = new ScriptedChatModel([
+    stream(['【船长】“你们两个，只有一个名额。”\n@@\n{"beat":"船长拒绝加人","invite":true}']),
+    stream(['【船长】“能补漏的人可以算船员。”\n@@\n{"beat":"船长提出替代办法"}']),
+    stream(['【旁白】我掀开了工具箱。\n@@\n{"beat":"准备修船"}']),
+  ]);
+  const { f, s, book } = make(model);
+  t.after(() => f.close());
+  await s.turn(book.id, next(1), () => {}, signal());
+  assert.equal(s.detail(book.id).awaitingChoice, true);
+  for (let i = 0; i < 3; i++) await assert.rejects(s.turn(book.id, next(2), () => {}, signal()), { code: "STORY_CHOICE_REQUIRED" });
+  assert.equal(s.detail(book.id).costs.requests, 1);
+  assert.equal(model.requests.length, 1);
+  await s.turn(book.id, { ...next(2), kind: "speak", text: "我能以工代票吗？" }, () => {}, signal());
+  assert.equal(s.detail(book.id).awaitingChoice, false);
+  await s.turn(book.id, next(3), () => {}, signal());
+  assert.equal(s.detail(book.id).costs.requests, 3);
+});
+
+test("连续三十轮对谈后第一轮继续仍驻留，第二轮恢复动态推进，明确手改方向优先于被撤回的焦点", async t => {
+  const model = new ScriptedChatModel(Array.from({ length: 32 }, (_, i) =>
+    stream(['【秦青】“我还记得。”\n@@\n' + JSON.stringify({ beat: "交谈" + i, focus: "问候", intent: "same" })])));
+  const { f, s, book } = make(model);
+  t.after(() => f.close());
+  for (let i = 1; i <= 30; i++) {
+    await s.turn(book.id, { ...next(i), kind: "speak", text: "那后来呢？" }, () => {}, signal());
+  }
+  await s.turn(book.id, next(31), () => {}, signal());
+  assert.match(model.requests.at(-1)!.system!, /驻留当前场景/);
+  await s.turn(book.id, next(32), () => {}, signal());
+  assert.doesNotMatch(model.requests.at(-1)!.system!, /驻留当前场景/);
+  s.edit(book.id, 33, { kind: "focus", focus: "返校" });
+  const rollback = s.edit(book.id, 34, { kind: "undo" });
+  assert.equal(rollback.world.focus, "返校");
+  assert.equal(rollback.world.direction, "返校");
+  assert.equal(rollback.costs.requests, 32);
+});

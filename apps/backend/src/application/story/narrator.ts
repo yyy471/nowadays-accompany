@@ -145,6 +145,9 @@ export class StoryNarrator {
         throw new AppError(409, "STORY_REQUEST_CONFLICT", "本次操作已结束或参数不一致，请重新发起。");
       }
       const source = sourceFor(store, request);
+      if (request.kind === "continue" && source.book.continuity.awaiting) {
+        throw new AppError(409, "STORY_CHOICE_REQUIRED", "这里需要你决定。可以提问、拒绝，或说出自己的打算。");
+      }
       const { head } = source.book;
       const options = head.options;
       const model = writer(options);
