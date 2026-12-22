@@ -49,8 +49,21 @@ export type Character = z.infer<typeof character>;
 export const article = z.object({
   title: name, category: short, text: z.string().trim().min(1).max(8000), locked: z.boolean().default(false),
   keywords: z.array(name).max(16).optional(),
+  // null 表示尝试过资料核对但没有可定位的原文，普通原创作品省略。
+  citation: z.object({ sourceId: storyId, offset: z.int().nonnegative(), length: z.int().min(6).max(80) }).nullish(),
 });
 export type Article = z.infer<typeof article>;
+
+/** 只有生成时已有的出处能被沿用。改稿与手动重写后，旧版出处不替新规则背书。 */
+export function revisedArticle(previous: Article | undefined, next: Article) {
+  const result = { ...previous, ...next };
+  if (previous?.citation !== undefined) result.citation = null;
+  else delete result.citation;
+  if (previous?.citation && previous.text === next.text && previous.title === next.title && previous.category === next.category) {
+    result.citation = previous.citation;
+  }
+  return result;
+}
 export const consequence = z.object({ subject: name, detail: z.string().trim().min(1).max(1800) });
 export type Consequence = z.infer<typeof consequence>;
 export const storyWorld = z.object({

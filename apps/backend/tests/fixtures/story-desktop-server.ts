@@ -28,7 +28,7 @@ const app = createFixtureWithModel({
 }, {
   storySources: {
     catalog: () => [], search: async () => [],
-    document: async (url, work) => ({ id: randomUUID(), url, work, title: "沿海站志", content: "候车室的长椅上留有一块铭牌。",
+    document: async (url, work) => ({ id: randomUUID(), url, work, title: "沿海站志", content: "普通车票两元，沿线有效。候车室的长椅上留有一块铭牌。",
       images: [{ url: "https://station.invalid/photo", label: "候车室" }], retrieved: new Date().toISOString() }),
     picture: async () => {
       const image = await generator.generate({ roleId: "offline", prompt: "候车室", signal: new AbortController().signal,

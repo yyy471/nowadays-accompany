@@ -5,7 +5,7 @@ import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
 import { StoryVisuals } from './StoryVisuals';
 import { currentVisual } from './playback';
-import { SourceList } from './StorySources';
+import { ArticleSource, SourceList } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import type { Reading } from './useReading';
 
@@ -174,7 +174,7 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
   const item = list.find(a => a.title === title) ?? list[0];
   const related = world.lore.filter(a => item && a.title !== item.title && (item.text.includes(a.title) || a.text.includes(item.title)));
   const log = story.changes.filter(c => c.label === item?.title && (editable || c.seq < story.turns.at(-1)!.sequence));
-  if (editing) return <ArticleForm initial={editing} immutable={!!editing.title} cancel={() => form(undefined)}
+  if (editing) return <ArticleForm sources={story.sources} initial={editing} immutable={!!editing.title} cancel={() => form(undefined)}
     existing={world.lore.filter(a => a.title !== editing.title).map(a => a.title)} save={async value => {
       await edit({ kind: 'lore', article: value }); select(value.title); group(''); search(''); form(undefined);
     }} />;
@@ -215,6 +215,7 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
           onClick={() => form(item)}>编辑设定</Button></div>
         <RecordImage story={story} subject={item.title} target="lore" />
         <p>{item.text}</p>
+        <ArticleSource entry={item} sources={story.sources} />
         {!!related.length && <div className="story-row story-wrap story-related"><small>关联条目</small>
           {related.map(a => <Button key={a.title} size="sm" onClick={() => { group(''); search(''); select(a.title); }}>{a.title}</Button>)}</div>}
         {!!log.length && <Disclosure title="修订记录"><div className="story-stack">

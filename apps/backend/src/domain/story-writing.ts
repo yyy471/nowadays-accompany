@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AppError } from "./errors.js";
-import { article, consequence, frame, storyPlan, type StoryFrame, type StoryOptions, type StoryProject } from "./story.js";
+import { article, consequence, frame, revisedArticle, storyPlan, type StoryFrame, type StoryOptions, type StoryProject } from "./story.js";
 
 export function narrativeStyle(opts: StoryOptions): string {
   const perspective = { first: "第一人称，叙述者是主角", second: "第二人称，以你指主角", third: "第三人称，贴近主角的有限视角" }[opts.perspective];
@@ -99,7 +99,7 @@ export function jsonObject(text: string, normalize?: (key: string, value: unknow
 
 // 只兼容模型输出中的无歧义格式差异。手工编辑、持久化与传输仍按正式契约严格校验。
 export function modelFields(key: string, value: unknown): unknown {
-  if (value === null) return undefined;
+  if (value === null || key === "citation") return undefined;
   if (key === "motif") return typeof value === "string" && ["sky", "tide", "eclipse", "court"].includes(value.trim().toLowerCase())
     ? value.trim().toLowerCase() : "eclipse";
   if (key === "speaker" && value === "旁白") return "";
@@ -126,7 +126,7 @@ export function parsePlan(text: string, draft: StoryProject) {
   const lore = new Map(draft.plan?.world.lore.map(a => [a.title, a]));
   for (const a of plan.world.lore) {
     const old = lore.get(a.title);
-    if (!old?.locked) lore.set(a.title, { ...old, ...a, locked: false });
+    if (!old?.locked) lore.set(a.title, revisedArticle(old, { ...a, locked: false }));
   }
   const cast = new Map(draft.plan?.world.people.map(p => [p.name, p]));
   for (const p of plan.world.people) if (!cast.get(p.name)?.locked) cast.set(p.name, { ...p, locked: false });

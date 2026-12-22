@@ -1,5 +1,5 @@
 import { AppError } from "./errors.js";
-import { character, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
+import { character, revisedArticle, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
 import { currentVolume, type Manuscript } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
 import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
@@ -94,7 +94,7 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
     现在: permanent, 核心及相关人物: cast,
     其他人物索引: within(elsewhere.map(p => [p.name, intro(p.identity) || p.identity.slice(0, 60), p.bond.slice(0, 55)]), 2400),
-    世界书: articles, 其他世界规则摘要: within(rules, 3000),
+    世界书: articles.map(({ citation: _source, ...record }) => record), 其他世界规则摘要: within(rules, 3000),
     有关旧事: remembered,
     同卷较早事件: within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
@@ -186,7 +186,7 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   const lore = new Map(world.lore.map(entry => [entry.title, entry]));
   for (const next of patch.lore) {
     const prior = lore.get(next.title);
-    if (!prior?.locked) lore.set(next.title, { ...prior, ...next, locked: false });
+    if (!prior?.locked) lore.set(next.title, revisedArticle(prior, { ...next, locked: false }));
   }
   const facts = [...world.facts];
   for (const fact of patch.facts) {

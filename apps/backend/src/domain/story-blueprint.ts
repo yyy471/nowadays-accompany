@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { findCitation } from "./story-research.js";
 import { AppError } from "./errors.js";
-import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type StoryProject } from "./story.js";
+import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryProject } from "./story.js";
 import { jsonObject, modelFields, narrativeStyle } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
@@ -94,6 +95,9 @@ export function expansionPrompt(draft: StoryProject, seed: Blueprint, kind: "wor
     "让具体人物、地点与其他条目真实发生联系。对同一规则，给一个常规解法和不按常理做的后果，写出可观察的证据。货币与时间要能换算，地理与机构能互相抵达，重要限制也应有日常解决办法。不要反复用同一个开篇事件作例子，不给办事指南式套话。不明确的远方细则保留变化余地。",
     "每条第一句直接给出可独立引用的核心规则。展开谁管理、适用条件、例外、成本与后果，给出人物在日常或改换目标时怎么用的具体情境。通常每条约 180～300 字，内容优先。不要照抄目录或给空泛定义。keywords 提取人物行动会说的 3～6 个具体词或别称，避免泛词。",
     "基于已有作品时，用自然的来源标记区分已核实的原作规则和本篇新增约定。未经来源支持的具体机构、门槛、数字与地名不当成原作事实。",
+    draft.research?.sources.length
+      ? '对每个条目分清材料可知与本篇新设。仅在所给资料中有直接依据时，在该条目上增加 sourceQuote 字段，逐字摘取能支持规则的 6～80 个字符的连续短句。正文先写依据，另起一段用「本篇补充」标明推演；纯原创条目省略 sourceQuote。不能把百科、同人补充或缺少出处的推断写成官方结论。'
+      : "",
     '格式 {"lore":[{"title":"原条目名","keywords":["具体物品","常用动词"],"text":"正文"}]}',
   ] : [
     "本步撰写人物档案。只写本批指定姓名，逐字沿用 name，不漏人。核心人物约 600～1200 字，配角按其重要性适当精简。core=true 的人都要写足档案，即使尚未相识也要有自己的生活和行动。与主角关系不能取代独立人生。",
@@ -107,9 +111,9 @@ export function expansionPrompt(draft: StoryProject, seed: Blueprint, kind: "wor
     本批指定: names }) };
 }
 
-const loreEntry = article.omit({ category: true, locked: true });
+const loreEntry = article.omit({ category: true, locked: true, citation: true }).extend({ sourceQuote: z.unknown().optional() });
 const castEntry = character.omit({ present: true, locked: true });
-export function readEntries(text: string, kind: "world" | "cast", seed: Blueprint): Array<Article | Character> {
+export function readEntries(text: string, kind: "world" | "cast", seed: Blueprint, sources: SourceDocument[] = []): Array<Article | Character> {
   const data = z.object({ lore: z.array(z.unknown()).optional(), people: z.array(z.unknown()).optional() })
     .safeParse(jsonObject(text, modelFields));
   if (!data.success) return [];
@@ -120,7 +124,9 @@ export function readEntries(text: string, kind: "world" | "cast", seed: Blueprin
       if (!v.success) continue;
       const topic = seed.topics.find(t => t.title === v.data.title);
       if (!topic || v.data.text === topic.rule || v.data.text.length < 32) continue;
-      items.push({ ...v.data, category: topic.category, locked: false });
+      const { sourceQuote, ...entry } = v.data;
+      const citation = findCitation(sourceQuote, sources);
+      items.push({ ...entry, category: topic.category, locked: false, ...(citation && { citation }) });
     }
     return items;
   }

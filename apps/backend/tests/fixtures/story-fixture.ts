@@ -27,7 +27,7 @@ export function projectAnswer(req: ModelRequest): string | undefined {
   if (system.includes("本步建立作品总纲")) return JSON.stringify({ ...plan, outline: "出发去海边。", scope: "small", topics,
     cast: [{ name: "秦青", role: "修表师，想去看海。", core: true }, { name: "林岚", role: "经营驿站，认识秦青。", core: false }] });
   if (system.includes("本步撰写世界书")) return JSON.stringify({
-    lore: topics.map(t => ({ title: t.title, text: t.rule + "车站为远行客人保留登记簿，名字和日期都需本人亲自填写，次日才能领取凭证。", keywords: ["登记簿", "手艺"] })),
+    lore: topics.map(t => ({ title: t.title, ...(t.title === "车票" && { sourceQuote: "普通车票两元，沿线有效。" }), text: t.rule + "车站为远行客人保留登记簿，名字和日期都需本人亲自填写，次日才能领取凭证。", keywords: ["登记簿", "手艺"] })),
   });
   if (system.includes("本步撰写人物档案")) return JSON.stringify({ people: [
     { ...plan.world.people[0], appearance: "白衬衫，袖口永远夹着一枚发条。" },

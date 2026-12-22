@@ -5,8 +5,11 @@ import test from "node:test";
 import { createFixtureWithModel } from "../fixtures/story-models.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 import type { ModelEvent } from "../../src/domain/model.js";
-import { originalWork } from "../../src/domain/story-research.js";
-import { PublicStoryPages, resolveLink } from "../../src/mcp/story-pages.js";
+import { articleExcerpt, findCitation, originalWork } from "../../src/domain/story-research.js";
+import { revisedArticle } from "../../src/domain/story.js";
+import { parseBlueprint, readEntries } from "../../src/domain/story-blueprint.js";
+import { parsePatch } from "../../src/domain/story-writing.js";
+import { parseWebText, PublicStoryPages, resolveLink } from "../../src/mcp/story-pages.js";
 import { webSearchTool } from "../../src/mcp/story-search.js";
 import { WebPolicy } from "../../src/mcp/browser/network.js";
 import { OutboundNetwork } from "../../src/model/outbound-network.js";
@@ -82,4 +85,33 @@ test("公网阅读只接收正文和待选图片链接，阻止跳转到未授�
   const tool = { description: "检索", inputSchema: { properties: { query: { type: "string" } } }, name: "web_search" };
   assert.equal(webSearchTool([{ ...tool, name: "search_files" }, { ...tool, readOnlyHint: false }]), undefined);
   assert.equal(webSearchTool([tool])?.key, "query");
+});
+
+test("世界书出处只能来自本作真实短句，删除资料、越界和改写不沿用旧出处", () => {
+  const quote = "山口的班车每天六时出发。";
+  const record = { id: randomUUID(), title: "山口站告示", work: "远方", content: "通告。" + quote, images: [], retrieved: "2026-12-22" };
+  const topics = [1, 2, 3].map(i => ({ title: "车站" + i, category: "地区" + i, rule: "搭车" }));
+  const seed = parseBlueprint(JSON.stringify({ ...demoProject().plan, outline: "旅行", topics, scope: "small", cast: [] }));
+  const entry = { title: "车站1", text: quote + "本篇补充：寒暑假需提前排队，站长会提前来清点乘客人数。" };
+  const raw = JSON.stringify({ lore: [{ ...entry, sourceQuote: quote },
+    { ...entry, title: "车站2", sourceQuote: "城里班车每天两趟。", citation: { sourceId: record.id, offset: 3, length: quote.length } }] });
+  const [a, b] = readEntries(raw, "world", seed, [record]);
+  assert.ok(a && "title" in a && b && "title" in b);
+  assert.equal(articleExcerpt(a, [record])?.quote, quote);
+  assert.equal(b.citation, undefined);
+  assert.equal(articleExcerpt(a, []), undefined);
+  assert.equal(articleExcerpt(a, [{ ...record, content: "变更" }]), undefined);
+  assert.equal(findCitation("车站", [record]), undefined);
+  assert.equal(revisedArticle(a, { ...a, text: "明日停运。" }).citation, null);
+  assert.deepEqual(revisedArticle(a, { ...a, locked: true }).citation, a.citation);
+  assert.equal(parsePatch(JSON.stringify({ beat: "离开", lore: [a] })).lore[0]?.citation, undefined);
+});
+
+test("公开目录可辨认官站候选，带凭据、跟踪参数或非网页地址不进入候选", async () => {
+  const data = await parseWebText('<meta name="description" content="公开简介"><title>夜航</title>' +
+    '<li>官方网站：<span><a href="https://example.org/region">地区一</a></span></li>' +
+    '<a href="https://example.org/site">夜航官方网站</a><a href="https://example.org/site?x=a">官網</a>' +
+    '<a href="file:///night">官网</a><a href="https://user:pass@host.invalid/">官网</a>', "https://example.org/");
+  assert.deepEqual(data.sites, ["https://example.org/region", "https://example.org/site"]);
+  assert.match(data.content, /公开简介/u);
 });

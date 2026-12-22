@@ -67,6 +67,8 @@ export async function parseWebText(html: string, url: string) {
   const breaks = new Set(["p", "br", "li", "tr", "h1", "h2", "h3", "blockquote", "div", "section"]);
   const body: string[] = [];
   const links: string[] = [];
+  const sites = new Set<string>();
+  let description = "";
   const images = new Map<string, string>();
   let title = "";
   const stack: Node[] = [parse(html)];
@@ -83,9 +85,24 @@ export async function parseWebText(html: string, url: string) {
         title ||= node.childNodes.map(c => "value" in c ? c.value : "").join("").trim().slice(0, 160);
         continue;
       }
-      if (tag === "a" && attr("href") && links.length < 250) {
+      if (tag === "meta" && ["description", "og:description"].includes(attr("name") || attr("property") || "")) {
+        description ||= attr("content")?.trim().slice(0, 800) ?? "";
+      }
+      if (tag === "a" && attr("href")) {
         const dest = resolveLink(attr("href")!, url);
-        if (dest) links.push(dest);
+        if (dest && links.length < 250) links.push(dest);
+        if (dest && sites.size < 3 && dest.startsWith("https:") && !new URL(dest).search) {
+          const label = node.childNodes.map(c => "value" in c ? c.value : "").join("").trim();
+          // 一些多地区站点用「官方网站」作为整行前缀，各个链接只写地区名。
+          let parent = node.parentNode;
+          for (let level = 0; level < 3 && parent && "tagName" in parent && ["span", "b", "strong"].includes(parent.tagName); level++) {
+            parent = parent.parentNode;
+          }
+          const prefix = parent && "tagName" in parent && ["li", "p", "td"].includes(parent.tagName)
+            ? parent.childNodes.slice(0, 3).map(c => "value" in c ? c.value : "").join("").trim() : "";
+          if (/^官方(?:網站|网站|網頁|网页)\s*[：:]/u.test(prefix) ||
+              /^(?:.{0,42}官方(?:網站|网站|網頁|网页|站点|站點)|.{0,42}官[网網]|official (?:web)?site)$/iu.test(label)) sites.add(dest);
+        }
       }
       const src = tag === "img" ? attr("data-src") || attr("src") : tag === "meta" && attr("property") === "og:image" ? attr("content") : null;
       const link = src && resolveLink(src, url);
@@ -97,7 +114,9 @@ export async function parseWebText(html: string, url: string) {
     }
     for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]!);
   }
-  return { title: title || new URL(url).hostname, links, images: [...images].map(([url, label]) => ({ url, label })),
+  const prose = body.join("");
+  if (description && !prose.includes(description)) body.unshift(description + "\n");
+  return { title: title || new URL(url).hostname, links, sites: [...sites], images: [...images].map(([url, label]) => ({ url, label })),
     content: body.join("").replace(/[ \t\r]+/gu, " ").replace(/ *\n(?:[ \n]*)/gu, "\n").trim() };
 }
 
@@ -105,16 +124,21 @@ export class PublicStoryPages {
   constructor(private readonly network: BrowserNetwork, private readonly policy = new WebPolicy()) {}
 
   async document(link: string, work: string, signal: AbortSignal): Promise<SourceDocument> {
+    return (await this.read(link, work, signal)).document;
+  }
+
+  async read(link: string, work: string, signal: AbortSignal) {
     const page = await readPage(this.network, this.policy, link, AbortSignal.any([signal, AbortSignal.timeout(12500)]), false)
       .catch(() => { signal.throwIfAborted(); throw unreadable(); });
     const raw = page.bytes.toString("utf8");
-    const { title, images, content } = page.mime === "text/html" ? await parseWebText(raw, page.url)
-      : { title: new URL(page.url).hostname, content: raw, images: [] };
+    const { title, images, content, sites } = page.mime === "text/html" ? await parseWebText(raw, page.url)
+      : { title: new URL(page.url).hostname, content: raw, images: [], sites: [] };
     if (content.length < 90 || /(?:请完成安全验证|enable javascript and cookies|verify you are human|验证码验证|just a moment\.\.\.)/iu.test(title + content.slice(0, 400))) {
       throw unreadable();
     }
-    return sourceDocument.parse({ id: randomUUID(), title, url: page.url, work, images,
+    const document = sourceDocument.parse({ id: randomUUID(), title, url: page.url, work, images,
       content: content.slice(0, 24000), retrieved: new Date().toISOString() });
+    return { document, sites };
   }
 
   async picture(url: string, signal: AbortSignal) {

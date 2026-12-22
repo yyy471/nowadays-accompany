@@ -190,8 +190,11 @@ async function run() {
       await wait("document.querySelector('.story-record-image img[alt=车票当前参考]')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
       await click('查看永久变化', "[...document.querySelectorAll('[role=dialog] .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('已发生的永久变化'))");
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('在风暴中彻底坍塌。仅存石墩。')", '开演后仍有修正过的事实');
+      await click('对照原文', "[...document.querySelectorAll('.story-file .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('对照原文'))");
+      await wait("document.querySelector('.story-file')?.innerText.includes('普通车票两元，沿线有效。') && document.querySelector('.story-file')?.innerText.includes('「普通车票')", '条目关联资料原句');
       await click('生活分类', "[...document.querySelectorAll('.story-categories button')].find(b=>b.innerText.includes('生活'))");
       await wait("document.querySelector('.story-file h2')?.innerText.includes('沿途住宿')", '按分类查看世界书');
+      await wait("document.querySelector('.story-file')?.innerText.includes('未附可核对的原文')", '没有原句时只作本篇设定');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起世界书');
       await click('阅读设置');

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Button, ControlButton, Field, Input, Select, Switch, Textarea } from '../ui';
-import type { Article, Character, StoryWorld } from './story-api';
+import { revisedArticle } from '../../../../backend/src/domain/story';
+import { ArticleSource } from './StorySources';
+import type { Article, Character, SourceDocument, StoryWorld } from './story-api';
 
 export const emptyPerson = (): Character => ({
   name: '', identity: '', appearance: '', nature: '', bond: '', evidence: '', condition: '', locked: false, present: true,
@@ -58,7 +60,7 @@ export function PersonForm({ initial, save, cancel, existing, immutable }: Edito
   </form>;
 }
 
-export function ArticleForm({ initial, save, cancel, existing, immutable }: Editor<Article>) {
+export function ArticleForm({ initial, save, cancel, existing, immutable, sources }: Editor<Article> & { sources?: SourceDocument[] | undefined }) {
   const [entry, update] = useState(initial);
   const [busy, wait] = useState(false);
   const [error, report] = useState('');
@@ -69,7 +71,7 @@ export function ArticleForm({ initial, save, cancel, existing, immutable }: Edit
     e.preventDefault();
     if (!valid || busy) return;
     wait(true);
-    try { await save({ ...entry, title: entry.title.trim(), locked: changed || entry.locked }); }
+    try { await save(revisedArticle(initial, { ...entry, title: entry.title.trim(), locked: changed || entry.locked })); }
     catch (error) { report(error instanceof Error ? error.message : '保存设定失败。'); }
     finally { wait(false); }
   }}>
@@ -80,6 +82,8 @@ export function ArticleForm({ initial, save, cancel, existing, immutable }: Edit
       <Field label="分类"><Input maxLength={360} value={entry.category} onChange={e => update({ ...entry, category: e.target.value })} /></Field>
     </div>
     <Field label="设定正文"><Textarea rows={7} value={entry.text} maxLength={8000} onChange={e => update({ ...entry, text: e.target.value })} /></Field>
+    {changed && initial.citation ? <small>修改条目后将取消旧版原文关联，保留原始资料。</small>
+      : <ArticleSource entry={entry} sources={sources} />}
     <Switch label={changed ? '手改后自动保护条目' : '保护条目'} checked={changed || entry.locked} disabled={changed}
       onCheckedChange={locked => update({ ...entry, locked })} />
     {error && <p role="alert">{error}</p>}
@@ -87,7 +91,7 @@ export function ArticleForm({ initial, save, cancel, existing, immutable }: Edit
   </form>;
 }
 
-export function PlanRecords({ world, save }: { world: StoryWorld; save: (patch: Partial<StoryWorld>) => void }) {
+export function PlanRecords({ world, save, sources }: { world: StoryWorld; sources?: SourceDocument[] | undefined; save: (patch: Partial<StoryWorld>) => void }) {
   const [selected, select] = useState<{ type: 'person' | 'lore'; index: number }>();
   const [filter, search] = useState('');
   const [group, choose] = useState('');
@@ -105,7 +109,7 @@ export function PlanRecords({ world, save }: { world: StoryWorld; save: (patch: 
     existing={people.filter((_, i) => i !== selected.index).map(p => p.name)} save={value => {
       const next = [...people]; next[selected.index] = value; save({ people: next }); cancel();
     }} />;
-  if (selected?.type === 'lore') return <ArticleForm initial={lore[selected.index] ?? { ...emptyArticle(), category: visible.slice(5) }} cancel={cancel}
+  if (selected?.type === 'lore') return <ArticleForm sources={sources} initial={lore[selected.index] ?? { ...emptyArticle(), category: visible.slice(5) }} cancel={cancel}
     existing={lore.filter((_, i) => i !== selected.index).map(p => p.title)} save={value => {
       const next = [...lore]; next[selected.index] = value; save({ lore: next }); cancel();
     }} />;

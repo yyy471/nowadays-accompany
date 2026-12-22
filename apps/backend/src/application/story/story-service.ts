@@ -1,3 +1,4 @@
+import { revisedArticle } from "../../domain/story.js";
 import { randomUUID } from "node:crypto";
 import { allowsStyleImage } from "../../domain/illustration-style.js";
 import { modelOption } from "../../domain/model-directory.js";
@@ -266,7 +267,7 @@ export class StoryService {
         case "lore": {
           const old = world.lore.find(a => a.title === edit.article.title);
           const changed = old?.text !== edit.article.text || old.category !== edit.article.category;
-          replace(world.lore, a => a.title, { ...edit.article, locked: changed || edit.article.locked });
+          replace(world.lore, a => a.title, revisedArticle(old, { ...edit.article, locked: changed || edit.article.locked }));
           break;
         }
         case "fact": {

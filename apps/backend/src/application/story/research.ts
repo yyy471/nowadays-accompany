@@ -32,6 +32,8 @@ export class StorySourceLibrary implements StorySources {
     if (!title) return [];
     const query = title + " 官方 世界观 角色 设定";
     const limit = AbortSignal.any([signal, AbortSignal.timeout(18500)]);
+    const encyclopedia = "https://zh.wikipedia.org/zh-cn/" + encodeURIComponent(title);
+    const pending = this.pages.read(encyclopedia, title, limit).catch(() => undefined);
     let links: string[] = [];
     if (resourceId) {
       const config = this.candidates().find(r => r.resourceId === resourceId)?.config;
@@ -46,13 +48,23 @@ export class StorySourceLibrary implements StorySources {
     if (!links.length && !limit.aborted) links = await this.pages.search(query, limit).catch(() => []);
     signal.throwIfAborted();
     const candidates = [...new Set(links)].slice(0, 3);
-    // 通用公开百科仅作候选，正文无关、受限或无法取到时不采信。
-    candidates.push("https://zh.wikipedia.org/zh-cn/" + encodeURIComponent(title));
-    const documents = await Promise.all(candidates.map(async link => {
-      const page = await this.document(link, title, limit).catch(() => undefined);
-      const normalize = (s: string) => s.normalize("NFKC").replace(/\s/gu, "").toLowerCase();
-      return page && normalize(page.title + page.content).includes(normalize(title)) ? page : undefined;
-    }));
+    const normalize = (s: string) => s.normalize("NFKC").replace(/\s/gu, "").toLowerCase();
+    const relevant = (page?: SourceDocument) =>
+      page && normalize(page.title + page.content).includes(normalize(title)) ? page : undefined;
+    const read = (link: string) => this.document(link, title, limit).then(relevant).catch(() => undefined);
+    // 只从同名公开百科的「官方网站」入口追读一层。仍按普通网页核对，不据锚文本授予官方身份。
+    const guide = async () => {
+      const result = await pending;
+      const summary = relevant(result?.document);
+      if (!summary?.url || new URL(summary.url).hostname !== "zh.wikipedia.org") return {};
+      const sites = result?.sites.filter(url => !new URL(url).hostname.endsWith("wikipedia.org") && !candidates.includes(url)) ?? [];
+      const window = AbortSignal.any([limit, AbortSignal.timeout(7000)]);
+      const links = limit.aborted ? [] : await Promise.all(sites.slice(0, 2).map(site =>
+        this.document(site, title, window).then(relevant).catch(() => undefined)));
+      return { summary, linked: links.find(Boolean) };
+    };
+    const [pages, extra] = await Promise.all([Promise.all(candidates.filter(c => c !== encyclopedia).map(read)), guide()]);
+    const documents = [extra.linked, ...pages, extra.summary];
     signal.throwIfAborted();
     const unique = new Map(documents.flatMap(doc => doc ? [[doc.url, doc] as const] : []));
     return [...unique.values()].slice(0, 3);

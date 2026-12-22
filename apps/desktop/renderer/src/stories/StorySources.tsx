@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, ControlButton, Disclosure, Field, Icon, Input, Modal, Select } from '../ui';
 import { errorText } from '../lib/error-text';
 import { stories, type LibraryData, type SourceDocument, type StoryResearch } from './story-api';
+import { articleExcerpt } from '../../../../backend/src/domain/story-research';
+import type { Article } from './story-api';
 import { textDocuments } from './reference-files';
 import { Elapsed } from './StorySettings';
 
@@ -17,6 +19,19 @@ export function SourceList({ sources, remove }: { sources: SourceDocument[]; rem
       </div>
     </Disclosure>)}
   </div>;
+}
+
+export function ArticleSource({ entry, sources }: { entry: Article; sources: SourceDocument[] | undefined }) {
+  if (!sources?.length && entry.citation === undefined) return null;
+  const match = articleExcerpt(entry, sources ?? []);
+  if (!match) return <small>本篇设定 · 未附可核对的原文</small>;
+  const { source, quote } = match;
+  return <Disclosure title="对照原文" description={source.title}>
+    <div className="story-stack">
+      <p>「{quote}」</p>
+      <small>{source.url || '玩家提供的资料'}　·　未在原文中写明的规则按本篇设定理解。</small>
+    </div>
+  </Disclosure>;
 }
 
 interface Props {

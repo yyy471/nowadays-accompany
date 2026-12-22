@@ -329,7 +329,7 @@ export function StoryStudio({ library, back, start }: Props) {
                   }} />}
               </div>
               <Modal open={records} headerClassName="story-archive-header" onClose={() => openRecords(false)} title="人物与世界" eyebrow={plan.title}>
-                <div className="ui-modal-content story-stack"><PlanRecords world={plan.world}
+                <div className="ui-modal-content story-stack"><PlanRecords world={plan.world} sources={draft.research?.sources}
                   save={change => updatePlan({ world: { ...plan.world, ...change } })} /></div>
               </Modal>
               {!candidate && <div className="story-row">

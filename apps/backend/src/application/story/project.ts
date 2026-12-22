@@ -94,7 +94,7 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
       if (!missing.length) return;
       const text = await compose(models, { ...context, purpose: kind, ...expansionPrompt(draft, seed, kind, missing, repair) },
         workspace, draft, { drafts });
-      for (const item of readEntries(text, kind, seed)) {
+      for (const item of readEntries(text, kind, seed, draft.research?.sources)) {
         if ("name" in item) {
           if (missing.includes(item.name)) people.set(item.name, item);
         } else if (missing.includes(item.title)) lore.set(item.title, item);
@@ -155,6 +155,9 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     workspace, draft, { drafts });
   const plan = assemblePlan(opening, seed, full.people, full.lore);
   if (review) plan.review = review.findings;
+  if (draft.research?.status || draft.research?.sources.length) {
+    for (const item of plan.world.lore) if (!item.locked) item.citation ??= null;
+  }
   workspace.save(null);
   return plan;
 }
