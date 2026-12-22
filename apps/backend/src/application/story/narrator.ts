@@ -122,7 +122,7 @@ export class StoryNarrator {
     return this.run("project", signal, async op => {
       const text = await this.models.text({ owner: "project", volume: 0, purpose: "discuss", model: writer(draft.options),
         signal: op.controller.signal, ...prompt, ...(preview ? { onText: discussionPreview(preview) } : {}) });
-      return parseDiscussion(text, draft.idea);
+      return parseDiscussion(text, draft.idea, draft.options.artStyle);
     });
   }
 
@@ -222,6 +222,7 @@ export class StoryNarrator {
     next.continuity.unsettled = partial;
     const world = next.head.world;
     const turn: StoryTurn = {
+      ...(head.options.artStyle && { artStyle: head.options.artStyle }),
       id: request.requestId, volume, sequence, imageFrom: next.head.validFrom, frames, action: source.action, summary: patch.beat, focus: world.focus,
       ...(patch.arrival && patch.arrival + Number(!!source.action) <= frames.length
         ? { arrival: patch.arrival - 1 + Number(!!source.action) } : {}),

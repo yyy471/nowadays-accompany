@@ -146,3 +146,11 @@ test("长篇按目录生成三批世界和两批群像，取消中断并发任�
   assert.deepEqual(result.world.people.filter(a => a.present).map(a => a.name), ["船员2"]);
   assert.equal(parseDiscussion("接着聊。\n@@沿用。", draft.idea).idea, draft.idea);
 });
+
+test("共创可单改画风，手选不被建议覆盖，画法不会挤进正文设定", () => {
+  const answer = "可以保留纸纹。\n@@\n沿用\n【作品画风】水彩绘本｜保留细小纸纹";
+  assert.deepEqual(parseDiscussion(answer, "向北旅行"), { reply: "可以保留纸纹。", idea: "向北旅行",
+    artStyle: { preset: "watercolor", detail: "保留细小纸纹", suggested: true } });
+  assert.deepEqual(parseDiscussion(answer, "原稿", { preset: "model" }), { reply: "可以保留纸纹。", idea: "原稿" });
+  assert.deepEqual(parseDiscussion("好。\n@@\n新稿\n【作品画风】未知档", "旧稿"), { reply: "好。", idea: "新稿" });
+});

@@ -29,6 +29,7 @@ export function currentVolume(head: StoryHead): StoryVolume {
 export function firstEdition(id: string, turnId: string, created: string, plan: StoryPlan, options: StoryOptions) {
   const { volume, outline, opening, world, ...page } = plan;
   const turn: StoryTurn = {
+    ...(options.artStyle && { artStyle: options.artStyle }),
     id: turnId, volume: 1, sequence: 1, imageFrom: 1, frames: opening, action: "", summary: world.summary || page.premise,
     focus: world.focus, place: world.place, clock: world.clock,
     people: world.people.filter(p => p.present).map(p => p.name), created,

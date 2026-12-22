@@ -147,6 +147,11 @@ export class StoryPainter {
     }
     const historical = input.kind === "scene" && turn.id !== store.latest().id;
     const book = historical ? store.atTurn(turn.sequence) : head;
+    if (historical) {
+      // 下一轮的前像可能已经包含玩家改过的新设置，重画改用正文当时的画法。
+      if (turn.artStyle) book.options.artStyle = turn.artStyle;
+      else delete book.options.artStyle;
+    }
     store.start(input.requestId, "paint", fingerprint, this.now().toISOString());
     let scene = turn;
     if (input.kind === "scene") {

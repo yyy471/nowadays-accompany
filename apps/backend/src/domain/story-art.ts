@@ -1,3 +1,4 @@
+import { storyBrush } from "./illustration-style.js";
 import type { Artwork, PaintInput, StoryHead, StoryTurn } from "./story.js";
 import { currentVolume } from "./story-state.js";
 import type { ShotPlan } from "./story-shots.js";
@@ -41,6 +42,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const portrait = input.kind === "portrait";
   const cover = input.kind === "cover";
   const environment = shot?.display.kind === "environment";
+  const style = storyBrush(head.options.artStyle);
   const arrival = turn.arrival ?? 0;
   const entered = turn.cuts?.filter(c => c.place && c.frame <= input.frame).at(-1)?.frame ?? 0;
   const first = portrait || cover ? 0 : Math.max(entered, input.frame >= arrival ? arrival : 0);
@@ -54,7 +56,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const people = cast.slice(0, 8).map(p => [p.name, p.appearance.slice(0, 330), p.condition.slice(0, 220)]);
   if (environment) {
     return [
-      "无人环境空镜。画面仅由现场景物、空间和光线构成，前景空置，反射中也只有景物。高预算二次元动画电影，细腻材质、空间透视与自然光影，无字画面。",
+      style, "无人环境空镜。画面仅由现场景物、空间和光线构成，前景空置，反射中也只有景物。保留空间透视与自然光影，无字画面。",
       page.genre, turn.clock, turn.place,
       shot.composition || "展现地点的整体环境与地标，保留下方暗部。",
       ...world.lore.filter(a => a.title === turn.place).map(a => a.text.slice(0, 600)),
@@ -62,8 +64,8 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
     ].join("\n");
   }
   const brief = [
-    "Single integrated anime film still. Painterly, precise expressive faces, elegant tapered ink lines, rich cel shading, delicate material detail, atmospheric perspective and cinematic lighting. A carefully staged moment, grounded anatomy, natural hands and gaze.",
-    "高预算半厚涂二次元动画电影质感，克制的冷暖对比和体积光。保持当地生活和服装的时代感。禁止拼贴、分屏、文字、气泡、题字、字幕、水印、界面和任何前景立绘叠加。",
+    style, "单幅完整画面，人物动作、手势与目光自然，构图、光源、时间和天气取自当前分镜。",
+    "保持当地生活和服装的时代感。禁止拼贴、分屏、文字、气泡、题字、字幕、水印、界面和任何前景立绘叠加。",
     "题材 " + page.genre,
     portrait
       ? "一个人从头到脚的完整定妆图，自然站姿，素净有层次的背景，突出脸、穿着和道具，双脚完整入画。只画 " + input.name

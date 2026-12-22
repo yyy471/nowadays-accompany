@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { illustrationPresets } from "./illustration-style.js";
 
 /** 仅定义作品、阅读与发行的公共契约。服务地址、密钥及导演密档不属于该契约。 */
 const name = z.string().trim().min(1).max(160);
@@ -8,6 +9,12 @@ export const storyId = z.uuid();
 export const revision = z.int().min(0);
 const model = z.object({ resourceId: name, modelName: z.string().trim().min(1).max(300) }).strict();
 export type StoryModel = z.infer<typeof model>;
+export const artStyle = z.object({
+  preset: z.enum(illustrationPresets),
+  detail: z.string().trim().max(600).optional(),
+  suggested: z.boolean().optional(),
+}).strict();
+export type ArtStyle = z.infer<typeof artStyle>;
 export const storyOptions = z.object({
   writer: model.nullable().default(null),
   director: model.nullable().default(null),
@@ -19,6 +26,7 @@ export const storyOptions = z.object({
   background: z.enum(["pause", "natural", "active"]).default("natural"),
   perspective: z.enum(["first", "second", "third"]).default("first"),
   style: detail,
+  artStyle: artStyle.optional(),
 }).strict();
 export type StoryOptions = z.infer<typeof storyOptions>;
 
@@ -66,7 +74,7 @@ export const storyProject = z.object({
   message: z.string().max(32000).optional(),
 }).strict();
 export type StoryProject = z.infer<typeof storyProject>;
-export interface Discussion { reply: string; idea: string }
+export interface Discussion { reply: string; idea: string; artStyle?: ArtStyle }
 export interface ProjectProgress {
   stage?: string;
   title?: string;
@@ -111,6 +119,8 @@ export interface StoryTurn {
   sequence: number;
   /** 本轮以前最近一次外观或永久变化的起点。 */
   imageFrom?: number;
+  /** 记录本轮画法，回画旧事不读取后来改过的画风。 */
+  artStyle?: ArtStyle;
   /** 当前轮真正换景的首个分镜（含玩家原文，零起算）。 */
   arrival?: number;
   cuts?: StageCut[];

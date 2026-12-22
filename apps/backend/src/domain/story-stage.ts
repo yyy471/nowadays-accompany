@@ -1,3 +1,4 @@
+import { sameBrush } from "./illustration-style.js";
 import type { Artwork, StageCut, StoryTurn } from "./story.js";
 import type { StoryPatch } from "./story-writing.js";
 
@@ -71,7 +72,7 @@ export function stageTimeline(turns: StoryTurn[]) {
   }
   function valid(art: Pick<Artwork, "turnId" | "frame" | "display">, target: StoryTurn, frame: number) {
     const from = states.get(art.turnId);
-    if (!from || from.sequence > target.sequence || (from === target && art.frame > frame)) return false;
+    if (!from || !sameBrush(from.artStyle, target.artStyle) || from.sequence > target.sequence || (from === target && art.frame > frame)) return false;
     const there = at(from.id, art.frame);
     const here = at(target.id, frame);
     if (!there || !here || there.place !== here.place || there.backdrop !== here.backdrop) return false;

@@ -342,3 +342,39 @@ test("明确的物件特写不带出在场人物的定妆和档案，也不把�
   assert.match(images.at(-1)!.prompt, /只取熄灭的灯与桌面/);
   assert.doesNotMatch(images.at(-1)!.prompt, /\["秦青",|定妆参考图/);
 });
+
+test("同部封面、定妆和场景沿用画法。改画风以后重绘早先场景仍使用当时画法，撤回不撤设置", async t => {
+  const { id, stories, images, paint, done, detail, advance } = setup(t, {
+    artStyle: { preset: "watercolor", detail: "细小纸纹" }, drawing: "keyframes", imageLimit: 1,
+  });
+  const opening = await done();
+  paint({ kind: "portrait", name: "秦青" });
+  await done();
+  paint();
+  await done();
+  for (const img of images) {
+    assert.match(img.prompt, /水彩绘本.*细小纸纹/);
+    assert.doesNotMatch(img.prompt, /半厚涂|anime film|赛璐璐/);
+  }
+  stories.edit(id, detail().revision, { kind: "settings", options: { ...opening.options, artStyle: { preset: "model" } } });
+  await advance();
+  paint({ turnId: opening.turns[0]!.id });
+  await done();
+  assert.match(images.at(-1)!.prompt, /细小纸纹/);
+  paint({ frame: 2 });
+  await done();
+  assert.doesNotMatch(images.at(-1)!.prompt, /水彩|半厚涂|anime film/);
+  assert.equal(stories.edit(id, detail().revision, { kind: "undo" }).options.artStyle?.preset, "model");
+});
+
+test("空镜和画面规划共享画法。换卷不重设，模型切换不清空", async t => {
+  const writer = new ScriptedChatModel([[...answer(handoff)], [...answer(composition)]]);
+  const { images, advance, done, id, stories } = setup(t, { drawing: "places", artStyle: { preset: "cel" } }, undefined, writer);
+  await advance();
+  const story = await done();
+  assert.match(images[0]!.prompt, /精致赛璐璐/);
+  assert.match(JSON.stringify(writer.requests[1]!.messages), /精致赛璐璐/);
+  const changed = stories.edit(id, story.revision, { kind: "settings", options: { ...story.options, painter: null } });
+  const next = stories.edit(id, changed.revision, { kind: "volume", title: "下一站", chronicle: "已收好钥匙", outline: "继续旅程" });
+  assert.equal(next.options.artStyle?.preset, "cel");
+});
