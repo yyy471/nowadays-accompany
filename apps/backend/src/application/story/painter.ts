@@ -51,6 +51,7 @@ export class StoryPainter {
 
   cover(id: string) {
     this.automatic(id, (store, head) => {
+      if (head.options.drawing === "places") return;
       const first = store.latest();
       this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "cover", turnId: first.id,
         frame: 0, name: "", direction: "" }, true);
@@ -156,12 +157,13 @@ export class StoryPainter {
   private async draw(store: StoryStore, job: Job) {
     const { turn, book, input, volume, historical, model, automatic, controller } = job;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240000)]);
-    const valid = () => {
+    const valid = (received = false) => {
       if (signal.aborted) return false;
       const current = store.turn(turn.id);
       const state = store.read().manuscript.head;
       if (!current || current.frames[input.frame]?.text !== turn.frames[input.frame]!.text) return false;
-      if (!historical && turn.sequence < state.validFrom) return false;
+      // 发出后才发生的变化只阻止旧图复用到现在，原分镜仍可收下这张图。
+      if (!historical && turn.sequence < state.validFrom && !(received && input.kind === "scene")) return false;
       if (input.kind === "cover" && (currentVolume(state).number !== volume || currentVolume(state).cover !== currentVolume(book).cover)) return false;
       return true;
     };
@@ -191,13 +193,13 @@ export class StoryPainter {
       report.first();
       return image;
     });
-    if (!valid()) return false;
+    if (!valid(true)) return false;
     const item: Artwork = { id: input.requestId, kind: input.kind, turnId: turn.id, frame: input.frame,
       volume, name: input.name, selected: false, created: this.now().toISOString() };
     return store.publishImage(item, image, state => {
       currentVolume(state.head).cover = item.id;
       return true;
-    }, historical);
+    }, historical || input.kind === "scene");
   }
 
   cancel(id: string, remove = false, coverOnly = false) {

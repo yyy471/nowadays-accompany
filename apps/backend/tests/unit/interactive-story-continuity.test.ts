@@ -42,7 +42,7 @@ test("长卷 240 轮与十二卷续篇保留永久历史、旧约、跨卷旧识
 test("手动驻留、交还与方向改变互不代替，主角代演不计为兴趣证据", () => {
   let state = start().edition.manuscript;
   const act = (intent: string, text: string, focus = "学开船") => {
-    state = evolve(state, record({ intent, focus }), [], text, 2);
+    state = evolve(state, record({ intent, focus, intentQuote: text }), [], text, 2);
   };
   const prompt = () => turnPrompt(state, [], [], "", "").system;
   act("interest", "看看船");
@@ -79,4 +79,43 @@ test("企划预览兼容分片、引号与空字段，场记混入正文时拒�
   assert.deepEqual(events, [{ title: '远行的"铃"' }, { title: '远行的"铃"', premise: "吹风" }]);
   const parser = new StageDecoder(() => assert.fail("不应发布"));
   assert.throws(() => parser.push('【旁白】{"backstage":"密档"}\n'), { code: "STORY_LINE_INVALID" });
+});
+
+test("角色拒绝同行也不抹去玩家选定的长线，行动焦点随已完成的小事更新", () => {
+  const state = start().edition.manuscript;
+  const chosen = evolve(state, record({ intent: "choose", direction: "准备参加比赛", intentQuote: "我想自己报名参加比赛", focus: "借球鞋" }), [],
+    "不去集训了，我想自己报名参加比赛。", 2);
+  const next = evolve(chosen, record({ intent: "resolved", focus: "找个能练习的地方" }), [], "", 3);
+  assert.equal(next.head.world.direction, "准备参加比赛");
+  assert.equal(next.head.world.focus, "找个能练习的地方");
+  const guess = evolve(next, record({ intent: "choose", direction: "去旅行" }), [], "", 4);
+  assert.equal(guess.head.world.direction, "准备参加比赛");
+  // 续写出来的主角决定即使被场记标为选择，也不能当成玩家本人的意愿。
+  const drawn = evolve(next, record({ intent: "choose", direction: "另谋出路", intentQuote: "我决定离开", focus: "出发" }),
+    [{ speaker: "我", text: "我决定离开" }], "那你会怎么做？", 4);
+  assert.equal(drawn.head.world.direction, "准备参加比赛");
+  assert.equal(drawn.head.world.focus, next.head.world.focus);
+  assert.match(turnPrompt(next, [], [], "还有呢？", "").user, /主角由玩家亲自扮演/);
+  assert.match(turnPrompt(next, [], [], "", "").user, /准备参加比赛/);
+});
+
+test("补充姿态不使绘影失效，视觉状态确实变化时才截断复用", () => {
+  const state = start().edition.manuscript;
+  const note = evolve(state, record({ people: [{ name: "秦青", appearance: "穿着大衣，抱臂倚门" }] }), [], "", 2);
+  assert.equal(note.head.validFrom, 1);
+  const changed = evolve(note, record({ visualChange: true, visual: "换成运动装" }), [], "", 3);
+  assert.equal(changed.head.validFrom, 3);
+});
+
+test("方括号、换行标签、连续旁白和全角场记分隔符允许分片传入，始终隔离场记", () => {
+  const events: unknown[] = [];
+  const decoder = new StageDecoder(frame => events.push(frame));
+  for (const c of '**【旁白】**风停了。\r\n路上空无一人。\n[秦青]\n“轮到你。”\n＠＠\n{"beat":"等候","backstage":"秘密"}') decoder.push(c);
+  assert.equal(decoder.finish().backstage, "秘密");
+  assert.deepEqual(events, [{ speaker: "", text: "风停了。" }, { speaker: "", text: "路上空无一人。" }, { speaker: "秦青", text: "“轮到你。”" }]);
+  for (const raw of ["【场记】这是内部计划", "后台：别公开", '{"beat":"计划"}']) {
+    const parser = new StageDecoder(() => {});
+    assert.throws(() => parser.push("【旁白】风停了。\n" + raw + "\n"), /非正文内容|格式无法识别/);
+    assert.equal(parser.frames.length, 1);
+  }
 });

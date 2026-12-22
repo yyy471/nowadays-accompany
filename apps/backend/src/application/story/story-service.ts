@@ -157,7 +157,8 @@ export class StoryService {
           break;
         }
         case "focus":
-          world.focus = edit.focus;
+          world.focus = world.direction = edit.focus;
+          continuity.drift = [];
           continuity.handback = 0;
           continuity.dwell = 0;
           break;

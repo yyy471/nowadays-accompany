@@ -136,3 +136,28 @@ test("修正事实、撤回和整部删除后均不会发布在途旧图", async
     else assert.equal(detail().artwork.length, 0);
   }
 });
+
+test("迟到的场景保留在原分镜，不穿过新事实的复用界限", async t => {
+  const gate = deferred<void>();
+  const { opened, paint, advance, done, images } = setup(t, {}, () => gate.promise);
+  const input = paint();
+  await tick();
+  assert.equal(images.length, 1);
+  await advance();
+  gate.resolve();
+  const story = await done();
+  assert.equal(story.validFrom, 2);
+  assert.equal(story.artwork[0]!.id, input.requestId);
+  assert.equal(story.artwork[0]!.turnId, opened.turns[0]!.id);
+  assert.equal(story.volumes[0]!.cover, null);
+});
+
+test("只在首访地点绘影时，开卷不另收封面次数", async t => {
+  const { opened, images, advance, done } = setup(t, { drawing: "places", imageLimit: 1 });
+  assert.equal(opened.painting, 0);
+  await advance();
+  const story = await done();
+  assert.equal(images.length, 1);
+  assert.equal(story.artwork[0]!.kind, "scene");
+  assert.equal(story.costs.automatic, 1);
+});

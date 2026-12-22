@@ -74,7 +74,9 @@ export function StorySettings(props: Props) {
               onChange={e => patch({ imageLimit: e.target.value === '' ? null : Math.min(10000, Math.max(0, Math.floor(Number(e.target.value)))) })} />
           </Field>
         </div>
-        <p>{o.drawing === 'manual' ? '仅在手动请求时出图。' : '自动出图包含卷首封面，图片在后台生成。'}
+        <p>{o.drawing === 'manual' ? '仅在手动请求时出图。'
+          : o.drawing === 'places' ? '只在首次到达新地点时自动绘制，开卷不另画封面。'
+          : '自动出图包含卷首封面，图片在后台生成。'}
           {o.drawing === 'cinema' && '电影全帧会为多个分镜分别生成高精图片，费用较高。'}
           已发出的自动请求计次，手动绘影另计。次数不能保证金额。</p>
       </>}

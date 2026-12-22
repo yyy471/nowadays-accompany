@@ -14,7 +14,7 @@ const stream = (parts: string[]): ModelEvent[] => [
   { type: "completed", stopReason: "stop" },
 ];
 const patch = {
-  beat: "结识小贩，留下来赶集。", place: "广场", present: ["阿九"], intent: "choose", focus: "沿途赶集",
+  beat: "结识小贩，留下来赶集。", place: "广场", present: ["阿九"], intent: "choose", intentQuote: "我想沿途赶集", focus: "沿途赶集",
   backstage: "护送者的密令尚未揭晓", facts: [{ subject: "旧桥", detail: "焚毁，不能通行" }],
   lore: [{ title: "车票", category: "交通", text: "随便上车。" }, { title: "渡口", category: "河流", text: "只在黄昏开船。" }],
 };

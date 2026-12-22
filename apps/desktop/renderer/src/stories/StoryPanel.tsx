@@ -118,6 +118,9 @@ function Gallery({ session, shelf, open }: Props) {
       {item && item.volume === story.volumes.length && story.volumes.at(-1)?.cover !== item.id &&
         <Button size="sm" disabled={!!session.pending} busy={busy} onClick={() => request(() => session.edit({ kind: 'cover', asset: item.id }))}>
           设为封面</Button>}
+      {!item && story.options.painter && !story.volumes.at(-1)?.cover &&
+        <Button busy={busy} disabled={!!session.pending || story.painting > 0}
+          onClick={() => request(() => session.paint({ kind: 'cover' }))}>绘制本卷封面</Button>}
       {!story.options.painter ? <Button icon="settings" onClick={() => open('阅读设置')}>选择绘影服务</Button>
         : <Button icon="image" variant="primary" busy={busy} disabled={!!session.pending || story.painting > 0}
           onClick={() => request(async () => {

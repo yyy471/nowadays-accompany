@@ -41,7 +41,7 @@ export type Article = z.infer<typeof article>;
 export const consequence = z.object({ subject: name, detail: z.string().trim().min(1).max(1800) });
 export type Consequence = z.infer<typeof consequence>;
 export const storyWorld = z.object({
-  clock: short, place: short, visual: detail, focus: detail, party: detail, background: detail, summary: detail,
+  clock: short, place: short, visual: detail, focus: detail, direction: z.string().trim().max(3000).optional(), party: detail, background: detail, summary: detail,
   people: z.array(character).max(500).default([]),
   lore: z.array(article).max(1000).default([]),
   facts: z.array(consequence).max(1000).default([]),

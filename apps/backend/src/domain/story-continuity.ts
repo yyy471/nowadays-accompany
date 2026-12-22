@@ -60,7 +60,7 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   const { head, continuity } = manuscript;
   const { lore, people, ...permanent } = head.world;
   const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
-  const query = [action, permanent.focus, permanent.place, permanent.party, raw].join("\n");
+  const query = [action, permanent.direction, permanent.focus, permanent.place, permanent.party, raw].join("\n");
   const cast = people.filter(p => p.locked || p.present || query.includes(p.name));
   const elsewhere = people.filter(p => !cast.includes(p));
   const history = recent.map(({ frames }) => frames.map(f => (f.speaker || "旁白") + "：" + f.text).join("\n"));
@@ -90,7 +90,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
   const system = [
     narrativeStyle(options),
     "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
-    "优先遵循玩家当前方向。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
+    "严格遵守本轮控制权，分清玩家的输入、人物台词和作者自己续写的行为。优先遵循玩家当前方向。direction 是玩家亲选的长线意愿，优先于大纲和原始构想，focus 仅是眼前一步。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
     "每个人有自己的立场、能力、信息和拒绝的权利。感情进展依靠具体行动与后果；普通交谈不速通。心理、幕后真相和作者指令不是现场人物听到的话。用自然方式接住玩家引入的人物与新规则。",
     "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
     "具体事实修正与不可逆变化优先于旧设定、旧图和摘要。保护已有文字，事实有新变化时另记。保持伤残、所属权、队伍与资源的影响。别用失忆或奇迹偷偷复原。",
@@ -104,7 +104,13 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
   const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers),
-    仅作者可见: c.backstage, 独立导演建议: direction || undefined, 本次输入原文: action || undefined });
+    仅作者可见: c.backstage, 独立导演建议: direction || undefined,
+    玩家亲选方向: manuscript.head.world.direction || undefined,
+    本次输入原文: action || undefined,
+    本轮控制权: action
+      ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
+      : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。"
+  });
   return { system, user };
 }
 
@@ -172,26 +178,31 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
   const world = updateWorld(head.world, patch, frames, action, new Set(c.corrections?.map(x => x.subject)));
   const moves = { linger: 1, balanced: 2, brisk: 4 }[head.options.pace];
   const drift = [...(c.drift ?? [])];
-  if (patch.focus && patch.focus !== head.world.focus) {
-    if (action && (patch.intent === "interest" || patch.intent === "choose")) drift.push(patch.focus);
-    if (patch.intent === "resolved" || (!patch.intent && !action) || (action && (patch.intent === "choose" ||
-      drift.slice(-5).filter(f => f === patch.focus).length >= 3))) world.focus = patch.focus;
+  // 区分玩家选择的方向和现场下一步。场景变了，也不能抹掉玩家的长期意愿。
+  const aim = patch.direction || patch.focus;
+  const quote = patch.intentQuote?.trim();
+  if (action && quote && action.includes(quote) && aim && (patch.intent === "interest" || patch.intent === "choose")) {
+    drift.push(aim);
+    if (patch.intent === "choose" || drift.slice(-5).filter(v => v === aim).length >= 3) {
+      world.direction = aim;
+      world.focus = patch.focus || aim;
+      drift.length = 0;
+    }
+  }
+  if (patch.focus && (patch.intent === "resolved" || (!action && (!patch.intent || patch.intent === "same")))) {
+    world.focus = patch.focus;
   }
   const logs = [...(c.updateLog ?? [])];
   for (const entry of world.lore) {
     const previous = head.world.lore.find(x => x.title === entry.title)?.text ?? "";
     if (previous !== entry.text) logs.push({ seq: sequence, label: entry.title, previous, next: entry.text });
   }
-  const peopleChanged = world.people.some(p => {
-    const old = head.world.people.find(q => q.name === p.name);
-    return old && p.appearance !== old.appearance;
-  });
-  const resetImage = world.facts.length !== head.world.facts.length || peopleChanged;
+  const resetImage = world.facts.length !== head.world.facts.length || patch.visualChange;
   return {
     head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom },
     continuity: {
       ...c, unsettled: false, backstage: patch.backstage ?? c.backstage, memory: patch.memory ?? c.memory,
-      drift: world.focus !== head.world.focus ? [] : drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,
+      drift: drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,
       handback: action ? Number(c.dwell + 1 >= moves) : 0,
       visits: [...new Set([...c.visits, world.place].filter(Boolean))], updateLog: logs.slice(-100),
     },

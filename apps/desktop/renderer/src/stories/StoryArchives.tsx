@@ -48,7 +48,7 @@ export function Records({ session, end, number, target, lookup }: {
 export function Threads({ session, editable, world, read }: ArchivesProps) {
   const { story, edit } = session;
   const [entries, list] = useState<TurnHeader[]>([]);
-  const [focus, change] = useState(world.focus);
+  const [focus, change] = useState(world.direction || world.focus);
   const [person, select] = useState('');
   const [problem, report] = useState('');
   useEffect(() => {
@@ -60,12 +60,14 @@ export function Threads({ session, editable, world, read }: ArchivesProps) {
   const shown = entries.filter(t => (editable || t.id !== story.turns.at(-1)?.id) && (!person || t.people.includes(person)));
   return <>
     <div className="story-thread">
-      <small>当前方向</small><h3>{world.focus || '自由探索'}</h3><p>{world.place}　{world.clock}</p>
+      <small>当前方向</small><h3>{world.direction || world.focus || '自由探索'}</h3>
+      {world.direction && world.direction !== world.focus && world.focus && <p>眼下 · {world.focus}</p>}
+      <p>{world.place}　{world.clock}</p>
     </div>
     <Disclosure title="调整方向" description="下一次继续时沿新方向发展，过去的经历会保留。">
       <div className="story-stack">
         <Field label="新的方向"><Textarea rows={2} value={focus} maxLength={3000} onChange={e => change(e.target.value)} /></Field>
-        <Button variant="primary" disabled={!editable || !focus.trim() || focus.trim() === world.focus} busy={session.saving}
+        <Button variant="primary" disabled={!editable || !focus.trim() || focus.trim() === (world.direction || world.focus)} busy={session.saving}
           onClick={() => edit({ kind: 'focus', focus }).catch(error => report(errorText(error)))}>保存方向</Button>
       </div>
     </Disclosure>
