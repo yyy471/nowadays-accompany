@@ -188,3 +188,28 @@ test("临时发言标签不与已登记离场者重复建档，在场新人物�
   assert.equal(next.head.world.people.find(p => p.name === "船长")?.present, false);
   assert.equal(next.head.world.people.find(p => p.name === "方竹")?.present, true);
 });
+
+test("未命中正文保留规则和人物索引，玩家提及重新展开，相关旧事与同卷摘要去重", () => {
+  const { edition, turn } = start();
+  const state = edition.manuscript;
+  const world = state.head.world;
+  const locked = world.lore[0]!;
+  locked.locked = true;
+  world.lore.push({ title: "山脚茶社", category: "小镇", locked: false, keywords: ["茉莉"],
+    text: "茶社可以赊账。赊账时必须带上票据。" });
+  world.people.push({ ...world.people[0]!, name: "芦苇", locked: false, present: false, identity: "岸边的邮递员。父母住在镇外。" });
+  world.facts.push({ subject: "红杉桥", detail: "桥已拆除" });
+  const next = (action: string) => JSON.parse(turnPrompt(state, [], [{ ...turn, place: world.place, people: ["芦苇"], summary: "取信的日子" }], action, "").user);
+  const off = next("问好");
+  assert.ok(off.世界书.some((a: { title: string }) => a.title === locked.title));
+  assert.deepEqual(off.其他世界规则摘要.at(-1), ["山脚茶社", "茶社可以赊账。"]);
+  assert.equal(off.其他人物索引.at(-1)[0], "芦苇");
+  assert.doesNotMatch(JSON.stringify(off), /赊账时必须带上票据|父母住在镇外/);
+  const on = next("请芦苇喝茉莉花茶");
+  assert.match(JSON.stringify(on), /赊账时必须带上票据/);
+  assert.match(JSON.stringify(on), /父母住在镇外/);
+  assert.match(JSON.stringify(on), /桥已拆除/);
+  assert.equal(on.其他人物索引.some(([name]: string[]) => name === "芦苇"), false);
+  assert.equal(on.有关旧事.length, 1);
+  assert.equal(on.同卷较早事件.length, 0);
+});

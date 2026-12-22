@@ -51,7 +51,8 @@ export function activeLore(lore: Article[], query: string, budget = 6500, action
   const ranked = lore.filter(a => !a.locked).map(a => ({ a, weight: score(a, action) * 20 + score(a, query) }))
     .sort((a, b) => b.weight - a.weight);
   const rest = ranked.map(r => r.a);
-  const direct = within(ranked.filter(r => r.weight).map(r => r.a), Math.ceil(budget * 0.6));
+  const hits = ranked.filter(r => r.weight).map(r => r.a);
+  const direct = within(hits, Math.ceil(budget * 0.6));
   const neighbors = new Set<Article>();
   let layer = direct;
   for (let i = 0; i < 2 && layer.length; i++) {
@@ -66,7 +67,8 @@ export function activeLore(lore: Article[], query: string, budget = 6500, action
   }
   const related = within([...neighbors], Math.floor(budget * 0.4));
   const selected = [...direct, ...related];
-  return [...fixed, ...selected, ...within(rest.filter(a => !selected.includes(a)), budget - JSON.stringify(selected).length)];
+  // 预算是上限。没命中的正文不会因为有空位就反复入场，基础规则另列在索引中。
+  return [...fixed, ...selected, ...within(hits.filter(a => !selected.includes(a)), budget - JSON.stringify(selected).length)];
 }
 
 function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[]) {
@@ -79,20 +81,22 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   const articles = activeLore(lore, query + "\n" + cast.map(p => p.name).join("、"), 6500, action);
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
   const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
-  const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text)]);
+  const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"]);
   const history = recent.map(({ frames }) => frames.map(f => (f.speaker || "旁白") + "：" + f.text).join("\n"));
   const known = new Set(recent.map(t => t.id));
   const notes = chapterHeaders.filter(h => !known.has(h.id));
   const echoes = notes.filter(h => h.people.some(name => query.includes(name)) || (!!h.place && h.place === permanent.place));
+  const remembered = within(echoes.slice().reverse().map(t => [t.sequence, t.summary] as const), 1500).reverse();
+  const mentioned = new Set(remembered.map(([seq]) => seq));
   const opening = currentVolume(head);
   return {
     书名与主角: head.page, 卷次: opening.number, 卷名: opening.title, 可变规划: opening.outline,
     历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
-    现在: permanent, 核心及相关人物: [...cast, ...within(elsewhere, 3200)],
-    其他人物索引: within(elsewhere.map(p => [p.name, intro(p.identity)]), 1800),
+    现在: permanent, 核心及相关人物: cast,
+    其他人物索引: within(elsewhere.map(p => [p.name, intro(p.identity) || p.identity.slice(0, 60), p.bond.slice(0, 55)]), 2400),
     世界书: articles, 其他世界规则摘要: within(rules, 3000),
-    有关旧事: within(echoes.slice().reverse().map(t => [t.sequence, t.summary]), 1500).reverse(),
-    同卷较早事件: within(notes.slice().reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
+    有关旧事: remembered,
+    同卷较早事件: within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
     最近原文: history.join("\n\n").slice(-13000),
   };
@@ -112,7 +116,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     "每个人有自己的立场、能力、信息和拒绝的权利。感情进展依靠具体行动与后果；普通交谈不速通。心理、幕后真相和作者指令不是现场人物听到的话。用自然方式接住玩家引入的人物与新规则。",
     "人物索引和世界书只提供创作依据。未登场的人不一定在场或相识，遵守具体关系、职业和知情边界。设定细化时点明关联的既有规则，不要用更短的概括替换完整档案。",
     "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
-    "具体事实修正与不可逆变化优先于旧设定、旧图和摘要。保护已有文字，事实有新变化时另记。保持伤残、所属权、队伍与资源的影响。别用失忆或奇迹偷偷复原。",
+    "具体事实修正与不可逆变化优先于旧设定、旧图和摘要。保护已有文字，事实有新变化时另记。历史里记下的收支、数量和时限是当时的结果，现有余额及装备以最新队伍资源和刚发生的事件为准。保持伤残、所属权、队伍与资源的影响。别用失忆或奇迹偷偷复原。",
     "重要事件先在密档留真实因果，伏笔可被提前发现、错过或失效。不要提前固定处理方法与结局。",
     background + "。节奏偏好为" + pace + "。",
     dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
@@ -146,7 +150,7 @@ export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: 
     user: JSON.stringify(record),
   };
   return {
-    system: '你是卷末编年史编辑。仅根据本卷已发生的公开正文和结果，用第三人称写 300～500 字编年史。聚焦转折、新识人物、不可逆变化、阵营资源、羁绊与未尽约定，不补造结局。另拟下卷标题与不剧透的可变方向。只输出 {"chronicle":"...","title":"...","outline":"..."}。',
+    system: '你是卷末编年史编辑。仅根据本卷已发生的公开正文和结果，用第三人称写 300～500 字编年史。聚焦转折、新识人物、不可逆变化、阵营资源、羁绊与未尽约定，不补造结局。另拟下卷标题与不剧透的可变方向。标题不要附卷号或“第几卷”字样。只输出 {"chronicle":"...","title":"...","outline":"..."}。',
     user: JSON.stringify({ ...record, 本卷经历: within(headers.map(t => t.summary), 24000) }),
   };
 }

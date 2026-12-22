@@ -156,6 +156,10 @@ test("共创可单改画风，手选不被建议覆盖，画法不会挤进正�
   const answer = "可以保留纸纹。\n@@\n沿用\n【作品画风】水彩绘本｜保留细小纸纹";
   assert.deepEqual(parseDiscussion(answer, "向北旅行"), { reply: "可以保留纸纹。", idea: "向北旅行",
     artStyle: { preset: "watercolor", detail: "保留细小纸纹", suggested: true } });
+  const split = answer.replace("】水彩", "】\r\n\r\n水彩");
+  assert.deepEqual(parseDiscussion(split, "原稿"), parseDiscussion(answer, "原稿"));
+  assert.deepEqual(parseDiscussion(split, "原稿", { preset: "cel" }), { reply: "可以保留纸纹。", idea: "原稿" });
+  assert.equal(parseDiscussion("好。\n@@\n新稿\n【作品画风】\n【开篇】出发", "").idea, "新稿\n【开篇】出发");
   assert.deepEqual(parseDiscussion(answer, "原稿", { preset: "model" }), { reply: "可以保留纸纹。", idea: "原稿" });
   assert.deepEqual(parseDiscussion("好。\n@@\n新稿\n【作品画风】未知档", "旧稿"), { reply: "好。", idea: "新稿" });
 });

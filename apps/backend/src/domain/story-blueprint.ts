@@ -29,7 +29,7 @@ const convention = [
 export function blueprintPrompt(draft: StoryProject, repair = false) {
   const system = [
     convention, "本步建立作品总纲、世界书目录和群像名单，不写正文。",
-    "根据故事活动范围、规则复杂度、长期方向自行判断 scope，篇幅由内容决定。通常选 serial，准备约 25～45 个具体条目、3～6 位核心人物和 5～12 位配角。serial 和 epic 在 cast 中至少有两人标 core=true，包含长期会影响主角的联系人，不要求始终同行。多地域或复杂体系 epic 可扩至 60 条和 24 人。明确的小范围、极简或独处题材 small 可大幅精简，按生活圈与人物挖深，不凑人数。不要因开场只有一人就缩小整个世界。",
+    "根据故事活动范围、规则复杂度、长期方向自行判断 scope，篇幅由内容决定。通常选 serial，准备约 25～45 个具体条目、3～6 位核心人物和 5～12 位配角。serial 和 epic 在 cast 中至少有两人标 core=true，核心指需写足档案的长线联系人，不要求始终同行，按重要性排列。多地域或复杂体系 epic 可扩至 60 条和 24 人。明确的小范围、极简或独处题材 small 可大幅精简，按生活圈与人物挖深，不凑人数。不要因开场只有一人就缩小整个世界。",
     "先考虑脱离开场、改换目标或长期停留后仍要遵循什么。分类随题材建立，覆盖生计与交换、空间与往来、组织权力、能力或制度的边界与代价、文化和当前变化，再深入首卷周边环境。区分基础通则与真正接触才应确定的细则。每个条目先定一条具体、彼此相容的规则。",
     "目录里要有相互作用的规则。以当地人普通的一天检验吃住、办事、出行、赚取或失去资源；以意外的一天检验破例、求助、冲突和代价。给关键系统一个可反复引用的尺度，保持价值、距离、时间与门槛相容。写明谁从中获益，谁会反对，谁有权改变。只纳入符合本作的内容。",
     "主角单独写完整档案，包含来历、具体长相（年龄感、发型、五官、服装配色与辨识物）、习惯、能力边界、资源、在意的人和事、矛盾与目标。人物名单不含主角，各有身份、目的、彼此的具体联系和矛盾。主角与配角不必全都认识。",
@@ -47,8 +47,13 @@ export function blueprintPrompt(draft: StoryProject, repair = false) {
 /** 只把玩家已看过的构想原句带入永久变化，目录和开篇回包都没有新增权限。 */
 export function initialFacts(idea: string) {
   const facts = new Map<string, z.infer<typeof consequence>>();
+  let inside = false;
   for (const line of idea.split(/\r?\n/u)) {
-    const item = /^【既成事实】\s*([^：:【】]+?)\s*[：:]\s*(.+)$/u.exec(line.trim());
+    // 搭档有时把小标题单列一行，或在同一段下列出多位人物。
+    const header = /^【([^】]+)】\s*(.*)$/u.exec(line.trim());
+    if (header) inside = header[1] === "既成事实";
+    if (!inside) continue;
+    const item = /^([^：:【】]+?)\s*[：:]\s*(.+)$/u.exec(header ? header[2]! : line.trim());
     if (!item) continue;
     const result = consequence.safeParse({ subject: item[1], detail: item[2] });
     if (!result.success) continue;
@@ -65,6 +70,14 @@ export function parseBlueprint(text: string, idea = ""): Blueprint {
     const { scope, topics, cast } = result.data;
     const small = scope === "small";
     const unique = new Set(topics.map(a => a.title)).size === topics.length && new Set(cast.map(p => p.name)).size === cast.length;
+    // 「核心」只决定分稿深度。名单已有群像时给与主线或其他人物联系最多的一人加深档案，保留原创目录和人物关系。
+    if (!small && cast.length >= 4 && cast.filter(p => p.core).length === 1) {
+      const { premise, outline: arc } = result.data;
+      const links = (name: string) => Number((premise + arc).includes(name)) +
+        cast.filter(p => p.name !== name && p.role.includes(name)).length;
+      const next = cast.filter(p => !p.core).sort((a, b) => links(b.name) - links(a.name))[0];
+      if (next) next.core = true;
+    }
     // 只堵住明显退化成开场梗概的情况，不按总字数裁判作品。
     if (unique && topics.length >= (small ? 3 : 12) && new Set(topics.map(a => a.category)).size >= (small ? 2 : 4)
       && (small || cast.filter(p => p.core).length >= 2)) {
@@ -83,7 +96,7 @@ export function expansionPrompt(draft: StoryProject, seed: Blueprint, kind: "wor
     "基于已有作品时，用自然的来源标记区分已核实的原作规则和本篇新增约定。未经来源支持的具体机构、门槛、数字与地名不当成原作事实。",
     '格式 {"lore":[{"title":"原条目名","keywords":["具体物品","常用动词"],"text":"正文"}]}',
   ] : [
-    "本步撰写人物档案。只写本批指定姓名，逐字沿用 name，不漏人。核心人物约 600～1200 字，配角按其重要性适当精简。与主角关系不能取代独立人生。",
+    "本步撰写人物档案。只写本批指定姓名，逐字沿用 name，不漏人。核心人物约 600～1200 字，配角按其重要性适当精简。core=true 的人都要写足档案，即使尚未相识也要有自己的生活和行动。与主角关系不能取代独立人生。",
     "给核心人物一段能解释当下选择的旧事，一个人际牵挂，两个产生拉扯的欲望，一句带独特口吻的原话。联系其所处环境里的规则，写明别人依赖他什么、他会在哪种事上判断错。写人也写乐趣、长处和不起眼的小习惯，冲突可以很小。人物的当前处境严格以开场前为界，别把大纲中将来可能做的事当成已经做过。不同人应有不同社交圈和改变关系的理由，不给所有人套相同的身世和性格。",
     "总纲里的角色摘要只是线索。如有 initialFacts，先逐字核对对应姓名。外貌中原样引用 detail，避免换词造成范围变化。档案其他字段只写独立于此事的履历与生活，不推断失去的原因、位置和过程。手与手臂、单侧与双侧、部分与全部不可混用。",
     "经历如何形成习惯和偏见？写出辨识特征、能力与知识的边界、具体说话方式、目标与压力、底线、会拒绝的情形、改变立场的契机。在主角缺席时也有事情要做，群像要有彼此之间的承诺、矛盾或合作。把稳定背景放入 identity 和 nature。无共同经历时 evidence 留空，不能预支信任或感情。",

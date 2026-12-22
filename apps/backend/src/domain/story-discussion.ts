@@ -57,9 +57,11 @@ export function parseDiscussion(text: string, previous: string, current?: ArtSty
   }
   // 画风建议不进入创作正文，也不能更改手动选择。缺少有效建议时继续原画法。
   let artStyle: ArtStyle | undefined;
-  const remaining = revision.replace(/^【作品画风】([^\r\n]*)$/gmu, (_, line: string) => {
+  const remaining = revision.replace(/^[ \t]*【作品画风】[ \t]*(?:(?:\r?\n[ \t]*)+)?([^\r\n]*)$/gmu, (block, line: string) => {
     const [label, ...parts] = line.split(/[｜|]/u);
     const preset = illustrationPresets.find(p => presetNames[p] === label?.trim());
+    // 分行写法只提取能辨认的画风，陌生的下一段仍归玩家构想。
+    if (!preset && block.includes("\n") && !parts.length) return line;
     const detail = parts.join("，").trim().slice(0, 600);
     if ((!current || current.suggested) && preset && (preset !== "custom" || detail)) {
       artStyle = { preset, suggested: true, ...(detail && preset !== "model" && { detail }) };

@@ -70,6 +70,8 @@ test("永久变化只抄入确认过的专行，存档恢复、审校、改稿�
   const rumor = { subject: "秦青", detail: "左臂受伤。" };
   const idea = ["将来可能改道。", "【主角】秦青：可能暂留。", "【既成事实】遗漏主体", original, original].join("\n");
   assert.deepEqual(initialFacts(idea), [fact]);
+  const block = "【既成事实】\r\n\r\n秦青：失去左手，左腕使用义钩。\n旧港：永久关闭。\n【故事起点】\n云：醒来。";
+  assert.deepEqual(initialFacts(block), [fact, { subject: "旧港", detail: "永久关闭。" }]);
   const text = JSON.stringify({ ...draft.plan, scope: "small", initialFacts: [rumor],
     topics: [1, 2, 3].map(i => ({ category: "分类" + i, title: "事项" + i, rule: "沿用" })),
     cast: [], outline: "海滨旅行" });
@@ -114,4 +116,23 @@ test("开篇审读只允许对齐永久事实所涉人物的唯一原句，禁�
   assert.equal(p.identity, "原来负责航运。左翼折断。现在负责领航。");
   p.locked = true;
   assert.deepEqual(alignDraft(response, world), world);
+});
+
+test("群像已齐但核心标签漏标时保留目录，按已有联系加深分稿，真正缺角仍重试", () => {
+  const draft = demoProject();
+  const topics = Array.from({ length: 19 }, (_, i) => ({ category: "领域" + (i % 5), title: "生计" + i, rule: "沿海通行规定" }));
+  const cast = [
+    { name: "冬青", role: "不愿放弃老师雪枝的研究", core: true },
+    { name: "海星", role: "海港的船匠", core: false },
+    { name: "雪枝", role: "研究员", core: false },
+    { name: "明宇", role: "冬青的同学，与雪枝相识", core: false },
+  ];
+  const parse = (count: number, size = topics.length) => parseBlueprint(JSON.stringify({ ...draft.plan,
+    scope: "serial", outline: "去海边", topics: topics.slice(0, size), cast: cast.slice(0, count) }));
+  const result = parse(4);
+  assert.deepEqual(result.topics, topics);
+  assert.deepEqual(result.cast.map(p => p.name), cast.map(p => p.name));
+  assert.deepEqual(result.cast.filter(p => p.core).map(p => p.name), ["冬青", "雪枝"]);
+  assert.throws(() => parse(1), { code: "STORY_OUTLINE_INCOMPLETE" });
+  assert.throws(() => parse(4, 2), { code: "STORY_OUTLINE_INCOMPLETE" });
 });
