@@ -174,9 +174,9 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   }
   const result = storyWorld.safeParse({
     ...world, people: [...people.values()], lore: [...lore.values()], facts,
-    clock: patch.clock || world.clock, visual: patch.visual || world.visual, party: patch.party ?? world.party,
+    clock: patch.clock || world.clock, visual: patch.visual || world.visual, party: patch.party || world.party,
     place: patch.arrival === 0 && world.place ? world.place : patch.place || world.place,
-    summary: patch.summary || world.summary, background: patch.background ?? world.background,
+    summary: patch.summary || world.summary, background: patch.background || world.background,
     focus: world.focus || patch.focus || "",
   });
   if (!result.success) throw new AppError(409, "STORY_WORLD_LIMIT", "本轮状态超出设定容量，原稿未变。");
@@ -211,7 +211,7 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
   return {
     head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom },
     continuity: {
-      ...c, unsettled: false, backstage: patch.backstage ?? c.backstage, memory: patch.memory ?? c.memory,
+      ...c, unsettled: false, backstage: patch.backstage || c.backstage, memory: patch.memory || c.memory,
       drift: drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,
       handback: action ? Number(c.dwell + 1 >= moves) : 0,
       visits: [...new Set([...c.visits, world.place].filter(Boolean))], updateLog: logs.slice(-100),

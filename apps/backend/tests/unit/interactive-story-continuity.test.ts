@@ -13,6 +13,25 @@ function start() {
 }
 
 const record = (data: Record<string, unknown> = {}) => parsePatch(JSON.stringify({ beat: "同车", ...data }));
+test("省略、空串和空白不抹掉旧约、暗线、队伍和背景，明确结局可以更新", () => {
+  const { edition } = start();
+  const saved = evolve(edition.manuscript, record({
+    party: "北行队两人", background: "渡口封锁", backstage: "船长另有雇主", memory: "约定初二再见",
+  }), [], "", 2);
+  const kept = evolve(saved, record({ party: "", background: "  ", backstage: null, memory: "" }), [], "", 3);
+  assert.equal(kept.head.world.party, "北行队两人");
+  assert.equal(kept.head.world.background, "渡口封锁");
+  assert.equal(kept.continuity.backstage, "船长另有雇主");
+  assert.equal(kept.continuity.memory, "约定初二再见");
+  const resolved = evolve(kept, record({
+    party: "已经散队", background: "渡口开放", backstage: "雇主身份已揭露", memory: "初二如约相见",
+  }), [], "", 4);
+  assert.equal(resolved.head.world.party, "已经散队");
+  assert.equal(resolved.head.world.background, "渡口开放");
+  assert.equal(resolved.continuity.backstage, "雇主身份已揭露");
+  assert.equal(resolved.continuity.memory, "初二如约相见");
+});
+
 test("长卷 240 轮与十二卷续篇保留永久历史、旧约、跨卷旧识和新事实，原文窗口有界", () => {
   const { turn, edition } = start();
   let state = edition.manuscript;
