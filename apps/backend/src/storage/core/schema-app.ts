@@ -7,7 +7,8 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 25;
+export const APP_SCHEMA_VERSION = 26;
+const APP_V26_SQL = "ALTER TABLE story_project ADD COLUMN checkpoint_json TEXT;";
 // 仅创作工作区暂存试画与画风样图。开演后归入本部，草稿正文和接口不携带像素。
 const APP_V25_SQL = `
 CREATE TABLE IF NOT EXISTS story_studio_images (
@@ -358,7 +359,7 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 const APP_COLUMNS: readonly RequiredColumns[] = [
   { table: "pending_token_usage", columns: ["source_call_id", "event_json"] },
   { table: "story_library", columns: ["story_id", "phase", "card_json", "recency"] },
-  { table: "story_project", columns: ["singleton", "revision", "draft_json"] },
+  { table: "story_project", columns: ["singleton", "revision", "draft_json", "checkpoint_json"] },
   { table: "story_studio_images", columns: ["id", "kind", "media", "bytes"] },
   { table: "story_resource_refs", columns: ["owner_id", "slot", "resource_id"] },
   { table: "story_calls", columns: ["call_id", "owner_id", "volume", "purpose", "status", "usage_json", "actual_usd", "estimated_usd"] },
@@ -469,7 +470,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -493,6 +494,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       20: migrateAppV21,
       23: (db) => db.exec(APP_V24_SQL),
       24: (db) => db.exec(APP_V25_SQL),
+      25: db => addColumnIfMissing(db, "story_project", "checkpoint_json", "TEXT"),
       22: db => {
         db.exec(APP_V23_SQL);
         addColumnIfMissing(db, "group_rooms", "metadataRevision", "INTEGER NOT NULL DEFAULT 0");

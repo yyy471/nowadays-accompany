@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
-import { isIncompleteCompletion, type ModelPort, type ModelUsage } from "../../domain/model.js";
+import { isIncompleteCompletion, type ModelPort, type ModelMessage, type ModelToolCall, type ModelToolSpec, type ModelUsage } from "../../domain/model.js";
 import type { StoryModel, StoryPurpose } from "../../domain/story.js";
 import { mergeModelUsage } from "../../domain/token-usage.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -13,7 +13,7 @@ interface CallContext {
   automatic?: boolean;
   callId?: string;
 }
-interface TextTask extends CallContext {
+export interface TextTask extends CallContext {
   system: string;
   user: string;
   signal: AbortSignal;
@@ -88,11 +88,15 @@ export class StoryModels {
   }
 
   async text(task: TextTask): Promise<string> {
+    return (await this.step(task, [{ role: "user", content: task.user }], [])).content;
+  }
+
+  async step(task: TextTask, messages: ModelMessage[], tools: ModelToolSpec[]): Promise<Extract<ModelMessage, {role: "assistant"}>> {
     task.signal.throwIfAborted();
     let writer: Writer;
     try { writer = this.resolve(task.model); }
     catch (error) { throw storyFailure(error); }
-    if (writer.maxInput && task.system.length + task.user.length > writer.maxInput) {
+    if (writer.maxInput && task.system.length + (tools.length ? JSON.stringify([messages, tools]).length : task.user.length) > writer.maxInput) {
       throw new AppError(409, "STORY_CONTEXT_FULL", "核心设定与近期经历超出当前模型容量，请精简设定或更换长上下文模型。");
     }
     const direct = task.purpose === "director" || task.purpose === "visual-plan";
@@ -100,10 +104,12 @@ export class StoryModels {
     return this.run(task, async report => {
       let text = "";
       let finished = false;
+      const calls: ModelToolCall[] = [];
+      const answer: Extract<ModelMessage, {role: "assistant"}> = { role: "assistant", content: "" };
       try {
         for await (const event of writer.adapter.stream({
           modelName: task.model.modelName, resourceId: task.model.resourceId, sessionId: "story:" + task.owner,
-          system: task.system, messages: [{ role: "user", content: task.user }], tools: [],
+          system: task.system, messages, tools,
           sampling: { reasoningEffort: "low" },
           // 预算约束为协议安全阈值，与叙事长短无关。
           maxOutputTokens: Math.min(writer.maxOutput ?? Infinity, direct || task.purpose === "ideas" ? 2048 :
@@ -117,15 +123,24 @@ export class StoryModels {
             text += event.text;
             task.onText?.(event.text);
           }
-          if (event.type === "completed") finished = !isIncompleteCompletion(event);
+          if (event.type === "tool_call" && tools.length) {
+            report.first();
+            calls.push({ callId: event.callId, name: event.name, arguments: event.arguments });
+          }
+          if (event.type === "completed") {
+            finished = !isIncompleteCompletion(event);
+            if (event.continuation) answer.continuation = event.continuation;
+          }
         }
         signal.throwIfAborted();
       } catch (error) {
         if (signal.aborted) throw signal.reason;
         throw error;
       }
-      if (!finished || !text.trim()) throw new AppError(502, "STORY_INCOMPLETE", "模型未完整返回，已保留原来的故事。");
-      return text.trim();
+      if (!finished || (!text.trim() && !calls.length)) throw new AppError(502, "STORY_INCOMPLETE", "模型未完整返回，已保留原来的故事。");
+      answer.content = text.trim();
+      if (calls.length) answer.toolCalls = calls;
+      return answer;
     });
   }
 }

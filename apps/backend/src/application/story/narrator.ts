@@ -7,6 +7,7 @@ import { currentVolume, type Manuscript } from "../../domain/story-state.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
 import { StageDecoder, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
 import type { ProjectProgress, StoryEvent, StoryFrame, StoryOptions, StoryProject, StoryTurn, TurnInput } from "../../domain/story.js";
+import { compose } from "./creative-partner.js";
 import { developProject } from "./project.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryStore } from "../../storage/story/story-store.js";
@@ -120,8 +121,9 @@ export class StoryNarrator {
   discuss(draft: StoryProject, signal: AbortSignal, preview?: (value: string) => void) {
     const prompt = discussionPrompt(draft);
     return this.run("project", signal, async op => {
-      const text = await this.models.text({ owner: "project", volume: 0, purpose: "discuss", model: writer(draft.options),
-        signal: op.controller.signal, ...prompt, ...(preview ? { onText: discussionPreview(preview) } : {}) });
+      const text = await compose(this.models, { owner: "project", volume: 0, purpose: "discuss", model: writer(draft.options),
+        signal: op.controller.signal, ...prompt, ...(preview ? { onText: discussionPreview(preview) } : {}) },
+        this.library.workspace(draft, op.controller.signal), draft);
       return parseDiscussion(text, draft.idea, draft.options.artStyle);
     });
   }
@@ -129,7 +131,8 @@ export class StoryNarrator {
   propose(draft: StoryProject, instruction: string, signal: AbortSignal, progress?: (value: ProjectProgress) => void) {
     if (!draft.idea.trim()) throw new AppError(400, "STORY_IDEA_REQUIRED", "请先与创作搭档确定故事构想。");
     return this.run("project", signal, op =>
-      developProject(this.models, writer(draft.options), draft, instruction, op.controller.signal, progress));
+      developProject(this.models, writer(draft.options), draft, instruction, op.controller.signal,
+        this.library.workspace(draft, op.controller.signal), progress));
   }
 
   assist(id: string, purpose: "ideas" | "chronicle", revision: number, signal: AbortSignal) {

@@ -881,7 +881,7 @@ flowchart TD
 
 ## 故事共创执行引擎
 
-**已确认的分工，待实施**　[DL-318](../../digital-life-direction-decisions.md#dl-318-故事共创阶段的自主范围) 与 [DL-319](../../digital-life-direction-decisions.md#dl-319-故事共创采用-pi-agent-core-与-nowadays-分工) 适用于开演前的共创、企划生成和审阅。当前[讨论入口](../../../apps/backend/src/application/story/narrator.ts#L118)仍由程序组装上下文后直接请求模型，[分稿任务](../../../apps/backend/src/application/story/project.ts)仍由程序调度。前一节的验收范围止于 DL-317。
+**共创执行分工**　[DL-318](../../digital-life-direction-decisions.md#dl-318-故事共创阶段的自主范围) 与 [DL-319](../../digital-life-direction-decisions.md#dl-319-故事共创采用-pi-agent-core-与-nowadays-分工) 适用于开演前的共创、企划生成和审阅。[讨论入口](../../../apps/backend/src/application/story/narrator.ts)和[分稿任务](../../../apps/backend/src/application/story/project.ts)已接到 [Pi 创作搭档](../../../apps/backend/src/application/story/creative-partner.ts)。前一节的验收范围止于 DL-317。
 
 | 阶段 | Pi Agent Core 驱动的创作搭档 | Nowadays 的职责 |
 | --- | --- | --- |
@@ -889,7 +889,7 @@ flowchart TD
 | 确认与创作 | 依据确认后的构想规划分稿，用专属工具补缺和交叉核对 | 校验确认状态、草稿版本与保护项，执行模型请求、计量和存储，提供停止与恢复 |
 | 审阅与开演 | 提出修订，说明关联影响 | 玩家决定是否采用并开演。常规续写直接使用现有执笔链路 |
 
-**接入时需验证**　项目已有的 [Pi 对照试验](../../../apps/backend/scripts/verify/compare-pi-turns.ts) 发现原始循环在暂停后仍可能继续派发同批写入。接入时应由 Nowadays 在每次派发和提交前核对任务状态与权限。用离线样例验证暂停后不再发起新写入、迟到结果不能覆盖刚修改的设定、恢复后不重复执行已完成的操作，已发生的调用仍能计量。验证共创看不到陪伴私聊、其他故事、工程终端或通用文件工具。外部参考资料范围见 DL-320。
+**接入依据**　项目已有的 [Pi 对照试验](../../../apps/backend/scripts/verify/compare-pi-turns.ts) 发现原始循环在暂停后仍可能继续派发同批写入。接入时应由 Nowadays 在每次派发和提交前核对任务状态与权限。用离线样例验证暂停后不再发起新写入、迟到结果不能覆盖刚修改的设定、恢复后不重复执行已完成的操作，已发生的调用仍能计量。验证共创看不到陪伴私聊、其他故事、工程终端或通用文件工具。外部参考资料范围见 DL-320。
 
 ## 共创查证与图片参考
 
@@ -1154,3 +1154,11 @@ MOSS 使用 `moss_spectrum_25.json` 的内存副本，25 步，种子 86310514�
 拆分后再次通过完整门禁 `2026-12-22T10-10-03-332Z-1ccf4b7d`，12/12，用时 486.6 秒。后端 `p5-2026-12-22T10-01-57-250Z-b538b8e5` 通过 21/21，正式测试 2214 项全部通过，新文件已被自动发现。渲染器 461 项通过。桌面 `e2e-2026-12-22T10-06-26-424Z-792fd6bb` 通过 40/40，清单完整，入口稳定。
 
 本轮为实现方自验。没有新增 Vertex、OpenAI 或本地 MOSS 实际生成，原有云端保守预留 44.70/45 美元保持不变。离线样例可核对传参、授权、等待与恢复流程，无法据此判断新版本的实际成片、服务时延和账单。双模型画风一致性、四题材新版本实跑与独立复核仍待验证。
+
+## 共创、世界书与演出升级
+
+### 创作工作区与中断恢复
+
+- 在 [Pi 适配层](../../../apps/pi-mcp/src/adapters/pi/story.mjs)按需加载 Agent Core 1.6.1。共创可回查早期讨论，分稿、审稿依据本次确认的材料核对人物、规则和分稿进度。创作方法通过 [storycraft](../../../apps/backend/src/skills/storycraft/SKILL.md) 按需读取。续写保留原通路。传输、计量与取消沿用宿主模型适配器。
+- 应用库 V26 单独保存已通过校验的总纲、人物与条目。每次工具派发、下一轮外发和接收分稿均检查取消信号和版本。再次确认同一份草稿后接续缺项，修改或放弃即清除。未确认的建议不进入开演。组织规则补入谁承担成本、如何破例以及日常与意外如何互相影响，人物档案补入旧事、人际牵挂、独立判断与有辨识度的说话方式。
+- 2026-12-22 实现方自验。第一次后端运行受 Windows 沙盒临时目录 realpath EPERM 阻止，换用隔离临时库复跑。故事、架构和存储回归 80 项通过。[新增场景](../../../apps/backend/tests/integration/interactive-story-partner.test.ts)验证多工具续轮、改稿拒绝迟到结果与开篇中断接续，加入创作方法后重跑专项及架构 8 项通过。留证在 `test-results/story-acceptance/dl329/p1*.txt`。

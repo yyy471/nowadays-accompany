@@ -55,6 +55,32 @@ export class StoryLibrary {
       .get() as { revision: number; draft_json: string | null };
     return { revision: row.revision, draft: row.draft_json ? JSON.parse(row.draft_json) : null };
   }
+  // 只允许相同版本继续派发。读写前检查，过时请求即使已收到回包也不能替换玩家修订。
+  workspace(draft: StoryProject, signal: AbortSignal) {
+    const row = this.db.prepare("SELECT revision,draft_json,checkpoint_json FROM story_project WHERE singleton=1")
+      .get() as { revision: number; draft_json: string | null; checkpoint_json: string | null };
+    const current = this.db.prepare("SELECT revision FROM story_project WHERE singleton=1").pluck();
+    const check = () => {
+      signal.throwIfAborted();
+      if (current.get() !== row.revision) throw revisionConflict();
+    };
+    // 兼容无保存的单次预览，不把它与另一份工作稿混用。
+    const bound = row.draft_json === JSON.stringify(draft);
+    return {
+      check,
+      resume: (): unknown => {
+        check();
+        if (!bound || !row.checkpoint_json) return null;
+        try { return JSON.parse(row.checkpoint_json); } catch { return null; }
+      },
+      save: (value: unknown) => {
+        check();
+        if (bound && !this.db.prepare("UPDATE story_project SET checkpoint_json=? WHERE singleton=1 AND revision=?")
+          .run(value === null ? null : JSON.stringify(value), row.revision).changes) throw revisionConflict();
+      },
+    };
+  }
+
   studioImage(asset: string): StoryImage {
     const image = this.db.prepare("SELECT media, bytes AS data FROM story_studio_images WHERE id=?")
       .get(asset) as StoryImage | undefined;
@@ -74,8 +100,10 @@ export class StoryLibrary {
 
   saveProject(revision: number, draft: StoryProject | null): Project {
     return this.db.transaction(() => {
-      if (!this.db.prepare("UPDATE story_project SET revision=revision+1, draft_json=? WHERE singleton=1 AND revision=?")
-        .run(draft ? JSON.stringify(draft) : null, revision).changes) throw revisionConflict();
+      const json = draft ? JSON.stringify(draft) : null;
+      if (!this.db.prepare(`UPDATE story_project SET revision=revision+1,
+        checkpoint_json=CASE WHEN draft_json=? THEN checkpoint_json END, draft_json=? WHERE singleton=1 AND revision=?`)
+        .run(json, json, revision).changes) throw revisionConflict();
       const proof = draft?.proof?.asset ?? "";
       const ref = draft?.options.artReference?.asset ?? "";
       const lookup = this.db.prepare("SELECT kind FROM story_studio_images WHERE id=?").pluck();

@@ -9,7 +9,7 @@ await rm(dist, { recursive: true, force: true });
 const result = spawnSync(process.execPath, [path.join(root, "node_modules/typescript/bin/tsc"), "-p", path.join(root, "tsconfig.build.json")], { stdio: "inherit" });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
-const assets = ["application/extensions/runner.mjs", "infra/process-launcher.mjs"];
+const assets = ["application/extensions/runner.mjs", "infra/process-launcher.mjs", "skills/storycraft/SKILL.md"];
 for (const asset of assets) {
   const destination = path.join(dist, asset);
   await mkdir(path.dirname(destination), { recursive: true });
