@@ -1,0 +1,139 @@
+import test, { type TestContext } from "node:test";
+import { strict as assert } from "node:assert";
+import { randomUUID } from "node:crypto";
+import { setImmediate as tick } from "node:timers/promises";
+import sharp from "sharp";
+import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { start, api, errorCode } from "../fixtures/fixture-http.js";
+import { demoProject } from "../fixtures/story-fixture.js";
+import type { PaintTask } from "../../src/application/story/painter.js";
+
+async function setup(t: TestContext, delay?: (task: PaintTask) => Promise<void>) {
+  const images: PaintTask[] = [];
+  const f = createFixtureWithModel(new ScriptedChatModel([]), { storyImageGenerator: async task => {
+    images.push(task);
+    await delay?.(task);
+    task.usage(11, 22, 0.12);
+    return { media: "image/png", data: Buffer.from("test-image-" + images.length) };
+  } });
+  t.after(() => f.close());
+  const service = f.app.services.stories;
+  const painter = { resourceId: service.list().models[0]!.resourceId, modelName: "gpt-image-2.6-sunburst" };
+  const draft = demoProject({ painter, drawing: "keyframes", artStyle: { preset: "watercolor" }, imageLimit: 1 });
+  const saved = service.project(0, draft);
+  const base = await start(f);
+  const signal = new AbortController().signal;
+  const data = "data:image/png;base64," + (await sharp({ create: { width: 32, height: 32, channels: 3, background: "blue" } })
+    .png().toBuffer()).toString("base64");
+  async function paint(id: string) {
+    const story = service.detail(id);
+    service.paint(id, { kind: "scene", frame: 0, turnId: story.turns[0]!.id, name: "", direction: "",
+      revision: story.revision, requestId: randomUUID() });
+    for (let i = 0; i < 15 && service.detail(id).painting; i++) await tick();
+    assert.equal(service.detail(id).painting, 0);
+    return images.at(-1)!;
+  }
+  return { service, saved, draft, painter, images, base, signal, data, paint };
+}
+
+test("试画只计一次手动请求，开演复用首卷封面与独立代表图，不把草稿样图交给下一部", async t => {
+  const { service, saved, images, signal, base, painter, paint } = await setup(t);
+  assert.equal(images.length, 0);
+  const requestId = randomUUID();
+  const test = await api(base, "POST", "/v1/story-project/proof", { revision: saved.revision, requestId });
+  assert.equal(test.status, 200);
+  const project = service.list().project;
+  const proof = project.draft!.proof!;
+  assert.equal(proof.asCover, false);
+  assert.equal(project.proofCosts!.estimatedUsd, 0.12);
+  assert.match(images[0]!.prompt, /水彩绘本/);
+  assert.match(images[0]!.prompt, /阿黎/);
+  assert.equal((await (await fetch(base + "/v1/story-project/images/" + proof.asset)).text()), "test-image-1");
+  await assert.rejects(service.proof(project.revision, requestId, signal), { code: "STORY_PROOF_SENT" });
+  const picked = service.project(project.revision, { ...project.draft!, proof: { ...proof, asCover: true },
+    options: { ...project.draft!.options, artReference: { asset: proof.asset, painter } } });
+  const story = service.publish(picked.revision);
+  assert.equal(story.painting, 0);
+  assert.equal(story.costs.automatic, 0);
+  assert.equal(story.costs.images, 1);
+  assert.equal(story.costs.estimatedUsd, 0.12);
+  assert.equal(story.artwork.length, 1);
+  assert.equal(service.image(story.id, story.volumes[0]!.cover!).data.toString(), "test-image-1");
+  assert.throws(() => service.studioImage(proof.asset), { code: "STORY_SAMPLE_MISSING" });
+  assert.throws(() => service.project(service.list().project.revision, picked.draft), { code: "STORY_SAMPLE_MISSING" });
+  const scene = await paint(story.id);
+  assert.equal(scene.references[0]!.data.toString(), "test-image-1");
+  assert.match(scene.prompt, /第 1 张是画风参考图/);
+  assert.equal(images.length, 2);
+  assert.equal(service.image(story.id, proof.asset).data.toString(), "test-image-1");
+});
+
+test("上传只收可解码的静态样图。换服务、型号或撤销授权后不再附图，成图不会自动取代代表图", async t => {
+  const { service, painter, base, signal, data, paint } = await setup(t);
+  const url = "/v1/story-project/reference";
+  assert.equal(errorCode(await api(base, "POST", url, { revision: 1, data: "data:image/png;base64,AAAA" })), "STORY_SAMPLE_INVALID");
+  assert.equal((await api(base, "POST", url, { revision: 1, data })).status, 200);
+  const state = service.list().project;
+  const original = state.draft!.options.artReference!;
+  assert.equal(service.studioImage(original.asset).media, "image/webp");
+  assert.doesNotMatch(JSON.stringify(state), /base64/);
+  const trial = await service.proof(state.revision, randomUUID(), signal);
+  assert.equal(trial.draft!.options.artReference!.asset, original.asset);
+  const saved = service.project(trial.revision, { ...trial.draft!, options: { ...trial.draft!.options, drawing: "manual" } });
+  const story = service.publish(saved.revision);
+  assert.equal(story.artwork.length, 0);
+  assert.equal((await paint(story.id)).references[0]!.media, "image/webp");
+  const other = { ...painter, modelName: "gpt-image-different" };
+  const changed = service.edit(story.id, story.revision, { kind: "settings", options: { ...story.options, painter: other } });
+  const frame = await paint(story.id);
+  assert.equal(frame.references.length, 0);
+  assert.doesNotMatch(frame.prompt, /张是画风参考图/);
+  assert.match(frame.prompt, /水彩绘本/);
+  const upload = await api(base, "PATCH", "/v1/stories/" + story.id, { revision: changed.revision,
+    edit: { kind: "settings", options: changed.options, referenceData: data } });
+  assert.equal(upload.status, 200);
+  const ref = service.detail(story.id).options.artReference!;
+  assert.notEqual(ref.asset, original.asset);
+  assert.equal((await paint(story.id)).references.length, 1);
+  service.edit(story.id, changed.revision + 1, { kind: "settings", options: { ...story.options, artReference: undefined } });
+  assert.throws(() => service.image(story.id, ref.asset), { code: "STORY_IMAGE_MISSING" });
+  assert.equal((await paint(story.id)).references.length, 0);
+});
+
+test("试画中不能重复送出、替换草稿或开演。取消后保留原稿，重复编号不能再收费", async t => {
+  const wait = deferred<void>();
+  const { service, saved, images, signal } = await setup(t, () => wait.promise);
+  const id = randomUUID();
+  const controller = new AbortController();
+  const request = service.proof(saved.revision, id, controller.signal);
+  await assert.rejects(service.proof(saved.revision, randomUUID(), signal), { code: "STORY_PROOF_BUSY" });
+  assert.throws(() => service.project(saved.revision, null), { code: "STORY_BUSY" });
+  assert.throws(() => service.publish(saved.revision), { code: "STORY_BUSY" });
+  controller.abort();
+  wait.resolve();
+  await assert.rejects(request, { code: "STORY_CANCELLED" });
+  const state = service.list().project;
+  assert.deepEqual(state.draft, saved.draft);
+  await assert.rejects(service.proof(state.revision, id, signal), { code: "STORY_PROOF_SENT" });
+  assert.equal(images.length, 1);
+  assert.equal(state.proofCosts!.estimatedUsd, 0.12, "取消时模型已报告用量，仍按已发送的请求计量");
+  assert.equal(state.proofCosts!.images, 1);
+  assert.equal(state.proofCosts!.unknown, 0);
+});
+
+test("未启用绘影与失效版本不送试画。失败保留上一张，放弃后清理试画数据", async t => {
+  let fail = false;
+  const { service, images, draft, signal } = await setup(t, async () => { if (fail) throw Error("TEST_ERROR"); });
+  const trial = await service.proof(1, randomUUID(), signal);
+  fail = true;
+  await assert.rejects(service.proof(1, randomUUID(), signal), { code: "STORY_VERSION_CONFLICT" });
+  await assert.rejects(service.proof(trial.revision, randomUUID(), signal));
+  assert.deepEqual(service.list().project.draft, trial.draft);
+  assert.equal(service.list().project.proofCosts!.unknown, 1, "失败时模型没有返回价格");
+  const disabled = service.project(trial.revision, { ...draft, options: { ...draft.options, painter: null } });
+  await assert.rejects(service.proof(disabled.revision, randomUUID(), signal), { code: "STORY_PAINTER_REQUIRED" });
+  service.project(disabled.revision, null);
+  assert.equal(images.length, 2);
+  assert.throws(() => service.studioImage(trial.draft!.proof!.asset), { code: "STORY_SAMPLE_MISSING" });
+  assert.equal(service.list().project.proofCosts, undefined);
+});

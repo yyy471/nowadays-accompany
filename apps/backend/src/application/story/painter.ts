@@ -3,7 +3,8 @@ import { AppError } from "../../domain/errors.js";
 import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
 import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
 import { stageTimeline } from "../../domain/story-stage.js";
-import { currentVolume } from "../../domain/story-state.js";
+import { activeStyleImage, allowsStyleImage } from "../../domain/illustration-style.js";
+import { currentVolume, firstEdition } from "../../domain/story-state.js";
 import { automaticShots, departureScene, dimensions, imageBrief } from "../../domain/story-art.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
@@ -51,10 +52,40 @@ export class StoryPainter {
   private readonly errors = new Map<string, string>();
   private readonly removed = new Set<string>();
   private closed = false;
+  private trial?: { task: Promise<unknown>; cancel: AbortController } | undefined;
   constructor(
     private readonly library: StoryLibrary, private readonly calls: StoryCalls,
     private readonly models: StoryModels, private readonly generate: StoryImageGenerator, private readonly now: () => Date,
   ) {}
+
+  get proving() { return !!this.trial; }
+
+  async proof(revision: number, requestId: string, signal: AbortSignal) {
+    if (this.closed || this.trial) throw new AppError(409, "STORY_PROOF_BUSY", "试画正在进行中。");
+    const project = this.library.project();
+    if (revision !== project.revision) throw revisionConflict();
+    const draft = project.draft;
+    if (!draft?.plan) throw new AppError(409, "STORY_PLAN_REQUIRED", "请先生成企划。");
+    const { options } = draft;
+    if (!options.painter) throw new AppError(409, "STORY_PAINTER_REQUIRED", "请先选择绘影服务和型号。");
+    if (this.calls.attempted(requestId)) throw new AppError(409, "STORY_PROOF_SENT", "已经提交过这次试画，请查看已保存的样片。");
+    signal.throwIfAborted();
+    const cancel = new AbortController();
+    const { turn, edition } = firstEdition("proof", requestId, this.now().toISOString(), draft.plan, options);
+    const input: PaintInput = { kind: "cover", turnId: turn.id, frame: 0, direction: "", name: "", revision, requestId };
+    const sample = activeStyleImage(options);
+    const prompt = imageBrief(edition.manuscript.head, turn, input, []) +
+      "\n使用当前开篇场所和主角形象，选取能成为首卷封面的构图。" + (sample ? styleInstruction(1) : "");
+    const task = this.render({ owner: "proof", volume: 0, model: options.painter, purpose: "proof", automatic: false,
+      callId: requestId }, prompt, sample ? [this.library.studioImage(sample)] : [], options.drawing === "cinema",
+      AbortSignal.any([cancel.signal, signal, AbortSignal.timeout(240000)]));
+    this.trial = { task, cancel };
+    try {
+      const image = await task;
+      signal.throwIfAborted();
+      return this.library.saveSample(revision, draft, "proof", image);
+    } finally { this.trial = undefined; }
+  }
 
   status(id: string) {
     return { painting: this.jobs.get(id)?.filter(j => !j.controller.signal.aborted).length ?? 0, imageError: this.errors.get(id) ?? null };
@@ -62,7 +93,7 @@ export class StoryPainter {
 
   cover(id: string) {
     this.automatic(id, (store, head) => {
-      if (head.options.drawing === "places") return;
+      if (head.options.drawing === "places" || currentVolume(head).cover) return;
       const first = store.latest();
       this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "cover", turnId: first.id,
         frame: 0, name: "", direction: "" }, true);
@@ -255,18 +286,41 @@ export class StoryPainter {
       // 明确的空名单代表无人需要定妆参考。只有缺少标注时才按当时的在场名单回退。
       shot.display.subjects = shot.display.subjects.filter(name => turn.people.includes(name));
     }
-    const refs = shot?.display.kind !== "environment" && /^gpt-image-/i.test(model.modelName) ? store.artwork().filter(a => {
+    const refs = shot?.display.kind !== "environment" && allowsStyleImage(model) ? store.artwork().filter(a => {
       if (a.kind !== "portrait" || book.retired?.includes(a.id)) return false;
       const seq = store.turn(a.turnId)?.sequence;
       if (!seq || seq > turn.sequence || seq < book.validFrom) return false;
       if (input.kind === "portrait") return input.base ? input.base === a.id : a.selected && a.name === input.name;
       return a.selected && (shot?.display.subjects ?? turn.people).includes(a.name);
     }).slice(-2) : [];
-    const prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6), shot);
+    let prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6), shot);
     const references = refs.map(a => store.image(a.id)!).filter(Boolean);
-    const size = dimensions(model.modelName, input.kind === "portrait", high);
+    // 优先为出镜人物保留定妆名额。仅在明确授权的模型和当前作品内取样，纯背景不带人像。
+    const selected = activeStyleImage({ ...book.options, painter: model });
+    const current = store.read().manuscript.head;
+    if (selected && selected === activeStyleImage(current.options) && references.length < 2 &&
+        shot?.display.kind !== "environment" && (current.validFrom === book.validFrom)) {
+      const sample = store.image(selected);
+      if (sample) prompt += styleInstruction(references.push(sample));
+    }
     job.dispatched = true;
-    const image = await this.models.run({ owner: book.id, volume, purpose: input.kind, model, automatic }, async report => {
+    const image = await this.render({ owner: book.id, volume, purpose: input.kind, model, automatic },
+      prompt, references, high, signal);
+    if (!valid(true)) return false;
+    const item: Artwork = { id: input.requestId, kind: input.kind, turnId: turn.id, frame: input.frame,
+      volume, name: input.name, selected: false, created: this.now().toISOString(), ...(shot && { display: shot.display }) };
+    return store.publishImage(item, image, state => {
+      if (turn.sequence < state.head.validFrom) return false;
+      currentVolume(state.head).cover = item.id;
+      return true;
+    }, input.kind !== "portrait");
+  }
+
+  private render(context: Parameters<StoryModels["run"]>[0], prompt: string, references: StoryImage[],
+    high: boolean, signal: AbortSignal) {
+    const model = context.model;
+    const size = dimensions(model.modelName, context.purpose === "portrait", high);
+    return this.models.run(context, async report => {
       const image = await this.generate({ model, prompt, signal, references, ...size, quality: high ? "high" : "medium",
         usage(inputTokens, outputTokens, estimate) {
           report.usage({ inputTokens, outputTokens });
@@ -279,14 +333,6 @@ export class StoryPainter {
       report.first();
       return image;
     });
-    if (!valid(true)) return false;
-    const item: Artwork = { id: input.requestId, kind: input.kind, turnId: turn.id, frame: input.frame,
-      volume, name: input.name, selected: false, created: this.now().toISOString(), ...(shot && { display: shot.display }) };
-    return store.publishImage(item, image, state => {
-      if (turn.sequence < state.head.validFrom) return false;
-      currentVolume(state.head).cover = item.id;
-      return true;
-    }, input.kind !== "portrait");
   }
 
   cancel(id: string, remove = false, coverOnly = false) {
@@ -302,6 +348,11 @@ export class StoryPainter {
   async close() {
     this.closed = true;
     for (const id of this.jobs.keys()) this.cancel(id);
-    await Promise.allSettled(this.running.values());
+    this.trial?.cancel.abort();
+    await Promise.allSettled([...this.running.values(), this.trial?.task]);
   }
+}
+
+function styleInstruction(index: number) {
+  return "\n第 " + index + " 张是画风参考图，仅参考线条、比例、笔触、材质和上色。不要复制图中人物、服饰、动作、场景或光照。当前分镜和永久事实优先。";
 }

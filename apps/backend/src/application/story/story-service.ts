@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { allowsStyleImage } from "../../domain/illustration-style.js";
+import { decodeIllustrationSample } from "../../infra/illustration-sample.js";
 import { AppError } from "../../domain/errors.js";
 import { currentVolume, type Edition } from "../../domain/story-state.js";
 import { replace, restoreBefore } from "../../domain/story-continuity.js";
@@ -7,7 +10,7 @@ import type { PaintInput, StoryEvent, TurnInput } from "../../domain/story.js";
 import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StoryTurn } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
-import type { StoryStore } from "../../storage/story/story-store.js";
+import { revisionConflict, type StoryStore, type StoryImage } from "../../storage/story/story-store.js";
 
 const busy = () => new AppError(409, "STORY_BUSY", "请等待本次书写结束，或先停止生成。");
 
@@ -47,9 +50,33 @@ export class StoryService {
 
   list(): LibraryData {
     const books = this.library.list().map(card => this.painter.status(card.id).painting ? { ...card, painting: true } : card);
-    return { books, project: this.library.project(), models: this.models() };
+    return { books, project: this.withProofCosts(this.library.project()), models: this.models() };
   }
-  project(revision: number, draft: StoryProject | null) { return this.library.saveProject(revision, draft); }
+  private withProofCosts(project: LibraryData["project"]) {
+    const proofCosts = this.calls.costs("proof", 0);
+    return proofCosts.requests ? { ...project, proofCosts } : project;
+  }
+
+  project(revision: number, draft: StoryProject | null) {
+    if (this.painter.proving) throw busy();
+    return this.withProofCosts(this.library.saveProject(revision, draft));
+  }
+
+  async proof(revision: number, requestId: string, signal: AbortSignal) {
+    if (this.narrator.busy("project")) throw busy();
+    return this.withProofCosts(await this.painter.proof(revision, requestId, signal));
+  }
+
+  studioImage(id: string) { return this.library.studioImage(id); }
+
+  async reference(revision: number, data: string) {
+    const project = this.library.project();
+    if (revision !== project.revision || !project.draft) throw revisionConflict();
+    if (!allowsStyleImage(project.draft.options.painter)) throw referenceUnavailable();
+    const image = await decodeIllustrationSample(data);
+    if (this.painter.proving) throw busy();
+    return this.withProofCosts(this.library.saveSample(revision, project.draft, "reference", image));
+  }
 
   async turn(id: string, request: TurnInput, emit: (event: StoryEvent) => void, signal: AbortSignal) {
     const result = await this.narrator.turn(id, request, emit, signal);
@@ -62,7 +89,7 @@ export class StoryService {
   }
 
   publish(revision: number): StoryDetail {
-    if (this.narrator.busy("project")) throw busy();
+    if (this.narrator.busy("project") || this.painter.proving) throw busy();
     const { draft } = this.library.project();
     if (!draft?.plan) throw new AppError(409, "STORY_PLAN_REQUIRED", "请先审阅并保存开篇企划。");
     const id = this.library.publish(revision, draft.plan, draft.options, this.now().toISOString());
@@ -135,7 +162,12 @@ export class StoryService {
     continuity.appearanceRevision = head.revision + 1;
   }
 
-  edit(id: string, revision: number, edit: StoryEdit): StoryDetail {
+  async applyEdit(id: string, revision: number, edit: StoryEdit) {
+    const sample = edit.kind === "settings" && edit.referenceData ? await decodeIllustrationSample(edit.referenceData) : undefined;
+    return this.edit(id, revision, edit, sample);
+  }
+
+  edit(id: string, revision: number, edit: StoryEdit, sample?: StoryImage): StoryDetail {
     if (this.narrator.busy(id)) throw busy();
     const store = this.library.get(id);
     let retire = false;
@@ -145,7 +177,30 @@ export class StoryService {
       const volume = currentVolume(head);
       switch (edit.kind) {
         case "rename": head.page.title = edit.title; break;
-        case "settings": head.options = edit.options; break;
+        case "settings": {
+          const before = head.options.artReference?.asset;
+          const options = edit.options;
+          if (sample) {
+            if (!options.painter || !allowsStyleImage(options.painter)) throw referenceUnavailable();
+            const asset = randomUUID();
+            store.setStyleImage(asset, sample);
+            options.artReference = { asset, painter: options.painter };
+          } else if (options.artReference && options.artReference.asset !== before) {
+            // 画册中已读的有效图才可手选。保存副本，原图重绘不改变用户指定的样本。
+            const source = store.artwork().find(a => a.id === options.artReference!.asset);
+            const position = store.turn(edition.progress.turnId);
+            if (!source || !position || head.retired?.includes(source.id) || (source.sequence ?? 0) < head.validFrom ||
+                (source.sequence ?? 0) > position.sequence ||
+                (source.turnId === position.id && source.frame > edition.progress.frame)) {
+              throw new AppError(409, "STORY_SAMPLE_MISSING", "请选择已读且符合当前事实的画面。");
+            }
+            const asset = randomUUID();
+            store.setStyleImage(asset, store.image(source.id)!);
+            options.artReference = { ...options.artReference, asset };
+          } else if (before && !options.artReference) store.setStyleImage(null);
+          head.options = options;
+          break;
+        }
         case "person": {
           const old = world.people.find(p => p.name === edit.person.name);
           const changed = !old || JSON.stringify({ ...old, locked: false }) !== JSON.stringify({ ...edit.person, locked: false });
@@ -226,4 +281,8 @@ export class StoryService {
   }
   recover() { this.library.recover(); }
   async close(): Promise<void> { await Promise.all([this.narrator.close(), this.painter.close()]); this.library.close(); }
+}
+
+function referenceUnavailable() {
+  return new AppError(409, "STORY_REFERENCE_UNAVAILABLE", "请先选择支持参考图的绘影型号。");
 }

@@ -27,6 +27,7 @@ export const storyOptions = z.object({
   perspective: z.enum(["first", "second", "third"]).default("first"),
   style: detail,
   artStyle: artStyle.optional(),
+  artReference: z.object({ asset: storyId, painter: model }).strict().optional(),
 }).strict();
 export type StoryOptions = z.infer<typeof storyOptions>;
 
@@ -72,6 +73,7 @@ export const storyProject = z.object({
   // 旧稿只含 idea。对话和输入框停留在工作区，开演时不写进正文与角色记忆。
   dialogue: z.array(z.object({ user: z.string().trim().min(1).max(32000), reply: z.string().trim().min(1).max(12000) })).optional(),
   message: z.string().max(32000).optional(),
+  proof: z.object({ asset: storyId, asCover: z.boolean() }).strict().optional(),
 }).strict();
 export type StoryProject = z.infer<typeof storyProject>;
 export interface Discussion { reply: string; idea: string; artStyle?: ArtStyle }
@@ -158,10 +160,10 @@ export interface StoryCard extends Pick<TitlePage, "title" | "genre" | "motif"> 
 }
 export interface LibraryData {
   books: StoryCard[];
-  project: { revision: number; draft: StoryProject | null };
+  project: { revision: number; draft: StoryProject | null; proofCosts?: StoryCosts };
   models: Array<{ name: string; resourceId: string; modelName: string; protocol: string }>;
 }
-export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "scene" | "portrait" | "cover";
+export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "proof" | "scene" | "portrait" | "cover";
 export interface StoryCosts {
   requests: number;
   images: number;
@@ -198,7 +200,7 @@ export interface StoryDetail extends StoryHead {
 }
 export const storyEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("rename"), title: name }),
-  z.object({ kind: z.literal("settings"), options: storyOptions }),
+  z.object({ kind: z.literal("settings"), options: storyOptions, referenceData: z.string().max(12_000_000).optional() }),
   z.object({ kind: z.literal("person"), person: character }),
   z.object({ kind: z.literal("lore"), article }),
   z.object({ kind: z.literal("fact"), subject: name, detail }),

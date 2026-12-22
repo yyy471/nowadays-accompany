@@ -20,9 +20,13 @@ export class StoryCalls {
       JSON.stringify(result.usage), result.usage?.costUsd ?? null, result.estimatedUsd, result.now, id);
   }
 
+  attempted(id: string): boolean {
+    return !!this.app.prepare("SELECT 1 FROM story_calls WHERE call_id=?").get(id);
+  }
+
   costs(owner: string, volume: number): StoryCosts {
     return this.app.prepare(`SELECT count(*) AS requests,
-      count(*) FILTER(WHERE purpose IN ('scene','cover','portrait')) AS images,
+      count(*) FILTER(WHERE purpose IN ('scene','cover','portrait','proof')) AS images,
       count(*) FILTER(WHERE automatic=1 AND volume=?) AS automatic,
       coalesce(sum(json_extract(usage_json,'$.inputTokens')),0) AS input,
       coalesce(sum(json_extract(usage_json,'$.outputTokens')),0) AS output,

@@ -137,7 +137,7 @@ export class StoryStore {
 
   artwork(): Artwork[] {
     return this.db.prepare(`SELECT a.id,a.kind,a.volume,a.turn_id AS turnId,a.frame,a.name,a.selected,a.created,a.display,t.sequence
-      FROM artwork a JOIN turns t ON t.id=a.turn_id ORDER BY a.rowid`).all().map(row => {
+      FROM artwork a JOIN turns t ON t.id=a.turn_id WHERE a.kind<>'style' ORDER BY a.rowid`).all().map(row => {
       const { display, ...item } = row as Omit<Artwork, "display"> & { display: string | null };
       return { ...item, selected: Boolean(item.selected), ...(display && { display: JSON.parse(display) }) };
     });
@@ -145,6 +145,15 @@ export class StoryStore {
   image(id: string): StoryImage | null {
     return (this.db.prepare("SELECT media, bytes AS data FROM artwork WHERE id=?").get(id) as StoryImage | undefined) ?? null;
   }
+  /** 代表图独立于剧情画册与翻页进度，不会被场景重画替换。 */
+  setStyleImage(id: string | null, image?: StoryImage): void {
+    this.db.prepare("DELETE FROM artwork WHERE kind='style'").run();
+    if (!id || !image) return;
+    this.db.prepare(`INSERT INTO artwork (id,kind,volume,turn_id,frame,name,selected,created,media,bytes)
+      SELECT ?, 'style', 1, id, -1, '', 0, '', ?, ? FROM turns ORDER BY sequence LIMIT 1`)
+      .run(id, image.media, image.data);
+  }
+
   insertImage(item: Artwork, image: StoryImage): void {
     if (item.kind === "scene") {
       this.db.prepare("DELETE FROM artwork WHERE kind='scene' AND turn_id=? AND frame=?").run(item.turnId, item.frame);

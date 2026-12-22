@@ -101,3 +101,25 @@ test("故事库 V1 升级保留原图，场景期限重开后仍生效，复制�
   assert.equal(art.find(a => a.id === cover)?.display, undefined);
   assert.deepEqual(library.get(id).image(cover), image);
 });
+
+test("应用库 V24 开启已有草稿后可保存试画，重开仍在，放弃草稿时清理", t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "nd-story-brush-"));
+  const filename = path.join(root, "app.sqlite");
+  let app = new AppStore(filename);
+  t.after(() => { app.close(); rmSync(root, { force: true, recursive: true }); });
+  const draft = demoProject();
+  new StoryLibrary(app.db, root).saveProject(0, draft);
+  app.db.exec("DROP TABLE story_studio_images; PRAGMA user_version=24;");
+  app.close();
+  app = new AppStore(filename);
+  const library = new StoryLibrary(app.db, root);
+  assert.deepEqual(library.project().draft, draft);
+  const saved = library.saveSample(1, draft, "proof", { media: "image/png", data: Buffer.from("proof") });
+  const asset = saved.draft!.proof!.asset;
+  app.close();
+  app = new AppStore(filename);
+  const reopened = new StoryLibrary(app.db, root);
+  assert.equal(reopened.studioImage(asset).data.toString(), "proof");
+  reopened.saveProject(2, null);
+  assert.throws(() => reopened.studioImage(asset), { code: "STORY_SAMPLE_MISSING" });
+});

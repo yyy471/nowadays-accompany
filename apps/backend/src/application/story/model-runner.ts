@@ -11,6 +11,7 @@ interface CallContext {
   purpose: StoryPurpose;
   model: StoryModel;
   automatic?: boolean;
+  callId?: string;
 }
 interface TextTask extends CallContext {
   system: string;
@@ -60,7 +61,7 @@ export class StoryModels {
     const lease = this.claim(task.model.resourceId);
     if (!lease.admitted) throw new AppError(409, "STORY_SERVICE_BUSY", "模型服务正在维护，请稍后再试。");
     try {
-      const callId = randomUUID();
+      const callId = task.callId ?? randomUUID();
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
       let firstMs: number | null = null;

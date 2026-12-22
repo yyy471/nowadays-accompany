@@ -9,6 +9,8 @@ import { parseBody } from "./validation.js";
 
 const saveProject = z.object({ revision, draft: storyProject.nullable() }).strict();
 const publish = z.object({ revision }).strict();
+const trial = z.object({ revision, requestId: storyId }).strict();
+const reference = z.object({ revision, data: z.string().min(1).max(12_000_000) }).strict();
 const project = z.object({ draft: storyProject }).strict();
 const propose = project.extend({ instruction: z.string().trim().max(6000).default("") });
 const stop = z.object({ requestId: storyId, keep: bookmark.pick({ turnId: true, frame: true, offset: true }).optional() }).strict();
@@ -49,6 +51,18 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
   router.add("PUT", "/v1/story-project", async ({ request }) => {
     const data = parseBody(saveProject, await readJsonBody(request, 4 * 1024 * 1024));
     return { status: 200, body: stories.project(data.revision, data.draft) };
+  });
+  router.add("POST", "/v1/story-project/proof", async ({ request, response }) => {
+    const data = parseBody(trial, await readJsonBody(request));
+    return { status: 200, body: await stories.proof(data.revision, data.requestId, lifetime(response)) };
+  });
+  router.add("POST", "/v1/story-project/reference", async ({ request }) => {
+    const data = parseBody(reference, await readJsonBody(request, 12 * 1024 * 1024));
+    return { status: 200, body: await stories.reference(data.revision, data.data) };
+  });
+  router.add("GET", "/v1/story-project/images/:asset", ({ params }) => {
+    const image = stories.studioImage(parseBody(storyId, params.asset));
+    return { status: 200, body: image.data, contentType: image.media, cacheControl: "private, no-store" };
   });
   router.add("POST", "/v1/story-project/discuss", async ({ request, response }) => {
     const { draft } = parseBody(project, await readJsonBody(request, 4 * 1024 * 1024));
@@ -95,8 +109,8 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     return { status: 200, body: { saved: true } };
   });
   router.add("PATCH", "/v1/stories/:id", async ({ request, params }) => {
-    const data = parseBody(change, await readJsonBody(request));
-    return { status: 200, body: stories.edit(id(params), data.revision, data.edit) };
+    const data = parseBody(change, await readJsonBody(request, 12 * 1024 * 1024));
+    return { status: 200, body: await stories.applyEdit(id(params), data.revision, data.edit) };
   });
   router.add("GET", "/v1/stories/:id/media", ({ params }) => ({ status: 200, body: stories.media(id(params)) }));
   router.add("POST", "/v1/stories/:id/images/stop", ({ params }) => ({ status: 200, body: stories.stopPainting(id(params)) }));

@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { storyId, type LibraryData, type StoryCard, type StoryHead, type StoryOptions, type StoryPlan, type StoryProject } from "../../domain/story.js";
 import { currentVolume, firstEdition } from "../../domain/story-state.js";
-import { StoryStore, revisionConflict } from "./story-store.js";
+import { StoryStore, revisionConflict, type StoryImage } from "./story-store.js";
 
 type DirectoryEntry = { story_id: string; phase: "creating" | "ready" | "needsRepair" | "deleting"; card_json: string };
 type Project = LibraryData["project"];
@@ -55,10 +55,35 @@ export class StoryLibrary {
       .get() as { revision: number; draft_json: string | null };
     return { revision: row.revision, draft: row.draft_json ? JSON.parse(row.draft_json) : null };
   }
+  studioImage(asset: string): StoryImage {
+    const image = this.db.prepare("SELECT media, bytes AS data FROM story_studio_images WHERE id=?")
+      .get(asset) as StoryImage | undefined;
+    if (!image) throw new AppError(404, "STORY_SAMPLE_MISSING", "样图已失效，请重新选择。");
+    return image;
+  }
+
+  saveSample(revision: number, draft: StoryProject, kind: "proof" | "reference", image: StoryImage) {
+    return this.db.transaction(() => {
+      const asset = randomUUID();
+      this.db.prepare("INSERT INTO story_studio_images VALUES(?,?,?,?)").run(asset, kind, image.media, image.data);
+      if (kind === "proof") draft.proof = { asset, asCover: false };
+      else draft.options.artReference = { asset, painter: draft.options.painter! };
+      return this.saveProject(revision, draft);
+    })();
+  }
+
   saveProject(revision: number, draft: StoryProject | null): Project {
     return this.db.transaction(() => {
       if (!this.db.prepare("UPDATE story_project SET revision=revision+1, draft_json=? WHERE singleton=1 AND revision=?")
         .run(draft ? JSON.stringify(draft) : null, revision).changes) throw revisionConflict();
+      const proof = draft?.proof?.asset ?? "";
+      const ref = draft?.options.artReference?.asset ?? "";
+      const lookup = this.db.prepare("SELECT kind FROM story_studio_images WHERE id=?").pluck();
+      if ((proof && lookup.get(proof) !== "proof") || (ref && !lookup.get(ref))) {
+        throw new AppError(409, "STORY_SAMPLE_MISSING", "样图已更新，请重新选择。");
+      }
+      this.db.prepare("DELETE FROM story_studio_images WHERE id NOT IN (?,?)").run(proof, ref);
+      if (!draft) this.db.prepare("DELETE FROM story_calls WHERE owner_id='proof'").run();
       this.references("project", draft?.options);
       return { revision: revision + 1, draft };
     })();
@@ -82,10 +107,18 @@ export class StoryLibrary {
 
   /** 同一份草稿只能开演一次。目录先登记 creating，崩溃后仅清理尚未发行的副本。 */
   publish(revision: number, plan: StoryPlan, options: StoryOptions, now: string): string {
-    if (revision !== this.project().revision) throw revisionConflict();
+    const project = this.project();
+    if (revision !== project.revision) throw revisionConflict();
+    const proof = project.draft?.proof;
+    const chosen = proof?.asCover ? this.studioImage(proof.asset) : null;
+    const style = options.artReference?.asset;
+    const sample = style ? this.studioImage(style) : undefined;
     const id = randomUUID();
     const directory = this.directory(id);
     const { turn, edition } = firstEdition(id, randomUUID(), now, plan, options);
+    // 同一张试画可以同时用作封面与代表图，二者生命周期独立。
+    const cover = chosen ? randomUUID() : null;
+    currentVolume(edition.manuscript.head).cover = cover;
     mkdirSync(this.root, { recursive: true });
     mkdirSync(directory);
     let book: StoryStore | undefined;
@@ -94,7 +127,11 @@ export class StoryLibrary {
         .run(id, JSON.stringify(card(edition.manuscript.head)));
       book = new StoryStore(directory, true);
       book.initialize(edition, turn);
+      if (style && sample) book.setStyleImage(style, sample);
+      if (cover && chosen) book.insertImage({ id: cover, kind: "cover", volume: 1, turnId: turn.id,
+        frame: 0, selected: false, name: "", created: now }, chosen);
       this.db.transaction(() => {
+        this.db.prepare("UPDATE story_calls SET owner_id=?, volume=1 WHERE owner_id='proof'").run(id);
         this.saveProject(revision, null);
         this.sync(edition.manuscript.head);
       })();

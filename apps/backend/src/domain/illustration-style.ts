@@ -14,7 +14,7 @@ const brushes: Record<IllustrationPreset, string> = {
   custom: "", model: "",
 };
 
-export interface IllustrationStyle { preset: IllustrationPreset; detail?: string }
+export interface IllustrationStyle { preset: IllustrationPreset; detail?: string | undefined }
 
 export function brushText(style: IllustrationStyle): string {
   if (style.preset === "model") return "";
@@ -27,4 +27,19 @@ export function storyBrush(style?: IllustrationStyle): string {
 
 export function sameBrush(a?: IllustrationStyle, b?: IllustrationStyle) {
   return (a?.preset ?? "cinematic") === (b?.preset ?? "cinematic") && storyBrush(a) === storyBrush(b);
+}
+
+/** 只允许向明确选择的同一服务和型号附送。切换后需要重新授权。 */
+export function allowsStyleImage(model?: { modelName: string } | null) {
+  return !!model && /^gpt-image-/i.test(model.modelName);
+}
+
+export function activeStyleImage(options: {
+  painter: { resourceId: string; modelName: string } | null;
+  artReference?: { asset: string; painter: { resourceId: string; modelName: string } } | undefined;
+}) {
+  const { painter, artReference } = options;
+  return painter && artReference && allowsStyleImage(painter) &&
+    painter.resourceId === artReference.painter.resourceId && painter.modelName === artReference.painter.modelName
+    ? artReference.asset : undefined;
 }
