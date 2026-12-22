@@ -51,7 +51,7 @@ export class StoryService {
 
   list(): LibraryData {
     const books = this.library.list().map(card => this.painter.status(card.id).painting ? { ...card, painting: true } : card);
-    return { books, project: this.withProofCosts(this.library.project()), models: this.models() };
+    return { books, searches: this.narrator.sources.catalog(), project: this.withProofCosts(this.library.project()), models: this.models() };
   }
   private withProofCosts(project: LibraryData["project"]) {
     const proofCosts = this.calls.costs("proof", 0);
@@ -129,7 +129,7 @@ export class StoryService {
     const turns = readVolume(store, volume);
     const latest = turns.at(-1)!;
     const previousWorld = latest.volume === volume ? store.previous(latest.id)?.head.world : undefined;
-    return { ...head, progress, turns, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
+    return { ...head, sources: store.sources(), progress, turns, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
       costs: this.calls.costs(id, volume), interrupted: store.interrupted(),
       awaitingChoice: !!continuity.awaiting, changes: continuity.updateLog ?? [], ...this.painter.status(id) };
   }

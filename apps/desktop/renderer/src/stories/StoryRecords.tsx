@@ -3,6 +3,7 @@ import { Button, ControlButton, Disclosure, Field, Icon, Input, Select, Textarea
 import { errorText } from '../lib/error-text';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
+import { SourceList } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import type { Reading } from './useReading';
 
@@ -184,6 +185,9 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
         </div></Disclosure>}
       </article> : <p>没有匹配的条目。</p>}
     </div>
+    {!!story.sources?.length && <Disclosure title="创作资料" description={story.sources.length + ' 份'}>
+      <SourceList sources={story.sources} />
+    </Disclosure>}
     <Disclosure title="世界动态与队伍"><div className="story-stack">
       <p>{world.background || '尚无新的消息。'}</p><p>{world.party}</p>
       {world.visual && <p>{world.visual}</p>}

@@ -62,6 +62,13 @@ async function run() {
       const transcript = "document.querySelector('.story-discussion')";
       const notes = "document.querySelector('.story-work-notes .story-notes-body')";
       await wait(`!!${compose}`, '进入共创');
+      await click('创作资料');
+      await click('公开链接', "document.querySelector('[role=dialog] input[type=url]')");
+      await insert('https://station.invalid/');
+      await click('读取网页');
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('沿海站志')", '网页资料已读');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭创作资料');
       await click('创作设置');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔服务')", '创作设置');
       await press('Escape', 27);

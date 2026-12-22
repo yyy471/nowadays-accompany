@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { createFixtureWithModel, updateResourceConfigDirect } from "./conversation-fixture.js";
@@ -25,6 +26,16 @@ const app = createFixtureWithModel({
     yield { type: "completed", stopReason: "stop" };
   },
 }, {
+  storySources: {
+    catalog: () => [], search: async () => [],
+    document: async (url, work) => ({ id: randomUUID(), url, work, title: "沿海站志", content: "候车室的长椅上留有一块铭牌。",
+      images: [{ url: "https://station.invalid/photo", label: "候车室" }], retrieved: new Date().toISOString() }),
+    picture: async () => {
+      const image = await generator.generate({ roleId: "offline", prompt: "候车室", signal: new AbortController().signal,
+        layerMode: "background", outfit: { outfitId: null, name: null, description: null } });
+      return { bytes: image.data, mime: image.mediaType };
+    },
+  },
   storyImageGenerator: async ({ prompt, signal }) => {
     const image = await generator.generate({ roleId: "offline", prompt, signal, layerMode: "background",
       outfit: { outfitId: null, name: null, description: null } });

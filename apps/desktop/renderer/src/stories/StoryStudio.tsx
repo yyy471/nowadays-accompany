@@ -7,6 +7,7 @@ import { newProject, validOptions } from './preferences';
 import { Elapsed, StorySettings } from './StorySettings';
 import { StoryArtStyle } from './StoryArtStyle';
 import { StoryWorkshop } from './StoryWorkshop';
+import { StorySources } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import { PlanRecords } from './Dossier';
 
@@ -104,7 +105,7 @@ export function StoryStudio({ library, back, start }: Props) {
   };
   const valid = canSave(candidate ? { ...draft, plan: candidate } : draft);
   const creating = progress !== undefined;
-  const hasWork = draft.options.artStyle || draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
+  const hasWork = draft.research || draft.options.artStyle || draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
   const error = (cause: unknown) => report(errorText(cause));
   function persist(value: StoryProject | null) {
     window.clearTimeout(timer.current);
@@ -167,7 +168,7 @@ export function StoryStudio({ library, back, start }: Props) {
       if (controller.signal.aborted) return;
       const { options } = current.current;
       const automatic = !options.artStyle || options.artStyle.suggested;
-      patch({ message: '', idea: result.idea, dialogue: [...(submitted.dialogue ?? []), { user, reply: result.reply }],
+      patch({ message: '', idea: result.idea, ...(result.research && { research: result.research }), dialogue: [...(submitted.dialogue ?? []), { user, reply: result.reply }],
         ...(automatic && (result.artStyle || !result.idea) && { options: { ...options, artStyle: result.artStyle } }) });
       await persist(current.current);
     } catch (cause) { if (!controller.signal.aborted) error(cause); }
@@ -180,10 +181,14 @@ export function StoryStudio({ library, back, start }: Props) {
     try {
       await persist(draft);
       if (controller.signal.aborted) return;
-      const result = await stories.propose(draft, agent ? instruction : '', controller.signal, preview);
+      let research = draft.research;
+      const result = await stories.propose(draft, agent ? instruction : '', controller.signal, event => {
+        if (event.research) research = event.research;
+        preview(event);
+      });
       if (controller.signal.aborted) return;
       if (draft.plan) propose(result);
-      else { patch({ plan: result }); await persist(current.current); }
+      else { patch({ plan: result, research }); await persist(current.current); }
       inspect(true);
       instruct('');
     } catch (cause) { if (!controller.signal.aborted) error(cause); }
@@ -230,7 +235,7 @@ export function StoryStudio({ library, back, start }: Props) {
       {hasWork && !creating &&
         <ControlButton className="story-link" disabled={busy || !!pending} onClick={() => leave(true)}>放弃草稿</ControlButton>}
     </header>
-    {!progress && !review ? <StoryWorkshop draft={draft} patch={patch} models={library.models} ready={modelReady && valid}
+    {!progress && !review ? <StoryWorkshop searches={library.searches} draft={draft} patch={patch} models={library.models} ready={modelReady && valid}
       pending={pending} busy={busy} error={problem} send={discuss} stop={() => request.current?.abort()}
       generate={generate} review={() => inspect(true)} />
     : <div className={creating ? 'story-canvas' : 'story-review-frame'} key={creating ? 'progress' : candidate ? 'candidate' : String(review)}>
@@ -272,6 +277,8 @@ export function StoryStudio({ library, back, start }: Props) {
               </Disclosure>}
               <div className="story-row story-wrap">
                 <Button icon="notebook" onClick={() => openRecords(true)}>人物与世界</Button>
+                {!candidate && <StorySources research={draft.research} searches={library.searches}
+                  change={research => patch({ research })} disabled={busy} />}
                 {!candidate && <WorldReviewPanel world={plan.world} disabled={busy || !valid || !modelReady}
                   prepare={async () => { await persist(current.current); return revision.current; }}
                   accept={async (version, changes) => {

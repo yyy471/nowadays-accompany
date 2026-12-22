@@ -65,6 +65,11 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     const image = stories.studioImage(parseBody(storyId, params.asset));
     return { status: 200, body: image.data, contentType: image.media, cacheControl: "private, no-store" };
   });
+  router.add("POST", "/v1/story-project/source", async ({ request, response }) => {
+    const { url, work } = parseBody(z.object({ url: z.string().min(1).max(2048), work: z.string().trim().max(80) }).strict(),
+      await readJsonBody(request));
+    return { status: 200, body: await stories.narrator.sources.document(url, work, lifetime(response)) };
+  });
   router.add("POST", "/v1/story-project/discuss", async ({ request, response }) => {
     const { draft } = parseBody(project, await readJsonBody(request, 4 * 1024 * 1024));
     if (request.headers.accept === "application/x-ndjson") return eventStream(response, async (send, signal) => {

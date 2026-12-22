@@ -67,6 +67,7 @@ import { StoryPainter, type StoryImageGenerator } from "../application/story/pai
 import { generateCloudImage } from "../model/cloud-media.js";
 import { AppError } from "../domain/errors.js";
 import { StoryModels } from "../application/story/model-runner.js";
+import { StorySourceLibrary, type StorySources } from "../application/story/research.js";
 import { StoryNarrator } from "../application/story/narrator.js";
 import { StoryLibrary } from "../storage/story/story-library.js";
 import { StoryCalls } from "../storage/story/story-calls.js";
@@ -96,6 +97,7 @@ export interface BackendAppOptions {
   toolForegroundWaitMs?: number;
   modelPortFactory?: ChatModelPortFactory;
   storyImageGenerator?: StoryImageGenerator;
+  storySources?: StorySources;
   /** 仅宿主显式指定模型和授权角色后才启用现场提取试验。 */
   sceneExtraction?: SceneExtractionOptions;
   /** 高门槛或回退流转在宿主通过后可额外核查一次反证，默认开启。 */
@@ -754,7 +756,9 @@ function assembleBackendApp(
     const { maxInputTokens, maxInputChars, maxOutputTokens } = binding.config;
     return { adapter: modelPortFactory(binding), maxInput: maxInputTokens ?? maxInputChars, maxOutput: maxOutputTokens };
   }, now);
-  const storyNarrator = new StoryNarrator(storyLibrary, storyModels, now);
+  const sources = options.storySources ?? new StorySourceLibrary(appStore, outboundNetwork,
+    id => resourceService.claimModelCall(null, id));
+  const storyNarrator = new StoryNarrator(storyLibrary, storyModels, now, sources);
   const storyPainter = new StoryPainter(storyLibrary, storyCalls, storyModels, options.storyImageGenerator ?? (async task => {
     const { config: service, resourceId, modelName } = bindings.resolveDirector(task.model.resourceId, task.model.modelName);
     if (!["openai-responses", "openai-chat"].includes(service.protocol)) {

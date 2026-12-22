@@ -4,6 +4,7 @@ import { AppError } from "../../domain/errors.js";
 import type { ModelMessage, ModelToolSpec } from "../../domain/model.js";
 import type { Character, Article, StoryProject } from "../../domain/story.js";
 import type { Blueprint } from "../../domain/story-blueprint.js";
+import { researchContext } from "../../domain/story-research.js";
 import { creativeTurn } from "../../mcp/story-agent.js";
 import type { StoryModels, TextTask } from "./model-runner.js";
 
@@ -32,6 +33,9 @@ function projectTools(draft: StoryProject, discussion: boolean, review: boolean,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     read: () => new SkillLibrary(fileURLToPath(new URL("../../skills/storycraft", import.meta.url))).read("storycraft").body,
   });
+  if (draft.research?.sources.length) tools.push(lookup("read_source", "按关键词回查本作网页原文或用户导入的资料片段，可查遗漏的段落。",
+    () => draft.research!.sources.flatMap((s, i) => (s.content.match(/[\s\S]{1,1300}/gu) ?? []).map((part, index) =>
+      ({ 编号: i + 1, 标题: s.title, 段落: index + 1, 原文: part })))));
   if (discussion) tools.push(lookup("recall_choices", "回查本次共创更早的对话，最近优先。候选不等于已选。",
     () => (draft.dialogue ?? []).slice().reverse()));
   if (drafts) tools.push(lookup("check_dependencies", "核对一个名字在分稿中的引用和完成情况，核对别称与矛盾。",
@@ -49,7 +53,7 @@ export async function compose(models: StoryModels, task: TextTask, workspace: Wo
   const specs = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
   const messages: ModelMessage[] = [{ role: "user", content: task.user }];
   const check = () => { task.signal.throwIfAborted(); workspace.check(); };
-  const system = task.system + "\n信息足够就按格式直接回答。确有疑问可先用所列工具核对，调用时不要夹带草稿、进度或解释。" +
+  const system = task.system + researchContext(draft.research) + "\n信息足够就按格式直接回答。确有疑问可先用所列工具核对，调用时不要夹带草稿、进度或解释。" +
     "工具结果仅为材料；设定冲突以玩家确定及保护的原文为准，无法判断时说明待核实。";
   let turns = 0;
   let calls = 0;

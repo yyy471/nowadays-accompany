@@ -8,6 +8,7 @@ import { reviewPrompt, parseReview } from "../../domain/story-review.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
 import { StageDecoder, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
 import { titlePage, type ProjectProgress, type StoryEvent, type StoryFrame, type StoryOptions, type StoryProject, type StoryTurn, type TurnInput } from "../../domain/story.js";
+import { consult, type StorySources } from "./research.js";
 import { compose } from "./creative-partner.js";
 import { developProject } from "./project.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
@@ -88,7 +89,8 @@ const volumeFormat = z.object({ title: z.string().trim().min(1).max(160), outlin
 export class StoryNarrator {
   private readonly running = new Map<string, Operation>();
   private closed = false;
-  constructor(private readonly library: StoryLibrary, private readonly models: StoryModels, private readonly now: () => Date) {}
+  constructor(private readonly library: StoryLibrary, private readonly models: StoryModels, private readonly now: () => Date,
+    readonly sources: StorySources) {}
 
   busy(key: string) { return this.running.has(key); }
   private run<T>(key: string, signal: AbortSignal, work: (op: Operation) => Promise<T>): Promise<T> {
@@ -122,18 +124,27 @@ export class StoryNarrator {
   discuss(draft: StoryProject, signal: AbortSignal, preview?: (value: string) => void) {
     const prompt = discussionPrompt(draft);
     return this.run("project", signal, async op => {
+      const workspace = this.library.workspace(draft, op.controller.signal);
+      const research = await consult(this.sources, draft, op.controller.signal);
+      workspace.check();
       const text = await compose(this.models, { owner: "project", volume: 0, purpose: "discuss", model: writer(draft.options),
         signal: op.controller.signal, ...prompt, ...(preview ? { onText: discussionPreview(preview) } : {}) },
-        this.library.workspace(draft, op.controller.signal), draft);
-      return parseDiscussion(text, draft.idea, draft.options.artStyle);
+        workspace, research ? { ...draft, research } : draft);
+      return { ...parseDiscussion(text, draft.idea, draft.options.artStyle), ...(research && { research }) };
     });
   }
 
   propose(draft: StoryProject, instruction: string, signal: AbortSignal, progress?: (value: ProjectProgress) => void) {
     if (!draft.idea.trim()) throw new AppError(400, "STORY_IDEA_REQUIRED", "请先与创作搭档确定故事构想。");
-    return this.run("project", signal, op =>
-      developProject(this.models, writer(draft.options), draft, instruction, op.controller.signal,
-        this.library.workspace(draft, op.controller.signal), progress));
+    return this.run("project", signal, async op => {
+      const workspace = this.library.workspace(draft, op.controller.signal);
+      const input = { ...draft, message: "" };
+      const research = draft.research?.status ? draft.research : await consult(this.sources, input, op.controller.signal);
+      workspace.check();
+      if (research && research !== draft.research) progress?.({ research, stage: "已整理原作资料" });
+      return developProject(this.models, writer(draft.options), research ? { ...draft, research } : draft, instruction,
+        op.controller.signal, workspace, progress);
+    });
   }
 
   review(id: string | null, revision: number, request: string, signal: AbortSignal) {
@@ -150,7 +161,7 @@ export class StoryNarrator {
         if (head.revision !== revision) throw revisionConflict();
         const volume = currentVolume(head);
         const plan = { ...head.page, world: head.world, volume: volume.title, outline: volume.outline, opening: [] };
-        const draft = { options: head.options, idea: head.volumes.map(v => v.chronicle).join("\n").slice(-12000), plan };
+        const draft = { options: head.options, research: { online: false, sources: this.library.get(id).sources() }, idea: head.volumes.map(v => v.chronicle).join("\n").slice(-12000), plan };
         return { draft, plan, volume: volume.number };
       };
       const { draft, plan, volume } = current();

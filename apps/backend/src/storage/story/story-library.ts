@@ -154,7 +154,7 @@ export class StoryLibrary {
       this.db.prepare(`INSERT INTO story_library VALUES(?, 'creating', ?, (SELECT coalesce(max(recency),0)+1 FROM story_library))`)
         .run(id, JSON.stringify(card(edition.manuscript.head)));
       book = new StoryStore(directory, true);
-      book.initialize(edition, turn);
+      book.initialize(edition, turn, project.draft?.research?.sources);
       if (style && sample) book.setStyleImage(style, sample);
       if (cover && chosen) book.insertImage({ id: cover, kind: "cover", volume: 1, turnId: turn.id,
         frame: 0, selected: false, name: "", created: now }, chosen);

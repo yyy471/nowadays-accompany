@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import path from "node:path";
 import { AppError } from "../../domain/errors.js";
 import { randomUUID } from "node:crypto";
-import type { Artwork, Bookmark, StoryHead, StoryTurn, TurnHeader } from "../../domain/story.js";
+import type { SourceDocument, Artwork, Bookmark, StoryHead, StoryTurn, TurnHeader } from "../../domain/story.js";
 import type { Edition, Manuscript } from "../../domain/story-state.js";
 import { openVersionedDatabase } from "../core/schema-verify.js";
 
@@ -18,6 +18,7 @@ CREATE TABLE artwork(id TEXT PRIMARY KEY, kind TEXT NOT NULL, volume INTEGER NOT
   selected INTEGER NOT NULL, created TEXT NOT NULL, media TEXT NOT NULL, bytes BLOB NOT NULL, display TEXT CHECK(json_valid(display) OR display IS NULL));
 CREATE INDEX artwork_source ON artwork(turn_id,frame);
 `;
+const SOURCES = "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)));";
 const EXECUTION = `
 CREATE TABLE requests(id TEXT PRIMARY KEY, kind TEXT NOT NULL, fingerprint TEXT NOT NULL,
   status TEXT NOT NULL, started TEXT NOT NULL, checkpoint TEXT, error TEXT);
@@ -41,10 +42,12 @@ export class StoryStore {
   private readonly db: Database.Database;
   private readonly execution: Database.Database;
   constructor(directory: string, create: boolean) {
-    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 2, BUSINESS, {
+    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 3, BUSINESS + SOURCES, {
+      2: db => db.exec(SOURCES),
       1: db => db.exec("ALTER TABLE artwork ADD COLUMN display TEXT CHECK(json_valid(display) OR display IS NULL)"),
     },
-      ["book", "turns", "artwork"], [], [
+      ["book", "turns", "artwork", "sources"], [], [
+        { table: "sources", columns: ["id", "body"] },
         { table: "book", columns: ["state", "progress", "revision"] },
         { table: "turns", columns: ["id", "header", "content", "previous"] },
         { table: "artwork", columns: ["id", "turn_id", "bytes", "display"] },
@@ -55,11 +58,16 @@ export class StoryStore {
     } catch (error) { this.db.close(); throw error; }
   }
 
-  initialize(edition: Edition, first: StoryTurn): void {
+  initialize(edition: Edition, first: StoryTurn, sources: SourceDocument[] = []): void {
     this.db.transaction(() => {
       this.db.prepare("INSERT INTO book VALUES(1,1,?,?)").run(JSON.stringify(edition.manuscript), JSON.stringify(edition.progress));
+      for (const doc of sources) this.db.prepare("INSERT INTO sources VALUES(?,?)").run(doc.id, JSON.stringify(doc));
       this.addTurn(first, null);
     })();
+  }
+
+  sources(): SourceDocument[] {
+    return (this.db.prepare("SELECT body FROM sources ORDER BY rowid").pluck().all() as string[]).map(s => JSON.parse(s));
   }
 
   read(): Edition {

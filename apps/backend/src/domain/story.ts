@@ -77,7 +77,20 @@ export const storyPlan = titlePage.extend({
   volume: name, outline: detail, world: storyWorld, opening: z.array(frame).min(1).max(500),
 });
 export type StoryPlan = z.infer<typeof storyPlan>;
+const link = z.url({ protocol: /^https?$/u }).max(2048);
+export const sourceDocument = z.object({
+  id: storyId, title: name, work: z.string().max(100), url: link.optional(),
+  content: z.string().trim().min(1).max(36000), images: z.array(z.object({ url: link, label: short })).max(12),
+  retrieved: z.string().max(60),
+}).strict();
+export type SourceDocument = z.infer<typeof sourceDocument>;
+export const storyResearch = z.object({
+  online: z.boolean(), search: name.optional(), work: z.string().trim().max(80).optional(),
+  sources: z.array(sourceDocument).max(12).refine(rows => new Set(rows.map(row => row.id)).size === rows.length), status: z.string().max(600).optional(),
+}).strict();
+export type StoryResearch = z.infer<typeof storyResearch>;
 export const storyProject = z.object({
+  research: storyResearch.optional(),
   idea: z.string().max(32000), options: storyOptions, plan: storyPlan.nullable(),
   // 旧稿只含 idea。对话和输入框停留在工作区，开演时不写进正文与角色记忆。
   dialogue: z.array(z.object({ user: z.string().trim().min(1).max(32000), reply: z.string().trim().min(1).max(12000) })).optional(),
@@ -85,8 +98,9 @@ export const storyProject = z.object({
   proof: z.object({ asset: storyId, asCover: z.boolean() }).strict().optional(),
 }).strict();
 export type StoryProject = z.infer<typeof storyProject>;
-export interface Discussion { reply: string; idea: string; artStyle?: ArtStyle }
+export interface Discussion { reply: string; idea: string; artStyle?: ArtStyle; research?: StoryResearch }
 export interface ProjectProgress {
+  research?: StoryResearch;
   stage?: string;
   title?: string;
   premise?: string;
@@ -170,6 +184,7 @@ export interface StoryCard extends Pick<TitlePage, "title" | "genre" | "motif"> 
 export interface LibraryData {
   books: StoryCard[];
   project: { revision: number; draft: StoryProject | null; proofCosts?: StoryCosts };
+  searches?: Array<{ resourceId: string; name: string }>;
   models: Array<{ name: string; resourceId: string; modelName: string; protocol: string }>;
 }
 export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "proof" | "scene" | "portrait" | "cover";
@@ -196,6 +211,7 @@ export interface StoryHead {
   retired?: string[];
 }
 export interface StoryDetail extends StoryHead {
+  sources?: SourceDocument[];
   progress: Bookmark;
   previousWorld?: StoryWorld;
   turns: StoryTurn[];

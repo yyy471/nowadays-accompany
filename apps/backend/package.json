@@ -26,6 +26,7 @@
     "better-sqlite3": "12.10.0",
     "cordis": "3.18.1",
     "koffi": "3.3.8",
+    "parse5": "7.3.0",
     "sharp": "0.35.5",
     "socks": "2.8.11",
     "undici": "7.30.2",

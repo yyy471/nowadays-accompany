@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Field, Icon, IconButton, Modal, Textarea } from '../ui';
+import { StorySources } from './StorySources';
 import { StoryArtStyle } from './StoryArtStyle';
 import { Elapsed, StorySettings } from './StorySettings';
 import type { LibraryData, StoryProject } from './story-api';
@@ -8,6 +9,7 @@ import './workshop.css';
 interface WorkshopProps {
   draft: StoryProject;
   models: LibraryData['models'];
+  searches: LibraryData['searches'];
   patch: (value: Partial<StoryProject>) => void;
   pending: { user: string; reply: string } | undefined;
   ready: boolean;
@@ -33,7 +35,7 @@ function Notes({ idea }: { idea: string }) {
   })}</div>;
 }
 
-export function StoryWorkshop({ draft, patch, models, pending, ready, busy, error, send, stop, generate, review }: WorkshopProps) {
+export function StoryWorkshop({ draft, patch, models, searches, pending, ready, busy, error, send, stop, generate, review }: WorkshopProps) {
   const [panel, show] = useState<'notes' | 'edit' | 'settings'>();
   const [edit, write] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
@@ -90,6 +92,7 @@ export function StoryWorkshop({ draft, patch, models, pending, ready, busy, erro
     <div className="story-work-chat">
       <div className="story-work-title">
         <h1>故事共创</h1>
+        <StorySources research={draft.research} searches={searches} change={research => patch({ research })} disabled={disabled} />
         {draft.plan && <Button size="sm" variant="ghost" disabled={disabled} onClick={review}>回到企划</Button>}
         <div className="story-work-compact">
           <IconButton icon="tune" label="打开创作设置" variant="ghost" disabled={disabled} onClick={() => show('settings')} />
@@ -122,6 +125,7 @@ export function StoryWorkshop({ draft, patch, models, pending, ready, busy, erro
       </div>
       <div className="story-work-footer">
         {error && <p role="alert">{error}</p>}
+        {draft.research?.status && !pending && !error && <small role="status">{draft.research.status}</small>}
         {!ready && <div className="story-work-compact"><Button size="sm" onClick={() => show('settings')}>先选择执笔模型</Button></div>}
         <div className="story-work-composer">
           <Textarea aria-label="与创作搭档对话" ref={input} variant="inline" rows={2} disabled={disabled}

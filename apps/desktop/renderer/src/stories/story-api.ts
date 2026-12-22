@@ -1,11 +1,11 @@
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
 } from '../../../../backend/src/domain/story';
 
 export type {
   Article, Artwork, Bookmark, Character, Consequence, LibraryData, PaintInput, StoryCard, StoryDetail, StoryEdit,
-  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput, Supplement, WorldReview,
+  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument, StoryResearch,
 } from '../../../../backend/src/domain/story';
 
 export type PublicPreview = ProjectProgress;
@@ -57,6 +57,8 @@ export const stories = {
     api<LibraryData['project']>(studio + '/proof', { method: 'POST', signal, body: { revision, requestId: crypto.randomUUID() } }),
   reference: (revision: number, data: string, signal: AbortSignal) =>
     api<LibraryData['project']>(studio + '/reference', { method: 'POST', signal, body: { revision, data } }),
+  source: (url: string, work: string, signal: AbortSignal) =>
+    api<SourceDocument>(studio + '/source', { method: 'POST', body: { url, work }, signal }),
   async discuss(draft: StoryProject, signal: AbortSignal, preview: (reply: string) => void) {
     let discussion: Discussion | undefined;
     await stream<DiscussionEvent>(studio + '/discuss', { draft }, signal, event => {
