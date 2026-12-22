@@ -26,6 +26,7 @@ function newVolume(edition: Edition, edit: Extract<StoryEdit, {kind: "finish" | 
   const current = currentVolume(head);
   if (current.chronicle || head.finished) throw new AppError(409, "STORY_VOLUME_CLOSED", "本卷已归入编年史。");
   current.chronicle = edit.chronicle;
+  current.motif = head.page.motif;
   if (edit.kind === "finish") { head.finished = true; return; }
   head.volumes.push({ number: current.number + 1, title: edit.title, outline: edit.outline, chronicle: "", cover: null });
   continuity.dwell = 0;
@@ -167,7 +168,7 @@ export class StoryService {
             art.kind !== "portrait" && !head.retired?.includes(art.id));
           if (edit.asset && !asset) throw new AppError(409, "STORY_COVER_INVALID", "请选择当前卷已公开的有效画面。");
           volume.cover = asset ? store.asCover(asset) : null;
-          if (edit.motif) head.page.motif = edit.motif;
+          if (edit.motif) volume.motif = head.page.motif = edit.motif;
           break;
         }
         case "portrait": {

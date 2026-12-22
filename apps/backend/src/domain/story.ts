@@ -74,6 +74,7 @@ export interface StoryVolume {
   title: string;
   outline: string;
   chronicle: string;
+  motif?: TitlePage["motif"];
   cover: string | null;
 }
 export interface StoryTurn {
@@ -108,6 +109,7 @@ export interface StoryCard extends Pick<TitlePage, "title" | "genre" | "motif"> 
   revision: number;
   cover: string | null;
   needsRepair: boolean;
+  volumeNumber?: number;
   painting?: boolean;
   finished: boolean;
 }

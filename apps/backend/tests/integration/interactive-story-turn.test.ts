@@ -149,4 +149,8 @@ test("历卷原文、编年史和新卷进度分开，拒绝跨卷撤回与未�
   assert.equal(s.detail(book.id).turns[0]!.volume, 2);
   assert.deepEqual(s.history(book.id, 1), book.turns);
   assert.equal(s.thread(book.id).length, 2);
+  const updated = s.edit(book.id, 3, { kind: "cover", asset: null, motif: "tide" });
+  assert.equal(updated.volumes[0]!.motif, "sky");
+  assert.equal(updated.volumes[1]!.motif, "tide");
+  assert.equal(s.list().books[0]!.volumeNumber, 2);
 });

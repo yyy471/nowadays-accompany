@@ -233,7 +233,7 @@ export function StoryStudio({ library, back, start }: Props) {
               <Button onClick={() => propose(undefined)}>保留原稿</Button>
               <Button variant="primary" disabled={!valid} onClick={() => { patch({ plan: candidate }); propose(undefined); }}>采用修订</Button>
             </> : review ? <>
-              <small>{draft.options.painter && draft.options.drawing !== 'manual' && draft.options.imageLimit !== 0
+              <small>{draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
                 ? '开演后会自动绘制封面。' : '可随时调整阅读与绘影。'}</small>
               <Button icon="play" variant="primary" disabled={!modelReady || !valid} busy={busy} onClick={publish}>开始故事</Button>
             </> : <>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Button, ControlButton, DropdownMenu, Field, Icon, Input, Modal, useConfirm } from '../ui';
-import { artCover, covers } from './art';
+import { artCover, covers, fallbackArt, localArt } from './art';
 import { artPath, type Artwork } from './story-api';
 import { slots, type Book, type Shelf } from './story';
 
@@ -174,7 +174,8 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
             chime(784);
             onOpen(b);
           }}>
-          <img className="story-art" draggable={false} src={artCover(b, shelf)} alt="" />
+          <img className="story-art" draggable={false} src={artCover(b, shelf)} alt=""
+            onError={e => fallbackArt(e.currentTarget, localArt(b.motif, b.id, b.volumeNumber))} />
           <span className="story-wash" />
           {selected ? <span className="story-heading">
             <span className="story-genre">{b.genre}</span>
@@ -212,7 +213,7 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
             </ControlButton>)}
             {Object.entries(covers).map(([motif, cover]) => <ControlButton key={motif} className="story-tile"
               onClick={() => update({ cover: motif as Book['motif'] })}>
-              <img src={cover.graphic} alt="" />{cover.label}
+              <img src={localArt(motif as Book['motif'], book.id, book.volumeNumber)} alt="" />{cover.label}
             </ControlButton>)}
           </div>}
         </div>

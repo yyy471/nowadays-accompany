@@ -160,3 +160,12 @@ test("人物仅变动现状时保留旧外貌、身份和关系依据，遗漏�
   assert.equal(third.head.world.people.at(-1)!.present, false);
   assert.equal(third.head.world.people.at(-1)!.evidence, person.evidence);
 });
+
+test("临时发言标签不与已登记离场者重复建档，在场新人物可凭对白补档", () => {
+  const state = start().edition.manuscript;
+  const next = evolve(state, record({ present: ["方竹"], people: [{ name: "船长", identity: "渡船负责人", present: false }] }),
+    [{ speaker: "远处的人", text: "可以走了。" }, { speaker: "方竹", text: "我知道。" }], "", 2);
+  assert.equal(next.head.world.people.some(p => p.name === "远处的人"), false);
+  assert.equal(next.head.world.people.find(p => p.name === "船长")?.present, false);
+  assert.equal(next.head.world.people.find(p => p.name === "方竹")?.present, true);
+});

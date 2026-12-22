@@ -153,9 +153,10 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
     people.set(item.name, { ...candidate, present });
   }
   for (const speaker of appeared) {
-    if (!people.has(speaker)) people.set(speaker, character.parse({
-      name: speaker, bond: "初识", present: patch.present?.includes(speaker) ?? true,
-    }));
+    // 有明确在场名单时，未登记的临时台词标签可能只是同一人的称呼，不能凭它凭空创建第二份档案。
+    if (!people.has(speaker) && (!patch.present || patch.present.includes(speaker))) {
+      people.set(speaker, character.parse({ name: speaker, bond: "初识" }));
+    }
   }
   const lore = new Map(world.lore.map(entry => [entry.title, entry]));
   for (const next of patch.lore) {

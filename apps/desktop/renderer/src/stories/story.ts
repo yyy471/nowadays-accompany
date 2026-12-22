@@ -19,6 +19,7 @@ export interface Book extends Plan {
   id: string;
   artOnly: boolean;
   needsRepair?: boolean;
+  volumeNumber?: number;
   coverUrl?: string;
   picture?: string;
   people?: string[];

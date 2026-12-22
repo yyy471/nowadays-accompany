@@ -11,7 +11,7 @@ export type Anchor = NonNullable<TurnInput['anchor']>;
 
 export function poster(card: StoryCard): Book {
   return {
-    id: card.id, title: card.title, genre: card.genre, motif: card.motif, needsRepair: card.needsRepair,
+    id: card.id, volumeNumber: card.volumeNumber ?? 1, title: card.title, genre: card.genre, motif: card.motif, needsRepair: card.needsRepair,
     coverUrl: card.cover ? artPath(card.id, card.cover) : undefined, artOnly: true, scene: '', volume: '',
     person: '', place: '', fact: '', goal: '', bond: '', premise: '', opening: '', frames: [],
     locked: false, index: 0, end: 0, offset: 0, speed: 1, reveal: true, draft: '', novel: false,
@@ -72,7 +72,7 @@ export function playback(story: StoryDetail, progress: Bookmark, pending?: Pendi
   const people = world.people.map(p => p.name);
   const person = world.people.find(p => p.present);
   return {
-    ...story.page, id: story.id, artOnly: true, frames, people,
+    ...story.page, id: story.id, volumeNumber: volume.number, artOnly: true, frames, people,
     coverUrl: volume.cover ? artPath(story.id, volume.cover) : undefined,
     picture: art && artPath(story.id, art.id),
     terms: [world.place, ...world.lore.map(entry => entry.title)].filter(Boolean),
