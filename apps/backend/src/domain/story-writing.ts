@@ -27,7 +27,7 @@ export function planPrompt(draft: StoryProject, instruction: string) {
     "世界书提供足够日常与行动的基础，包括重要社会规则、代价、地理和生活细节。按题材划分具体可用的条目，覆盖生活来源、往来方式、组织和行动边界等，给具体例子，不要全是名词解释。没有必要把遥远细节全写死。",
     "opening 直接从一个正在发生的场面开演。让一个有意愿的人、一件看得见的事和一个值得追读的变化自然出现，穿插旁白和对白，给主角行动空间。不要罗列背景。所有现状、地点、summary 和 focus 均以开篇最后一刻为准，明确什么已经做完、什么尚待决定。主角台词的 speaker 一律用我，别把主角放入配角列表。卷名直接用标题，不带第几卷。",
     "修订时只改受影响内容，保留用户锁住的条目和其他好内容。people 与 lore 只返回新增或修改的完整档案，未调整请填空数组，其他字段均返回完整内容。motif 只表示无图封面的图形意象，tide 为灯塔、sky 为列车、eclipse 为星轨、court 为庭院。优先选符合地点与年代的意象，不确定时用 eclipse。",
-    '只输出一个 JSON 对象，禁止 Markdown。严格照下面的字段名、对象层级和数组结构填写。motif 只能取英文 tide、sky、eclipse、court，present 为布尔值，facts 留空数组。其他文本使用中文字符串，旁白 speaker 填空字符串，不用 null。',
+    '只输出一个 JSON 对象，禁止 Markdown。严格照下面的字段名、对象层级和数组结构填写。motif 只能取英文 tide、sky、eclipse、court，present 为布尔值，facts 留空数组，原有永久变化由系统保留，所有改写都须与其一致，只有玩家能在企划中修正。其他文本使用中文字符串，旁白 speaker 填空字符串，不用 null。',
     '{"title":"片名","genre":"简短题材","motif":"tide","premise":"简介","protagonist":"主角","volume":"首卷名","outline":"当前规划","world":{"clock":"故事时间","place":"当前地点","visual":"美术连续性，主角形象、重要器物的颜色和形制、地点辨识特征","focus":"眼下想做的事","party":"同伴、资源与势力","background":"已公开的世界动态","summary":"开场摘要","people":[{"name":"称呼","identity":"身份","appearance":"视觉特征、衣着与常用物品","nature":"性格、矛盾和语气","condition":"现状","bond":"与主角关系","evidence":"已知共同经历","present":true}],"lore":[{"title":"标题","category":"分类","text":"基础规则和例子"}],"facts":[]},"opening":[{"speaker":"","text":"旁白或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
   return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 本次要求: instruction || "请直接完成初版企划。" }) };
@@ -130,6 +130,7 @@ export function parsePlan(text: string, draft: StoryProject) {
   }
   const cast = new Map(draft.plan?.world.people.map(p => [p.name, p]));
   for (const p of plan.world.people) if (!cast.get(p.name)?.locked) cast.set(p.name, { ...p, locked: false });
+  plan.world.facts = draft.plan?.world.facts ?? [];
   plan.world.lore = [...lore.values()];
   plan.world.people = [...cast.values()];
   return storyPlan.parse(plan);

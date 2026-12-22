@@ -106,7 +106,7 @@ async function run() {
       await wait("!document.querySelector('[role=dialog]')", '收起作品画风');
       await click('编辑故事构想');
       await click('修改构想', "document.querySelector('[role=dialog] textarea')");
-      await insert('慢节奏');
+      await insert('慢节奏\n【既成事实】旧栈桥：在风暴中彻底坍塌。\n');
       await click('保存构想');
       await wait(`${notes}?.innerText.includes('慢节奏')`, '修改已显示');
       await click('返回选书');
@@ -120,6 +120,16 @@ async function run() {
       await wait(`(${button('确认并生成企划')})?.getBoundingClientRect().bottom <= innerHeight`, '窄窗确认按钮未被裁切');
       await click('确认并生成企划');
       await wait("document.querySelector('.story-sheet')?.innerText.includes('2 位人物')", '完成世界书与人物分稿');
+      const factEditor = "[...document.querySelectorAll('.story-review .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('开篇已发生的永久变化'))";
+      await click('检查开篇事实', factEditor);
+      await wait("document.querySelector('.story-review .story-frame-editor textarea')?.value==='在风暴中彻底坍塌。'", '只抄入已确认的开场事实');
+      await click('添加永久变化');
+      await wait("document.querySelector('.story-review [role=alert]')?.innerText.includes('永久变化')", '未填完时不能误存');
+      await click('移除永久变化 2');
+      await click('补充事实', "document.querySelector('.story-review .story-frame-editor textarea')");
+      await press('End', 35);
+      await insert('仅存石墩。');
+      await click('收起开篇事实', factEditor);
       await size(1280, 800);
       await click('视觉资料');
       const targetMenu = "[...document.querySelectorAll('[role=dialog] select')].find(s => s.options[0]?.text === '主角')";
@@ -178,6 +188,8 @@ async function run() {
       await end();
       await click('世界书');
       await wait("document.querySelector('.story-record-image img[alt=车票当前参考]')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
+      await click('查看永久变化', "[...document.querySelectorAll('[role=dialog] .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('已发生的永久变化'))");
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('在风暴中彻底坍塌。仅存石墩。')", '开演后仍有修正过的事实');
       await click('生活分类', "[...document.querySelectorAll('.story-categories button')].find(b=>b.innerText.includes('生活'))");
       await wait("document.querySelector('.story-file h2')?.innerText.includes('沿途住宿')", '按分类查看世界书');
       await press('Escape', 27);

@@ -47,6 +47,23 @@ function Review({ plan, update }: { plan: StoryPlan; update: (change: Partial<St
         </Select></Field>
       </div>
     </Disclosure>
+    <Disclosure title="开篇已发生的永久变化" description={world.facts.length ? world.facts.length + ' 条 · 用于后文和绘影' : '按需补充'}>
+      <div className="story-stack">
+        <small>只记已经发生且长期生效的变化。修改后请核对已有的人物档案、正文和试画。</small>
+        {world.facts.map((fact, i) => <div className="story-stack story-frame-editor" key={i}>
+          <div className="story-row">
+            <Field label={'人物或事物 ' + (i + 1)}><Input value={fact.subject} maxLength={160}
+              onChange={e => changeWorld({ facts: world.facts.map((f, j) => i === j ? { ...f, subject: e.target.value } : f) })} /></Field>
+            <Button size="sm" variant="ghost" aria-label={'移除永久变化 ' + (i + 1)}
+              onClick={() => changeWorld({ facts: world.facts.filter((_, j) => i !== j) })}>移除</Button>
+          </div>
+          <Field label={'变化与限制 ' + (i + 1)}><Textarea rows={2} value={fact.detail} maxLength={1800}
+            onChange={e => changeWorld({ facts: world.facts.map((f, j) => i === j ? { ...f, detail: e.target.value } : f) })} /></Field>
+        </div>)}
+        <Button size="sm" icon="plus" disabled={world.facts.length >= 1000}
+          onClick={() => changeWorld({ facts: [...world.facts, { subject: '', detail: '' }] })}>添加永久变化</Button>
+      </div>
+    </Disclosure>
     <Disclosure title="开篇正文" description={plan.opening[0]?.text.slice(0, 36)}>
       <div className="story-stack">
         {plan.opening.map((frame, i) => <div className="story-stack story-frame-editor" key={i}>
@@ -71,6 +88,7 @@ function difference(a: StoryPlan, b: StoryPlan) {
     ['主角', a.protagonist, b.protagonist], ['人物', a.world.people, b.world.people], ['世界书', a.world.lore, b.world.lore],
     ['开篇现场', [a.world.place, a.world.clock, a.world.party, a.world.focus, a.world.background],
       [b.world.place, b.world.clock, b.world.party, b.world.focus, b.world.background]],
+    ['永久变化', a.world.facts, b.world.facts],
     ['首卷规划', [a.volume, a.outline], [b.volume, b.outline]], ['开篇正文', a.opening, b.opening],
   ].filter(([, left, right]) => JSON.stringify(left) !== JSON.stringify(right)).map(([name]) => name).join('、');
 }
@@ -78,7 +96,8 @@ function difference(a: StoryPlan, b: StoryPlan) {
 function canSave(draft: StoryProject) {
   const p = draft.plan;
   return [draft.options.writer, draft.options.director, draft.options.painter].every(m => !m || m.modelName.trim()) &&
-    (!p || !!(p.title.trim() && p.genre.trim() && p.volume.trim() && p.protagonist.trim() && p.opening.every(f => f.text.trim())));
+    (!p || !!(p.title.trim() && p.genre.trim() && p.volume.trim() && p.protagonist.trim() &&
+      p.world.facts.every(f => f.subject.trim() && f.detail.trim()) && p.opening.every(f => f.text.trim())));
 }
 
 export function StoryStudio({ library, back, start }: Props) {
@@ -323,7 +342,8 @@ export function StoryStudio({ library, back, start }: Props) {
                 } }} />}
               {!candidate && <StorySettings models={library.models} options={draft.options} change={options => patch({ options })} />}
               {problem && <p role="alert">{problem}</p>}
-              {!valid && <p role="alert">请补全型号、片名、题材、主角、卷名和分镜正文再保存。</p>}
+              {!valid && <p role="alert">{plan.world.facts.some(f => !f.subject.trim() || !f.detail.trim())
+                ? '请补全或移除空白的永久变化。' : '请补全型号、片名、题材、主角、卷名和分镜正文再保存。'}</p>}
             </div>
             <div className="story-commit story-stack">
               {candidate ? <>

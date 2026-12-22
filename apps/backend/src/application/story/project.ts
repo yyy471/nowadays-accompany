@@ -1,7 +1,7 @@
 import { AppError } from "../../domain/errors.js";
 import { assemblePlan, blueprintPrompt, expansionPrompt, openingPrompt, parseBlueprint, projectCheckpoint, readEntries,
   type Blueprint } from "../../domain/story-blueprint.js";
-import { enrichWorld, parseReview, reviewPrompt } from "../../domain/story-review.js";
+import { alignDraft, enrichWorld, parseReview, reviewPrompt } from "../../domain/story-review.js";
 import { parsePlan, planPrompt, previewPlan } from "../../domain/story-writing.js";
 import { storyWorld, titlePage, type Character, type Article, type StoryProject, type ProjectProgress, type StoryModel, type WorldReview } from "../../domain/story.js";
 import { compose, type Workspace } from "./creative-partner.js";
@@ -42,7 +42,7 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   const outline = async (repair: boolean) => {
     preview({ stage: repair ? "正在补足目录" : "正在构思世界与群像" });
     return parseBlueprint(await compose(models, { ...context, purpose: "plan", ...blueprintPrompt(draft, repair),
-      onText: previewPlan(preview) }, workspace, draft));
+      onText: previewPlan(preview) }, workspace, draft), draft.idea);
   };
   const saved = projectCheckpoint.safeParse(workspace.resume()).data;
   const seed = saved?.seed ?? await outline(false).catch(error => {
@@ -124,13 +124,26 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   // 依目录顺序组装，避免网络完成顺序影响档案和模型输入。
   const articles = [...new Set([...seed.topics.map(t => t.title), ...lore.keys()])].map(n => lore.get(n)!);
   const cast = [...new Set([...seed.cast.map(p => p.name), ...people.keys()])].map(n => people.get(n)!);
-  const records = storyWorld.parse({ people: cast, lore: articles });
-  if (!review && seed.scope !== "small") {
+  let records = storyWorld.parse({ people: cast, lore: articles, facts: seed.initialFacts });
+  const align = !draft.plan && records.facts.length > 0;
+  if (!review && (seed.scope !== "small" || align)) {
     preview({ stage: "正在核对世界规则与人物关系" });
-    const audit = reviewPrompt(titlePage.parse(seed), records, draft.idea + "\n" + seed.outline, "");
+    const audit = reviewPrompt(titlePage.parse(seed), records, draft.idea + "\n" + seed.outline,
+      seed.scope === "small" ? "只校对永久变化，勿扩充小规模作品的设定和人物。" : "", align);
     const result = await compose(models, { ...context, purpose: "world", ...audit }, workspace, draft, { drafts });
-    try { review = parseReview(result, records); }
-    catch (error) {
+    try {
+      review = parseReview(result, records);
+      if (seed.scope === "small") review = { findings: review.findings, people: [], lore: [] };
+      if (align) {
+        const before = records.people;
+        records = alignDraft(result, records);
+        const revised = records.people.filter((p, i) => p !== before[i]);
+        if (revised.length) {
+          for (const p of revised) people.set(p.name, p);
+          review.findings = ["已按开篇事实校正分稿，建议核对" + revised.map(p => p.name).join("、").slice(0, 300) + "的档案。", ...review.findings].slice(0, 12);
+        }
+      }
+    } catch (error) {
       if (!(error instanceof AppError) || !["STORY_FORMAT", "STORY_REVIEW_FORMAT"].includes(error.code)) throw error;
       review = { findings: ["自动审读的回包不完整，已保留分稿。可在人物与世界中重新检查。"], people: [], lore: [] };
     }

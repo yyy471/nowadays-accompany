@@ -2,11 +2,12 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { prepareFirstPlan } from "../../src/domain/story.js";
+import { alignDraft, reviewPrompt } from "../../src/domain/story-review.js";
 import { imageBrief } from "../../src/domain/story-art.js";
-import { parseBlueprint, assemblePlan } from "../../src/domain/story-blueprint.js";
+import { parseBlueprint, assemblePlan, initialFacts, expansionPrompt, openingPrompt, projectCheckpoint } from "../../src/domain/story-blueprint.js";
 import { turnPrompt } from "../../src/domain/story-continuity.js";
 import { firstEdition } from "../../src/domain/story-state.js";
-import { jsonObject, modelFields } from "../../src/domain/story-writing.js";
+import { jsonObject, modelFields, parsePlan } from "../../src/domain/story-writing.js";
 
 test("仅修正回包字符串中的控制字符和容器末尾标点，保留正文、转义和结构边界", () => {
   const sentence = '她说 "等一等"。字面量 ,} 、,] 和 \\n 不动。\n第二行\t第三列\r\n';
@@ -60,4 +61,57 @@ test("本地提示词用当前外形区分主角与同伴，不附往事，空�
   const environment = imageBrief(head, turn, { ...input, kind: "scene" }, [],
     { display: { kind: "environment" }, composition: "站台上的白色长椅" }, true);
   assert.doesNotMatch(environment, /秦青|阿黎|义肢|红色旅行夹克/);
+});
+
+test("永久变化只抄入确认过的专行，存档恢复、审校、改稿、开演与绘影均保留玩家原文", () => {
+  const draft = demoProject();
+  const fact = { subject: "秦青", detail: "失去左手，左腕使用义钩。" };
+  const original = "【既成事实】" + fact.subject + "：" + fact.detail;
+  const rumor = { subject: "秦青", detail: "左臂受伤。" };
+  const idea = ["将来可能改道。", "【主角】秦青：可能暂留。", "【既成事实】遗漏主体", original, original].join("\n");
+  assert.deepEqual(initialFacts(idea), [fact]);
+  const text = JSON.stringify({ ...draft.plan, scope: "small", initialFacts: [rumor],
+    topics: [1, 2, 3].map(i => ({ category: "分类" + i, title: "事项" + i, rule: "沿用" })),
+    cast: [], outline: "海滨旅行" });
+  assert.equal(parseBlueprint(text).initialFacts, undefined);
+  const checkpoint = projectCheckpoint.parse({ version: 1, seed: parseBlueprint(text, idea), lore: [], people: [] });
+  const { seed } = checkpoint;
+  assert.deepEqual(seed.initialFacts, [fact]);
+  assert.ok(expansionPrompt(draft, seed, "cast", ["秦青"], false).user.includes(fact.detail));
+  assert.ok(openingPrompt(draft, seed, [], []).user.includes(fact.detail));
+  const plan = assemblePlan(JSON.stringify({ world: { place: "海边", facts: [rumor] }, present: [], opening: ["风起。"] }), seed, [], []);
+  assert.deepEqual(plan.world.facts, [fact]);
+  const changed = { ...draft, plan };
+  const reply = JSON.stringify({ ...plan, world: { ...plan.world, facts: [rumor] } });
+  assert.deepEqual(parsePlan(reply, changed).world.facts, [fact]);
+  const { turn, edition } = firstEdition("test", "turn", "", plan, draft.options);
+  const head = edition.manuscript.head;
+  assert.ok(turnPrompt(edition.manuscript, [], [], "", "").user.includes(fact.detail));
+  const input = { kind: "cover" as const, name: "", frame: 0, turnId: turn.id, requestId: "test", direction: "", revision: 1 };
+  assert.ok(imageBrief(head, turn, input).includes(fact.detail));
+  changed.plan.world.facts = [];
+  assert.deepEqual(parsePlan(reply, changed).world.facts, []);
+});
+
+test("开篇审读只允许对齐永久事实所涉人物的唯一原句，禁止改名、越界、改锁定项", () => {
+  const { world, ...page } = demoProject().plan!;
+  const p = world.people[0]!;
+  p.name = "林青";
+  p.locked = false;
+  p.identity = "原来负责航运。左翼折断。现在负责领航。";
+  p.appearance = "白羽，左翼缺失，白羽。";
+  world.facts = [{ subject: "林青", detail: "左翼外侧有旧伤。" }];
+  world.people.push({ ...p, name: "飞白" });
+  assert.match(reviewPrompt(page, world, "", "", true).system, /corrections/);
+  assert.doesNotMatch(reviewPrompt(page, world, "", "").system, /corrections/);
+  const correction = { name: p.name, field: "identity", before: "左翼折断。", after: "左翼外侧有旧伤。" };
+  const response = JSON.stringify({ corrections: [correction, { ...correction, field: "name", before: p.name },
+    { ...correction, name: "飞白" }, { ...correction, field: "appearance", before: "白羽" },
+    { ...correction, field: "appearance", before: "左翼缺失", after: "左翼有旧伤" }] });
+  const corrected = alignDraft(response, world);
+  assert.deepEqual(corrected.people[0], { ...p, identity: "原来负责航运。左翼外侧有旧伤。现在负责领航。", appearance: "白羽，左翼有旧伤，白羽。" });
+  assert.equal(corrected.people[1], world.people[1]);
+  assert.equal(p.identity, "原来负责航运。左翼折断。现在负责领航。");
+  p.locked = true;
+  assert.deepEqual(alignDraft(response, world), world);
 });
