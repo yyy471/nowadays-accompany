@@ -2318,6 +2318,12 @@ Nowadays 管理独立创作工作区、模型接入、权限与计量、草稿�
 
 画面导演根据镜头事实、入镜人物、造型、主画风和参考图用途组织提示词。文生图与有图参考共享同一份画面要求。用户指定新版联调须同时覆盖本机 WSL ComfyUI 的 MOSS 文生图工作流和已配置的 GPT Image 2.6。测试型号与工作流不写死在业务中。见[画风与提示词](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#提示词与画风兼容)及[双模型对照验收](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#双模型对照验收)。
 
+### DL-326 参考图最佳画质对照与两种模式的绘影优化
+
+补充 DL-325。保留本机 MOSS 与 GPT Image 2.6 的同条件文生图对照。另用 GPT Image 2.6 在可用的最高画质档实际携带合适的参考图生成，同镜头增加同档无图输入作为对照。保留成图、实际使用的参考图用途、等待时间和可核实费用，人工比较人物、画风、镜头与事实一致性。仅凭请求成功或纯文字样张不能通过该项。见[双模型对照验收](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#双模型对照验收)。
+
+画面生成时机与旧图沿用同时覆盖互动故事和陪伴模式。具体策略见[待确认方案](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#画面生成时机与旧图沿用)，仍保留两种模式各自的演出方式。
+
 ## 确认与变更记录
 
 [确认时间、修订缘由与原始参考](./archive/07-documentation/decision-history.md)
