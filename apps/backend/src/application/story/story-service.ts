@@ -1,38 +1,21 @@
 import { AppError } from "../../domain/errors.js";
-import { currentVolume, type Edition, type Manuscript } from "../../domain/story-state.js";
+import { currentVolume, type Edition } from "../../domain/story-state.js";
+import { replace, restoreBefore } from "../../domain/story-continuity.js";
+import type { StoryNarrator } from "./narrator.js";
+import type { StoryEvent, TurnInput } from "../../domain/story.js";
 import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StoryTurn } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
 import type { StoryStore } from "../../storage/story/story-store.js";
 
-function replace<T>(values: T[], key: (v: T) => string, next: T) {
-  const i = values.findIndex(value => key(value) === key(next));
-  if (i === -1) values.push(next);
-  else values[i] = next;
-}
+const busy = () => new AppError(409, "STORY_BUSY", "请等待本次书写结束，或先停止生成。");
 
 function lastPosition(book: StoryStore, progress: Bookmark): Bookmark {
   const turn = book.latest();
   return { ...progress, turnId: turn.id, frame: turn.frames.length - 1, offset: 0 };
 }
 
-/** 撤回只处理剧情事实，当前设置、锁住的设定和手工纠正另行保留。 */
-export function restoreBefore(current: Manuscript, previous: Manuscript): Manuscript {
-  const { world } = previous.head;
-  const { head } = current;
-  for (const item of head.world.lore.filter(v => v.locked)) replace(world.lore, v => v.title, item);
-  for (const person of head.world.people.filter(v => v.locked)) replace(world.people, p => p.name, person);
-  for (const change of current.continuity.corrections ?? []) {
-    world.facts = world.facts.filter(f => f.subject !== change.subject);
-    if (change.detail) world.facts.push(change);
-  }
-  return {
-    head: { ...head, world, validFrom: Math.min(head.validFrom, previous.head.validFrom) },
-    continuity: { ...previous.continuity, corrections: current.continuity.corrections ?? [] },
-  };
-}
-
-export function readVolume(store: StoryStore, number: number): StoryTurn[] {
+function readVolume(store: StoryStore, number: number): StoryTurn[] {
   const rows = store.turns(number);
   return rows.length ? rows : [store.latest()];
 }
@@ -54,6 +37,7 @@ export class StoryService {
   constructor(
     private readonly library: StoryLibrary,
     private readonly calls: StoryCalls,
+    readonly narrator: StoryNarrator,
     private readonly models: () => LibraryData["models"],
     private readonly now: () => Date,
   ) {}
@@ -61,7 +45,17 @@ export class StoryService {
   list(): LibraryData { return { books: this.library.list(), project: this.library.project(), models: this.models() }; }
   project(revision: number, draft: StoryProject | null) { return this.library.saveProject(revision, draft); }
 
+  async turn(id: string, request: TurnInput, emit: (event: StoryEvent) => void, signal: AbortSignal) {
+    await this.narrator.turn(id, request, emit, signal);
+    emit({ type: "published", story: this.detail(id) });
+  }
+  async stop(id: string, requestId: string, keep?: TurnInput["anchor"]) {
+    await this.narrator.stop(id, requestId, keep);
+    return this.detail(id);
+  }
+
   publish(revision: number): StoryDetail {
+    if (this.narrator.busy("project")) throw busy();
     const { draft } = this.library.project();
     if (!draft?.plan) throw new AppError(409, "STORY_PLAN_REQUIRED", "请先审阅并保存开篇企划。");
     const id = this.library.publish(revision, draft.plan, draft.options, this.now().toISOString());
@@ -105,6 +99,7 @@ export class StoryService {
   }
 
   edit(id: string, revision: number, edit: StoryEdit): StoryDetail {
+    if (this.narrator.busy(id)) throw busy();
     const store = this.library.get(id);
     store.mutate(revision, edition => {
       const { head, continuity } = edition.manuscript;
@@ -113,10 +108,15 @@ export class StoryService {
       switch (edit.kind) {
         case "rename": head.page.title = edit.title; break;
         case "settings": head.options = edit.options; break;
-        case "person":
-          replace(world.people, p => p.name, edit.person);
-          head.validFrom = store.latest().sequence;
+        case "person": {
+          const old = world.people.find(p => p.name === edit.person.name);
+          const changed = !old || JSON.stringify({ ...old, locked: false }) !== JSON.stringify({ ...edit.person, locked: false });
+          replace(world.people, p => p.name, { ...edit.person, locked: changed || edit.person.locked });
+          if (old && (old.appearance !== edit.person.appearance || old.condition !== edit.person.condition)) {
+            head.validFrom = store.latest().sequence;
+          }
           break;
+        }
         case "lore": {
           const old = world.lore.find(a => a.title === edit.article.title);
           const changed = old?.text !== edit.article.text || old.category !== edit.article.category;
@@ -155,7 +155,14 @@ export class StoryService {
           newVolume(edition, edit);
           edition.progress = lastPosition(store, edition.progress);
           break;
-        case "resume": head.finished = false; volume.chronicle = ""; break;
+        case "resume":
+          if (!head.finished || !volume.chronicle) throw new AppError(409, "STORY_NOT_FINISHED", "请先完结本部故事。");
+          head.finished = false;
+          head.volumes.push({ number: volume.number + 1, title: "续篇", outline: "沿着上卷结局继续。", chronicle: "", cover: null });
+          continuity.dwell = continuity.handback = 0;
+          continuity.visits = [];
+          edition.progress = lastPosition(store, edition.progress);
+          break;
         case "undo": this.undo(store, edition); break;
       }
     });
@@ -163,7 +170,10 @@ export class StoryService {
     return this.detail(id);
   }
 
-  remove(id: string, revision: number) { this.library.remove(id, revision); }
+  remove(id: string, revision: number) {
+    if (this.narrator.busy(id)) throw busy();
+    this.library.remove(id, revision);
+  }
   recover() { this.library.recover(); }
-  async close(): Promise<void> { this.library.close(); }
+  async close(): Promise<void> { await this.narrator.close(); this.library.close(); }
 }

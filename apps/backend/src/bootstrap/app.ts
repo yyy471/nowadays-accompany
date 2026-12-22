@@ -63,6 +63,8 @@ import {
 } from "../application/media/scene-image-service.js";
 import { createHttpServer } from "../http/server.js";
 import type { ApiServices } from "../http/api-services.js";
+import { StoryModels } from "../application/story/model-runner.js";
+import { StoryNarrator } from "../application/story/narrator.js";
 import { StoryLibrary } from "../storage/story/story-library.js";
 import { StoryCalls } from "../storage/story/story-calls.js";
 import { StoryService } from "../application/story/story-service.js";
@@ -743,7 +745,13 @@ function assembleBackendApp(
   stopRoomRole=id=>rooms.stopRole(id);
   const storyLibrary = new StoryLibrary(appStore.db, config.dataRoot);
   const storyCalls = new StoryCalls(appStore.db);
-  const stories = new StoryService(storyLibrary, storyCalls, () =>
+  const storyModels = new StoryModels(storyCalls, id => resourceService.claimModelCall(null, id), model => {
+    const binding = bindings.resolveDirector(model.resourceId, model.modelName);
+    const { maxInputTokens, maxInputChars, maxOutputTokens } = binding.config;
+    return { adapter: modelPortFactory(binding), maxInput: maxInputTokens ?? maxInputChars, maxOutput: maxOutputTokens };
+  }, now);
+  const storyNarrator = new StoryNarrator(storyLibrary, storyModels, now);
+  const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, () =>
     appStore.listResources("model").filter(r => r.enabled).map(r => ({
       resourceId: r.resourceId, name: r.name,
       protocol: String(r.config.protocol ?? ""), modelName: String(r.config.modelName ?? ""),

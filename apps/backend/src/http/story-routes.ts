@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { bookmark, revision, storyEdit, storyId, storyProject } from "../domain/story.js";
+import { bookmark, revision, storyEdit, storyId, storyProject, turnInput } from "../domain/story.js";
+import { storyFailure } from "../application/story/model-runner.js";
+import type { ServerResponse } from "node:http";
 import type { ApiServices } from "./api-services.js";
 import type { Router } from "./router.js";
 import { readJsonBody } from "./body.js";
@@ -7,6 +9,35 @@ import { parseBody } from "./validation.js";
 
 const saveProject = z.object({ revision, draft: storyProject.nullable() }).strict();
 const publish = z.object({ revision }).strict();
+const propose = z.object({ draft: storyProject, instruction: z.string().trim().max(6000).default("") }).strict();
+const stop = z.object({ requestId: storyId, keep: bookmark.pick({ turnId: true, frame: true, offset: true }).optional() }).strict();
+const assist = z.object({ revision, purpose: z.enum(["ideas", "chronicle"]) }).strict();
+
+function lifetime(response: ServerResponse) {
+  const abort = new AbortController();
+  response.once("close", () => { if (!response.writableEnded) abort.abort(); });
+  return abort.signal;
+}
+async function eventStream(response: ServerResponse, work: (send: (value: unknown) => void, signal: AbortSignal) => Promise<void>) {
+  const signal = lifetime(response);
+  const send = (value: unknown) => {
+    if (response.destroyed || response.writableEnded) return;
+    if (!response.headersSent) response.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    });
+    response.write(JSON.stringify(value) + "\n");
+  };
+  try {
+    await work(send, signal);
+  } catch (error) {
+    const failure = storyFailure(error);
+    if (!response.headersSent) throw failure;
+    send({ type: "error", code: failure.code, message: failure.message });
+  }
+  response.end();
+  return undefined;
+}
+
 const change = z.object({ revision, edit: storyEdit }).strict();
 const progress = z.object({ revision, mark: bookmark }).strict();
 const remove = z.object({ revision, confirm: z.literal(true) }).strict();
@@ -17,6 +48,27 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
   router.add("PUT", "/v1/story-project", async ({ request }) => {
     const data = parseBody(saveProject, await readJsonBody(request, 4 * 1024 * 1024));
     return { status: 200, body: stories.project(data.revision, data.draft) };
+  });
+  router.add("POST", "/v1/story-project/propose", async ({ request, response }) => {
+    const data = parseBody(propose, await readJsonBody(request, 4 * 1024 * 1024));
+    if (request.headers.accept === "application/x-ndjson") return eventStream(response, async (send, signal) => {
+      const plan = await stories.narrator.propose(data.draft, data.instruction, signal, preview => send({ type: "preview", preview }));
+      send({ type: "plan", plan });
+    });
+    return { status: 200, body: await stories.narrator.propose(data.draft, data.instruction, lifetime(response)) };
+  });
+  router.add("POST", "/v1/stories/:id/assist", async ({ request, response, params }) => {
+    const data = parseBody(assist, await readJsonBody(request));
+    return { status: 200, body: await stories.narrator.assist(id(params), data.purpose, data.revision, lifetime(response)) };
+  });
+  router.add("POST", "/v1/stories/:id/turns", async ({ request, response, params }) => {
+    const story = id(params);
+    const data = parseBody(turnInput, await readJsonBody(request));
+    return eventStream(response, (send, signal) => stories.turn(story, data, send, signal));
+  });
+  router.add("POST", "/v1/stories/:id/stop", async ({ request, params }) => {
+    const data = parseBody(stop, await readJsonBody(request));
+    return { status: 200, body: await stories.stop(id(params), data.requestId, data.keep) };
   });
   router.add("POST", "/v1/stories", async ({ request }) => {
     const data = parseBody(publish, await readJsonBody(request));

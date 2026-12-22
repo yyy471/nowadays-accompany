@@ -6,6 +6,10 @@ export interface Continuity {
   memory: string;
   dwell: number;
   handback: number;
+  awaiting?: boolean;
+  unsettled?: boolean;
+  drift?: string[];
+  updateLog?: Array<{ seq: number; label: string; previous: string; next: string }>;
   visits: string[];
   corrections?: Array<{ subject: string; detail: string }>;
 }

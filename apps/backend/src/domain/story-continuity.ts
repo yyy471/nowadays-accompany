@@ -1,0 +1,197 @@
+import { AppError } from "./errors.js";
+import { character, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
+import { currentVolume, type Manuscript } from "./story-state.js";
+import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
+
+export function replace<T>(values: T[], key: (v: T) => string, next: T) {
+  const i = values.findIndex(value => key(value) === key(next));
+  if (i === -1) values.push(next);
+  else values[i] = next;
+}
+
+/** 撤回只处理剧情事实，当前设置、锁住的设定和手工纠正另行保留。 */
+export function restoreBefore(current: Manuscript, previous: Manuscript): Manuscript {
+  const { world } = previous.head;
+  const { head } = current;
+  for (const item of head.world.lore.filter(v => v.locked)) replace(world.lore, v => v.title, item);
+  for (const person of head.world.people.filter(v => v.locked)) replace(world.people, p => p.name, person);
+  for (const change of current.continuity.corrections ?? []) {
+    world.facts = world.facts.filter(f => f.subject !== change.subject);
+    if (change.detail) world.facts.push(change);
+  }
+  return {
+    head: { ...head, world, validFrom: Math.min(head.validFrom, previous.head.validFrom) },
+    continuity: { ...previous.continuity, corrections: current.continuity.corrections ?? [] },
+  };
+}
+
+/** 只对检索材料做预算裁切。锁定项、已确认正史和永久变化永远单独保留。 */
+function within<T>(items: T[], limit: number): T[] {
+  const result: T[] = [];
+  for (const item of items) {
+    const size = JSON.stringify(item).length;
+    if (size <= limit) { limit -= size; result.push(item); }
+  }
+  return result;
+}
+
+export function activeLore(lore: Article[], query: string, budget = 6500): Article[] {
+  const fixed = lore.filter(a => a.locked);
+  const rest = lore.filter(a => !a.locked);
+  const direct = within(rest.filter(a => query.includes(a.title)), Math.ceil(budget * 0.6));
+  const neighbors = new Set<Article>();
+  let layer = direct;
+  for (let i = 0; i < 2 && layer.length; i++) {
+    const next: Article[] = [];
+    for (const source of layer) {
+      for (const linked of rest.filter(a => !direct.includes(a) && !neighbors.has(a) && source.text.includes(a.title)).slice(0, 2)) {
+        neighbors.add(linked);
+        next.push(linked);
+      }
+    }
+    layer = next;
+  }
+  const related = within([...neighbors], Math.floor(budget * 0.4));
+  const selected = [...direct, ...related];
+  return [...fixed, ...selected, ...within(rest.filter(a => !selected.includes(a)), budget - JSON.stringify(selected).length)];
+}
+
+function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[]) {
+  const { head, continuity } = manuscript;
+  const { lore, people, ...permanent } = head.world;
+  const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
+  const query = [action, permanent.focus, permanent.place, permanent.party, raw].join("\n");
+  const cast = people.filter(p => p.locked || p.present || query.includes(p.name));
+  const elsewhere = people.filter(p => !cast.includes(p));
+  const history = recent.map(({ frames }) => frames.map(f => (f.speaker || "旁白") + "：" + f.text).join("\n"));
+  const known = new Set(recent.map(t => t.id));
+  const notes = chapterHeaders.filter(h => !known.has(h.id));
+  const echoes = notes.filter(h => h.people.some(name => query.includes(name)) || (!!h.place && h.place === permanent.place));
+  const opening = currentVolume(head);
+  return {
+    书名与主角: head.page, 卷次: opening.number, 卷名: opening.title, 可变规划: opening.outline,
+    历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
+    现在: permanent, 核心及相关人物: [...cast, ...within(elsewhere, 3200)],
+    其他旧识: elsewhere.map(p => p.name), 世界书: activeLore(lore, query),
+    有关旧事: within(echoes.slice().reverse().map(t => [t.sequence, t.summary]), 1500).reverse(),
+    同卷较早事件: within(notes.slice().reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
+    旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
+    最近原文: history.join("\n\n").slice(-13000),
+  };
+}
+
+export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], action: string, direction: string) {
+  const { continuity: c, head: { options } } = manuscript;
+  const threshold = { linger: 1, balanced: 2, brisk: 4 }[options.pace];
+  const dwell = action ? c.dwell + 1 >= threshold : c.handback > 0;
+  const pace = { linger: "细品人物和现场", balanced: "自然追读", brisk: "减少重复过渡，紧凑推进" }[options.pace];
+  const background = { pause: "原有远方主线暂停，只写当前活动直接带来的影响",
+    natural: "世界按故事内经过的时间自然运转，消息必须有来源", active: "各方会主动行动，但只在因果触及时浮出水面" }[options.background];
+  const system = [
+    narrativeStyle(options),
+    "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
+    "优先遵循玩家当前方向。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
+    "每个人有自己的立场、能力、信息和拒绝的权利。感情进展依靠具体行动与后果；普通交谈不速通。心理、幕后真相和作者指令不是现场人物听到的话。用自然方式接住玩家引入的人物与新规则。",
+    "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
+    "具体事实修正与不可逆变化优先于旧设定、旧图和摘要。保护已有文字，事实有新变化时另记。保持伤残、所属权、队伍与资源的影响。别用失忆或奇迹偷偷复原。",
+    "重要事件先在密档留真实因果，伏笔可被提前发现、错过或失效。不要提前固定处理方法与结局。",
+    background + "。节奏偏好为" + pace + "。",
+    dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
+    c.awaiting && !action ? "玩家尚未答复重大抉择。可以让其他人物自然反应，探索可行办法，不准代选或重复追问。" : "",
+    action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
+    writerProtocol,
+  ].filter(Boolean).join("\n");
+  const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers),
+    仅作者可见: c.backstage, 独立导演建议: direction || undefined, 本次输入原文: action || undefined });
+  return { system, user };
+}
+
+export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], purpose: "ideas" | "chronicle" | "director", action = "") {
+  const record = publicRecord(manuscript, recent, action, headers);
+  if (purpose === "director") return {
+    system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。",
+    user: JSON.stringify({ ...record, 密档: manuscript.continuity.backstage, 输入: action }),
+  };
+  if (purpose === "ideas") return {
+    system: '给互动小说读者三种真正不同、贴合当前所知的可选行动或插话，用第一人称。不要写结果、揭秘或替人承诺。只输出 {"ideas":["...","...","..."]}。',
+    user: JSON.stringify(record),
+  };
+  return {
+    system: '你是卷末编年史编辑。仅根据本卷已发生的公开正文和结果，用第三人称写 300～500 字编年史。聚焦转折、新识人物、不可逆变化、阵营资源、羁绊与未尽约定，不补造结局。另拟下卷标题与不剧透的可变方向。只输出 {"chronicle":"...","title":"...","outline":"..."}。',
+    user: JSON.stringify({ ...record, 本卷经历: within(headers.map(t => t.summary), 24000) }),
+  };
+}
+
+const commitments = /结婚|订婚|终身伴侣|生死誓约|恋人|夫妻|挚爱|海誓山盟/u;
+
+function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[], action: string, revised: Set<string>): StoryWorld {
+  const people = new Map(world.people.map(p => [p.name, { ...p }]));
+  if (patch.present) {
+    for (const person of people.values()) person.present = patch.present.includes(person.name);
+  }
+  const appeared = new Set(frames.map(f => f.speaker).filter(name => name && name !== "我" && name !== "主角"));
+  for (const item of patch.people) {
+    const old = people.get(item.name);
+    const candidate = character.parse({ ...old, ...item, locked: false });
+    const present = patch.present?.includes(item.name) ?? item.present ?? appeared.has(item.name);
+    if (old?.locked) {
+      people.set(item.name, { ...old, present });
+      continue;
+    }
+    if (candidate.bond !== old?.bond && (!item.evidence || (commitments.test(candidate.bond) && (!old?.evidence || !action)))) {
+      candidate.bond = old?.bond ?? "初识";
+    }
+    people.set(item.name, { ...candidate, present });
+  }
+  for (const speaker of appeared) {
+    if (!people.has(speaker)) people.set(speaker, character.parse({ name: speaker, bond: "初识" }));
+  }
+  const lore = new Map(world.lore.map(entry => [entry.title, entry]));
+  for (const next of patch.lore) {
+    if (!lore.get(next.title)?.locked) lore.set(next.title, { ...next, locked: false });
+  }
+  const facts = [...world.facts];
+  for (const fact of patch.facts) {
+    if (revised.has(fact.subject) || facts.some(f => f.subject === fact.subject && f.detail === fact.detail)) continue;
+    facts.push(fact);
+  }
+  const result = storyWorld.safeParse({
+    ...world, people: [...people.values()], lore: [...lore.values()], facts,
+    clock: patch.clock || world.clock, place: patch.place || world.place, party: patch.party ?? world.party,
+    summary: patch.summary || world.summary, background: patch.background ?? world.background,
+    focus: world.focus || patch.focus || "",
+  });
+  if (!result.success) throw new AppError(409, "STORY_WORLD_LIMIT", "本轮状态超出设定容量，原稿未变。");
+  return result.data;
+}
+
+export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame[], action: string, sequence: number): Manuscript {
+  const { head, continuity: c } = source;
+  const world = updateWorld(head.world, patch, frames, action, new Set(c.corrections?.map(x => x.subject)));
+  const moves = { linger: 1, balanced: 2, brisk: 4 }[head.options.pace];
+  const drift = [...(c.drift ?? [])];
+  if (patch.focus && patch.focus !== head.world.focus) {
+    if (action && (patch.intent === "interest" || patch.intent === "choose")) drift.push(patch.focus);
+    if (patch.intent === "resolved" || (!patch.intent && !action) || (action && (patch.intent === "choose" ||
+      drift.slice(-5).filter(f => f === patch.focus).length >= 3))) world.focus = patch.focus;
+  }
+  const logs = [...(c.updateLog ?? [])];
+  for (const entry of world.lore) {
+    const previous = head.world.lore.find(x => x.title === entry.title)?.text ?? "";
+    if (previous !== entry.text) logs.push({ seq: sequence, label: entry.title, previous, next: entry.text });
+  }
+  const peopleChanged = world.people.some(p => {
+    const old = head.world.people.find(q => q.name === p.name);
+    return old && p.appearance !== old.appearance;
+  });
+  const resetImage = world.facts.length !== head.world.facts.length || peopleChanged;
+  return {
+    head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom },
+    continuity: {
+      ...c, unsettled: false, backstage: patch.backstage ?? c.backstage, memory: patch.memory ?? c.memory,
+      drift: world.focus !== head.world.focus ? [] : drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,
+      handback: action ? Number(c.dwell + 1 >= moves) : 0,
+      visits: [...new Set([...c.visits, world.place].filter(Boolean))], updateLog: logs.slice(-100),
+    },
+  };
+}

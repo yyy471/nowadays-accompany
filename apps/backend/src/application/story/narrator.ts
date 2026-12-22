@@ -1,0 +1,226 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { AppError } from "../../domain/errors.js";
+import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
+import { currentVolume, type Manuscript } from "../../domain/story-state.js";
+import { StageDecoder, jsonObject, parsePlan, parsePatch, planPrompt, previewPlan, type PlanPreview, type StoryPatch } from "../../domain/story-writing.js";
+import type { StoryEvent, StoryFrame, StoryOptions, StoryProject, StoryTurn, TurnInput } from "../../domain/story.js";
+import type { StoryLibrary } from "../../storage/story/story-library.js";
+import { revisionConflict, type StoryStore } from "../../storage/story/story-store.js";
+import { StoryModels, storyFailure } from "./model-runner.js";
+
+type Emit = (event: StoryEvent) => void;
+type Anchor = NonNullable<TurnInput["anchor"]>;
+type Operation = { controller: AbortController; done: Promise<unknown>; turnId?: string; keep?: Anchor };
+interface ReadingSource {
+  book: Manuscript;
+  recent: StoryTurn[];
+  before: StoryTurn;
+  action: string;
+  cut?: StoryTurn;
+  rewrite: boolean;
+}
+export interface Publication {
+  turn: StoryTurn;
+  patch: StoryPatch;
+  firstVisit: boolean;
+}
+
+function writer(options: StoryOptions) {
+  if (!options.writer) throw new AppError(400, "STORY_NO_WRITER", "请先为本部故事选择文字服务和型号。");
+  return options.writer;
+}
+
+function trimFrames(frames: StoryFrame[], anchor: Anchor): StoryFrame[] {
+  const target = frames[anchor.frame];
+  if (!target || !anchor.offset || anchor.offset > target.text.length ||
+    /[\uDC00-\uDFFF]/u.test(target.text[anchor.offset] ?? "")) throw revisionConflict();
+  return [...frames.slice(0, anchor.frame), { ...target, text: target.text.slice(0, anchor.offset) }];
+}
+function excerpt(frames: StoryFrame[]) {
+  return frames.slice(-3).map(f => f.text).join(" ").slice(-280);
+}
+
+/** 在旧版上做可丢弃的预演。只有新稿完整且版本仍匹配时，才会改动旧轮。 */
+function sourceFor(store: StoryStore, request: TurnInput): ReadingSource {
+  const { manuscript } = store.read();
+  const { head } = manuscript;
+  if (head.revision !== request.revision) throw revisionConflict();
+  if (head.finished) throw new AppError(409, "STORY_FINISHED", "故事已经完结，请先开启续篇。");
+  const volume = currentVolume(head);
+  const before = store.latest();
+  const recent = store.turns(volume.number, 18);
+  if (request.kind === "rewrite") {
+    const prior = store.previous(before.id);
+    if (!prior || before.volume !== volume.number) throw new AppError(409, "STORY_REWRITE_UNAVAILABLE", "本卷还没有可改写的续写。");
+    return { book: restoreBefore(manuscript, prior), before, recent: recent.slice(0, -1), action: before.action, rewrite: true };
+  }
+  const base = { book: manuscript, before, recent, action: request.text, rewrite: false };
+  const anchor = request.anchor;
+  if (!anchor || request.kind !== "speak" || before.volume !== volume.number) return base;
+  if (anchor.turnId !== before.id) throw revisionConflict();
+  const frames = trimFrames(before.frames, anchor);
+  if (frames.length === before.frames.length && frames.at(-1)!.text === before.frames.at(-1)!.text) return base;
+  const prior = store.previous(before.id);
+  const book = prior ? restoreBefore(manuscript, prior) : manuscript;
+  book.continuity.unsettled = true;
+  const world = book.head.world;
+  const cut: StoryTurn = { ...before, frames, summary: excerpt(frames), focus: world.focus, place: world.place,
+    clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name) };
+  return { ...base, book, recent: [...recent.slice(0, -1), cut], cut };
+}
+
+function userFrame(text: string): StoryFrame { return { speaker: "我", text }; }
+const ideaFormat = z.object({ ideas: z.array(z.string().trim().min(1).max(800)).min(1).max(6) });
+const volumeFormat = z.object({ title: z.string().trim().min(1).max(160), outline: z.string().trim().max(3000),
+  chronicle: z.string().trim().min(1).max(16000) });
+
+export class StoryNarrator {
+  private readonly running = new Map<string, Operation>();
+  private closed = false;
+  constructor(private readonly library: StoryLibrary, private readonly models: StoryModels, private readonly now: () => Date) {}
+
+  busy(key: string) { return this.running.has(key); }
+  private run<T>(key: string, signal: AbortSignal, work: (op: Operation) => Promise<T>): Promise<T> {
+    if (this.closed || this.running.has(key)) throw new AppError(409, "STORY_BUSY", "上一次请求还在处理中。");
+    const op: Operation = { controller: new AbortController(), done: Promise.resolve() };
+    const abort = () => op.controller.abort();
+    signal.throwIfAborted();
+    signal.addEventListener("abort", abort, { once: true });
+    this.running.set(key, op);
+    const done = Promise.resolve().then(() => work(op)).finally(() => {
+      signal.removeEventListener("abort", abort);
+      this.running.delete(key);
+    });
+    op.done = done;
+    return done;
+  }
+
+  async stop(id: string, turnId: string, keep?: Anchor): Promise<void> {
+    const op = this.running.get(id);
+    if (!op || op.turnId !== turnId) return;
+    if (keep && keep.turnId === turnId) op.keep = keep;
+    op.controller.abort();
+    await op.done.catch(() => undefined);
+  }
+  async close() {
+    this.closed = true;
+    for (const op of this.running.values()) op.controller.abort();
+    await Promise.allSettled([...this.running.values()].map(op => op.done));
+  }
+
+  propose(draft: StoryProject, instruction: string, signal: AbortSignal, progress?: (value: PlanPreview) => void) {
+    if (!draft.idea.trim()) throw new AppError(400, "STORY_IDEA_REQUIRED", "先写下一句构想。");
+    return this.run("project", signal, async op => {
+      const text = await this.models.text({ owner: "project", volume: 0, purpose: "plan", model: writer(draft.options),
+        signal: op.controller.signal, ...planPrompt(draft, instruction), ...(progress ? { onText: previewPlan(progress) } : {}) });
+      return parsePlan(text, draft);
+    });
+  }
+
+  assist(id: string, purpose: "ideas" | "chronicle", revision: number, signal: AbortSignal) {
+    return this.run(id, signal, async op => {
+      const store = this.library.get(id);
+      const { manuscript } = store.read();
+      if (manuscript.head.revision !== revision) throw revisionConflict();
+      const volume = currentVolume(manuscript.head).number;
+      const recent = store.turns(volume, 16);
+      const headers = store.headers().filter(h => h.volume === volume);
+      const data = jsonObject(await this.models.text({ owner: id, volume, purpose, model: writer(manuscript.head.options),
+        signal: op.controller.signal, ...aidPrompt(manuscript, recent, headers, purpose) }));
+      const valid = (purpose === "ideas" ? ideaFormat : volumeFormat).safeParse(data);
+      if (!valid.success) throw new AppError(502, "STORY_FORMAT", "辅助内容不完整，请重试。");
+      return valid.data;
+    });
+  }
+
+  turn(id: string, request: TurnInput, emit: Emit, signal: AbortSignal): Promise<Publication | undefined> {
+    return this.run(id, signal, async op => {
+      const store = this.library.get(id);
+      const requestId = op.turnId = request.requestId;
+      const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+      const existing = store.request(requestId);
+      if (existing) {
+        if (existing.fingerprint === fingerprint && existing.status === "published") return undefined;
+        throw new AppError(409, "STORY_REQUEST_CONFLICT", "本次操作已结束或参数不一致，请重新发起。");
+      }
+      const source = sourceFor(store, request);
+      const { head } = source.book;
+      const options = head.options;
+      const model = writer(options);
+      const volume = currentVolume(head).number;
+      const headers = store.headers().filter(h => h.volume === volume && h.id !== source.before.id);
+      const controller = op.controller;
+      const task = { owner: id, volume, signal: controller.signal };
+      store.start(requestId, "turn", fingerprint, this.now().toISOString());
+      const frames = source.action ? [userFrame(source.action)] : [];
+      const publish = (line: StoryFrame) => {
+        frames.push(line);
+        store.checkpoint(requestId, JSON.stringify(frames));
+        emit({ type: "frame", frame: line, turnId: requestId });
+      };
+      try {
+        let direction = "";
+        if (options.director) {
+          try {
+            direction = await this.models.text({ ...task, purpose: "director", model: options.director,
+              ...aidPrompt(source.book, source.recent, headers, "director", source.action) });
+            if (!direction.trim()) throw new AppError(502, "STORY_FORMAT", "未收到导演意见。");
+          } catch (error) {
+            const code = storyFailure(error).code;
+            if (!options.fallback || !["STORY_TIMEOUT", "STORY_INCOMPLETE", "STORY_FORMAT", "STORY_RATE_LIMIT", "STORY_MODEL_FAILED"].includes(code)) throw error;
+            emit({ type: "notice", message: "独立导演暂时无法回应，这次由执笔模型统筹。" });
+          }
+        }
+        const decoder = new StageDecoder(line => {
+          // 原文由应用直出，忽略模型在开头逐字重复的同一条输入。
+          if (source.action && frames.length === 1 && line.text.trim() === source.action.trim()) return;
+          publish(line);
+        });
+        await this.models.text({ ...task, model, purpose: "write", ...turnPrompt(source.book, source.recent, headers, source.action, direction),
+          onText: chunk => decoder.push(chunk) });
+        const patch = decoder.finish();
+        if (frames.length <= Number(!!source.action)) throw new AppError(502, "STORY_EMPTY", "没有新的剧情，已保留原文。");
+        controller.signal.throwIfAborted();
+        return this.commit(store, request, source, frames, patch);
+      } catch (error) {
+        if (op.keep && controller.signal.aborted && frames.length) {
+          try {
+            const visible = trimFrames(frames, op.keep);
+            return this.commit(store, request, source, visible, parsePatch(JSON.stringify({ beat: excerpt(visible) })), true);
+          } catch { /* 未能安全保留的片段不发布。 */ }
+        }
+        const failure = storyFailure(error);
+        store.settle(requestId, controller.signal.aborted ? "cancelled" : "failed", failure.code);
+        throw failure;
+      }
+    });
+  }
+
+  private commit(store: StoryStore, request: TurnInput, source: ReadingSource, frames: StoryFrame[], patch: StoryPatch, partial = false): Publication {
+    const { head } = source.book;
+    const volume = currentVolume(head).number;
+    const sequence = source.before.sequence + Number(!source.rewrite);
+    const next = evolve(source.book, patch, frames, source.action, sequence);
+    next.continuity.unsettled = partial;
+    const world = next.head.world;
+    const turn: StoryTurn = {
+      id: request.requestId, volume, sequence, frames, action: source.action, summary: patch.beat, focus: world.focus,
+      place: world.place, clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name),
+      created: this.now().toISOString(),
+    };
+    store.mutate(request.revision, edition => {
+      if (source.rewrite) store.removeTurn(source.before.id);
+      if (source.cut) store.truncate(source.cut);
+      const current = currentVolume(next.head);
+      if (current.cover && !store.image(current.cover)) current.cover = null;
+      store.addTurn(turn, source.book);
+      edition.manuscript = next;
+      edition.progress = { ...edition.progress, turnId: turn.id, frame: 0, offset: 0,
+        draft: request.kind === "speak" ? "" : edition.progress.draft };
+    });
+    store.settle(turn.id, "published");
+    this.library.sync(next.head);
+    return { turn, patch, firstVisit: !source.book.continuity.visits.includes(world.place) };
+  }
+}
