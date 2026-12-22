@@ -160,6 +160,23 @@ export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: 
   };
 }
 
+// 自动场记只能补足原有档案。去掉逐句重复，容量用完时仍保留已确认的原文。
+function extendRecord(before: string, extra: string | undefined, max: number): string {
+  if (!extra || extra === before) return before;
+  if (!before || extra.startsWith(before)) return extra.length <= max ? extra : before;
+  // 比对整句，避免把「允许通行。」误认成「不允许通行。」的重复。
+  const boundary = /(?<=[。？！\n])/u;
+  const known = new Set(before.split(boundary).map(s => s.trim()));
+  const addition = extra.split(boundary).filter(s => {
+    const key = s.trim();
+    if (key && known.has(key)) return false;
+    known.add(key);
+    return true;
+  }).join("").trim();
+  if (!addition || before.length + addition.length + 1 > max) return before;
+  return before + "\n" + addition;
+}
+
 const commitments = /结婚|订婚|终身伴侣|生死誓约|恋人|夫妻|挚爱|海誓山盟/u;
 
 function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[], action: string, revised: Set<string>): StoryWorld {
@@ -177,6 +194,15 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
       people.set(item.name, { ...old, present });
       continue;
     }
+    if (old) {
+      // 重述身份或一时姿势不能缩写人物小传。空白项允许首次填入，明确的形象更替按当前版本保存。
+      for (const field of ["identity", "nature", "appearance"] as const) {
+        if (!old[field]) continue;
+        if (field === "appearance" && (patch.visualChange ||
+            patch.facts.some(f => f.subject === item.name && !revised.has(f.subject)))) continue;
+        candidate[field] = item.learned ? extendRecord(old[field], item[field], 3000) : old[field];
+      }
+    }
     if (candidate.bond !== old?.bond && (!item.evidence || (commitments.test(candidate.bond) && (!old?.evidence || !action)))) {
       candidate.bond = old?.bond ?? "初识";
     }
@@ -191,7 +217,12 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   const lore = new Map(world.lore.map(entry => [entry.title, entry]));
   for (const next of patch.lore) {
     const prior = lore.get(next.title);
-    if (!prior?.locked) lore.set(next.title, revisedArticle(prior, { ...next, locked: false }));
+    if (prior?.locked) continue;
+    const text = extendRecord(prior?.text ?? "", next.text, 8000);
+    if (prior?.text === text) continue;
+    const keywords = [...new Set([...(prior?.keywords ?? []), ...(next.keywords ?? [])])].slice(0, 16);
+    lore.set(next.title, revisedArticle(prior, { ...next, category: prior?.category || next.category, text,
+      ...(keywords.length && { keywords }), locked: false }));
   }
   const facts = [...world.facts];
   for (const fact of patch.facts) {

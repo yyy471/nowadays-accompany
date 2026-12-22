@@ -259,3 +259,57 @@ test("未命中正文保留规则和人物索引，玩家提及重新展开，�
   assert.equal(on.有关旧事.length, 1);
   assert.equal(on.同卷较早事件.length, 0);
 });
+
+test("再次出场不拿速记缩写小传，新知按句补入，换装和身体变化仍更新", () => {
+  const state = start().edition.manuscript;
+  const name = "顾溪";
+  const profile = { name, identity: "顾家的长女。小时候常替邻里捎信。", appearance: "齐耳短发，常穿蓝衬衫。",
+    nature: "怕误约。想远行，又放心不下家中小弟。", condition: "核对路线", present: false };
+  const known = evolve(state, record({ people: [profile] }), [], "", 2);
+  const arrived = evolve(known, record({ present: [name], people: [{ name, identity: "信差", appearance: "蓝衬衣",
+    nature: "守时", condition: "推门进来", bond: "愿意搭把手", evidence: "一起抬过箱子" }] }), [], "", 3);
+  const person = arrived.head.world.people.at(-1)!;
+  assert.equal(person.identity, profile.identity);
+  assert.equal(person.nature, profile.nature);
+  assert.equal(person.appearance, profile.appearance);
+  assert.equal(person.condition, "推门进来");
+  assert.equal(person.present, true);
+  assert.equal(person.bond, "愿意搭把手");
+  const details = record({ people: [{ name, identity: "顾家的长女。祖母曾跑过远洋。", nature: "怕误约。",
+    appearance: "耳后有一颗痣。", learned: true }] });
+  const grown = evolve(evolve(arrived, details, [], "", 4), details, [], "", 5);
+  const now = grown.head.world.people.at(-1)!;
+  assert.equal(now.identity, profile.identity + "\n祖母曾跑过远洋。");
+  assert.equal(now.nature, profile.nature);
+  assert.equal(now.appearance, profile.appearance + "\n耳后有一颗痣。");
+  assert.ok(!Object.hasOwn(now, "learned"));
+  const dressed = evolve(grown, record({ people: [{ name, appearance: "短发，换上斗篷" }], visualChange: true }), [], "", 6);
+  assert.equal(dressed.head.world.people.at(-1)!.appearance, "短发，换上斗篷");
+  const injured = evolve(dressed, record({ people: [{ name, appearance: "短发，斗篷，失去左手" }],
+    facts: [{ subject: name, detail: "失去左手" }] }), [], "", 7);
+  assert.equal(injured.head.world.people.at(-1)!.appearance, "短发，斗篷，失去左手");
+  injured.head.world.people.at(-1)!.locked = true;
+  const secured = evolve(injured, record({ people: [{ name, learned: true, identity: "伪造经历", appearance: "完好" }],
+    visualChange: true, present: [] }), [], "", 8);
+  assert.deepEqual(secured.head.world.people.at(-1), { ...injured.head.world.people.at(-1), present: false });
+});
+
+test("同名规则扩展不丢制度和检索词，重复回包不增加条目，满额保留旧文", () => {
+  const state = start().edition.manuscript;
+  const prior = { title: "寄件收费", category: "经营", text: "一律先付款。凭单领取。损坏可申请退款。", keywords: ["退费"], locked: false,
+    citation: { sourceId: randomUUID(), offset: 0, length: 7 } };
+  state.head.world.lore.push(prior, { ...prior, title: "旧章", text: "旧".repeat(8000) });
+  const extra = record({ lore: [
+    { title: "寄件收费", category: "其他", text: "一律先付款。跨区另付运费。", keywords: ["运费", "退费"] },
+    { title: "旧章", text: "某地例外" }, { title: "车票", text: "免费" },
+  ] });
+  const first = evolve(state, extra, [], "", 2);
+  const replay = evolve(first, extra, [], "", 3);
+  assert.deepEqual(replay.head.world.lore, first.head.world.lore);
+  assert.deepEqual(first.head.world.lore.at(-2), { ...prior, citation: null, text: prior.text + "\n跨区另付运费。", keywords: ["退费", "运费"] });
+  assert.equal(first.head.world.lore.at(-1)!.text.length, 8000);
+  assert.equal(first.head.world.lore[0]!.text, "票价两元。");
+  assert.equal(replay.continuity.updateLog!.length, 1);
+  const changed = evolve(first, record({ lore: [{ title: "寄件收费", text: "申请退款。\n\n逾期有额外条件。" }] }), [], "", 4);
+  assert.match(changed.head.world.lore.at(-2)!.text, /。\n申请退款。\n\n逾期有额外条件。$/u);
+});
