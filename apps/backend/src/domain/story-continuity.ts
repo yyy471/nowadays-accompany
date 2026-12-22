@@ -146,6 +146,8 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
   const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers),
     仅作者可见: c.backstage, 独立导演建议: direction || undefined,
     玩家亲选方向: manuscript.head.world.direction || undefined,
+    创作约定: options.style || undefined,
+    推进提醒: options.style ? "动笔前核对约定中要回避的体验，不能借同伴催促、环境规则或结尾悬念变相引入。保留已成立的客观限制，必要时让人物自然找到合乎规则的替代办法。" : undefined,
     本次输入原文: action || undefined,
     本轮控制权: action
       ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
@@ -155,13 +157,14 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
 }
 
 export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], purpose: "ideas" | "chronicle" | "director", action = "") {
-  const record = publicRecord(manuscript, recent, action, headers);
+  const record = { ...publicRecord(manuscript, recent, action, headers),
+    创作约定: manuscript.head.options.style || undefined };
   if (purpose === "director") return {
-    system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。玩家选定目的不等于选定手段，不要让代演接受未经同意的重大代价。",
+    system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。玩家选定目的不等于选定手段，不要让代演接受未经同意的重大代价。遵守创作约定中的节奏与禁区，避免借他人或环境施加同类压力。",
     user: JSON.stringify({ ...record, 密档: manuscript.continuity.backstage, 输入: action }),
   };
   if (purpose === "ideas") return {
-    system: '给互动小说读者三种真正不同、贴合当前所知的可选行动或插话，用第一人称。不要写结果、揭秘或替人承诺。只输出 {"ideas":["...","...","..."]}。',
+    system: '给互动小说读者三种真正不同、贴合当前所知且遵守创作约定的可选行动或插话，用第一人称。不要写结果、揭秘或替人承诺。只输出 {"ideas":["...","...","..."]}。',
     user: JSON.stringify(record),
   };
   return {

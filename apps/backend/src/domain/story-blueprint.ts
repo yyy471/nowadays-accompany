@@ -106,7 +106,9 @@ export function expansionPrompt(draft: StoryProject, seed: Blueprint, kind: "wor
     "经历如何形成习惯和偏见？写出辨识特征、能力与知识的边界、具体说话方式、目标与压力、底线、会拒绝的情形、改变立场的契机。在主角缺席时也有事情要做，群像要有彼此之间的承诺、矛盾或合作。把稳定背景放入 identity 和 nature。无共同经历时 evidence 留空，不能预支信任或感情。",
     '格式 {"people":[{"name":"原姓名","identity":"身份、成长经历与社会联系","appearance":"外貌与习惯动作","nature":"性格、动机、矛盾、语气与边界","condition":"目前处境","bond":"与主角关系","evidence":"已有依据"}]}',
   ]), repair ? "本批只补上一轮中缺漏或不完整的资料。按指定名称填全字段。" : ""].join("\n");
-  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 总纲: seed,
+  const { suggestedStyle, ...outline } = seed;
+  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 总纲: outline,
+    创作约定: draft.options.style || (!draft.plan ? suggestedStyle : undefined),
     保护设定: draft.plan?.world.lore.filter(a => a.locked), 保护人物: draft.plan?.world.people.filter(p => p.locked),
     本批指定: names }) };
 }
@@ -148,7 +150,8 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
     '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"叙述或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
   const page = { ...titlePage.parse(seed), volume: seed.volume, outline: seed.outline };
-  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 已发生的永久变化: seed.initialFacts, 作品: page, 人物: people, 世界书: lore }) };
+  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 已发生的永久变化: seed.initialFacts, 作品: page, 人物: people, 世界书: lore,
+    创作约定: draft.options.style || (!draft.plan ? seed.suggestedStyle : undefined) }) };
 }
 
 export function assemblePlan(text: string, seed: Blueprint, people: Character[], lore: Article[]) {

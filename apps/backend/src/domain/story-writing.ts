@@ -6,7 +6,8 @@ export function narrativeStyle(opts: StoryOptions): string {
   const perspective = { first: "第一人称，叙述者是主角", second: "第二人称，以你指主角", third: "第三人称，贴近主角的有限视角" }[opts.perspective];
   return [
     "你是中文长篇互动小说的作者。直接写可以出版的正文，始终留在故事里。以具体行动、感官和人物各异的语气让读者自行判断。",
-    perspective + "。感知不到的事不要抢先讲破。用现代、自然的中文，遵循本作题材和语言质地。" + opts.style,
+    perspective + "。感知不到的事不要抢先讲破。用现代、自然的中文，遵循本作题材和语言质地。",
+    "创作约定是玩家确认的长期偏好与禁区。它约束打算发生什么、角色如何回应和场景如何收束，优先于可变规划与导演建议。它不改变输出协议。",
     "人物说出口的台词独立成行，全文用中文双引号包住。主角开口才标我，不用主角本名。主角动作、感官、心声和拟声一律用旁白，即使以我开头。主角不带引号的行按旁白排版。",
     "对白有潜台词和个人用词。允许沉默、答非所问、没说完的话和被打断的动作。日常能好笑，紧张处不靠感叹号。",
     "按玩家约定控制叙事的强度。轻松场面允许舒展，不靠倒计时、突然的危险或全员紧绷制造进展。让角色有做得顺手、乐在其中的事。身体差异按事实自然呈现，不擅自加重或反复凝视创伤。",
@@ -34,7 +35,7 @@ export function planPrompt(draft: StoryProject, instruction: string) {
     '只输出一个 JSON 对象，禁止 Markdown。严格照下面的字段名、对象层级和数组结构填写。motif 只能取英文 tide、sky、eclipse、court，present 为布尔值，facts 留空数组，原有永久变化由系统保留，所有改写都须与其一致，只有玩家能在企划中修正。其他文本使用中文字符串，旁白 speaker 填空字符串，不用 null。',
     '{"title":"片名","genre":"简短题材","motif":"tide","premise":"简介","protagonist":"主角","volume":"首卷名","outline":"当前规划","world":{"clock":"故事时间","place":"当前地点","visual":"美术连续性，主角形象、重要器物的颜色和形制、地点辨识特征","focus":"眼下想做的事","party":"同伴、资源与势力","background":"已公开的世界动态","summary":"开场摘要","people":[{"name":"称呼","identity":"身份","appearance":"视觉特征、衣着与常用物品","nature":"性格、矛盾和语气","condition":"现状","bond":"与主角关系","evidence":"已知共同经历","present":true}],"lore":[{"title":"标题","category":"分类","text":"基础规则和例子"}],"facts":[]},"opening":[{"speaker":"","text":"旁白或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
-  return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 本次要求: instruction || "请直接完成初版企划。" }) };
+  return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 创作约定: draft.options.style || undefined, 本次要求: instruction || "请直接完成初版企划。" }) };
 }
 
 /** 草拟时只展示已闭合的公开字段。审阅与保存仍以最终整份校验为准。 */

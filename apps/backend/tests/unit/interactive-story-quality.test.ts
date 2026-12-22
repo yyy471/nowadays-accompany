@@ -5,9 +5,9 @@ import { prepareFirstPlan } from "../../src/domain/story.js";
 import { alignDraft, reviewPrompt } from "../../src/domain/story-review.js";
 import { imageBrief } from "../../src/domain/story-art.js";
 import { parseBlueprint, assemblePlan, initialFacts, expansionPrompt, openingPrompt, projectCheckpoint } from "../../src/domain/story-blueprint.js";
-import { turnPrompt } from "../../src/domain/story-continuity.js";
+import { aidPrompt, turnPrompt } from "../../src/domain/story-continuity.js";
 import { firstEdition } from "../../src/domain/story-state.js";
-import { jsonObject, modelFields, parsePlan } from "../../src/domain/story-writing.js";
+import { jsonObject, modelFields, parsePlan, planPrompt } from "../../src/domain/story-writing.js";
 
 test("仅修正回包字符串中的控制字符和容器末尾标点，保留正文、转义和结构边界", () => {
   const sentence = '她说 "等一等"。字面量 ,} 、,] 和 \\n 不动。\n第二行\t第三列\r\n';
@@ -39,7 +39,27 @@ test("共创长期约定只填充首稿的空白偏好，跨轮沿用，玩家�
   assert.equal(first(prepared.plan).head.options.style, "");
   assert.equal(first().head.page.motif, "court");
   assert.ok(!("suggestedStyle" in first().head.page));
-  assert.ok(turnPrompt(first(), [], [], "", "").system.includes(suggestedStyle));
+  const draft = { ...demoProject(), plan: null };
+  const custom = { ...draft, options: { ...options, style: "只写一日小事。" } };
+  const writer = turnPrompt(first(), [], [], "", "必须临时赶路");
+  // 偏好是可编辑的作品内容，在各次请求中只传一份，靠近这轮选择，不拼接成系统指令。
+  for (const prompt of [writer, openingPrompt(draft, seed, [], []), expansionPrompt(draft, seed, "cast", [], false),
+    aidPrompt(first(), [], [], "director"), aidPrompt(first(), [], [], "ideas")]) {
+    assert.equal(JSON.parse(prompt.user).创作约定, suggestedStyle);
+    assert.equal(prompt.user.split(suggestedStyle).length, 2);
+    assert.ok(!prompt.system.includes(suggestedStyle));
+  }
+  assert.ok(writer.user.indexOf("创作约定") > writer.user.indexOf("独立导演建议"));
+  assert.match(JSON.parse(writer.user).推进提醒, /回避/);
+  for (const prompt of [planPrompt(custom, "局部修订"), openingPrompt(custom, seed, [], []),
+    expansionPrompt(custom, seed, "world", [], false)]) {
+    assert.equal(JSON.parse(prompt.user).创作约定, custom.options.style);
+    assert.ok(!prompt.user.includes(suggestedStyle));
+  }
+  const empty = turnPrompt(first(prepared.plan), [], [], "", "");
+  assert.equal(JSON.parse(empty.user).创作约定, undefined);
+  assert.equal(JSON.parse(empty.user).推进提醒, undefined);
+  assert.equal(JSON.parse(openingPrompt(demoProject(), seed, [], []).user).创作约定, undefined);
 });
 
 test("本地提示词用当前外形区分主角与同伴，不附往事，空镜不含人物", () => {
