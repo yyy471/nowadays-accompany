@@ -146,3 +146,17 @@ test("分隔符紧贴末句且两个符号不同批到达，场记绝不发给�
     assert.deepEqual(events, [{ speaker: "秦青", text: "“别回头。”" }]);
   }
 });
+
+test("人物仅变动现状时保留旧外貌、身份和关系依据，遗漏或空字段不能抹掉旧档案", () => {
+  const state = start().edition.manuscript;
+  const person = { name: "老岑", identity: "茶摊老板", appearance: "花白头发", nature: "惜字如金",
+    condition: "收了摊", bond: "临时搭档", evidence: "一同寻找走失的小狗", present: true };
+  const first = evolve(state, record({ people: [person] }), [], "他也来帮忙。", 2);
+  const partial = record({ people: [{ name: "老岑", condition: "捡到一只铃铛", nature: "" }] });
+  assert.equal(Object.hasOwn(partial.people[0]!, "identity"), false);
+  const second = evolve(first, partial, [], "", 3);
+  assert.deepEqual(second.head.world.people.at(-1), { ...person, condition: "捡到一只铃铛", locked: false });
+  const third = evolve(second, record({ present: [], people: [{ name: "老岑", present: false }] }), [], "", 4);
+  assert.equal(third.head.world.people.at(-1)!.present, false);
+  assert.equal(third.head.world.people.at(-1)!.evidence, person.evidence);
+});

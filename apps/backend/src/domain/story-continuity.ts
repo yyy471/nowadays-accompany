@@ -140,8 +140,9 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   const appeared = new Set(frames.map(f => f.speaker).filter(name => name && name !== "我" && name !== "主角"));
   for (const item of patch.people) {
     const old = people.get(item.name);
-    const candidate = character.parse({ ...old, ...item, locked: false });
-    const present = patch.present?.includes(item.name) ?? item.present ?? appeared.has(item.name);
+    const changed = Object.fromEntries(Object.entries(item).filter(([, value]) => value !== undefined && value !== ""));
+    const candidate = character.parse({ ...old, ...changed, locked: false });
+    const present = patch.present?.includes(item.name) ?? item.present ?? (appeared.has(item.name) || !!old?.present);
     if (old?.locked) {
       people.set(item.name, { ...old, present });
       continue;
@@ -152,7 +153,9 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
     people.set(item.name, { ...candidate, present });
   }
   for (const speaker of appeared) {
-    if (!people.has(speaker)) people.set(speaker, character.parse({ name: speaker, bond: "初识" }));
+    if (!people.has(speaker)) people.set(speaker, character.parse({
+      name: speaker, bond: "初识", present: patch.present?.includes(speaker) ?? true,
+    }));
   }
   const lore = new Map(world.lore.map(entry => [entry.title, entry]));
   for (const next of patch.lore) {
