@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, ControlButton, Field, Input, Switch, Textarea } from '../ui';
+import { Button, ControlButton, Field, Input, Select, Switch, Textarea } from '../ui';
 import type { Article, Character, StoryWorld } from './story-api';
 
 export const emptyPerson = (): Character => ({
@@ -89,24 +89,45 @@ export function ArticleForm({ initial, save, cancel, existing, immutable }: Edit
 
 export function PlanRecords({ world, save }: { world: StoryWorld; save: (patch: Partial<StoryWorld>) => void }) {
   const [selected, select] = useState<{ type: 'person' | 'lore'; index: number }>();
+  const [filter, search] = useState('');
+  const [group, choose] = useState('');
   const cancel = () => select(undefined);
   const { people, lore } = world;
+  const categories = [...new Set(lore.map(a => a.category || '其他'))];
+  const visible = group === 'people' || !group || categories.includes(group.slice(5)) ? group : '';
+  const query = filter.trim().toLocaleLowerCase();
+  const matches = (values: string[]) => values.join(' ').toLocaleLowerCase().includes(query);
+  const persons = people.map((p, i) => ({ p, i })).filter(({ p }) =>
+    !visible.startsWith('lore:') && matches([p.name, p.identity, p.bond, p.nature, p.appearance, p.condition, p.evidence]));
+  const articles = lore.map((a, i) => ({ a, i })).filter(({ a }) =>
+    (!visible || visible === 'lore:' + (a.category || '其他')) && matches([a.title, a.category, a.text, ...(a.keywords ?? [])]));
   if (selected?.type === 'person') return <PersonForm initial={people[selected.index] ?? emptyPerson()} cancel={cancel}
     existing={people.filter((_, i) => i !== selected.index).map(p => p.name)} save={value => {
       const next = [...people]; next[selected.index] = value; save({ people: next }); cancel();
     }} />;
-  if (selected?.type === 'lore') return <ArticleForm initial={lore[selected.index] ?? emptyArticle()} cancel={cancel}
+  if (selected?.type === 'lore') return <ArticleForm initial={lore[selected.index] ?? { ...emptyArticle(), category: visible.slice(5) }} cancel={cancel}
     existing={lore.filter((_, i) => i !== selected.index).map(p => p.title)} save={value => {
       const next = [...lore]; next[selected.index] = value; save({ lore: next }); cancel();
     }} />;
   return <div className="story-stack">
-    <div className="story-row"><h3>人物</h3><Button size="sm" icon="plus" onClick={() => select({ type: 'person', index: people.length })}>添加人物</Button></div>
-    {people.map((p, index) => <ControlButton key={p.name} className="story-index-item" onClick={() => select({ type: 'person', index })}>
-      <strong>{p.name}{p.locked ? ' · 已保护' : ''}</strong><span>{p.identity}　{p.bond}</span>
+    <div className="story-pair">
+      <Field label="分类"><Select value={visible} onChange={e => choose(e.target.value)}>
+        <option value="">全部资料</option>
+        <option value="people">人物</option>
+        {categories.map(c => <option key={c} value={'lore:' + c}>{c}</option>)}
+      </Select></Field>
+      <Field label="搜索资料"><Input value={filter} placeholder="姓名、条目或正文" onChange={e => search(e.target.value)} /></Field>
+    </div>
+    <div className="story-row"><Button size="sm" icon="plus" onClick={() => select({ type: 'person', index: people.length })}>添加人物</Button>
+      <Button size="sm" icon="plus" onClick={() => select({ type: 'lore', index: lore.length })}>添加设定</Button></div>
+    {!persons.length && !articles.length && <p>没有符合条件的资料。</p>}
+    {!!persons.length && <h3>人物 · {persons.length}</h3>}
+    {persons.map(({ p, i }) => <ControlButton key={p.name} className="story-index-item" onClick={() => select({ type: 'person', index: i })}>
+      <strong>{p.name}{p.locked ? ' · 已保护' : ''}</strong><span className="story-file-excerpt">{p.identity}　{p.bond}</span>
     </ControlButton>)}
-    <div className="story-row"><h3>世界书</h3><Button size="sm" icon="plus" onClick={() => select({ type: 'lore', index: lore.length })}>添加设定</Button></div>
-    {lore.map((a, index) => <ControlButton key={a.title} className="story-index-item" onClick={() => select({ type: 'lore', index })}>
-      <strong>{a.title}{a.locked ? ' · 已保护' : ''}</strong><span>{a.text}</span>
+    {!!articles.length && <h3>世界书 · {articles.length}</h3>}
+    {articles.map(({ a, i }) => <ControlButton key={a.title} className="story-index-item" onClick={() => select({ type: 'lore', index: i })}>
+      <strong>{a.title}{a.locked ? ' · 已保护' : ''}</strong><span className="story-file-excerpt">{a.category}　{a.text}</span>
     </ControlButton>)}
   </div>;
 }

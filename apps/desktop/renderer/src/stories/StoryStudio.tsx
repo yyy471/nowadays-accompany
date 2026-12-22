@@ -5,6 +5,7 @@ import { covers } from './art';
 import { stories, type LibraryData, type PublicPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
 import { newProject, validOptions } from './preferences';
 import { Elapsed, StorySettings } from './StorySettings';
+import { StoryWorkshop } from './StoryWorkshop';
 import { PlanRecords } from './Dossier';
 
 interface Props {
@@ -13,14 +14,7 @@ interface Props {
   start: (story: StoryDetail) => void;
 }
 
-const prompts = [
-  '在每天都换一个港口的灯塔值夜。我想写一部慢慢结识陌生人的旅行日记。',
-  '搭上地图之外的最后一班车。每一个停靠站，都有人等我归还一样东西。',
-  '写一个从小小误会开始的群像故事，有各自的生活，也有需要一起守住的秘密。',
-];
-
 function Review({ plan, update }: { plan: StoryPlan; update: (change: Partial<StoryPlan>) => void }) {
-  const [records, open] = useState(false);
   const { world } = plan;
   const changeWorld = (patch: Partial<typeof world>) => update({ world: { ...world, ...patch } });
   function field(key: 'title' | 'genre' | 'premise' | 'volume' | 'protagonist' | 'outline', label: string, rows?: number) {
@@ -46,13 +40,6 @@ function Review({ plan, update }: { plan: StoryPlan; update: (change: Partial<St
         </Select></Field>
       </div>
     </Disclosure>
-    <div className="story-row">
-      <span>{world.people.length} 位人物　·　{world.lore.length} 条世界设定</span>
-      <Button icon="notebook" onClick={() => open(true)} size="sm">人物与世界</Button>
-    </div>
-    <Modal open={records} onClose={() => open(false)} title="人物与世界" eyebrow={plan.title}>
-      <div className="ui-modal-content story-stack"><PlanRecords world={world} save={changeWorld} /></div>
-    </Modal>
     <Disclosure title="开篇正文" description={plan.opening[0]?.text.slice(0, 36)}>
       <div className="story-stack">
         {plan.opening.map((frame, i) => <div className="story-stack story-frame-editor" key={i}>
@@ -92,12 +79,13 @@ export function StoryStudio({ library, back, start }: Props) {
   const [candidate, propose] = useState<StoryPlan>();
   const [progress, preview] = useState<PublicPreview>();
   const [instruction, instruct] = useState('');
-  const [ideas, showIdeas] = useState(false);
+  const [pending, respond] = useState<{ user: string; reply: string }>();
   const [agent, talk] = useState(false);
   const [problem, report] = useState('');
   const [status, setStatus] = useState(library.project.draft ? '草稿已保存' : '');
   const [busy, wait] = useState(false);
   const [review, inspect] = useState(!!draft.plan);
+  const [records, openRecords] = useState(false);
   const confirm = useConfirm();
   const revision = useRef(library.project.revision);
   const saved = useRef(library.project.draft);
@@ -107,8 +95,13 @@ export function StoryStudio({ library, back, start }: Props) {
   const timer = useRef<number | undefined>(undefined);
   const modelReady = validOptions(draft.options) && library.models.some(m => m.resourceId === draft.options.writer?.resourceId);
   const plan = candidate ?? draft.plan;
+  const updatePlan = (patches: Partial<StoryPlan>) => {
+    if (candidate) propose({ ...candidate, ...patches });
+    else if (draft.plan) patch({ plan: { ...draft.plan, ...patches } });
+  };
   const valid = canSave(candidate ? { ...draft, plan: candidate } : draft);
   const creating = progress !== undefined;
+  const hasWork = draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
   const error = (cause: unknown) => report(errorText(cause));
   function persist(value: StoryProject | null) {
     window.clearTimeout(timer.current);
@@ -139,7 +132,7 @@ export function StoryStudio({ library, back, start }: Props) {
   }, []);
 
   async function leave(discard: boolean) {
-    if (busy) return;
+    if (busy || pending) return;
     if (discard && !await confirm({ title: '放弃创作草稿？', description: '本机这份未开演的构想和企划将直接删除。',
       confirmLabel: '放弃草稿', tone: 'danger' })) return;
     if (!discard && candidate && !await confirm({ title: '离开本次审阅？', description: '未采用的修订将丢弃，原企划保留。',
@@ -151,9 +144,28 @@ export function StoryStudio({ library, back, start }: Props) {
     try {
       window.clearTimeout(timer.current);
       if (discard) await persist(null);
-      else if (canSave(draft) && (draft.idea || draft.plan || library.project.draft)) await persist(draft);
+      else if (canSave(draft) && hasWork) await persist(draft);
       back();
     } catch (cause) { error(cause); wait(false); }
+  }
+  async function discuss(text: string) {
+    if (request.current || !text.trim() || !modelReady || busy) return;
+    const user = text.trim();
+    const controller = request.current = new AbortController();
+    patch({ message: text });
+    const submitted = current.current;
+    respond({ user, reply: '' });
+    try {
+      await persist(submitted);
+      if (controller.signal.aborted) return;
+      const result = await stories.discuss(submitted, controller.signal, reply => {
+        if (!controller.signal.aborted) respond({ user, reply });
+      });
+      if (controller.signal.aborted) return;
+      patch({ message: '', idea: result.idea, dialogue: [...(submitted.dialogue ?? []), { user, reply: result.reply }] });
+      await persist(current.current);
+    } catch (cause) { if (!controller.signal.aborted) error(cause); }
+    finally { respond(undefined); request.current = null; }
   }
   async function generate() {
     if (request.current || !draft.idea.trim() || !modelReady) return;
@@ -161,10 +173,11 @@ export function StoryStudio({ library, back, start }: Props) {
     report(''); preview({}); talk(false);
     try {
       await persist(draft);
-      const result = await stories.propose(draft, instruction, controller.signal, preview);
+      if (controller.signal.aborted) return;
+      const result = await stories.propose(draft, agent ? instruction : '', controller.signal, preview);
       if (controller.signal.aborted) return;
       if (draft.plan) propose(result);
-      else patch({ plan: result });
+      else { patch({ plan: result }); await persist(current.current); }
       inspect(true);
       instruct('');
     } catch (cause) { if (!controller.signal.aborted) error(cause); }
@@ -179,73 +192,75 @@ export function StoryStudio({ library, back, start }: Props) {
   return <main className="story-stage story-studio" aria-label="创作故事">
     <img className="story-art" src={covers[plan?.motif ?? 'tide'].graphic} alt="" />
     <header className="story-mast">
-      <ControlButton className="story-link" disabled={busy} onClick={() => leave(false)}><Icon name="chev-left" />返回选书</ControlButton>
+      <ControlButton className="story-link" disabled={busy || !!pending} onClick={() => leave(false)}><Icon name="chev-left" />返回选书</ControlButton>
       {status && <span className="story-status">{status}</span>}
-      {(draft.idea || draft.plan || library.project.draft) && !creating &&
-        <ControlButton className="story-link" disabled={busy} onClick={() => leave(true)}>放弃草稿</ControlButton>}
+      {hasWork && !creating &&
+        <ControlButton className="story-link" disabled={busy || !!pending} onClick={() => leave(true)}>放弃草稿</ControlButton>}
     </header>
-    <div className="story-canvas" key={creating ? 'progress' : candidate ? 'candidate' : String(review)}>
-      <section className="story-sheet story-stack">
+    {!progress && !review ? <StoryWorkshop draft={draft} patch={patch} models={library.models} ready={modelReady && valid}
+      pending={pending} busy={busy} error={problem} send={discuss} stop={() => request.current?.abort()}
+      generate={generate} review={() => inspect(true)} />
+    : <div className={creating ? 'story-canvas' : 'story-review-frame'} key={creating ? 'progress' : candidate ? 'candidate' : String(review)}>
+      <section className={creating ? 'story-sheet story-stack' : 'story-sheet story-review'}>
         {progress ? <>
           <div className="story-intro" aria-live="polite">
             <span>互动故事　／　构思中</span>
             <h1>{progress.title || '正在铺开故事…'}</h1>
             <p>{progress.premise || draft.idea}</p>
           </div>
-          {progress.protagonist && <div className="story-thread"><small>主角</small><p>{progress.protagonist}</p></div>}
-          {progress.volume && <div className="story-thread"><small>第一卷</small><h3>{progress.volume}</h3><p>{progress.place}</p></div>}
-          <div className="story-row">
-            <Elapsed label={progress.volume ? '正在写开篇' : '正在构思'} />
+          {progress.categories && <div className="story-thread"><small>世界与人物</small>
+            <p>{progress.categories.join(' · ')}</p>
+            <strong>{progress.articles ?? 0} 条设定　·　{progress.characters ?? 0} 位人物</strong></div>}
+          <div className="story-row story-stop-project">
+            <Elapsed label={progress.stage || '正在构思'} />
             <Button onClick={() => request.current?.abort()}>停止生成</Button>
           </div>
-        </> : <>
-          <div className="story-intro">
-            <span>互动故事　／　{candidate ? '修订预览' : review ? '首卷企划' : '新建故事'}</span>
-            <h1>{review ? plan?.title || '首卷企划' : '想走进怎样的故事？'}</h1>
-            <p>{candidate && draft.plan ? '即将调整' + (difference(draft.plan, candidate) || '部分细节') + '。采用后才会替换当前草稿。'
-              : review ? '开篇从这里开始。你可以直接修改，也可以让 Agent 调整。' : '写一句构想，人物、世界与开篇交给 Agent。'}</p>
-          </div>
-          {review && plan ? <>
-            <Review plan={plan} update={patches => candidate ? propose({ ...candidate, ...patches }) : patch({ plan: { ...plan, ...patches } })} />
-            {!candidate && <div className="story-row">
-              <Button variant="ghost" onClick={() => inspect(false)}>返回构想</Button>
-              <Button icon="edit" onClick={() => talk(true)}>请 Agent 调整</Button>
-            </div>}
-          </> : <>
-            <Field label="故事构想">
-              <Textarea rows={5} maxLength={32000} value={draft.idea} onChange={e => patch({ idea: e.target.value })}
-                placeholder="想去哪里，成为谁，和谁同行？" />
-            </Field>
-            <div className="story-row">
-              <Button variant="ghost" icon="bolt" onClick={() => showIdeas(!ideas)}>寻找灵感</Button>
-              {draft.plan && <Button onClick={() => inspect(true)}>回到企划</Button>}
+          {progress.protagonist && <div className="story-thread"><small>主角</small><p>{progress.protagonist}</p></div>}
+          {progress.volume && <div className="story-thread"><small>第一卷</small><h3>{progress.volume}</h3><p>{progress.place}</p></div>}
+        </> : plan && <>
+          <section className="story-stack story-review-body">
+            <div className="story-intro">
+              <span>互动故事　／　{candidate ? '修订预览' : '首卷企划'}</span>
+              <h1>{plan?.title || '首卷企划'}</h1>
+              <p>{candidate && draft.plan ? '即将调整' + (difference(draft.plan, candidate) || '部分细节') + '。采用后才会替换当前草稿。'
+                : '开篇从这里开始。你可以直接修改，也可以让创作搭档调整。'}</p>
             </div>
-            {ideas && <div className="story-stack">{prompts.map((idea, i) =>
-              <ControlButton className="story-idea" key={idea} onClick={() => { patch({ idea }); showIdeas(false); }}>
-                <img alt="" src={Object.values(covers)[i].graphic} /><span>{idea}</span>
-              </ControlButton>)}</div>}
-          </>}
-          {!candidate && <StorySettings models={library.models} options={draft.options} change={options => patch({ options })} />}
-          {problem && <p role="alert">{problem}</p>}
-          {!valid && <p role="alert">请补全型号、片名、题材、主角、卷名和分镜正文再保存。</p>}
-          <div className="story-row story-commit">
-            {candidate ? <>
-              <Button onClick={() => propose(undefined)}>保留原稿</Button>
-              <Button variant="primary" disabled={!valid} onClick={() => { patch({ plan: candidate }); propose(undefined); }}>采用修订</Button>
-            </> : review ? <>
-              <small>{draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
-                ? '开演后会自动绘制封面。' : '可随时调整阅读与绘影。'}</small>
-              <Button icon="play" variant="primary" disabled={!modelReady || !valid} busy={busy} onClick={publish}>开始故事</Button>
-            </> : <>
-              <small>{draft.options.writer?.modelName || '请先选择执笔服务'}</small>
-              <Button variant="primary" disabled={!draft.idea.trim() || !modelReady || !valid} busy={busy} onClick={generate}>
-                {draft.plan ? '重新构思' : '生成企划'}
-              </Button>
-            </>}
-          </div>
+            <Review plan={plan} update={updatePlan} />
+          </section>
+          <aside className="story-review-side">
+            <div className="story-stack story-review-body">
+              <div className="story-thread">
+                <small>首卷资料</small>
+                <h3>{plan.world.people.length} 位人物　·　{plan.world.lore.length} 条世界设定</h3>
+                <p>{[...new Set(plan.world.lore.map(a => a.category).filter(Boolean))].join(' · ')}</p>
+              </div>
+              <Button icon="notebook" onClick={() => openRecords(true)}>人物与世界</Button>
+              <Modal open={records} onClose={() => openRecords(false)} title="人物与世界" eyebrow={plan.title}>
+                <div className="ui-modal-content story-stack"><PlanRecords world={plan.world}
+                  save={change => updatePlan({ world: { ...plan.world, ...change } })} /></div>
+              </Modal>
+              {!candidate && <div className="story-row">
+                <Button variant="ghost" onClick={() => inspect(false)}>继续共创</Button>
+                <Button icon="edit" onClick={() => talk(true)}>局部修订</Button>
+              </div>}
+              {!candidate && <StorySettings models={library.models} options={draft.options} change={options => patch({ options })} />}
+              {problem && <p role="alert">{problem}</p>}
+              {!valid && <p role="alert">请补全型号、片名、题材、主角、卷名和分镜正文再保存。</p>}
+            </div>
+            <div className="story-commit story-stack">
+              {candidate ? <>
+                <Button onClick={() => propose(undefined)}>保留原稿</Button>
+                <Button variant="primary" disabled={!valid} onClick={() => { patch({ plan: candidate }); propose(undefined); }}>采用修订</Button>
+              </> : <>
+                <small>{draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
+                  ? '开演后会自动绘制封面。' : '可随时调整阅读与绘影。'}</small>
+                <Button icon="play" variant="primary" disabled={!modelReady || !valid} busy={busy} onClick={publish}>开始故事</Button>
+              </>}
+            </div>
+          </aside>
         </>}
       </section>
-    </div>
+    </div>}
     <Modal open={agent} title="调整企划" eyebrow={draft.plan?.title} backdropClassName="story-drawer" onClose={() => talk(false)}>
       <div className="ui-modal-content story-stack">
         <Field label="希望如何修改？" hint="可以指定一项，也可以调整整体方向。已保护的条目会保留。">

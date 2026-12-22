@@ -1,6 +1,6 @@
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, LibraryData, PaintInput, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput,
 } from '../../../../backend/src/domain/story';
 
 export type {
@@ -8,7 +8,8 @@ export type {
   StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput,
 } from '../../../../backend/src/domain/story';
 
-export type PublicPreview = Partial<Pick<StoryPlan, 'title' | 'premise' | 'protagonist' | 'volume'> & { place: string }>;
+export type PublicPreview = ProjectProgress;
+type DiscussionEvent = { type: 'reply'; reply: string } | { type: 'discussion'; result: Discussion };
 type ProposalEvent = { type: 'preview'; preview: PublicPreview } | { type: 'plan'; plan: StoryPlan };
 type Media = Pick<StoryDetail, 'revision' | 'artwork' | 'volumes' | 'painting' | 'imageError' | 'costs'>;
 export type ChapterDraft = { title: string; outline: string; chronicle: string };
@@ -51,6 +52,15 @@ export const stories = {
   list: () => api<LibraryData>(root),
   draft: (revision: number, draft: StoryProject | null) =>
     api<LibraryData['project']>(studio, { method: 'PUT', body: { revision, draft } }),
+  async discuss(draft: StoryProject, signal: AbortSignal, preview: (reply: string) => void) {
+    let discussion: Discussion | undefined;
+    await stream<DiscussionEvent>(studio + '/discuss', { draft }, signal, event => {
+      if (event.type === 'reply') preview(event.reply);
+      else discussion = event.result;
+    });
+    if (!discussion) throw new Error('回复中断，原构想和输入已保留。');
+    return discussion;
+  },
   async propose(draft: StoryProject, instruction: string, signal: AbortSignal, preview: (value: PublicPreview) => void) {
     let plan: StoryPlan | undefined;
     await stream<ProposalEvent>(studio + '/propose', { draft, instruction }, signal, event => {

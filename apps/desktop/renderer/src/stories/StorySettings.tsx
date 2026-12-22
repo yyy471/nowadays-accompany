@@ -35,7 +35,7 @@ function ModelFields({ slot, label, models, options, change }: Props & { slot: '
   </div>;
 }
 
-export function StorySettings(props: Props) {
+export function StorySettings(props: Props & { expanded?: boolean }) {
   const { options: o, models, change } = props;
   function patch(next: Partial<StoryOptions>) { change({ ...o, ...next }); }
   function choice<K extends 'pace' | 'background' | 'perspective' | 'drawing'>(key: K, label: string,
@@ -46,7 +46,7 @@ export function StorySettings(props: Props) {
       </Select>
     </Field>;
   }
-  return <Disclosure title="故事设置" description={optionsSummary(o)} defaultOpen={!o.writer}>
+  const fields = (
     <div className="story-stack story-options">
       {!models.length && <p role="status">请先在「设置 → 模型」添加并启用文字服务。构想会保留在本机。</p>}
       <ModelFields {...props} slot="writer" label="执笔" />
@@ -81,6 +81,9 @@ export function StorySettings(props: Props) {
           已发出的自动请求计次，手动绘影另计。次数不能保证金额。</p>
       </>}
     </div>
+  );
+  return props.expanded ? fields : <Disclosure title="故事设置" description={optionsSummary(o)} defaultOpen={!o.writer}>
+    {fields}
   </Disclosure>;
 }
 
