@@ -9,7 +9,7 @@ interface Props {
   change: (next: StoryOptions) => void;
 }
 
-function ModelFields({ slot, label, models, options, change }: Props & { slot: 'writer' | 'director' | 'painter'; label: string }) {
+export function ModelFields({ slot, label, models, options, change }: Props & { slot: 'writer' | 'director' | 'painter'; label: string }) {
   const image = slot === 'painter';
   const optional = slot !== 'writer';
   const selected = options[slot];
@@ -92,7 +92,7 @@ export function Usage({ story }: { story: StoryDetail }) {
   const c = story.costs;
   const limit = story.options.imageLimit;
   return <div className="story-stack story-usage">
-    <p>本部开演后已请求 {c.requests} 次，绘影 {c.images} 次。本卷自动绘影 {c.automatic}{limit === null ? '' : ' / ' + limit} 次。
+    <p>本部共请求 {c.requests} 次，含试画在内的绘影共 {c.images} 次。本卷自动绘影 {c.automatic}{limit === null ? '' : ' / ' + limit} 次。
       {limit !== null && c.automatic >= limit && '已暂停自动绘影。'}</p>
     <p>已报告输入 {c.input}，输出 {c.output} 个 token。
       {c.actualUsd !== null && '服务回报 $' + c.actualUsd.toFixed(4) + '。'}

@@ -3,6 +3,8 @@ import { Button, ControlButton, Disclosure, Field, Modal, Select, Switch, useCon
 import { errorText } from '../lib/error-text';
 import { artPath, type LibraryData } from './story-api';
 import { StorySettings, Usage } from './StorySettings';
+import { allowsStyleImage } from '../../../../backend/src/domain/illustration-style';
+import { referenceConsent, StoryArtStyle } from './StoryArtStyle';
 import { imageOf } from './art';
 import { validOptions } from './preferences';
 import { People, WorldBook } from './StoryRecords';
@@ -28,13 +30,14 @@ interface Props {
 function Settings({ session, models, shelf, patch, change, close }: Props) {
   const { story, book, pending } = session;
   const [options, update] = useState(story.options);
+  const [data, upload] = useState('');
   const [problem, report] = useState('');
   const confirm = useConfirm();
   const latest = story.turns.at(-1)!;
   const undoable = !pending && !story.finished && latest.sequence > 1 && latest.volume === story.volumes.length;
-  const changed = JSON.stringify(story.options) !== JSON.stringify(options);
+  const changed = !!data || JSON.stringify(story.options) !== JSON.stringify(options);
   async function save() {
-    try { await session.edit({ kind: 'settings', options }); close(); }
+    try { await session.edit({ kind: 'settings', options, ...(data && { referenceData: data }) }); close(); }
     catch (error) { report(errorText(error)); }
   }
   async function undo() {
@@ -52,7 +55,11 @@ function Settings({ session, models, shelf, patch, change, close }: Props) {
     <Switch label="晚风主题" checked={shelf.night} onCheckedChange={night => change({ night })} />
     <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
     <Switch label="选书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
-    <StorySettings models={models} options={options} change={update} />
+    <StoryArtStyle models={models} options={options} change={update} live={{ id: story.id, data, upload }} />
+    <StorySettings models={models} options={options} change={next => {
+      if (next.painter?.resourceId !== options.painter?.resourceId || next.painter?.modelName !== options.painter?.modelName) upload('');
+      update(next);
+    }} />
     {changed && <Button disabled={!!pending || !validOptions(options)} busy={session.saving}
       variant="primary" onClick={save}>保存故事设置</Button>}
     {problem && <p role="alert">{problem}</p>}
@@ -65,7 +72,8 @@ function Settings({ session, models, shelf, patch, change, close }: Props) {
   </>;
 }
 
-function Gallery({ session, shelf, open }: Props) {
+function Gallery({ session, shelf, open, models }: Props) {
+  const confirm = useConfirm();
   const { story, book, progress } = session;
   const [problem, report] = useState('');
   const [busy, wait] = useState(false);
@@ -107,6 +115,8 @@ function Gallery({ session, shelf, open }: Props) {
   }
   const scene = !!item && item.kind === 'scene';
   const candidate = item ?? exact;
+  const painter = story.options.painter;
+  const [selected, mark] = useState('');
   return <>
     <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
     {list.length > 0 && <div className="story-film story-strip">
@@ -126,6 +136,14 @@ function Gallery({ session, shelf, open }: Props) {
       {candidate && candidate.volume === story.volumes.length && story.volumes.at(-1)?.cover !== candidate.id &&
         <Button size="sm" disabled={!!session.pending} busy={busy} onClick={() => request(() => session.edit({ kind: 'cover', asset: candidate.id }))}>
           设为封面</Button>}
+      {candidate && painter && allowsStyleImage(painter) &&
+        <Button size="sm" disabled={!!session.pending || selected === candidate.id} busy={busy} onClick={async () => {
+          if (!await confirm(referenceConsent(models, painter))) return;
+          await request(async () => {
+            await session.edit({ kind: 'settings', options: { ...story.options, artReference: { asset: candidate.id, painter } } });
+            mark(candidate.id);
+          });
+        }}>{selected === candidate.id ? '已设为参考' : '设为画风参考'}</Button>}
       {!item && !exact && story.options.painter && !story.volumes.at(-1)?.cover &&
         <Button busy={busy} disabled={!!session.pending || story.painting > 0}
           onClick={() => request(() => session.paint({ kind: 'cover' }))}>绘制本卷封面</Button>}

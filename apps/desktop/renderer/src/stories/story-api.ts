@@ -15,6 +15,7 @@ type Media = Pick<StoryDetail, 'revision' | 'artwork' | 'volumes' | 'painting' |
 export type ChapterDraft = { title: string; outline: string; chronicle: string };
 const root = '/v1/stories';
 const studio = '/v1/story-project';
+export const studioImage = (key: string) => studio + '/images/' + encodeURIComponent(key);
 const path = (id: string) => root + '/' + encodeURIComponent(id);
 export const artPath = (id: string, key: string) => path(id) + '/images/' + encodeURIComponent(key);
 
@@ -52,6 +53,10 @@ export const stories = {
   list: () => api<LibraryData>(root),
   draft: (revision: number, draft: StoryProject | null) =>
     api<LibraryData['project']>(studio, { method: 'PUT', body: { revision, draft } }),
+  proof: (revision: number, signal: AbortSignal) =>
+    api<LibraryData['project']>(studio + '/proof', { method: 'POST', signal, body: { revision, requestId: crypto.randomUUID() } }),
+  reference: (revision: number, data: string, signal: AbortSignal) =>
+    api<LibraryData['project']>(studio + '/reference', { method: 'POST', signal, body: { revision, data } }),
   async discuss(draft: StoryProject, signal: AbortSignal, preview: (reply: string) => void) {
     let discussion: Discussion | undefined;
     await stream<DiscussionEvent>(studio + '/discuss', { draft }, signal, event => {

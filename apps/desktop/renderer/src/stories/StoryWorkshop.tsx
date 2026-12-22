@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Field, Icon, IconButton, Modal, Textarea } from '../ui';
+import { StoryArtStyle } from './StoryArtStyle';
 import { Elapsed, StorySettings } from './StorySettings';
 import type { LibraryData, StoryProject } from './story-api';
 import './workshop.css';
@@ -73,6 +74,7 @@ export function StoryWorkshop({ draft, patch, models, pending, ready, busy, erro
     <div className="story-notes-actions">
       {message.trim() && draft.idea && !pending && <small>还有未发送的想法。发送或清空后可以生成。</small>}
       {!ready && <small role="status">请在创作设置里选择可用的执笔服务和型号。</small>}
+      <StoryArtStyle options={draft.options} models={models} change={options => patch({ options })} disabled={disabled} />
       {!compact && <ControlButton className="story-model-link" disabled={disabled} aria-label="创作设置" onClick={() => show('settings')}>
         <Icon name="tune" size={22} /><span><strong>创作设置</strong>
           <small>{draft.options.writer?.modelName || '选择执笔服务'}</small></span><Icon name="chev-right" />

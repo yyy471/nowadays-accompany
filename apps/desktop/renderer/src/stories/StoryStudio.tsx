@@ -5,6 +5,7 @@ import { covers } from './art';
 import { stories, type LibraryData, type PublicPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
 import { newProject, validOptions } from './preferences';
 import { Elapsed, StorySettings } from './StorySettings';
+import { StoryArtStyle } from './StoryArtStyle';
 import { StoryWorkshop } from './StoryWorkshop';
 import { PlanRecords } from './Dossier';
 
@@ -76,6 +77,7 @@ function canSave(draft: StoryProject) {
 
 export function StoryStudio({ library, back, start }: Props) {
   const [draft, display] = useState(() => library.project.draft ?? newProject(library.models));
+  const [costs, setCosts] = useState(library.project.proofCosts);
   const [candidate, propose] = useState<StoryPlan>();
   const [progress, preview] = useState<PublicPreview>();
   const [instruction, instruct] = useState('');
@@ -101,7 +103,7 @@ export function StoryStudio({ library, back, start }: Props) {
   };
   const valid = canSave(candidate ? { ...draft, plan: candidate } : draft);
   const creating = progress !== undefined;
-  const hasWork = draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
+  const hasWork = draft.options.artStyle || draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
   const error = (cause: unknown) => report(errorText(cause));
   function persist(value: StoryProject | null) {
     window.clearTimeout(timer.current);
@@ -162,7 +164,10 @@ export function StoryStudio({ library, back, start }: Props) {
         if (!controller.signal.aborted) respond({ user, reply });
       });
       if (controller.signal.aborted) return;
-      patch({ message: '', idea: result.idea, dialogue: [...(submitted.dialogue ?? []), { user, reply: result.reply }] });
+      const { options } = current.current;
+      const automatic = !options.artStyle || options.artStyle.suggested;
+      patch({ message: '', idea: result.idea, dialogue: [...(submitted.dialogue ?? []), { user, reply: result.reply }],
+        ...(automatic && (result.artStyle || !result.idea) && { options: { ...options, artStyle: result.artStyle } }) });
       await persist(current.current);
     } catch (cause) { if (!controller.signal.aborted) error(cause); }
     finally { respond(undefined); request.current = null; }
@@ -182,6 +187,33 @@ export function StoryStudio({ library, back, start }: Props) {
       instruct('');
     } catch (cause) { if (!controller.signal.aborted) error(cause); }
     finally { preview(undefined); request.current = null; }
+  }
+  // 先等草稿写入，再按版本请求。停止或断线后只核对本地记录，不重发试画。
+  async function sample(signal: AbortSignal, data?: string) {
+    if (request.current || busy) return;
+    const controller = request.current = new AbortController();
+    const lifetime = AbortSignal.any([controller.signal, signal]);
+    const snapshot = current.current;
+    wait(true);
+    function receive(project: LibraryData['project']) {
+      if (controller.signal.aborted || current.current !== snapshot || !project.draft) return;
+      setCosts(project.proofCosts);
+      if (project.revision <= revision.current) return;
+      revision.current = project.revision;
+      current.current = saved.current = project.draft;
+      display(project.draft);
+      setStatus('草稿已保存');
+    }
+    try {
+      await persist(snapshot);
+      lifetime.throwIfAborted();
+      try {
+        receive(data ? await stories.reference(revision.current, data, lifetime) : await stories.proof(revision.current, lifetime));
+      } catch (cause) {
+        if (!controller.signal.aborted) await stories.list().then(result => receive(result.project)).catch(() => {});
+        throw cause;
+      }
+    } finally { wait(false); request.current = null; }
   }
   async function publish() {
     if (!draft.plan || busy || creating || candidate) return;
@@ -243,6 +275,10 @@ export function StoryStudio({ library, back, start }: Props) {
                 <Button variant="ghost" onClick={() => inspect(false)}>继续共创</Button>
                 <Button icon="edit" onClick={() => talk(true)}>局部修订</Button>
               </div>}
+              {!candidate && <StoryArtStyle options={draft.options} models={library.models} change={options => patch({ options })}
+                studio={{ proof: draft.proof, costs, ready: valid, sample, cover: asCover => {
+                  if (draft.proof) patch({ proof: { ...draft.proof, asCover } });
+                } }} />}
               {!candidate && <StorySettings models={library.models} options={draft.options} change={options => patch({ options })} />}
               {problem && <p role="alert">{problem}</p>}
               {!valid && <p role="alert">请补全型号、片名、题材、主角、卷名和分镜正文再保存。</p>}
@@ -252,7 +288,7 @@ export function StoryStudio({ library, back, start }: Props) {
                 <Button onClick={() => propose(undefined)}>保留原稿</Button>
                 <Button variant="primary" disabled={!valid} onClick={() => { patch({ plan: candidate }); propose(undefined); }}>采用修订</Button>
               </> : <>
-                <small>{draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
+                <small>{draft.proof?.asCover ? '试画已选作首卷封面，不再重复绘制。' : draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
                   ? '开演后会自动绘制封面。' : '可随时调整阅读与绘影。'}</small>
                 <Button icon="play" variant="primary" disabled={!modelReady || !valid} busy={busy} onClick={publish}>开始故事</Button>
               </>}
