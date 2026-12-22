@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError } from "./errors.js";
-import { article, character, titlePage, type Article, type Character, type StoryProject } from "./story.js";
-import { jsonObject, modelFields, narrativeStyle, parsePlan } from "./story-writing.js";
+import { article, character, storyPlan, titlePage, type Article, type Character, type StoryProject } from "./story.js";
+import { jsonObject, modelFields, narrativeStyle } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
 const brief = z.string().trim().min(1).max(600);
@@ -57,7 +57,9 @@ export function expansionPrompt(draft: StoryProject, seed: Blueprint, kind: "wor
     "经历如何形成习惯和偏见？写出辨识特征、能力与知识的边界、具体说话方式、目标与压力、底线、会拒绝的情形、改变立场的契机。在主角缺席时也有事情要做，群像要有彼此之间的承诺、矛盾或合作。把稳定背景放入 identity 和 nature。无共同经历时 evidence 留空，不能预支信任或感情。",
     '格式 {"people":[{"name":"原姓名","identity":"身份、成长经历与社会联系","appearance":"外貌与习惯动作","nature":"性格、动机、矛盾、语气与边界","condition":"目前处境","bond":"与主角关系","evidence":"已有依据"}]}',
   ]), repair ? "本批只补上一轮中缺漏或不完整的资料。按指定名称填全字段。" : ""].join("\n");
-  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 总纲: seed, 本批指定: names }) };
+  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 总纲: seed,
+    保护设定: draft.plan?.world.lore.filter(a => a.locked), 保护人物: draft.plan?.world.people.filter(p => p.locked),
+    本批指定: names }) };
 }
 
 const loreEntry = article.omit({ category: true, locked: true });
@@ -93,21 +95,20 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
     "所有现场字段以开篇最后一刻为准。present 仅列此时在场配角的姓名，独处就填空数组。写清主角外观、时间地点、已做和尚未决定的事、当前资源和已公开的世界动态。",
     '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"正文"}]}',
   ].join("\n");
-  const { topics, cast, scope, ...page } = seed;
+  const page = { ...titlePage.parse(seed), volume: seed.volume, outline: seed.outline };
   return { system, user: JSON.stringify({ 已确认构想: draft.idea, 作品: page, 人物: people, 世界书: lore }) };
 }
 
-export function assemblePlan(text: string, draft: StoryProject, seed: Blueprint, people: Character[], lore: Article[]) {
+export function assemblePlan(text: string, seed: Blueprint, people: Character[], lore: Article[]) {
   const data = z.object({ world: z.record(z.string(), z.unknown()), present: z.array(label), opening: z.array(z.unknown()) })
     .safeParse(jsonObject(text, modelFields));
   if (!data.success || data.data.present.some(n => !people.some(p => p.name === n) && n !== "我" && n !== "主角")) {
     throw new AppError(502, "STORY_OPENING_FORMAT", "开篇现场和人物名单不一致。已保留构想与原稿。");
   }
   const { world, present, opening } = data.data;
-  const plan = parsePlan(JSON.stringify({ ...seed, opening, world: { ...world, facts: [], lore,
-    people: people.map(p => ({ ...p, present: present.includes(p.name) })) } }), { ...draft, plan: null });
-  for (const row of [...plan.world.people, ...plan.world.lore]) {
-    row.locked = "name" in row ? people.some(p => p.locked && p.name === row.name) : lore.some(a => a.locked && a.title === row.title);
-  }
-  return plan;
+  // 档案已经分批校验。开场回包只能更新现场和在场名单，不能改写档案。
+  const result = storyPlan.safeParse({ ...seed, opening, world: { ...world, facts: [], lore,
+    people: people.map(p => ({ ...p, present: present.includes(p.name) })) } });
+  if (!result.success) throw new AppError(502, "STORY_PLAN_FORMAT", "开篇或档案格式不完整，原稿已保留。");
+  return result.data;
 }

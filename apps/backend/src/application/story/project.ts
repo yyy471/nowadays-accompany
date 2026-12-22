@@ -86,5 +86,5 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   const cast = [...new Set([...seed.cast.map(p => p.name), ...people.keys()])].map(n => people.get(n)!);
   preview({ stage: "正在写开篇" });
   const opening = await models.text({ ...context, purpose: "plan", ...openingPrompt(draft, seed, cast, articles) });
-  return assemblePlan(opening, draft, seed, cast, articles);
+  return assemblePlan(opening, seed, cast, articles);
 }

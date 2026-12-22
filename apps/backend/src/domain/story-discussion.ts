@@ -41,12 +41,13 @@ export function discussionPreview(send: (reply: string) => void) {
 }
 
 export function parseDiscussion(text: string, previous: string): Discussion {
-  const [answer, notes, extra] = text.split(/\r?\n[ \t]*@@[ \t]*\r?\n/u);
+  const [answer, notes, extra] = text.split(/\r?\n[ \t]*@@[ \t]*(?:\r?\n)?/u);
   const reply = answer?.trim();
   const revision = notes?.trim();
   if (!reply || reply.length > 12000 || !revision || revision.length > 32000 || extra !== undefined) {
     throw new AppError(502, "STORY_DISCUSSION_FORMAT", "这次没有整理好构想。原对话和输入已保留，请重试。");
   }
-  const idea = revision === "沿用" ? previous : revision === "清空" ? "" : revision;
+  const marker = revision.replace(/[。.]$/u, "");
+  const idea = marker === "沿用" ? previous : marker === "清空" ? "" : revision;
   return { reply, idea };
 }

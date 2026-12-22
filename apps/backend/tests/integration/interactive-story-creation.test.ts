@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFixtureWithModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred } from "../fixtures/conversation-fixture.js";
 import { api, errorCode, start } from "../fixtures/fixture-http.js";
 import { demoProject, projectAnswer } from "../fixtures/story-fixture.js";
 import { activeLore } from "../../src/domain/story-continuity.js";
 import { parsePlan } from "../../src/domain/story-writing.js";
+import { parseDiscussion } from "../../src/domain/story-discussion.js";
 import type { ProjectProgress } from "../../src/domain/story.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 
@@ -87,4 +88,61 @@ test("世界书会按本轮动作别名找到目录末尾的条目，保留保�
   const money = { title: "王国货币与金融", text: "可凭两枚银币住一晚。", category: "生计", locked: false, keywords: ["银币", "住宿"] };
   const result = activeLore([...items, money], "小巷1和小巷2", 500, "我掏出两枚银币。");
   assert.equal(result[0], money);
+});
+
+test("长篇按目录生成三批世界和两批群像，取消中断并发任务，续试不混入旧回包", async t => {
+  const topics = Array.from({ length: 32 }, (_, i) => ({ title: "约定" + i, category: "地区" + i % 6, rule: "第" + i + "地的往来限制" }));
+  const cast = Array.from({ length: 11 }, (_, i) => ({ name: "船员" + i, role: "第" + i + "班领航", core: i < 4 }));
+  const batches: number[] = [];
+  const abort = new AbortController();
+  const ready = deferred<void>();
+  let interrupt = true;
+  let running = 0;
+  let closed = 0;
+  const f = createFixtureWithModel({
+    async *stream(req: ModelRequest): AsyncIterable<ModelEvent> {
+      const system = req.system ?? "";
+      const input = JSON.parse(String(req.messages[0]!.content));
+      let result;
+      if (system.includes("作品总纲")) {
+        result = { ...demoProject().plan, scope: "serial", topics, cast, outline: "沿海岸走" };
+      } else if (input.本批指定) {
+        if (interrupt) {
+          if (++running === 2) ready.resolve();
+          await new Promise<void>(resolve => req.signal!.addEventListener("abort", () => resolve(), { once: true }));
+          closed++;
+          req.signal!.throwIfAborted();
+        }
+        const names = (input.本批指定 as string[]).reverse();
+        batches.push(names.length);
+        result = system.includes("世界书正文") ? { lore: names.map(title => ({ title, keywords: ["领航"],
+          text: title + "限制了领航员的轮班时间。码头上每位领航员交班要与接替的船员当面核对潮汐表，签字确认。" })) }
+          : { people: names.map(name => ({ name, identity: "领航员", appearance: "毛呢大衣", nature: "守时", bond: "尚未相识" })) };
+      } else {
+        assert.equal(input.人物.length, cast.length);
+        assert.equal(input.世界书.length, topics.length);
+        result = { world: { place: "码头" }, opening: ["灯亮了。"], present: [cast[2]!.name] };
+      }
+      yield { type: "text_delta", text: JSON.stringify(result) };
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  t.after(() => f.close());
+  const svc = f.app.services.stories;
+  const draft = { ...demoProject({ writer: { resourceId: svc.list().models[0]!.resourceId, modelName: "offline" } }), plan: null };
+  svc.project(0, draft);
+  const work = svc.narrator.propose(draft, "", abort.signal);
+  await Promise.race([ready.promise, work]);
+  abort.abort();
+  await assert.rejects(work, /停止|abort/iu);
+  assert.equal(closed, 2);
+  assert.deepEqual(svc.list().project.draft, draft);
+  assert.equal(svc.narrator.busy("project"), false);
+  interrupt = false;
+  const result = await svc.narrator.propose(draft, "", new AbortController().signal);
+  assert.deepEqual(batches.sort((a, b) => a - b), [4, 5, 6, 14, 14]);
+  assert.deepEqual(result.world.lore.map(a => a.title), topics.map(a => a.title));
+  assert.deepEqual(result.world.people.map(a => a.name), cast.map(a => a.name));
+  assert.deepEqual(result.world.people.filter(a => a.present).map(a => a.name), ["船员2"]);
+  assert.equal(parseDiscussion("接着聊。\n@@沿用。", draft.idea).idea, draft.idea);
 });
