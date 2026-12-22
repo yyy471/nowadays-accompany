@@ -132,7 +132,7 @@
 ## 05-model-settings-and-dialogue
 
 - [多阶段角色对话优化与实测](./05-model-settings-and-dialogue/roleplay-quality-evaluation.md)
-- [互动故事 / 导演剧集后端架构与生图路线设计（DL-280～285）](./05-model-settings-and-dialogue/interactive-story-mode-backend-design.md) · 独立 `Story Runtime`、三层世界书、双轨活主线树、两级关系锁、编年史续航与独立 16:9 生图路线（前端视觉待重构）
+- [互动故事 / 导演剧集开发与验收（DL-280～315）](./05-model-settings-and-dialogue/interactive-story-mode-backend-design.md) · [产品统一审阅](../digital-life-direction-decisions.md#互动故事统一审阅) · [前端试阅与正式接入](./05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#独立试阅与正式接入) · 叙事、世界、分卷、绘影、选书、创作与阅读
 
 - [模型与工作流接入（DL-259）](./05-model-settings-and-dialogue/model-and-workflow-integration.md)
   - [OpenAI Responses 材料工具兼容与实测](./05-model-settings-and-dialogue/model-and-workflow-integration.md#2026-12-19-openai-responses-材料工具兼容)

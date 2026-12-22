@@ -5,6 +5,7 @@
   "scripts": {
     "build": "vite build",
     "ui:lab": "vite --host 127.0.0.1 --open /ui-lab.html",
+    "story:preview": "vite --host 127.0.0.1 --open /story.html",
     "test": "node --import ../node_modules/tsx/dist/loader.mjs --test tests/*.test.ts",
     "typecheck": "node ../../../scripts/ensure-tools.mjs && tsc --noEmit",
     "tokens": "node ../scripts/generate-character-theme.mjs",
