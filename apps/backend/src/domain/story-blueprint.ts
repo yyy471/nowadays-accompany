@@ -2,7 +2,7 @@ import { z } from "zod";
 import { findCitation } from "./story-research.js";
 import { AppError } from "./errors.js";
 import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryProject } from "./story.js";
-import { jsonObject, modelFields, narrativeStyle } from "./story-writing.js";
+import { jsonObject, modelFields, narrativeStyle, partyGuidance } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
 const brief = z.string().trim().min(1).max(600);
@@ -143,6 +143,7 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
   const system = [narrativeStyle(draft.options), convention,
     "本步写首卷开篇。沿用已确定的作品、世界书和人物原文，只返回开场现场和正文。不要再次输出目录或档案。",
     "从正在发生的小事切入，有具体的人物行动、语气和可回应的变化，不集中介绍全体人物。首卷远景和未在场角色不能当成已有经历。与具体规则保持一致，主角 speaker 用我，旁白用空字符串。配角台词使用名单中的姓名。",
+    partyGuidance,
     "所有现场字段以开篇最后一刻为准。present 仅列此时在场配角的姓名，独处就填空数组。写清主角外观、时间地点、已做和尚未决定的事、当前资源和已公开的世界动态。",
     '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"正文"}]}',
   ].join("\n");

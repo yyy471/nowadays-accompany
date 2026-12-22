@@ -18,9 +18,11 @@ export function narrativeStyle(opts: StoryOptions): string {
   ].join("\n");
 }
 
+export const partyGuidance = "party 只记队伍归属、持有物和资源余额。暂离、返回和位置写入 present 与人物 condition，不写进 party。以片段结束时的在场名单为准。若原 party 夹带过时行踪，移除旧行踪，保留归属与未变资源，给出完整新值。";
+
 export function planPrompt(draft: StoryProject, instruction: string) {
   const system = [
-    narrativeStyle(draft.options),
+    narrativeStyle(draft.options), partyGuidance,
     "你负责建立或修订一部可连载作品。尊重用户给出的身份、已有世界观和角色，原创空白部分。故事类型与冲突规模由构想决定，日常故事也应能独立成立。",
     "企划仅含读者开篇时可知的事实。premise 是诱人的小说简介，outline 是可变的近期打算，不能预告结局或泄露幕后真相。",
     "protagonist 写清姓名、处境、身份与意愿。给核心人物独立目的、矛盾、说话习惯和具体外观。初始关系有来由，不强制陌生或熟络。",
@@ -97,6 +99,13 @@ export function jsonObject(text: string, normalize?: (key: string, value: unknow
   throw new AppError(502, "STORY_FORMAT", "返回的数据不完整，已保留原稿。请重试。");
 }
 
+// 个别模型把段落分隔又转义了一遍。只在模型正文的中文句末、下段开头之间还原，
+// 不处理路径、代码示例、玩家输入及历史存档，不改变分镜序号。
+function proseBreaks(text: string) {
+  return text.replace(/(?<=[。！？…」』”）])(?:(?:\\r)?\\n){1,2}(?=[\p{Script=Han}“‘「『（—])/gu,
+    breaks => breaks.replace(/(?:\\r)?\\n/gu, "\n"));
+}
+
 // 只兼容模型输出中的无歧义格式差异。手工编辑、持久化与传输仍按正式契约严格校验。
 export function modelFields(key: string, value: unknown): unknown {
   if (value === null || key === "citation") return undefined;
@@ -107,7 +116,13 @@ export function modelFields(key: string, value: unknown): unknown {
     return value === "true";
   }
   if (key === "opening" && Array.isArray(value)) {
-    return value.map((line: unknown) => typeof line === "string" ? { speaker: "", text: line } : line);
+    return value.map((line: unknown) => {
+      if (typeof line === "string") return { speaker: "", text: proseBreaks(line) };
+      if (line && typeof line === "object" && "text" in line && typeof line.text === "string") {
+        return { ...line, text: proseBreaks(line.text) };
+      }
+      return line;
+    });
   }
   return value;
 }
@@ -213,7 +228,7 @@ export class StageDecoder {
       throw new AppError(502, "STORY_LINE_FORMAT", "分镜格式无法识别，已保留原稿。");
     }
     this.pendingLabel = undefined;
-    const parsed = frame.safeParse({ speaker: /^(?:旁白|叙述|动作)$/u.test(label) ? "" : label, text: body });
+    const parsed = frame.safeParse({ speaker: /^(?:旁白|叙述|动作)$/u.test(label) ? "" : label, text: proseBreaks(body) });
     if (!parsed.success) throw new AppError(502, "STORY_LINE_INVALID", "分镜格式无效，已保留原稿。");
     this.frames.push(parsed.data);
     this.publish(parsed.data);
@@ -233,6 +248,7 @@ export const writerProtocol = [
   "正文结束后，独立一行写 @@，再输出一份合法的 JSON 场记。然后停笔。不要在正文中展示场记。",
   '{"beat":"这次实际发生的事及直接结果","summary":"本卷至此的精炼连续摘要","clock":"时间","arrival":0,"place":"地点","intent":"choose、interest、resolved 或 same 四选一","direction":"玩家主动选定的新方向","intentQuote":"本次输入中表达方向的原句","focus":"片段结束时要做的具体下一步","visualChange":false,"visual":"有新视觉事实时合并更新","present":["在场人物名，主角除外"],"party":"当前同伴、归属、资源","background":"已传到主角耳中的大势变化","people":[{"name":"确切称呼","identity":"已知身份","appearance":"可见特征与衣着","nature":"显露的个性及习惯","condition":"最近可知现状","bond":"关系","evidence":"关系变化的具体经历","present":true}],"lore":[{"title":"条目名","category":"分类","text":"已揭示的设定"}],"facts":[],"backstage":"未揭露的真实因果、他人知情边界、未了暗线与动向，合并旧有未结事项","memory":"跨场景要记住的约定、误会与旧事的连续短记","keyframe":0,"major":false,"invite":false}',
   "beat、summary、present、intent 和 focus 必填，其他仅提交变化。省略未变字段，空文本代表沿用。队伍解散、暗线终结或约定兑现时，写明新的结果和仍未了的事项。不要重复抄写整份人物、设定、密档。people 保持原名，既有人物只给 name 与变动的属性，新增人物写足形象与独立动机。已知身份与临时称呼属于同一人时，台词标签、在场名单与人物表统一用一个名字。通常 facts 留空。只在新发生不可逆的重大变化时填入含 subject（具体受影响者及事项）、detail（已成事实及限制）的对象，如永久伤残、死亡、城市被毁、机构解散。先问即使下次换地点、补给、完成任务后是否仍然成立。可变余额、计时、收支、出入库、交接、临时状态和当地规则一律不填，资源现额归 party，状态归 condition，经历归 summary，地方规则归 lore。arrival 为进入另一处场景的首行号（从 1 开始）。只是场内走动、换视角、讨论远方或计划出发时必须填 0 并沿用 place 原名。重返旧地复用原地名。visual 是持续合并的公开美术笔记，保留已知颜色、服装、形制、工具、损坏和显著特征。visualChange 只有持久的形象变化（例如截肢、破相、换装），让旧形象无法沿用时才为 true。添置物件、移动位置、拿放东西、开门或情绪姿势不算。摘要只记正文已证实的结果，提议、猜测、计划与已经达成的约定须分清。世界书和其他公开字段绝不能包含秘密。",
+  partyGuidance,
   "先判断玩家意愿，再写场记。玩家原话或行动已选定新方向，包括说出想做什么而放弃原计划时，必须写 intent=choose 和 direction=玩家选择的长期方向，哪怕同伴拒绝、现场仍在处理小事。仅试探某一方向用 interest，一贯用相同的 direction 概括。choose 和 interest 都要给出 intentQuote，只能逐字摘录本次玩家输入表达意向的原话，不可摘录刚写的故事、提问或猜测。其余情况若旧焦点已做完、前提消失或下一步已变，写 resolved，否则写 same。focus 只写尚待进行的眼前行动，不能把已经完成的事继续挂着。",
   "keyframe 是本次最值得画的一行，从 1 开始，普通延续用 0。major 表示重大转折，invite 仅当涉及重大抉择且已没有任何不依赖回答就能自然发展的事情时为 true，此时须由玩家接管。一般问句、普通选择、临时应变和悬念一律为 false。",
 ].join("\n");

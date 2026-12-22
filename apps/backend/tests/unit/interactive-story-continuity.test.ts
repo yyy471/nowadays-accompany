@@ -32,6 +32,52 @@ test("省略、空串和空白不抹掉旧约、暗线、队伍和背景，明�
   assert.equal(resolved.continuity.memory, "初二如约相见");
 });
 
+test("在场名单单列，队伍旧记不覆盖回到场内的人，同行的资源不会因离场清空", () => {
+  const { edition } = start();
+  const absent = evolve(edition.manuscript, record({
+    present: [], party: "渡口两人，船票三张（阿杏去取水）", people: [{ name: "阿杏", condition: "外出取水" }],
+  }), [], "", 2);
+  const back = evolve(absent, record({
+    present: ["阿杏"], people: [{ name: "阿杏", condition: "端茶回来" }],
+  }), [], "", 3);
+  const prompt = turnPrompt(back, [], [], "", "");
+  assert.deepEqual(JSON.parse(turnPrompt(absent, [], [], "", "").user).当前在场配角, []);
+  assert.deepEqual(JSON.parse(prompt.user).当前在场配角, ["阿杏"]);
+  assert.ok(JSON.parse(prompt.user).现在.party.includes("船票三张"));
+  assert.match(prompt.system, /移除旧行踪/);
+});
+
+test("续写和导演可区分接管原文与代演，截断后不恢复未保留的输入", () => {
+  const { edition, turn } = start();
+  const input = "我不再接上次的活。";
+  const first = { speaker: "我", text: input };
+  const previous = { ...turn, action: input, frames: [first, { ...first, text: "我欠他一次维修。" }] };
+  const prompt = turnPrompt(edition.manuscript, [previous], [], "", "");
+  assert.equal(JSON.parse(prompt.user).最近原文, "玩家接管原文：" + input + "\n我：我欠他一次维修。");
+  assert.match(prompt.system, /不替玩家重新许诺/);
+  const shortened = { ...previous, frames: [{ ...first, text: "我不" }] };
+  const after = turnPrompt(edition.manuscript, [shortened], [], "", "");
+  assert.equal(JSON.parse(after.user).最近原文, "我：我不");
+  assert.ok(!after.user.includes(input));
+});
+
+test("模型分镜的重复转义换行在中文段落间还原，不改原稿、代码字面量和路径", () => {
+  const draft = demoProject();
+  const sentence = "她把杯子放下。\\n\\n雨停了。";
+  const path = "走到 C:\\new\\note.txt。写下“\\n”的含义。";
+  const corrected = "她把杯子放下。\n\n雨停了。";
+  const input = { ...draft.plan, opening: [{ speaker: "", text: sentence }, path, sentence] };
+  const parsed = parsePlan(JSON.stringify(input), draft);
+  assert.deepEqual(parsed.opening.map(v => v.text), [corrected, path, corrected]);
+  assert.deepEqual(input.opening[0], { speaker: "", text: sentence });
+  const texts: string[] = [];
+  const stream = new StageDecoder(f => texts.push(f.text));
+  stream.push("【旁白】" + sentence + "\n【旁白】" + path + "\n【旁白】起风了。\\r");
+  stream.push("\\n“走吧。”\n@@\n" + JSON.stringify({ beat: "启程" }));
+  stream.finish();
+  assert.deepEqual(texts, [corrected, path, "起风了。\n“走吧。”"]);
+});
+
 test("长卷 240 轮与十二卷续篇保留永久历史、旧约、跨卷旧识和新事实，原文窗口有界", () => {
   const { turn, edition } = start();
   let state = edition.manuscript;

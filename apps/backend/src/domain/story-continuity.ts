@@ -82,7 +82,11 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
   const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
   const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"]);
-  const history = recent.map(({ frames }) => frames.map(f => (f.speaker || "旁白") + "：" + f.text).join("\n"));
+  // 同一句「我」可能出自玩家或导演。仅标出确实写入且仍保留在当前版本的接管原句。
+  const history = recent.map(({ frames, action: input }) => frames.map((f, i) => {
+    const label = i === 0 && input && f.speaker === "我" && f.text === input ? "玩家接管原文" : f.speaker || "旁白";
+    return label + "：" + f.text;
+  }).join("\n"));
   const known = new Set(recent.map(t => t.id));
   const notes = chapterHeaders.filter(h => !known.has(h.id));
   const echoes = notes.filter(h => h.people.some(name => query.includes(name)) || (!!h.place && h.place === permanent.place));
@@ -92,7 +96,7 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   return {
     书名与主角: head.page, 卷次: opening.number, 卷名: opening.title, 可变规划: opening.outline,
     历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
-    现在: permanent, 核心及相关人物: cast,
+    现在: permanent, 当前在场配角: cast.filter(p => p.present).map(p => p.name), 核心及相关人物: cast,
     其他人物索引: within(elsewhere.map(p => [p.name, intro(p.identity) || p.identity.slice(0, 60), p.bond.slice(0, 55)]), 2400),
     世界书: articles.map(({ citation: _source, ...record }) => record), 其他世界规则摘要: within(rules, 3000),
     有关旧事: remembered,
@@ -113,6 +117,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     narrativeStyle(options),
     "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
     "严格遵守本轮控制权，分清玩家的输入、人物台词和作者自己续写的行为。优先遵循玩家当前方向。direction 是玩家亲选的长线意愿，优先于大纲和原始构想，focus 仅是眼前一步。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
+    "最近原文里标为玩家接管的句子是本人意愿，其余主角言行是此前代演。玩家已拒绝的事项不可擅自改成稍后履行或换名接受。原有义务可说明后果，不替玩家重新许诺。留意限定的对象和期限，玩家后来改口时听最新原话。",
     "每个人有自己的立场、能力、信息和拒绝的权利。感情进展依靠具体行动与后果；普通交谈不速通。心理、幕后真相和作者指令不是现场人物听到的话。用自然方式接住玩家引入的人物与新规则。",
     "人物索引和世界书只提供创作依据。未登场的人不一定在场或相识，遵守具体关系、职业和知情边界。设定细化时点明关联的既有规则，不要用更短的概括替换完整档案。",
     "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
