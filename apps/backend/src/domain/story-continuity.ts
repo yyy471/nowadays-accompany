@@ -71,6 +71,13 @@ export function activeLore(lore: Article[], query: string, budget = 6500, action
   return [...fixed, ...selected, ...within(hits.filter(a => !selected.includes(a)), budget - JSON.stringify(selected).length)];
 }
 
+// 只认保存在当前版本中的整句。截断过的接管不能从 action 元数据恢复。
+function retainedInput(turn: StoryTurn | undefined) {
+  if (!turn?.action) return undefined;
+  const first = turn.frames[0];
+  return first?.speaker === "我" && first.text === turn.action ? turn.action : undefined;
+}
+
 function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[]) {
   const { head, continuity } = manuscript;
   const { lore, people, ...permanent } = head.world;
@@ -82,9 +89,8 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
   const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
   const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"]);
-  // 同一句「我」可能出自玩家或导演。仅标出确实写入且仍保留在当前版本的接管原句。
-  const history = recent.map(({ frames, action: input }) => frames.map((f, i) => {
-    const label = i === 0 && input && f.speaker === "我" && f.text === input ? "玩家接管原文" : f.speaker || "旁白";
+  const history = recent.map(turn => turn.frames.map((f, i) => {
+    const label = i === 0 && retainedInput(turn) ? "玩家接管原文" : f.speaker || "旁白";
     return label + "：" + f.text;
   }).join("\n"));
   const known = new Set(recent.map(t => t.id));
@@ -93,6 +99,8 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   const remembered = within(echoes.slice().reverse().map(t => [t.sequence, t.summary] as const), 1500).reverse();
   const mentioned = new Set(remembered.map(([seq]) => seq));
   const opening = currentVolume(head);
+  // 大段输入沿用最近原文的预算，不截取片段反复强调，避免丢掉前提或否定词。
+  const last = action ? undefined : retainedInput(recent.slice().reverse().find(t => !!t.action));
   return {
     书名与主角: head.page, 卷次: opening.number, 卷名: opening.title, 可变规划: opening.outline,
     历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
@@ -103,6 +111,7 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     同卷较早事件: within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
     最近原文: history.join("\n\n").slice(-13000),
+    最近一次玩家接管原话: last && last.length <= 1200 ? last : undefined,
   };
 }
 
@@ -118,6 +127,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
     "严格遵守本轮控制权，分清玩家的输入、人物台词和作者自己续写的行为。优先遵循玩家当前方向。direction 是玩家亲选的长线意愿，优先于大纲和原始构想，focus 仅是眼前一步。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
     "最近原文里标为玩家接管的句子是本人意愿，其余主角言行是此前代演。玩家已拒绝的事项不可擅自改成稍后履行或换名接受。原有义务可说明后果，不替玩家重新许诺。留意限定的对象和期限，玩家后来改口时听最新原话。",
+    "分清目的与手段。玩家想达成目标，不等于同意为此承担新契约、永久放弃既有权利或付出其他不可逆代价。即便他人声称只有这条路，也不能替玩家签字、默认接受或先写成既成事实。已完成的决定不重复征求同意。",
     "每个人有自己的立场、能力、信息和拒绝的权利。感情进展依靠具体行动与后果；普通交谈不速通。心理、幕后真相和作者指令不是现场人物听到的话。用自然方式接住玩家引入的人物与新规则。",
     "人物索引和世界书只提供创作依据。未登场的人不一定在场或相识，遵守具体关系、职业和知情边界。设定细化时点明关联的既有规则，不要用更短的概括替换完整档案。",
     "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
@@ -139,7 +149,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     本次输入原文: action || undefined,
     本轮控制权: action
       ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
-      : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。"
+      : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。能推进就自由推进，不刻意设置关卡或索要确认。若唯一的下一步必须承担玩家尚未选择的重大代价，写到决定之前就停下，场记用 invite=true。"
   });
   return { system, user };
 }
@@ -147,7 +157,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
 export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], purpose: "ideas" | "chronicle" | "director", action = "") {
   const record = publicRecord(manuscript, recent, action, headers);
   if (purpose === "director") return {
-    system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。",
+    system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。玩家选定目的不等于选定手段，不要让代演接受未经同意的重大代价。",
     user: JSON.stringify({ ...record, 密档: manuscript.continuity.backstage, 输入: action }),
   };
   if (purpose === "ideas") return {

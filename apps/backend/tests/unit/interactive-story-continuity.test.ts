@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
-import { activeLore, evolve, turnPrompt } from "../../src/domain/story-continuity.js";
+import { activeLore, aidPrompt, evolve, turnPrompt } from "../../src/domain/story-continuity.js";
 import { parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
@@ -59,6 +59,26 @@ test("续写和导演可区分接管原文与代演，截断后不恢复未保�
   const after = turnPrompt(edition.manuscript, [shortened], [], "", "");
   assert.equal(JSON.parse(after.user).最近原文, "我：我不");
   assert.ok(!after.user.includes(input));
+});
+
+test("点击继续不会替玩家接受重大代价，控拍与执笔都以最新完整接管为准", () => {
+  const { edition, turn } = start();
+  const input = (action: string) => ({ ...turn, action, frames: [{ speaker: "我", text: action }] });
+  const latest = input("我只想回家，不会卖掉这间铺子。");
+  const later = { ...input("我愿意。"), action: "" };
+  const history = [input("我想再留几天。"), latest, later];
+  const { manuscript } = edition;
+  const writer = turnPrompt(manuscript, history, [], "", "");
+  const director = aidPrompt(manuscript, history, [], "director");
+  for (const prompt of [writer, director]) {
+    assert.equal(JSON.parse(prompt.user).最近一次玩家接管原话, latest.action);
+    assert.match(prompt.system, /手段/);
+  }
+  assert.match(JSON.parse(writer.user).本轮控制权, /决定之前.*invite=true/);
+  const recalled = (turns: StoryTurn[], action = "") => JSON.parse(turnPrompt(manuscript, turns, [], action, "").user).最近一次玩家接管原话;
+  assert.equal(recalled(history, "我改主意了。"), undefined);
+  assert.equal(recalled([...history, { ...input("新的要求"), frames: [] }]), undefined);
+  assert.equal(recalled([input("如果".repeat(700) + "我才会同意。")]), undefined);
 });
 
 test("模型分镜的重复转义换行在中文段落间还原，不改原稿、代码字面量和路径", () => {
