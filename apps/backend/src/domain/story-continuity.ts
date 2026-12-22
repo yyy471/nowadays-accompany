@@ -40,10 +40,14 @@ function within<T>(items: T[], limit: number): T[] {
   return result;
 }
 
-export function activeLore(lore: Article[], query: string, budget = 6500): Article[] {
+export function activeLore(lore: Article[], query: string, budget = 6500, action = ""): Article[] {
   const fixed = lore.filter(a => a.locked);
-  const rest = lore.filter(a => !a.locked);
-  const direct = within(rest.filter(a => query.includes(a.title)), Math.ceil(budget * 0.6));
+  const score = (a: Article, source: string) => (source.includes(a.title) ? 10 : 0)
+    + Math.min(6, a.keywords?.filter(k => k.length > 1 && source.includes(k)).length ?? 0);
+  const ranked = lore.filter(a => !a.locked).map(a => ({ a, weight: score(a, action) * 20 + score(a, query) }))
+    .sort((a, b) => b.weight - a.weight);
+  const rest = ranked.map(r => r.a);
+  const direct = within(ranked.filter(r => r.weight).map(r => r.a), Math.ceil(budget * 0.6));
   const neighbors = new Set<Article>();
   let layer = direct;
   for (let i = 0; i < 2 && layer.length; i++) {
@@ -68,6 +72,10 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   const query = [action, permanent.direction, permanent.focus, permanent.place, permanent.party, raw].join("\n");
   const cast = people.filter(p => p.locked || p.present || query.includes(p.name));
   const elsewhere = people.filter(p => !cast.includes(p));
+  const articles = activeLore(lore, query + "\n" + cast.map(p => p.name).join("、"), 6500, action);
+  // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
+  const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
+  const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text)]);
   const history = recent.map(({ frames }) => frames.map(f => (f.speaker || "旁白") + "：" + f.text).join("\n"));
   const known = new Set(recent.map(t => t.id));
   const notes = chapterHeaders.filter(h => !known.has(h.id));
@@ -77,7 +85,8 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     书名与主角: head.page, 卷次: opening.number, 卷名: opening.title, 可变规划: opening.outline,
     历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
     现在: permanent, 核心及相关人物: [...cast, ...within(elsewhere, 3200)],
-    其他旧识: elsewhere.map(p => p.name), 世界书: activeLore(lore, query),
+    其他人物索引: within(elsewhere.map(p => [p.name, intro(p.identity)]), 1800),
+    世界书: articles, 其他世界规则摘要: within(rules, 3000),
     有关旧事: within(echoes.slice().reverse().map(t => [t.sequence, t.summary]), 1500).reverse(),
     同卷较早事件: within(notes.slice().reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
@@ -97,6 +106,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
     "严格遵守本轮控制权，分清玩家的输入、人物台词和作者自己续写的行为。优先遵循玩家当前方向。direction 是玩家亲选的长线意愿，优先于大纲和原始构想，focus 仅是眼前一步。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
     "每个人有自己的立场、能力、信息和拒绝的权利。感情进展依靠具体行动与后果；普通交谈不速通。心理、幕后真相和作者指令不是现场人物听到的话。用自然方式接住玩家引入的人物与新规则。",
+    "人物索引和世界书只提供创作依据。未登场的人不一定在场或相识，遵守具体关系、职业和知情边界。设定细化时点明关联的既有规则，不要用更短的概括替换完整档案。",
     "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
     "具体事实修正与不可逆变化优先于旧设定、旧图和摘要。保护已有文字，事实有新变化时另记。保持伤残、所属权、队伍与资源的影响。别用失忆或奇迹偷偷复原。",
     "重要事件先在密档留真实因果，伏笔可被提前发现、错过或失效。不要提前固定处理方法与结局。",
@@ -165,7 +175,8 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   }
   const lore = new Map(world.lore.map(entry => [entry.title, entry]));
   for (const next of patch.lore) {
-    if (!lore.get(next.title)?.locked) lore.set(next.title, { ...next, locked: false });
+    const prior = lore.get(next.title);
+    if (!prior?.locked) lore.set(next.title, { ...prior, ...next, locked: false });
   }
   const facts = [...world.facts];
   for (const fact of patch.facts) {

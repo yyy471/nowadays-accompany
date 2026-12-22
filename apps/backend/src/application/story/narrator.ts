@@ -4,8 +4,9 @@ import { AppError } from "../../domain/errors.js";
 import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
-import { StageDecoder, jsonObject, parsePlan, parsePatch, planPrompt, previewPlan, type PlanPreview, type StoryPatch } from "../../domain/story-writing.js";
-import type { StoryEvent, StoryFrame, StoryOptions, StoryProject, StoryTurn, TurnInput } from "../../domain/story.js";
+import { StageDecoder, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
+import type { ProjectProgress, StoryEvent, StoryFrame, StoryOptions, StoryProject, StoryTurn, TurnInput } from "../../domain/story.js";
+import { developProject } from "./project.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryStore } from "../../storage/story/story-store.js";
 import { StoryModels, storyFailure } from "./model-runner.js";
@@ -123,13 +124,10 @@ export class StoryNarrator {
     });
   }
 
-  propose(draft: StoryProject, instruction: string, signal: AbortSignal, progress?: (value: PlanPreview) => void) {
+  propose(draft: StoryProject, instruction: string, signal: AbortSignal, progress?: (value: ProjectProgress) => void) {
     if (!draft.idea.trim()) throw new AppError(400, "STORY_IDEA_REQUIRED", "请先与创作搭档确定故事构想。");
-    return this.run("project", signal, async op => {
-      const text = await this.models.text({ owner: "project", volume: 0, purpose: "plan", model: writer(draft.options),
-        signal: op.controller.signal, ...planPrompt(draft, instruction), ...(progress ? { onText: previewPlan(progress) } : {}) });
-      return parsePlan(text, draft);
-    });
+    return this.run("project", signal, op =>
+      developProject(this.models, writer(draft.options), draft, instruction, op.controller.signal, progress));
   }
 
   assist(id: string, purpose: "ideas" | "chronicle", revision: number, signal: AbortSignal) {

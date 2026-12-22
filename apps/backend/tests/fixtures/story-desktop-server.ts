@@ -1,14 +1,15 @@
 import { listen } from "../../src/bootstrap/app.js";
 import { createFixtureWithModel, updateResourceConfigDirect } from "./conversation-fixture.js";
-import { demoProject } from "./story-fixture.js";
+import { projectAnswer } from "./story-fixture.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 
 // 桌面端验收只使用内存中的固定返回，绝不读取本机服务凭据。
 const app = createFixtureWithModel({
   async *stream(req: ModelRequest): AsyncIterable<ModelEvent> {
     const system = req.system ?? "";
-    const parts = system.includes("企划") && system.includes("开篇时")
-      ? [JSON.stringify(demoProject().plan)]
+    const answer = projectAnswer(req);
+    const parts = answer
+      ? [answer]
       : system.includes("卷末编年史编辑")
         ? [JSON.stringify({ title: "港湾", chronicle: "秦青与阿黎在站台相遇。", outline: "向海边出发。" })]
         : system.includes("互动小说读者") ? [JSON.stringify({ ideas: ["去找站长。", "翻开时刻表。", "买一张车票。"] })]

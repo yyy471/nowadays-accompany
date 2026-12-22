@@ -1,4 +1,33 @@
 import { storyProject, type StoryOptions } from "../../src/domain/story.js";
+import type { ModelRequest } from "../../src/domain/model.js";
+
+/** 离线模型与 HTTP / Electron 共用整套分稿协议。 */
+export function projectAnswer(req: ModelRequest): string | undefined {
+  const system = req.system ?? "";
+  const plan = demoProject().plan!;
+  const topics = [
+    { category: "交通", title: "车票", rule: "普通车票两元，沿线有效。" },
+    { category: "生活", title: "沿途住宿", rule: "旧驿站可以用手艺抵宿费。" },
+    { category: "生计", title: "修钟人", rule: "修钟人要登记领料。" },
+  ];
+  if (system.includes("互动故事的创作搭档")) {
+    const input = JSON.parse(String(req.messages[0]!.content));
+    if (input.本轮玩家.includes("灵感")) return "可以从两件小事开始。\nA　替灯塔送信，寻找失踪的守灯人。\nB　和修表师搭上末班车，沿海岸用手艺换旅费。\n你更想跟哪一条线走？\n@@\n沿用";
+    return "好，我们搭上末班车。沿途的住处可以用修钟的手艺来换。要不要顺便去看看海？\n@@\n【世界与基调】沿着海岸旅行，靠手艺换取旅费。\n【主角与同行】阿黎和修表师秦青同行。\n【故事起点】赶上小镇的末班车，从滨海站出发。";
+  }
+  if (system.includes("本步建立作品总纲")) return JSON.stringify({ ...plan, outline: "出发去海边。", scope: "small", topics,
+    cast: [{ name: "秦青", role: "修表师，想去看海。", core: true }, { name: "林岚", role: "经营驿站，认识秦青。", core: false }] });
+  if (system.includes("本步撰写世界书")) return JSON.stringify({
+    lore: topics.map(t => ({ title: t.title, text: t.rule + "车站为远行客人保留登记簿，名字和日期都需本人亲自填写，次日才能领取凭证。", keywords: ["登记簿", "手艺"] })),
+  });
+  if (system.includes("本步撰写人物档案")) return JSON.stringify({ people: [
+    { ...plan.world.people[0], appearance: "白衬衫，袖口永远夹着一枚发条。" },
+    { name: "林岚", identity: "驿站主人", nature: "惜时，想请秦青修好大钟。", appearance: "总戴围裙。", bond: "未相识" },
+  ] });
+  if (system.includes("本步写首卷开篇")) return JSON.stringify({ ...plan, present: ["秦青"] });
+  if (system.includes("企划") && system.includes("开篇时")) return JSON.stringify(plan);
+  return undefined;
+}
 
 export function demoProject(options: Partial<StoryOptions> = {}) {
   return storyProject.parse({

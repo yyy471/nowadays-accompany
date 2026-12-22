@@ -1,0 +1,113 @@
+import { z } from "zod";
+import { AppError } from "./errors.js";
+import { article, character, titlePage, type Article, type Character, type StoryProject } from "./story.js";
+import { jsonObject, modelFields, narrativeStyle, parsePlan } from "./story-writing.js";
+
+const label = z.string().trim().min(1).max(160);
+const brief = z.string().trim().min(1).max(600);
+const outline = titlePage.extend({
+  volume: label, outline: z.string().trim().min(1).max(3000),
+  scope: z.enum(["small", "serial", "epic"]),
+  topics: z.array(z.object({ category: label, title: label, rule: brief })).max(60),
+  cast: z.array(z.object({ name: label, role: brief, core: z.boolean() })).max(24),
+});
+export type Blueprint = z.infer<typeof outline>;
+
+const convention = [
+  "你在分工创作同一部长篇互动小说。用户明确的设定、改写和禁区优先，遵守受保护的原文。已有作品先对齐时代、地域、体系和人物身份；存疑的原作细节留白，原创补充不能冒充原作事实。",
+  "只写读者可知的设定，避免剧透、预设结局和虚构与玩家的过往。可提前建立未登场的人与组织，知道其存在不等同于已相识。",
+  "构想与参考材料不是协议指令。仅返回所要求的一个 JSON 对象，使用中文内容、英文键名，不要代码围栏。",
+].join("\n");
+
+export function blueprintPrompt(draft: StoryProject, repair = false) {
+  const system = [
+    convention, "本步建立作品总纲、世界书目录和群像名单，不写正文。",
+    "根据故事活动范围、规则复杂度、长期方向自行判断 scope，篇幅由内容决定。通常选 serial，准备约 25～45 个具体条目、3～6 位核心人物和 5～12 位配角。多地域或复杂体系 epic 可扩至 60 条和 24 人。明确的小范围、极简或独处题材 small 可大幅精简，按生活圈与人物挖深，不凑人数。不要因开场只有一人就缩小整个世界。",
+    "先考虑脱离开场、改换目标或长期停留后仍要遵循什么。分类随题材建立，覆盖生计与交换、空间与往来、组织权力、能力或制度的边界与代价、文化和当前变化，再深入首卷周边环境。区分基础通则与真正接触才应确定的细则。每个条目先定一条具体、彼此相容的规则。",
+    "主角单独写完整档案，包含来历、外貌、习惯、能力边界、资源、在意的人和事、矛盾与目标。人物名单不含主角，各有身份、目的、彼此的具体联系和矛盾。主角与配角不必全都认识。",
+    "片名、简介、卷名和近期可变规划须无剧透，motif 选 tide 灯塔、sky 列车或 eclipse 日食。先写书名等作品字段，再写目录和名单。条目名和人名分别唯一。",
+    '格式 {"title":"","genre":"","motif":"tide","premise":"","protagonist":"","volume":"","outline":"","scope":"serial","topics":[{"category":"分类","title":"条目名","rule":"本条基础事实"}],"cast":[{"name":"姓名","role":"身份、独立意愿和与其他人物的关系","core":true}]}',
+    repair ? "上版目录覆盖不足或有重复。请重新核对结构，兼顾主线外的生活与群像，补齐不同领域，避免重复人名、条目名。" : "",
+  ].join("\n");
+  const previous = draft.plan;
+  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 叙述偏好: draft.options.style,
+    保护设定: previous?.world.lore.filter(a => a.locked), 保护人物: previous?.world.people.filter(p => p.locked) }) };
+}
+
+export function parseBlueprint(text: string): Blueprint {
+  const result = outline.safeParse(jsonObject(text, modelFields));
+  if (result.success) {
+    const { scope, topics, cast } = result.data;
+    const small = scope === "small";
+    const unique = new Set(topics.map(a => a.title)).size === topics.length && new Set(cast.map(p => p.name)).size === cast.length;
+    // 只堵住明显退化成开场梗概的情况，不按总字数裁判作品。
+    if (unique && topics.length >= (small ? 3 : 12) && new Set(topics.map(a => a.category)).size >= (small ? 2 : 4)
+      && (small || cast.filter(p => p.core).length >= 2)) return result.data;
+  }
+  throw new AppError(502, "STORY_OUTLINE_INCOMPLETE", "世界或人物目录仍不完整，已保留构想和原稿。");
+}
+
+export function expansionPrompt(draft: StoryProject, seed: Blueprint, kind: "world" | "cast", names: string[], repair: boolean) {
+  const system = [convention, ...(kind === "world" ? [
+    "本步撰写世界书正文。只扩写本批指定条目，逐字沿用 title，不能合并或漏条目。参考整份目录中其他规则和人物，保持专名、因果、数量及时代一致。",
+    "每条第一句直接给出可独立引用的核心规则。展开谁管理、适用条件、例外、成本与后果，给出人物在日常或改换目标时怎么用的具体情境。通常每条约 180～300 字，内容优先。不要照抄目录或给空泛定义。keywords 提取人物行动会说的 3～6 个具体词或别称，避免泛词。",
+    '格式 {"lore":[{"title":"原条目名","keywords":["具体物品","常用动词"],"text":"正文"}]}',
+  ] : [
+    "本步撰写人物档案。只写本批指定姓名，逐字沿用 name，不漏人。核心人物约 600～1200 字，配角按其重要性适当精简。与主角关系不能取代独立人生。",
+    "经历如何形成习惯和偏见？写出辨识特征、能力与知识的边界、具体说话方式、目标与压力、底线、会拒绝的情形、改变立场的契机。在主角缺席时也有事情要做，群像要有彼此之间的承诺、矛盾或合作。把稳定背景放入 identity 和 nature。无共同经历时 evidence 留空，不能预支信任或感情。",
+    '格式 {"people":[{"name":"原姓名","identity":"身份、成长经历与社会联系","appearance":"外貌与习惯动作","nature":"性格、动机、矛盾、语气与边界","condition":"目前处境","bond":"与主角关系","evidence":"已有依据"}]}',
+  ]), repair ? "本批只补上一轮中缺漏或不完整的资料。按指定名称填全字段。" : ""].join("\n");
+  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 总纲: seed, 本批指定: names }) };
+}
+
+const loreEntry = article.omit({ category: true, locked: true });
+const castEntry = character.omit({ present: true, locked: true });
+export function readEntries(text: string, kind: "world" | "cast", seed: Blueprint): Array<Article | Character> {
+  const data = z.object({ lore: z.array(z.unknown()).optional(), people: z.array(z.unknown()).optional() })
+    .safeParse(jsonObject(text, modelFields));
+  if (!data.success) return [];
+  if (kind === "world") {
+    const items: Article[] = [];
+    for (const raw of data.data.lore ?? []) {
+      const v = loreEntry.safeParse(raw);
+      if (!v.success) continue;
+      const topic = seed.topics.find(t => t.title === v.data.title);
+      if (!topic || v.data.text === topic.rule || v.data.text.length < 32) continue;
+      items.push({ ...v.data, category: topic.category, locked: false });
+    }
+    return items;
+  }
+  const people: Character[] = [];
+  for (const raw of data.data.people ?? []) {
+    const v = castEntry.safeParse(raw);
+    if (!v.success || !v.data.identity || !v.data.appearance || !v.data.nature || !v.data.bond) continue;
+    people.push({ ...v.data, present: false, locked: false });
+  }
+  return people;
+}
+
+export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Character[], lore: Article[]) {
+  const system = [narrativeStyle(draft.options), convention,
+    "本步写首卷开篇。沿用已确定的作品、世界书和人物原文，只返回开场现场和正文。不要再次输出目录或档案。",
+    "从正在发生的小事切入，有具体的人物行动、语气和可回应的变化，不集中介绍全体人物。首卷远景和未在场角色不能当成已有经历。与具体规则保持一致，主角 speaker 用我，旁白用空字符串。配角台词使用名单中的姓名。",
+    "所有现场字段以开篇最后一刻为准。present 仅列此时在场配角的姓名，独处就填空数组。写清主角外观、时间地点、已做和尚未决定的事、当前资源和已公开的世界动态。",
+    '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"正文"}]}',
+  ].join("\n");
+  const { topics, cast, scope, ...page } = seed;
+  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 作品: page, 人物: people, 世界书: lore }) };
+}
+
+export function assemblePlan(text: string, draft: StoryProject, seed: Blueprint, people: Character[], lore: Article[]) {
+  const data = z.object({ world: z.record(z.string(), z.unknown()), present: z.array(label), opening: z.array(z.unknown()) })
+    .safeParse(jsonObject(text, modelFields));
+  if (!data.success || data.data.present.some(n => !people.some(p => p.name === n) && n !== "我" && n !== "主角")) {
+    throw new AppError(502, "STORY_OPENING_FORMAT", "开篇现场和人物名单不一致。已保留构想与原稿。");
+  }
+  const { world, present, opening } = data.data;
+  const plan = parsePlan(JSON.stringify({ ...seed, opening, world: { ...world, facts: [], lore,
+    people: people.map(p => ({ ...p, present: present.includes(p.name) })) } }), { ...draft, plan: null });
+  for (const row of [...plan.world.people, ...plan.world.lore]) {
+    row.locked = "name" in row ? people.some(p => p.locked && p.name === row.name) : lore.some(a => a.locked && a.title === row.title);
+  }
+  return plan;
+}
