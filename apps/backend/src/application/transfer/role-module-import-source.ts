@@ -51,7 +51,7 @@ export function createDefinition(card: NowadaysStageCardSet) {
 
 function authorBookData({ name, enabled, entries }: Worldbook) {
   return {
-    format: entries.some(entry => entry.place) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
+    format: entries.some(entry => entry.place || entry.visuals?.length) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
     book: { name, enabled, entries: entries.map(({ id: _id, ...entry }) => entry) },
   };
 }

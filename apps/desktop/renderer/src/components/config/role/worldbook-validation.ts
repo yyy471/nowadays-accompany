@@ -1,5 +1,6 @@
 /** 世界书草稿的提交前校验与纯列表逻辑（DL-182、DL-205、DL-227）。 */
 
+import type { VisualInfo } from '../../../../../../backend/src/domain/visual-library';
 export type WorldbookVisibility = 'known' | 'author_only';
 export type PlaceCategory = 'indoor' | 'street' | 'outdoor' | 'cafe' | 'neutral';
 export type PlaceImage = { mediaType: string; data: string };
@@ -19,6 +20,7 @@ export type WorldbookEntry = {
   enabled: boolean;
   visibility: WorldbookVisibility;
   place?: WorldbookPlace;
+  visuals?: (VisualInfo & { image: PlaceImage })[];
 };
 
 export type WorldbookBook = { id: string; name: string; enabled: boolean; entries: WorldbookEntry[] };
@@ -197,7 +199,8 @@ export function sanitizeWorldbookDraftForSave(books: readonly WorldbookBook[]): 
 export function worldbookImageLimitError(books: readonly WorldbookBook[]): string | undefined {
   let roleTotal = 0;
   for (const book of books) {
-    const bookTotal = book.entries.reduce((sum, entry) => sum + (entry.place?.image?.data.length ?? 0), 0);
+    const bookTotal = book.entries.reduce((sum, entry) => sum + (entry.place?.image?.data.length ?? 0) +
+      (entry.visuals?.reduce((n, v) => n + v.image.data.length, 0) ?? 0), 0);
     if (bookTotal > 8 * 1024 * 1024) return `「${book.name || '未命名世界书'}」的背景图编码总量超过 8 MiB，请移除图片后重试。`;
     roleTotal += bookTotal;
   }

@@ -56,11 +56,12 @@ function captureWorldbooks({ db, roleId }: ModuleSource): CapturedModule {
         const files = books.map((book, index): [string, string] => [
           `worldbooks/${value[index]}.json`,
           exportJson({
-            format: book.entries.some(entry => entry.place) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
+            format: book.entries.some(entry => entry.place || entry.visuals?.length) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
             book: {
               name: book.name, enabled: book.enabled,
-              entries: book.entries.map(({ title, keywords, content, enabled, visibility, place }) =>
-                ({ title, keywords, content, enabled, visibility, place })),
+              entries: book.entries.map(({ title, keywords, content, enabled, visibility, place, visuals }) =>
+                ({ title, keywords, content, enabled, visibility, place,
+                  ...(visuals?.length && { visuals: visuals.map(v => ({ ...v, permission: "display" })) }) })),
             },
           }, 10 * MIB),
         ]);

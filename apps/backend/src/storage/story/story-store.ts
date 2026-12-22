@@ -145,13 +145,20 @@ export class StoryStore {
 
   artwork(): Artwork[] {
     return this.db.prepare(`SELECT a.id,a.kind,a.volume,a.turn_id AS turnId,a.frame,a.name,a.selected,a.created,a.display,t.sequence
-      FROM artwork a JOIN turns t ON t.id=a.turn_id WHERE a.kind<>'style' ORDER BY a.rowid`).all().map(row => {
+      FROM artwork a JOIN turns t ON t.id=a.turn_id WHERE a.kind NOT IN ('style','visual') ORDER BY a.rowid`).all().map(row => {
       const { display, ...item } = row as Omit<Artwork, "display"> & { display: string | null };
       return { ...item, selected: Boolean(item.selected), ...(display && { display: JSON.parse(display) }) };
     });
   }
   image(id: string): StoryImage | null {
     return (this.db.prepare("SELECT media, bytes AS data FROM artwork WHERE id=?").get(id) as StoryImage | undefined) ?? null;
+  }
+  /** 资料图绑定永久保留的开篇，删除或重画某段演出不影响用户独立存下的原图。 */
+  visual(id: string, image?: StoryImage) {
+    if (!image) { this.db.prepare("DELETE FROM artwork WHERE id=? AND kind='visual'").run(id); return; }
+    this.db.prepare(`INSERT INTO artwork (id,kind,volume,turn_id,frame,name,selected,created,media,bytes)
+      SELECT ?, 'visual', 1, id, -1, '', 0, '', ?, ? FROM turns ORDER BY sequence LIMIT 1`)
+      .run(id, image.media, image.data);
   }
   /** 代表图独立于剧情画册与翻页进度，不会被场景重画替换。 */
   setStyleImage(id: string | null, image?: StoryImage): void {

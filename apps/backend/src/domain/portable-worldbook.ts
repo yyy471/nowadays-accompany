@@ -21,12 +21,13 @@ export function parsePortableWorldbook(raw: unknown, id: string, file: string) {
   const result = worldbooksSchema.safeParse([{ ...source, id, entries }]);
   if (!result.success) throw invalid("材料格式错误", { file, issues: result.error.issues.slice(0, 10) });
   const [book] = result.data;
-  const expected = entries.some(entry => "place" in entry) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1";
+  const expected = entries.some(entry => "place" in entry || "visuals" in entry) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1";
   if (data.format !== expected || Object.keys(data).length !== 2) throw invalid("世界书材料版本不匹配", { file });
   const parsed = parseImportedWorldbook({ fileName: file, data });
   if (!parsed.book || parsed.skippedDetails.length || parsed.adjustedDetails.length ||
       parsed.disabledByRuleCount || parsed.importedCount !== book!.entries.length) {
     throw invalid("世界书材料存在无法原样导入的条目", { file });
   }
+  for (const entry of book!.entries) for (const v of entry.visuals ?? []) v.permission = "display";
   return { book: book!, data };
 }

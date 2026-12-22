@@ -402,11 +402,13 @@ function validateWorldbookAssets(tables: TransferTables): void {
     for (const row of tables.role_worldbooks ?? []) {
       const books = worldbookRuntimeSchema.parse(JSON.parse(String(row.books_json)));
       worldbooksSchema.parse(books.map(book => ({ ...book, entries: book.entries.map(entry => {
-        const reference = entry.place?.image;
-        if (!reference) return entry;
-        const image = images.get(reference.imageId);
-        if (!image || image.mediaType !== reference.mediaType) throw new Error("缺少当前世界书配图");
-        return { ...entry, place: { ...entry.place, image } };
+        const find = (reference: { imageId: string; mediaType: string }) => {
+          const image = images.get(reference.imageId);
+          if (!image || image.mediaType !== reference.mediaType) throw new Error("缺少当前世界书配图");
+          return image;
+        };
+        return { ...entry, ...(entry.place?.image && { place: { ...entry.place, image: find(entry.place.image) } }),
+          ...(entry.visuals && { visuals: entry.visuals.map(v => ({ ...v, image: find(v.image) })) }) };
       }) })));
     }
     for (const row of tables.message_segments ?? []) {

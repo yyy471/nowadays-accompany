@@ -110,6 +110,15 @@ async function run() {
       await click('确认并生成企划');
       await wait("document.querySelector('.story-sheet')?.innerText.includes('2 位人物')", '完成世界书与人物分稿');
       await size(1280, 800);
+      await click('视觉资料');
+      const sourceMenu = "[...document.querySelectorAll('.visual-editor select')].find(s => s.options[0]?.text === '从本机选择')";
+      await click('网页候选', sourceMenu);
+      await press('ArrowDown', 40);
+      await press('Enter', 13);
+      await click('读取并关联网页图片');
+      await wait("document.querySelector('.visual-record img')?.naturalWidth === 640", '网页候选图存为本机资料');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭视觉资料');
       await click('检查与补充');
       await click('开始检查');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('值夜室')", '检查世界书并预览补充');

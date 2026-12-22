@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { visualInfo, visualSet } from "./visual-library.js";
 import { sceneBackgroundCategorySchema } from "./scene-background.js";
 import { z } from "zod";
 import { AppError } from "./errors.js";
@@ -57,8 +58,10 @@ const entryFields = z.object({
   activation: worldbookActivationPolicySchema.optional(),
   channels: z.array(z.enum(["scene","phone"])).min(1).max(2).optional(),
 }).strict();
-const entrySchema = entryFields.extend({ place: placeSchema.optional() });
-const runtimeEntrySchema = entryFields.extend({ place: runtimePlaceSchema.optional() });
+const entrySchema = entryFields.extend({ place: placeSchema.optional(),
+  visuals: visualSet(visualInfo.extend({ image: worldbookImageSchema })).optional() });
+const runtimeEntrySchema = entryFields.extend({ place: runtimePlaceSchema.optional(),
+  visuals: visualSet(visualInfo.extend({ image: worldbookImageReferenceSchema })).optional() });
 const bookFields = z.object({
   id: text(96),
   name: text(WORLDBOOK_TITLE_MAX),
@@ -67,7 +70,8 @@ const bookFields = z.object({
 const uniqueEntries = (book: { entries: { id: string }[] }) => new Set(book.entries.map(entry => entry.id)).size === book.entries.length;
 const uniqueBooks = (books: { id: string }[]) => new Set(books.map(book => book.id)).size === books.length;
 const bookImageChars = (book: { entries: z.infer<typeof entrySchema>[] }) =>
-  book.entries.reduce((total, entry) => total + (entry.place?.image?.data.length ?? 0), 0);
+  book.entries.reduce((total, entry) => total + (entry.place?.image?.data.length ?? 0)
+    + (entry.visuals?.reduce((sum, v) => sum + v.image.data.length, 0) ?? 0), 0);
 const bookSchema = bookFields.extend({ entries: z.array(entrySchema) })
   .refine(uniqueEntries, "同一本世界书内的条目 ID 须唯一")
   .refine(book => bookImageChars(book) <= WORLDBOOK_BOOK_IMAGE_MAX_CHARS, "单本世界书配图总量超限");
@@ -326,7 +330,12 @@ function normalizeBookEntries(
         throw new AppError(400, "WORLDBOOK_IMAGE_LIMIT", "单本世界书配图总量超限");
       }
     }
-    entries.push({ ...candidate.data, id: uniqueId, ...(place.success ? { place: place.data } : {}) });
+    const visuals = entrySchema.shape.visuals.safeParse(options.requireKeysArray ? undefined : entry.visuals);
+    if (!visuals.success) throw new AppError(400, "WORLDBOOK_VISUAL_INVALID", "关联图片或版本信息无效。");
+    imageChars += visuals.data?.reduce((sum, v) => sum + v.image.data.length, 0) ?? 0;
+    if (imageChars > WORLDBOOK_BOOK_IMAGE_MAX_CHARS) throw new AppError(400, "WORLDBOOK_IMAGE_LIMIT", "单本世界书配图总量超限");
+    entries.push({ ...candidate.data, id: uniqueId, ...(place.success ? { place: place.data } : {}),
+      ...(visuals.data?.length && { visuals: visuals.data.map(v => ({ ...v, permission: "display" as const })) }) });
     if (rawEnabled && ruleReasons.length > 0) {
       disabledByRuleDetails.push({ entryId: uniqueId, title: displayTitle, reasons: ruleReasons });
     }

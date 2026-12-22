@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { allowsStyleImage } from "../../domain/illustration-style.js";
 import { decodeIllustrationSample } from "../../infra/illustration-sample.js";
+import type { VisualEdit } from "../../domain/visual-library.js";
+import { readVisual, updateVisuals, type VisualSample } from "./visuals.js";
 import { enrichWorld } from "../../domain/story-review.js";
 import { AppError } from "../../domain/errors.js";
 import { currentVolume, type Edition } from "../../domain/story-state.js";
@@ -61,6 +63,19 @@ export class StoryService {
   project(revision: number, draft: StoryProject | null) {
     if (this.painter.proving) throw busy();
     return this.withProofCosts(this.library.saveProject(revision, draft));
+  }
+
+  async projectVisual(revision: number, edit: VisualEdit, signal: AbortSignal) {
+    const project = this.library.project();
+    const draft = project.draft;
+    if (this.painter.proving || this.narrator.busy("project")) throw busy();
+    if (revision !== project.revision || !draft?.plan) throw revisionConflict();
+    const sample = await readVisual(edit, draft.research?.sources ?? [], this.narrator.sources, signal);
+    signal.throwIfAborted();
+    if (this.painter.proving || this.narrator.busy("project")) throw busy();
+    const { rows, added } = updateVisuals(draft.plan.world, draft.visuals, edit, sample);
+    draft.visuals = rows;
+    return this.withProofCosts(this.library.saveVisuals(revision, draft, added && sample ? { id: added.id, image: sample.image } : undefined));
   }
 
   supplement(revision: number, changes: Supplement) {
@@ -171,14 +186,22 @@ export class StoryService {
     head.retired = [...new Set([...(head.retired ?? []), ...store.artwork().filter(a => a.turnId === latest.id).map(a => a.id)])];
     currentVolume(head).cover = null;
     continuity.appearanceRevision = head.revision + 1;
+    head.visualEpoch = head.revision + 1;
   }
 
-  async applyEdit(id: string, revision: number, edit: StoryEdit) {
+  async applyEdit(id: string, revision: number, edit: StoryEdit, signal = new AbortController().signal) {
+    if (edit.kind === "visual") {
+      const store = this.library.get(id);
+      if (store.read().manuscript.head.revision !== revision) throw revisionConflict();
+      const sample = await readVisual(edit.edit, store.sources(), this.narrator.sources, signal, store);
+      signal.throwIfAborted();
+      return this.edit(id, revision, edit, undefined, sample);
+    }
     const sample = edit.kind === "settings" && edit.referenceData ? await decodeIllustrationSample(edit.referenceData) : undefined;
     return this.edit(id, revision, edit, sample);
   }
 
-  edit(id: string, revision: number, edit: StoryEdit, sample?: StoryImage): StoryDetail {
+  edit(id: string, revision: number, edit: StoryEdit, sample?: StoryImage, visual?: VisualSample): StoryDetail {
     if (this.narrator.busy(id)) throw busy();
     const store = this.library.get(id);
     let retire = false;
@@ -210,6 +233,13 @@ export class StoryService {
             options.artReference = { ...options.artReference, asset };
           } else if (before && !options.artReference) store.setStyleImage(null);
           head.options = options;
+          break;
+        }
+        case "visual": {
+          const { added, rows } = updateVisuals(world, head.visuals, edit.edit, visual, store.latest().sequence, volume.number, head.visualEpoch ?? 0);
+          if (added && visual) store.visual(added.id, visual.image);
+          if (edit.edit.action === "remove") store.visual(edit.edit.id);
+          head.visuals = rows;
           break;
         }
         case "supplement": {

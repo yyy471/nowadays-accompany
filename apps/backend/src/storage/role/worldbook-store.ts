@@ -11,7 +11,12 @@ export function readWorldbookImage(db: Database.Database, roleId: string, imageI
 
 export function readWorldbooks(db: Database.Database, roleId: string): WorldbookSnapshot {
   const snapshot = readWorldbookRuntime(db, roleId);
-  return { revision: snapshot.revision, books: snapshot.books.map(book => ({ ...book, entries: book.entries.map(({ place, ...entry }) => {
+  return { revision: snapshot.revision, books: snapshot.books.map(book => ({ ...book, entries: book.entries.map(({ place, visuals, ...base }) => {
+    const entry = { ...base, ...(visuals && { visuals: visuals.map(({ image, ...v }) => {
+      const data = readWorldbookImage(db, roleId, image.imageId);
+      if (!data) throw new AppError(409, "WORLDBOOK_VISUAL_MISSING", "世界书关联图片已缺失。");
+      return { ...v, image: data };
+    }) }) };
     if (!place) return entry;
     const { image, ...location } = place;
     const portableImage = image && readWorldbookImage(db, roleId, image.imageId);
@@ -38,7 +43,7 @@ export function readWorldbookRuntime(db: Database.Database, roleId: string): Wor
 }
 
 function stripInlineImages(book: Worldbook): WorldbookRuntimeSnapshot["books"][number] {
-  return { ...book, entries: book.entries.map(({ place, ...entry }) => ({ ...entry, ...(place && {
+  return { ...book, entries: book.entries.map(({ place, visuals: _visuals, ...entry }) => ({ ...entry, ...(place && {
     place: { ...(place.aliases !== undefined && { aliases: place.aliases }), ...(place.category && { category: place.category }) },
   }) })) };
 }
@@ -64,8 +69,15 @@ export function replaceWorldbooks(db: Database.Database, roleId: string, expecte
       VALUES (?, ?, ?, ?)`);
     const storedBooks = books.map(book => {
       const priorEntries = options.preservePlaces ? new Map(findPriorBook.get(book.id)?.entries.map(entry => [entry.id, entry])) : undefined;
-      return { ...book, entries: book.entries.map(({ place, ...entry }) => {
-        const prior = priorEntries?.get(entry.id)?.place;
+      return { ...book, entries: book.entries.map(({ place, visuals, ...base }) => {
+        const previous = priorEntries?.get(base.id);
+        const refs = visuals?.map(({ image, ...v }) => {
+          const imageId = worldbookImageId(image);
+          insertImage.run(roleId, imageId, image.mediaType, image.data);
+          return { ...v, image: { imageId, mediaType: image.mediaType } };
+        }) ?? previous?.visuals;
+        const entry = { ...base, ...(refs?.length && { visuals: refs }) };
+        const prior = previous?.place;
         if (!place && !prior) return entry;
         const aliases = place?.aliases ?? prior?.aliases;
         const category = place?.category ?? prior?.category;
@@ -99,6 +111,9 @@ function collectUnusedWorldbookImages(db: Database.Database, roleId: string): vo
     AND NOT EXISTS (SELECT 1 FROM executions WHERE role_id = i.role_id AND status IN ('queued', 'running'))
     AND NOT EXISTS (SELECT 1 FROM role_worldbooks w, json_each(w.books_json) b, json_each(b.value, '$.entries') e
       WHERE w.role_id = i.role_id AND json_extract(e.value, '$.place.image.imageId') = i.image_id)
+    AND NOT EXISTS (SELECT 1 FROM role_worldbooks w, json_each(w.books_json) b,
+      json_each(b.value, '$.entries') e, json_each(e.value, '$.visuals') v
+      WHERE w.role_id = i.role_id AND json_extract(v.value, '$.image.imageId') = i.image_id)
     AND NOT EXISTS (SELECT 1 FROM message_segments s JOIN windows w USING (window_id)
       WHERE w.role_id = i.role_id AND json_extract(s.background_json, '$.assetId') = i.image_id)`).run(roleId);
 }

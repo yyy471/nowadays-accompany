@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { visualCatalog, visualEdit, type StoryVisual } from "./visual-library.js";
 import { illustrationPresets } from "./illustration-style.js";
 
 /** 仅定义作品、阅读与发行的公共契约。服务地址、密钥及导演密档不属于该契约。 */
@@ -91,6 +92,7 @@ export const storyResearch = z.object({
 export type StoryResearch = z.infer<typeof storyResearch>;
 export const storyProject = z.object({
   research: storyResearch.optional(),
+  visuals: visualCatalog.optional(),
   idea: z.string().max(32000), options: storyOptions, plan: storyPlan.nullable(),
   // 旧稿只含 idea。对话和输入框停留在工作区，开演时不写进正文与角色记忆。
   dialogue: z.array(z.object({ user: z.string().trim().min(1).max(32000), reply: z.string().trim().min(1).max(12000) })).optional(),
@@ -209,6 +211,8 @@ export interface StoryHead {
   /** 事实更正后，之前的插画只在对应历史位置可见。 */
   validFrom: number;
   retired?: string[];
+  visuals?: StoryVisual[];
+  visualEpoch?: number;
 }
 export interface StoryDetail extends StoryHead {
   sources?: SourceDocument[];
@@ -233,6 +237,7 @@ export const storyEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("focus"), focus: z.string().trim().min(1).max(3000) }),
   z.object({ kind: z.literal("cover"), asset: storyId.nullable(), motif: titlePage.shape.motif.optional() }),
   z.object({ kind: z.literal("portrait"), asset: storyId }),
+  z.object({ kind: z.literal("visual"), edit: visualEdit }),
   z.object({ kind: z.literal("volume"), chronicle: z.string().trim().min(1).max(16000),
     title: name, outline: detail }),
   z.object({ kind: z.literal("finish"), chronicle: z.string().trim().min(1).max(16000) }),

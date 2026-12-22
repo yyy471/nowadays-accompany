@@ -7,6 +7,7 @@ import { newProject, validOptions } from './preferences';
 import { Elapsed, StorySettings } from './StorySettings';
 import { StoryArtStyle } from './StoryArtStyle';
 import { StoryWorkshop } from './StoryWorkshop';
+import { StoryVisuals } from './StoryVisuals';
 import { StorySources } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import { PlanRecords } from './Dossier';
@@ -101,7 +102,16 @@ export function StoryStudio({ library, back, start }: Props) {
   const plan = candidate ?? draft.plan;
   const updatePlan = (patches: Partial<StoryPlan>) => {
     if (candidate) propose({ ...candidate, ...patches });
-    else if (draft.plan) patch({ plan: { ...draft.plan, ...patches } });
+    else if (draft.plan) {
+      const prior = draft.plan.world;
+      // 编辑器原位修改档案，关联组随条目改名，已选图片保留原标识。
+      const visuals = patches.world && draft.visuals?.map(v => {
+        const name = v.target === 'person' ? patches.world!.people[prior.people.findIndex(p => p.name === v.subject)]?.name :
+          v.target === 'lore' ? patches.world!.lore[prior.lore.findIndex(a => a.title === v.subject)]?.title : undefined;
+        return name ? { ...v, subject: name } : v;
+      });
+      patch({ plan: { ...draft.plan, ...patches }, ...(visuals && { visuals }) });
+    }
   };
   const valid = canSave(candidate ? { ...draft, plan: candidate } : draft);
   const creating = progress !== undefined;
@@ -277,6 +287,15 @@ export function StoryStudio({ library, back, start }: Props) {
               </Disclosure>}
               <div className="story-row story-wrap">
                 <Button icon="notebook" onClick={() => openRecords(true)}>人物与世界</Button>
+                {!candidate && <StoryVisuals world={plan.world} list={draft.visuals} sources={draft.research?.sources} disabled={busy || !valid}
+                  apply={async edit => {
+                    await persist(current.current);
+                    const project = await stories.visual(revision.current, edit);
+                    if (!project.draft) return;
+                    revision.current = project.revision;
+                    current.current = saved.current = project.draft;
+                    display(project.draft); setStatus('视觉资料已保存');
+                  }} />}
                 {!candidate && <StorySources research={draft.research} searches={library.searches}
                   change={research => patch({ research })} disabled={busy} />}
                 {!candidate && <WorldReviewPanel world={plan.world} disabled={busy || !valid || !modelReady}

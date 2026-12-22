@@ -1,0 +1,11 @@
+.visual-editor, .visual-details { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.visual-record { display: grid; grid-template-columns: minmax(88px, 35%) minmax(0, 1fr); gap: 16px; align-items: center; }
+.visual-record img { display: block; width: 100%; max-height: 240px; object-fit: contain; }
+.visual-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.visual-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); gap: 12px; }
+.visual-editor small { line-height: 1.6; overflow-wrap: anywhere; }
+.visual-editor p { margin: 0; }
+@media (max-height: 600px) { .visual-record img { max-height: 156px; } }
+
+.visual-open { display: block; width: 96px; max-width: 100%; }
+.visual-thumbnail { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }

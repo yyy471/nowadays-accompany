@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
-import { announceLive, Button, ControlButton, Field, Icon, Input, Modal, SearchInput, Select, Switch, Textarea, useConfirm, fileDropProps } from '../../../ui';
+import { announceLive, Button, Disclosure, ControlButton, Field, Icon, Input, Modal, SearchInput, Select, Switch, Textarea, useConfirm, fileDropProps } from '../../../ui';
 import type { ConfigDraftState } from '../../config-draft';
+import { VisualEditor } from '../../image/VisualEditor';
 import { MediaStateRow, RoleSaveActions } from '../MediaSheet';
 import { RoleModuleImportModal, useMaterialImportSource, type WorldbookImportPreview } from '../RoleModuleImportModal';
 import {
@@ -53,16 +54,17 @@ type Props = {
 
 const VISIBLE_ENTRY_BATCH = 80;
 
-function WorldbookPlaceImage({ image, title, onOpen }: {
+function WorldbookPlaceImage({ image, title, onOpen, visual = false }: {
+  visual?: boolean;
   image: PlaceImage; title: string; onOpen?: (src: string, trigger: HTMLElement) => void;
 }) {
   const src = `data:${image.mediaType};base64,${image.data}`;
   const [failed, setFailed] = useState('');
   if (failed === src) return onOpen ? <p className="config-sheet-note">地点图片无法显示</p> : null;
-  const picture = <img className={onOpen ? 'config-worldbook-place-preview' : 'config-worldbook-thumbnail'}
-    src={src} alt={onOpen ? `${title}背景图` : ''} loading={onOpen ? undefined : 'lazy'} onError={() => setFailed(src)} />;
+  const picture = <img className={visual ? 'visual-thumbnail' : onOpen ? 'config-worldbook-place-preview' : 'config-worldbook-thumbnail'}
+    src={src} alt={onOpen ? title + (visual ? '关联图' : '背景图') : ''} loading={onOpen ? undefined : 'lazy'} onError={() => setFailed(src)} />;
   return onOpen
-    ? <ControlButton className="config-worldbook-picture" aria-label={`查看${title}背景原图`} aria-haspopup="dialog"
+    ? <ControlButton className={visual ? 'visual-open' : 'config-worldbook-picture'} aria-label={'查看' + title + (visual ? '关联原图' : '背景原图')} aria-haspopup="dialog"
       onClick={event => onOpen(src, event.currentTarget)}>{picture}</ControlButton>
     : picture;
 }
@@ -577,6 +579,23 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               </div>
             </Field>
           </>}
+          <Disclosure title="关联图片" description={(entryModal.draft.visuals?.length ?? 0) + ' 张'}>
+            <small>用于核对形象或为绘影提供参考。地点背景单独设置。</small>
+            <VisualEditor kind={place ? 'place' : 'person'} maxMB={2} disabled={busy}
+              rows={(entryModal.draft.visuals ?? []).map(v => ({ ...v, src: 'data:' + v.image.mediaType + ';base64,' + v.image.data }))}
+              change={edit => {
+                const list = entryModal.draft.visuals ?? [];
+                if (edit.action === 'add') {
+                  if (edit.input.from !== 'upload') return;
+                  const [header, data] = edit.input.data.split(',');
+                  updateModalDraft({ visuals: [...list, { id: crypto.randomUUID(), version: edit.version, kind: edit.kind,
+                    permission: edit.permission, origin: '本地上传', current: !list.some(v => v.current),
+                    image: { mediaType: header.slice(5, -7), data } }] });
+                } else if (edit.action === 'remove') updateModalDraft({ visuals: list.filter(v => v.id !== edit.id) });
+                else if (edit.action === 'select') updateModalDraft({ visuals: list.map(v => ({ ...v, current: v.id === edit.id })) });
+                else updateModalDraft({ visuals: list.map(v => v.id === edit.id ? { ...v, permission: edit.permission } : v) });
+              }} />
+          </Disclosure>
         </div>
         <footer className="ui-dialog-actions config-worldbook-modal-actions">
           {!entryModal.isNew && (
@@ -704,6 +723,10 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
             <small>{selectedEntry.visibility === 'known' ? '角色知道' : '仅作者可见'}</small>
             {!book.enabled && <small>整本书已停用</small>}
           </p>
+          {!!selectedEntry.visuals?.length && <div className="visual-actions">
+            {selectedEntry.visuals.map(v => <WorldbookPlaceImage key={v.id} image={v.image}
+              visual title={v.version || selectedEntry.title} onOpen={(src, source) => setImageView({ title: v.version || selectedEntry.title, src, source })} />)}
+          </div>}
           {selectedEntry.place?.image ? <figure className="config-worldbook-figure">
             <WorldbookPlaceImage image={selectedEntry.place.image} title={selectedEntry.title}
               onOpen={(src, source) => setImageView({ title: selectedEntry.title, src, source })} />
@@ -725,7 +748,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       onInvalidSubmit={conflict ? undefined : revealFirstIssue} onSave={() => void save()} />, footer)}
     {renderEntryModal()}
     {imageView && <Modal open title={imageView.title} source={imageView.source} onClose={() => setImageView(null)}>
-      <img className="config-worldbook-original" src={imageView.src} alt={imageView.title + '背景原图'} />
+      <img className="config-worldbook-original" src={imageView.src} alt={imageView.title + '原图'} />
     </Modal>}
     {importSource !== null && <RoleModuleImportModal key={roleId} entry="worldbooks" initialSource={importSource}
       role={{ roleId, displayName: roleName ?? '' }} onClose={closeImport}

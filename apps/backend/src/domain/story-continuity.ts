@@ -225,7 +225,8 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
   }
   const resetImage = world.facts.length !== head.world.facts.length || patch.visualChange;
   return {
-    head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom },
+    head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom,
+      ...(resetImage && { visualEpoch: head.revision + 1 }) },
     continuity: {
       ...c, unsettled: false, backstage: patch.backstage || c.backstage, memory: patch.memory || c.memory,
       drift: drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,

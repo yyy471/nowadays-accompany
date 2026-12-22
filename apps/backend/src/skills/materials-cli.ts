@@ -34,7 +34,7 @@ function run() {
   if (action === "unit") throw new Error("文件不在制作计划中");
   const { files, manifest, warnings } = assemble(project, new Map(paths.map(file => [file, read(root, file)])), original);
   const { books } = readAuthoredMaterials(files);
-  if (books.some(book => book.entries.some(entry => entry.place?.image))) {
+  if (books.some(book => book.entries.some(entry => entry.place?.image || entry.visuals?.length))) {
     warnings.push("独立脚本已检查配图格式和体积。请在 Nowadays 导入预检中确认图片能完整解码。");
   }
   if (action === "check") return { manifest, warnings };

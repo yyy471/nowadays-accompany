@@ -1,3 +1,4 @@
+import type { VisualEdit } from '../../../../backend/src/domain/visual-library';
 import { api, desktopFetch, readError } from '../api';
 import type {
   Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
@@ -57,6 +58,8 @@ export const stories = {
     api<LibraryData['project']>(studio + '/proof', { method: 'POST', signal, body: { revision, requestId: crypto.randomUUID() } }),
   reference: (revision: number, data: string, signal: AbortSignal) =>
     api<LibraryData['project']>(studio + '/reference', { method: 'POST', signal, body: { revision, data } }),
+  visual: (revision: number, edit: VisualEdit) =>
+    api<LibraryData['project']>(studio + '/visual', { method: 'POST', body: { revision, edit } }),
   source: (url: string, work: string, signal: AbortSignal) =>
     api<SourceDocument>(studio + '/source', { method: 'POST', body: { url, work }, signal }),
   async discuss(draft: StoryProject, signal: AbortSignal, preview: (reply: string) => void) {

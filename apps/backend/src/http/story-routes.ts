@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, supplement, turnInput } from "../domain/story.js";
+import { visualEdit } from "../domain/visual-library.js";
 import { storyFailure } from "../application/story/model-runner.js";
 import type { ServerResponse } from "node:http";
 import type { ApiServices } from "./api-services.js";
@@ -65,6 +66,10 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     const image = stories.studioImage(parseBody(storyId, params.asset));
     return { status: 200, body: image.data, contentType: image.media, cacheControl: "private, no-store" };
   });
+  router.add("POST", "/v1/story-project/visual", async ({ request, response }) => {
+    const data = parseBody(z.object({ revision, edit: visualEdit }).strict(), await readJsonBody(request, 12 * 1024 * 1024));
+    return { status: 200, body: await stories.projectVisual(data.revision, data.edit, lifetime(response)) };
+  });
   router.add("POST", "/v1/story-project/source", async ({ request, response }) => {
     const { url, work } = parseBody(z.object({ url: z.string().min(1).max(2048), work: z.string().trim().max(80) }).strict(),
       await readJsonBody(request));
@@ -124,9 +129,9 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     stories.progress(id(params), data.revision, data.mark);
     return { status: 200, body: { saved: true } };
   });
-  router.add("PATCH", "/v1/stories/:id", async ({ request, params }) => {
+  router.add("PATCH", "/v1/stories/:id", async ({ request, response, params }) => {
     const data = parseBody(change, await readJsonBody(request, 12 * 1024 * 1024));
-    return { status: 200, body: await stories.applyEdit(id(params), data.revision, data.edit) };
+    return { status: 200, body: await stories.applyEdit(id(params), data.revision, data.edit, lifetime(response)) };
   });
   router.add("GET", "/v1/stories/:id/media", ({ params }) => ({ status: 200, body: stories.media(id(params)) }));
   router.add("POST", "/v1/stories/:id/images/stop", ({ params }) => ({ status: 200, body: stories.stopPainting(id(params)) }));

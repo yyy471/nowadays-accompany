@@ -1,3 +1,4 @@
+import { readVisualFile } from '../components/image/VisualEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Field, Icon, Modal, Select, Switch, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
@@ -40,17 +41,6 @@ export function referenceConsent(models: Props['models'], painter: StoryModel) {
       '，用于参考画法。请确认图片可以分享。新图会替换原参考，可在作品画风中移除。' };
 }
 
-function localImage(file: File) {
-  if (file.size > 8 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-    throw new Error('请选择不超过 8 MB 的 PNG、JPEG 或 WebP 图片。');
-  }
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('图片读取失败，请重新选择。'));
-    reader.readAsDataURL(file);
-  });
-}
 
 function Pricing({ costs }: Pick<ArtStudio, 'costs'>) {
   if (!costs?.requests) return null;
@@ -112,7 +102,7 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
     const controller = job.current = new AbortController();
     wait(file ? 'file' : 'proof');
     try {
-      const data = file ? await localImage(file) : undefined;
+      const data = file ? await readVisualFile(file) : undefined;
       if (live && data) live.upload(data);
       else await studio?.sample(controller.signal, data);
       if (!file) {

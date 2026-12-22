@@ -3,6 +3,7 @@ import { Button, ControlButton, Disclosure, Field, Icon, Input, Select, Textarea
 import { errorText } from '../lib/error-text';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
+import { StoryVisuals } from './StoryVisuals';
 import { SourceList } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import type { Reading } from './useReading';
@@ -52,6 +53,8 @@ export function People({ term, session, world, editable, quick, details }: Recor
   return <>
     <div className="story-row">
       <small>{world.people.length} 位已知人物　·　{world.people.filter(p => p.present).length} 位在场</small>
+      <StoryVisuals story={story} disabled={!editable} world={world} list={story.visuals} sources={story.sources}
+        initial={{ target: 'person', subject: name }} apply={edit => session.edit({ kind: 'visual', edit })} />
       <Button size="sm" icon="plus" disabled={!editable} onClick={() => form(emptyPerson())}>添加人物</Button>
     </div>
     <div className="story-columns">
@@ -153,6 +156,8 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
   return <>
     <div className="story-row story-wrap">
       <h3>{world.place || '当前世界'}</h3><small>{world.clock}</small>
+      <StoryVisuals story={story} disabled={!editable} world={world} list={story.visuals} sources={story.sources}
+        initial={{ target: 'lore', subject: item?.title }} apply={edit => session.edit({ kind: 'visual', edit })} />
       <WorldReviewPanel id={story.id} world={world} disabled={!editable} prepare={async () => story.revision}
         accept={async (revision, changes) => {
           if (revision !== story.revision) throw new Error('资料已修改，请重新检查。');

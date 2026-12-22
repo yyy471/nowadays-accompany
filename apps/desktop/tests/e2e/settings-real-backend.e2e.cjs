@@ -144,6 +144,12 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fillModal('条目标题', '返航步道');
   await fillModal('关键词', '步道');
   await fillModal('设定正文', '步道入口在旧码头旁。');
+  await click(element(`${modal} .ui-disclosure-trigger`));
+  await until(() => ev(`!!document.querySelector('${modal} .visual-editor')`));
+  const docWithVisual = await cmd('DOM.getDocument');
+  const visualFile = await cmd('DOM.querySelector', { nodeId: docWithVisual.root.nodeId, selector: `${modal} .visual-editor input[type=file]` });
+  await cmd('DOM.setFileInputFiles', { nodeId: visualFile.nodeId, files: [backgroundFile] });
+  await until(() => ev(`document.querySelector('${modal} .visual-record img')?.naturalWidth > 0`));
   await click(element(`${modal} [aria-label="设为地点条目"]`));
   await fillModal('通用背景类别', 'outdoor');
   await click(button('加入草稿', modal));
@@ -176,6 +182,8 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   const first = await request(route);
   assert.equal(first.books[0].name, '海岸记录');
   const [known, pathEntry, secret] = first.books[0].entries;
+  assert.equal(pathEntry.visuals[0].permission, 'display');
+  assert.equal(pathEntry.visuals[0].image.data, known.place.image.data);
   assert.deepEqual(known.keywords, ['海港', '灯塔']);
   assert.deepEqual(known.place.aliases, ['旧港']);
   assert.equal(known.place.category, 'outdoor');
@@ -192,6 +200,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await click(entryTrigger('返航步道'));
   await until(() => ev("document.querySelector('.config-worldbook-detail')?.innerText.includes('使用户外类别背景')"));
   assert.equal(await ev("!!document.querySelector('.config-worldbook-detail .config-worldbook-picture')"), false);
+  await until(() => ev("document.querySelector('.config-worldbook-detail .visual-thumbnail')?.naturalWidth > 0"), '关联图可见且不是地点背景');
   await click(entryTrigger('暗号'));
   assert.equal(await ev("!!document.querySelector('.config-worldbook-detail .config-worldbook-figure')"), false);
   await verifyMaterialLayout();

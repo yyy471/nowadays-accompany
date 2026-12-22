@@ -88,6 +88,14 @@ export class StoryLibrary {
     return image;
   }
 
+  saveVisuals(revision: number, draft: StoryProject, added?: { id: string; image: StoryImage }) {
+    return this.db.transaction(() => {
+      if (added) this.db.prepare("INSERT INTO story_studio_images VALUES(?, 'reference', ?, ?)")
+        .run(added.id, added.image.media, added.image.data);
+      return this.saveProject(revision, draft);
+    })();
+  }
+
   saveSample(revision: number, draft: StoryProject, kind: "proof" | "reference", image: StoryImage) {
     return this.db.transaction(() => {
       const asset = randomUUID();
@@ -110,7 +118,12 @@ export class StoryLibrary {
       if ((proof && lookup.get(proof) !== "proof") || (ref && !lookup.get(ref))) {
         throw new AppError(409, "STORY_SAMPLE_MISSING", "样图已更新，请重新选择。");
       }
-      this.db.prepare("DELETE FROM story_studio_images WHERE id NOT IN (?,?)").run(proof, ref);
+      const visuals = draft?.visuals?.map(v => v.id) ?? [];
+      if (visuals.some(id => lookup.get(id) !== "reference")) {
+        throw new AppError(409, "STORY_VISUAL_MISSING", "关联图已更新，请重新打开草稿。");
+      }
+      this.db.prepare("DELETE FROM story_studio_images WHERE id NOT IN (?,?) AND id NOT IN (SELECT value FROM json_each(?))")
+        .run(proof, ref, JSON.stringify(visuals));
       if (!draft) this.db.prepare("DELETE FROM story_calls WHERE owner_id='proof'").run();
       this.references("project", draft?.options);
       return { revision: revision + 1, draft };
@@ -144,6 +157,8 @@ export class StoryLibrary {
     const id = randomUUID();
     const directory = this.directory(id);
     const { turn, edition } = firstEdition(id, randomUUID(), now, plan, options);
+    const visuals = project.draft?.visuals;
+    if (visuals?.length) edition.manuscript.head.visuals = visuals;
     // 同一张试画可以同时用作封面与代表图，二者生命周期独立。
     const cover = chosen ? randomUUID() : null;
     currentVolume(edition.manuscript.head).cover = cover;
@@ -156,6 +171,7 @@ export class StoryLibrary {
       book = new StoryStore(directory, true);
       book.initialize(edition, turn, project.draft?.research?.sources);
       if (style && sample) book.setStyleImage(style, sample);
+      for (const image of visuals ?? []) book.visual(image.id, this.studioImage(image.id));
       if (cover && chosen) book.insertImage({ id: cover, kind: "cover", volume: 1, turnId: turn.id,
         frame: 0, selected: false, name: "", created: now }, chosen);
       this.db.transaction(() => {
