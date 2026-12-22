@@ -25,6 +25,7 @@ import type {
   SceneShot,
   ShotTone,
 } from "../domain/scene-image.js";
+import { brushText } from "../domain/illustration-style.js";
 import { sceneImageSettingsSchema, type SceneImageSettingsInput, type SceneImageSettingsRecord } from "../domain/scene-image-settings.js";
 import { ComfyUiClient } from "./comfyui-client.js";
 
@@ -95,8 +96,18 @@ function aspectWord(width: number, height: number): string {
   return `${width}×${height} 方图构图`;
 }
 
+type PromptSettings = Pick<SceneImageSettingsRecord, "basePrompt" | "modelType" | "artStyle">;
+
+/** 空值沿用旧角色的拼装。空字符串表示玩家明确把画法交给模型。 */
+function chosenBrush(settings: PromptSettings): string | undefined {
+  const style = settings.artStyle;
+  if (!style) return;
+  if (style.preset === "portrait") return style.detail?.trim() || undefined;
+  return brushText({ preset: style.preset, detail: style.detail });
+}
+
 export interface ShotPromptInput {
-  settings: Pick<SceneImageSettingsRecord, "basePrompt" | "modelType">;
+  settings: PromptSettings;
   layerMode: SceneImageLayerMode;
   shot: SceneShot;
   cast?: SceneCast | undefined;
@@ -116,6 +127,7 @@ export interface ShotPromptInput {
  */
 export function composeShotImagePrompt(input: ShotPromptInput): string {
   const { shot, tone } = input;
+  const style = chosenBrush(input.settings);
   const cast = input.cast ?? [];
   const mainName = cast[0]?.name ?? "";
   const mainAction = shot.characterActions.find((entry) => entry.name === mainName);
@@ -124,7 +136,7 @@ export function composeShotImagePrompt(input: ShotPromptInput): string {
   const persona = [
     stripTail(appearance),
     mainAction?.expression === undefined ? "" : `此刻神情是${mainAction.expression}`,
-    CHARACTER_PAINTING_STYLE,
+    style === undefined ? CHARACTER_PAINTING_STYLE : "",
   ].filter(Boolean).join("。");
 
   const outfit = cast.filter(person => person.clothing.trim()).map(person => `${person.name}：${person.clothing.trim()}`).join("；");
@@ -147,14 +159,14 @@ export function composeShotImagePrompt(input: ShotPromptInput): string {
   ].filter(Boolean).join("；") + "。";
 
   const sections = [
-    [SCENE_PAINTING_STYLE, SCENE_SUBJECT_PRIORITY, tone === "daily" ? "" : SCENE_CONTACT_ALLOWANCE].filter(Boolean).join(""),
+    [style ?? SCENE_PAINTING_STYLE, SCENE_SUBJECT_PRIORITY, tone === "daily" ? "" : SCENE_CONTACT_ALLOWANCE].filter(Boolean).join(""),
     `【人物设定】${trimSection(persona, SECTION_LIMITS.persona)}`,
     outfit ? `【服装设计】${trimSection(outfit, SECTION_LIMITS.outfit)}` : "",
     `【人物动作】${trimSection([...actionLines, actionConstraint].join("\n"), SECTION_LIMITS.action)}`,
     `【背景场景】${trimSection(background, SECTION_LIMITS.scene)}`,
     `【光影与画面】${trimSection(lighting, SECTION_LIMITS.lighting)}`,
     `【构图要求】${trimSection(composition, SECTION_LIMITS.composition)}`,
-    tone === "daily" ? SCENE_CLOSING_DAILY : SCENE_CLOSING_INTIMATE,
+    style !== undefined ? "保持人物与背景画法一致，光影服从现场。" : tone === "daily" ? SCENE_CLOSING_DAILY : SCENE_CLOSING_INTIMATE,
   ];
   return sections.filter((section) => section.trim() !== "").join("\n\n");
 }
@@ -173,24 +185,27 @@ function lightingDetailSuffix(tone: ShotTone): string {
 
 /** 四段使用同一画法。已解析的出镜人物完整替换默认锚点。 */
 export function composeSceneImagePrompt(
-  settings: Pick<SceneImageSettingsRecord, "basePrompt" | "modelType">,
+  settings: PromptSettings,
   layerMode: SceneImageLayerMode,
   outfitPrompt: string,
   sceneText: string,
   cast?: SceneCast,
 ): string {
+  const style = chosenBrush(settings);
   if (settings.modelType === "img2img") {
-    return layerMode === "background" ? sceneText.trim()
+    const scene = layerMode === "background" ? sceneText.trim()
       : [settings.basePrompt.trim(), sceneText.trim(), ...((cast ?? []).filter(person => person.clothing.trim())
         .map(person => `${person.name}的当下服饰：${person.clothing.trim()}`))].filter(Boolean).join("，");
+    return [style, scene].filter(Boolean).join("\n");
   }
   if (layerMode === "background" || cast?.length === 0) {
-    return [SCENE_PAINTING_STYLE, sceneText.trim()].filter(Boolean).join("\n");
+    return [style ?? SCENE_PAINTING_STYLE, sceneText.trim()].filter(Boolean).join("\n");
   }
   const appearance = cast === undefined ? settings.basePrompt.trim()
     : cast.map(person => [person.name, person.appearance].filter(Boolean).join("，")).join("；");
   const clothing = cast === undefined ? outfitPrompt.trim()
     : cast.filter(person => person.clothing).map(person => `${person.name}，${person.clothing}`).join("；");
+  if (style !== undefined) return [style, appearance, clothing, sceneText.trim()].filter(Boolean).join("\n");
   const portrait = appearance ? appearance.replace(/[。；，]+$/u, "") + "。" + CHARACTER_PAINTING_STYLE : CHARACTER_PAINTING_STYLE;
   return [SCENE_PAINTING_STYLE, portrait, clothing, sceneText.trim()].filter(Boolean).join("\n");
 }
@@ -199,7 +214,7 @@ export function composeSceneImagePrompt(
 export function resolveSceneImageGenerationPrompt(input: {
   settings: Pick<
     SceneImageSettingsRecord,
-    "basePrompt" | "modelType" | "width" | "height"
+    "basePrompt" | "modelType" | "artStyle" | "width" | "height"
   > | null | undefined;
   layerMode: SceneImageLayerMode;
   prompt: string;

@@ -1839,6 +1839,9 @@ test("anchor-prompts invokes bound chat model with outfit or uploaded image and 
       { type: "text_delta", text: "红色羊绒披肩，白色荷叶领衬衫，黑色百褶长裙" },
       { type: "completed", stopReason: "stop" },
     ],
+    [{ type: "text_delta", text: "银灰短发，琥珀眼睛\n【画风】水彩纸纹，透明色层" }, { type: "completed", stopReason: "stop" }],
+    [{ type: "text_delta", text: "细线，平涂" }, { type: "completed", stopReason: "stop" }],
+    [{ type: "text_delta", text: "没有按约定分开" }, { type: "completed", stopReason: "stop" }],
   ]);
 
   const fixture = createFixtureWithModel(chatModel, {
@@ -1969,6 +1972,16 @@ test("anchor-prompts invokes bound chat model with outfit or uploaded image and 
         : undefined,
       pngUpload.toString("base64"),
     );
+
+    const pair = await api(base, "POST", endpoint, { target: "base-style" });
+    assert.equal(pair.status, 200);
+    assert.equal(pair.body.prompt, "银灰短发，琥珀眼睛");
+    assert.equal(pair.body.style, "水彩纸纹，透明色层");
+    assert.equal(chatModel.requests.length, 5, "两项共用一次看图");
+    const art = await api(base, "POST", endpoint, { target: "style" });
+    assert.equal(art.body.prompt, "细线，平涂");
+    assert.match(chatModel.requests.at(-1)!.system!, /排除具体身份/);
+    assert.notEqual((await api(base, "POST", endpoint, { target: "base-style" })).status, 200);
 
     // 6. 校验未配置对话模型时明确提示 SCENE_IMAGE_CHAT_MODEL_REQUIRED。
     await api(base, "PUT", `/v1/roles/${roleId}/bindings`, { bindings: [] });
@@ -2244,6 +2257,37 @@ test("角色探测按实际用途读回和检查冻结分支，未绑定、未�
   assert.equal(legacy.workflowChecks![1]!.source, "legacy");
   assert.equal((await api(context.base, "POST", target + "/preview", { layer: "background" })).status, 200);
   assert.deepEqual(Object.keys(context.comfy.workflows.at(-1)!), ["11"]);
+});
+
+test("角色画法独立保存，换型号、纯背景、工作流原画法和恢复默认互不覆盖", async t => {
+  const context = await setup();
+  t.after(() => context.close());
+  const target = "/v1/roles/" + context.fixture.roleId + "/scene-image";
+  const artStyle = { preset: "watercolor", detail: "青蓝色纸纹" };
+  const save = await api(context.base, "PUT", target, settingsBody(context, { artStyle }));
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  await api(context.base, "PUT", target, { modelPath: "moss-image-dev" });
+  const read = (await api(context.base, "GET", target)).body.settings as ReturnType<typeof sceneImageSettingsSchema.parse>;
+  assert.deepEqual(read.artStyle, artStyle);
+  assert.equal(read.modelPath, "moss-image-dev");
+  const preview = async (layer: string) => {
+    const result = await api(context.base, "POST", target + "/preview", { layer, prompt: "晨雾街头" });
+    assert.equal(result.status, 200, JSON.stringify(result.body.error));
+    const sent = context.comfy.workflows.at(-1) as ComfyWorkflow;
+    assert.equal(sent["5"]!.inputs.text, "模糊", "保留玩家手填负向词");
+    return String(sent["4"]!.inputs.text);
+  };
+  for (const layer of ["full_scene", "background"]) {
+    const text = await preview(layer);
+    assert.match(text, /水彩绘本.*青蓝色纸纹/);
+    assert.doesNotMatch(text, /日系动画|半厚涂/);
+    if (layer === "background") assert.doesNotMatch(text, /银灰长发/);
+    else assert.match(text, /银灰长发/);
+  }
+  await api(context.base, "PUT", target, { artStyle: { preset: "model" } });
+  assert.equal(await preview("background"), "晨雾街头");
+  await api(context.base, "PUT", target, { artStyle: null });
+  assert.match(await preview("background"), /日系动画/);
 });
 
 test("服务工作流目录只读，按用途持久化副本，试画不再读源文件也不替换未映射参数", async t => {

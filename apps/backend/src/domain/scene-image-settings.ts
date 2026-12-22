@@ -1,4 +1,10 @@
 import { z } from "zod";
+import { illustrationPresets } from "./illustration-style.js";
+
+export const roleArtStyle = z.object({
+  preset: z.enum([...illustrationPresets, "portrait"] as const),
+  detail: z.string().trim().max(600).optional(),
+}).strict();
 
 export const SCENE_IMAGE_MODEL_TYPES = ["text2img", "img2img"] as const;
 export type SceneImageModelType = (typeof SCENE_IMAGE_MODEL_TYPES)[number];
@@ -49,6 +55,7 @@ export const sceneImageSettingsCandidateShape = {
   modelPath: z.string().trim().min(1).max(2000),
   /** 角色基础锚点提示词：脸型、发型、发色、瞳色等跨场景特征。 */
   basePrompt: promptSchema,
+  artStyle: roleArtStyle.nullable().optional(),
   negativePrompt: sceneImageNegativePromptSchema,
   /** 按服饰记录的锚点提示词，键为 outfitId。 */
   outfitPrompts: z.record(
@@ -77,6 +84,7 @@ export const SCENE_IMAGE_CANDIDATE_KEYS = [
   "autoCooldownMinutes",
   "modelPath",
   "basePrompt",
+  "artStyle",
   "negativePrompt",
   "outfitPrompts",
   "width",
@@ -148,10 +156,11 @@ export interface SceneImagePreviewResult {
   prompt: string;
 }
 
-export type AnchorPromptTarget = "base" | "outfit";
+export type AnchorPromptTarget = "base" | "outfit" | "style" | "base-style" | "appearance";
 
 export interface SceneImageAnchorPromptResult {
   target: AnchorPromptTarget;
+  style?: string;
   outfitId: string | null;
   prompt: string;
   source: {

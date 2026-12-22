@@ -1,4 +1,4 @@
-import { Disclosure, Field, Select } from '../../ui';
+import { Disclosure, Field, Select, useConfirm } from '../../ui';
 import { errorText } from '../../lib/error-text';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type SetStateAction } from 'react';
 import { api, ApiError } from '../../api';
@@ -48,7 +48,8 @@ type Props = {
 };
 
 interface AnchorPromptResponse {
-  target: 'base' | 'outfit';
+  target: 'base' | 'outfit' | 'style' | 'base-style' | 'appearance';
+  style?: string;
   outfitId: string | null;
   prompt: string;
   source: {
@@ -136,6 +137,7 @@ export function ImagePanel({
   const [previewStage, setPreviewStage] = useState('');
   const [previewLayer, setPreviewLayer] = useState<'background' | 'full_scene'>('full_scene');
   const [previewElapsed, setPreviewElapsed] = useState(0);
+  const confirmArt = useConfirm();
   const [anchorBusyKey, setAnchorBusyKey] = useState('');
   const [anchorNotes, setAnchorNotes] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -145,7 +147,7 @@ export function ImagePanel({
   const [showFieldErrors, setShowFieldErrors] = useState(false);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingUploadRef = useRef<{ target: 'base' | 'outfit'; outfitId?: string } | null>(null);
+  const pendingUploadRef = useRef<{ target: 'base' | 'outfit' | 'style'; outfitId?: string } | null>(null);
 
   // 角色切换与草稿变更令牌：晚到的试生图与提示词生成响应不写回过时草稿或其他角色。
   const roleToken = useRef(0);
@@ -487,19 +489,30 @@ export function ImagePanel({
   };
 
   const runAnchorGeneration = async (
-    target: 'base' | 'outfit',
+    target: 'base' | 'outfit' | 'style',
     outfitId?: string,
     file?: File,
   ) => {
     if (anchorBusyKey !== '') return;
     if (target === 'outfit' && !outfitId) return;
-    const key = target === 'base' ? 'base' : outfitId!;
     const token = roleToken.current;
+    const key = target === 'outfit' ? outfitId! : target;
+    const original = formRef.current.artStyle;
+    const together = target === 'base' && original?.preset === 'portrait' && !original.detail?.trim();
+    if (target === 'style' || together) {
+      const approved = await confirmArt({
+        title: together ? '同时提取外貌与画风？' : '只提取画风？',
+        description: '将' + (file ? '所选图片' : '角色代表立绘') + '发给当前角色的对话模型，调用一次，可能计费。' +
+          (together ? '外貌与画风分别填入草稿。' : '仅更新画风草稿，外貌保持原样。') + '这张图不会自动随绘影发送。',
+        confirmLabel: '发送并提取',
+      });
+      if (!approved || isStale(token)) return;
+    }
     const seq = ++anchorSeq.current;
     const controller = new AbortController();
     anchorAbortRef.current = controller;
     const previousPrompt =
-      target === 'base'
+      target === 'style' ? '' : target === 'base'
         ? formRef.current.basePrompt
         : (formRef.current.outfitPrompts[outfitId!] ?? '');
 
@@ -512,7 +525,7 @@ export function ImagePanel({
 
     try {
       const payload = {
-        target,
+        target: together ? 'base-style' : target === 'base' && original ? 'appearance' : target,
         modelType: formRef.current.modelType,
         ...(target === 'outfit' ? { outfitId } : {}),
         ...(previousPrompt.trim() ? { previousPrompt } : {}),
@@ -531,8 +544,13 @@ export function ImagePanel({
         { method: 'POST', body, signal: controller.signal },
       );
       if (isStale(token) || anchorSeq.current !== seq) return;
-      if (target === 'base') {
-        updateForm(previous => ({ ...previous, basePrompt: result.prompt }));
+      if (target === 'style' || target === 'base') {
+        const detail = target === 'style' ? result.prompt : result.style;
+        updateForm(previous => ({
+          ...previous,
+          ...(target === 'base' && previous.basePrompt === previousPrompt && { basePrompt: result.prompt }),
+          ...(detail && previous.artStyle === original && { artStyle: { preset: 'portrait', detail } }),
+        }));
       } else {
         updateForm(previous => withOutfitPrompt(previous, outfitId!, result.prompt));
       }
@@ -546,7 +564,7 @@ export function ImagePanel({
       }));
       setNoticeKind('anchor');
       setNotice(
-        target === 'base'
+        target === 'style' ? '画风已填入草稿。' : together ? '外貌与画风已分别填入草稿。' : target === 'base'
           ? '基础提示词已更新到草稿。'
           : '服饰提示词已更新到草稿。',
       );
@@ -563,7 +581,7 @@ export function ImagePanel({
     }
   };
 
-  const triggerUploadPrompt = (target: 'base' | 'outfit', outfitId?: string) => {
+  const triggerUploadPrompt = (target: 'base' | 'outfit' | 'style', outfitId?: string) => {
     if (anchorBusyKey !== '') return;
     pendingUploadRef.current = { target, outfitId };
     uploadInputRef.current?.click();

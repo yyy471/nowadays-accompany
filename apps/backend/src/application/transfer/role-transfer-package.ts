@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { z } from "zod";
 import { rolePaths, type BackendConfig, type RolePaths } from "../../infra/backend-paths.js";
 import { openBusinessDatabase } from "../../storage/core/schema.js";
+import { roleArtStyle } from "../../domain/scene-image-settings.js";
 import { sceneBackgroundSchema } from "../../domain/scene-background.js";
 import { taskPlanSchema } from "../../domain/task-plan.js";
 import { worldbookImageIdSchema, worldbookImageSchema, worldbookRuntimeSchema, worldbooksSchema } from "../../domain/worldbook.js";
@@ -359,6 +360,9 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
         throw new Error(`ROLE_TRANSFER_COLUMNS_INVALID:${table}`);
       }
       if (Object.hasOwn(row, "role_id") && row.role_id !== roleId) throw new Error("ROLE_TRANSFER_ROLE_OWNERSHIP_MISMATCH");
+      if (table === "role_scene_image_settings" && row.art_style_json != null) {
+        roleArtStyle.parse(JSON.parse(String(row.art_style_json)));
+      }
       if (table === "task_plans") {
         try { taskPlanSchema.parse(JSON.parse(String(row.plan_json))); }
         catch { throw new Error("ROLE_TRANSFER_TASK_PLAN_INVALID"); }

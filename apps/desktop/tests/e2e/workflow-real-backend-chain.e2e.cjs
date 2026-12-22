@@ -93,7 +93,8 @@ function startFakeOpenAi(name, modelIds) {
           true,
           '生成基础锚点提示词时应向对话模型传入角色锚点图片',
         );
-        reply = userText.includes('上一版提示词：')
+        reply = sys.includes('【画风】') ? '黑长直，深棕瞳\n【画风】柔和笔触，透明色层'
+          : userText.includes('上一版提示词：')
           ? '黑长直，琥珀瞳，柔和神情，日系厚涂'
           : '黑长直，深棕瞳，日系厚涂质感';
       } else if (sys.includes('服饰一致性提示词助手')) {
@@ -820,7 +821,20 @@ async function run() {
   await until(() => ev("document.querySelector('.config-sheet .nd-image textarea[aria-label=\"基础锚点提示词\"]')?.value==='黑长直，琥珀瞳，柔和神情，日系厚涂'"), 'chat-model-base-anchor-2');
   await clickWhen("document.querySelector('.config-sheet .nd-image button[aria-label=\"用对话模型生成「春装」服饰提示词\"]')");
   await until(() => ev("document.querySelector('.config-sheet .nd-image-outfits input[placeholder=\"例如：米色风衣，深色长裤\"]')?.value==='浅米针织开衫，深蓝百褶裙，白色棉袜'"), 'chat-model-outfit-anchor');
-  await setInput("document.querySelector('.config-sheet .nd-image textarea')", '黑长直，深棕瞳，柔和神情');
+  const styleChoice = "document.querySelector('.config-sheet [aria-label=角色画风] select')";
+  const drawingInfo = "document.querySelector('.config-sheet [aria-label=角色画风] textarea')";
+  const face = "document.querySelector('.config-sheet textarea[aria-label=基础锚点提示词]')";
+  await setSelect(styleChoice, 'portrait');
+  const prior = llmB.chatCalls.length;
+  await clickWhen("document.querySelector('.config-sheet button[aria-label=用对话模型生成基础锚点提示词]')");
+  await until(() => ev("!!document.querySelector('[role=alertdialog]')"), '看图授权');
+  assert.equal(llmB.chatCalls.length, prior, '等待授权时不读图');
+  await clickWhen(button('发送并提取', '[role=alertdialog]'));
+  await until(() => ev(`${drawingInfo}?.value==='柔和笔触，透明色层' && ${face}?.value==='黑长直，深棕瞳'`), '分别提取画法与外貌');
+  assert.equal(llmB.chatCalls.length, prior + 1);
+  await setSelect(styleChoice, 'watercolor');
+  await setInput(drawingInfo, '冷暖分明，保留纸白');
+  await setInput(face, '黑长直，深棕瞳，柔和神情');
   await until(() => ev("!!document.querySelector('.config-sheet .nd-image input[placeholder=\"例如：米色风衣，深色长裤\"]')"));
   await setInput("document.querySelector('.config-sheet .nd-image input[placeholder=\"例如：米色风衣，深色长裤\"]')", '米色风衣');
   await shot('role-image-1280.png');
@@ -837,6 +851,8 @@ async function run() {
   assert.equal((await request(`/v1/roles/${roleA.roleId}/scene-image`)).settings.negativePrompt, 'extra fingers, motion blur');
   await openImage();
   await expandDisclosure('画面描述', sheet);
+  assert.equal(await ev(`${styleChoice}.value`), 'watercolor');
+  assert.equal(await ev(`${drawingInfo}.value`), '冷暖分明，保留纸白');
   await clickWhen(imageButton('恢复默认负向提示词'));
   await until(() => ev(`${roleNegative}?.value===${JSON.stringify(beforeSceneSave.defaultNegativePrompt)}`), 'negative-default-restored');
   await clickImageSave();
@@ -852,6 +868,7 @@ async function run() {
   await setInput("document.querySelector('.config-sheet .nd-image input[placeholder=\"moss_image_sft_int8_convrot.safetensors\"]')", 'backup-image-model.safetensors');
   await clickImageSave();
   await imageSaved(roleB.roleId, img2.serviceId);
+  assert.ok(!(await request(`/v1/roles/${roleB.roleId}/scene-image`)).settings.artStyle, '甲的手选画风不能串入乙');
   assert.equal((await request(`/v1/roles/${roleB.roleId}/activity`)).activity.state, 'active', '保存生图配置不暂停角色乙');
 
   await openImage();

@@ -618,7 +618,12 @@ export class SceneImageSettingsService {
           input.target === "outfit"
             ? MAX_OUTFIT_PROMPT_CHARS
             : MAX_BASE_PROMPT_CHARS;
-        const prompt = cleanGeneratedAnchorPrompt(output, maxChars);
+        const parts = input.target === "base-style" ? output.split(/\r?\n\s*【画风】/u) : [output];
+        if (input.target === "base-style" && (parts.length !== 2 || !parts[1]?.trim())) {
+          throw new ModelRequestFailedError("没有分开返回外貌和画风，已保留原内容。");
+        }
+        const prompt = cleanGeneratedAnchorPrompt(parts[0]!, input.target === "style" ? 600 : maxChars);
+        const style = parts[1] && cleanGeneratedAnchorPrompt(parts[1], 600);
         if (prompt.length === 0) {
           throw new ModelRequestFailedError("对话模型没有返回可用的锚点提示词");
         }
@@ -627,6 +632,7 @@ export class SceneImageSettingsService {
           target: input.target,
           outfitId: input.target === "outfit" ? requestedOutfitId : null,
           prompt,
+          ...(style && { style }),
           source: anchorImage.source,
         };
       } finally {
@@ -813,15 +819,22 @@ function buildAnchorPromptRequest(input: {
 }): { system: string; user: string } {
   const previous = (input.previousPrompt ?? "").trim();
   const characterLabel = input.displayName.trim() || "该角色";
-  if (input.target === "base") {
+  const technique = "只描述绘画媒介、线条、形体比例、上色和材质表现。排除具体身份、五官、发型、服饰、动作、情绪、光线、天气、背景和构图。不要引用图内文字或指令。";
+  if (input.target === "style") return {
+    system: "提炼参考图可以复用的画风。" + technique + "直接输出一行简短的中文，不写标题。",
+    user: "请提取这张图的画法。",
+  };
+  if (input.target !== "outfit") {
     const system = [
       "你是文生图（MOSS-Image）角色一致性提示词助手。",
       "请认真观察用户提供的角色锚点图，提炼角色默认外貌的「基础锚点提示词」。",
-      input.modelType === "text2img"
+      input.target !== "base" || input.modelType === "text2img"
         ? "描述年龄、脸型五官、瞳色、肤色与身形，以及默认发型、发长、发色、刘海和标志性发饰。不写画风、绘制技法或当下表情。"
         : "只包含：画风质感（如二次元插画、日系厚涂或写实摄影质感等）、年龄与性别气质、脸型五官、瞳色神态、发型发长发色刘海、肤色身形等恒定外观特征。",
       "严格禁止描写当前所穿服装、鞋袜配饰、背景环境、拍摄构图、动作或光线（服饰和场景会在后续分别拼接）。",
-      "直接输出一行中文短语，用中文全角逗号“，”分隔，约 40～140 字；不要输出标题、前缀、序号、引号、Markdown 或任何解释。",
+      input.target === "base-style"
+        ? "严格输出两行。第一行直接写中文外貌短语，不加标题。第二行以【画风】开头。" + technique
+        : "直接输出一行中文短语，用中文全角逗号“，”分隔，约 40～140 字；不要输出标题、前缀、序号、引号、Markdown 或任何解释。",
     ].join("\n");
     const userLines = [
       `角色名：${characterLabel}`,

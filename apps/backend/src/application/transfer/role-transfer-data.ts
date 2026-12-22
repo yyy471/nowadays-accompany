@@ -80,7 +80,7 @@ const PROJECTION = {
   scene_image_tasks: "task_id role_id window_id message_id execution_id trigger_source layer_mode start_segment_id end_segment_id status idempotency_key attempt_no plan_json error_code error_summary created_at updated_at",
   scene_image_assets: "asset_id task_id role_id window_id message_id media_type relative_path width height byte_size created_at",
   role_scene_references: "role_id outfit_id asset_id relative_path media_type updated_at",
-  role_scene_image_settings: "role_id model_type base_prompt negative_prompt outfit_prompts_json width height steps cfg sampler scheduler seed updated_at auto_generate_enabled auto_cooldown_minutes",
+  role_scene_image_settings: "role_id model_type base_prompt art_style_json negative_prompt outfit_prompts_json width height steps cfg sampler scheduler seed updated_at auto_generate_enabled auto_cooldown_minutes",
   // DL-203 / DL-208：故事续写轮次身份与待回复任务/消息锚点。整表在旧包中缺失时保持原指纹。
   story_continue_intents: "intent_id role_id window_id submission_id status execution_id error_code dialogue_mode created_at updated_at",
   task_reply_requests: "request_id role_id task_id window_id message_id status reply_message_id created_at updated_at settled_at closed_at",
@@ -118,6 +118,7 @@ const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, Tra
   message_attachments: { execution_id: null },
   tool_calls: { effect: "unknown", dialogue_scope_id: null, dialogue_occurrence: 1, dialogue_source_json: null },
   outfits: { pending_image_prompt: null },
+  role_scene_image_settings: { art_style_json: null },
 };
 
 export function isDefaultTransferColumn(table: TransferTable, column: string, value: TransferCell): boolean {

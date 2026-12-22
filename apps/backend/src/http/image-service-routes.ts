@@ -247,7 +247,7 @@ export function registerImageServiceRoutes(
 
 async function readAnchorPromptRequest(request: Parameters<typeof readJsonBody>[0]): Promise<{
   body: {
-    target: "base" | "outfit";
+    target: "base" | "outfit" | "style" | "base-style" | "appearance";
     modelType?: "text2img" | "img2img" | undefined;
     outfitId?: string | undefined;
     previousPrompt?: string | undefined;

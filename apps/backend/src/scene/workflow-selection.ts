@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { AppError, ImageWorkflowInvalidError } from "../domain/errors.js";
-import { workflowKinds, type SceneImageSettingsInput, type WorkflowCheck, type WorkflowKind } from "../domain/scene-image-settings.js";
+import { DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT, workflowKinds, type SceneImageSettingsInput, type WorkflowCheck, type WorkflowKind } from "../domain/scene-image-settings.js";
 import { applyWorkflowParams, backgroundBranch, defaultComfyWorkflow, referenceWorkflow, validateComfyWorkflow,
   type ComfyWorkflow } from "./comfyui-workflow.js";
 import { bindWorkflow } from "./workflow-library.js";
@@ -18,6 +18,12 @@ interface SelectedWorkflow {
 
 /** 只生成将实际提交的分支副本。预检用固定种子，不上传参考图、不消耗随机数。 */
 export function selectWorkflow(settings: SceneImageSettingsInput, kind: WorkflowKind, prompt = "", seed = settings.seed ?? 0): SelectedWorkflow | null {
+  // 只移除内置负向词中与自选画法冲突的部分，手写词与工作流的保留策略不动。
+  if (settings.artStyle && (settings.artStyle.preset !== "portrait" || settings.artStyle.detail?.trim()) &&
+      settings.negativePrompt === DEFAULT_SCENE_IMAGE_NEGATIVE_PROMPT) {
+    settings = { ...settings, negativePrompt: settings.negativePrompt.split(", ")
+      .filter(word => !["photorealism", "3d render", "chibi proportions", "simple flat background"].includes(word)).join(", ") };
+  }
   if (settings.workflows) {
     const slot = settings.workflows[kind];
     return slot ? { source: "bound", ...bindWorkflow(slot, kind, settings, prompt, seed) } : null;

@@ -5,6 +5,7 @@
 
 export type { WorkflowSlot, WorkflowKind } from "../../../backend/src/domain/scene-image-settings";
 import type { WorkflowSlot, WorkflowKind } from "../../../backend/src/domain/scene-image-settings";
+import type { IllustrationPreset } from "../../../backend/src/domain/illustration-style";
 import type { ImageServiceProbe } from "../../../backend/src/domain/image-service";
 
 export interface ImageSettingsView {
@@ -15,6 +16,7 @@ export interface ImageSettingsView {
   autoCooldownMinutes: number;
   modelPath: string;
   basePrompt: string;
+  artStyle?: { preset: IllustrationPreset | "portrait"; detail?: string } | null;
   negativePrompt: string;
   outfitPrompts: Record<string, string>;
   width: number;
@@ -90,6 +92,7 @@ export function createImageForm(settings: ImageSettingsView | null | undefined, 
     autoCooldownMinutes: source.autoCooldownMinutes ?? 30,
     modelPath: source.modelPath ?? "",
     basePrompt: source.basePrompt ?? "",
+    ...(source.artStyle !== undefined && { artStyle: source.artStyle }),
     negativePrompt: source.negativePrompt ?? defaultNegativePrompt,
     outfitPrompts: { ...(source.outfitPrompts ?? {}) },
     width: source.width ?? 1024,
@@ -119,6 +122,9 @@ export function toImagePayload(form: ImageForm): ImageSettingsView {
     autoCooldownMinutes: form.autoCooldownMinutes,
     modelPath: String(form.modelPath ?? "").trim() || (form.workflows ? "moss_image_sft_int8_convrot.safetensors" : ""),
     basePrompt: String(form.basePrompt ?? "").trim(),
+    ...(form.artStyle !== undefined && { artStyle: form.artStyle
+      ? { preset: form.artStyle.preset, ...(form.artStyle.detail?.trim() && { detail: form.artStyle.detail.trim() }) }
+      : null }),
     negativePrompt: String(form.negativePrompt ?? "").trim(),
     outfitPrompts,
     width: form.width,

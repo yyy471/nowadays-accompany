@@ -13,6 +13,7 @@ interface SettingsRow {
   model_type: string;
   model_path: string;
   base_prompt: string;
+  art_style_json: string | null;
   negative_prompt: string;
   outfit_prompts_json: string;
   width: number;
@@ -37,7 +38,7 @@ export class SceneImageSettingsStore {
   get(): SceneImageSettingsRecord | null {
     const row = this.db
       .prepare(
-        `SELECT role_id, service_id, model_type, model_path, base_prompt,
+        `SELECT role_id, service_id, model_type, model_path, base_prompt, art_style_json,
                 negative_prompt, outfit_prompts_json, width, height, steps, cfg,
                 sampler, scheduler, seed, workflow_json, output_node_id, updated_at,
                 auto_generate_enabled, auto_cooldown_minutes
@@ -95,7 +96,8 @@ export class SceneImageSettingsStore {
         : current === null
           ? Object.fromEntries(Object.entries({ ...this.listOutfitPrompts(), ...input.outfitPrompts }).filter(([, text]) => text.trim()))
           : input.outfitPrompts;
-      this.writeSettings(input, prompts, now);
+      this.writeSettings(input.artStyle === undefined && current?.artStyle
+        ? { ...input, artStyle: current.artStyle } : input, prompts, now);
       if (current === null) {
         this.db.prepare("UPDATE outfits SET pending_image_prompt = NULL WHERE role_id = ? AND pending_image_prompt IS NOT NULL")
           .run(this.roleId);
@@ -140,10 +142,10 @@ export class SceneImageSettingsStore {
     this.db
       .prepare(
         `INSERT INTO role_scene_image_settings
-           (role_id, service_id, model_type, model_path, base_prompt, negative_prompt,
+           (role_id, service_id, model_type, model_path, base_prompt, art_style_json, negative_prompt,
             outfit_prompts_json, width, height, steps, cfg, sampler, scheduler,
             seed, workflow_json, output_node_id, updated_at, auto_generate_enabled, auto_cooldown_minutes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(role_id) DO UPDATE SET
            auto_generate_enabled=excluded.auto_generate_enabled,
            auto_cooldown_minutes=excluded.auto_cooldown_minutes,
@@ -151,6 +153,7 @@ export class SceneImageSettingsStore {
            model_type = excluded.model_type,
            model_path = excluded.model_path,
            base_prompt = excluded.base_prompt,
+           art_style_json = excluded.art_style_json,
            negative_prompt = excluded.negative_prompt,
            outfit_prompts_json = excluded.outfit_prompts_json,
            width = excluded.width,
@@ -170,6 +173,7 @@ export class SceneImageSettingsStore {
         input.modelType,
         input.modelPath,
         input.basePrompt,
+        input.artStyle ? JSON.stringify(input.artStyle) : null,
         input.negativePrompt,
         JSON.stringify(prompts),
         input.width,
@@ -200,6 +204,7 @@ function mapRow(row: SettingsRow): SceneImageSettingsRecord {
     modelType: row.model_type as SceneImageSettingsRecord["modelType"],
     modelPath: row.model_path,
     basePrompt: row.base_prompt,
+    ...(row.art_style_json && { artStyle: JSON.parse(row.art_style_json) }),
     negativePrompt: row.negative_prompt,
     outfitPrompts: JSON.parse(row.outfit_prompts_json) as Record<string, string>,
     width: row.width,

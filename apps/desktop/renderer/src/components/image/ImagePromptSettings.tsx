@@ -1,5 +1,6 @@
 import { appearanceAssetUrl, type Outfit } from '../../types';
-import { Button, Field, Input, Textarea } from '../../ui';
+import { illustrationPresets, presetNames } from '../../../../../backend/src/domain/illustration-style';
+import { Button, Field, Input, Select, Textarea } from '../../ui';
 import { withOutfitPrompt, type ImageForm } from '../../image-config';
 import { OutfitReferences } from './OutfitReferences';
 
@@ -19,8 +20,8 @@ type Props = {
   guardDelete?: GuardDelete;
   onPatch: (next: Partial<ImageForm>) => void;
   onUpdateForm: (updater: (previous: ImageForm) => ImageForm) => void;
-  onGenerateAnchor: (target: 'base' | 'outfit', outfitId?: string) => void;
-  onUploadPrompt: (target: 'base' | 'outfit', outfitId?: string) => void;
+  onGenerateAnchor: (target: 'base' | 'outfit' | 'style', outfitId?: string) => void;
+  onUploadPrompt: (target: 'base' | 'outfit' | 'style', outfitId?: string) => void;
   onOutfitsChanged: () => void;
 };
 
@@ -42,14 +43,38 @@ export function ImagePromptSettings({
   onUploadPrompt,
   onOutfitsChanged,
 }: Props) {
+  const style = form.artStyle;
+  const pending = busy || anchorBusyKey !== '';
   return <>
+    <section className="nd-image-section" aria-label="角色画风">
+      <Field label="画风" hint={style?.preset === 'portrait' ? '保存提取的文字，换装或更换服务后继续沿用。未提取时保留原画法。'
+        : style?.preset === 'model' ? '保留工作流自己的画法，手动直出仍使用原文。' : '只用于这个角色，人物和背景采用同一种画法。'}>
+        <Select value={style?.preset ?? ''} disabled={pending} onChange={event => {
+          const preset = event.target.value as NonNullable<ImageForm['artStyle']>['preset'];
+          onPatch({ artStyle: preset ? { preset } : null });
+        }}>
+          <option value="">沿用原画法</option>
+          <option value="portrait">从立绘或样图提取</option>
+          {illustrationPresets.map(value => <option key={value} value={value}>{presetNames[value]}</option>)}
+        </Select>
+      </Field>
+      {style?.preset === 'portrait' && <div className="nd-image-inline-actions">
+        <Button size="sm" disabled={pending} onClick={() => onGenerateAnchor('style')}>
+          {anchorBusyKey === 'style' ? '正在提取…' : '从代表立绘提取'}</Button>
+        <Button size="sm" variant="ghost" disabled={pending} onClick={() => onUploadPrompt('style')}>选择画风样图</Button>
+      </div>}
+      {style && style.preset !== 'model' && <Field label={style.preset === 'custom' ? '画风描述' : '画法细节（选填）'}>
+        <Textarea rows={2} maxLength={600} disabled={pending} value={style.detail ?? ''} placeholder="如透明水彩，保留纸张颗粒"
+          onChange={e => onPatch({ artStyle: { ...style, detail: e.target.value } })} />
+      </Field>}
+      {style?.preset === 'portrait' && anchorNotes.style && <p className="nd-image-source-note">{anchorNotes.style}</p>}
+    </section>
     <section className="nd-image-section" aria-label="基础锚点提示词">
       <div className="nd-image-section-head">
         <div className="nd-image-section-title">
           <h3>角色外貌</h3>
-          <p className="nd-appearance-hint">{form.modelType === 'text2img'
-            ? '日系插画风格。写下脸型、瞳色和发型等默认特征。'
-            : '记下角色在不同画面里都保留的特征，如脸型、发色、瞳色和画风。'}</p>
+          <p className="nd-appearance-hint">记录脸型、瞳色和发型等默认特征。
+            {style?.preset === 'portrait' && !style.detail?.trim() && '生成外貌时可一并提取画风。'}</p>
         </div>
         <div className="nd-image-inline-actions">
           <Button
@@ -82,7 +107,7 @@ export function ImagePromptSettings({
         aria-invalid={fieldError('basePrompt') ? true : undefined}
         value={form.basePrompt}
         maxLength={2000}
-        placeholder={form.modelType === 'text2img' ? '填写默认外貌，或从角色立绘提取' : '可填写外貌与画风，或用对话模型参考立绘生成'}
+        placeholder="填写默认外貌，或从角色立绘提取"
         onChange={event => onPatch({ basePrompt: event.target.value })}
       />
       {fieldError('basePrompt') && <p role="alert" className="nd-appearance-error">{fieldError('basePrompt')}</p>}
