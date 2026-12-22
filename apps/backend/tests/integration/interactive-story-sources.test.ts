@@ -72,13 +72,22 @@ test("公网阅读只接收正文和待选图片链接，阻止跳转到未授�
   const network = new OutboundNetwork({ env: {} });
   network.setSettings({ mode: "off", noProxy: null, proxyUrl: null });
   t.after(async () => { server.close(); await network.close(); });
-  const client = new PublicStoryPages(network, new WebPolicy(base));
+  // 同一来源脱离夹具授权时，即使全局策略允许直连，统一出口也不能绕开公网判定。
+  await assert.rejects(new PublicStoryPages(network).document(base, "远方", new AbortController().signal),
+    { code: "STORY_SOURCE_UNAVAILABLE" });
+  assert.deepEqual(hits, []);
+  const routes: string[] = [];
+  const client = new PublicStoryPages({ routeFor: async url => {
+    routes.push(url);
+    return network.routeFor(url);
+  } }, new WebPolicy(base));
   const signal = new AbortController().signal;
   const page = await client.document(base, "远方", signal);
   assert.equal(page.title, "远方 & 风");
   assert.doesNotMatch(page.content, /导航|脚本/u);
   assert.deepEqual(page.images, [{ url: base + "/photo.jpg", label: "渡口" }]);
   assert.deepEqual(hits, ["/"]);
+  assert.deepEqual(routes, [base + "/"]);
   await assert.rejects(client.document(base + "/redirect", "远方", signal), { code: "STORY_SOURCE_UNAVAILABLE" });
   assert.equal(resolveLink("file:///secret"), undefined);
   assert.equal(resolveLink("https://private:credential@target.invalid"), undefined);

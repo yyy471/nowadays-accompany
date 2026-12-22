@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { ProxyAgent, fetch } from "undici";
+import { ProxyAgent } from "undici";
 import type { DefaultTreeAdapterTypes } from "parse5";
 import { AppError } from "../domain/errors.js";
 import { sourceDocument, type SourceDocument } from "../domain/story.js";
+import { outboundFetch } from "../model/outbound-fetch.js";
 import { browserProxy, WebPolicy, type BrowserNetwork } from "./browser/network.js";
 
 type Node = DefaultTreeAdapterTypes.Node;
@@ -22,16 +23,18 @@ export function resolveLink(href: string, base?: string) {
 async function readPage(network: BrowserNetwork, policy: WebPolicy, href: string, signal: AbortSignal, image: boolean) {
   const proxy = await browserProxy(network, policy);
   const agent = new ProxyAgent({ uri: proxy.url, proxyTunnel: false });
+  // 每一跳都必须先走隔离代理。该代理固定受检地址，再按应用的 routeFor 选择上游。
+  const guarded = { resolve: async () => ({ dispatcher: agent }) };
   try {
     let current = resolveLink(href);
     const limit = image ? 8 * 1024 * 1024 : 2200000;
     for (let i = 0; i <= 4 && current; i++) {
       signal.throwIfAborted();
-      const res = await fetch(current, {
-        signal, dispatcher: agent, credentials: "omit", redirect: "manual",
+      const res = await outboundFetch(current, {
+        signal, credentials: "omit", redirect: "manual",
         headers: { accept: image ? "image/png,image/jpeg,image/webp" : "text/html,text/plain",
           "accept-language": "zh-CN,zh;q=0.9,en;q=0.7", "user-agent": "Nowadays/1.0 (interactive story reference reader)" },
-      });
+      }, guarded);
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel();
         const location = res.headers.get("location");
