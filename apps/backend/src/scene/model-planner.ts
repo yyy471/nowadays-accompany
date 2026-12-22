@@ -272,6 +272,7 @@ export function buildSceneImagePlanPrompt(
     "只输出 JSON 对象，不要代码块和解释。用以下字段：",
     '{"scene":"场景","characterActions":[{"name":"姓名","position":"站位","action":"可见动作","expression":"表情","gaze":"视线","holding":"手持物"}],"composition":"镜头与构图","lighting":"光照","focus":{"subject":"视觉焦点主体","region":"焦点部位","position":"焦点在画面中的位置","ratio":"焦点占画面比例","occlusion":"遮挡状态"},"layerMode":"background|full_scene","startSegmentId":"...","endSegmentId":"..."}',
     "纯背景的 characterActions 返回 [] 并省略 cast。无具体出镜者时 characterActions 也可为 []。动作项中没有素材支撑的表情、视线或手持物可省略。",
+    "涉及持物或交接时，用 holding 交代此刻谁握住哪里、物件相对手的位置及可见状态。把已改变的状态写成能画出的外观，和光源、动作相符。未说明的左右手不自行指定。",
     ...(input.trigger === "auto" ? [
       "这是自动判图。日常交流优先用已有背景、立绘和表情。只是提到新地点、准备出门、普通对话、微小神态或重复前一个动作时跳过。",
       "纯背景用肯定句写清画面里仅有的地貌、建筑陈设、光线、空置区域及反射内容，前景留净给立绘。避免在描述里反复列出要排除的主体。",
