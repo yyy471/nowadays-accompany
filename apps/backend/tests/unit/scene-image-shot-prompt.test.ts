@@ -151,3 +151,16 @@ test("缺少人物规划时，文生图只采用目标回复中的服装信息",
   assert.match(prompt, /蓝色雨衣/);
   assert.doesNotMatch(prompt, /米色风衣|袖口收紧/);
 });
+
+test("暗场的光源与远处焦点不受模板强制提亮、居中或虚化", () => {
+  const prompt = resolveSceneImageGenerationPrompt({
+    settings: settings(), layerMode: "full_scene", prompt: "车站停电", shotTone: "daily",
+    cast: [{ name: "站长", appearance: "短发", clothing: "制服" }],
+    shot: { scene: "深夜车站", characterActions: [{ name: "站长", action: "举起信号灯", position: "左侧边缘" }],
+      lighting: "只有远处车灯的蓝灰暗光。", composition: "沿铁轨望向远方", focus: { subject: "隧道出口" } },
+  });
+  assert.match(prompt, /左侧边缘/);
+  assert.match(prompt, /焦点=隧道出口/);
+  assert.match(prompt, /蓝灰暗光。/);
+  assert.doesNotMatch(prompt, /绝对视觉中心|明亮|清晰度低于人物/);
+});

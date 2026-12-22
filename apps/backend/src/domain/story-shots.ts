@@ -22,7 +22,7 @@ export function shotPrompt(head: StoryHead, turn: StoryTurn, frames: number[], p
     '只返回 JSON {"shots":[{"line":1,"kind":"moment","through":1,"subjects":[],"composition":"具体镜头"}]}。',
     "行号以输入为准。每帧只能呈现到该行已见的事实。后文只供判断动作何时结束。初到即有重要事件时，在事件镜头中用环境交代地点。不可提前画出下一行的揭示。",
     "kind 可为 environment（无人空镜）、tableau（可跨轮停留的稳定场面）或 moment（瞬间动作）。只给 moment 填 through，写动作仍成立的最后一行，结束、收起、松手、落地后立即失效，拿不准只用本行。",
-    "subjects 只列画面中可见的已知人物名，主角除外。composition 描写主体、手势与动作对象、空间关系、视点、焦点和光源。遵守身体永久变化。无字幕、无拼贴。",
+    "subjects 只列画面中可见的已知人物名，主角除外。仅提及、在画外的人不列。只拍物件、景色或主角时明确写空数组。composition 描写主体、手势与动作对象、空间关系、视点、焦点和光源。遵守身体永久变化。无字幕、无拼贴。",
     places ? "本组只绘地点空镜。用肯定句描述仅有的景物、光线、空置区域和反射内容。省去人物描述与动作。" : "",
   ].filter(Boolean).join("\n");
   const user = JSON.stringify({
@@ -47,7 +47,7 @@ export function parseShots(text: string, frames: number[], turn: StoryTurn, plac
     const end = through && through >= line && through <= turn.frames.length ? through - 1 : frame;
     result.set(frame, {
       display: { kind, ...(kind === "moment" && { through: end }),
-        ...(kind !== "environment" && subjects?.length && { subjects: [...new Set(subjects)] }) },
+        ...(kind !== "environment" && subjects !== undefined && { subjects: [...new Set(subjects)] }) },
       composition,
     });
   }

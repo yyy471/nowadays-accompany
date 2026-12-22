@@ -246,10 +246,9 @@ export class StoryPainter {
     const shot = await this.plan(job, signal);
     if (!valid()) return false;
     const high = book.options.drawing === "cinema" && input.kind !== "portrait";
-    if (shot?.display.subjects) {
-      const visible = shot.display.subjects.filter(name => turn.people.includes(name));
-      if (visible.length) shot.display.subjects = visible;
-      else delete shot.display.subjects;
+    if (shot?.display.subjects !== undefined) {
+      // 明确的空名单代表无人需要定妆参考。只有缺少标注时才按当时的在场名单回退。
+      shot.display.subjects = shot.display.subjects.filter(name => turn.people.includes(name));
     }
     const refs = shot?.display.kind !== "environment" && /^gpt-image-/i.test(model.modelName) ? store.artwork().filter(a => {
       if (a.kind !== "portrait" || book.retired?.includes(a.id)) return false;

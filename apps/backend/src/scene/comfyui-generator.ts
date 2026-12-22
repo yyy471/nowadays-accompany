@@ -49,12 +49,12 @@ const DEFAULT_GENERATION_TIMEOUT_MS = 180_000;
 export const SCENE_PAINTING_STYLE = "精致唯美的日系动画电影插画，具有高完成度数字插画的细腻质感。线稿纤细柔和，边缘清晰，采用轻盈柔润的数字绘色，细致的色彩渐变与层叠的明暗自然交融，材质的细节丰富而干净。环境精致通透并保有自然的空间深度，前景与背景色调协调，绘制质感一致。";
 export const CHARACTER_PAINTING_STYLE = "人物的眼睫和眼角勾勒细致，眼睛有多层透明色泽与细小高光，发丝精细分层，皮肤明暗过渡柔和。";
 
-/** ① 节：人物是绝对视觉中心，背景降权；两档共用同一画风，只差接触尺度一句。 */
-export const SCENE_SUBJECT_PRIORITY = "人物是整幅画面的绝对视觉中心，绘制精度明显高于背景；画面整体温柔、清新而富有生活气息。";
+/** 两档共用一种画法。焦点和明暗由当时的镜头决定。 */
+export const SCENE_SUBJECT_PRIORITY = "让指定焦点最清晰，景深、光线和细节为该焦点服务。";
 export const SCENE_CONTACT_ALLOWANCE = "画面允许呈现明确的身体接触与裸露，不回避肌肤与潮湿细节。";
 /** ⑧ 节：固定收口句，避免每张图结尾措辞漂移。 */
-export const SCENE_CLOSING_DAILY = "最终效果是一幅精致、明亮、温柔、充满人物魅力的高品质日系二次元插画。";
-export const SCENE_CLOSING_INTIMATE = "最终效果是一幅精致、明亮、亲密而富有肌理的高品质日系二次元插画，肌肤质感与湿润细节清晰可辨。";
+export const SCENE_CLOSING_DAILY = "最终效果是一幅光影与现场一致、层次细腻的高品质日系二次元插画。";
+export const SCENE_CLOSING_INTIMATE = "最终效果是一幅光影与现场一致、亲密而富有肌理的高品质日系二次元插画，肌肤质感与湿润细节清晰可辨。";
 
 /** 每节字数上限；超出即截断，保证总长可控、关键词不被稀释。 */
 const SECTION_LIMITS = {
@@ -138,8 +138,8 @@ export function composeShotImagePrompt(input: ShotPromptInput): string {
       ? "画面中已经入画的手、肩、膝保持本来的自然位置，不要为了构图额外生成画面里不存在的手；这些肢体不得遮挡主体的五官、手部与重点动作。"
       : "入画的肢体一律位于画面边缘，不得穿过焦点区域；任何手、膝、肩都不得遮挡或压住焦点部位；不要生成画面中不存在的额外肢体。";
 
-  const background = `${stripTail(shot.scene)}。背景结构可信，但对比度、饱和度与清晰度低于人物。`;
-  const lighting = `${stripTail(shot.lighting)}${lightingDetailSuffix(tone)}`;
+  const background = `${stripTail(shot.scene)}。空间透视可信，保留构图所需的环境细节。`;
+  const lighting = `${stripTail(shot.lighting)}。${lightingDetailSuffix(tone)}`;
   const composition = [
     aspectWord(input.width, input.height),
     stripTail(shot.composition),

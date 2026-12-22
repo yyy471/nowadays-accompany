@@ -49,8 +49,8 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const earlier = nearby.filter(t => t.sequence < turn.sequence && t.sequence >= head.validFrom && t.place === turn.place)
     .flatMap(t => t.frames).concat(turn.frames.slice(first, start))
     .filter(f => !f.speaker).map(f => f.text).join("\n");
-  const cast = world.people.filter(p => portrait ? p.name === input.name :
-    turn.people.includes(p.name) || recent.some(f => f.speaker === p.name || f.text.includes(p.name)));
+  const subjects = shot?.display.subjects ?? turn.people;
+  const cast = world.people.filter(p => portrait ? p.name === input.name : subjects.includes(p.name));
   const people = cast.slice(0, 8).map(p => [p.name, p.appearance.slice(0, 330), p.condition.slice(0, 220)]);
   if (environment) {
     return [
@@ -72,7 +72,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
         : "构图主体放在中上区域，画面下部留出不抢眼的环境。仅画最后一个分镜的现场，之前几行帮助理解，台词无需画成字。人物无需正面看镜头。",
     !portrait && "时间与场所 " + turn.clock + "，" + turn.place,
     !portrait && "主角的已知形象 " + page.protagonist.slice(0, 600),
-    "当前可见的人物参考，按镜头需要选择 " + JSON.stringify(people),
+    "可入镜的角色资料，按构图选取。台词和旁白仅提及的人物不入镜 " + JSON.stringify(people),
     !portrait && earlier && "已有场景旁白仅用于延续物件和外观，禁止再演旧动作 " +
       (earlier.length > 2200 ? earlier.slice(0, 1300) + "…" + earlier.slice(-900) : earlier),
     !portrait && world.visual && "以美术笔记校对主角、道具的颜色、结构和损伤，保留已经明确的细节 " + world.visual.slice(0, 1400),

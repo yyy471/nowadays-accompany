@@ -322,3 +322,23 @@ test("电影档同地对白沿用仍有效的场面，不为下一句重复规�
   assert.equal(images.length, 2);
   assert.equal(story.costs.automatic, 2);
 });
+
+test("明确的物件特写不带出在场人物的定妆和档案，也不把空名单当成漏填", async t => {
+  const writer = new ScriptedChatModel([
+    [...answer('【秦青】“看看那个。”\n【旁白】桌上的灯熄灭了。\n@@\n' +
+      '{"beat":"灯灭","present":["秦青"],"major":true,"keyframe":2}')],
+    [...answer('{"shots":[{"line":2,"kind":"tableau","subjects":[],"composition":"只取熄灭的灯与桌面"}]}')],
+  ]);
+  const { id, stories, images, paint, done, detail, advance } = setup(t, { drawing: "keyframes" }, undefined, writer);
+  await done();
+  const portrait = paint({ kind: "portrait", name: "秦青" });
+  await done();
+  stories.edit(id, detail().revision, { kind: "portrait", asset: portrait.requestId });
+  await advance();
+  const story = await done();
+  assert.ok(story.turns.at(-1)!.people.includes("秦青"));
+  assert.deepEqual(story.artwork.at(-1)!.display?.subjects, []);
+  assert.deepEqual(images.at(-1)!.references, []);
+  assert.match(images.at(-1)!.prompt, /只取熄灭的灯与桌面/);
+  assert.doesNotMatch(images.at(-1)!.prompt, /\["秦青",|定妆参考图/);
+});
