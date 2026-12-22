@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
 import { currentVolume } from "../../domain/story-state.js";
-import { automaticShots, dimensions, imageBrief } from "../../domain/story-art.js";
+import { automaticShots, departureScene, dimensions, imageBrief } from "../../domain/story-art.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryImage, type StoryStore } from "../../storage/story/story-store.js";
@@ -111,13 +111,16 @@ export class StoryPainter {
       throw new AppError(404, "STORY_PERSON_MISSING", "请选择已有的人物。");
     }
     if (input.base && (input.kind !== "portrait" || !store.artwork().some(art =>
-      art.id === input.base && art.name === input.name && art.kind === "portrait" && !head.retired?.includes(art.id)))) {
+      art.id === input.base && art.name === input.name && art.kind === "portrait" &&
+      (art.sequence ?? 0) >= head.validFrom && !head.retired?.includes(art.id)))) {
       throw new AppError(409, "STORY_REFERENCE_INVALID", "请从此人的有效定妆图中选择参考。");
     }
     const historical = input.kind === "scene" && turn.id !== store.latest().id;
     const book = historical ? store.atTurn(turn.sequence) : head;
     store.start(input.requestId, "paint", fingerprint, this.now().toISOString());
-    queue.push({ input, book, turn, volume, automatic, model: options.painter, historical,
+    const scene = input.kind === "scene" && input.frame < (turn.arrival ?? 0)
+      ? departureScene(turn, store.previous(turn.id)?.head) : turn;
+    queue.push({ input, book, turn: scene, volume, automatic, model: options.painter, historical,
       slot, dispatched: false, controller: new AbortController() });
     this.errors.delete(id);
     this.jobs.set(id, queue);

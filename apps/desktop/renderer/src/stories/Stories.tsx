@@ -109,7 +109,10 @@ export default function Stories({ night, exit }: { night: boolean; exit: () => v
             },
             async covers(id) {
               const book = await stories.read(id);
-              return book.artwork.filter(a => a.volume === book.volumes.length && a.kind !== 'portrait' && !book.retired?.includes(a.id));
+              const seen = book.turns.find(turn => turn.id === book.progress.turnId);
+              return book.artwork.filter(a => a.volume === book.volumes.length && a.kind !== 'portrait' &&
+                !book.retired?.includes(a.id) && (a.sequence ?? 0) >= book.validFrom && seen &&
+                ((a.sequence ?? 0) < seen.sequence || (a.turnId === seen.id && a.frame <= book.progress.frame)));
             },
           }} />
         {problem && <div className="story-warning story-toast" role="alert">{problem}

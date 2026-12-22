@@ -178,8 +178,10 @@ export class StoryService {
           continuity.dwell = 0;
           break;
         case "cover": {
+          const seen = store.turn(edition.progress.turnId);
           const asset = store.artwork().find(art => art.id === edit.asset && art.volume === volume.number &&
-            art.kind !== "portrait" && !head.retired?.includes(art.id));
+            art.kind !== "portrait" && !head.retired?.includes(art.id) && (art.sequence ?? 0) >= head.validFrom &&
+            seen && ((art.sequence ?? 0) < seen.sequence || (art.turnId === seen.id && art.frame <= edition.progress.frame)));
           if (edit.asset && !asset) throw new AppError(409, "STORY_COVER_INVALID", "请选择当前卷已公开的有效画面。");
           volume.cover = asset ? store.asCover(asset) : null;
           if (edit.motif) volume.motif = head.page.motif = edit.motif;
@@ -187,7 +189,9 @@ export class StoryService {
         }
         case "portrait": {
           const art = store.artwork().find(item => item.id === edit.asset && item.kind === "portrait");
-          if (!art || head.retired?.includes(art.id)) throw new AppError(409, "STORY_PORTRAIT_INVALID", "请选择这部故事的定妆图。");
+          if (!art || (art.sequence ?? 0) < head.validFrom || head.retired?.includes(art.id)) {
+            throw new AppError(409, "STORY_PORTRAIT_INVALID", "请选择符合当前人物现状的定妆图。");
+          }
           store.choosePortrait(art);
           break;
         }

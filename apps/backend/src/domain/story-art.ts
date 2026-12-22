@@ -26,14 +26,24 @@ export function dimensions(model: string, portrait: boolean, highest: boolean) {
   return { width: portrait ? short : long, height: portrait ? long : short };
 }
 
+/** 同一轮可以先告别、再到达。抵达行之前沿用出发地和当时的同伴，仍要服从永久事实。 */
+export function departureScene(turn: StoryTurn, previous?: StoryHead): StoryTurn {
+  if (!previous) return turn;
+  const { world } = previous;
+  return { ...turn, place: world.place, clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name) };
+}
+
 /** 插画描述只取这一时刻可见的状态。定妆图不能冲掉新近发生的事实。 */
 export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, portraits: Artwork[], nearby: StoryTurn[] = []) {
   const { world, page } = head;
   const portrait = input.kind === "portrait";
   const cover = input.kind === "cover";
-  const recent = turn.frames.slice(Math.max(0, input.frame - 3), input.frame + 1);
+  const arrival = turn.arrival ?? 0;
+  const first = !portrait && !cover && input.frame >= arrival ? arrival : 0;
+  const start = Math.max(first, input.frame - 3);
+  const recent = turn.frames.slice(start, input.frame + 1);
   const earlier = nearby.filter(t => t.sequence < turn.sequence && t.sequence >= head.validFrom && t.place === turn.place)
-    .flatMap(t => t.frames).concat(turn.frames.slice(0, Math.max(0, input.frame - 3)))
+    .flatMap(t => t.frames).concat(turn.frames.slice(first, start))
     .filter(f => !f.speaker).map(f => f.text).join("\n");
   const cast = world.people.filter(p => portrait ? p.name === input.name :
     turn.people.includes(p.name) || recent.some(f => f.speaker === p.name || f.text.includes(p.name)));

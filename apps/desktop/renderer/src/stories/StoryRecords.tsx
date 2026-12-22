@@ -25,8 +25,10 @@ export function People({ term, session, world, editable, quick, details }: Recor
   const person = world.people.find(p => p.name === selected) ?? world.people[0];
   const name = person?.name;
   const list = story.artwork.filter(a => a.kind === 'portrait' && a.name === name && !story.retired?.includes(a.id));
-  const official = list.find(item => item.selected);
-  const current = list.find(item => item.id === portrait) ?? official ?? list.at(-1);
+  const usable = list.filter(item => (item.sequence ?? 0) >= story.validFrom);
+  const official = usable.find(item => item.selected);
+  const current = list.find(item => item.id === portrait) ?? official ?? usable.at(-1);
+  const historical = current && !usable.includes(current);
   const facts = world.facts.filter(f => f.subject.includes(name) || f.detail.includes(name));
   async function request(work: () => Promise<void>) {
     try { wait(true); report(''); await work(); }
@@ -37,6 +39,7 @@ export function People({ term, session, world, editable, quick, details }: Recor
     existing={world.people.filter(p => p.name !== editing.name).map(p => p.name)} save={async value => {
       await edit({ kind: 'person', person: value }); choose(value.name); form(undefined);
     }} />;
+  if (quick && term && term !== person?.name) return <p>{term} 的档案将在读完本轮后更新。</p>;
   if (quick && person) return <>
     <div className="story-person">
       {official ? <img className="story-miniature" src={artPath(story.id, official.id)} alt={name} /> : <Icon name="user" size={64} />}
@@ -60,12 +63,13 @@ export function People({ term, session, world, editable, quick, details }: Recor
         <div className="story-portrait story-stack">
           {current ? <img src={artPath(story.id, current.id)} alt={name + '定妆'} /> :
             <div className="story-silhouette"><Icon name="user" size={100} /><small>尚未定妆</small></div>}
-          {list.length > 1 && <div className="story-film">
+          {(list.length > 1 || list.length > usable.length) && <div className="story-film">
             {list.map((item, i) => <ControlButton key={item.id} className="story-tile" aria-pressed={current?.id === item.id} onClick={() => show(item.id)}>
-              <img loading="lazy" src={artPath(story.id, item.id)} alt="" />{item.selected ? '使用中' : '版本 ' + (i + 1)}
+              <img loading="lazy" src={artPath(story.id, item.id)} alt="" />{!usable.includes(item) ? '旧版 ' + (i + 1) : item.selected ? '使用中' : '版本 ' + (i + 1)}
             </ControlButton>)}
           </div>}
-          {current && !current.selected && <Button size="sm" disabled={!editable} busy={busy}
+          {historical && <small>这版定妆早于现状变化，仅供回看。</small>}
+          {current && !historical && !current.selected && <Button size="sm" disabled={!editable} busy={busy}
             onClick={() => request(() => edit({ kind: 'portrait', asset: current.id }))}>选为定妆</Button>}
           {list.length === 1 && official && <small>正在使用此定妆</small>}
           {story.options.painter ? <>
@@ -73,9 +77,9 @@ export function People({ term, session, world, editable, quick, details }: Recor
               value={direction} onChange={e => say(e.target.value)} /></Field>
             <Button size="sm" icon="image" disabled={!editable || story.painting > 0} busy={busy}
               onClick={() => request(async () => {
-                await paint({ kind: 'portrait', name, direction, base: current?.id });
+                await paint({ kind: 'portrait', name, direction, base: historical ? undefined : current?.id });
                 show(undefined); say('');
-              })}>{current ? '按此版调整' : '生成全身定妆'}</Button>
+              })}>{current && !historical ? '按此版调整' : '生成全身定妆'}</Button>
           </> : <small>可在阅读设置选择绘影服务。</small>}
           {story.painting > 0 && <small role="status">后台绘影中 · {story.painting} 张</small>}
           {(error || story.imageError) && <p role="alert">{error || story.imageError}</p>}

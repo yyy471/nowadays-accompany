@@ -65,8 +65,12 @@ function sourceFor(store: StoryStore, request: TurnInput): ReadingSource {
   const book = prior ? restoreBefore(manuscript, prior) : manuscript;
   book.continuity.unsettled = true;
   const world = book.head.world;
-  const cut: StoryTurn = { ...before, frames, summary: excerpt(frames), focus: world.focus, place: world.place,
+  const summary = excerpt(frames);
+  // 首轮没有前像。保留企划基础设定，但不能把尚未读到的结尾当作已经发生的经历。
+  if (!prior) world.summary = summary;
+  const cut: StoryTurn = { ...before, frames, summary, focus: world.focus, place: world.place,
     clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name) };
+  if (cut.arrival !== undefined && cut.arrival >= frames.length) delete cut.arrival;
   return { ...base, book, recent: [...recent.slice(0, -1), cut], cut };
 }
 

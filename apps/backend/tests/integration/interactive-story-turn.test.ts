@@ -107,6 +107,27 @@ test("分镜中接管只保留已读片段，未读的地点、伏笔和事件�
   assert.deepEqual(s.detail(book.id).world.facts, []);
 });
 
+test("从首轮半途接管时保留世界基础，去除尚未发生的开篇摘要", async t => {
+  const model = new ScriptedChatModel([stream(['【旁白】广播停了。\n@@\n{"beat":"信号灯仍是暗的。"}'])]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  const stories = f.app.services.stories;
+  const resourceId = stories.list().models[0]!.resourceId;
+  const draft = demoProject({ writer: { resourceId, modelName: "offline-chat" } });
+  draft.plan!.world.summary = "信号灯已修好，秦青坐上末班车。";
+  const story = stories.publish(stories.project(0, draft).revision);
+  const first = story.turns[0]!;
+  const text = first.frames[0]!.text;
+  await stories.turn(story.id, { ...next(story.revision), kind: "speak", text: "先看看电线。",
+    anchor: { turnId: first.id, frame: 0, offset: text.length } }, () => {}, signal());
+  const request = JSON.stringify(model.requests[0]!.messages);
+  assert.doesNotMatch(request, /已修好|它又亮了|秦青坐上/u);
+  assert.match(request, /票价两元/u);
+  const saved = stories.detail(story.id);
+  assert.equal(saved.world.summary, text);
+  assert.equal(saved.turns[0]!.summary, text);
+});
+
 test("独立导演暂时出错才回退。停止生成可保留屏幕上的部分，不多派一次请求", async t => {
   const started = deferred<void>();
   const requests: ModelRequest[] = [];

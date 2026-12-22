@@ -11,7 +11,7 @@ function setup(t: TestContext, options: Partial<StoryOptions> = {}, draw?: (task
   const images: PaintTask[] = [];
   const writer = new ScriptedChatModel([[
     { type: "text_delta", text: '【旁白】旧桥断了。\n【秦青】“走吧。”\n【旁白】我们到了山脚。\n@@\n' +
-      '{"beat":"到山脚","place":"山脚","facts":[{"subject":"旧桥","detail":"损毁"}],"shots":[1,2,3,48],"keyframe":2,"major":true}' },
+      '{"beat":"到山脚","place":"山脚","arrival":3,"facts":[{"subject":"旧桥","detail":"损毁"}],"shots":[1,2,3,48],"keyframe":2,"major":true}' },
     { type: "completed", stopReason: "stop" },
   ]]);
   const fixture = createFixtureWithModel(writer, { storyImageGenerator: async task => {
@@ -67,6 +67,8 @@ test("开篇封面与电影分镜不阻塞正文，自动限额覆盖排队、�
   assert.equal(images[1]!.quality, "high");
   assert.match(images[1]!.prompt, /旧桥.*损毁/u);
   assert.match(images[1]!.prompt, /红色大衣/u);
+  assert.match(images[1]!.prompt, /滨海站/u);
+  assert.doesNotMatch(images[1]!.prompt, /山脚/u);
   assert.deepEqual([images[1]!.width, images[1]!.height], [2048, 1152]);
   paint({ frame: 1 });
   assert.equal((await done()).costs.images, 3);
@@ -118,6 +120,38 @@ test("定妆候选手选后才进入绘影参考，回画旧事沿用当时状�
   await done();
   assert.doesNotMatch(images[3]!.prompt, /损毁/);
   assert.equal(detail().artwork.length, 3);
+});
+
+test("分镜绘影按抵达行换景，未读镜头不能用作书架封面", async t => {
+  const { id, images, paint, stories, advance, done } = setup(t);
+  await advance();
+  paint({ frame: 1 });
+  await done();
+  const final = paint({ frame: 2 });
+  const saved = await done();
+  assert.match(images[0]!.prompt, /滨海站/u);
+  assert.doesNotMatch(images[0]!.prompt, /山脚/u);
+  assert.match(images[1]!.prompt, /山脚/u);
+  assert.doesNotMatch(images[1]!.prompt, /滨海站|走吧/u);
+  const choose = () => stories.edit(id, saved.revision, { kind: "cover", asset: final.requestId });
+  assert.throws(choose, { code: "STORY_COVER_INVALID" });
+  stories.progress(id, saved.revision, { ...saved.progress, frame: 2 });
+  assert.ok(choose().volumes[0]!.cover);
+});
+
+test("事实变化前的定妆和场景仅供回看，不能重新选用或当作调整底图", async t => {
+  const { id, paint, stories, advance, done, images } = setup(t);
+  const shot = paint();
+  await done();
+  const portrait = paint({ kind: "portrait", name: "秦青" });
+  await done();
+  await advance();
+  const latest = stories.detail(id);
+  assert.equal(latest.artwork.length, 2);
+  assert.throws(() => stories.edit(id, latest.revision, { kind: "cover", asset: shot.requestId }), { code: "STORY_COVER_INVALID" });
+  assert.throws(() => stories.edit(id, latest.revision, { kind: "portrait", asset: portrait.requestId }), { code: "STORY_PORTRAIT_INVALID" });
+  assert.throws(() => paint({ kind: "portrait", name: "秦青", base: portrait.requestId }), { code: "STORY_REFERENCE_INVALID" });
+  assert.equal(images.length, 2);
 });
 
 test("修正事实、撤回和整部删除后均不会发布在途旧图", async t => {
