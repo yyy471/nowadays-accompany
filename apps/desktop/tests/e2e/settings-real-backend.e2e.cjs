@@ -150,6 +150,12 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   const visualFile = await cmd('DOM.querySelector', { nodeId: docWithVisual.root.nodeId, selector: `${modal} .visual-editor input[type=file]` });
   await cmd('DOM.setFileInputFiles', { nodeId: visualFile.nodeId, files: [backgroundFile] });
   await until(() => ev(`document.querySelector('${modal} .visual-record img')?.naturalWidth > 0`));
+  // 大图在本机生成参照副本，小图仍逐字节保存。保持初版为当前，第二版不会擅自获得绘影授权。
+  const largeFile = path.join(path.dirname(imagePath), 'character-night.png');
+  const largeBytes = fs.statSync(largeFile).size;
+  assert.ok(largeBytes > 2 * 1024 * 1024 && largeBytes <= 8 * 1024 * 1024);
+  await cmd('DOM.setFileInputFiles', { nodeId: visualFile.nodeId, files: [largeFile] });
+  await until(() => ev(`document.querySelectorAll('${modal} .visual-record img')[1]?.naturalWidth > 0`), '大图生成本机副本');
   await click(element(`${modal} [aria-label="设为地点条目"]`));
   await fillModal('通用背景类别', 'outdoor');
   await click(button('加入草稿', modal));
@@ -184,6 +190,11 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   const [known, pathEntry, secret] = first.books[0].entries;
   assert.equal(pathEntry.visuals[0].permission, 'display');
   assert.equal(pathEntry.visuals[0].image.data, known.place.image.data);
+  assert.equal(pathEntry.visuals[1].permission, 'display');
+  assert.equal(pathEntry.visuals[1].current, false);
+  assert.equal(pathEntry.visuals[1].image.mediaType, 'image/webp');
+  const copySize = Buffer.from(pathEntry.visuals[1].image.data, 'base64').length;
+  assert.ok(copySize > 0 && copySize <= 2 * 1024 * 1024);
   assert.deepEqual(known.keywords, ['海港', '灯塔']);
   assert.deepEqual(known.place.aliases, ['旧港']);
   assert.equal(known.place.category, 'outdoor');

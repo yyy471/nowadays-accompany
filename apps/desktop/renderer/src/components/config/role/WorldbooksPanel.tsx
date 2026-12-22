@@ -37,6 +37,7 @@ type EntryModalState = {
   draft: Entry;
   keywordsText: string;
   imageRequest?: symbol;
+  readingVisual?: boolean;
   imageError?: string;
   isNew: boolean;
   showErrors: boolean;
@@ -276,7 +277,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   };
 
   const commitEntryModal = () => {
-    if (!entryModal || busy || entryModal.imageRequest) return;
+    if (!entryModal || busy || entryModal.imageRequest || entryModal.readingVisual) return;
     const candidate: Entry = {
       ...entryModal.draft,
       keywords: entryModal.keywordsText.split('\n'),
@@ -464,7 +465,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       ? '新增世界书条目'
       : entryModal.draft.title.trim() || '编辑世界书条目';
     const updateModalDraft = (update: Partial<Entry>) =>
-      setEntryModal(prev => prev ? { ...prev, draft: { ...prev.draft, ...update } } : prev);
+      setEntryModal(prev => prev?.draft.id === entryModal.draft.id ? { ...prev, draft: { ...prev.draft, ...update } } : prev);
     const place = entryModal.draft.place;
     const updatePlace = (update: Partial<WorldbookPlace>) =>
       setEntryModal(prev => prev?.draft.place ? {
@@ -582,6 +583,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           <Disclosure title="关联图片" description={(entryModal.draft.visuals?.length ?? 0) + ' 张'}>
             <small>用于核对形象或为绘影提供参考。地点背景单独设置。</small>
             <VisualEditor kind={place ? 'place' : 'person'} maxMB={2} disabled={busy}
+              onReading={reading => setEntryModal(prev => prev?.draft.id === entryModal.draft.id ? { ...prev, readingVisual: reading } : prev)}
               rows={(entryModal.draft.visuals ?? []).map(v => ({ ...v, src: 'data:' + v.image.mediaType + ';base64,' + v.image.data }))}
               change={edit => {
                 const list = entryModal.draft.visuals ?? [];
@@ -607,7 +609,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void closeEntry()}>
               取消
             </Button>
-            <Button size="sm" variant="primary" disabled={busy || Boolean(entryModal.imageRequest)} onClick={commitEntryModal}>
+            <Button size="sm" variant="primary" disabled={busy || Boolean(entryModal.imageRequest) || entryModal.readingVisual} onClick={commitEntryModal}>
               加入草稿
             </Button>
           </div>
