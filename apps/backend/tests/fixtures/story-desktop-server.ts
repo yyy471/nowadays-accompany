@@ -1,25 +1,34 @@
+import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { createFixtureWithModel, updateResourceConfigDirect } from "./conversation-fixture.js";
 import { projectAnswer } from "./story-fixture.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 
 // 桌面端验收只使用内存中的固定返回，绝不读取本机服务凭据。
+const generator = new FakeSceneImageGenerator({ background: { width: 640, height: 360 } });
 const app = createFixtureWithModel({
   async *stream(req: ModelRequest): AsyncIterable<ModelEvent> {
     const system = req.system ?? "";
-    const answer = projectAnswer(req);
+    const answer = system.includes("你是画面导演")
+      ? '{"shots":[{"kind":"moment","line":1,"through":1,"composition":"车票被风吹落"}]}' : projectAnswer(req);
     const parts = answer
       ? [answer]
       : system.includes("卷末编年史编辑")
         ? [JSON.stringify({ title: "港湾", chronicle: "秦青与阿黎在站台相遇。", outline: "向海边出发。" })]
         : system.includes("互动小说读者") ? [JSON.stringify({ ideas: ["去找站长。", "翻开时刻表。", "买一张车票。"] })]
           : ["【旁白】风把我的车票吹进了轨道。\n", "【秦青】“还有一班车。”\n",
-            '@@\n{"beat":"丢票。","summary":"两人错过了车。","backstage":"尚未揭晓的来信","place":"候车室","present":["秦青"]}'];
+            '@@\n{"beat":"丢票。","keyframe":1,"summary":"两人错过了车。","backstage":"尚未揭晓的来信","place":"候车室","present":["秦青"]}'];
     for (const text of parts) {
       req.signal?.throwIfAborted();
       yield { type: "text_delta", text };
     }
     yield { type: "completed", stopReason: "stop" };
+  },
+}, {
+  storyImageGenerator: async ({ prompt, signal }) => {
+    const image = await generator.generate({ roleId: "offline", prompt, signal, layerMode: "background",
+      outfit: { outfitId: null, name: null, description: null } });
+    return { data: image.data, media: image.mediaType };
   },
 });
 try {

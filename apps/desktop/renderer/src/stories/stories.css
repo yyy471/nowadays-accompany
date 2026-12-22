@@ -293,7 +293,8 @@
 .story-tools nav { gap: 0; }
 .story-tools > .story-link span { max-width: 19vw; overflow: hidden; text-overflow: ellipsis; }
 .story-app .story-link:is(:hover,[aria-pressed="true"]) { color: var(--gold); background: var(--wash); }
-.story-tools[data-visible="false"]:not(:hover):not(:focus-within) { opacity: 0; transform: translateY(-45%); }
+/* 键盘和悬停唤出只淡入，按钮命中区不在鼠标按下和松开之间移动。 */
+.story-tools[data-visible="false"]:not(:hover):not(:focus-within) { opacity: 0; }
 .story-caption, .story-probe, .story-controls {
   position: absolute;
   left: 50%;

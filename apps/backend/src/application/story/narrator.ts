@@ -229,7 +229,12 @@ export class StoryNarrator {
       created: this.now().toISOString(),
     };
     const cuts = stageCuts(patch, turn);
-    if (cuts.length) turn.cuts = cuts;
+    if (cuts.length) {
+      turn.cuts = cuts;
+      // 一轮可经过多个地点。只有最后一次实际抵达本轮终点，才算终点的建场镜头。
+      const destination = cuts.filter(c => c.place === turn.place).at(-1);
+      if (destination) turn.arrival = destination.frame;
+    }
     store.mutate(request.revision, edition => {
       if (source.rewrite) store.removeTurn(source.before.id);
       if (source.cut) store.truncate(source.cut);

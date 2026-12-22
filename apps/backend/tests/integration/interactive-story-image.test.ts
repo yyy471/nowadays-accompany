@@ -284,3 +284,41 @@ test("规划异常只按原镜头绘制一次，零额度不发起规划", async
     }
   }
 });
+
+test("同轮经两地，未填抵达行也按实际位置分别取景，终点不重画沿途动作", async t => {
+  const writer = new ScriptedChatModel([
+    [...answer('【旁白】大钟敲了三下。\n【旁白】我到渡口，跳上船。\n【旁白】上岸，走进花店。\n@@\n' +
+      '{"beat":"抵达花店","place":"花店","cuts":[{"line":2,"place":"渡口"},{"line":3,"place":"花店"}]}')],
+    [...answer('{"shots":[]}')],
+  ]);
+  const { done, images, advance } = setup(t, { drawing: "cinema" }, undefined, writer);
+  await done();
+  await advance();
+  const story = await done();
+  assert.equal(story.turns.at(-1)!.arrival, 2);
+  assert.equal(images.length, 4);
+  assert.match(images[1]!.prompt, /滨海站/);
+  assert.doesNotMatch(images[1]!.prompt, /渡口|花店/);
+  assert.match(images[2]!.prompt, /渡口/);
+  assert.doesNotMatch(images[2]!.prompt, /大钟|花店/);
+  assert.match(images[3]!.prompt, /花店/);
+  assert.doesNotMatch(images[3]!.prompt, /渡口|跳上船/);
+});
+
+test("电影档同地对白沿用仍有效的场面，不为下一句重复规划付费", async t => {
+  const writer = new ScriptedChatModel([
+    [...answer('【旁白】秦青在东站长椅上坐下。\n@@\n{"beat":"候车","place":"东站","arrival":1,"present":["秦青"]}')],
+    [...answer('{"shots":[{"line":1,"kind":"tableau","subjects":["秦青"],"composition":"长椅候车"}]}')],
+    [...answer('【秦青】“等车的时候，给你讲个故事。”\n@@\n{"beat":"交谈","present":["秦青"]}')],
+  ]);
+  const { done, advance, images } = setup(t, { drawing: "cinema" }, undefined, writer);
+  await done();
+  await advance();
+  await done();
+  await advance();
+  const story = await done();
+  assert.equal(story.turns.length, 3);
+  assert.equal(writer.requests.length, 3);
+  assert.equal(images.length, 2);
+  assert.equal(story.costs.automatic, 2);
+});

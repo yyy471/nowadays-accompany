@@ -67,7 +67,6 @@ function Settings({ session, models, shelf, patch, change, close }: Props) {
 
 function Gallery({ session, shelf, open }: Props) {
   const { story, book, progress } = session;
-  const [selection, view] = useState('');
   const [problem, report] = useState('');
   const [busy, wait] = useState(false);
   const positions = new Map(story.turns.map(t => [t.id, t.sequence]));
@@ -78,6 +77,13 @@ function Gallery({ session, shelf, open }: Props) {
     if (a.kind === 'portrait' || a === exact || story.retired?.includes(a.id)) return false;
     const n = positions.get(a.turnId) ?? -1;
     return n < current || (n === current && a.frame <= progress.frame);
+  });
+  // 当前帧只有阅读底色时，打开画册先看最近已读的本卷插画。迟到的图不能夺走手选位置。
+  const [selection, view] = useState(() => {
+    if (book.picture) return '';
+    const recent = list.filter(a => a.kind === 'scene' && a.volume === book.volumeNumber && positions.has(a.turnId));
+    recent.sort((a, b) => positions.get(b.turnId)! - positions.get(a.turnId)! || b.frame - a.frame);
+    return recent[0]?.id ?? '';
   });
   const item = list.find(a => a.id === selection);
   const image = item ? artPath(story.id, item.id) : imageOf(book, shelf);

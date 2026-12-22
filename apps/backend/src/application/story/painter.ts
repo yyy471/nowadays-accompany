@@ -81,6 +81,14 @@ export class StoryPainter {
       }
       const prior = store.artwork().reverse().find(a => a.volume === turn.volume && a.kind === "scene");
       const published = prior && store.turn(prior.turnId)?.sequence;
+      // 电影档也跳过纯对白的近似镜头。复用与阅读端相同的可见性检查，动作已结束时仍可补景。
+      if (head.options.drawing === "cinema" && !firstVisit && !patch.major && !patch.keyframe &&
+        !patch.shots.length && turn.arrival === undefined && !turn.cuts?.length &&
+        prior?.display && prior.display.kind !== "moment" && !head.retired?.includes(prior.id) &&
+        published !== undefined && published >= head.validFrom) {
+        const span = store.turns(turn.volume, turn.sequence - published + 1);
+        if (stageTimeline(span).valid(prior, span.at(-1)!, turn.frames.length - 1)) return;
+      }
       const last = (this.jobs.get(id) ?? []).reduce((latest, job) => {
         if (job.volume !== turn.volume || job.input.kind !== "scene" || job.controller.signal.aborted) return latest;
         return Math.max(latest, job.turn.sequence);

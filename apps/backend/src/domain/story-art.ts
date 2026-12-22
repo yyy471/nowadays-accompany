@@ -42,7 +42,8 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const cover = input.kind === "cover";
   const environment = shot?.display.kind === "environment";
   const arrival = turn.arrival ?? 0;
-  const first = !portrait && !cover && input.frame >= arrival ? arrival : 0;
+  const entered = turn.cuts?.filter(c => c.place && c.frame <= input.frame).at(-1)?.frame ?? 0;
+  const first = portrait || cover ? 0 : Math.max(entered, input.frame >= arrival ? arrival : 0);
   const start = Math.max(first, input.frame - 3);
   const recent = turn.frames.slice(start, input.frame + 1);
   const earlier = nearby.filter(t => t.sequence < turn.sequence && t.sequence >= head.validFrom && t.place === turn.place)
@@ -53,7 +54,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const people = cast.slice(0, 8).map(p => [p.name, p.appearance.slice(0, 330), p.condition.slice(0, 220)]);
   if (environment) {
     return [
-      "无人环境空镜。高预算二次元动画电影，细腻材质、空间透视与自然光影。不要人物、人影、文字或界面。",
+      "无人环境空镜。画面仅由现场景物、空间和光线构成，前景空置，反射中也只有景物。高预算二次元动画电影，细腻材质、空间透视与自然光影，无字画面。",
       page.genre, turn.clock, turn.place,
       shot.composition || "展现地点的整体环境与地标，保留下方暗部。",
       ...world.lore.filter(a => a.title === turn.place).map(a => a.text.slice(0, 600)),

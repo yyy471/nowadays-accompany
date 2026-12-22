@@ -102,9 +102,36 @@ async function run() {
       await click('开始故事');
       await wait(`!!${stage}`, '剧场出现');
       await end();
+      await click('阅读设置');
+      await click('故事设置', "[...document.querySelectorAll('.ui-disclosure-trigger')].find(b=>b.textContent.startsWith('故事设置'))");
+      const painter = "[...document.querySelectorAll('[role=dialog] select')].find(s=>s.options[0]?.text==='不使用生图')";
+      await click('绘影服务', painter);
+      await press('ArrowDown', 40);
+      await press('Enter', 13);
+      await wait(`!!(${painter})?.value`, '键盘选用绘影服务');
+      await click('保存故事设置');
+      await wait("!document.querySelector('[role=dialog]')", '保存绘影设置并返回正文');
       await click('继续故事');
       await wait("document.querySelector('.story-caption')?.innerText.includes('车票')", '续写第一段');
+      const art = "document.querySelector('.story-reader .story-art')";
+      await wait(`${art}?.naturalWidth===640 && ${art}.src.includes('/images/')`, '读取首帧后异步显示对应的动作图');
+      const original = await ev(`${art}.src`);
       await end();
+      await wait(`document.querySelector('.story-reader')?.dataset.rest==='true' && ${art}.naturalWidth>0`, '已经离开动作，恢复阅读背景');
+      if (await ev("!!document.querySelector('.story-tools[data-visible=false]')")) {
+        await press('Escape', 27);
+        await wait("!!document.querySelector('.story-tools[data-visible=true]')", '唤出剧场工具栏');
+      }
+      await click('画册');
+      await wait("!!document.querySelector('.story-gallery')", '打开画册');
+      await wait(`[...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '已退场的原图可回看');
+      await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '当前无图时画册先显示最近已读插画');
+      await press('ArrowLeft', 37);
+      await wait(`document.querySelector('.story-picture')?.src!==${JSON.stringify(original)} && !!(${button('绘制当前分镜')})`, '保留当前分镜的绘制入口');
+      await click('下一张');
+      await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '胶片选择显示正确图片');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]') && !!document.querySelector('.story-reader[data-rest=true]')", '关闭画册不改变进度');
       await click('行动灵感');
       await click('翻开时刻表。');
       const draft = "document.querySelector('[aria-label=接管主角]')";

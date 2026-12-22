@@ -38,7 +38,7 @@ export function stageTimeline(turns: StoryTurn[]) {
     states.set(turn.id, turn);
     const entries = [{ frame: -1, stage }];
     const cuts = turn.cuts ?? [];
-    const at = turn.arrival ?? 0;
+    const at = turn.arrival ?? cuts.find(c => c.place)?.frame ?? 0;
     const positions = new Set([0, at, ...cuts.map(c => c.frame)]);
     const changedLight = light(turn.clock);
     const lightCut = cuts.find(c => c.environment)?.frame ?? at;
