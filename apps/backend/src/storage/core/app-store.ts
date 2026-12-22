@@ -428,6 +428,12 @@ export class AppStore {
    * 删除全局资源及其测试记录。引用检查由 ResourceService 在调用前完成；
    * 这里只保证资源不存在时给出 404，而不是静默成功。
    */
+  storyBindings(resourceId: string): Array<{ title: string; slot: string }> {
+    return this.db.prepare(`SELECT coalesce(json_extract(s.card_json,'$.title'),'创作草稿') AS title, r.slot
+      FROM story_resource_refs r LEFT JOIN story_library s ON r.owner_id=s.story_id
+      WHERE r.resource_id=? ORDER BY r.owner_id,r.slot`).all(resourceId) as Array<{ title: string; slot: string }>;
+  }
+
   directorRooms(resourceId: string): Array<{ roomId: string; name: string }> {
     return this.db.prepare("SELECT roomId, name FROM group_rooms WHERE directorResourceId = ? ORDER BY createdAt, roomId")
       .all(resourceId) as Array<{ roomId: string; name: string }>;

@@ -140,6 +140,7 @@ test("RP 剧本、共享前缀和流式语音变动保留正式运行时与离�
 test("单文件改动保留直接引用和业务回归，跨模块合并不重复", () => {
   const imports = indexBackendImports(all);
   const cases = [
+    ["src/application/story/story-service.ts", "interactive-story-store", "interactive-story-api", "story-continue", "group-rooms"],
     ["src/scene/comfyui-client.ts", "comfyui-client", "scene-image-auto"],
     ["src/domain/user-profile.ts", "user-profile", "roleplay-runtime", "staged-card-and-progression"],
     ["src/model/outbound-network.ts", "outbound-network", "network-proxy-settings"],

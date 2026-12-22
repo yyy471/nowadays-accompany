@@ -922,6 +922,10 @@ export class ResourceService {
         reason: "INFLIGHT_CALL",
       });
     }
+    const stories = this.appStore.storyBindings(resourceId);
+    for (const story of stories) {
+      references.push({ reason: "STORY", roleId: null, capability: story.slot, storyTitle: story.title, bindingEnabled: true });
+    }
     const rooms = this.appStore.directorRooms(resourceId);
     for (const room of rooms) {
       references.push({reason: "ROOM_DIRECTOR", roleId: null, capability: "director", bindingEnabled: true,
@@ -953,7 +957,7 @@ export class ResourceService {
       canDisable: true,
       // 删除：启用中的角色开关、未结束任务链与在途调用都拦删除（236 §8、283 §8）。
       canDelete:
-        rooms.length === 0 && !enabledBinding && chains.length === 0 && inflight.length === 0,
+        stories.length === 0 && rooms.length === 0 && !enabledBinding && chains.length === 0 && inflight.length === 0,
     };
   }
 

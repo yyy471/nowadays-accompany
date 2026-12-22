@@ -286,7 +286,8 @@ export interface ResourceReferenceDetail {
   bindingEnabled: boolean | null;
   /** role_binding：角色仍选择该资源；task_chain：任务链仍占用；
    * inflight_call：目标服务上仍有在途模型调用（283 §8 R01）。 */
-  reason: "ROLE_BINDING" | "TASK_CHAIN" | "INFLIGHT_CALL" | "ROOM_DIRECTOR";
+  reason: "ROLE_BINDING" | "TASK_CHAIN" | "INFLIGHT_CALL" | "ROOM_DIRECTOR" | "STORY";
+  storyTitle?: string;
   taskId?: string;
   taskStatus?: string;
 }
@@ -297,7 +298,9 @@ export class ResourceInUseError extends AppError {
     action: "UPDATE" | "DISABLE" | "DELETE",
     references: readonly ResourceReferenceDetail[],
   ) {
-    super(409, "RESOURCE_IN_USE", references.some(ref => ref.reason === "ROOM_DIRECTOR")
+    super(409, "RESOURCE_IN_USE", references.some(ref => ref.reason === "STORY")
+      ? "互动故事仍在使用这项服务，请先在故事或创作草稿中更换。"
+      : references.some(ref => ref.reason === "ROOM_DIRECTOR")
       ? "资源仍被群聊导演使用，请先在群聊中更换导演或切回自动选择" : "资源仍被角色或未结束任务链使用", {
       resourceId,
       action,

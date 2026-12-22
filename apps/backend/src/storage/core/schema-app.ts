@@ -7,7 +7,31 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 23;
+export const APP_SCHEMA_VERSION = 24;
+const APP_V24_SQL = `
+CREATE TABLE IF NOT EXISTS story_library (
+  story_id TEXT PRIMARY KEY,
+  phase TEXT NOT NULL CHECK (phase IN ('creating','ready','needsRepair','deleting')),
+  card_json TEXT NOT NULL CHECK(json_valid(card_json)),
+  recency INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_project (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  revision INTEGER NOT NULL, draft_json TEXT CHECK(draft_json IS NULL OR json_valid(draft_json))
+);
+INSERT OR IGNORE INTO story_project(singleton,revision,draft_json) VALUES(1,0,NULL);
+CREATE TABLE IF NOT EXISTS story_resource_refs (
+  owner_id TEXT NOT NULL, slot TEXT NOT NULL, resource_id TEXT NOT NULL,
+  PRIMARY KEY(owner_id,slot)
+);
+CREATE TABLE IF NOT EXISTS story_calls (
+  call_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, volume INTEGER NOT NULL,
+  purpose TEXT NOT NULL, automatic INTEGER NOT NULL, resource_id TEXT NOT NULL, model TEXT NOT NULL,
+  started TEXT NOT NULL, settled TEXT, status TEXT NOT NULL,
+  first_ms INTEGER, elapsed_ms INTEGER, usage_json TEXT, actual_usd REAL, estimated_usd REAL
+);
+CREATE INDEX IF NOT EXISTS story_calls_by_owner ON story_calls(owner_id,volume);
+`;
 const APP_V23_SQL = `CREATE TABLE IF NOT EXISTS pending_token_usage (
   source_call_id TEXT PRIMARY KEY, event_json TEXT NOT NULL CHECK(json_valid(event_json))
 );`;
@@ -18,6 +42,7 @@ export const APP_TABLES = [
   "resources",
   "group_rooms",
   "pending_token_usage",
+  "story_library", "story_project", "story_resource_refs", "story_calls",
   "builtin_resource_seeds",
   "engineering_settings",
   "engineering_executors",
@@ -326,6 +351,10 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 
 const APP_COLUMNS: readonly RequiredColumns[] = [
   { table: "pending_token_usage", columns: ["source_call_id", "event_json"] },
+  { table: "story_library", columns: ["story_id", "phase", "card_json", "recency"] },
+  { table: "story_project", columns: ["singleton", "revision", "draft_json"] },
+  { table: "story_resource_refs", columns: ["owner_id", "slot", "resource_id"] },
+  { table: "story_calls", columns: ["call_id", "owner_id", "volume", "purpose", "status", "usage_json", "actual_usd", "estimated_usd"] },
   { table: "group_rooms", columns: ["metadataRevision"] },
   { table: "dialogue_presets", columns: ["preset_id", "name", "definition_json"] },
   { table: "engineering_settings", columns: ["id", "mode", "members_json", "allow_shell", "default_executor_id", "revision"] },
@@ -433,7 +462,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -455,6 +484,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       18: (db) => db.exec(APP_V19_SQL),
       19: (db) => db.exec(APP_V20_SQL),
       20: migrateAppV21,
+      23: (db) => db.exec(APP_V24_SQL),
       22: db => {
         db.exec(APP_V23_SQL);
         addColumnIfMissing(db, "group_rooms", "metadataRevision", "INTEGER NOT NULL DEFAULT 0");

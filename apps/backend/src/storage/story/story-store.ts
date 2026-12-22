@@ -1,0 +1,184 @@
+import type Database from "better-sqlite3";
+import path from "node:path";
+import { AppError } from "../../domain/errors.js";
+import type { Artwork, Bookmark, StoryTurn, TurnHeader } from "../../domain/story.js";
+import type { Edition, Manuscript } from "../../domain/story-state.js";
+import { openVersionedDatabase } from "../core/schema-verify.js";
+
+const BUSINESS = `
+CREATE TABLE book(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(json_valid(state)), progress TEXT NOT NULL CHECK(json_valid(progress)));
+CREATE TABLE turns(sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, volume INTEGER NOT NULL,
+  header TEXT NOT NULL CHECK(json_valid(header)), content TEXT NOT NULL CHECK(json_valid(content)),
+  previous TEXT CHECK(previous IS NULL OR json_valid(previous)));
+CREATE INDEX turns_in_volume ON turns(volume, sequence);
+CREATE TABLE artwork(id TEXT PRIMARY KEY, kind TEXT NOT NULL, volume INTEGER NOT NULL,
+  turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE, frame INTEGER NOT NULL, name TEXT NOT NULL,
+  selected INTEGER NOT NULL, created TEXT NOT NULL, media TEXT NOT NULL, bytes BLOB NOT NULL);
+CREATE INDEX artwork_source ON artwork(turn_id,frame);
+`;
+const EXECUTION = `
+CREATE TABLE requests(id TEXT PRIMARY KEY, kind TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL, started TEXT NOT NULL, checkpoint TEXT, error TEXT);
+CREATE INDEX active_requests ON requests(status);
+`;
+
+export function revisionConflict(): AppError {
+  return new AppError(409, "STORY_VERSION_CONFLICT", "故事已经更新，请重新打开后再修改。");
+}
+export interface StoryImage {
+  media: string;
+  data: Buffer;
+}
+export type StoryRequest = {
+  id: string; kind: string; fingerprint: string; status: "running" | "published" | "interrupted" | "failed" | "cancelled";
+  started: string; checkpoint: string | null; error: string | null;
+};
+
+/** 正文和当时的世界在一个事务中提交。执行账仅用于幂等、中断恢复及排查。 */
+export class StoryStore {
+  private readonly db: Database.Database;
+  private readonly execution: Database.Database;
+  constructor(directory: string, create: boolean) {
+    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 1, BUSINESS, {},
+      ["book", "turns", "artwork"], [], [
+        { table: "book", columns: ["state", "progress", "revision"] },
+        { table: "turns", columns: ["id", "header", "content", "previous"] },
+        { table: "artwork", columns: ["id", "turn_id", "bytes"] },
+      ], { create }).db;
+    try {
+      this.execution = openVersionedDatabase(path.join(directory, "execution.sqlite"), 1, EXECUTION, {},
+        ["requests"], [], [{ table: "requests", columns: ["id", "kind", "status", "checkpoint"] }], { create }).db;
+    } catch (error) { this.db.close(); throw error; }
+  }
+
+  initialize(edition: Edition, first: StoryTurn): void {
+    this.db.transaction(() => {
+      this.db.prepare("INSERT INTO book VALUES(1,1,?,?)").run(JSON.stringify(edition.manuscript), JSON.stringify(edition.progress));
+      this.addTurn(first, null);
+    })();
+  }
+
+  read(): Edition {
+    const row = this.db.prepare("SELECT state,progress FROM book WHERE singleton=1").get() as { state: string; progress: string };
+    return { manuscript: JSON.parse(row.state), progress: JSON.parse(row.progress) };
+  }
+
+  /** 进度保存与内容修订分开，避免一次翻页破坏已经发起的创作。 */
+  saveProgress(progress: Bookmark, revision: number): void {
+    const source = this.turn(progress.turnId);
+    const target = source?.frames[progress.frame];
+    if (!target || progress.offset >= target.text.length || /[\uDC00-\uDFFF]/u.test(target.text[progress.offset]!)) {
+      throw new AppError(409, "STORY_BOOKMARK_INVALID", "这一页已失效，请重新打开故事。");
+    }
+    if (!this.db.prepare("UPDATE book SET progress=? WHERE singleton=1 AND revision=?")
+      .run(JSON.stringify(progress), revision).changes) throw revisionConflict();
+  }
+
+  mutate<T>(revision: number, change: (edition: Edition) => T): T {
+    return this.db.transaction(() => {
+      const edition = this.read();
+      if (edition.manuscript.head.revision !== revision) throw revisionConflict();
+      const result = change(edition);
+      edition.manuscript.head.revision = revision + 1;
+      this.db.prepare("UPDATE book SET revision=?,state=?,progress=? WHERE singleton=1")
+        .run(revision + 1, JSON.stringify(edition.manuscript), JSON.stringify(edition.progress));
+      return result;
+    })();
+  }
+
+  turn(id: string): StoryTurn | null {
+    const raw = this.db.prepare("SELECT content FROM turns WHERE id=?").pluck().get(id) as string | undefined;
+    return raw ? JSON.parse(raw) : null;
+  }
+  latest(): StoryTurn {
+    return JSON.parse(this.db.prepare("SELECT content FROM turns ORDER BY sequence DESC LIMIT 1").pluck().get() as string);
+  }
+  turns(volume?: number, limit?: number): StoryTurn[] {
+    const sql = "SELECT content FROM turns" + (volume ? " WHERE volume=?" : "") +
+      " ORDER BY sequence DESC LIMIT ?";
+    const rows = this.db.prepare(sql).pluck().all(...(volume ? [volume] : []), limit ?? -1) as string[];
+    return rows.reverse().map(raw => JSON.parse(raw));
+  }
+  headers(): TurnHeader[] {
+    return (this.db.prepare("SELECT header FROM turns ORDER BY sequence").pluck().all() as string[]).map(raw => JSON.parse(raw));
+  }
+
+  addTurn(turn: StoryTurn, previous: Manuscript | null): void {
+    const { frames: _frames, action: _action, ...header } = turn;
+    this.db.prepare("INSERT INTO turns VALUES(?,?,?,?,?,?)").run(turn.sequence, turn.id, turn.volume,
+      JSON.stringify(header), JSON.stringify(turn), previous ? JSON.stringify(previous) : null);
+  }
+  previous(id: string): Manuscript | null {
+    const raw = this.db.prepare("SELECT previous FROM turns WHERE id=?").pluck().get(id) as string | null;
+    return raw ? JSON.parse(raw) : null;
+  }
+  removeTurn(id: string): void { this.db.prepare("DELETE FROM turns WHERE id=?").run(id); }
+
+  /** 接管时保留用户确实看到的部分，未读后缀和依赖它的画面一起退出。 */
+  truncate(turn: StoryTurn): void {
+    const { frames, action: _action, ...header } = turn;
+    this.db.prepare("UPDATE turns SET header=?, content=? WHERE id=?")
+      .run(JSON.stringify(header), JSON.stringify(turn), turn.id);
+    this.db.prepare("DELETE FROM artwork WHERE turn_id=? AND frame>=?").run(turn.id, frames.length);
+  }
+
+  artwork(): Artwork[] {
+    return this.db.prepare(`SELECT id,kind,volume,turn_id AS turnId,frame,name,selected,created
+      FROM artwork ORDER BY rowid`).all().map(row => {
+      const item = row as Artwork;
+      return { ...item, selected: Boolean(item.selected) };
+    });
+  }
+  image(id: string): StoryImage | null {
+    return (this.db.prepare("SELECT media, bytes AS data FROM artwork WHERE id=?").get(id) as StoryImage | undefined) ?? null;
+  }
+  insertImage(item: Artwork, image: StoryImage): void {
+    if (item.kind === "scene") {
+      this.db.prepare("DELETE FROM artwork WHERE kind='scene' AND turn_id=? AND frame=?").run(item.turnId, item.frame);
+    }
+    this.db.prepare("INSERT INTO artwork VALUES(?,?,?,?,?,?,?,?,?,?)").run(item.id, item.kind, item.volume, item.turnId,
+      item.frame, item.name, Number(item.selected), item.created, image.media, image.data);
+  }
+  choosePortrait(art: Artwork): void {
+    this.db.prepare("UPDATE artwork SET selected=(id=?) WHERE kind='portrait' AND name=?").run(art.id, art.name);
+  }
+  /** 自动画面不改变用户修订号。用提交时的最新封面意图判断迟到结果。 */
+  publishImage(item: Artwork, image: StoryImage, applyCover: (book: Manuscript) => boolean): boolean {
+    return this.db.transaction(() => {
+      const { manuscript } = this.read();
+      const turn = this.turn(item.turnId);
+      if (!turn || !turn.frames[item.frame] || turn.sequence < manuscript.head.validFrom) return false;
+      this.insertImage(item, image);
+      if (item.kind === "cover" && applyCover(manuscript)) {
+        this.db.prepare("UPDATE book SET state=? WHERE singleton=1").run(JSON.stringify(manuscript));
+      }
+      return true;
+    })();
+  }
+
+  request(id: string): StoryRequest | undefined {
+    return this.execution.prepare("SELECT * FROM requests WHERE id=?").get(id) as StoryRequest | undefined;
+  }
+  start(id: string, kind: string, fingerprint: string, started: string): void {
+    this.execution.prepare("INSERT INTO requests VALUES(?,?,?,'running',?,NULL,NULL)").run(id, kind, fingerprint, started);
+  }
+  checkpoint(id: string, content: string): void {
+    this.execution.prepare("UPDATE requests SET checkpoint=? WHERE id=? AND status='running'").run(content, id);
+  }
+  settle(id: string, status: StoryRequest["status"], code?: string): void {
+    this.execution.prepare(`UPDATE requests SET status=?,error=?,checkpoint=NULL WHERE id=? AND status='running'`)
+      .run(status, code ?? null, id);
+  }
+  recover(): void {
+    for (const { id } of this.execution.prepare("SELECT id FROM requests WHERE status='running'").all() as { id: string }[]) {
+      const committed = this.turn(id) || this.db.prepare("SELECT 1 FROM artwork WHERE id=?").get(id);
+      this.settle(id, committed ? "published" : "interrupted", committed ? undefined : "STORY_INTERRUPTED");
+    }
+  }
+  interrupted(): boolean {
+    return this.execution.prepare(`SELECT status FROM requests WHERE kind='turn' ORDER BY rowid DESC LIMIT 1`)
+      .pluck().get() === "interrupted";
+  }
+  close(): void { try { this.execution.close(); } finally { this.db.close(); } }
+}

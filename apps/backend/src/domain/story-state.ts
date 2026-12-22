@@ -1,0 +1,39 @@
+import type { Bookmark, StoryHead, StoryPlan, StoryOptions, StoryTurn, StoryVolume } from "./story.js";
+
+/** 仅后端使用。公开接口必须显式挑出 head 和 progress。 */
+export interface Continuity {
+  backstage: string;
+  memory: string;
+  dwell: number;
+  handback: number;
+  visits: string[];
+  corrections?: Array<{ subject: string; detail: string }>;
+}
+export interface Manuscript {
+  head: StoryHead;
+  continuity: Continuity;
+}
+export interface Edition {
+  manuscript: Manuscript;
+  progress: Bookmark;
+}
+export function currentVolume(head: StoryHead): StoryVolume {
+  return head.volumes[head.volumes.length - 1]!;
+}
+export function firstEdition(id: string, turnId: string, created: string, plan: StoryPlan, options: StoryOptions) {
+  const { volume, outline, opening, world, ...page } = plan;
+  const turn: StoryTurn = {
+    id: turnId, volume: 1, sequence: 1, frames: opening, action: "", summary: world.summary || page.premise,
+    focus: world.focus, place: world.place, clock: world.clock,
+    people: world.people.filter(p => p.present).map(p => p.name), created,
+  };
+  const edition: Edition = {
+    manuscript: {
+      head: { id, revision: 1, page, world, options, finished: false, validFrom: 1,
+        volumes: [{ number: 1, title: volume, outline, chronicle: "", cover: null }] },
+      continuity: { backstage: "", memory: "", dwell: 0, handback: 0, visits: world.place ? [world.place] : [] },
+    },
+    progress: { turnId, frame: 0, offset: 0, draft: "", novel: false, reveal: true, speed: 1 },
+  };
+  return { turn, edition };
+}

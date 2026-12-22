@@ -122,6 +122,7 @@ import { validateWorldbookImages } from "../infra/worldbook-images.js";
 import { engineeringSettingsUpdate } from "../mcp/engineering-pool.js";
 import { probeEngineeringExecutor } from "../mcp/engineering-catalog.js";
 import { registerRoomRoutes } from "./room-routes.js";
+import { registerStoryRoutes } from "./story-routes.js";
 import type { ApiServices } from "./api-services.js";
 
 export function registerApiRoutes(
@@ -130,6 +131,7 @@ export function registerApiRoutes(
   version: string,
 ): Router {
   registerRoomRoutes(router, services);
+  registerStoryRoutes(router, services);
   router.add("GET", "/v1/user-profile", () => ({ status: 200, body: services.roles.globalUserProfile() }));
   router.add("PUT", "/v1/user-profile", async ({ request }) => ({
     status: 200, body: services.roles.globalUserProfile(parseBody(saveGlobalProfileSchema, await readJsonBody(request))),

@@ -1,0 +1,179 @@
+import { z } from "zod";
+
+/** 仅定义作品、阅读与发行的公共契约。服务地址、密钥及导演密档不属于该契约。 */
+const name = z.string().trim().min(1).max(160);
+const detail = z.string().trim().max(3000).default("");
+const short = z.string().trim().max(360).default("");
+export const storyId = z.uuid();
+export const revision = z.int().min(0);
+const model = z.object({ resourceId: name, modelName: z.string().trim().min(1).max(300) }).strict();
+export type StoryModel = z.infer<typeof model>;
+export const storyOptions = z.object({
+  writer: model.nullable().default(null),
+  director: model.nullable().default(null),
+  fallback: z.boolean().default(true),
+  painter: model.nullable().default(null),
+  drawing: z.enum(["manual", "places", "keyframes", "cinema"]).default("keyframes"),
+  imageLimit: z.int().min(0).max(10000).nullable().default(null),
+  pace: z.enum(["linger", "balanced", "brisk"]).default("balanced"),
+  background: z.enum(["pause", "natural", "active"]).default("natural"),
+  perspective: z.enum(["first", "second", "third"]).default("first"),
+  style: detail,
+}).strict();
+export type StoryOptions = z.infer<typeof storyOptions>;
+
+export const frame = z.object({
+  speaker: z.string().trim().max(160).default(""),
+  // 不对用户原文做 trim。原句里的空格、动作标记和换行也属于作品。
+  text: z.string().refine(v => !!v.trim(), "正文不能为空"),
+});
+export type StoryFrame = z.infer<typeof frame>;
+export const character = z.object({
+  name, identity: detail, appearance: detail, nature: detail, condition: detail,
+  bond: short, evidence: detail, present: z.boolean().default(true),
+  locked: z.boolean().default(false),
+});
+export type Character = z.infer<typeof character>;
+export const article = z.object({
+  title: name, category: short, text: z.string().trim().min(1).max(8000), locked: z.boolean().default(false),
+});
+export type Article = z.infer<typeof article>;
+export const consequence = z.object({ subject: name, detail: z.string().trim().min(1).max(1800) });
+export type Consequence = z.infer<typeof consequence>;
+export const storyWorld = z.object({
+  clock: short, place: short, focus: detail, party: detail, background: detail, summary: detail,
+  people: z.array(character).max(500).default([]),
+  lore: z.array(article).max(1000).default([]),
+  facts: z.array(consequence).max(1000).default([]),
+}).refine(s => new Set(s.people.map(p => p.name)).size === s.people.length, "人物名重复，请补充区分称呼")
+  .refine(s => new Set(s.lore.map(p => p.title)).size === s.lore.length, "设定标题重复");
+export type StoryWorld = z.infer<typeof storyWorld>;
+
+export const titlePage = z.object({
+  title: name, genre: name, premise: detail, motif: z.enum(["tide", "sky", "eclipse"]).default("tide"),
+  protagonist: z.string().trim().min(1).max(3000),
+});
+export type TitlePage = z.infer<typeof titlePage>;
+export const storyPlan = titlePage.extend({
+  volume: name, outline: detail, world: storyWorld, opening: z.array(frame).min(1).max(500),
+});
+export type StoryPlan = z.infer<typeof storyPlan>;
+export const storyProject = z.object({
+  idea: z.string().max(32000), options: storyOptions, plan: storyPlan.nullable(),
+}).strict();
+export type StoryProject = z.infer<typeof storyProject>;
+
+export const bookmark = z.object({
+  turnId: storyId, frame: revision, offset: revision, draft: z.string().max(32000),
+  novel: z.boolean(), reveal: z.boolean(), speed: z.number().min(0.4).max(3),
+}).strict();
+export type Bookmark = z.infer<typeof bookmark>;
+
+export interface StoryVolume {
+  number: number;
+  title: string;
+  outline: string;
+  chronicle: string;
+  cover: string | null;
+}
+export interface StoryTurn {
+  id: string;
+  volume: number;
+  sequence: number;
+  frames: StoryFrame[];
+  action: string;
+  summary: string;
+  focus: string;
+  place: string;
+  clock: string;
+  people: string[];
+  created: string;
+}
+export type TurnHeader = Omit<StoryTurn, "frames" | "action">;
+export type ArtworkKind = "scene" | "cover" | "portrait";
+export interface Artwork {
+  id: string;
+  kind: ArtworkKind;
+  volume: number;
+  turnId: string;
+  frame: number;
+  name: string;
+  selected: boolean;
+  created: string;
+}
+export interface StoryCard extends Pick<TitlePage, "title" | "genre" | "motif"> {
+  id: string;
+  revision: number;
+  cover: string | null;
+  needsRepair: boolean;
+  finished: boolean;
+}
+export interface LibraryData {
+  books: StoryCard[];
+  project: { revision: number; draft: StoryProject | null };
+  models: Array<{ name: string; resourceId: string; modelName: string; protocol: string }>;
+}
+export type StoryPurpose = "plan" | "director" | "write" | "ideas" | "chronicle" | "scene" | "portrait" | "cover";
+export interface StoryCosts {
+  requests: number;
+  images: number;
+  automatic: number;
+  input: number;
+  output: number;
+  actualUsd: number | null;
+  estimatedUsd: number | null;
+  unknown: number;
+}
+export interface StoryHead {
+  id: string;
+  revision: number;
+  page: TitlePage;
+  world: StoryWorld;
+  options: StoryOptions;
+  volumes: StoryVolume[];
+  finished: boolean;
+  /** 事实更正后，之前的插画只在对应历史位置可见。 */
+  validFrom: number;
+}
+export interface StoryDetail extends StoryHead {
+  progress: Bookmark;
+  turns: StoryTurn[];
+  artwork: Artwork[];
+  costs: StoryCosts;
+  interrupted: boolean;
+  painting: number;
+  imageError: string | null;
+}
+export const storyEdit = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("rename"), title: name }),
+  z.object({ kind: z.literal("settings"), options: storyOptions }),
+  z.object({ kind: z.literal("person"), person: character }),
+  z.object({ kind: z.literal("lore"), article }),
+  z.object({ kind: z.literal("fact"), subject: name, detail }),
+  z.object({ kind: z.literal("focus"), focus: z.string().trim().min(1).max(3000) }),
+  z.object({ kind: z.literal("cover"), asset: storyId.nullable(), motif: titlePage.shape.motif.optional() }),
+  z.object({ kind: z.literal("portrait"), asset: storyId }),
+  z.object({ kind: z.literal("volume"), chronicle: z.string().trim().min(1).max(16000),
+    title: name, outline: detail }),
+  z.object({ kind: z.literal("finish"), chronicle: z.string().trim().min(1).max(16000) }),
+  z.object({ kind: z.literal("resume") }),
+  z.object({ kind: z.literal("undo") }),
+]);
+export type StoryEdit = z.infer<typeof storyEdit>;
+export const turnInput = z.object({
+  revision, requestId: storyId, kind: z.enum(["continue", "speak", "rewrite"]),
+  text: z.string().max(32000).default(""),
+  anchor: bookmark.pick({ turnId: true, frame: true, offset: true }).optional(),
+}).strict().refine(v => v.kind === "speak" ? !!v.text.trim() : !v.text, "请单独发送接管内容");
+export type TurnInput = z.infer<typeof turnInput>;
+export const paintInput = z.object({
+  revision, requestId: storyId, kind: z.enum(["scene", "cover", "portrait"]),
+  turnId: storyId, frame: revision, name: short, direction: detail,
+}).strict();
+export type PaintInput = z.infer<typeof paintInput>;
+
+export type StoryEvent =
+  | { type: "frame"; frame: StoryFrame; turnId: string }
+  | { type: "notice"; message: string }
+  | { type: "published"; story: StoryDetail }
+  | { type: "error"; code: string; message: string };

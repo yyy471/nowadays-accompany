@@ -63,6 +63,9 @@ import {
 } from "../application/media/scene-image-service.js";
 import { createHttpServer } from "../http/server.js";
 import type { ApiServices } from "../http/api-services.js";
+import { StoryLibrary } from "../storage/story/story-library.js";
+import { StoryCalls } from "../storage/story/story-calls.js";
+import { StoryService } from "../application/story/story-service.js";
 import { AppStore } from "../storage/core/app-store.js";
 import { SecretStore } from "../storage/core/secret-store.js";
 import { SecretCipher } from "../security/secret-cipher.js";
@@ -738,7 +741,15 @@ function assembleBackendApp(
   conversation.setRoomTaskScheduler((roleId, canRun) => rooms.resumeTask(roleId, canRun));
   roomBusy=id=>rooms.isRunning(id);
   stopRoomRole=id=>rooms.stopRole(id);
+  const storyLibrary = new StoryLibrary(appStore.db, config.dataRoot);
+  const storyCalls = new StoryCalls(appStore.db);
+  const stories = new StoryService(storyLibrary, storyCalls, () =>
+    appStore.listResources("model").filter(r => r.enabled).map(r => ({
+      resourceId: r.resourceId, name: r.name,
+      protocol: String(r.config.protocol ?? ""), modelName: String(r.config.modelName ?? ""),
+    })), now);
   const services: ApiServices = {
+    stories,
     rooms,
     roles: roleService,
     roleCards,
@@ -788,6 +799,7 @@ function assembleBackendApp(
       const resourcesStopped = Promise.allSettled([rooms.close(), externalRuntimes.close()]);
       const memoryStopped = await Promise.allSettled([memoryService.close()]);
       const stopped = await Promise.allSettled([
+        stories.close(),
         managedEngineering.close(),
         conversation.close(),
         dailyOutfit.close(),
@@ -810,6 +822,7 @@ function assembleBackendApp(
   memoryRuntime?.recoverOnStartup();
   conversation.recoverOnStartup();
   rooms.recover();
+  stories.recover();
   // 中断调用收敛后再一次性回填历史 Token 账本，避免重复统计或漏计已结算调用（DL-183）。
   tokenUsage.backfillOnce();
   tokenUsage.recover();

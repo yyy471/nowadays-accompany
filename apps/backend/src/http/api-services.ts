@@ -33,6 +33,7 @@ export interface ApiServices {
   toolProxy: import("../mcp/tool-proxy.js").PiToolProxy;
   modelProxy: import("../mcp/model-proxy.js").PiModelProxy;
   extensions: import("../application/extensions/extension-host.js").ExtensionHost;
+  stories: import("../application/story/story-service.js").StoryService;
   roles: RoleService;
   messages: MessageService;
   resources: ResourceService;
