@@ -51,9 +51,19 @@ export function visibleArt(story: StoryDetail, turnId: string, frame: number): A
   const volume = story.volumes.at(-1)!;
   const floor = !turn || turn.id === story.turns.at(-1)!.id ? story.validFrom : turn.imageFrom ?? 1;
   const order = new Map(story.turns.map(t => [t.id, t.sequence]));
+  const locations = new Map(story.turns.map((t, i) => [t.id, { turn: t, previous: story.turns[i - 1] }]));
+  function location(id: string, index: number) {
+    const source = locations.get(id);
+    if (!source) return undefined;
+    const { turn: reading, previous } = source;
+    return index < (reading.arrival ?? 0) ? previous?.place : reading.place;
+  }
+  const here = location(turnId, frame) ?? story.turns.at(-1)?.place;
   const valid = (art: Artwork) => {
     if (art.volume !== volume.number || story.retired?.includes(art.id)) return false;
-    const seq = order.get(art.turnId) ?? (art.id === volume.cover ? floor : -1);
+    const there = location(art.turnId, art.frame);
+    if (art.kind === 'scene' && there && here && there !== here) return false;
+    const seq = order.get(art.turnId) ?? art.sequence ?? -1;
     return seq >= floor && (!turn || seq < turn.sequence || (seq === turn.sequence && art.frame <= frame));
   };
   const scenes = story.artwork.filter(a => a.kind === 'scene' && valid(a));

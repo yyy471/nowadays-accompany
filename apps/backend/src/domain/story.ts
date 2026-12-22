@@ -83,6 +83,8 @@ export interface StoryTurn {
   sequence: number;
   /** 本轮以前最近一次外观或永久变化的起点。 */
   imageFrom?: number;
+  /** 当前轮真正换景的首个分镜（含玩家原文，零起算）。 */
+  arrival?: number;
   frames: StoryFrame[];
   action: string;
   summary: string;
@@ -97,6 +99,7 @@ export type ArtworkKind = "scene" | "cover" | "portrait";
 export interface Artwork {
   id: string;
   kind: ArtworkKind;
+  sequence?: number;
   volume: number;
   turnId: string;
   frame: number;

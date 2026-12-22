@@ -131,8 +131,8 @@ export class StoryStore {
   }
 
   artwork(): Artwork[] {
-    return this.db.prepare(`SELECT id,kind,volume,turn_id AS turnId,frame,name,selected,created
-      FROM artwork ORDER BY rowid`).all().map(row => {
+    return this.db.prepare(`SELECT a.id,a.kind,a.volume,a.turn_id AS turnId,a.frame,a.name,a.selected,a.created,t.sequence
+      FROM artwork a JOIN turns t ON t.id=a.turn_id ORDER BY a.rowid`).all().map(row => {
       const item = row as Artwork;
       return { ...item, selected: Boolean(item.selected) };
     });

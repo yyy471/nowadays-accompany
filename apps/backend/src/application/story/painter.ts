@@ -61,7 +61,11 @@ export class StoryPainter {
   scenes(id: string, { turn, patch, firstVisit }: Publication) {
     this.automatic(id, (store, head) => {
       const prior = store.artwork().reverse().find(a => a.volume === turn.volume && a.kind !== "portrait");
-      const last = prior && store.turn(prior.turnId)?.sequence;
+      const published = prior && store.turn(prior.turnId)?.sequence;
+      const last = (this.jobs.get(id) ?? []).reduce((latest, job) => {
+        if (job.volume !== turn.volume || job.input.kind === "portrait" || job.controller.signal.aborted) return latest;
+        return Math.max(latest, job.turn.sequence);
+      }, published ?? 0) || undefined;
       for (const frame of automaticShots(head, turn, patch, firstVisit, last)) {
         this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "scene",
           turnId: turn.id, frame, name: "", direction: "" }, true);

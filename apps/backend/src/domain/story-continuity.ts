@@ -169,7 +169,8 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   }
   const result = storyWorld.safeParse({
     ...world, people: [...people.values()], lore: [...lore.values()], facts,
-    clock: patch.clock || world.clock, visual: patch.visual || world.visual, place: patch.place || world.place, party: patch.party ?? world.party,
+    clock: patch.clock || world.clock, visual: patch.visual || world.visual, party: patch.party ?? world.party,
+    place: patch.arrival === 0 && world.place ? world.place : patch.place || world.place,
     summary: patch.summary || world.summary, background: patch.background ?? world.background,
     focus: world.focus || patch.focus || "",
   });

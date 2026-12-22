@@ -72,8 +72,10 @@ function Gallery({ session, shelf, open }: Props) {
   const [busy, wait] = useState(false);
   const positions = new Map(story.turns.map(t => [t.id, t.sequence]));
   const current = positions.get(progress.turnId) ?? Infinity;
+  const exact = story.artwork.find(a => a.kind === 'scene' && a.turnId === progress.turnId &&
+    a.frame === progress.frame && !story.retired?.includes(a.id));
   const list = story.artwork.filter(a => {
-    if (a.kind === 'portrait' || story.retired?.includes(a.id)) return false;
+    if (a.kind === 'portrait' || a === exact || story.retired?.includes(a.id)) return false;
     const n = positions.get(a.turnId) ?? -1;
     return n < current || (n === current && a.frame <= progress.frame);
   });
@@ -98,10 +100,10 @@ function Gallery({ session, shelf, open }: Props) {
     finally { wait(false); }
   }
   const scene = !!item && item.kind === 'scene';
-  const exact = story.artwork.some(a => a.kind === 'scene' && a.turnId === progress.turnId && a.frame === progress.frame);
+  const candidate = item ?? exact;
   return <>
     <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
-    <div className="story-film story-strip">
+    {list.length > 0 && <div className="story-film story-strip">
       <ControlButton className="story-tile" aria-pressed={!item} onClick={() => view('')}>
         <img src={imageOf(book, shelf)} alt="" />当前分镜
       </ControlButton>
@@ -109,16 +111,16 @@ function Gallery({ session, shelf, open }: Props) {
         <img src={artPath(story.id, a.id)} loading="lazy" alt="" />
         卷 {a.volume} · {a.kind === 'cover' ? '封面' : '场景'}
       </ControlButton>)}
-    </div>
+    </div>}
     <div className="story-row story-wrap">
       {list.length > 0 && <>
         <Button size="sm" icon="chev-left" onClick={() => step(-1)}>上一张</Button>
         <Button size="sm" onClick={() => step(1)}>下一张</Button>
       </>}
-      {item && item.volume === story.volumes.length && story.volumes.at(-1)?.cover !== item.id &&
-        <Button size="sm" disabled={!!session.pending} busy={busy} onClick={() => request(() => session.edit({ kind: 'cover', asset: item.id }))}>
+      {candidate && candidate.volume === story.volumes.length && story.volumes.at(-1)?.cover !== candidate.id &&
+        <Button size="sm" disabled={!!session.pending} busy={busy} onClick={() => request(() => session.edit({ kind: 'cover', asset: candidate.id }))}>
           设为封面</Button>}
-      {!item && story.options.painter && !story.volumes.at(-1)?.cover &&
+      {!item && !exact && story.options.painter && !story.volumes.at(-1)?.cover &&
         <Button busy={busy} disabled={!!session.pending || story.painting > 0}
           onClick={() => request(() => session.paint({ kind: 'cover' }))}>绘制本卷封面</Button>}
       {!story.options.painter ? <Button icon="settings" onClick={() => open('阅读设置')}>选择绘影服务</Button>
@@ -153,7 +155,7 @@ export function StoryPanel(props: Props) {
     backdropClassName={history && !wide ? 'story-drawer' : ''}
     className={canExpand && wide ? 'story-wide' : columns || gallery ? 'story-records' : ''}
     headerExtra={canExpand && <Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
-    <div className="ui-modal-content story-stack">
+    <div className={gallery ? "ui-modal-content story-stack story-gallery" : "ui-modal-content story-stack"}>
       {!editable && (columns || panel === '脉络') && <small>显示已读经历。读完本轮后可编辑资料。</small>}
       {history && <Records session={session} end={end} number={at?.number ?? story.volumes.length} target={at?.turn}
         lookup={name => open(book.people?.includes(name) ? '人物速览' : '世界书', name)} />}

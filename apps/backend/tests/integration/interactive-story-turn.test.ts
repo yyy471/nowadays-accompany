@@ -154,3 +154,23 @@ test("历卷原文、编年史和新卷进度分开，拒绝跨卷撤回与未�
   assert.equal(updated.volumes[1]!.motif, "tide");
   assert.equal(s.list().books[0]!.volumeNumber, 2);
 });
+
+test("站位变化沿用原地点，真正转场映射到抵达行，再次返回不重复记为首访", async t => {
+  const model = new ScriptedChatModel([
+    stream(['【旁白】我走到窗边。\n@@\n{"beat":"换了站位","place":"滨海站靠窗口","arrival":0}']),
+    stream(['【旁白】我们离开车站。\n【旁白】海湾就在眼前。\n@@\n{"beat":"来到海湾","place":"海湾","arrival":2}']),
+    stream(['【旁白】回到了熟悉的站台。\n@@\n{"beat":"回站","place":"滨海站","arrival":1}']),
+  ]);
+  const { f, s, book } = make(model);
+  t.after(() => f.close());
+  const move = (revision: number, input = "") => s.narrator.turn(book.id,
+    { ...next(revision), ...(input ? { kind: "speak" as const, text: input } : {}) }, () => {}, signal());
+  const first = await move(1);
+  assert.equal(first?.turn.place, "滨海站");
+  assert.equal(first?.firstVisit, false);
+  const second = await move(2, "跟我来。");
+  assert.equal(second?.firstVisit, true);
+  assert.equal(second?.turn.arrival, 2);
+  assert.equal(second?.turn.frames[second.turn.arrival!]!.text, "海湾就在眼前。");
+  assert.equal((await move(3))?.firstVisit, false);
+});

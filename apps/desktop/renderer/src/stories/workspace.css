@@ -61,7 +61,11 @@
 .story-file p { color: var(--nd-semantic-color-text); white-space: pre-wrap; }
 .story-file small { display: inline-block; margin-bottom: 4px; }
 .story-miniature { width: 102px; max-height: 170px; object-fit: contain; }
-.story-portrait > img { width: 100%; max-height: 54vh; object-fit: contain; }
+.story-portrait > img { width: 100%; max-height: min(46dvh, max(245px, 100dvh - 455px)); object-fit: contain; }
+.story-gallery { gap: 14px; }
+.story-records .story-gallery .story-picture { max-height: min(65dvh, max(180px, 100dvh - 245px)); }
+.story-records .story-gallery:has(.story-strip) .story-picture { max-height: max(160px, 100dvh - 345px); }
+.story-wide .story-gallery .story-picture { max-height: calc(100dvh - 165px); }
 .story-silhouette {
   display: grid;
   place-content: center;

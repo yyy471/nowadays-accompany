@@ -141,3 +141,18 @@ test('新作默认单模型，未主动选用服务时不向独立导演或绘�
   assert.equal(options.director, null);
   assert.equal(validOptions({ ...options, director: { resourceId: 'r', modelName: '  ' } }), false);
 });
+
+test('到达的首个分镜前仍在原场景，之后不能沿用异地旧图，跨卷封面也受永久事实限制', () => {
+  const story = novel();
+  story.validFrom = 1;
+  story.turns[0].place = '书店';
+  story.turns[1].place = '河边';
+  story.turns[1].arrival = 1;
+  story.artwork = [{ id: 'before', turnId: '1', frame: 0, name: '', kind: 'scene', created: '', volume: 1, selected: false }];
+  assert.equal(visibleArt(story, '2', 0)?.id, 'before');
+  assert.equal(visibleArt(story, '2', 1), undefined);
+  story.artwork = [{ ...story.artwork[0], kind: 'cover', id: 'cover', turnId: 'previous', sequence: 1 }];
+  assert.equal(visibleArt(story, '2', 0)?.id, 'cover');
+  story.validFrom = 2;
+  assert.equal(visibleArt(story, '2', 0), undefined);
+});

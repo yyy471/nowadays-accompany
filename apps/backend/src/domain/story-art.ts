@@ -9,14 +9,15 @@ export function automaticShots(head: StoryHead, turn: StoryTurn, patch: StoryPat
   if (begin >= turn.frames.length) return [];
   const usable = (n: number) => begin + n - 1 >= begin && begin + n - 1 < turn.frames.length;
   const key = usable(patch.keyframe) ? patch.keyframe + begin - 1 : begin;
-  if (options.drawing === "places") return firstVisit ? [begin] : [];
+  const arrival = turn.arrival ?? begin;
+  if (options.drawing === "places") return firstVisit ? [arrival] : [];
   if (options.drawing === "keyframes") {
-    if (firstVisit) return [begin];
+    if (firstVisit) return [arrival];
     if (patch.major || (patch.keyframe && (latest === undefined || turn.sequence - latest >= 3))) return [key];
     return [];
   }
   const shots = patch.shots.filter(usable).map(i => begin + i - 1);
-  return [...new Set([begin, ...shots, key])].sort((a, b) => a - b);
+  return [...new Set([begin, arrival, ...shots, key])].sort((a, b) => a - b);
 }
 
 export function dimensions(model: string, portrait: boolean, highest: boolean) {

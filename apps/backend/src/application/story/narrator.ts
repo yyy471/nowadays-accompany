@@ -206,6 +206,8 @@ export class StoryNarrator {
     const world = next.head.world;
     const turn: StoryTurn = {
       id: request.requestId, volume, sequence, imageFrom: next.head.validFrom, frames, action: source.action, summary: patch.beat, focus: world.focus,
+      ...(patch.arrival && patch.arrival + Number(!!source.action) <= frames.length
+        ? { arrival: patch.arrival - 1 + Number(!!source.action) } : {}),
       place: world.place, clock: world.clock, people: world.people.filter(p => p.present).map(p => p.name),
       created: this.now().toISOString(),
     };
@@ -222,6 +224,6 @@ export class StoryNarrator {
     });
     store.settle(turn.id, "published");
     this.library.sync(next.head);
-    return { turn, patch, firstVisit: !source.book.continuity.visits.includes(world.place) };
+    return { turn, patch, firstVisit: !!world.place && !source.book.continuity.visits.includes(world.place) };
   }
 }

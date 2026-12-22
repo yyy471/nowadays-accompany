@@ -60,13 +60,14 @@ export function People({ term, session, world, editable, quick, details }: Recor
         <div className="story-portrait story-stack">
           {current ? <img src={artPath(story.id, current.id)} alt={name + '定妆'} /> :
             <div className="story-silhouette"><Icon name="user" size={100} /><small>尚未定妆</small></div>}
-          {list.length > 0 && <div className="story-film">
+          {list.length > 1 && <div className="story-film">
             {list.map((item, i) => <ControlButton key={item.id} className="story-tile" aria-pressed={current?.id === item.id} onClick={() => show(item.id)}>
               <img loading="lazy" src={artPath(story.id, item.id)} alt="" />{item.selected ? '使用中' : '版本 ' + (i + 1)}
             </ControlButton>)}
           </div>}
           {current && !current.selected && <Button size="sm" disabled={!editable} busy={busy}
             onClick={() => request(() => edit({ kind: 'portrait', asset: current.id }))}>选为定妆</Button>}
+          {list.length === 1 && official && <small>正在使用此定妆</small>}
           {story.options.painter ? <>
             <Field label="定妆要求"><Textarea rows={2} placeholder="可留空，或描述想调整的地方" maxLength={800}
               value={direction} onChange={e => say(e.target.value)} /></Field>
