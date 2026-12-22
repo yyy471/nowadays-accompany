@@ -1,4 +1,4 @@
-import type { Bookmark, StoryHead, StoryPlan, StoryOptions, StoryTurn, StoryVolume } from "./story.js";
+import type { Bookmark, StoryHead, StoryPlan, StoryOptions, Supplement, StoryTurn, StoryVolume } from "./story.js";
 
 /** 仅后端使用。公开接口必须显式挑出 head 和 progress。 */
 export interface Continuity {
@@ -13,6 +13,7 @@ export interface Continuity {
   drift?: string[];
   updateLog?: Array<{ seq: number; label: string; previous: string; next: string }>;
   visits: string[];
+  supplements?: Array<{ revision: number; changes: Supplement }>;
   corrections?: Array<{ subject: string; detail: string }>;
 }
 export interface Manuscript {
@@ -27,7 +28,7 @@ export function currentVolume(head: StoryHead): StoryVolume {
   return head.volumes[head.volumes.length - 1]!;
 }
 export function firstEdition(id: string, turnId: string, created: string, plan: StoryPlan, options: StoryOptions) {
-  const { volume, outline, opening, world, ...page } = plan;
+  const { volume, outline, opening, world, review: _review, ...page } = plan;
   const turn: StoryTurn = {
     ...(options.artStyle && { artStyle: options.artStyle }),
     id: turnId, volume: 1, sequence: 1, imageFrom: 1, frames: opening, action: "", summary: world.summary || page.premise,

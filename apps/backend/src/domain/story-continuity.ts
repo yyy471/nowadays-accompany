@@ -1,6 +1,7 @@
 import { AppError } from "./errors.js";
 import { character, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
 import { currentVolume, type Manuscript } from "./story-state.js";
+import { enrichWorld } from "./story-review.js";
 import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
 
 export function replace<T>(values: T[], key: (v: T) => string, next: T) {
@@ -11,7 +12,10 @@ export function replace<T>(values: T[], key: (v: T) => string, next: T) {
 
 /** 撤回只处理剧情事实，当前设置、锁住的设定和手工纠正另行保留。 */
 export function restoreBefore(current: Manuscript, previous: Manuscript): Manuscript {
-  const { world } = previous.head;
+  let { world } = previous.head;
+  for (const item of current.continuity.supplements ?? []) {
+    if (item.revision > previous.head.revision) world = enrichWorld(world, item.changes, true);
+  }
   const { head } = current;
   for (const item of head.world.lore.filter(v => v.locked)) replace(world.lore, v => v.title, item);
   for (const person of head.world.people.filter(v => v.locked)) replace(world.people, p => p.name, person);
@@ -20,7 +24,7 @@ export function restoreBefore(current: Manuscript, previous: Manuscript): Manusc
     if (change.detail) world.facts.push(change);
   }
   const { manualDirection, appearanceRevision, corrections } = current.continuity;
-  const continuity = { ...previous.continuity, corrections: corrections ?? [] };
+  const continuity = { ...previous.continuity, corrections: corrections ?? [], supplements: current.continuity.supplements ?? [] };
   if (manualDirection && manualDirection.revision !== previous.continuity.manualDirection?.revision) {
     world.direction = world.focus = manualDirection.value;
     Object.assign(continuity, { manualDirection, drift: [], awaiting: false, dwell: 0, handback: 0 });

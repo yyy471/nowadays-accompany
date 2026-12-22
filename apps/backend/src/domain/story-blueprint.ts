@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AppError } from "./errors.js";
-import { article, character, storyPlan, titlePage, type Article, type Character, type StoryProject } from "./story.js";
+import { article, character, storyPlan, titlePage, worldReview, type Article, type Character, type StoryProject } from "./story.js";
 import { jsonObject, modelFields, narrativeStyle } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
@@ -13,7 +13,7 @@ const outline = titlePage.extend({
 });
 export type Blueprint = z.infer<typeof outline>;
 export const projectCheckpoint = z.object({
-  version: z.literal(1), seed: outline, lore: z.array(article), people: z.array(character),
+  version: z.literal(1), seed: outline, review: worldReview.optional(), lore: z.array(article), people: z.array(character),
 });
 
 const convention = [

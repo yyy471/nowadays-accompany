@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, turnInput } from "../domain/story.js";
+import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, supplement, turnInput } from "../domain/story.js";
 import { storyFailure } from "../application/story/model-runner.js";
 import type { ServerResponse } from "node:http";
 import type { ApiServices } from "./api-services.js";
@@ -14,6 +14,7 @@ const reference = z.object({ revision, data: z.string().min(1).max(12_000_000) }
 const project = z.object({ draft: storyProject }).strict();
 const propose = project.extend({ instruction: z.string().trim().max(6000).default("") });
 const stop = z.object({ requestId: storyId, keep: bookmark.pick({ turnId: true, frame: true, offset: true }).optional() }).strict();
+const review = z.object({ revision, request: z.string().trim().max(3000).default("") }).strict();
 const assist = z.object({ revision, purpose: z.enum(["ideas", "chronicle"]) }).strict();
 
 function lifetime(response: ServerResponse) {
@@ -80,6 +81,16 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     });
     return { status: 200, body: await stories.narrator.propose(data.draft, data.instruction, lifetime(response)) };
   });
+  router.add("POST", "/v1/story-project/supplement", async ({ request }) => {
+    const data = parseBody(z.object({ revision, changes: supplement }).strict(), await readJsonBody(request, 1024 * 1024));
+    return { status: 200, body: stories.supplement(data.revision, data.changes) };
+  });
+  for (const endpoint of ["/v1/story-project/review", "/v1/stories/:id/review"]) {
+    router.add("POST", endpoint, async ({ request, response, params }) => {
+      const input = parseBody(review, await readJsonBody(request));
+      return { status: 200, body: await stories.narrator.review(params.id ? id(params) : null, input.revision, input.request, lifetime(response)) };
+    });
+  }
   router.add("POST", "/v1/stories/:id/assist", async ({ request, response, params }) => {
     const data = parseBody(assist, await readJsonBody(request));
     return { status: 200, body: await stories.narrator.assist(id(params), data.purpose, data.revision, lifetime(response)) };

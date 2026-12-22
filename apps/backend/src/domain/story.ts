@@ -64,7 +64,16 @@ export const titlePage = z.object({
   protagonist: z.string().trim().min(1).max(3000),
 });
 export type TitlePage = z.infer<typeof titlePage>;
+const findings = z.array(z.string().trim().min(1).max(1200)).max(12);
+export const supplement = z.object({
+  lore: z.array(article.pick({ title: true, category: true, text: true, keywords: true })).max(12),
+  people: z.array(character.pick({ name: true, identity: true, nature: true, appearance: true })).max(6),
+});
+export type Supplement = z.infer<typeof supplement>;
+export const worldReview = supplement.extend({ findings });
+export type WorldReview = z.infer<typeof worldReview>;
 export const storyPlan = titlePage.extend({
+  review: findings.optional(),
   volume: name, outline: detail, world: storyWorld, opening: z.array(frame).min(1).max(500),
 });
 export type StoryPlan = z.infer<typeof storyPlan>;
@@ -202,6 +211,7 @@ export const storyEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("rename"), title: name }),
   z.object({ kind: z.literal("settings"), options: storyOptions, referenceData: z.string().max(12_000_000).optional() }),
   z.object({ kind: z.literal("person"), person: character }),
+  z.object({ kind: z.literal("supplement"), changes: supplement }),
   z.object({ kind: z.literal("lore"), article }),
   z.object({ kind: z.literal("fact"), subject: name, detail }),
   z.object({ kind: z.literal("focus"), focus: z.string().trim().min(1).max(3000) }),

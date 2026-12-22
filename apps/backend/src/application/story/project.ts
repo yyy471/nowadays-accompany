@@ -1,8 +1,9 @@
 import { AppError } from "../../domain/errors.js";
 import { assemblePlan, blueprintPrompt, expansionPrompt, openingPrompt, parseBlueprint, projectCheckpoint, readEntries,
   type Blueprint } from "../../domain/story-blueprint.js";
+import { enrichWorld, parseReview, reviewPrompt } from "../../domain/story-review.js";
 import { parsePlan, planPrompt, previewPlan } from "../../domain/story-writing.js";
-import type { Character, Article, StoryProject, ProjectProgress, StoryModel } from "../../domain/story.js";
+import { storyWorld, titlePage, type Character, type Article, type StoryProject, type ProjectProgress, type StoryModel, type WorldReview } from "../../domain/story.js";
 import { compose, type Workspace } from "./creative-partner.js";
 import type { StoryModels } from "./model-runner.js";
 
@@ -51,9 +52,10 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     for (const item of saved.lore) if (!lore.has(item.title)) lore.set(item.title, item);
     for (const item of saved.people) if (!people.has(item.name)) people.set(item.name, item);
   }
+  let review: WorldReview | undefined = saved?.review;
   const checkpoint = () => {
     context.signal.throwIfAborted();
-    workspace.save({ version: 1, seed, lore: [...lore.values()], people: [...people.values()] });
+    workspace.save({ version: 1, seed, review, lore: [...lore.values()], people: [...people.values()] });
   };
   checkpoint();
   const drafts = { seed, lore, people };
@@ -100,10 +102,24 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   // 依目录顺序组装，避免网络完成顺序影响档案和模型输入。
   const articles = [...new Set([...seed.topics.map(t => t.title), ...lore.keys()])].map(n => lore.get(n)!);
   const cast = [...new Set([...seed.cast.map(p => p.name), ...people.keys()])].map(n => people.get(n)!);
-  preview({ stage: "正在写开篇" });
-  const opening = await compose(models, { ...context, purpose: "plan", ...openingPrompt(draft, seed, cast, articles) },
+  const records = storyWorld.parse({ people: cast, lore: articles });
+  if (!review && seed.scope !== "small") {
+    preview({ stage: "正在核对世界规则与人物关系" });
+    const audit = reviewPrompt(titlePage.parse(seed), records, draft.idea + "\n" + seed.outline, "");
+    const result = await compose(models, { ...context, purpose: "world", ...audit }, workspace, draft, { drafts });
+    try { review = parseReview(result, records); }
+    catch (error) {
+      if (!(error instanceof AppError) || !["STORY_FORMAT", "STORY_REVIEW_FORMAT"].includes(error.code)) throw error;
+      review = { findings: ["自动审读的回包不完整，已保留分稿。可在人物与世界中重新检查。"], people: [], lore: [] };
+    }
+    checkpoint();
+  }
+  const full = review ? enrichWorld(records, review, true) : records;
+  preview({ stage: "正在写开篇", articles: full.lore.length, characters: full.people.length });
+  const opening = await compose(models, { ...context, purpose: "plan", ...openingPrompt(draft, seed, full.people, full.lore) },
     workspace, draft, { drafts });
-  const plan = assemblePlan(opening, seed, cast, articles);
+  const plan = assemblePlan(opening, seed, full.people, full.lore);
+  if (review) plan.review = review.findings;
   workspace.save(null);
   return plan;
 }

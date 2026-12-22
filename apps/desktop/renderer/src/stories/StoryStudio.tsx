@@ -7,6 +7,7 @@ import { newProject, validOptions } from './preferences';
 import { Elapsed, StorySettings } from './StorySettings';
 import { StoryArtStyle } from './StoryArtStyle';
 import { StoryWorkshop } from './StoryWorkshop';
+import { WorldReviewPanel } from './WorldReviewPanel';
 import { PlanRecords } from './Dossier';
 
 interface Props {
@@ -266,7 +267,21 @@ export function StoryStudio({ library, back, start }: Props) {
                 <h3>{plan.world.people.length} 位人物　·　{plan.world.lore.length} 条世界设定</h3>
                 <p>{[...new Set(plan.world.lore.map(a => a.category).filter(Boolean))].join(' · ')}</p>
               </div>
-              <Button icon="notebook" onClick={() => openRecords(true)}>人物与世界</Button>
+              {!!plan.review?.length && <Disclosure title="搭档审读记录" description="生成企划时的检查结果">
+                <div className="story-stack">{plan.review.map((note, i) => <p key={i}>{note}</p>)}</div>
+              </Disclosure>}
+              <div className="story-row story-wrap">
+                <Button icon="notebook" onClick={() => openRecords(true)}>人物与世界</Button>
+                {!candidate && <WorldReviewPanel world={plan.world} disabled={busy || !valid || !modelReady}
+                  prepare={async () => { await persist(current.current); return revision.current; }}
+                  accept={async (version, changes) => {
+                    const project = await stories.supplement(version, changes);
+                    if (!project.draft) return;
+                    revision.current = project.revision;
+                    current.current = saved.current = project.draft;
+                    display(project.draft); setStatus('补充已保存');
+                  }} />}
+              </div>
               <Modal open={records} onClose={() => openRecords(false)} title="人物与世界" eyebrow={plan.title}>
                 <div className="ui-modal-content story-stack"><PlanRecords world={plan.world}
                   save={change => updatePlan({ world: { ...plan.world, ...change } })} /></div>

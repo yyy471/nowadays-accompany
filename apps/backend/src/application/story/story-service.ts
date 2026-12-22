@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { allowsStyleImage } from "../../domain/illustration-style.js";
 import { decodeIllustrationSample } from "../../infra/illustration-sample.js";
+import { enrichWorld } from "../../domain/story-review.js";
 import { AppError } from "../../domain/errors.js";
 import { currentVolume, type Edition } from "../../domain/story-state.js";
 import { replace, restoreBefore } from "../../domain/story-continuity.js";
 import type { StoryNarrator } from "./narrator.js";
 import type { StoryPainter } from "./painter.js";
-import type { PaintInput, StoryEvent, TurnInput } from "../../domain/story.js";
+import type { PaintInput, StoryEvent, TurnInput, Supplement } from "../../domain/story.js";
 import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StoryTurn } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -60,6 +61,16 @@ export class StoryService {
   project(revision: number, draft: StoryProject | null) {
     if (this.painter.proving) throw busy();
     return this.withProofCosts(this.library.saveProject(revision, draft));
+  }
+
+  supplement(revision: number, changes: Supplement) {
+    if (this.narrator.busy("project")) throw busy();
+    const project = this.library.project();
+    if (revision !== project.revision || !project.draft?.plan) throw revisionConflict();
+    const plan = project.draft.plan;
+    plan.world = enrichWorld(plan.world, changes);
+    delete plan.review;
+    return this.project(revision, project.draft);
   }
 
   async proof(revision: number, requestId: string, signal: AbortSignal) {
@@ -199,6 +210,11 @@ export class StoryService {
             options.artReference = { ...options.artReference, asset };
           } else if (before && !options.artReference) store.setStyleImage(null);
           head.options = options;
+          break;
+        }
+        case "supplement": {
+          head.world = enrichWorld(world, edit.changes);
+          (continuity.supplements ??= []).push({ revision: revision + 1, changes: edit.changes });
           break;
         }
         case "person": {

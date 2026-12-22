@@ -15,6 +15,15 @@ export function projectAnswer(req: ModelRequest): string | undefined {
     if (input.本轮玩家.includes("灵感")) return "可以从两件小事开始。\nA　替灯塔送信，寻找失踪的守灯人。\nB　和修表师搭上末班车，沿海岸用手艺换旅费。\n你更想跟哪一条线走？\n@@\n沿用";
     return "好，我们搭上末班车。沿途的住处可以用修钟的手艺来换。要不要顺便去看看海？\n@@\n【世界与基调】沿着海岸旅行，靠手艺换取旅费。\n【主角与同行】阿黎和修表师秦青同行。\n【故事起点】赶上小镇的末班车，从滨海站出发。\n【作品画风】水彩绘本｜保留透明色层";
   }
+  if (system.includes("本步检查世界体系")) return JSON.stringify({
+    findings: ["车票已有固定价格，补充错过末班车后的去处和秦青的手艺来历。"],
+    lore: [
+      ...(JSON.parse(req.messages[0]!.content).世界书.some((a: { locked: boolean }) => a.locked) ?
+        [{ title: "车票", category: "交通", text: "全线已经取消售票，任何人都不需要买票就可以直接乘车。" }] : []),
+      { title: "值夜室", category: "交通", text: "错过末班车可凭当天车票在站台值夜室过夜，清晨五点前需归还毛毯。", keywords: ["毛毯"] },
+    ],
+    people: [{ name: "秦青", identity: "曾在站台负责校准几座钟，至今会定期写信给老站长。" }],
+  });
   if (system.includes("本步建立作品总纲")) return JSON.stringify({ ...plan, outline: "出发去海边。", scope: "small", topics,
     cast: [{ name: "秦青", role: "修表师，想去看海。", core: true }, { name: "林岚", role: "经营驿站，认识秦青。", core: false }] });
   if (system.includes("本步撰写世界书")) return JSON.stringify({

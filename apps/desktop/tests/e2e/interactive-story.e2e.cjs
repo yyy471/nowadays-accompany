@@ -103,6 +103,12 @@ async function run() {
       await click('确认并生成企划');
       await wait("document.querySelector('.story-sheet')?.innerText.includes('2 位人物')", '完成世界书与人物分稿');
       await size(1280, 800);
+      await click('检查与补充');
+      await click('开始检查');
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('值夜室')", '检查世界书并预览补充');
+      await click('取消人物补充', "[...document.querySelectorAll('[role=dialog] label')].find(l => l.innerText.includes('补充人物'))?.querySelector('input[type=checkbox]')");
+      await click('采纳 1 项');
+      await wait("document.querySelector('.story-sheet')?.innerText.includes('4 条世界设定')", '按选择追加世界设定');
       await click('人物与世界');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('林岚')", '提前建好未登场人物');
       await click('搜索资料', "document.querySelector('[role=dialog] input[placeholder]')");

@@ -4,9 +4,10 @@ import { AppError } from "../../domain/errors.js";
 import { stageCuts } from "../../domain/story-stage.js";
 import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
+import { reviewPrompt, parseReview } from "../../domain/story-review.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
 import { StageDecoder, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
-import type { ProjectProgress, StoryEvent, StoryFrame, StoryOptions, StoryProject, StoryTurn, TurnInput } from "../../domain/story.js";
+import { titlePage, type ProjectProgress, type StoryEvent, type StoryFrame, type StoryOptions, type StoryProject, type StoryTurn, type TurnInput } from "../../domain/story.js";
 import { compose } from "./creative-partner.js";
 import { developProject } from "./project.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
@@ -133,6 +134,33 @@ export class StoryNarrator {
     return this.run("project", signal, op =>
       developProject(this.models, writer(draft.options), draft, instruction, op.controller.signal,
         this.library.workspace(draft, op.controller.signal), progress));
+  }
+
+  review(id: string | null, revision: number, request: string, signal: AbortSignal) {
+    const owner = id ?? "project";
+    return this.run(owner, signal, async op => {
+      const token = op.controller.signal;
+      const current = () => {
+        if (id === null) {
+          const saved = this.library.project();
+          if (saved.revision !== revision || !saved.draft?.plan) throw revisionConflict();
+          return { draft: saved.draft, plan: saved.draft.plan, volume: 0 };
+        }
+        const { head } = this.library.get(id).read().manuscript;
+        if (head.revision !== revision) throw revisionConflict();
+        const volume = currentVolume(head);
+        const plan = { ...head.page, world: head.world, volume: volume.title, outline: volume.outline, opening: [] };
+        const draft = { options: head.options, idea: head.volumes.map(v => v.chronicle).join("\n").slice(-12000), plan };
+        return { draft, plan, volume: volume.number };
+      };
+      const { draft, plan, volume } = current();
+      const check = () => { token.throwIfAborted(); current(); };
+      const prompt = reviewPrompt(titlePage.parse(plan), plan.world, draft.idea + "\n" + plan.outline, request);
+      const result = await compose(this.models, { ...prompt, owner, volume, signal: token, purpose: "world",
+        model: writer(draft.options) }, { check, resume: () => null, save: () => {} }, draft, { review: true });
+      check();
+      return parseReview(result, plan.world);
+    });
   }
 
   assist(id: string, purpose: "ideas" | "chronicle", revision: number, signal: AbortSignal) {

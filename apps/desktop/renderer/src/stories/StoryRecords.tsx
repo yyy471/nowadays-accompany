@@ -3,6 +3,7 @@ import { Button, ControlButton, Disclosure, Field, Icon, Input, Select, Textarea
 import { errorText } from '../lib/error-text';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
+import { WorldReviewPanel } from './WorldReviewPanel';
 import type { Reading } from './useReading';
 
 interface RecordProps {
@@ -151,6 +152,11 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
   return <>
     <div className="story-row story-wrap">
       <h3>{world.place || '当前世界'}</h3><small>{world.clock}</small>
+      <WorldReviewPanel id={story.id} world={world} disabled={!editable} prepare={async () => story.revision}
+        accept={async (revision, changes) => {
+          if (revision !== story.revision) throw new Error('资料已修改，请重新检查。');
+          await edit({ kind: 'supplement', changes });
+        }} />
       <Button size="sm" icon="plus" disabled={!editable} onClick={() => form({ ...emptyArticle(), category })}>添加设定</Button>
     </div>
     <div className="story-pair">

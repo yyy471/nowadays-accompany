@@ -1,11 +1,11 @@
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview,
 } from '../../../../backend/src/domain/story';
 
 export type {
   Article, Artwork, Bookmark, Character, Consequence, LibraryData, PaintInput, StoryCard, StoryDetail, StoryEdit,
-  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput,
+  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput, Supplement, WorldReview,
 } from '../../../../backend/src/domain/story';
 
 export type PublicPreview = ProjectProgress;
@@ -75,6 +75,10 @@ export const stories = {
     if (!plan) throw new Error('未能接收完整企划，已保留原稿。');
     return plan;
   },
+  review: (id: string | undefined, revision: number, request: string, signal: AbortSignal) =>
+    api<WorldReview>((id ? path(id) : studio) + '/review', { method: 'POST', body: { revision, request }, signal }),
+  supplement: (revision: number, changes: Supplement) =>
+    api<LibraryData['project']>(studio + '/supplement', { method: 'POST', body: { revision, changes } }),
   publish: (revision: number) => api<StoryDetail>(root, { method: 'POST', body: { revision } }),
   open: (id: string) => api<StoryDetail>(path(id) + '/open', { method: 'POST' }),
   read: (id: string) => api<StoryDetail>(path(id)),
