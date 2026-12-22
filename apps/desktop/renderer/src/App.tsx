@@ -1,6 +1,6 @@
 import { errorText } from './lib/error-text';
 import { displayOutfit, roleFaceImage } from './components/role-face-image';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from './api';
 import type { Outfit, RoleListItem, RoleStateResponse } from './types';
@@ -34,6 +34,8 @@ import { FEED_EVENT_DEBOUNCE_MS, FEED_EVENT_RECONNECT_MS, appliesToCurrentRole, 
 
 import { WindowIntent } from './components/shell/WindowIntent';
 
+const Stories = lazy(() => import('./stories/Stories'));
+
 export function App({ skipEntry }: { skipEntry: boolean }) {
   // 活动快照提升到工作区与选角页之前，首屏、关系页、首页与动态共享同一份读取。
   return <RoleActivityProvider><WindowIntent/><DeskWorkspace skipEntry={skipEntry}/></RoleActivityProvider>;
@@ -41,6 +43,7 @@ export function App({ skipEntry }: { skipEntry: boolean }) {
 
 function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const { preset } = useThemePreset();
+  const [storyMode, showStories] = useState(false);
   const motion = useMotionPolicy();
   // 角色活动快照统一由 Provider 维护；首屏与关系页只消费，不各自读取。
   const { activities: roleActivities, refresh: refreshRoleActivities, forget: forgetRoleActivity } = useRoleActivity();
@@ -707,6 +710,9 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       onCancel={pickingRole ? cancelRoleEntry : undefined}
     />;
   }
+  if (storyMode && page === 'extensions') return <Suspense fallback={<p role="status">正在打开书架…</p>}>
+    <Stories night={preset === 'nightwave'} exit={() => showStories(false)} />
+  </Suspense>;
   return <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>
     <UiThemeScope theme="xiacheng" className="studio-header-scope"><header className="studio-header">
       <StudioBrand showBack={dockHidden} onHome={() => navigate('home')}/>
@@ -726,7 +732,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
           onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look' }))}
           onStartConversation={() => openChat(currentId)} onSwitchRole={openRoleEntry}
         /></UiThemeScope>}
-        {page === 'extensions' && <ExtensionsPage state={extensions} roles={roles ?? []} seat={seat} image={faceImage}
+        {page === 'extensions' && <ExtensionsPage state={extensions} roles={roles ?? []} seat={seat} image={faceImage} onStories={() => showStories(true)}
           initial={returnPosition} onPosition={rememberDesk} seatActivity={seat && entryActivities[seat.roleId]}
           onOpenStatus={roleId => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'roles', roleId, fromExtensions: true }))}
           onSetupChat={roleId => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId, section: 'models', editor: 'chat', fromExtensions: true }))}

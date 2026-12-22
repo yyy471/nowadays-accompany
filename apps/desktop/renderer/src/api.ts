@@ -14,7 +14,7 @@ export class ApiError extends Error {
   }
 }
 
-async function readError(response: Response): Promise<ApiError> {
+export async function readError(response: Response): Promise<ApiError> {
   let message = '';
   let code: string | null = null;
   let details: unknown;

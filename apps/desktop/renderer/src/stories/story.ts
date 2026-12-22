@@ -1,4 +1,4 @@
-/** 试阅数据只含公开文本。分镜、书页和记录共享同一位置，不连接陪伴角色。 */
+/** 选书和阅读只依赖公开的显示数据，分镜与书页共享同一正文位置。 */
 export type Motif = 'tide' | 'sky' | 'eclipse';
 export interface Plan {
   title: string;
@@ -14,10 +14,15 @@ export interface Plan {
   motif: Motif;
   opening: string;
 }
-export interface Frame { text: string; speaker?: string; }
+export interface Frame { text: string; speaker?: string; turnId?: string; frame?: number; }
 export interface Book extends Plan {
   id: string;
   artOnly: boolean;
+  needsRepair?: boolean;
+  coverUrl?: string;
+  picture?: string;
+  people?: string[];
+  terms?: string[];
   cover?: Motif;
   frames: Frame[];
   /** 分镜下标、分镜内原文偏移、已提供的本轮末镜下标。 */
@@ -33,6 +38,8 @@ export interface Book extends Plan {
 export interface Shelf {
   books: Book[];
   draft: Plan | null;
+  hasProject?: boolean;
+  photos?: Partial<Record<Motif, string>>;
   sound: boolean;
   motion: boolean;
   night: boolean;

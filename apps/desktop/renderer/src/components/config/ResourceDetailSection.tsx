@@ -378,6 +378,7 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
 type ResourceReference = { capability?: string | null; bindingEnabled: boolean | null; taskId?: string } & (
   | { roleId: string; reason: 'ROLE_BINDING' | 'TASK_CHAIN' | 'INFLIGHT_CALL' }
   | { roleId: null; reason: 'ROOM_DIRECTOR'; roomName: string }
+  | { roleId: null; reason: 'STORY'; storyTitle: string }
   | { roleId: null; reason: 'INFLIGHT_CALL' }
 );
 type ResourceReferences = { references: ResourceReference[]; canUpdate: boolean; canDisable: boolean; canDelete: boolean };
@@ -409,7 +410,7 @@ function ResourceUseDetails({ entries, roles, busy, pending, closeBindings, endT
         <Button size="sm" busy={pending === `binding:${roleId}`} disabled={busy} onClick={() => void closeBindings([roleId], `binding:${roleId}`)}>关闭该角色绑定</Button>
       </li>)}
       {entries.filter(item => item.reason !== 'ROLE_BINDING').map((item, index) => <li key={`${item.reason}-${item.roleId}-${item.taskId ?? index}`}>
-        {item.reason === 'ROOM_DIRECTOR' ? `${item.roomName} · 群聊导演` : item.roleId === null ? '群聊导演 · 调用中' : `${roleDisplayName(roles, item.roleId)} · ${item.reason === 'TASK_CHAIN' ? '任务仍在使用' : '后台调用进行中'}`}
+        {item.reason === 'STORY' ? '互动故事 · ' + item.storyTitle : item.reason === 'ROOM_DIRECTOR' ? `${item.roomName} · 群聊导演` : item.roleId === null ? '模型调用中' : `${roleDisplayName(roles, item.roleId)} · ${item.reason === 'TASK_CHAIN' ? '任务仍在使用' : '后台调用进行中'}`}
         {item.reason === 'TASK_CHAIN' && item.taskId && <Button size="sm" busy={pending === `task:${item.roleId}:${item.taskId}`} disabled={busy} onClick={() => void endTask(item.roleId, item.taskId!)}>结束任务</Button>}
       </li>)}
     </ul>
@@ -556,6 +557,7 @@ function ModelManagement({ resource, roles, activities, impact, active, canWrite
   }) : referenceUsers(entries, roles, activities, reference => reference.capability === 'memory_model' ? '记忆整理' : '对话');
   const activeUsers = selected.filter(item => item.state !== 'stopped');
   const names = selected.map(item => `${item.name} · ${item.usages.join('、')}`);
+  for (const item of entries) if (item.reason === 'STORY') names.push('互动故事 · ' + item.storyTitle);
   const rooms = entries.filter(item => item.reason === 'ROOM_DIRECTOR');
   for (const room of rooms) names.push(`${room.roomName} · 群聊导演`);
   if (entries.some(item => item.reason === 'INFLIGHT_CALL' && item.capability === 'director')) names.push('群聊导演 · 调用中');

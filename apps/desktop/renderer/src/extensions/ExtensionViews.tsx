@@ -159,12 +159,13 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
   </Disclosure>;
 }
 
-export function ExtensionsPage({ state, roles, seat, seatActivity, image, initial, onPosition, onIdea, onOpenStatus, onSetupChat, onOpenWindow, onOpenEngineering }: {
+export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, image, initial, onPosition, onIdea, onOpenStatus, onSetupChat, onOpenWindow, onOpenEngineering }: {
   state: ExtensionState; roles: RoleListItem[]; seat?: RoleListItem; image?: RoleFaceImage; initial?: DeskPosition;
   seatActivity?: 'active' | 'stopping' | 'stopped'; onOpenStatus: (roleId: string) => void;
   onPosition: (position: DeskPosition) => void; onIdea: () => void; onSetupChat: (roleId: string) => void;
   onOpenWindow?: (target: { roleId: string; windowId: string }) => void;
   onOpenEngineering: () => void;
+  onStories: () => void;
 }) {
   const [position, setPosition] = useState(initial);
   const [selection, setSelection] = useState('');
@@ -247,6 +248,7 @@ export function ExtensionsPage({ state, roles, seat, seatActivity, image, initia
   return <UiThemeScope theme="xiacheng" className="extension-page">
     <header className="extension-heading">
       <h1>扩展与挂件</h1>
+      <Button icon="notebook" variant="primary" onClick={onStories}>互动故事</Button>
       {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
         {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" variant={view === next ? 'primary' : 'ghost'}
           aria-pressed={view === next} onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}

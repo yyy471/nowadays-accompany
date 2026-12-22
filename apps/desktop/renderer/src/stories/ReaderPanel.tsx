@@ -1,19 +1,34 @@
 import { useState } from 'react';
 import { Button, ControlButton, Field, Icon, Modal, ReadingArea, Select, Switch, Textarea } from '../ui';
-import { covers, imageOf } from './samples';
+import { artCover, imageOf } from './art';
 import type { Book, Shelf } from './story';
 
 export type Panel = '人物' | '人物速览' | '世界书' | '脉络' | '卷册' | '画册' | '历史记录' | '阅读设置';
 
-interface PassageProps { book: Book; end: number; onPerson: () => void; inline?: string; }
+interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; }
 
 /** 阅读与回看只取已打开的公开片段。 */
 export function Passage({ book, end, onPerson, inline }: PassageProps) {
   function paragraph(value: string) {
-    if (!book.person || !value.includes(book.person)) return value;
-    return value.split(book.person).map((part, i) => <span key={i}>
-      {i > 0 && <ControlButton className="story-name" onClick={onPerson}>{book.person}</ControlButton>}{part}
-    </span>);
+    const known = [...new Set([...(book.people ?? [book.person]), ...(book.terms ?? [])])].filter(Boolean);
+    if (!known.some(name => value.includes(name))) return value;
+    const hits = known.filter(name => value.includes(name)).sort((a, b) => b.length - a.length);
+    const parts = [];
+    let from = 0;
+    while (from < value.length) {
+      let pos = value.length;
+      let word = '';
+      for (const key of hits) {
+        const next = value.indexOf(key, from);
+        if (next >= 0 && next < pos) { pos = next; word = key; }
+      }
+      parts.push(value.slice(from, pos));
+      if (!word) break;
+      const name = word;
+      parts.push(<ControlButton key={pos} className="story-name" onClick={() => onPerson(name)}>{name}</ControlButton>);
+      from = pos + word.length;
+    }
+    return parts;
   }
   if (inline !== undefined) return paragraph(inline);
   return <ReadingArea className="story-passage">
@@ -41,8 +56,8 @@ export function ReaderPanel({ panel, shelf, change, patch, end, open, close }: P
   const [wide, expand] = useState(false);
   const [fact, edit] = useState(book.fact);
   const [scene, select] = useState(true);
-  const art = imageOf(book.motif, book.artOnly);
-  const cover = book.cover ? covers[book.cover].graphic : art;
+  const art = imageOf(book, shelf);
+  const cover = artCover(book, shelf);
   const history = panel === '历史记录';
   const gallery = panel === '画册';
   const canExpand = history || gallery;

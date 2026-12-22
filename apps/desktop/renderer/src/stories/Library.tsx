@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Button, ControlButton, DropdownMenu, Field, Icon, Input, Modal, useConfirm } from '../ui';
-import { covers, imageOf } from './samples';
+import { artCover, covers } from './art';
+import { artPath, type Artwork } from './story-api';
 import { slots, type Book, type Shelf } from './story';
 
 function posterStyle(total: number, slot: number, current: number, book: Book): CSSProperties {
@@ -21,11 +22,22 @@ interface LibraryProps {
   change: (patch: Partial<Shelf>) => void;
   onOpen: (book: Book) => void;
   create: () => void;
+  back?: () => void;
+  manageStory?: {
+    save: (id: string, value: { title?: string; cover?: Book['motif']; asset?: string }) => Promise<void>;
+    remove: (id: string) => Promise<void>;
+    covers: (id: string) => Promise<Artwork[]>;
+  };
 }
 
-export function Library({ shelf, change, onOpen, create }: LibraryProps) {
+export function Library({ shelf, change, onOpen, create, back, manageStory }: LibraryProps) {
   const { books } = shelf;
-  const [index, select] = useState(0);
+  const [selectedIndex, select] = useState(0);
+  const index = Math.max(0, Math.min(books.length - 1, selectedIndex));
+  const hasDraft = !!shelf.draft || !!shelf.hasProject;
+  const [gallery, setGallery] = useState<Artwork[]>([]);
+  const [problem, report] = useState('');
+  const [saving, setSaving] = useState(false);
   const [edit, setEdit] = useState<'name' | 'cover' | null>(null);
   const [name, setName] = useState('');
   const trigger = useRef<HTMLButtonElement>(null);
@@ -39,6 +51,16 @@ export function Library({ shelf, change, onOpen, create }: LibraryProps) {
   const count = books.length;
   const active = useRef<HTMLButtonElement>(null);
   useEffect(() => () => { void sound.current?.close(); }, []);
+  useEffect(() => {
+    let active = true;
+    report('');
+    setGallery([]);
+    if (manageStory && edit === 'cover' && book) {
+      void manageStory.covers(book.id).then(rows => { if (active) setGallery(rows); })
+        .catch(() => { if (active) report('还没有可选画面。'); });
+    }
+    return () => { active = false; };
+  }, [edit, book?.id]);
 
   function chime(frequency: number) {
     if (!shelf.sound || !window.AudioContext) return;
@@ -69,6 +91,7 @@ export function Library({ shelf, change, onOpen, create }: LibraryProps) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (document.querySelector('[aria-modal="true"],[role="menu"]') || event.defaultPrevented) return;
+      if (event.key === 'Escape' && back) { event.preventDefault(); back(); }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
         const focused = document.activeElement?.closest('.story-poster');
@@ -83,33 +106,41 @@ export function Library({ shelf, change, onOpen, create }: LibraryProps) {
     return () => window.removeEventListener('keydown', key);
   });
 
-  function update(patch: Partial<Book>) {
-    change({ books: books.map(b => b.id === book.id ? { ...b, ...patch } : b) });
-    setEdit(null);
+  async function update(patch: { title?: string; cover?: Book['motif']; asset?: string }) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (manageStory) await manageStory.save(book.id, patch);
+      else change({ books: books.map(b => b.id === book.id ? { ...b, ...patch } : b) });
+      setEdit(null);
+    } catch (error) { report(error instanceof Error ? error.message : '暂时无法保存。'); }
+    finally { setSaving(false); }
   }
 
   async function remove() {
     if (!await confirm({ title: '删除《' + book.title + '》？', tone: 'danger', confirmLabel: '删除故事',
-      description: '将直接删除这部故事的试阅内容、记录和草稿，无法恢复。' })) return;
+      description: '将直接删除这部故事的所有卷、记录和图片，无法恢复。' })) return;
+    if (manageStory) await manageStory.remove(book.id);
+    else change({ books: books.filter(b => b.id !== book.id) });
     select(Math.max(0, Math.min(index, count - 2)));
-    change({ books: books.filter(b => b.id !== book.id) });
   }
 
   return <main className="story-stage story-library" aria-label="互动故事">
     <header className="story-mast">
-      <span className="story-brand"><i aria-hidden="true" />互动故事</span>
+      <span className="story-brand">{back && <ControlButton className="story-link" aria-label="返回扩展" title="返回扩展" onClick={back}>
+        <Icon name="chev-left" /></ControlButton>}<i aria-hidden="true" />互动故事</span>
       {count > 1 && <span className="story-count" aria-live="polite">
         {String(index + 1).padStart(2, '0')}<i />{String(count).padStart(2, '0')}
       </span>}
-      {!!count && <ControlButton className="story-new" onClick={create}><Icon name={shelf.draft ? 'edit' : 'plus'} size={18} />
-        {shelf.draft ? '继续创作' : '新建故事'}
+      {!!count && <ControlButton className="story-new" onClick={create}><Icon name={hasDraft ? 'edit' : 'plus'} size={18} />
+        {hasDraft ? '继续创作' : '新建故事'}
       </ControlButton>}
     </header>
     {count === 0 && <div className="story-prologue">
       <img className="story-art" src={covers.tide.graphic} alt="" />
       <div className="story-heading">
         <h1>序幕</h1>
-        <ControlButton className="story-cta" onClick={create}>{shelf.draft ? '继续创作' : '开启第一部故事'}<span aria-hidden="true">→</span></ControlButton>
+        <ControlButton className="story-cta" onClick={create}>{hasDraft ? '继续创作' : '开启第一部故事'}<span aria-hidden="true">→</span></ControlButton>
       </div>
     </div>}
     <nav aria-label="选择故事" className="story-carousel" onWheel={e => {
@@ -143,12 +174,12 @@ export function Library({ shelf, change, onOpen, create }: LibraryProps) {
             chime(784);
             onOpen(b);
           }}>
-          <img className="story-art" draggable={false} src={b.cover ? covers[b.cover].graphic : imageOf(b.motif, b.artOnly)} alt="" />
+          <img className="story-art" draggable={false} src={artCover(b, shelf)} alt="" />
           <span className="story-wash" />
           {selected ? <span className="story-heading">
             <span className="story-genre">{b.genre}</span>
             <strong>{b.title}</strong>
-            <span className="story-cta">继续阅读<span aria-hidden="true">→</span></span>
+            <span className="story-cta">{b.needsRepair ? '存档需要修复' : '继续阅读'}<span aria-hidden="true">→</span></span>
           </span> : <span className="story-rail"><strong>{b.title}</strong>
             <span><Icon name={slot === 0 ? 'chev-left' : 'chev-right'} /></span>
           </span>}
@@ -165,16 +196,20 @@ export function Library({ shelf, change, onOpen, create }: LibraryProps) {
       </div>
       <Modal open={!!edit} onClose={() => setEdit(null)} title={edit === 'name' ? '重命名故事' : '更换封面'}>
         <div className="ui-modal-content story-stack">
+          {problem && <p role="alert">{problem}</p>}
           {edit === 'name' ? <form className="story-stack" onSubmit={e => {
             e.preventDefault();
             if (name.trim()) update({ title: name.trim() });
           }}>
-            <Field label="片名"><Input value={name} onChange={e => setName(e.target.value)} /></Field>
-            <Button variant="primary" type="submit" disabled={!name.trim()}>保存</Button>
+            <Field label="片名"><Input maxLength={160} value={name} onChange={e => setName(e.target.value)} /></Field>
+            <Button variant="primary" type="submit" busy={saving} disabled={!name.trim()}>保存</Button>
           </form> : <div className="story-tiles">
             {!book.artOnly && <ControlButton className="story-tile" onClick={() => update({ cover: undefined })}>
-              <img src={covers[book.motif].photo} alt="" />原画
+              <img src={shelf.photos?.[book.motif]} alt="" />原画
             </ControlButton>}
+            {gallery.map((item, i) => <ControlButton key={item.id} className="story-tile" onClick={() => update({ asset: item.id })}>
+              <img src={artPath(book.id, item.id)} alt="" loading="lazy" />{item.kind === 'cover' ? '卷封面' : '场景'} {i + 1}
+            </ControlButton>)}
             {Object.entries(covers).map(([motif, cover]) => <ControlButton key={motif} className="story-tile"
               onClick={() => update({ cover: motif as Book['motif'] })}>
               <img src={cover.graphic} alt="" />{cover.label}

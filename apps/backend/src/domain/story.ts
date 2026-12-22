@@ -108,6 +108,7 @@ export interface StoryCard extends Pick<TitlePage, "title" | "genre" | "motif"> 
   revision: number;
   cover: string | null;
   needsRepair: boolean;
+  painting?: boolean;
   finished: boolean;
 }
 export interface LibraryData {
@@ -140,6 +141,7 @@ export interface StoryHead {
 }
 export interface StoryDetail extends StoryHead {
   progress: Bookmark;
+  previousWorld?: StoryWorld;
   turns: StoryTurn[];
   artwork: Artwork[];
   costs: StoryCosts;

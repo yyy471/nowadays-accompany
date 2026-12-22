@@ -44,7 +44,10 @@ export class StoryService {
     private readonly now: () => Date,
   ) {}
 
-  list(): LibraryData { return { books: this.library.list(), project: this.library.project(), models: this.models() }; }
+  list(): LibraryData {
+    const books = this.library.list().map(card => this.painter.status(card.id).painting ? { ...card, painting: true } : card);
+    return { books, project: this.library.project(), models: this.models() };
+  }
   project(revision: number, draft: StoryProject | null) { return this.library.saveProject(revision, draft); }
 
   async turn(id: string, request: TurnInput, emit: (event: StoryEvent) => void, signal: AbortSignal) {
@@ -84,7 +87,10 @@ export class StoryService {
     const store = this.library.get(id, visit);
     const { manuscript: { head, continuity }, progress } = store.read();
     const volume = currentVolume(head).number;
-    return { ...head, progress, turns: readVolume(store, volume), artwork: store.artwork(),
+    const turns = readVolume(store, volume);
+    const latest = turns.at(-1)!;
+    const previousWorld = latest.volume === volume ? store.previous(latest.id)?.head.world : undefined;
+    return { ...head, progress, turns, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
       costs: this.calls.costs(id, volume), interrupted: store.interrupted(), changes: continuity.updateLog ?? [], ...this.painter.status(id) };
   }
 

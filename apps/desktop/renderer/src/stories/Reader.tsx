@@ -1,6 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, ControlButton, Icon, Textarea, useMotionPolicy, type IconName } from '../ui';
-import { imageOf } from './samples';
+import { artCover, imageOf } from './art';
+import { anchor } from './playback';
+import { Elapsed } from './StorySettings';
+import type { Reading } from './useReading';
+import type { LibraryData } from './story-api';
+import { stories } from './story-api';
+import { errorText } from '../lib/error-text';
+import { StoryPanel } from './StoryPanel';
 import { advance, nextTurn, pageEnd, takeOver, type Book, type Shelf } from './story';
 import { Passage, ReaderPanel, type Panel } from './ReaderPanel';
 
@@ -40,9 +47,23 @@ interface ReaderProps {
   back: () => void;
   opening: boolean;
   begin: () => void;
+  session?: Reading;
+  models?: LibraryData['models'];
 }
 
-export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
+function Backdrop({ src }: { src: string }) {
+  const [shown, setShown] = useState(src);
+  return <>
+    <img className="story-art" src={shown} alt="" />
+    {shown !== src && <img className="story-art story-crossfade" key={src} src={src} alt=""
+      onLoad={e => {
+        const image = e.currentTarget;
+        if (!image.getAnimations().length) setShown(src);
+      }} onAnimationEnd={() => setShown(src)} />}
+  </>;
+}
+
+export function Reader({ shelf, change, back, opening, begin, session, models }: ReaderProps) {
   const [book, ...others] = shelf.books;
   const patch = (value: Partial<Book>) => change({ books: [{ ...book, ...value }, ...others] });
   const [panel, show] = useState<Panel | null>(null);
@@ -50,24 +71,53 @@ export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
   const [hidden, hide] = useState(false);
   const [writing, write] = useState(false);
   const [ideas, suggest] = useState(false);
+  const [choices, setChoices] = useState<string[]>([]);
+  const request = useRef<AbortController | null>(null);
+  const [term, chooseTerm] = useState('');
+  const pending = session?.pending;
+  const finished = session?.story.finished;
+  const busy = !!pending;
+  const [asking, setAsking] = useState(false);
+  useEffect(() => () => request.current?.abort(), []);
   const [tools, pin] = useState(true);
   const input = useRef<HTMLTextAreaElement>(null);
   const novel = useRef<HTMLDivElement>(null);
-  const reduced = useMotionPolicy().reduced;
+  const reduced = useMotionPolicy().reduced || !shelf.motion;
   const { probe, end } = usePage(book);
   const { text, speaker } = book.frames[book.index];
   const page = text.slice(book.offset, end);
   const parts = useMemo(() => Array.from((speaker ? letters : sentences).segment(page), p => p.segment), [speaker, page]);
-  const key = [book.index, book.offset].join('/');
+  const key = [book.frames[book.index].turnId, book.index, book.offset].join('/');
   const [progress, reveal] = useState({ key: '', count: 0 });
   const done = reduced || book.novel || !book.reveal || (progress.key === key && progress.count >= parts.length);
   const count = done ? parts.length : progress.key === key ? progress.count : 0;
   const last = book.index === book.end && end === text.length;
-  const hasMore = book.end < book.frames.length - 1;
-  const compose = writing || (last && done);
-  const art = imageOf(book.motif, book.artOnly);
+  const hasMore = session ? !finished : book.end < book.frames.length - 1;
+  const compose = !finished && (writing || (last && done));
+  const art = opening ? artCover(book, shelf) : imageOf(book, shelf);
   const complete = () => reveal({ key, count: Infinity });
-  function openPanel(value: Panel) { play(false); show(value); }
+  function openPanel(value: Panel, name = '') { play(false); chooseTerm(name); show(value); }
+  function lookup(name: string) { openPanel(book.terms?.includes(name) && !book.people?.includes(name) ? '世界书' : '人物速览', name); }
+  function dismissIdeas() {
+    suggest(false);
+    request.current?.abort();
+  }
+  async function inspiration() {
+    if (ideas) { dismissIdeas(); return; }
+    suggest(true);
+    if (!session) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setChoices([]); setAsking(true);
+    try {
+      const data = await stories.ideas(session.story.id, session.story.revision, controller.signal);
+      if (!controller.signal.aborted) setChoices(data.ideas);
+    } catch (error) {
+      if (!controller.signal.aborted) { session.noticeText(errorText(error)); suggest(false); }
+    } finally {
+      if (request.current === controller) { setAsking(false); request.current = null; }
+    }
+  }
   function step() {
     if (hidden) { hide(false); return; }
     if (!done) { complete(); return; }
@@ -79,6 +129,7 @@ export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
   }
 
   function focus(initial = '') {
+    if (finished) return;
     play(false);
     complete();
     write(true);
@@ -94,8 +145,9 @@ export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
   function send() {
     if (!book.draft.trim()) return;
     play(false);
-    patch(takeOver(book, end));
-    suggest(false);
+    if (session) void session.turn('speak', anchor(book, end));
+    else patch(takeOver(book, end));
+    dismissIdeas();
     write(false);
     input.current?.blur();
   }
@@ -118,24 +170,34 @@ export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
 
   useEffect(() => {
     if (!auto || panel || hidden || opening) return;
+    if (last && busy) return;
     if (last || document.hidden) { play(false); return; }
     const timer = done ? window.setTimeout(step, (1100 + 125 * page.length) / book.speed) : undefined;
     const pause = () => { if (document.hidden) play(false); };
     document.addEventListener('visibilitychange', pause);
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', pause); };
-  }, [auto, done, panel, hidden, opening, last, page, key, book.speed]);
+  }, [auto, done, panel, hidden, opening, last, busy, page, key, book.speed]);
 
   useLayoutEffect(() => {
     const node = novel.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [book.index, book.novel, book.offset, end]);
+    if (!node) return;
+    let following = true;
+    const follow = () => { if (following) node.scrollTop = node.scrollHeight; };
+    const readPosition = () => { following = node.scrollTop + node.clientHeight >= node.scrollHeight - 4; };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(node);
+    if (node.firstElementChild) observer.observe(node.firstElementChild);
+    node.addEventListener('scroll', readPosition);
+    return () => { observer.disconnect(); node.removeEventListener('scroll', readPosition); };
+  }, [book.index, book.novel, book.offset, end, hidden]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || panel || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || panel || document.querySelector('[aria-modal="true"],[role="menu"]') || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === 'Escape' && !event.isComposing) {
         if (hidden) hide(false);
-        else if (ideas) suggest(false);
+        else if (ideas) dismissIdeas();
         else if (writing || event.target === input.current) { write(false); input.current?.blur(); }
         else if (auto) play(false);
         else pin(!tools);
@@ -165,7 +227,7 @@ export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
 
   return <main className="story-stage story-reader" data-novel={book.novel && !hidden}
     data-hidden={hidden} data-compose={compose} aria-label={book.title}>
-    <img className="story-art" src={art} alt="" />
+    <Backdrop src={art} key={session?.story.validFrom} />
     <div ref={probe} className="story-body story-probe" data-speaker={!!speaker} aria-hidden="true" />
     {opening ? <ControlButton className="story-opening" onClick={begin} aria-label="进入正文">
       <strong>{book.title}</strong><span>{book.volume}　{book.scene}</span>
@@ -187,51 +249,68 @@ export function Reader({ shelf, change, back, opening, begin }: ReaderProps) {
           </nav>
         </header>
         {book.novel ? <div className="story-novel" ref={novel}>
-          <Passage book={book} end={end} onPerson={() => openPanel('人物速览')} />
+          <Passage book={book} end={end} onPerson={lookup} />
         </div> : <div className="story-caption" key={key}>
-          {speaker && <div className="story-speaker">{speaker === book.person
-            ? <ControlButton className="story-name" onClick={() => openPanel('人物速览')}>{speaker}</ControlButton> : speaker}</div>}
+          {speaker && <div className="story-speaker">{speaker === book.person || book.people?.includes(speaker)
+            ? <ControlButton className="story-name" onClick={() => lookup(speaker)}>{speaker}</ControlButton> : speaker}</div>}
           <div className="story-body">
-            {speaker ? parts.slice(0, count).join('') : parts.slice(0, count).map((part, i) =>
+            {speaker ? <Passage inline={parts.slice(0, count).join('')} book={book} end={end} onPerson={lookup} /> : parts.slice(0, count).map((part, i) =>
               <span key={i} className={book.reveal && progress.count !== Infinity ? 'story-fade' : undefined}>
-                <Passage inline={part} book={book} end={end} onPerson={() => openPanel('人物速览')} />
+                <Passage inline={part} book={book} end={end} onPerson={lookup} />
               </span>)}
             <span aria-hidden="true" className="story-unread">{parts.slice(count).join('')}</span>
           </div>
         </div>}
+        {session?.notice && <div className="story-warning story-toast" role="status">{session.notice}
+          <Button size="sm" variant="ghost" onClick={() => session.noticeText('')}>知道了</Button>
+        </div>}
         <div className="story-controls">
           {!compose && <div className="story-row">
-            <ControlButton className="story-link" onClick={() => focus()}><Icon name="edit" size={16} />接管</ControlButton>
-            <ControlButton className="story-link" onClick={() => { play(false); step(); }}>
+            {finished ? <ControlButton className="story-link" onClick={() => openPanel('卷册')}>已完结 · 卷册</ControlButton>
+              : <ControlButton className="story-link" onClick={() => focus()}><Icon name="edit" size={16} />接管</ControlButton>}
+            {busy && <ControlButton className="story-link" onClick={() => session?.interrupt()}>
+              <Elapsed since={pending?.since} label="停止书写" />
+            </ControlButton>}
+            {(!last || !done) && <ControlButton className="story-link" onClick={() => { play(false); step(); }}>
               {auto ? '自动播放中' : !done ? '显示全文' : end < text.length ? '下一页' : '下一段'}<Icon name="chev-down" size={16} />
-            </ControlButton>
+            </ControlButton>}
           </div>}
           <div className="story-compose" data-open={compose}>
-            {ideas && <ControlButton className="story-idea-text" onClick={() =>
+            {ideas && session && <div className="story-ideas" aria-live="polite">
+              {asking && <Elapsed label="正在想办法" />}
+              {choices.map((idea, i) => <ControlButton className="story-choice" key={i}
+                onClick={() => focus((book.draft ? '\n' : '') + idea)}>{idea}</ControlButton>)}
+            </div>}
+            {ideas && !session && <ControlButton className="story-idea-text" onClick={() =>
               focus((book.draft ? '\n' : '') + '（' + (book.goal || '停下来，仔细观察周围的动静') + '。）')}>
               {book.goal || '停下来，仔细观察周围的动静'}　↙
             </ControlButton>}
             <div className="story-entry">
               <ControlButton className="story-link" title="行动灵感" aria-label="行动灵感" aria-expanded={ideas}
-                onClick={() => suggest(!ideas)}><Icon name="bolt" /></ControlButton>
-              <Textarea variant="inline" rows={1} ref={input}
+                disabled={busy} onClick={inspiration}><Icon name="bolt" /></ControlButton>
+              <Textarea variant="inline" maxLength={32000} rows={1} ref={input}
                 aria-label="接管主角" placeholder="说点什么，或描述你的行动…" value={book.draft}
                 onChange={e => patch({ draft: e.target.value })}
                 onFocus={() => { play(false); write(true); }}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
                 }} />
-              <Button size="sm" icon="send" disabled={!book.draft.trim()} onClick={send}>发送</Button>
+              <Button size="sm" icon="send" disabled={!book.draft.trim() || asking || session?.saving} onClick={send}>发送</Button>
             </div>
-            {!last ? <Button onClick={() => { write(false); suggest(false); }}>收起</Button>
-              : hasMore ? <Button variant="primary" onClick={() => {
-                  patch(nextTurn(book)); write(false); suggest(false);
+            {busy ? <Button onClick={() => session?.interrupt()}><Elapsed since={pending?.since} label="停止书写" /></Button>
+              : !last ? <Button onClick={() => { write(false); dismissIdeas(); }}>收起</Button>
+              : hasMore ? <Button variant="primary" disabled={asking || session?.saving} onClick={() => {
+                  if (session) void session.turn('continue');
+                  else patch(nextTurn(book));
+                  write(false); dismissIdeas();
                 }}>继续故事</Button>
-              : <span className="story-end">试阅已读完</span>}
+              : !session && <span className="story-end">试阅已读完</span>}
           </div>
         </div>
       </>}
-      {panel && <ReaderPanel panel={panel} shelf={shelf} change={change} patch={patch} end={end}
+      {panel && session && <StoryPanel panel={panel} term={term} open={openPanel} close={() => show(null)}
+        session={session} complete={done} models={models ?? []} shelf={shelf} change={change} patch={patch} end={end} />}
+      {panel && !session && <ReaderPanel panel={panel} shelf={shelf} change={change} patch={patch} end={end}
         open={openPanel} close={() => show(null)} />}
     </>}
   </main>;
