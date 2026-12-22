@@ -9,7 +9,8 @@ import { parseBody } from "./validation.js";
 
 const saveProject = z.object({ revision, draft: storyProject.nullable() }).strict();
 const publish = z.object({ revision }).strict();
-const propose = z.object({ draft: storyProject, instruction: z.string().trim().max(6000).default("") }).strict();
+const project = z.object({ draft: storyProject }).strict();
+const propose = project.extend({ instruction: z.string().trim().max(6000).default("") });
 const stop = z.object({ requestId: storyId, keep: bookmark.pick({ turnId: true, frame: true, offset: true }).optional() }).strict();
 const assist = z.object({ revision, purpose: z.enum(["ideas", "chronicle"]) }).strict();
 
@@ -48,6 +49,14 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
   router.add("PUT", "/v1/story-project", async ({ request }) => {
     const data = parseBody(saveProject, await readJsonBody(request, 4 * 1024 * 1024));
     return { status: 200, body: stories.project(data.revision, data.draft) };
+  });
+  router.add("POST", "/v1/story-project/discuss", async ({ request, response }) => {
+    const { draft } = parseBody(project, await readJsonBody(request, 4 * 1024 * 1024));
+    if (request.headers.accept === "application/x-ndjson") return eventStream(response, async (send, signal) => {
+      const result = await stories.narrator.discuss(draft, signal, reply => send({ type: "reply", reply }));
+      send({ type: "discussion", result });
+    });
+    return { status: 200, body: await stories.narrator.discuss(draft, lifetime(response)) };
   });
   router.add("POST", "/v1/story-project/propose", async ({ request, response }) => {
     const data = parseBody(propose, await readJsonBody(request, 4 * 1024 * 1024));

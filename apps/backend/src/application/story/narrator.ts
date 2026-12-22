@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
+import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
 import { StageDecoder, jsonObject, parsePlan, parsePatch, planPrompt, previewPlan, type PlanPreview, type StoryPatch } from "../../domain/story-writing.js";
 import type { StoryEvent, StoryFrame, StoryOptions, StoryProject, StoryTurn, TurnInput } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
@@ -113,8 +114,17 @@ export class StoryNarrator {
     await Promise.allSettled([...this.running.values()].map(op => op.done));
   }
 
+  discuss(draft: StoryProject, signal: AbortSignal, preview?: (value: string) => void) {
+    const prompt = discussionPrompt(draft);
+    return this.run("project", signal, async op => {
+      const text = await this.models.text({ owner: "project", volume: 0, purpose: "discuss", model: writer(draft.options),
+        signal: op.controller.signal, ...prompt, ...(preview ? { onText: discussionPreview(preview) } : {}) });
+      return parseDiscussion(text, draft.idea);
+    });
+  }
+
   propose(draft: StoryProject, instruction: string, signal: AbortSignal, progress?: (value: PlanPreview) => void) {
-    if (!draft.idea.trim()) throw new AppError(400, "STORY_IDEA_REQUIRED", "先写下一句构想。");
+    if (!draft.idea.trim()) throw new AppError(400, "STORY_IDEA_REQUIRED", "请先与创作搭档确定故事构想。");
     return this.run("project", signal, async op => {
       const text = await this.models.text({ owner: "project", volume: 0, purpose: "plan", model: writer(draft.options),
         signal: op.controller.signal, ...planPrompt(draft, instruction), ...(progress ? { onText: previewPlan(progress) } : {}) });

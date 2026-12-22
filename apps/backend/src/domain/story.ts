@@ -36,6 +36,7 @@ export const character = z.object({
 export type Character = z.infer<typeof character>;
 export const article = z.object({
   title: name, category: short, text: z.string().trim().min(1).max(8000), locked: z.boolean().default(false),
+  keywords: z.array(name).max(16).optional(),
 });
 export type Article = z.infer<typeof article>;
 export const consequence = z.object({ subject: name, detail: z.string().trim().min(1).max(1800) });
@@ -60,8 +61,23 @@ export const storyPlan = titlePage.extend({
 export type StoryPlan = z.infer<typeof storyPlan>;
 export const storyProject = z.object({
   idea: z.string().max(32000), options: storyOptions, plan: storyPlan.nullable(),
+  // 旧稿只含 idea。对话和输入框停留在工作区，开演时不写进正文与角色记忆。
+  dialogue: z.array(z.object({ user: z.string().trim().min(1).max(32000), reply: z.string().trim().min(1).max(12000) })).optional(),
+  message: z.string().max(32000).optional(),
 }).strict();
 export type StoryProject = z.infer<typeof storyProject>;
+export interface Discussion { reply: string; idea: string }
+export interface ProjectProgress {
+  stage?: string;
+  title?: string;
+  premise?: string;
+  protagonist?: string;
+  volume?: string;
+  place?: string;
+  articles?: number;
+  characters?: number;
+  categories?: string[];
+}
 
 export const bookmark = z.object({
   turnId: storyId, frame: revision, offset: revision, draft: z.string().max(32000),
@@ -121,7 +137,7 @@ export interface LibraryData {
   project: { revision: number; draft: StoryProject | null };
   models: Array<{ name: string; resourceId: string; modelName: string; protocol: string }>;
 }
-export type StoryPurpose = "plan" | "director" | "write" | "ideas" | "chronicle" | "scene" | "portrait" | "cover";
+export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "scene" | "portrait" | "cover";
 export interface StoryCosts {
   requests: number;
   images: number;

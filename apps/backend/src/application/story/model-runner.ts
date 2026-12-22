@@ -105,7 +105,8 @@ export class StoryModels {
           system: task.system, messages: [{ role: "user", content: task.user }], tools: [],
           sampling: { reasoningEffort: "low" },
           // 预算约束为协议安全阈值，与叙事长短无关。
-          maxOutputTokens: Math.min(writer.maxOutput ?? Infinity, direct || task.purpose === "ideas" ? 2048 : 12288),
+          maxOutputTokens: Math.min(writer.maxOutput ?? Infinity, direct || task.purpose === "ideas" ? 2048 :
+            task.purpose === "discuss" ? 4096 : 12288),
           signal,
         })) {
           if (event.type === "usage") { report.usage(event); continue; }
