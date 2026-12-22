@@ -24,7 +24,7 @@ export function planPrompt(draft: StoryProject, instruction: string) {
     "世界书提供足够日常与行动的基础，包括重要社会规则、代价、地理和生活细节。按题材划分具体可用的条目，覆盖生活来源、往来方式、组织和行动边界等，给具体例子，不要全是名词解释。没有必要把遥远细节全写死。",
     "opening 直接从一个正在发生的场面开演。让一个有意愿的人、一件看得见的事和一个值得追读的变化自然出现，穿插旁白和对白，给主角行动空间。不要罗列背景。所有现状、地点、summary 和 focus 均以开篇最后一刻为准，明确什么已经做完、什么尚待决定。主角台词的 speaker 一律用我，别把主角放入配角列表。卷名直接用标题，不带第几卷。",
     "修订时只改受影响内容，保留用户锁住的条目和其他好内容。motif 只表示无图封面的图形意象，tide 为灯塔、sky 为列车、eclipse 为日食。优先选符合地点与年代的意象，不确定时用 eclipse。",
-    '只输出一个 JSON 对象，禁止 Markdown。所有值为中文字符串，present 为布尔值。格式如下',
+    '只输出一个 JSON 对象，禁止 Markdown。严格照下面的字段名、对象层级和数组结构填写。motif 只能取英文 tide、sky、eclipse，present 为布尔值，facts 留空数组。其他文本使用中文字符串，旁白 speaker 填空字符串，不用 null。',
     '{"title":"片名","genre":"简短题材","motif":"tide","premise":"简介","protagonist":"主角","volume":"首卷名","outline":"当前规划","world":{"clock":"故事时间","place":"当前地点","visual":"美术连续性，主角形象、重要器物的颜色和形制、地点辨识特征","focus":"眼下想做的事","party":"同伴、资源与势力","background":"已公开的世界动态","summary":"开场摘要","people":[{"name":"称呼","identity":"身份","appearance":"视觉特征、衣着与常用物品","nature":"性格、矛盾和语气","condition":"现状","bond":"与主角关系","evidence":"已知共同经历","present":true}],"lore":[{"title":"标题","category":"分类","text":"基础规则和例子"}],"facts":[]},"opening":[{"speaker":"","text":"旁白或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
   return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 本次要求: instruction || "请直接完成初版企划。" }) };
@@ -53,17 +53,38 @@ export function previewPlan(send: (fields: PlanPreview) => void) {
   };
 }
 
-export function jsonObject(text: string): unknown {
+export function jsonObject(text: string, normalize?: (key: string, value: unknown) => unknown): unknown {
   const start = text.indexOf("{"), end = text.lastIndexOf("}");
   if (start >= 0 && end > start) {
-    try { return JSON.parse(text.slice(start, end + 1)); } catch { /* 外部结构错误不回显原始内容。 */ }
+    try { return JSON.parse(text.slice(start, end + 1), normalize); } catch { /* 外部结构错误不回显原始内容。 */ }
   }
   throw new AppError(502, "STORY_FORMAT", "返回的数据不完整，已保留原稿。请重试。");
 }
 
+// 只兼容模型输出中的无歧义格式差异。手工编辑、持久化与传输仍按正式契约严格校验。
+function modelFields(key: string, value: unknown): unknown {
+  if (value === null) return undefined;
+  if (key === "motif") return typeof value === "string" && ["sky", "tide", "eclipse"].includes(value.trim().toLowerCase())
+    ? value.trim().toLowerCase() : "eclipse";
+  if (key === "speaker" && value === "旁白") return "";
+  if (["present", "visualChange", "major", "invite"].includes(key) && (value === "true" || value === "false")) {
+    return value === "true";
+  }
+  if (key === "opening" && Array.isArray(value)) {
+    return value.map((line: unknown) => typeof line === "string" ? { speaker: "", text: line } : line);
+  }
+  return value;
+}
+
 export function parsePlan(text: string, draft: StoryProject) {
-  const result = storyPlan.safeParse(jsonObject(text));
-  if (!result.success) throw new AppError(502, "STORY_PLAN_FORMAT", "企划缺少必要资料，请调整要求或重试。");
+  const result = storyPlan.safeParse(jsonObject(text, modelFields));
+  if (!result.success) {
+    const labels: Record<string, string> = { title: "片名", genre: "题材", protagonist: "主角", volume: "卷名",
+      people: "人物", lore: "世界书", facts: "事实", opening: "开篇分镜", world: "世界设定" };
+    const path = result.error.issues[0]?.path ?? [];
+    const label = (path.slice().reverse().map(k => labels[String(k)]).find(Boolean)) || "必需信息";
+    throw new AppError(502, "STORY_PLAN_FORMAT", "企划中的" + label + "格式不完整。原草稿已保留，请重试。");
+  }
   const plan = result.data;
   const locked = draft.plan?.world.lore.filter(x => x.locked) ?? [];
   const cast = draft.plan?.world.people.filter(x => x.locked) ?? [];
@@ -90,7 +111,7 @@ const storyPatch = z.object({
 });
 export type StoryPatch = z.infer<typeof storyPatch>;
 export function parsePatch(text: string) {
-  const result = storyPatch.safeParse(jsonObject(text));
+  const result = storyPatch.safeParse(jsonObject(text, modelFields));
   if (!result.success) throw new AppError(502, "STORY_STATE_FORMAT", "本轮场记不完整，未覆盖原进度。");
   return result.data;
 }
@@ -115,16 +136,19 @@ export class StageDecoder {
     const line = raw.trim();
     if (!line || line.startsWith("```")) return;
     if (this.recording) { this.record += line + "\n"; return; }
-    if (/^(?:@@|＠＠)/u.test(line)) {
+    const separator = line.search(/@@|＠＠/u);
+    if (separator >= 0) {
+      // 有的模型把分隔符紧贴末句。先发布左侧的整句，右侧永远只交给结构化解析。
+      if (separator > 0) this.line(line.slice(0, separator));
       this.recording = true;
-      this.record = line.slice(2);
+      this.record = line.slice(separator + 2);
       return;
     }
     // 容忍方括号、标题与正文间的换行、独立的续段。没有明确边界的结构化数据绝不流给读者。
     const match = /^(?:\*{2})?[【［\[]([^】］\]]*)[】］\]](?:\*{2})?\s*[:：]?\s*(.*)$/u.exec(line);
     const label = match?.[1]?.trim() ?? this.pendingLabel ?? "";
     const body = match?.[2] ?? line;
-    if (/^(?:场记|作者|密档|后台|导演|系统指令|JSON)$/iu.test(label) || /[@＠]{2}|[{}]|"(?:backstage|memory|beat)"\s*:/u.test(line)) {
+    if (/^(?:场记|作者|密档|后台|导演|系统指令|JSON)$/iu.test(label) || /[{}]|"(?:backstage|memory|beat)"\s*:/u.test(line)) {
       throw new AppError(502, "STORY_LINE_INVALID", "分镜包含非正文内容。");
     }
     if (match && !body) { this.pendingLabel = label; return; }

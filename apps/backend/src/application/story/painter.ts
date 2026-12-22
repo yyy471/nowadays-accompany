@@ -162,8 +162,8 @@ export class StoryPainter {
       const current = store.turn(turn.id);
       const state = store.read().manuscript.head;
       if (!current || current.frames[input.frame]?.text !== turn.frames[input.frame]!.text) return false;
-      // 发出后才发生的变化只阻止旧图复用到现在，原分镜仍可收下这张图。
-      if (!historical && turn.sequence < state.validFrom && !(received && input.kind === "scene")) return false;
+      // 发出后才发生的变化只阻止旧图复用到现在。旧场景和封面留在画册，定妆候选失效。
+      if (!historical && turn.sequence < state.validFrom && !(received && input.kind !== "portrait")) return false;
       if (input.kind === "cover" && (currentVolume(state).number !== volume || currentVolume(state).cover !== currentVolume(book).cover)) return false;
       return true;
     };
@@ -197,9 +197,10 @@ export class StoryPainter {
     const item: Artwork = { id: input.requestId, kind: input.kind, turnId: turn.id, frame: input.frame,
       volume, name: input.name, selected: false, created: this.now().toISOString() };
     return store.publishImage(item, image, state => {
+      if (turn.sequence < state.head.validFrom) return false;
       currentVolume(state.head).cover = item.id;
       return true;
-    }, historical || input.kind === "scene");
+    }, input.kind !== "portrait");
   }
 
   cancel(id: string, remove = false, coverOnly = false) {

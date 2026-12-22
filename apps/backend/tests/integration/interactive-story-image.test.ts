@@ -62,8 +62,8 @@ test("开篇封面与电影分镜不阻塞正文，自动限额覆盖排队、�
   gate.resolve();
   const story = await done();
   assert.equal(story.costs.automatic, 2);
-  assert.equal(story.artwork.length, 1, "改变事实之前的迟到封面不再应用");
-  assert.equal(story.artwork[0]!.kind, "scene");
+  assert.equal(story.volumes[0]!.cover, null, "改变事实之前的迟到封面不再应用");
+  assert.deepEqual(story.artwork.map(art => art.kind), ["cover", "scene"], "完整返图保存在画册");
   assert.equal(images[1]!.quality, "high");
   assert.match(images[1]!.prompt, /旧桥.*损毁/u);
   assert.match(images[1]!.prompt, /红色大衣/u);

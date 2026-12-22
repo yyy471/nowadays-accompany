@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { activeLore, evolve, turnPrompt } from "../../src/domain/story-continuity.js";
-import { parsePatch, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
+import { parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
 function start() {
@@ -117,5 +117,32 @@ test("方括号、换行标签、连续旁白和全角场记分隔符允许分�
     const parser = new StageDecoder(() => {});
     assert.throws(() => parser.push("【旁白】风停了。\n" + raw + "\n"), /非正文内容|格式无法识别/);
     assert.equal(parser.frames.length, 1);
+  }
+});
+
+test("企划模型可省略可选值，文本开场和未知插画意象可以阅读，缺少核心结构仍拒绝", () => {
+  const draft = demoProject();
+  const input = { ...draft.plan!, motif: "无关图形", opening: [
+    "冬日暖阳。", { speaker: null, text: "钟响了。" }, { speaker: "旁白", text: "门开了。" },
+  ] };
+  const plan = parsePlan(JSON.stringify(input), draft);
+  assert.equal(plan.motif, "eclipse");
+  assert.deepEqual(plan.opening.map(f => f.speaker), ["", "", ""]);
+  assert.equal(plan.opening[0]!.text, "冬日暖阳。");
+  assert.throws(() => parsePlan(JSON.stringify({ ...input, opening: [] }), draft), /开篇分镜/);
+  assert.throws(() => parsePlan(JSON.stringify({ ...input, protagonist: null }), draft), /主角/);
+  const record = parsePatch('{"beat":"冬至","people":[{"name":"小齐","present":"false"}],"major":"false"}');
+  assert.equal(record.people[0]!.present, false);
+  assert.equal(record.major, false);
+});
+
+test("分隔符紧贴末句且两个符号不同批到达，场记绝不发给读者", () => {
+  for (const joiner of ["", "\n", "\r\n"]) {
+    const events: unknown[] = [];
+    const decoder = new StageDecoder(frame => events.push(frame));
+    decoder.push("【秦青】“别回头。”@");
+    decoder.push("@" + joiner + '{"beat":"出门","backstage":"埋伏"}');
+    assert.equal(decoder.finish().beat, "出门");
+    assert.deepEqual(events, [{ speaker: "秦青", text: "“别回头。”" }]);
   }
 });
