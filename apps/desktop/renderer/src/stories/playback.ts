@@ -29,10 +29,19 @@ export function anchor(book: Book, end: number): Anchor {
   return { turnId: frame.turnId!, frame: frame.frame!, offset: end };
 }
 
-function flatten(story: StoryDetail, pending?: Pending): Frame[] {
+/** 整卷正文和词条只随正式内容更新。预览接管时只改副本，失败后仍能恢复原文。 */
+export function readingCopy(turns: StoryDetail['turns'], world: StoryDetail['world']) {
+  return {
+    frames: turns.flatMap(t => t.frames.map((f, frame) => ({ ...f, turnId: t.id, frame }))),
+    people: world.people.map(p => p.name),
+    terms: [world.place, ...world.lore.map(entry => entry.title)].filter(Boolean),
+  };
+}
+
+function flatten(story: StoryDetail, saved: Frame[], pending?: Pending): Frame[] {
+  if (!pending?.frames.length) return saved;
+  const frames = saved.slice();
   const turns = story.turns;
-  const frames = turns.flatMap(t => t.frames.map((f, frame) => ({ ...f, turnId: t.id, frame })));
-  if (!pending?.frames.length) return frames;
   const { input } = pending;
   const cut = input.anchor;
   if (input.kind === 'rewrite') frames.splice(-turns.at(-1)!.frames.length);
@@ -71,21 +80,21 @@ export function visibleArt(story: StoryDetail, turnId: string, frame: number): A
   return scenes.at(-1) ?? story.artwork.find(a => a.id === volume.cover && valid(a));
 }
 
-export function playback(story: StoryDetail, progress: Bookmark, pending?: Pending): Book {
-  const frames = flatten(story, pending);
+export function playback(story: StoryDetail, progress: Bookmark, pending?: Pending,
+  saved = readingCopy(story.turns, story.world)): Book {
+  const frames = flatten(story, saved.frames, pending);
   const at = frames.findIndex(f => f.turnId === progress.turnId && f.frame === progress.frame);
   const index = at < 0 ? frames.length - 1 : at;
   const current = frames[index];
   const volume = story.volumes.at(-1)!;
   const { world } = story;
   const art = visibleArt(story, current.turnId!, current.frame!);
-  const people = world.people.map(p => p.name);
+  const { people, terms } = saved;
   const person = world.people.find(p => p.present);
   return {
     ...story.page, id: story.id, volumeNumber: volume.number, artOnly: true, frames, people,
     coverUrl: volume.cover ? artPath(story.id, volume.cover) : undefined,
-    picture: art && artPath(story.id, art.id),
-    terms: [world.place, ...world.lore.map(entry => entry.title)].filter(Boolean),
+    picture: art && artPath(story.id, art.id), terms,
     volume: '第 ' + volume.number + ' 卷', scene: volume.title, person: person?.name ?? '', place: world.place,
     fact: world.background, goal: world.focus, bond: person?.bond ?? '', opening: frames[0].text, locked: false,
     index, end: frames.length - 1, draft: progress.draft, offset: progress.offset < current.text.length ? progress.offset : 0,

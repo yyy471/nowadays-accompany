@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { errorText } from '../lib/error-text';
 import { stories, type Bookmark, type PaintInput, type StoryDetail, type StoryEdit, type TurnInput } from './story-api';
-import { afterChange, durableMark, mark, playback, type Anchor, type Pending } from './playback';
+import { afterChange, durableMark, mark, playback, readingCopy, type Anchor, type Pending } from './playback';
 import type { Book } from './story';
 
 interface Session {
@@ -33,7 +33,9 @@ export function useReading(initial: StoryDetail, leave: () => void) {
   const held = useRef<Array<() => void>>([]);
   const resume = useRef<number | undefined>(undefined);
   const mediaVersion = useRef(0);
-  const book = playback(view.story, view.progress, view.pending);
+  const { turns, world } = view.story;
+  const saved = useMemo(() => readingCopy(turns, world), [turns, world]);
+  const book = playback(view.story, view.progress, view.pending, saved);
 
   function set(value: Partial<Session>) {
     live.current = { ...live.current, ...value };

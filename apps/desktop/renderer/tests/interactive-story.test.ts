@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { advance, nextTurn, pageEnd, slots, startBook, takeOver, visit, type Plan } from '../src/stories/story';
-import { afterChange, anchor, durableMark, mark, playback, visibleArt } from '../src/stories/playback';
+import { afterChange, anchor, durableMark, mark, playback, readingCopy, visibleArt } from '../src/stories/playback';
 import { newProject, validOptions } from '../src/stories/preferences';
 import type { Artwork, StoryDetail, StoryTurn } from '../src/stories/story-api';
 
@@ -95,15 +95,22 @@ function novel(): StoryDetail {
 
 test('接管按看过的字截断，待发布的分镜和书签不覆盖旧稿', () => {
   const story = novel();
-  const book = playback(story, story.progress);
+  const saved = readingCopy(story.turns, story.world);
+  const book = playback(story, story.progress, undefined, saved);
+  const typing = playback(story, { ...story.progress, draft: '再问一句' }, undefined, saved);
+  assert.equal(typing.frames, book.frames);
+  assert.equal(typing.terms, book.terms);
+  assert.equal(typing.people, book.people);
   assert.deepEqual(mark(book), story.progress);
   const cut = anchor(book, 2);
   assert.deepEqual(cut, { turnId: '2', frame: 0, offset: 2 });
   const pos = { ...story.progress, turnId: '3', offset: 0, novel: true };
   const input = { requestId: '3', revision: 3, kind: 'speak' as const, text: pos.draft, anchor: cut };
-  const incoming = playback(story, pos, { input, since: 1, frames: [{ text: pos.draft, speaker: '我' }] });
+  const incoming = playback(story, pos, { input, since: 1, frames: [{ text: pos.draft, speaker: '我' }] }, saved);
   assert.deepEqual(incoming.frames.map(f => f.text), ['走吧！', '门开', pos.draft]);
   assert.equal(incoming.index, 2);
+  const restored = playback(story, story.progress, undefined, saved);
+  assert.deepEqual(restored.frames.map(f => f.text), ['走吧！', '门开了。', '风吹进来。']);
   assert.deepEqual(durableMark(story, pos), { ...story.progress, novel: true });
   assert.equal(story.turns[1].frames[0].text, '门开了。');
 });

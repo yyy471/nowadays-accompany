@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, ControlButton, Icon, Textarea, useMotionPolicy, type IconName } from '../ui';
 import { artCover, fallbackArt, imageOf, localArt } from './art';
 import { anchor } from './playback';
@@ -97,8 +97,10 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const compose = !finished && (writing || (last && done));
   const art = opening ? artCover(book, shelf) : imageOf(book, shelf);
   const complete = () => reveal({ key, count: Infinity });
-  function openPanel(value: Panel, name = '') { play(false); chooseTerm(name); show(value); }
-  function lookup(name: string) { openPanel(book.terms?.includes(name) && !book.people?.includes(name) ? '世界书' : '人物速览', name); }
+  const openPanel = useCallback((value: Panel, name = '') => { play(false); chooseTerm(name); show(value); }, []);
+  const lookup = useCallback((name: string) => {
+    openPanel(book.terms?.includes(name) && !book.people?.includes(name) ? '世界书' : '人物速览', name);
+  }, [openPanel, book.terms, book.people]);
   function dismissIdeas() {
     suggest(false);
     request.current?.abort();

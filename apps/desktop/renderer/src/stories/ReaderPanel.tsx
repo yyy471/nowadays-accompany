@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Button, ControlButton, Field, Icon, Modal, ReadingArea, Select, Switch, Textarea } from '../ui';
 import { artCover, imageOf } from './art';
 import type { Book, Shelf } from './story';
@@ -7,37 +7,50 @@ export type Panel = '人物' | '人物速览' | '世界书' | '脉络' | '卷册
 
 interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; }
 
-/** 阅读与回看只取已打开的公开片段。 */
-export function Passage({ book, end, onPerson, inline }: PassageProps) {
-  function paragraph(value: string) {
-    const known = [...new Set([...(book.people ?? [book.person]), ...(book.terms ?? [])])].filter(Boolean);
-    if (!known.some(name => value.includes(name))) return value;
-    const hits = known.filter(name => value.includes(name)).sort((a, b) => b.length - a.length);
-    const parts = [];
-    let from = 0;
-    while (from < value.length) {
-      let pos = value.length;
-      let word = '';
-      for (const key of hits) {
-        const next = value.indexOf(key, from);
-        if (next >= 0 && next < pos) { pos = next; word = key; }
-      }
-      parts.push(value.slice(from, pos));
-      if (!word) break;
-      const name = word;
-      parts.push(<ControlButton key={pos} className="story-name" onClick={() => onPerson(name)}>{name}</ControlButton>);
-      from = pos + word.length;
+function paragraph(value: string, known: string[], onPerson: PassageProps['onPerson']) {
+  const hits = known.filter(name => value.includes(name));
+  if (!hits.length) return value;
+  const parts = [];
+  let from = 0;
+  while (from < value.length) {
+    let pos = value.length;
+    let word = '';
+    for (const key of hits) {
+      const next = value.indexOf(key, from);
+      if (next >= 0 && next < pos) { pos = next; word = key; }
     }
-    return parts;
+    parts.push(value.slice(from, pos));
+    if (!word) break;
+    const name = word;
+    parts.push(<ControlButton key={pos} className="story-name" onClick={() => onPerson(name)}>{name}</ControlButton>);
+    from = pos + word.length;
   }
-  if (inline !== undefined) return paragraph(inline);
+  return parts;
+}
+
+const Line = memo(function Line({ text, speaker, known, onPerson }: {
+  text: string; speaker?: string; known: string[]; onPerson: PassageProps['onPerson'];
+}) {
+  return <p>
+    {speaker && <b>{paragraph(speaker, known, onPerson)}　</b>}
+    {paragraph(text, known, onPerson)}
+  </p>;
+});
+
+/** 只取已打开的公开片段。输入草稿时复用已排好的正文，翻页只重排可见范围变化的行。 */
+export function Passage({ book, end, onPerson, inline }: PassageProps) {
+  const { people, person, terms, frames, index } = book;
+  const known = useMemo(() => [...new Set([...(people ?? [person]), ...(terms ?? [])])]
+    .filter(Boolean).sort((a, b) => b.length - a.length), [people, person, terms]);
+  const content = useMemo(() => inline !== undefined ? paragraph(inline, known, onPerson) :
+    frames.slice(0, index + 1).map((frame, i) => <Line key={i} speaker={frame.speaker} known={known}
+      onPerson={onPerson} text={i === index ? frame.text.slice(0, end) : frame.text} />),
+  [inline, known, onPerson, frames, index, end]);
+  if (inline !== undefined) return content;
   return <ReadingArea className="story-passage">
     <small>{book.title}　／　{book.volume}</small>
     <h2>{book.scene}</h2>
-    {book.frames.slice(0, book.index + 1).map((frame, i) => <p key={i}>
-      {frame.speaker && <b>{paragraph(frame.speaker)}　</b>}
-      {paragraph(i === book.index ? frame.text.slice(0, end) : frame.text)}
-    </p>)}
+    {content}
   </ReadingArea>;
 }
 
