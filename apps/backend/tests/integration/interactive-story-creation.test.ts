@@ -108,7 +108,7 @@ test("长篇按目录生成三批世界和两批群像，取消中断并发任�
         result = { ...demoProject().plan, scope: "serial", topics, cast, outline: "沿海岸走" };
       } else if (input.本批指定) {
         if (interrupt) {
-          if (++running === 2) ready.resolve();
+          if (++running === 3) ready.resolve();
           await new Promise<void>(resolve => req.signal!.addEventListener("abort", () => resolve(), { once: true }));
           closed++;
           req.signal!.throwIfAborted();
@@ -135,7 +135,7 @@ test("长篇按目录生成三批世界和两批群像，取消中断并发任�
   await Promise.race([ready.promise, work]);
   abort.abort();
   await assert.rejects(work, /停止|abort/iu);
-  assert.equal(closed, 2);
+  assert.equal(closed, 3);
   assert.deepEqual(svc.list().project.draft, draft);
   assert.equal(svc.narrator.busy("project"), false);
   interrupt = false;

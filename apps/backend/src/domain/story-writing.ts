@@ -8,6 +8,8 @@ export function narrativeStyle(opts: StoryOptions): string {
     "你是中文长篇互动小说的作者。直接写可以出版的正文，始终留在故事里。以具体行动、感官和人物各异的语气让读者自行判断。",
     perspective + "。感知不到的事不要抢先讲破。用现代、自然的中文，遵循本作题材和语言质地。" + opts.style,
     "对白有潜台词和个人用词。允许沉默、答非所问、没说完的话和被打断的动作。日常能好笑，紧张处不靠感叹号。",
+    "按玩家约定控制叙事的强度。轻松场面允许舒展，不靠倒计时、突然的危险或全员紧绷制造进展。让角色有做得顺手、乐在其中的事。身体差异按事实自然呈现，不擅自加重或反复凝视创伤。",
+    "对话时尽快让对方开口，避免每句台词都配一遍动作、语气和心理解释。能用普通词说清就少用术语、形容词和机械式动作分解。写完默查用词、时间与物件位置。",
     "避免模板化反转、连续比喻、解释刚写过的动作、堆叠抽象感受、突然全员亲近。别替读者总结道理，别每次都以问句或悬念收尾。",
     "逐人核对知情来源。人名标签仅供排版，不等于报过姓名。没出声的阅读、心思和暗号含义不自动共享，转述必须有来路。初见先凭所见称呼，不让陌生人叫出姓名、姓氏或未透露的职业。主角也不会凭空知道陌生世界的专有名词与规则，允许猜错、求证和学习。",
     "从已完成的动作之后写起。核对每件物品的部位、归属、损坏和去向，以及人物的位置、双手所持、伤势与资源。物件换手、状态改变或人物走近，都要有过程。动词落到真正做动作的人，少堆程度词和比喻。",
@@ -54,10 +56,41 @@ export function previewPlan(send: (fields: PlanPreview) => void) {
   };
 }
 
+// 仅兼容字符串中的原样换行、制表，以及容器末尾的多余逗号。保留所有引号和转义，
+// 不推断缺字、补齐截断结构或合并多个对象；最终仍要通过原有 JSON 及领域校验。
+function cleanModelJson(source: string) {
+  let output = "", inString = false, escaped = false;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i]!;
+    if (inString && escaped) escaped = false;
+    else if (char === '"') inString = !inString;
+    else if (inString) {
+      if (char === "\\") escaped = true;
+      if (char === "\r" || char === "\n" || char === "\t") {
+        output += char === "\r" ? "\\r" : char === "\n" ? "\\n" : "\\t";
+        continue;
+      }
+    } else if (char === ",") {
+      let j = i + 1;
+      while (j < source.length && /[ \r\n\t]/u.test(source[j]!)) ++j;
+      if (source[j] === "]" || source[j] === "}") continue;
+    }
+    output += char;
+  }
+  return output;
+}
+
 export function jsonObject(text: string, normalize?: (key: string, value: unknown) => unknown): unknown {
   const start = text.indexOf("{"), end = text.lastIndexOf("}");
   if (start >= 0 && end > start) {
-    try { return JSON.parse(text.slice(start, end + 1), normalize); } catch { /* 外部结构错误不回显原始内容。 */ }
+    const source = text.slice(start, end + 1);
+    try { return JSON.parse(source, normalize); }
+    catch {
+      const cleaned = cleanModelJson(source);
+      if (cleaned !== source) {
+        try { return JSON.parse(cleaned, normalize); } catch { /* 不回显原始内容。 */ }
+      }
+    }
   }
   throw new AppError(502, "STORY_FORMAT", "返回的数据不完整，已保留原稿。请重试。");
 }
@@ -65,10 +98,10 @@ export function jsonObject(text: string, normalize?: (key: string, value: unknow
 // 只兼容模型输出中的无歧义格式差异。手工编辑、持久化与传输仍按正式契约严格校验。
 export function modelFields(key: string, value: unknown): unknown {
   if (value === null) return undefined;
-  if (key === "motif") return typeof value === "string" && ["sky", "tide", "eclipse"].includes(value.trim().toLowerCase())
+  if (key === "motif") return typeof value === "string" && ["sky", "tide", "eclipse", "court"].includes(value.trim().toLowerCase())
     ? value.trim().toLowerCase() : "eclipse";
   if (key === "speaker" && value === "旁白") return "";
-  if (["present", "visualChange", "major", "invite"].includes(key) && (value === "true" || value === "false")) {
+  if (["present", "visualChange", "major", "invite", "core"].includes(key) && (value === "true" || value === "false")) {
     return value === "true";
   }
   if (key === "opening" && Array.isArray(value)) {

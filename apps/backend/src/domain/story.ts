@@ -77,9 +77,16 @@ export const worldReview = supplement.extend({ findings });
 export type WorldReview = z.infer<typeof worldReview>;
 export const storyPlan = titlePage.extend({
   review: findings.optional(),
+  suggestedStyle: z.string().trim().max(1200).optional(),
   volume: name, outline: detail, world: storyWorld, opening: z.array(frame).min(1).max(500),
 });
 export type StoryPlan = z.infer<typeof storyPlan>;
+
+/** 仅在首稿填充空白偏好。进入可编辑草稿后就移除建议，玩家清空时不再恢复。 */
+export function prepareFirstPlan(proposal: StoryPlan, options: StoryOptions) {
+  const { suggestedStyle, ...plan } = proposal;
+  return { plan, options: suggestedStyle && !options.style.trim() ? { ...options, style: suggestedStyle } : options };
+}
 const link = z.url({ protocol: /^https?$/u }).max(2048);
 export const sourceDocument = z.object({
   id: storyId, title: name, work: z.string().max(100), url: link.optional(),

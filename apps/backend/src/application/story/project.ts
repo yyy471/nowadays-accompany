@@ -15,6 +15,9 @@ function batches(seed: Blueprint, lore: Map<string, Article>, people: Map<string
   };
   split("world", seed.topics.filter(t => !lore.has(t.title)).map(t => t.title), 14);
   split("cast", seed.cast.filter(p => !people.has(p.name)).map(p => p.name), 6);
+  // 人物档案通常比单条设定长，优先安排一批，避免长篇最后只剩群像串行等待。
+  const cast = result.findIndex(item => item.kind === "cast");
+  if (cast > 1) result.splice(1, 0, result.splice(cast, 1)[0]!);
   return result;
 }
 
@@ -91,8 +94,8 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
       await expand(queue.shift()!);
     }
   };
-  // 最多两批并发，异常时回收另一批，不能让下一次点击与上一轮计量交叠。
-  const workers = [worker(), worker()];
+  // 同时最多三个独立批次，异常时回收全部已启动的请求，防止下一次点击与上一轮计量交叠。
+  const workers = Array.from({ length: Math.min(queue.length, 3) }, worker);
   try { await Promise.all(workers); }
   catch (error) {
     cancel.abort();

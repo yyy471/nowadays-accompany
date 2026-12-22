@@ -1,3 +1,4 @@
+import { prepareFirstPlan } from "./story.js";
 import type { Bookmark, StoryHead, StoryPlan, StoryOptions, Supplement, StoryTurn, StoryVolume } from "./story.js";
 
 /** 仅后端使用。公开接口必须显式挑出 head 和 progress。 */
@@ -27,7 +28,8 @@ export interface Edition {
 export function currentVolume(head: StoryHead): StoryVolume {
   return head.volumes[head.volumes.length - 1]!;
 }
-export function firstEdition(id: string, turnId: string, created: string, plan: StoryPlan, options: StoryOptions) {
+export function firstEdition(id: string, turnId: string, created: string, proposal: StoryPlan, preferences: StoryOptions) {
+  const { plan, options } = prepareFirstPlan(proposal, preferences);
   const { volume, outline, opening, world, review: _review, ...page } = plan;
   const turn: StoryTurn = {
     ...(options.artStyle && { artStyle: options.artStyle }),

@@ -12,6 +12,7 @@ import { StoryVisuals } from './StoryVisuals';
 import { StorySources } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import { PlanRecords } from './Dossier';
+import { prepareFirstPlan } from '../../../../backend/src/domain/story';
 
 interface Props {
   library: LibraryData;
@@ -199,7 +200,7 @@ export function StoryStudio({ library, back, start }: Props) {
       });
       if (controller.signal.aborted) return;
       if (draft.plan) propose(result);
-      else { patch({ plan: result, research }); await persist(current.current); }
+      else { patch({ ...prepareFirstPlan(result, current.current.options), research }); await persist(current.current); }
       inspect(true);
       instruct('');
     } catch (cause) { if (!controller.signal.aborted) error(cause); }
