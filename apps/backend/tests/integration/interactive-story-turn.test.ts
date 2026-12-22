@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
-import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/story-models.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { start } from "../fixtures/fixture-http.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";

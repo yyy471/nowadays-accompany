@@ -1,3 +1,4 @@
+import { modelOption } from '../../../../backend/src/domain/model-directory';
 import { readVisualFile } from '../components/image/VisualEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Field, Icon, Modal, Select, Switch, Textarea, useConfirm } from '../ui';
@@ -66,10 +67,10 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
   const name = presetNames[preset];
   const sample = examples[preset];
   const source = artReference && (live ? artPath(live.id, artReference.asset) : studioImage(artReference.asset));
-  const active = !!live?.data || !!activeStyleImage(options);
+  const enabled = modelOption(models, 'image', painter);
+  const canAttach = allowsStyleImage(enabled);
+  const active = canAttach && (!!live?.data || !!activeStyleImage(options));
   const reference = live?.data || source;
-  const enabled = painter && painter.modelName.trim() && models.some(m => m.resourceId === painter.resourceId);
-  const canAttach = enabled && allowsStyleImage(painter);
   const proof = studio?.proof;
   const viewing = proof && (!compare || !sample);
   const label = studio ? '作品画风与试画' : '作品画风';
@@ -157,7 +158,7 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
             {(studio || live) && <>
               {reference && <div className="story-style-reference">
                 <img src={reference} alt="作品画风参考" />
-                <small>{active ? '随支持的绘影发送' : '服务或型号不符，暂不发送'}</small>
+                <small>{active ? '随支持的绘影发送' : '当前型号未授权或仅文生图，暂不发送'}</small>
                 <Button size="sm" variant="ghost" onClick={remove}>移除</Button>
               </div>}
               {canAttach ? <div className="story-row story-wrap">

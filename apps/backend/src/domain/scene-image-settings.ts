@@ -56,6 +56,7 @@ export const sceneImageSettingsCandidateShape = {
   /** 角色基础锚点提示词：脸型、发型、发色、瞳色等跨场景特征。 */
   basePrompt: promptSchema,
   artStyle: roleArtStyle.nullable().optional(),
+  useVisualDirector: z.boolean().optional(),
   negativePrompt: sceneImageNegativePromptSchema,
   /** 按服饰记录的锚点提示词，键为 outfitId。 */
   outfitPrompts: z.record(
@@ -85,6 +86,7 @@ export const SCENE_IMAGE_CANDIDATE_KEYS = [
   "modelPath",
   "basePrompt",
   "artStyle",
+  "useVisualDirector",
   "negativePrompt",
   "outfitPrompts",
   "width",

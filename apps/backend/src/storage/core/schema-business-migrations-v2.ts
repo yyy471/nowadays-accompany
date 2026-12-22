@@ -1514,6 +1514,7 @@ CREATE INDEX IF NOT EXISTS idx_share_pending ON proactive_share_candidates(role_
 `;
 
 export const BUSINESS_SCHEMA_V69_SQL = BUSINESS_SCHEMA_V68_SQL + BUSINESS_V69_SQL;
+const BUSINESS_V71_SQL = "ALTER TABLE role_scene_image_settings ADD COLUMN use_visual_director INTEGER NOT NULL DEFAULT 0 CHECK (use_visual_director IN (0,1));";
 const BUSINESS_V70_SQL = "ALTER TABLE role_scene_image_settings ADD COLUMN art_style_json TEXT;";
 
 export function openBusinessDatabase(
@@ -1523,7 +1524,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V69_SQL + BUSINESS_V70_SQL,
+    BUSINESS_SCHEMA_V69_SQL + BUSINESS_V70_SQL + BUSINESS_V71_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1644,6 +1645,11 @@ export function openBusinessDatabase(
       69: db => {
         if (!db.prepare("SELECT 1 FROM pragma_table_info('role_scene_image_settings') WHERE name='art_style_json'").get()) {
           db.exec(BUSINESS_V70_SQL);
+        }
+      },
+      70: db => {
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('role_scene_image_settings') WHERE name='use_visual_director'").get()) {
+          db.exec(BUSINESS_V71_SQL);
         }
       },
       57: db => {

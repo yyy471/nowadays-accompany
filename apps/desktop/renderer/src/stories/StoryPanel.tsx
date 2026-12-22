@@ -1,3 +1,4 @@
+import { modelOption } from '../../../../backend/src/domain/model-directory';
 import { useEffect, useState } from 'react';
 import { Button, ControlButton, Disclosure, Field, Modal, Select, Switch, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
@@ -57,10 +58,10 @@ function Settings({ session, models, shelf, patch, change, close }: Props) {
     <Switch label="选书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
     <StoryArtStyle models={models} options={options} change={update} live={{ id: story.id, data, upload }} />
     <StorySettings models={models} options={options} change={next => {
-      if (next.painter?.resourceId !== options.painter?.resourceId || next.painter?.modelName !== options.painter?.modelName) upload('');
+      if (next.painter?.endpoint !== options.painter?.endpoint || next.painter?.resourceId !== options.painter?.resourceId || next.painter?.modelName !== options.painter?.modelName) upload('');
       update(next);
     }} />
-    {changed && <Button disabled={!!pending || !validOptions(options)} busy={session.saving}
+    {changed && <Button disabled={!!pending || !validOptions(options, models)} busy={session.saving}
       variant="primary" onClick={save}>保存故事设置</Button>}
     {problem && <p role="alert">{problem}</p>}
     <Disclosure title="本部用量" description={'绘影 ' + story.costs.images + ' 次'}><Usage story={story} /></Disclosure>
@@ -136,7 +137,7 @@ function Gallery({ session, shelf, open, models }: Props) {
       {candidate && candidate.volume === story.volumes.length && story.volumes.at(-1)?.cover !== candidate.id &&
         <Button size="sm" disabled={!!session.pending} busy={busy} onClick={() => request(() => session.edit({ kind: 'cover', asset: candidate.id }))}>
           设为封面</Button>}
-      {candidate && painter && allowsStyleImage(painter) &&
+      {candidate && painter && allowsStyleImage(modelOption(models, 'image', painter)) &&
         <Button size="sm" disabled={!!session.pending || selected === candidate.id} busy={busy} onClick={async () => {
           if (!await confirm(referenceConsent(models, painter))) return;
           await request(async () => {

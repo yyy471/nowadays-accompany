@@ -1,7 +1,11 @@
-import { useEffect, useState } from 'react';
-import { Disclosure, EditableCombobox, Field, Input, Select, Switch, Textarea } from '../ui';
+import { createContext, useContext, useEffect, useState } from 'react';
+import { Button, Disclosure, Field, Input, Select, Switch, Textarea } from '../ui';
 import type { LibraryData, StoryDetail, StoryOptions } from './story-api';
 import { drawingNames, optionsSummary, paceNames, voiceNames } from './preferences';
+
+import { identity, modelOption, storyImageLimit } from '../../../../backend/src/domain/model-directory';
+
+export const StoryConfiguration = createContext<(() => void) | undefined>(undefined);
 
 interface Props {
   models: LibraryData['models'];
@@ -11,32 +15,28 @@ interface Props {
 
 export function ModelFields({ slot, label, models, options, change }: Props & { slot: 'writer' | 'director' | 'painter'; label: string }) {
   const image = slot === 'painter';
-  const optional = slot !== 'writer';
   const selected = options[slot];
-  const candidates = models.filter(m => !image || m.protocol === 'openai-chat' || m.protocol === 'openai-responses');
-  const missing = !!selected && !candidates.some(m => m.resourceId === selected.resourceId);
-  const names = image ? ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare', 'gpt-image-2'] :
-    candidates.filter(c => c.resourceId === selected?.resourceId).map(c => c.modelName).filter(Boolean);
-  return <div className="story-pair">
-    <Field label={label + '服务'} error={missing ? '未启用或已移除' : undefined}>
-      <Select value={selected?.resourceId ?? ''} onChange={e => {
-        const row = candidates.find(m => m.resourceId === e.target.value);
-        change({ ...options, [slot]: row ? { resourceId: row.resourceId, modelName: image ? names[0] : row.modelName } : null });
-      }}>
-        <option value="" disabled={!optional}>{image ? '不使用生图' : optional ? '与执笔共用' : '请选择'}</option>
-        {missing && <option value={selected.resourceId} disabled>服务不可用</option>}
-        {candidates.map(row => <option value={row.resourceId} key={row.resourceId}>{row.name}</option>)}
-      </Select>
-    </Field>
-    {selected && <Field label={label + '型号'}>
-      <EditableCombobox listLabel={label + '型号建议'} value={selected.modelName} options={names} maxLength={300}
-        onChange={modelName => change({ ...options, [slot]: { ...selected, modelName } })} />
-    </Field>}
-  </div>;
+  const use = image ? 'image' : 'text';
+  const candidates = models.filter(m => m.kind === use && m.enabled);
+  const choice = modelOption(candidates, use, selected);
+  const missing = !!selected && !choice;
+  return <Field label={label + '型号'} error={missing ? '服务停用、连接已变更或型号已移除，请重新选择。' : undefined}
+    hint={choice && image ? (storyImageLimit(choice) ? '最多参考 ' + choice.referenceLimit + ' 张已授权图片' : '仅文生图') : undefined}>
+    <Select truncateLabel value={choice ? String(candidates.indexOf(choice)) : missing ? 'missing' : ''} onChange={e => {
+      const row = e.target.value === '' ? undefined : candidates[Number(e.target.value)];
+      change({ ...options, [slot]: row ? identity(row) : null });
+    }}>
+      <option value="" disabled={slot === 'writer'}>{image ? '不使用生图' : slot === 'director' ? '与执笔共用' : '请选择'}</option>
+      {missing && <option value="missing" disabled>{selected.modelName} · 不可用</option>}
+      {candidates.map((row, i) => <option value={i} key={row.resourceId + '/' + row.modelName}>
+        {row.name} · {row.modelName}</option>)}
+    </Select>
+  </Field>;
 }
 
 export function StorySettings(props: Props & { expanded?: boolean }) {
   const { options: o, models, change } = props;
+  const configure = useContext(StoryConfiguration);
   function patch(next: Partial<StoryOptions>) { change({ ...o, ...next }); }
   function choice<K extends 'pace' | 'background' | 'perspective' | 'drawing'>(key: K, label: string,
     names: Record<StoryOptions[K], string>) {
@@ -48,7 +48,9 @@ export function StorySettings(props: Props & { expanded?: boolean }) {
   }
   const fields = (
     <div className="story-stack story-options">
-      {!models.length && <p role="status">请先在「设置 → 模型」添加并启用文字服务。构想会保留在本机。</p>}
+      {!models.some(m => m.kind === 'text') && <p role="status">请先在「设置 → 模型」添加并启用文字服务。构想会保留在本机。</p>}
+      {configure && <div className="story-row"><Button size="sm" onClick={configure}>前往设置</Button>
+        <small>在「模型服务」管理型号和参考图上限</small></div>}
       <ModelFields {...props} slot="writer" label="执笔" />
       <div className="story-pair">{choice('perspective', '叙述视角', voiceNames)}{choice('pace', '叙事节奏', paceNames)}</div>
       {choice('background', '世界动态', { pause: '暂停远方主线', natural: '自然发展', active: '各方主动行动' })}
@@ -67,6 +69,7 @@ export function StorySettings(props: Props & { expanded?: boolean }) {
       </Disclosure>
       <ModelFields {...props} slot="painter" label="绘影" />
       {o.painter && <>
+        <Switch label="使用指定的画面导演" checked={!!o.useVisualDirector} onCheckedChange={useVisualDirector => patch({ useVisualDirector })} />
         <div className="story-pair">
           {choice('drawing', '自动绘影', drawingNames)}
           <Field label="每卷自动绘影上限" hint="留空不限，填 0 暂停。">
@@ -78,7 +81,7 @@ export function StorySettings(props: Props & { expanded?: boolean }) {
           : o.drawing === 'places' ? '只在首次到达新地点时自动绘制，开卷不另画封面。'
           : '自动出图包含卷首封面，图片在后台生成。'}
           {o.drawing === 'cinema' && '电影全帧会为多个分镜分别生成高精图片，费用较高。'}
-          {o.drawing !== 'manual' && '有自动场景图时，执笔模型在后台为本轮规划一次，文字用量另计。'}
+          {o.drawing !== 'manual' && '自动场景图由画面导演在后台统一规划，未指定或未启用时用执笔模型，另计文字用量。'}
           已发出的自动图片请求计次，手动绘影另计。次数不能保证金额。</p>
       </>}
     </div>

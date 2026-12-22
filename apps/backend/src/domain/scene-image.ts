@@ -159,6 +159,7 @@ export interface SceneImageSnapshotContext {
 }
 
 export interface SceneImagePlannerInput {
+  useVisualDirector?: boolean;
   trigger?: SceneImageTrigger;
   roleId: string;
   windowId: string;

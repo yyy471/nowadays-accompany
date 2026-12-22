@@ -44,6 +44,7 @@ type SceneImagePlannerModelFactory = (
 ) => ModelPort;
 
 interface ModelSceneImagePlannerOptions {
+  visualDirector?: () => ResolvedModelBinding | undefined;
   appRoot: string;
   now?: () => Date;
   timeZone?: string;
@@ -106,7 +107,7 @@ export class ModelSceneImagePlanner implements SceneImagePlannerPort {
     // 维护检查与在途登记同一步完成；改绑后的新目标也会重新检查（283 §12 R02、§13 R01）。
     try {
       claimed = await resolveClaimedModelBinding(
-        () => this.bindings.resolveChat(input.roleId),
+        () => (input.useVisualDirector && this.options.visualDirector?.()) || this.bindings.resolveChat(input.roleId),
         this.options.maintenance,
         (resourceId) =>
           !this.options.claim

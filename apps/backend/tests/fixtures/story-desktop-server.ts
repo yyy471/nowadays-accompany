@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
 import { listen } from "../../src/bootstrap/app.js";
-import { createFixtureWithModel, updateResourceConfigDirect } from "./conversation-fixture.js";
+import { createFixtureWithModel, updateResourceConfigDirect } from "./story-models.js";
 import { projectAnswer } from "./story-fixture.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 

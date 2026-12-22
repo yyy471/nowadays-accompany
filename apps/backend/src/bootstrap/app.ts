@@ -35,6 +35,7 @@ import { isAdminSeat } from "../domain/admin-seat.js";
 import { PiModelProxy, type PiModelProxyOptions } from "../mcp/model-proxy.js";
 import { ModelBindingResolver, withVerifiedRoute } from "../application/resources/model-binding-resolver.js";
 import { createEngineeringToolHost } from "../application/conversation/engineering-tool-host.js";
+import { ModelDirectory } from "../application/resources/model-directory.js";
 import { ModelService } from "../application/resources/model-service.js";
 import { CredentialResolver } from "../application/resources/credential-resolver.js";
 import { ResourceService } from "../application/resources/resource-service.js";
@@ -64,8 +65,7 @@ import {
 import { createHttpServer } from "../http/server.js";
 import type { ApiServices } from "../http/api-services.js";
 import { StoryPainter, type StoryImageGenerator } from "../application/story/painter.js";
-import { generateCloudImage } from "../model/cloud-media.js";
-import { AppError } from "../domain/errors.js";
+import { storyImageGenerator } from "../application/story/image-dispatch.js";
 import { StoryModels } from "../application/story/model-runner.js";
 import { StorySourceLibrary, type StorySources } from "../application/story/research.js";
 import { StoryNarrator } from "../application/story/narrator.js";
@@ -294,6 +294,7 @@ function assembleBackendApp(
     voiceServices,
     mediaMaintenance,
   });
+  const modelDirectory = new ModelDirectory(appStore);
   const imageServices = new ImageServiceService(appStore, {
     outbound: outboundNetwork,
     credentialResolver: credentials,
@@ -662,6 +663,10 @@ function assembleBackendApp(
     planner:
       options.sceneImagePlanner ??
       new ModelSceneImagePlanner(roleAccess, bindings, {
+        visualDirector: () => {
+          const model = modelDirectory.director();
+          return model && bindings.resolveDirector(model.resourceId, model.modelName);
+        },
         appRoot: config.appRoot,
         now,
         credentialResolver: credentials,
@@ -750,8 +755,10 @@ function assembleBackendApp(
   roomBusy=id=>rooms.isRunning(id);
   stopRoomRole=id=>rooms.stopRole(id);
   const storyLibrary = new StoryLibrary(appStore.db, config.dataRoot);
+  modelDirectory.migrate(storyLibrary);
   const storyCalls = new StoryCalls(appStore.db);
   const storyModels = new StoryModels(storyCalls, id => resourceService.claimModelCall(null, id), model => {
+    modelDirectory.require("text", model);
     const binding = bindings.resolveDirector(model.resourceId, model.modelName);
     const { maxInputTokens, maxInputChars, maxOutputTokens } = binding.config;
     return { adapter: modelPortFactory(binding), maxInput: maxInputTokens ?? maxInputChars, maxOutput: maxOutputTokens };
@@ -759,30 +766,12 @@ function assembleBackendApp(
   const sources = options.storySources ?? new StorySourceLibrary(appStore, outboundNetwork,
     id => resourceService.claimModelCall(null, id));
   const storyNarrator = new StoryNarrator(storyLibrary, storyModels, now, sources);
-  const storyPainter = new StoryPainter(storyLibrary, storyCalls, storyModels, options.storyImageGenerator ?? (async task => {
-    const { config: service, resourceId, modelName } = bindings.resolveDirector(task.model.resourceId, task.model.modelName);
-    if (!["openai-responses", "openai-chat"].includes(service.protocol)) {
-      throw new AppError(400, "STORY_IMAGE_PROTOCOL", "绘影需要支持 OpenAI 图片接口的服务。");
-    }
-    const image = await generateCloudImage(service.baseUrl, credentials.boundValue(resourceId, service), {
-      model: modelName, prompt: task.prompt, width: task.width, height: task.height, references: task.references,
-      ...(/^gpt-image-/i.test(modelName) ? { quality: task.quality } : {}),
-      onUsage: ({ inputTokens, outputTokens, imageTokens }) => {
-        // 仅按已知的官方型号公开单价估算，兼容站与未知单价不显示虚构金额。
-        const official = new URL(service.baseUrl).hostname === "api.openai.com" && /^gpt-image-2\.6-(flare|sunburst)$/.test(modelName);
-        const estimate = official && imageTokens !== null ?
-          ((inputTokens - imageTokens) * 5 + imageTokens * 8 + outputTokens * 30) / 1_000_000 : undefined;
-        task.usage(inputTokens, outputTokens, estimate);
-      },
-    }, task.signal, outboundNetwork);
-    return { media: image.mediaType, data: image.data };
-  }), now);
-  const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, storyPainter, () =>
-    appStore.listResources("model").filter(r => r.enabled).map(r => ({
-      resourceId: r.resourceId, name: r.name,
-      protocol: String(r.config.protocol ?? ""), modelName: String(r.config.modelName ?? ""),
-    })), now);
+  const storyPainter = new StoryPainter(storyLibrary, storyCalls, storyModels, options.storyImageGenerator ??
+    storyImageGenerator(modelDirectory, imageServices, mediaMaintenance, bindings, credentials, outboundNetwork), now, modelDirectory);
+  const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, storyPainter,
+    () => modelDirectory.list().models.filter(model => model.enabled), now);
   const services: ApiServices = {
+    modelDirectory,
     stories,
     rooms,
     roles: roleService,

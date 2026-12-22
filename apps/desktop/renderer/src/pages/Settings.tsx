@@ -1,3 +1,4 @@
+import { ModelDirectory } from '../components/config/ModelDirectory';
 import { version as desktopVersion } from '../../../package.json';
 import { describeCapabilities } from '../components/model/model-catalog';
 import { errorText } from '../lib/error-text';
@@ -146,6 +147,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const [selectedResource, setSelectedResource] = useState('');
   const lastCatalogSelection = useRef<Partial<Record<ServiceKind, string>>>({});
   const [visitedResources, setVisitedResources] = useState<string[]>([]);
+  const [directoryOpen, openDirectory] = useState(false);
   const [modelKind, setModelKind] = useState<'model' | 'voice' | 'image'>('model');
   const [voiceServices, setVoiceServices] = useState<VoiceServiceItem[]>([]);
   const [voiceServiceError, setVoiceServiceError] = useState('');
@@ -155,7 +157,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const [logsError, setLogsError] = useState('');
   const [shareNotifications, setShareNotifications] = useState(readShareNotifications);
   const [localAnchor, setLocalAnchor] = useState('appearance');
-  const [returnFromSettings, setReturnFromSettings] = useState<'extensions' | 'conversation' | 'role-config' | null>(null);
+  const [returnFromSettings, setReturnFromSettings] = useState<'extensions' | 'conversation' | 'role-config' | 'story' | null>(null);
   const [roleOrigin, setRoleOrigin] = useState<'conversation' | 'extensions' | null>(null);
   const [editorRequest, setEditorRequest] = useState<EditorRequest | null>(null);
   const serviceSource = useRef<{ source: EditorRequest | 'engineering' | 'embedding'; direct: boolean } | null>(null);
@@ -316,7 +318,10 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       setNewExtension(null);
       setNewVoiceService(false);
       setNewImageService(false);
-      if (workspaceRequest.fromConversation) setReturnFromSettings('conversation');
+      if (workspaceRequest.fromStory) {
+        setReturnFromSettings('story');
+        openDirectory(true);
+      } else if (workspaceRequest.fromConversation) setReturnFromSettings('conversation');
       else if (workspaceRequest.fromExtensions) setReturnFromSettings('extensions');
       if (workspaceRequest.section === 'roles') setStatusTarget(workspaceRequest.roleId ?? '');
       if (workspaceRequest.resourceId) setRequestedService(workspaceRequest.resourceId);
@@ -774,6 +779,11 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
           <strong>{settingsSection === 'local' ? '本机选项' : settingsSection === 'skill' ? '技能目录' : settingsSection === 'mcp' ? '工具目录' : '服务目录'}</strong>
           {catalogKind && !catalogLoading && !catalogError && <span>{indexEntries.length} 项</span>}
         </div>}
+        {settingsSection === 'model' && <>
+          <Button size="sm" onClick={() => afterSheetClose(() => openDirectory(true))}>型号与画面导演</Button>
+          <ModelDirectory open={directoryOpen && settingsActive} close={() => openDirectory(false)}
+            changed={() => setImageServiceVersion(v => v + 1)} />
+        </>}
         {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '对话与通用'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div></div>}
         {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['notifications','来信通知'], ['network','网络代理'], ['memory-embedding','记忆搜索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{(id === 'network' && proxyDraft || id === 'memory-embedding' && embeddingDraft) ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
           : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
@@ -787,9 +797,9 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => {
           if (returnUsage) { changeSection('usage'); return; }
           if (returnFromSettings === 'conversation') { navigationGuard?.current?.('conversation', () => onNavigate('conversation')); return; }
-          if (returnFromSettings === 'extensions') { navigationGuard?.current?.('extensions', () => onNavigate('extensions')); return; }
+          if (returnFromSettings === 'extensions' || returnFromSettings === 'story') { navigationGuard?.current?.('extensions', () => onNavigate('extensions')); return; }
           if (!restoreServiceSource()) { onNavigate('role-config'); focusSectionHeadingSoon(); }
-        })}><Icon name="chev-left" size={14}/>{returnUsage ? '返回用量' : returnFromSettings === 'conversation' ? '返回对话' : returnFromSettings === 'extensions' ? '返回扩展' : returnFromSettings ? '返回角色配置' : '角色配置'}</ControlButton>
+        })}><Icon name="chev-left" size={14}/>{returnUsage ? '返回用量' : returnFromSettings === 'conversation' ? '返回对话' : returnFromSettings === 'story' ? '返回故事' : returnFromSettings === 'extensions' ? '返回扩展' : returnFromSettings ? '返回角色配置' : '角色配置'}</ControlButton>
       </>}</header>
         <div className="config-leaf-body" ref={contentRef}>
           {roleListError && <p role="alert" className="config-delete-notice">角色列表同步失败：{roleListError} <button type="button" disabled={retryingRoles} aria-busy={retryingRoles} onClick={onRetryRoles}>重试读取角色列表</button></p>}

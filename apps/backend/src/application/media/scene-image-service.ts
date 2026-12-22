@@ -811,6 +811,7 @@ export class SceneImageService {
                 trigger: task.trigger,
                 executionId: task.executionId,
                 content: prepared.content,
+                useVisualDirector: prepared.config?.settings?.useVisualDirector ?? false,
                 segments,
                 outfit: outfitInput,
                 segmentOutfits: [...prepared.earlierOutfits.values()].map(item => ({

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { directoryEdit } from "../domain/model-directory.js";
 import type { Router } from "./router.js";
 import type { ApiServices } from "./api-services.js";
 import { readJsonBody, readMultipartForm } from "./body.js";
@@ -28,12 +29,20 @@ function compactDraft(
 
 export function registerImageServiceRoutes(
   router: Router,
-  services: Pick<ApiServices, "imageServices" | "mediaMaintenance" | "sceneImageSettings">,
+  services: Pick<ApiServices, "modelDirectory" | "imageServices" | "mediaMaintenance" | "sceneImageSettings">,
 ): void {
-  router.add("GET", "/v1/image-services", (): RouteResponse => ({
-    status: 200,
-    body: { items: services.imageServices.list() },
+  router.add("GET", "/v1/model-directory", () => ({ status: 200, body: services.modelDirectory.list() }));
+  router.add("POST", "/v1/model-directory", async ({ request }) => ({
+    status: 200, body: services.modelDirectory.update(parseBody(directoryEdit, await readJsonBody(request, 16 * 1024))),
   }));
+  router.add("GET", "/v1/image-services", (): RouteResponse => {
+    const images = services.modelDirectory.list().models.filter(m => m.kind === "image");
+    return { status: 200, body: { items: services.imageServices.list().map(service => ({
+      ...service,
+      choices: images.filter(m => m.resourceId === service.serviceId)
+        .map(({ modelName, referenceLimit }) => ({ modelName, referenceLimit })),
+    })) } };
+  });
 
   router.add("GET", "/v1/image-services/:serviceId/workflows", async ({ params }) => {
     const id = params.serviceId ?? "";

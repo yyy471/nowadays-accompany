@@ -142,7 +142,13 @@ test('历史插图能回看，未读分镜、已失效形象、其他卷和定�
 
 test('新作默认单模型，未主动选用服务时不向独立导演或绘影发请求', () => {
   assert.equal(validOptions(newProject([]).options), false);
-  const { options } = newProject([{ name: '模型', protocol: 'test', resourceId: 'r', modelName: 'offline' }]);
+  const common = { name: '模型', protocol: 'test', resourceId: 'r', endpoint: 'a'.repeat(32),
+    origin: 'default', referenceLimit: 0, enabled: true } as const;
+  const { options } = newProject([{ ...common, kind: 'image', modelName: 'offline-image' },
+    { ...common, kind: 'text', enabled: false, modelName: 'disabled' },
+    { ...common, kind: 'text', modelName: 'offline' }]);
+  assert.equal(options.writer?.modelName, 'offline');
+  assert.equal(validOptions(options, [{ ...common, kind: 'text', modelName: 'offline', endpoint: 'b'.repeat(32) }]), false);
   assert.equal(validOptions(options), true);
   assert.equal(options.painter, null);
   assert.equal(options.director, null);

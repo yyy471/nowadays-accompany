@@ -52,7 +52,7 @@ export type RoleDirty = { look?: boolean; profile: boolean; models: boolean; voi
 export type RoleEditorState = { dirty: RoleDirty; busy: boolean; profileCount: number; discardProfile: () => void; discard: () => void };
 export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models' | 'presets' | 'look'; roleId: string; fromConversation?: boolean; fromExtensions?: boolean; editor?: CapabilityTarget; scene?: boolean }
   | { kind: 'section'; section: 'ext'; roleId: string; resourceId?: string }
-  | { kind: 'settings'; section: SettingsSection; roleId?: string; resourceId?: string; fromConversation?: boolean; fromExtensions?: boolean; modelKind?: 'model' | 'voice' | 'image' };
+  | { kind: 'settings'; section: SettingsSection; roleId?: string; resourceId?: string; fromConversation?: boolean; fromExtensions?: boolean; fromStory?: boolean; modelKind?: 'model' | 'voice' | 'image' };
 export type ConfigNavigationGuard = (next: string, proceed: () => void) => void;
 
 export function useModelAddress(initial: string, initialRouting?: unknown) {

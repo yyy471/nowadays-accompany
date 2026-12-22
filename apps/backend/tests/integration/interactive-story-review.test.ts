@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFixtureWithModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel } from "../fixtures/story-models.js";
 import { demoProject, projectAnswer } from "../fixtures/story-fixture.js";
 import { api, errorCode, start } from "../fixtures/fixture-http.js";
 import type { ModelEvent } from "../../src/domain/model.js";

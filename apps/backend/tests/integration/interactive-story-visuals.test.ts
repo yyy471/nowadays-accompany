@@ -5,7 +5,7 @@ import sharp from "sharp";
 import { chooseVisuals, referenceInstructions, type VisualInfo } from "../../src/domain/visual-library.js";
 import { worldbooksSchema, parseImportedWorldbook } from "../../src/domain/worldbook.js";
 import { validateWorldbookImages } from "../../src/infra/worldbook-images.js";
-import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, ScriptedChatModel } from "../fixtures/story-models.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 
 async function png(background: string) {

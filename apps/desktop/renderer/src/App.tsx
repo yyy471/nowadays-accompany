@@ -1,3 +1,4 @@
+import { Activity } from 'react';
 import { errorText } from './lib/error-text';
 import { displayOutfit, roleFaceImage } from './components/role-face-image';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -123,6 +124,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     cancelPageSwap();
     if (next === page) return;
     const apply = () => {
+      if (next !== 'extensions' && next !== 'settings') showStories(false);
       if (next === 'extensions') deskPosition.current = { view: 'catalog' };
       // 临时离开去补配置时，保留原来的消息与来源页。
       if (!['settings', 'role-config', 'conversation'].includes(next)) setDeskBookmark(undefined);
@@ -710,10 +712,16 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       onCancel={pickingRole ? cancelRoleEntry : undefined}
     />;
   }
-  if (storyMode && page === 'extensions') return <Suspense fallback={<p role="status">正在打开书架…</p>}>
-    <Stories night={preset === 'nightwave'} exit={() => showStories(false)} />
-  </Suspense>;
-  return <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>
+  const readingStory = storyMode && page === 'extensions';
+  return <>
+    {storyMode && <Activity mode={readingStory ? 'visible' : 'hidden'}>
+      <Suspense fallback={<p role="status">正在打开书架…</p>}>
+        <Stories night={preset === 'nightwave'} exit={() => showStories(false)}
+          configure={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model',
+            modelKind: 'model', fromExtensions: true, fromStory: true }))}/>
+      </Suspense>
+    </Activity>}
+    {!readingStory && <div className="studio-shell" data-ui-palette="xiacheng" data-ui-preset={preset} data-page={page} data-dialogue-dock-hidden={dockHidden || undefined}>
     <UiThemeScope theme="xiacheng" className="studio-header-scope"><header className="studio-header">
       <StudioBrand showBack={dockHidden} onHome={() => navigate('home')}/>
       <ThemeSwitcher/>
@@ -773,5 +781,6 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       </div>
       <PageDock page={page} onNavigate={next => navigate(next, () => { if (next === 'roles') setRolesVisit(value => value + 1); })}/>{page === 'role-config' || page === 'settings' ? <div ref={setConfigFooterRight} id="config-footer-right" className="config-footer-right"/> : page === 'feed' || window.nowadaysDesk?.isPackaged ? <span/> : <span className="studio-edition">开发版</span>}
     </footer></UiThemeScope>}
-  </div>;
+  </div>}
+  </>;
 }

@@ -51,6 +51,7 @@ export interface ApiServices {
   voice: VoiceService;
   voiceServices: GlobalVoiceService;
   sceneImages: SceneImageService;
+  modelDirectory: import("../application/resources/model-directory.js").ModelDirectory;
   imageServices: ImageServiceService;
   sceneImageSettings: SceneImageSettingsService;
   activity: RoleActivityService;

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { setImmediate as tick } from "node:timers/promises";
-import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/story-models.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 import type { PaintTask } from "../../src/application/story/painter.js";
 import type { PaintInput, StoryOptions } from "../../src/domain/story.js";
@@ -48,7 +48,7 @@ function setup(t: TestContext, options: Partial<StoryOptions> = {}, draw?: (task
   }
   const advance = () => stories.turn(id, { requestId: randomUUID(), kind: "continue", text: "", revision: detail().revision },
     () => {}, new AbortController().signal);
-  return { id, opened, images, stories, done, paint, advance, detail };
+  return { id, opened, images, stories, done, paint, advance, detail, directory: fixture.app.services.modelDirectory };
 }
 
 test("开篇封面与电影分镜不阻塞正文，自动限额覆盖排队、手动画面单独计量", async t => {
@@ -377,4 +377,18 @@ test("空镜和画面规划共享画法。换卷不重设，模型切换不清�
   const changed = stories.edit(id, story.revision, { kind: "settings", options: { ...story.options, painter: null } });
   const next = stories.edit(id, changed.revision, { kind: "volume", title: "下一站", chronicle: "已收好钥匙", outline: "继续旅程" });
   assert.equal(next.options.artStyle?.preset, "cel");
+});
+
+test("仅画面规划使用选定型号。全局未指定、停用或本部关闭时直接用执笔", async t => {
+  for (const useVisualDirector of [true, false]) {
+    for (const assigned of [true, false]) {
+      const writer = new ScriptedChatModel([[...answer(handoff)], [...answer(composition)]]);
+      const { advance, done, directory } = setup(t, { drawing: "places", useVisualDirector }, undefined, writer);
+      const { resourceId, endpoint } = directory.list().services[0]!;
+      if (assigned) directory.update({ action: "director", model: { resourceId, endpoint, modelName: "offline-director" } });
+      await advance();
+      await done();
+      assert.deepEqual(writer.requests.map(req => req.modelName), ["offline", useVisualDirector && assigned ? "offline-director" : "offline"]);
+    }
+  }
 });

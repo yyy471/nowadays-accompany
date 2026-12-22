@@ -13,6 +13,7 @@ export interface ImageSettingsView {
   serviceId: string;
   modelType: "text2img" | "img2img";
   autoGenerateEnabled: boolean;
+  useVisualDirector?: boolean;
   autoCooldownMinutes: number;
   modelPath: string;
   basePrompt: string;
@@ -89,6 +90,7 @@ export function createImageForm(settings: ImageSettingsView | null | undefined, 
     serviceId: source.serviceId ?? "",
     modelType: source.modelType ?? "text2img",
     autoGenerateEnabled: source.autoGenerateEnabled ?? false,
+    ...(source.useVisualDirector && { useVisualDirector: true }),
     autoCooldownMinutes: source.autoCooldownMinutes ?? 30,
     modelPath: source.modelPath ?? "",
     basePrompt: source.basePrompt ?? "",
@@ -119,6 +121,7 @@ export function toImagePayload(form: ImageForm): ImageSettingsView {
     serviceId: form.serviceId,
     modelType: form.modelType,
     autoGenerateEnabled: form.autoGenerateEnabled,
+    ...(form.useVisualDirector !== undefined && { useVisualDirector: form.useVisualDirector }),
     autoCooldownMinutes: form.autoCooldownMinutes,
     modelPath: String(form.modelPath ?? "").trim() || (form.workflows ? "moss_image_sft_int8_convrot.safetensors" : ""),
     basePrompt: String(form.basePrompt ?? "").trim(),

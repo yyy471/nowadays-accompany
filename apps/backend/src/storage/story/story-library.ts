@@ -50,6 +50,23 @@ export class StoryLibrary {
       .all() as DirectoryEntry[];
     return rows.map(row => ({ ...JSON.parse(row.card_json), needsRepair: row.phase === "needsRepair" }));
   }
+  *existingBindings(): Iterable<StoryOptions> {
+    const project = this.project();
+    if (project.draft) yield project.draft.options;
+    for (const card of this.list()) {
+      if (card.needsRepair) continue;
+      const opened = this.opened.has(card.id);
+      try { yield this.get(card.id).read().manuscript.head.options; }
+      catch { /* 故障隔离，允许其余故事继续升级。 */ }
+      finally {
+        if (!opened) {
+          this.opened.get(card.id)?.close();
+          this.opened.delete(card.id);
+        }
+      }
+    }
+  }
+
   project(): Project {
     const row = this.db.prepare("SELECT revision,draft_json FROM story_project WHERE singleton=1")
       .get() as { revision: number; draft_json: string | null };

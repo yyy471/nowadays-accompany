@@ -1,6 +1,6 @@
 import { MediaServiceStart } from '../config/MediaSheet';
 import { WorkflowPicker } from './WorkflowPicker';
-import { Button, Field, Input, Select } from '../../ui';
+import { Button, Field, Input, Select, Switch } from '../../ui';
 import type { ImageForm } from '../../image-config';
 import { T25, T33, T34 } from '../config/config-texts';
 import type { ProbeNotice } from '../model/model-picker';
@@ -11,6 +11,7 @@ export interface ServiceItem {
   name: string;
   enabled: boolean;
   updatedAt?: string;
+  choices?: Array<{ modelName: string; referenceLimit: number }>;
   config: {
     protocol?: 'comfyui' | 'openai-images';
     baseUrl: string;
@@ -69,9 +70,11 @@ export function ImageServiceSection({
   onTestModel,
   probeDisabled,
 }: Props) {
+  const saved = selectedService?.choices;
+  const capacity = saved?.find(row => row.modelName === form.modelPath)?.referenceLimit ?? 0;
   if (!hasAvailableService) return <MediaServiceStart kind="生图" services={services} missing={missingSelectedService} onOpen={onOpenImageSettings}/>;
   return <>
-    <Field label="生图服务" hint={selectedService?.config.protocol === "openai-images" ? "云端服务支持文生图，请确认服务与型号。" : "选择服务后可读取工作流或使用内置模板。"} error={fieldError('serviceId')}>
+    <Field label="生图服务" hint={selectedService?.config.protocol === "openai-images" ? "在模型服务的「型号与画面导演」中管理候选。" : "选择服务后可读取工作流或使用内置模板。"} error={fieldError('serviceId')}>
       <div className="nd-image-service-row">
         <Select truncateLabel value={form.serviceId} disabled={busy} onChange={event => onSelectService(event.target.value)}>
           {services.length === 0 && <option value="">还没有生图服务</option>}
@@ -93,6 +96,8 @@ export function ImageServiceSection({
       {disabledSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">{T33.selectedNote}</p>}
     </Field>
 
+    <Switch label="使用指定的画面导演" disabled={busy} checked={!!form.useVisualDirector}
+      onCheckedChange={value => onPatch({ useVisualDirector: value })}/>
     {selectedService?.enabled && selectedService.config.protocol !== 'openai-images' && <>
     <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => onPatch({ modelType: e.target.value as ImageForm['modelType'] })}>
       <option value="text2img">文生图</option><option value="img2img">图生图</option>
@@ -114,10 +119,11 @@ export function ImageServiceSection({
       workflowOnly={!!form.workflows && !Object.values(form.workflows).some(slot => slot?.mapping.modelPath)}
       label={selectedService?.config.protocol === "openai-images" ? "云端生图型号" : "模型名称或目录"}
       testAnnouncedExternally
-      hint={selectedService?.config.protocol === "openai-images" ? "仅发送画面描述与尺寸，不上传参考图。请选择支持的尺寸。" : "仅内置模板、旧版配置或显式映射时使用。"}
+      hint={capacity ? '最多参考 ' + capacity + ' 张已授权图片，工作流可能进一步限制。' : '仅文生图。可在「型号与画面导演」中更改。'}
       value={form.modelPath}
       onChange={value => onPatch({ modelPath: value })}
-      models={models}
+      savedOnly={!!saved}
+      models={saved ? saved.map(row => row.modelName) : models}
       listBusy={listBusy}
       testBusy={testBusy}
       notice={notice}

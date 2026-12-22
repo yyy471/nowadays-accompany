@@ -98,7 +98,7 @@ export function StoryStudio({ library, back, start }: Props) {
   const writing = useRef(Promise.resolve());
   const request = useRef<AbortController | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const modelReady = validOptions(draft.options) && library.models.some(m => m.resourceId === draft.options.writer?.resourceId);
+  const modelReady = validOptions(draft.options, library.models);
   const plan = candidate ?? draft.plan;
   const updatePlan = (patches: Partial<StoryPlan>) => {
     if (candidate) propose({ ...candidate, ...patches });

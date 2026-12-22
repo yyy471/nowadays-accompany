@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { setImmediate as tick } from "node:timers/promises";
 import sharp from "sharp";
-import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/story-models.js";
 import { start, api, errorCode } from "../fixtures/fixture-http.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 import type { PaintTask } from "../../src/application/story/painter.js";
@@ -33,7 +33,7 @@ async function setup(t: TestContext, delay?: (task: PaintTask) => Promise<void>)
     assert.equal(service.detail(id).painting, 0);
     return images.at(-1)!;
   }
-  return { service, saved, draft, painter, images, base, signal, data, paint };
+  return { service, saved, draft, painter, images, base, signal, data, paint, directory: f.app.services.modelDirectory };
 }
 
 test("试画只计一次手动请求，开演复用首卷封面与独立代表图，不把草稿样图交给下一部", async t => {
@@ -136,4 +136,17 @@ test("未启用绘影与失效版本不送试画。失败保留上一张，放�
   assert.equal(images.length, 2);
   assert.throws(() => service.studioImage(trial.draft!.proof!.asset), { code: "STORY_SAMPLE_MISSING" });
   assert.equal(service.list().project.proofCosts, undefined);
+});
+
+test("全局调回仅文生图，旧授权不再随试画或正式请求外发，型号名称不能反转选择", async t => {
+  const { service, saved, painter, directory, images, data, signal, paint } = await setup(t);
+  const bound = await service.reference(saved.revision, data);
+  const model = { ...painter, endpoint: directory.list().services[0]!.endpoint };
+  directory.update({ action: "save", model, kind: "image", referenceLimit: 0 });
+  const proof = await service.proof(bound.revision, randomUUID(), signal);
+  assert.equal(images[0]!.references.length, 0);
+  const story = service.publish(proof.revision);
+  const scene = await paint(story.id);
+  assert.equal(scene.references.length, 0);
+  assert.doesNotMatch(scene.prompt, /画风参考图/);
 });

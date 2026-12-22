@@ -1,3 +1,4 @@
+import { StoryConfiguration } from './StorySettings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, UiThemeScope, useMotionPolicy } from '../ui';
 import { errorText } from '../lib/error-text';
@@ -40,7 +41,7 @@ function Performance({ initial, models, prefs, settings, back, newStory }: Perfo
     change={change} opening={opening} begin={begin} session={reading} models={models} />;
 }
 
-export default function Stories({ night, exit }: { night: boolean; exit: () => void }) {
+export default function Stories({ night, exit, configure }: { night: boolean; exit: () => void; configure?: () => void }) {
   const [library, setLibrary] = useState<LibraryData>();
   const [creation, create] = useState(false);
   const [current, select] = useState<{ story: StoryDetail; fresh: boolean }>();
@@ -83,7 +84,7 @@ export default function Stories({ night, exit }: { night: boolean; exit: () => v
     setLibrary(undefined);
     refresh();
   }
-  return <UiThemeScope theme="xiacheng" preset={prefs.night ? 'nightwave' : 'daylight'}
+  return <StoryConfiguration.Provider value={configure}><UiThemeScope theme="xiacheng" preset={prefs.night ? 'nightwave' : 'daylight'}
     motion={reduced ? 'reduced' : 'full'} className="story-app">
     {!library ? <main className="story-stage story-wait" aria-busy={!problem}>
       <p role="status">{problem || '正在打开书架…'}</p>
@@ -119,5 +120,5 @@ export default function Stories({ night, exit }: { night: boolean; exit: () => v
           <Button size="sm" variant="ghost" onClick={refresh}>刷新</Button>
         </div>}
       </>}
-  </UiThemeScope>;
+  </UiThemeScope></StoryConfiguration.Provider>;
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { allowsStyleImage } from "../../domain/illustration-style.js";
+import { modelOption } from "../../domain/model-directory.js";
 import { decodeIllustrationSample } from "../../infra/illustration-sample.js";
 import type { VisualEdit } from "../../domain/visual-library.js";
 import { readVisual, updateVisuals, type VisualSample } from "./visuals.js";
@@ -98,7 +99,7 @@ export class StoryService {
   async reference(revision: number, data: string) {
     const project = this.library.project();
     if (revision !== project.revision || !project.draft) throw revisionConflict();
-    if (!allowsStyleImage(project.draft.options.painter)) throw referenceUnavailable();
+    if (!allowsStyleImage(modelOption(this.models(), "image", project.draft.options.painter))) throw referenceUnavailable();
     const image = await decodeIllustrationSample(data);
     if (this.painter.proving) throw busy();
     return this.withProofCosts(this.library.saveSample(revision, project.draft, "reference", image));
@@ -215,11 +216,12 @@ export class StoryService {
           const before = head.options.artReference?.asset;
           const options = edit.options;
           if (sample) {
-            if (!options.painter || !allowsStyleImage(options.painter)) throw referenceUnavailable();
+            if (!options.painter || !allowsStyleImage(modelOption(this.models(), "image", options.painter))) throw referenceUnavailable();
             const asset = randomUUID();
             store.setStyleImage(asset, sample);
             options.artReference = { asset, painter: options.painter };
           } else if (options.artReference && options.artReference.asset !== before) {
+            if (!allowsStyleImage(modelOption(this.models(), "image", options.painter))) throw referenceUnavailable();
             // 画册中已读的有效图才可手选。保存副本，原图重绘不改变用户指定的样本。
             const source = store.artwork().find(a => a.id === options.artReference!.asset);
             const position = store.turn(edition.progress.turnId);

@@ -1,15 +1,19 @@
+import { identity, modelOption } from '../../../../backend/src/domain/model-directory';
 import type { LibraryData, StoryOptions, StoryProject } from './story-api';
 
 export function newProject(models: LibraryData['models']): StoryProject {
-  const first = models.find(m => m.modelName.trim());
+  const first = models.find(m => m.kind === 'text' && m.enabled && m.modelName.trim());
   return { idea: '', plan: null, options: {
-    writer: first ? { resourceId: first.resourceId, modelName: first.modelName } : null,
+    writer: first ? identity(first) : null,
     director: null, fallback: true, painter: null, drawing: 'keyframes', imageLimit: null,
     pace: 'balanced', background: 'natural', perspective: 'first', style: '',
   } };
 }
 
-export function validOptions(options: StoryOptions) {
+export function validOptions(options: StoryOptions, models?: LibraryData['models']) {
+  if (models) return !!modelOption(models, 'text', options.writer) &&
+    (!options.director || !!modelOption(models, 'text', options.director)) &&
+    (!options.painter || !!modelOption(models, 'image', options.painter));
   return !!options.writer?.modelName.trim() && [options.director, options.painter].every(model => !model || model.modelName.trim());
 }
 export const drawingNames = { manual: '全手动', places: '仅新地点', keyframes: '自动关键帧', cinema: '电影全帧沉浸' };

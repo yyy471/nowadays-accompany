@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import test from "node:test";
-import { createFixtureWithModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel } from "../fixtures/story-models.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 import type { ModelEvent } from "../../src/domain/model.js";
 import { originalWork } from "../../src/domain/story-research.js";

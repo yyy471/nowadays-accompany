@@ -1,11 +1,12 @@
 import { useMemo, type ReactNode } from 'react';
-import { Button, EditableCombobox, Field } from '../../ui';
+import { Button, EditableCombobox, Field, Select } from '../../ui';
 import { ProbeFeedback } from '../config/ProbeFeedback';
 import { filterModelNames, visibleProbeNotice, type ProbeNotice } from '../model/model-picker';
 
 export interface ImageModelPickerProps {
   value: string;
   settings?: boolean;
+  savedOnly?: boolean;
   workflowOnly?: boolean;
   testAnnouncedExternally?: boolean;
   onChange: (value: string) => void;
@@ -31,6 +32,7 @@ export interface ImageModelPickerProps {
 export function ImageModelPicker({
   value,
   settings = false,
+  savedOnly = false,
   workflowOnly = false,
   testAnnouncedExternally = false,
   onChange,
@@ -43,7 +45,7 @@ export function ImageModelPicker({
   disabled = false,
   probeDisabled = false,
   label = '默认生图模型',
-  hint = '可以从列表选择或手动输入，也可以留到角色配置时再选。',
+  hint = '可以选择或手动输入，其他型号可在「型号与画面导演」中保存。',
   placeholder = 'moss_image_sft_int8_convrot.safetensors',
   error,
 }: ImageModelPickerProps) {
@@ -54,7 +56,13 @@ export function ImageModelPicker({
 
   return (
     <Field label={workflowOnly ? '工作流检查' : label} hint={settings || workflowOnly ? undefined : hint} error={error}>
-      {!workflowOnly && <EditableCombobox
+      {!workflowOnly && savedOnly && <Select aria-label={label} value={value} disabled={disabled} truncateLabel
+        onChange={e => onChange(e.target.value)}>
+        <option value="" disabled>请选择已保存的型号</option>
+        {value && !models.includes(value) && <option value={value} disabled>{value} · 旧配置</option>}
+        {models.map(name => <option key={name} value={name}>{name}</option>)}
+      </Select>}
+      {!workflowOnly && !savedOnly && <EditableCombobox
         className="nd-model-picker"
         value={value}
         onChange={onChange}
@@ -66,7 +74,7 @@ export function ImageModelPicker({
         placeholder={placeholder}
       />}
       <div className="config-actions">
-        {!workflowOnly && <Button size="sm" disabled={disabled || probeDisabled || listBusy || (settings && testBusy)} onClick={onRefresh}>
+        {!workflowOnly && !savedOnly && <Button size="sm" disabled={disabled || probeDisabled || listBusy || (settings && testBusy)} onClick={onRefresh}>
           {listBusy ? '正在读取…' : '读取模型列表'}
         </Button>}
         <Button size="sm" busy={testBusy} disabled={disabled || probeDisabled || (settings && listBusy)} onClick={onTest}>

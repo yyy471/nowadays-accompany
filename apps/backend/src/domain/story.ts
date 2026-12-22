@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelIdentity, type ModelChoice } from "./model-directory.js";
 import { visualCatalog, visualEdit, type StoryVisual } from "./visual-library.js";
 import { illustrationPresets } from "./illustration-style.js";
 
@@ -8,7 +9,7 @@ const detail = z.string().trim().max(3000).default("");
 const short = z.string().trim().max(360).default("");
 export const storyId = z.uuid();
 export const revision = z.int().min(0);
-const model = z.object({ resourceId: name, modelName: z.string().trim().min(1).max(300) }).strict();
+const model = modelIdentity;
 export type StoryModel = z.infer<typeof model>;
 export const artStyle = z.object({
   preset: z.enum(illustrationPresets),
@@ -21,6 +22,7 @@ export const storyOptions = z.object({
   director: model.nullable().default(null),
   fallback: z.boolean().default(true),
   painter: model.nullable().default(null),
+  useVisualDirector: z.boolean().optional(),
   drawing: z.enum(["manual", "places", "keyframes", "cinema"]).default("keyframes"),
   imageLimit: z.int().min(0).max(10000).nullable().default(null),
   pace: z.enum(["linger", "balanced", "brisk"]).default("balanced"),
@@ -187,7 +189,7 @@ export interface LibraryData {
   books: StoryCard[];
   project: { revision: number; draft: StoryProject | null; proofCosts?: StoryCosts };
   searches?: Array<{ resourceId: string; name: string }>;
-  models: Array<{ name: string; resourceId: string; modelName: string; protocol: string }>;
+  models: ModelChoice[];
 }
 export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "proof" | "scene" | "portrait" | "cover";
 export interface StoryCosts {

@@ -30,16 +30,16 @@ export function sameBrush(a?: IllustrationStyle, b?: IllustrationStyle) {
 }
 
 /** 只允许向明确选择的同一服务和型号附送。切换后需要重新授权。 */
-export function allowsStyleImage(model?: { modelName: string } | null) {
-  return !!model && /^gpt-image-/i.test(model.modelName);
+export function allowsStyleImage(model?: { referenceLimit: number; protocol: string } | null) {
+  return !!model && model.protocol !== "comfyui" && model.referenceLimit > 0;
 }
 
 export function activeStyleImage(options: {
-  painter: { resourceId: string; modelName: string } | null;
-  artReference?: { asset: string; painter: { resourceId: string; modelName: string } } | undefined;
+  painter: { resourceId: string; modelName: string; endpoint?: string | undefined } | null;
+  artReference?: { asset: string; painter: { resourceId: string; modelName: string; endpoint?: string | undefined } } | undefined;
 }) {
   const { painter, artReference } = options;
-  return painter && artReference && allowsStyleImage(painter) &&
+  return painter && artReference && painter.endpoint === artReference.painter.endpoint &&
     painter.resourceId === artReference.painter.resourceId && painter.modelName === artReference.painter.modelName
     ? artReference.asset : undefined;
 }

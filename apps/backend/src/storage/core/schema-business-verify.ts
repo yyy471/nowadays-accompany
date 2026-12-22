@@ -246,6 +246,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
       "model_path",
       "base_prompt",
       "art_style_json",
+      "use_visual_director",
       "negative_prompt",
       "outfit_prompts_json",
       "width",

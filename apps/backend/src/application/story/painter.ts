@@ -1,9 +1,10 @@
+import { storyImageLimit } from "../../domain/model-directory.js";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
 import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
 import { stageTimeline } from "../../domain/story-stage.js";
-import { activeStyleImage, allowsStyleImage } from "../../domain/illustration-style.js";
+import { activeStyleImage } from "../../domain/illustration-style.js";
 import { currentVolume, firstEdition } from "../../domain/story-state.js";
 import { automaticShots, departureScene, dimensions, imageBrief } from "../../domain/story-art.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -56,6 +57,7 @@ export class StoryPainter {
   constructor(
     private readonly library: StoryLibrary, private readonly calls: StoryCalls,
     private readonly models: StoryModels, private readonly generate: StoryImageGenerator, private readonly now: () => Date,
+    private readonly directory: import("../resources/model-directory.js").ModelDirectory,
   ) {}
 
   get proving() { return !!this.trial; }
@@ -73,7 +75,7 @@ export class StoryPainter {
     const cancel = new AbortController();
     const { turn, edition } = firstEdition("proof", requestId, this.now().toISOString(), draft.plan, options);
     const input: PaintInput = { kind: "cover", turnId: turn.id, frame: 0, direction: "", name: "", revision, requestId };
-    const sample = activeStyleImage(options);
+    const sample = storyImageLimit(this.directory.require("image", options.painter)) > 0 && activeStyleImage(options);
     const prompt = imageBrief(edition.manuscript.head, turn, input, []) +
       "\n使用当前开篇场所和主角形象，选取能成为首卷封面的构图。" + (sample ? styleInstruction(1) : "");
     const task = this.render({ owner: "proof", volume: 0, model: options.painter, purpose: "proof", automatic: false,
@@ -248,7 +250,7 @@ export class StoryPainter {
       ? { kind: "environment" } : batch && !batch.event && book.options.drawing === "keyframes"
         ? { kind: "tableau" } : { kind: "moment", through: input.frame }, composition: "" };
     if (!batch) return fallback;
-    const model = book.options.writer;
+    const model = (book.options.useVisualDirector && this.directory.director()) || book.options.writer;
     if (!batch.plans && model) {
       // 同一部书串行消费，首个获准发出的镜头负责规划。格式异常时保留已定分镜，不二次请求。
       batch.plans = new Map();
@@ -286,19 +288,20 @@ export class StoryPainter {
       // 明确的空名单代表无人需要定妆参考。只有缺少标注时才按当时的在场名单回退。
       shot.display.subjects = shot.display.subjects.filter(name => turn.people.includes(name));
     }
-    const refs = shot?.display.kind !== "environment" && allowsStyleImage(model) ? store.artwork().filter(a => {
+    const limit = storyImageLimit(this.directory.require("image", model));
+    const refs = shot?.display.kind !== "environment" && limit > 0 ? store.artwork().filter(a => {
       if (a.kind !== "portrait" || book.retired?.includes(a.id)) return false;
       const seq = store.turn(a.turnId)?.sequence;
       if (!seq || seq > turn.sequence || seq < book.validFrom) return false;
       if (input.kind === "portrait") return input.base ? input.base === a.id : a.selected && a.name === input.name;
       return a.selected && (shot?.display.subjects ?? turn.people).includes(a.name);
-    }).slice(-2) : [];
+    }).slice(-limit) : [];
     let prompt = imageBrief(book, turn, input, refs, store.turns(turn.volume, 6), shot);
     const references = refs.map(a => store.image(a.id)!).filter(Boolean);
     // 优先为出镜人物保留定妆名额。仅在明确授权的模型和当前作品内取样，纯背景不带人像。
     const selected = activeStyleImage({ ...book.options, painter: model });
     const current = store.read().manuscript.head;
-    if (selected && selected === activeStyleImage(current.options) && references.length < 2 &&
+    if (selected && selected === activeStyleImage(current.options) && references.length < limit &&
         shot?.display.kind !== "environment" && (current.validFrom === book.validFrom)) {
       const sample = store.image(selected);
       if (sample) prompt += styleInstruction(references.push(sample));
@@ -319,7 +322,10 @@ export class StoryPainter {
   private render(context: Parameters<StoryModels["run"]>[0], prompt: string, references: StoryImage[],
     high: boolean, signal: AbortSignal) {
     const model = context.model;
-    const size = dimensions(model.modelName, context.purpose === "portrait", high);
+    const local = this.directory.require("image", model).protocol === "comfyui";
+    const portrait = context.purpose === "portrait";
+    const size = local ? { width: portrait ? 720 : 1280, height: portrait ? 1280 : 720 } :
+      dimensions(model.modelName, portrait, high);
     return this.models.run(context, async report => {
       const image = await this.generate({ model, prompt, signal, references, ...size, quality: high ? "high" : "medium",
         usage(inputTokens, outputTokens, estimate) {

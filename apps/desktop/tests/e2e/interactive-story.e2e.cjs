@@ -70,7 +70,18 @@ async function run() {
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '关闭创作资料');
       await click('创作设置');
-      await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔服务')", '创作设置');
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔型号')", '创作设置');
+      await click('前往设置');
+      await wait("document.querySelector('.model-directory-dialog')?.innerText.includes('offline-chat')", '从故事管理已保存的型号');
+      const director = "document.querySelector('.model-directory-dialog select')";
+      await click('指定画面导演', director);
+      await press('ArrowDown', 40);
+      await press('Enter', 13);
+      await wait(`(${director})?.value==='0'`, '画面导演已指定');
+      await click('完成');
+      await click('返回故事');
+      await wait("!document.querySelector('.studio-shell') && document.querySelector('[role=dialog]')?.getClientRects().length && document.activeElement?.closest('[role=dialog]')?.innerText.includes('执笔型号')", '返回原面板和键盘焦点')
+        .catch(async error => { console.error('返回状态', await ev("[document.body.innerText.slice(-210),document.activeElement?.outerHTML.slice(0,90),document.querySelectorAll('[role=dialog]').length]")); throw error; });
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起创作设置');
       await click('给我几个灵感');

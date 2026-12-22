@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFixtureWithModel, deferred } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, deferred } from "../fixtures/story-models.js";
 import { demoProject, projectAnswer } from "../fixtures/story-fixture.js";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 

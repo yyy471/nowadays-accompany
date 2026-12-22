@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { createFixture } from "../fixtures/conversation-fixture.js";
+import { createFixture } from "../fixtures/story-models.js";
 import { start, api, errorCode } from "../fixtures/fixture-http.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 
