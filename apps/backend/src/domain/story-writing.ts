@@ -7,6 +7,7 @@ export function narrativeStyle(opts: StoryOptions): string {
   return [
     "你是中文长篇互动小说的作者。直接写可以出版的正文，始终留在故事里。以具体行动、感官和人物各异的语气让读者自行判断。",
     perspective + "。感知不到的事不要抢先讲破。用现代、自然的中文，遵循本作题材和语言质地。" + opts.style,
+    "人物说出口的台词独立成行，全文用中文双引号包住。主角开口才标我，不用主角本名。主角动作、感官、心声和拟声一律用旁白，即使以我开头。主角不带引号的行按旁白排版。",
     "对白有潜台词和个人用词。允许沉默、答非所问、没说完的话和被打断的动作。日常能好笑，紧张处不靠感叹号。",
     "按玩家约定控制叙事的强度。轻松场面允许舒展，不靠倒计时、突然的危险或全员紧绷制造进展。让角色有做得顺手、乐在其中的事。身体差异按事实自然呈现，不擅自加重或反复凝视创伤。",
     "对话时尽快让对方开口，避免每句台词都配一遍动作、语气和心理解释。能用普通词说清就少用术语、形容词和机械式动作分解。写完默查用词、时间与物件位置。",
@@ -128,6 +129,20 @@ export function modelFields(key: string, value: unknown): unknown {
   return value;
 }
 
+// 仅校正模型新写的主角行。第一人称叙述也常误带主角标签，不可让整段动作按台词逐字播放。
+// 玩家接管原句、手动编辑和历史存档直接使用原分镜，不经过这里。
+export function authorFrame(line: StoryFrame, protagonist: string, cast: readonly { name: string }[]): StoryFrame {
+  const { speaker, text } = line;
+  if (!speaker) return line;
+  if (speaker !== "我") {
+    const name = protagonist.split(/[，,。；;、（(\n]/u, 1)[0]?.trim();
+    if (speaker !== name || cast.some(p => p.name === speaker)) return line;
+  }
+  // 整行引语才是独立对白。夹有动作的段落仍能读到原引语。
+  const spoken = /^["'“‘「『][\s\S]*["'”’」』]$/u.test(text);
+  return { speaker: spoken ? "我" : "", text };
+}
+
 export function parsePlan(text: string, draft: StoryProject) {
   const result = storyPlan.safeParse(jsonObject(text, modelFields));
   if (!result.success) {
@@ -149,6 +164,7 @@ export function parsePlan(text: string, draft: StoryProject) {
   plan.world.facts = draft.plan?.world.facts ?? [];
   plan.world.lore = [...lore.values()];
   plan.world.people = [...cast.values()];
+  plan.opening = plan.opening.map(line => authorFrame(line, plan.protagonist, plan.world.people));
   return storyPlan.parse(plan);
 }
 
@@ -244,7 +260,7 @@ export class StageDecoder {
 
 export const writerProtocol = [
   "只输出两部分，直接从第一行正文写起。每行是一段独立的可读分镜，不加空行、标题、说明、选项或 Markdown。",
-  "【旁白】一段叙述、动作或可见细节。",
+  "【旁白】一段叙述、动作或可见细节。包括主角自己的行动、感受和思绪。",
   "【角色称呼】“只放该人物说出口的台词。”",
   "每行必须以【旁白】或【人名】开头，即使连续几行都是同一人也不省略。不加 Markdown 格式。动作与台词分行。仅在获准代演时给主角写台词并用我作标签。只写这次的新进展，不复述用户刚发的行动和对白。",
   "正文结束后，独立一行写 @@，再输出一份合法的 JSON 场记。然后停笔。不要在正文中展示场记。",

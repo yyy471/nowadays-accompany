@@ -2,7 +2,7 @@ import { z } from "zod";
 import { findCitation } from "./story-research.js";
 import { AppError } from "./errors.js";
 import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryProject } from "./story.js";
-import { jsonObject, modelFields, narrativeStyle, partyGuidance } from "./story-writing.js";
+import { authorFrame, jsonObject, modelFields, narrativeStyle, partyGuidance } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
 const brief = z.string().trim().min(1).max(600);
@@ -142,10 +142,10 @@ export function readEntries(text: string, kind: "world" | "cast", seed: Blueprin
 export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Character[], lore: Article[]) {
   const system = [narrativeStyle(draft.options), convention,
     "本步写首卷开篇。沿用已确定的作品、世界书和人物原文，只返回开场现场和正文。不要再次输出目录或档案。",
-    "从正在发生的小事切入，有具体的人物行动、语气和可回应的变化，不集中介绍全体人物。首卷远景和未在场角色不能当成已有经历。与具体规则保持一致，主角 speaker 用我，旁白用空字符串。配角台词使用名单中的姓名。",
+    "从正在发生的小事切入，有具体的人物行动、语气和可回应的变化，不集中介绍全体人物。首卷远景和未在场角色不能当成已有经历。与具体规则保持一致，主角只有带引号的口头对白才用 speaker 我，动作、环境与心声的 speaker 均为空字符串。配角台词使用名单中的姓名。",
     partyGuidance,
     "所有现场字段以开篇最后一刻为准。present 仅列此时在场配角的姓名，独处就填空数组。写清主角外观、时间地点、已做和尚未决定的事、当前资源和已公开的世界动态。",
-    '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"正文"}]}',
+    '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"叙述或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
   const page = { ...titlePage.parse(seed), volume: seed.volume, outline: seed.outline };
   return { system, user: JSON.stringify({ 已确认构想: draft.idea, 已发生的永久变化: seed.initialFacts, 作品: page, 人物: people, 世界书: lore }) };
@@ -162,5 +162,6 @@ export function assemblePlan(text: string, seed: Blueprint, people: Character[],
   const result = storyPlan.safeParse({ ...seed, opening, world: { ...world, facts: seed.initialFacts ?? [], lore,
     people: people.map(p => ({ ...p, present: present.includes(p.name) })) } });
   if (!result.success) throw new AppError(502, "STORY_PLAN_FORMAT", "开篇或档案格式不完整，原稿已保留。");
+  result.data.opening = result.data.opening.map(line => authorFrame(line, seed.protagonist, people));
   return result.data;
 }

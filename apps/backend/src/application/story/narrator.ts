@@ -6,7 +6,7 @@ import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
 import { reviewPrompt, parseReview } from "../../domain/story-review.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
-import { StageDecoder, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
+import { StageDecoder, authorFrame, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
 import { titlePage, type ProjectProgress, type StoryEvent, type StoryFrame, type StoryOptions, type StoryProject, type StoryTurn, type TurnInput } from "../../domain/story.js";
 import { consult, type StorySources } from "./research.js";
 import { compose } from "./creative-partner.js";
@@ -234,7 +234,7 @@ export class StoryNarrator {
         const decoder = new StageDecoder(line => {
           // 原文由应用直出，忽略模型在开头逐字重复的同一条输入。
           if (source.action && frames.length === 1 && line.text.trim() === source.action.trim()) return;
-          publish(line);
+          publish(authorFrame(line, head.page.protagonist, head.world.people));
         });
         await this.models.text({ ...task, model, purpose: "write", ...turnPrompt(source.book, source.recent, headers, source.action, direction),
           onText: chunk => decoder.push(chunk) });

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { activeLore, aidPrompt, evolve, turnPrompt } from "../../src/domain/story-continuity.js";
-import { parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
+import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
 function start() {
@@ -79,6 +79,24 @@ test("点击继续不会替玩家接受重大代价，控拍与执笔都以最�
   assert.equal(recalled(history, "我改主意了。"), undefined);
   assert.equal(recalled([...history, { ...input("新的要求"), frames: [] }]), undefined);
   assert.equal(recalled([input("如果".repeat(700) + "我才会同意。")]), undefined);
+});
+
+test("模型的主角动作和混合叙述沿用旁白，独立引语才标我，配角和原文不变", () => {
+  const draft = demoProject();
+  const protagonist = "南枝，成年信使。";
+  const action = { speaker: "我", text: "我抬起左腕看了一眼。" };
+  const sound = { speaker: "南枝", text: "风掀起封条，“啪”地拍在玻璃上。" };
+  const mixed = { speaker: "我", text: "“只剩两分钟。”我在心里默算。" };
+  const direct = { speaker: "南枝", text: "“信呢？”" };
+  const other = { speaker: "南", text: "明天给你。" };
+  const opening = [action, sound, mixed, direct, other];
+  const plan = parsePlan(JSON.stringify({ ...draft.plan, protagonist, opening }), draft);
+  assert.deepEqual(plan.opening.map(line => line.text), opening.map(line => line.text));
+  assert.deepEqual(plan.opening.map(line => line.speaker), ["", "", "", "我", "南"]);
+  assert.equal(authorFrame(sound, protagonist, [{ name: "南枝" }]), sound);
+  assert.equal(authorFrame(other, protagonist, []), other);
+  assert.equal(authorFrame({ ...direct, text: "「好。」" }, protagonist, []).speaker, "我");
+  assert.equal(action.speaker, "我");
 });
 
 test("模型分镜的重复转义换行在中文段落间还原，不改原稿、代码字面量和路径", () => {
