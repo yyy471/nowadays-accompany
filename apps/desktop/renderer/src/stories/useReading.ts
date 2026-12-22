@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { errorText } from '../lib/error-text';
 import { stories, type Bookmark, type PaintInput, type StoryDetail, type StoryEdit, type TurnInput } from './story-api';
-import { afterChange, durableMark, mark, playback, readingCopy, type Anchor, type Pending } from './playback';
+import { afterChange, durableMark, followReply, mark, playback, readingCopy, type Anchor, type Pending } from './playback';
 import type { Book } from './story';
 
 interface Session {
@@ -118,9 +118,8 @@ export function useReading(initial: StoryDetail, leave: () => void) {
         if (event.type === 'frame') {
           const pending = live.current.pending;
           if (!pending) return;
-          const first = !pending.frames.length;
+          const progress = followReply(live.current.progress, pending);
           const frames = [...pending.frames, event.frame];
-          const progress = first ? { ...live.current.progress, turnId: input.requestId, frame: 0, offset: 0 } : live.current.progress;
           set({ progress, pending: { ...pending, frames } });
         }
         if (event.type === 'published') { complete = true; accept(event.story, input); }

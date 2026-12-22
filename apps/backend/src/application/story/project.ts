@@ -64,8 +64,27 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   const drafts = { seed, lore, people };
   const queue = batches(seed, lore, people);
   const categories = [...new Set(seed.topics.map(t => t.category))];
+  // 只展示公开目录和通过校验的正文摘录，不流出工具结果、原始指令或审读草稿。
+  const samples = (articles: Iterable<Article> = lore.values(), cast: Iterable<Character> = people.values()) => {
+    // 锁定项和审读新加的条目追加到最后，避免阅读中的条目突然换到别处。
+    const items = new Map<string, NonNullable<ProjectProgress["samples"]>[number]>();
+    for (const { title, category, rule } of seed.topics) {
+      items.set("world:" + title, { kind: "world", title, group: category, excerpt: rule });
+    }
+    for (const { name, role } of seed.cast) {
+      items.set("cast:" + name, { kind: "cast", title: name, group: "人物", excerpt: role });
+    }
+    for (const { title, category, text } of articles) {
+      items.set("world:" + title, { kind: "world", title, group: category || "设定", excerpt: text });
+    }
+    for (const person of cast) {
+      items.set("cast:" + person.name, { kind: "cast", title: person.name, group: "人物",
+        excerpt: person.identity || person.nature || person.appearance });
+    }
+    return Array.from(items.values(), item => ({ ...item, excerpt: Array.from(item.excerpt).slice(0, 350).join("") }));
+  };
   const stage = saved ? "接续已保存的世界书与人物" : "正在编写世界书与人物";
-  preview({ stage, categories, title: seed.title, volume: seed.volume, premise: seed.premise, protagonist: seed.protagonist,
+  preview({ stage, categories, samples: samples(), title: seed.title, volume: seed.volume, premise: seed.premise, protagonist: seed.protagonist,
     articles: lore.size, characters: people.size });
   // 只对已正常收到的分稿定点补漏一次，连接失败、截断、取消均不自动重发。
   async function expand({ kind, names }: Batch) {
@@ -81,7 +100,7 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
         } else if (missing.includes(item.title)) lore.set(item.title, item);
       }
       checkpoint();
-      preview({ articles: lore.size, characters: people.size });
+      preview({ articles: lore.size, characters: people.size, samples: samples() });
     }
     if (names.some(name => !entries.has(name))) {
       throw new AppError(502, "STORY_PROFILE_INCOMPLETE",
@@ -118,7 +137,7 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     checkpoint();
   }
   const full = review ? enrichWorld(records, review, true) : records;
-  preview({ stage: "正在写开篇", articles: full.lore.length, characters: full.people.length });
+  preview({ stage: "正在写开篇", samples: samples(full.lore, full.people), articles: full.lore.length, characters: full.people.length });
   const opening = await compose(models, { ...context, purpose: "plan", ...openingPrompt(draft, seed, full.people, full.lore) },
     workspace, draft, { drafts });
   const plan = assemblePlan(opening, seed, full.people, full.lore);

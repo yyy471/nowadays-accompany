@@ -75,6 +75,11 @@ test("按目录分稿，只补缺漏，开篇遵循锁定与实际在场名单�
   assert.deepEqual(plan.world.lore[0], draft.plan!.world.lore[0]);
   assert.equal(plan.world.lore.length, 3);
   assert.deepEqual(plan.world.people.map(p => [p.name, p.present]), [["秦青", true], ["林岚", false]]);
+  const contents = previews.filter(p => p.samples);
+  assert.deepEqual(contents[0]!.samples!.map(s => s.title), ["车票", "沿途住宿", "修钟人", "秦青", "林岚"]);
+  assert.equal(contents[0]!.samples![2]!.excerpt, "修钟人要登记领料。");
+  assert.equal(contents.at(-1)!.samples![2]!.excerpt, plan.world.lore[2]!.text);
+  assert.doesNotMatch(JSON.stringify(contents), /未选的飞船设定/u);
   assert.equal(previews.at(-1)!.characters, 2);
   assert.equal(previews.at(-1)!.articles, 3);
   assert.equal(svc.list().project.draft, null);

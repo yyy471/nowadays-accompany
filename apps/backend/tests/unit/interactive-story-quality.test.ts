@@ -7,13 +7,15 @@ import { turnPrompt } from "../../src/domain/story-continuity.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { jsonObject, modelFields } from "../../src/domain/story-writing.js";
 
-test("仅修正回包字符串中的控制字符和容器末逗号，保留正文、转义和结构边界", () => {
+test("仅修正回包字符串中的控制字符和容器末尾标点，保留正文、转义和结构边界", () => {
   const sentence = '她说 "等一等"。字面量 ,} 、,] 和 \\n 不动。\n第二行\t第三列\r\n';
   const encoded = JSON.stringify(sentence).replace(/\\n第二行\\t/u, "\n第二行\t");
   const malformed = '{"text":' + encoded + ',"items":[1, \n ], "core":"true", "motif":"court", }';
   assert.deepEqual(jsonObject(malformed, modelFields), { text: sentence, items: [1], core: true, motif: "court" });
   assert.deepEqual(jsonObject('{"items":["},",",]",",}"]}'), { items: ["},", ",]", ",}"] });
-  for (const text of ['{"title":"未完', '{"a":1}{"b":2}', '{"a":[{"b":1}', '{"a":,}', '{"a":"坏"引号"}']) {
+  const line = { text: "句内保留 }错} 与 ，】" };
+  assert.deepEqual(jsonObject('{"opening":[' + JSON.stringify(line) + '错}'), { opening: [line] });
+  for (const text of ['{"a":[{}句子}', '{"a":[{}母', '{"a":[{}', '{"title":"未完', '{"a":1}{"b":2}', '{"a":[{"b":1}', '{"a":,}', '{"a":"坏"引号"}']) {
     assert.throws(() => jsonObject(text), /数据不完整/);
   }
 });

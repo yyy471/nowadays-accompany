@@ -113,5 +113,6 @@ export function Elapsed({ label, since }: { label: string; since?: number }) {
     const id = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
     return () => window.clearInterval(id);
   }, [start]);
-  return <span className="story-elapsed">{label} · {seconds} 秒</span>;
+  const elapsed = seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
+  return <span className="story-elapsed">{label} · {elapsed}</span>;
 }

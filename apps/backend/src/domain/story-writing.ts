@@ -56,7 +56,7 @@ export function previewPlan(send: (fields: PlanPreview) => void) {
   };
 }
 
-// 仅兼容字符串中的原样换行、制表，以及容器末尾的多余逗号。保留所有引号和转义，
+// 仅兼容字符串中的原样换行、制表，以及容器末尾的标点错误。保留所有引号和转义，
 // 不推断缺字、补齐截断结构或合并多个对象；最终仍要通过原有 JSON 及领域校验。
 function cleanModelJson(source: string) {
   let output = "", inString = false, escaped = false;
@@ -77,7 +77,9 @@ function cleanModelJson(source: string) {
     }
     output += char;
   }
-  return output;
+  // 完成的对象与根结束符之间若仅有一个非 ASCII 错码，末项为对象数组时唯一可能是 ]
+  // 字符串本身必有闭引号，不会命中。尝试后仍须整份 JSON 成立，空缺或多余正文不修。
+  return output.replace(/\}(\s*)[^\x00-\x7f\s](\s*\})$/u, "}$1]$2");
 }
 
 export function jsonObject(text: string, normalize?: (key: string, value: unknown) => unknown): unknown {

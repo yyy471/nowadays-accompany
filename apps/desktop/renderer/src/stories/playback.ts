@@ -8,7 +8,24 @@ export interface Pending {
   since: number;
   frames: StoryFrame[];
 }
+/** 原句在提交时已显示。首段回复接续它，后面的段落仍由读者翻页。 */
+export function followReply(current: Bookmark, pending: Pending): Bookmark {
+  const { input, frames } = pending;
+  if (!frames.length) return { ...current, turnId: input.requestId, frame: 0, offset: 0 };
+  if (frames.length === 1 && input.kind === 'speak' && current.turnId === input.requestId &&
+      current.frame === 0 && frames[0].text === input.text) {
+    return { ...current, frame: 1, offset: 0 };
+  }
+  return current;
+}
+
 export type Anchor = NonNullable<TurnInput['anchor']>;
+
+/** 旧卷名可能已经带有卷次，仅合并阅读页标题，不改作品原名。 */
+export function volumeCaption(volume: string, scene: string) {
+  return /^第\s*[一二三四五六七八九十百千〇零两0-9]+\s*卷(?:[\s·：:、—-]|$)/u.test(scene) ? scene :
+    [volume, scene].filter(Boolean).join(' · ');
+}
 
 export function poster(card: StoryCard): Book {
   return {

@@ -4,7 +4,8 @@ import { errorText } from '../lib/error-text';
 import { covers } from './art';
 import { stories, type LibraryData, type PublicPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
 import { newProject, validOptions } from './preferences';
-import { Elapsed, StorySettings } from './StorySettings';
+import { StorySettings } from './StorySettings';
+import { StoryInProgress } from './StoryInProgress';
 import { StoryArtStyle } from './StoryArtStyle';
 import { StoryBrand } from './StoryImprint';
 import { StoryWorkshop } from './StoryWorkshop';
@@ -255,23 +256,9 @@ export function StoryStudio({ library, back, start }: Props) {
       pending={pending} busy={busy} error={problem} send={discuss} stop={() => request.current?.abort()}
       generate={generate} review={() => inspect(true)} />
     : <div className={creating ? 'story-canvas' : 'story-review-frame'} key={creating ? 'progress' : candidate ? 'candidate' : String(review)}>
-      <section className={creating ? 'story-sheet story-stack' : 'story-sheet story-review'}>
-        {progress ? <>
-          <div className="story-intro" aria-live="polite">
-            <span className="story-bookmark" aria-hidden="true" />
-            <h1>{progress.title || '正在铺开故事…'}</h1>
-            <p>{progress.premise || draft.idea}</p>
-          </div>
-          {progress.categories && <div className="story-thread"><small>世界与人物</small>
-            <p>{progress.categories.join(' · ')}</p>
-            <strong>{progress.articles ?? 0} 条设定　·　{progress.characters ?? 0} 位人物</strong></div>}
-          <div className="story-row story-stop-project">
-            <Elapsed label={progress.stage || '正在构思'} />
-            <Button onClick={() => request.current?.abort()}>停止生成</Button>
-          </div>
-          {progress.protagonist && <div className="story-thread"><small>主角</small><p>{progress.protagonist}</p></div>}
-          {progress.volume && <div className="story-thread"><small>第一卷</small><h3>{progress.volume}</h3><p>{progress.place}</p></div>}
-        </> : plan && <>
+      <section className={creating ? 'story-sheet story-progress' : 'story-sheet story-review'}>
+        {progress ? <StoryInProgress progress={progress} idea={draft.idea} stop={() => request.current?.abort()} />
+          : plan && <>
           <section className="story-stack story-review-body">
             <div className="story-intro">
               <span className="story-bookmark" aria-hidden="true" />{candidate && <span>修订预览</span>}

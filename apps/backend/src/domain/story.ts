@@ -121,6 +121,7 @@ export interface ProjectProgress {
   articles?: number;
   characters?: number;
   categories?: string[];
+  samples?: Array<{ kind: "world" | "cast"; title: string; group: string; excerpt: string }>;
 }
 
 export const bookmark = z.object({

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, ControlButton, Icon, Textarea, useMotionPolicy, type IconName } from '../ui';
 import { artCover, fallbackArt, imageOf, readingFallback } from './art';
-import { anchor } from './playback';
+import { anchor, volumeCaption } from './playback';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
 import type { LibraryData } from './story-api';
@@ -233,13 +233,13 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     <Backdrop src={art} book={book} key={session && !opening && !book.picture ? 'rest' : session?.story.validFrom} />
     <div ref={probe} className="story-body story-probe" data-speaker={!!speaker} aria-hidden="true" />
     {opening ? <ControlButton className="story-opening" onClick={begin} aria-label="进入正文">
-      <strong>{book.title}</strong><span>{book.volume}　{book.scene}</span>
+      <strong>{book.title}</strong><span>{volumeCaption(book.volume, book.scene)}</span>
     </ControlButton> : <>
       <ControlButton className="story-stage-action" tabIndex={hidden ? 0 : -1} aria-label={hidden ? '显示界面' : '阅读下一页'}
         onClick={() => { play(false); step(); }} />
       {!hidden && <>
         <header className="story-tools" data-visible={tools || book.novel}>
-          {tool('返回选书', 'arrow-left', back, book.volume + ' · ' + book.scene)}
+          {tool('返回选书', 'arrow-left', back, volumeCaption(book.volume, book.scene))}
           <nav aria-label="故事资料">{resources.map(([name, icon]) => tool(name, icon, () => openPanel(name), name))}</nav>
           <nav aria-label="阅读工具">
             {tool('历史记录', 'history', () => openPanel('历史记录'))}

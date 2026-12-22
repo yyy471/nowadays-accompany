@@ -237,7 +237,7 @@ async function run() {
       const draft = "document.querySelector('[aria-label=接管主角]')";
       await wait(`${draft}?.value==='翻开时刻表。'`, '灵感只写入草稿');
       await press('Enter', 13);
-      await wait("document.querySelector('.story-caption')?.textContent.includes('翻开时刻表。')", '接管原句');
+      await wait("document.querySelector('.story-caption')?.textContent.includes('风把我的车票吹进了轨道')", '接管直接接上第一段回复');
       await wait("!document.querySelector('.story-elapsed')", '接管落稿');
       await end();
       await click('切到小说');

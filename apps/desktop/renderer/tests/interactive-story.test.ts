@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { advance, nextTurn, pageEnd, slots, startBook, takeOver, visit, type Plan } from '../src/stories/story';
-import { afterChange, anchor, currentVisual, durableMark, mark, playback, readingCopy, visibleArt } from '../src/stories/playback';
+import { afterChange, anchor, currentVisual, durableMark, followReply, mark, playback, readingCopy, visibleArt, volumeCaption } from '../src/stories/playback';
 import { newProject, validOptions } from '../src/stories/preferences';
 import type { Artwork, StoryDetail, StoryTurn } from '../src/stories/story-api';
 
@@ -131,6 +131,29 @@ test('接管按看过的字截断，待发布的分镜和书签不覆盖旧稿',
   assert.deepEqual(restored.frames.map(f => f.text), ['走吧！', '门开了。', '风吹进来。']);
   assert.deepEqual(durableMark(story, pos), { ...story.progress, novel: true });
   assert.equal(story.turns[1].frames[0].text, '门开了。');
+});
+
+test('卷次只显示一次，保留卷名里的文字和数字', () => {
+  assert.equal(volumeCaption('第 1 卷', '第一卷：晚风'), '第一卷：晚风');
+  assert.equal(volumeCaption('第 12 卷', '第 12 卷 · 远行'), '第 12 卷 · 远行');
+  assert.equal(volumeCaption('第 3 卷', '第三卷胶片'), '第 3 卷 · 第三卷胶片');
+  assert.equal(volumeCaption('第 3 卷', '调频101.5'), '第 3 卷 · 调频101.5');
+});
+
+test('接管原文只保留一次，首个真实回应自动出现，之后不抢翻页', () => {
+  const story = novel();
+  const current = { ...story.progress, turnId: '3', frame: 0, offset: 0, draft: '' };
+  const input = { requestId: '3', revision: 3, kind: 'speak' as const, text: '等一等。' };
+  const sent = { input, since: 1, frames: [{ speaker: '我', text: input.text }] };
+  const next = followReply(current, sent);
+  assert.deepEqual(next, { ...current, frame: 1 });
+  const incoming = { ...sent, frames: [...sent.frames, { speaker: '向导', text: '我停下了。' }] };
+  const book = playback(story, next, incoming);
+  assert.equal(book.frames[book.index].text, '我停下了。');
+  assert.equal(book.frames.filter(f => f.text === input.text).length, 1);
+  assert.equal(followReply(next, incoming), next);
+  assert.equal(followReply(story.progress, sent), story.progress);
+  assert.equal(followReply(current, { ...sent, input: { ...input, kind: 'rewrite' } }), current);
 });
 
 test('重新生成只预览新稿，撤回后的书签指向仍存在的正文，保留输入和播放偏好', () => {
