@@ -1432,8 +1432,8 @@
 
 ### DL-193 文生图固定画风，人物和镜头随剧情变化
 
-- 文生图采用已选样图的日系动画插画画法。画风、人物线条和上色方式固定，同一段对话中的日夜光照、色温和天气可以变化。
-- 提示词按画风、出镜人物、当前服饰、本镜头排列。角色锚点提供默认外貌和服饰，剧情可以改变发型、穿着、动作和表情。多人同框时分别描述每个人。纯背景保留画风与镜头两段。
+- 按 DL-325 修订。每个陪伴角色独立保存画风。原日系动画插画画法保留为缺省样式，角色选定的线条、比例与上色方式跨镜头保持稳定。日夜光照、色温和天气随现场变化。
+- 角色锚点提供默认外貌和服饰，剧情可以改变发型、穿着、动作和表情。多人同框分别描述每个人，画法统一。只换背景时保留匹配立绘的画风、视点和空间，排除人物信息。提示词按实际使用的模型或工作流组织。
 
 ### DL-194 桌面导入本地 MCP 与 Agent Skills
 
@@ -1664,8 +1664,8 @@
 
 ### DL-229 过场图分项规划与可编辑负向提示词（补充 DL-193、DL-228）
 
-- 过场图规划器针对目标回复选择一帧，按实际生图尺寸分别描述场景、逐人动作、构图与光照。文生图用逐人 `cast` 保留与本镜头相关的外貌及服饰细节。正向提示词按画风、人物、服饰、场景、动作、构图、光照的顺序拼装，纯背景省去人物相关部分。
-- 角色生图设置缺少负向提示词时，默认使用 `low quality, blurry, low resolution, bad anatomy, extra fingers, missing fingers, fused fingers, extra arms, extra legs, duplicated character, deformed hands, asymmetrical eyes, distorted face, unnatural body proportions, stiff pose, poorly drawn clothes, simple flat background, messy composition, excessive bloom, harsh shadows, oversaturated colors, plastic skin, 3d render, photorealism, chibi proportions, text, watermark, signature, cropped head, cropped feet`。角色配置支持编辑、清空和恢复默认。
+- 按 DL-324、DL-325 修订。每个镜头单独定格，按实际画幅分别描述场景、逐人动作、构图与光照。逐人保留与本镜头相关的外貌及服饰细节。画面导演据此组织描述，取消固定拼接顺序，纯背景省去人物相关部分。
+- 保留原默认负向词作为基础候选 `low quality, blurry, low resolution, bad anatomy, extra fingers, missing fingers, fused fingers, extra arms, extra legs, duplicated character, deformed hands, asymmetrical eyes, distorted face, unnatural body proportions, stiff pose, poorly drawn clothes, simple flat background, messy composition, excessive bloom, harsh shadows, oversaturated colors, plastic skin, 3d render, photorealism, chibi proportions, text, watermark, signature, cropped head, cropped feet`。按 DL-325 仅在服务支持且选用时传入，系统默认项须排除与目标画风或当前事实冲突的词。手填内容与用户工作流不自动改写。角色配置支持编辑、清空和恢复默认。
 - 对话重画弹窗预填任务完整正向提示词及当时使用的负向提示词。旧任务缺少负向快照时显示当前角色配置。直接生图可修改两项提示词，重新调用模型时由模型重新规划正向提示词，两种重画均使用弹窗里的负向词，修改只影响本次任务。
 
 ### DL-230 按剧情更新过场图人物造型（补充 DL-229）
@@ -2311,6 +2311,12 @@ Nowadays 管理独立创作工作区、模型接入、权限与计量、草稿�
 补充 DL-71、DL-281、DL-299、DL-323。用户选择 C。正文落定且需要绘影时，画面导演在独立上下文中为同一轮的一组镜头做一次后台文字规划，再按镜头分别调用生图模型。无绘影任务时跳过。规划内容不写回对话或故事正文，阅读不等待出图。
 
 在全局「设置 → 模型」中可指定一个已配置的文字模型担任画面导演。每个陪伴角色独立选择是否使用该指定模型。未选用或全局未指定时，直接用该角色的对话模型规划。互动故事默认使用本部执笔模型，可选用全局指定模型，未指定时仍用执笔模型。剧情导演的选择与画面规划分开。上述设置只决定由哪个文字模型规划画面，生图模型、参考图上限和绘影开关保持各自的设置。见[画面导演的配置与回退](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#画面导演的配置与回退)。
+
+### DL-325 陪伴角色独立画风与双模型对照验收
+
+修订 DL-193、DL-229，补充 DL-322～324。用户选择 C。每个陪伴角色独立保存一份长期画风，可跟随代表立绘、指定画风或跟随模型与工作流。经授权可在提取外貌时一并提取画法，分开保存。换装、换场景、换差分或切换生图服务时保留原选择。手改优先，已有图片保留原样。故事沿用 DL-285、DL-298 的独立电影画风。
+
+画面导演根据镜头事实、入镜人物、造型、主画风和参考图用途组织提示词。文生图与有图参考共享同一份画面要求。用户指定新版联调须同时覆盖本机 WSL ComfyUI 的 MOSS 文生图工作流和已配置的 GPT Image 2.6。测试型号与工作流不写死在业务中。见[画风与提示词](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#提示词与画风兼容)及[双模型对照验收](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#双模型对照验收)。
 
 ## 确认与变更记录
 
