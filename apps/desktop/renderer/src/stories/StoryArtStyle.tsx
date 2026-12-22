@@ -10,7 +10,7 @@ import anime from '../assets/illustration/anime.webp';
 import cel from '../assets/illustration/cel.webp';
 import watercolor from '../assets/illustration/watercolor.webp';
 import realistic from '../assets/illustration/realistic.webp';
-import { artPath, studioImage, type LibraryData, type StoryModel, type StoryOptions, type StoryProject } from './story-api';
+import { artPath, studioImage, type LibraryData, type ProofPreview, type StoryModel, type StoryOptions, type StoryProject } from './story-api';
 import { Elapsed, ModelFields } from './StorySettings';
 import './art-style.css';
 
@@ -21,7 +21,7 @@ export interface ArtStudio {
   costs: LibraryData['project']['proofCosts'];
   ready: boolean;
   cover: (value: boolean) => void;
-  sample: (signal: AbortSignal, data?: string) => Promise<void>;
+  sample: (signal: AbortSignal, data?: string, approve?: (preview: ProofPreview) => Promise<boolean>) => Promise<void>;
 }
 interface Props {
   options: StoryOptions;
@@ -54,7 +54,7 @@ function Pricing({ costs }: Pick<ArtStudio, 'costs'>) {
 export function StoryArtStyle({ options, change, models, disabled, live, studio }: Props) {
   const [open, show] = useState(false);
   const [issue, report] = useState('');
-  const [working, wait] = useState<'proof' | 'file'>();
+  const [working, wait] = useState<'check' | 'proof' | 'file'>();
   const [compare, example] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const preview = useRef<HTMLDivElement>(null);
@@ -92,21 +92,28 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
   async function run(file?: File) {
     if (!painter || !enabled || job.current) return;
     report('');
-    if (!file && !await confirm({
-      title: proof ? '再试画一张？' : '试画一张首卷封面？', confirmLabel: '确认试画',
-      description: serviceName(models, painter) + ' 将收到开篇设定、人物和画风说明' +
-        (active ? '，以及已授权的画风参考图。' : '，不附参考图。') +
-        '本次请求 1 张，金额暂未知，按服务商账单计费，不占自动绘影次数。' +
-        (proof ? '成功后替换上张试画，需重新选择是否用作封面。' : ''),
-    })) return;
     if (file && (!canAttach || !await confirm(referenceConsent(models, painter)))) return;
     const controller = job.current = new AbortController();
-    wait(file ? 'file' : 'proof');
+    wait(file ? 'file' : 'check');
+    let accepted = false;
     try {
       const data = file ? await readVisualFile(file) : undefined;
       if (live && data) live.upload(data);
-      else await studio?.sample(controller.signal, data);
-      if (!file) {
+      else await studio?.sample(controller.signal, data, async ({ width, height, quality, attachments }) => {
+        const grade = { high: '高画质', medium: '常规画质', workflow: 'ComfyUI 工作流' }[quality];
+        const refs = attachments.length ? '本次附送 ' + attachments.length + ' 张已授权图片（' +
+          attachments.map(a => a.label).join('、') + '）。' : '本次不附参考图。';
+        accepted = await confirm({
+          title: proof ? '再试画一张？' : '试画一张首卷封面？', confirmLabel: '确认试画',
+          description: serviceName(models, painter) + ' 将收到开篇设定、人物和画风说明。' + refs +
+            '请求 1 张 ' + width + ' × ' + height + '，' + grade + '。不占自动绘影次数。' +
+            (quality === 'workflow' ? '' : '金额暂未知，按服务商账单计费。') +
+            (proof ? '成功后替换上张试画，需重新选择是否用作封面。' : ''),
+        });
+        if (accepted) wait('proof');
+        return accepted;
+      });
+      if (!file && accepted) {
         example(false);
         preview.current?.scrollIntoView({ block: 'nearest' });
       }
@@ -174,7 +181,7 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
           </div>
           {issue && <p role="alert">{issue}</p>}
           {working ? <div className="story-row" role="status">
-            <Elapsed label={working === 'file' ? '保存参考图' : '首卷试画中'} />
+            <Elapsed label={working === 'file' ? '保存参考图' : working === 'check' ? '核对参考图' : '首卷试画中'} />
             {working === 'proof' && <Button onClick={() => job.current?.abort()}>停止试画</Button>}
           </div> : studio ? <>
             {painter && <small>{options.drawing !== 'manual' && options.imageLimit !== 0

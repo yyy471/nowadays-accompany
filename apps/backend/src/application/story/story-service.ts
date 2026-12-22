@@ -89,9 +89,14 @@ export class StoryService {
     return this.project(revision, project.draft);
   }
 
-  async proof(revision: number, requestId: string, signal: AbortSignal) {
+  proofPreview(revision: number) {
     if (this.narrator.busy("project")) throw busy();
-    return this.withProofCosts(await this.painter.proof(revision, requestId, signal));
+    return this.painter.proofPreview(revision);
+  }
+
+  async proof(revision: number, requestId: string, signal: AbortSignal, approved?: string[]) {
+    if (this.narrator.busy("project")) throw busy();
+    return this.withProofCosts(await this.painter.proof(revision, requestId, signal, approved));
   }
 
   studioImage(id: string) { return this.library.studioImage(id); }

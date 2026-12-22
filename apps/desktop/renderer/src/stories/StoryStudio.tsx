@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, ControlButton, Disclosure, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
 import { covers } from './art';
-import { stories, type LibraryData, type PublicPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
+import { stories, type LibraryData, type PublicPreview, type ProofPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
 import { newProject, validOptions } from './preferences';
 import { StorySettings } from './StorySettings';
 import { StoryInProgress } from './StoryInProgress';
@@ -208,7 +208,7 @@ export function StoryStudio({ library, back, start }: Props) {
     finally { preview(undefined); request.current = null; }
   }
   // 先等草稿写入，再按版本请求。停止或断线后只核对本地记录，不重发试画。
-  async function sample(signal: AbortSignal, data?: string) {
+  async function sample(signal: AbortSignal, data?: string, approve?: (preview: ProofPreview) => Promise<boolean>) {
     if (request.current || busy) return;
     const controller = request.current = new AbortController();
     const lifetime = AbortSignal.any([controller.signal, signal]);
@@ -227,7 +227,15 @@ export function StoryStudio({ library, back, start }: Props) {
       await persist(snapshot);
       lifetime.throwIfAborted();
       try {
-        receive(data ? await stories.reference(revision.current, data, lifetime) : await stories.proof(revision.current, lifetime));
+        if (data) receive(await stories.reference(revision.current, data, lifetime));
+        else {
+          const version = revision.current;
+          const proof = await stories.proofPreview(version, lifetime);
+          lifetime.throwIfAborted();
+          if (!approve || !await approve(proof)) return;
+          lifetime.throwIfAborted();
+          receive(await stories.proof(version, lifetime, proof.attachments.map(a => a.id)));
+        }
       } catch (cause) {
         if (!controller.signal.aborted) await stories.list().then(result => receive(result.project)).catch(() => {});
         throw cause;

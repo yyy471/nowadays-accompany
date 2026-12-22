@@ -37,7 +37,7 @@ export function departureScene(turn: StoryTurn, previous?: StoryHead): StoryTurn
 }
 
 /** 插画描述只取这一时刻可见的状态。定妆图不能冲掉新近发生的事实。 */
-export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, nearby: StoryTurn[] = [], shot?: ShotPlan) {
+export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, nearby: StoryTurn[] = [], shot?: ShotPlan, compact = false) {
   const { world, page } = head;
   const portrait = input.kind === "portrait";
   const cover = input.kind === "cover";
@@ -63,6 +63,34 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
       ...world.facts.filter(f => turn.place.includes(f.subject)).map(f => f.detail),
     ].join("\n");
   }
+  if (compact) {
+    // 本机工作流直接编码提示词。把人、空间和当前动作排在前面，避免把履历和长篇旁白当作布景。
+    const hero = !portrait && shot?.hero !== false;
+    const secondary = cover ? cast.slice(0, 1) : cast;
+    const pair = cover && hero && secondary.length === 1;
+    // 本机双人封面先用胸像减少道具与肢体串位。玩家指定镜头时让出构图。
+    const close = pair && !input.direction && !shot?.composition;
+    const crop = (text: string) => close ? text.split(/[，。；、！？\n]/u)
+      .filter(part => !/(?:肢|手|臂|腕|指尖|腰|握|持|背包|挎|鞋|裤|裙摆|脚|腿|靴|抬|拎|刀|剑|枪|弓|斧|盾)/u.test(part))
+      .join("，").slice(0, 96) : text;
+    const pose = shot?.composition || (!cover && !portrait && recent.at(-1)?.text) || "";
+    const look = page.protagonist.match(/【[^】]*(?:外貌|形象|外观)[^】]*】([^【\n]+)/u)?.[1];
+    const main = look ? page.protagonist.split(/[\n，。]/u)[0] + "，" + look : page.protagonist;
+    return [
+      style,
+      portrait ? "单人全身定妆照，从头到脚，双脚入画，背景素净。" :
+        (close ? "两人同框，脸部大特写，两张面孔填满画幅，左前右后，互相侧望。画面边界裁在衣领，肩膀以下在画外，背景浅景深虚化。" : "单幅横向电影画面，主体居中偏上。") +
+        [turn.place, turn.clock].filter(Boolean).join("，") + "。",
+      ...world.facts.map(f => f.subject + "，" + f.detail),
+      pose,
+      hero && (pair ? "画面左侧的主角，" : "主角，") + crop(main).slice(0, 175),
+      ...secondary.map(person => (pair ? "画面右侧的另一人，" : "") + person.name + "，" +
+        [crop(person.appearance), !close && person.condition].filter(Boolean).join("。")),
+      !portrait && world.visual.slice(0, 300),
+      input.direction,
+      close ? "紧凑双人肖像，睫毛和发丝的细腻逆光，镜头紧贴两张面孔，画幅只到衣领，统一光影，无字画面。" : "精确保持各自的身体结构和物件归属。自然的手势与视线，统一光影，干净的无字画面。",
+    ].filter(Boolean).join("\n");
+  }
   const brief = [
     style, "单幅完整画面，人物动作、手势与目光自然，构图、光源、时间和天气取自当前分镜。",
     "保持当地生活和服装的时代感。禁止拼贴、分屏、文字、气泡、题字、字幕、水印、界面和任何前景立绘叠加。",
@@ -73,6 +101,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
         ? "无字电影海报，人物和环境自然融合，视觉重点偏中上方，左下保留柔和的暗部留白。只用当下可见信息，不预示未来。卷名仅用于参考 " + currentVolume(head).title
         : "构图主体放在中上区域，画面下部留出不抢眼的环境。仅画最后一个分镜的现场，之前几行帮助理解，台词无需画成字。人物无需正面看镜头。",
     !portrait && "时间与场所 " + turn.clock + "，" + turn.place,
+    cover && cast.length === 1 && "主角和在场同伴同框，前后错开，面孔、体态、随身物件与身体变化分别对应本人。",
     !portrait && shot?.hero !== false && "主角的已知形象 " + page.protagonist.slice(0, 600),
     "可入镜的角色资料，按构图选取。台词和旁白仅提及的人物不入镜 " + JSON.stringify(people),
     !portrait && earlier && "已有场景旁白仅用于延续物件和外观，禁止再演旧动作 " +

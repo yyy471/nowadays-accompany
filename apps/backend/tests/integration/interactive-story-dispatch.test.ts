@@ -87,8 +87,17 @@ test("同一个独立生图服务可用于故事。试画参考按顺序传送�
       subject: ["秦青", "主角", "滨海站"][i]!, version: "第一卷", kind: target === "lore" ? "place" : "person",
       permission: "local", input: { from: "upload", data: "data:image/png;base64," + pictures[i]!.toString("base64") } }, signal);
   }
-  state = await stories.proof(state.revision, randomUUID(), signal);
   const ids = state.draft!.visuals!;
+  const info = stories.proofPreview(state.revision);
+  assert.deepEqual(info.attachments.map(a => a.label), ["秦青", "主角", "滨海站"]);
+  const approved = info.attachments.map(a => a.id);
+  assert.deepEqual(approved, ids.map(a => a.id));
+  assert.equal(info.quality, "medium");
+  limit(1);
+  await assert.rejects(stories.proof(state.revision, randomUUID(), signal, approved), { code: "STORY_PROOF_CHANGED" });
+  assert.equal(requests.length, 0);
+  limit(3);
+  state = await stories.proof(state.revision, randomUUID(), signal, approved);
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0]!.images, ids.map(asset => stories.studioImage(asset.id).data));
   assert.match(requests[0]!.prompt, /参考图 1 .*秦青.*\r?\n参考图 2 .*主角.*\r?\n参考图 3 .*滨海站/);

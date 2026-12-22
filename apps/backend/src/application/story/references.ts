@@ -20,7 +20,7 @@ interface Sources {
 /** 画面以当时的事实为准，发送权限还须在派发时依然有效。试画与正式出图共用选图路径。 */
 export function storyReferences({ book, current, turn, input, model, local, shot, portraits, load }: Sources) {
   const limit = storyImageLimit(model);
-  const empty = { references: [] as StoryImage[], guidance: "" };
+  const empty = { references: [] as StoryImage[], guidance: "", attachments: [] as { id: string; label: string }[] };
   if (!limit) return empty;
   const background = shot?.display.kind === "environment";
   const portrait = input.kind === "portrait";
@@ -61,10 +61,12 @@ export function storyReferences({ book, current, turn, input, model, local, shot
     (selected.length < limit || limit >= 2 && selected.at(-1)?.info.kind !== "person") ? load(sample) : undefined;
   if (style && selected.length >= limit) selected.pop();
   const references = selected.map(v => v.image);
+  const attachments = selected.map(row => ({ id: row.info.id, label: row.subject }));
   let guidance = referenceInstructions(selected);
-  if (style) {
+  if (style && sample) {
+    attachments.push({ id: sample, label: "画风参考" });
     const index = references.push(style);
     guidance += "\n第 " + index + " 张是画风参考图，仅参考线条、比例、笔触、材质和上色。不要复制图中人物、服饰、动作、场景或光照。当前分镜和永久事实优先。";
   }
-  return { references, guidance };
+  return { references, guidance, attachments };
 }

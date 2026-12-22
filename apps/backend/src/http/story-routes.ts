@@ -10,7 +10,7 @@ import { parseBody } from "./validation.js";
 
 const saveProject = z.object({ revision, draft: storyProject.nullable() }).strict();
 const publish = z.object({ revision }).strict();
-const trial = z.object({ revision, requestId: storyId }).strict();
+const trial = z.object({ revision, requestId: storyId, approved: z.array(storyId).max(3).optional() }).strict();
 const reference = z.object({ revision, data: z.string().min(1).max(12_000_000) }).strict();
 const project = z.object({ draft: storyProject }).strict();
 const propose = project.extend({ instruction: z.string().trim().max(6000).default("") });
@@ -54,9 +54,13 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
     const data = parseBody(saveProject, await readJsonBody(request, 4 * 1024 * 1024));
     return { status: 200, body: stories.project(data.revision, data.draft) };
   });
+  router.add("POST", "/v1/story-project/proof/preview", async ({ request }) => {
+    const data = parseBody(publish, await readJsonBody(request));
+    return { status: 200, body: stories.proofPreview(data.revision) };
+  });
   router.add("POST", "/v1/story-project/proof", async ({ request, response }) => {
     const data = parseBody(trial, await readJsonBody(request));
-    return { status: 200, body: await stories.proof(data.revision, data.requestId, lifetime(response)) };
+    return { status: 200, body: await stories.proof(data.revision, data.requestId, lifetime(response), data.approved) };
   });
   router.add("POST", "/v1/story-project/reference", async ({ request }) => {
     const data = parseBody(reference, await readJsonBody(request, 12 * 1024 * 1024));

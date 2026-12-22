@@ -1,11 +1,11 @@
 import type { VisualEdit } from '../../../../backend/src/domain/visual-library';
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
 } from '../../../../backend/src/domain/story';
 
 export type {
-  Article, Artwork, Bookmark, Character, Consequence, LibraryData, PaintInput, StoryCard, StoryDetail, StoryEdit,
+  Article, Artwork, Bookmark, Character, Consequence, LibraryData, PaintInput, ProofPreview, StoryCard, StoryDetail, StoryEdit,
   StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument, StoryResearch,
 } from '../../../../backend/src/domain/story';
 
@@ -54,8 +54,10 @@ export const stories = {
   list: () => api<LibraryData>(root),
   draft: (revision: number, draft: StoryProject | null) =>
     api<LibraryData['project']>(studio, { method: 'PUT', body: { revision, draft } }),
-  proof: (revision: number, signal: AbortSignal) =>
-    api<LibraryData['project']>(studio + '/proof', { method: 'POST', signal, body: { revision, requestId: crypto.randomUUID() } }),
+  proofPreview: (revision: number, signal: AbortSignal) =>
+    api<ProofPreview>(studio + '/proof/preview', { method: 'POST', signal, body: { revision } }),
+  proof: (revision: number, signal: AbortSignal, approved: string[]) =>
+    api<LibraryData['project']>(studio + '/proof', { method: 'POST', signal, body: { revision, approved, requestId: crypto.randomUUID() } }),
   reference: (revision: number, data: string, signal: AbortSignal) =>
     api<LibraryData['project']>(studio + '/reference', { method: 'POST', signal, body: { revision, data } }),
   visual: (revision: number, edit: VisualEdit) =>

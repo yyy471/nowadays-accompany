@@ -110,6 +110,12 @@ export const storyProject = z.object({
 }).strict();
 export type StoryProject = z.infer<typeof storyProject>;
 export interface Discussion { reply: string; idea: string; artStyle?: ArtStyle; research?: StoryResearch }
+export interface ProofPreview {
+  width: number;
+  height: number;
+  quality: "high" | "medium" | "workflow";
+  attachments: { id: string; label: string }[];
+}
 export interface ProjectProgress {
   research?: StoryResearch;
   stage?: string;

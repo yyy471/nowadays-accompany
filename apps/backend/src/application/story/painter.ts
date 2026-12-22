@@ -1,7 +1,7 @@
 import { storyReferences } from "./references.js";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
-import type { Artwork, PaintInput, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
+import type { Artwork, PaintInput, ProofPreview, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
 import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
 import { stageTimeline } from "../../domain/story-stage.js";
 import { currentVolume, firstEdition } from "../../domain/story-state.js";
@@ -11,6 +11,11 @@ import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryImage, type StoryStore } from "../../storage/story/story-store.js";
 import { StoryModels, storyFailure } from "./model-runner.js";
 import type { Publication } from "./narrator.js";
+
+function imageSize(protocol: string, name: string, portrait: boolean, high: boolean) {
+  return protocol === "comfyui" ? { width: portrait ? 720 : 1280, height: portrait ? 1280 : 720 } :
+    dimensions(name, portrait, high);
+}
 
 export interface PaintTask {
   model: StoryModel;
@@ -61,7 +66,7 @@ export class StoryPainter {
 
   get proving() { return !!this.trial; }
 
-  async proof(revision: number, requestId: string, signal: AbortSignal) {
+  private prepareProof(revision: number, requestId: string) {
     if (this.closed || this.trial) throw new AppError(409, "STORY_PROOF_BUSY", "试画正在进行中。");
     const project = this.library.project();
     if (revision !== project.revision) throw revisionConflict();
@@ -69,19 +74,36 @@ export class StoryPainter {
     if (!draft?.plan) throw new AppError(409, "STORY_PLAN_REQUIRED", "请先生成企划。");
     const { options } = draft;
     if (!options.painter) throw new AppError(409, "STORY_PAINTER_REQUIRED", "请先选择绘影服务和型号。");
-    if (this.calls.attempted(requestId)) throw new AppError(409, "STORY_PROOF_SENT", "已经提交过这次试画，请查看已保存的样片。");
-    signal.throwIfAborted();
-    const cancel = new AbortController();
     const { turn, edition } = firstEdition("proof", requestId, this.now().toISOString(), draft.plan, options);
     const input: PaintInput = { kind: "cover", turnId: turn.id, frame: 0, direction: "", name: "", revision, requestId };
     const book = edition.manuscript.head;
     if (draft.visuals) book.visuals = draft.visuals;
-    const { references, guidance } = storyReferences({ book, current: book, turn, input,
-      model: this.directory.require("image", options.painter), local: this.directory.local(options.painter.resourceId),
+    const choice = this.directory.require("image", options.painter);
+    const { references, guidance, attachments } = storyReferences({ book, current: book, turn, input,
+      model: choice, local: this.directory.local(options.painter.resourceId),
       load: id => this.library.studioImage(id) });
-    const prompt = imageBrief(book, turn, input) + "\n使用当前开篇场所和主角形象，选取能成为首卷封面的构图。" + guidance;
-    const task = this.render({ owner: "proof", volume: 0, model: options.painter, purpose: "proof", automatic: false,
-      callId: requestId }, prompt, references, options.drawing === "cinema",
+    const high = options.drawing === "cinema";
+    const local = choice.protocol === "comfyui";
+    const prompt = imageBrief(book, turn, input, [], undefined, local) + guidance;
+    const preview: ProofPreview = { ...imageSize(choice.protocol, choice.modelName, false, high),
+      quality: local ? "workflow" : high ? "high" : "medium", attachments };
+    return { prompt, preview, references, high, model: options.painter, draft };
+  }
+
+  proofPreview(revision: number) {
+    return this.prepareProof(revision, randomUUID()).preview;
+  }
+
+  async proof(revision: number, requestId: string, signal: AbortSignal, approved?: string[]) {
+    if (this.calls.attempted(requestId)) throw new AppError(409, "STORY_PROOF_SENT", "已经提交过这次试画，请查看已保存的样片。");
+    signal.throwIfAborted();
+    const { draft, prompt, references, model, high, preview } = this.prepareProof(revision, requestId);
+    if (approved && (approved.length !== references.length || preview.attachments.some(({ id }, i) => approved[i] !== id))) {
+      throw new AppError(409, "STORY_PROOF_CHANGED", "本次参考图已变化。请重新核对后试画。");
+    }
+    const cancel = new AbortController();
+    const task = this.render({ owner: "proof", volume: 0, model, purpose: "proof", automatic: false,
+      callId: requestId }, prompt, references, high,
       AbortSignal.any([cancel.signal, signal, AbortSignal.timeout(240000)]));
     this.trial = { task, cancel };
     try {
@@ -292,10 +314,11 @@ export class StoryPainter {
       // 明确的空名单代表无人需要定妆参考。只有缺少标注时才按当时的在场名单回退。
       shot.display.subjects = shot.display.subjects.filter(name => turn.people.includes(name));
     }
+    const choice = this.directory.require("image", model);
     const { references, guidance } = storyReferences({ book, current: store.read().manuscript.head, turn, input,
-      model: this.directory.require("image", model), local: this.directory.local(model.resourceId), shot,
+      model: choice, local: this.directory.local(model.resourceId), shot,
       portraits: () => store.artwork(), load: id => store.image(id) ?? undefined });
-    const prompt = imageBrief(book, turn, input, store.turns(turn.volume, 6), shot) + guidance;
+    const prompt = imageBrief(book, turn, input, store.turns(turn.volume, 6), shot, choice.protocol === "comfyui") + guidance;
     job.dispatched = true;
     const image = await this.render({ owner: book.id, volume, purpose: input.kind, model, automatic },
       prompt, references, high, signal);
@@ -312,10 +335,7 @@ export class StoryPainter {
   private render(context: Parameters<StoryModels["run"]>[0], prompt: string, references: StoryImage[],
     high: boolean, signal: AbortSignal) {
     const model = context.model;
-    const local = this.directory.require("image", model).protocol === "comfyui";
-    const portrait = context.purpose === "portrait";
-    const size = local ? { width: portrait ? 720 : 1280, height: portrait ? 1280 : 720 } :
-      dimensions(model.modelName, portrait, high);
+    const size = imageSize(this.directory.require("image", model).protocol, model.modelName, context.purpose === "portrait", high);
     return this.models.run(context, async report => {
       const image = await this.generate({ model, prompt, signal, references, ...size, quality: high ? "high" : "medium",
         usage(inputTokens, outputTokens, estimate) {

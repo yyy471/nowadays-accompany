@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { prepareFirstPlan } from "../../src/domain/story.js";
+import { imageBrief } from "../../src/domain/story-art.js";
 import { parseBlueprint, assemblePlan } from "../../src/domain/story-blueprint.js";
 import { turnPrompt } from "../../src/domain/story-continuity.js";
 import { firstEdition } from "../../src/domain/story-state.js";
@@ -38,4 +39,25 @@ test("共创长期约定只填充首稿的空白偏好，跨轮沿用，玩家�
   assert.equal(first().head.page.motif, "court");
   assert.ok(!("suggestedStyle" in first().head.page));
   assert.ok(turnPrompt(first(), [], [], "", "").system.includes(suggestedStyle));
+});
+
+test("本地提示词用当前外形区分主角与同伴，不附往事，空镜不含人物", () => {
+  const { plan, options } = demoProject();
+  const { turn, edition } = firstEdition("story", "turn", "", plan!, options);
+  const head = edition.manuscript.head;
+  head.page.protagonist = "阿黎\n【外貌】红色旅行夹克\n【往事】在雨夜丢了蓝色行李箱。";
+  head.world.facts.push({ subject: "秦青", detail: "左臂使用义肢。" });
+  const input = { kind: "cover" as const, name: "", frame: 0, turnId: turn.id, requestId: "test", direction: "", revision: 1 };
+  head.world.people[0]!.appearance = "灰色短发，银色领针，腰间三串铜钥匙，红色靴子";
+  const prompt = imageBrief(head, turn, input, [], undefined, true);
+  assert.match(prompt, /两人同框.*画外/);
+  assert.doesNotMatch(imageBrief(head, turn, { ...input, direction: "两人全身剪影" }, [], undefined, true), /裁在衣领/);
+  assert.match(prompt, /画面左侧的主角，阿黎，红色旅行夹克/);
+  assert.match(prompt, /画面右侧的另一人，秦青/);
+  assert.match(prompt, /秦青，左臂使用义肢/);
+  assert.match(prompt, /灰色短发，银色领针/);
+  assert.doesNotMatch(prompt, /蓝色行李箱|铜钥匙|红色靴子/);
+  const environment = imageBrief(head, turn, { ...input, kind: "scene" }, [],
+    { display: { kind: "environment" }, composition: "站台上的白色长椅" }, true);
+  assert.doesNotMatch(environment, /秦青|阿黎|义肢|红色旅行夹克/);
 });
