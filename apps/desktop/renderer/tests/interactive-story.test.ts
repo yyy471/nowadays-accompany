@@ -16,11 +16,17 @@ test('选书按部计数，双部保持顺序，三部以上首尾切换不出�
   assert.deepEqual(slots(1, 0), [0]);
   assert.deepEqual(slots(2, 0), [0, 1]);
   assert.deepEqual(slots(2, 1), [0, 1]);
-  assert.deepEqual(slots(3, 0), [0, 1, 2]);
-  assert.deepEqual(slots(8, 7), [4, 5, 6, 7]);
-  assert.deepEqual(slots(7, 4), [3, 4, 5, 6]);
-  assert.deepEqual(slots(7, 6, 2), [5, 6]);
-  assert.deepEqual(slots(9, 4, 3), [3, 4, 5]);
+  assert.deepEqual(slots(3, 0), [2, 0, 1]);
+  assert.deepEqual(slots(8, 7), [6, 7, 0]);
+  assert.deepEqual(slots(7, 4), [3, 4, 5]);
+  for (let count = 3; count <= 32; count++) {
+    for (let i = 0; i < count; i++) {
+      const row = slots(count, i);
+      assert.equal(new Set(row).size, 3);
+      assert.equal(row[1], i);
+      assert.equal(slots(count, row[2])[0], i);
+    }
+  }
   const a = startBook(plan, 'a');
   const b = { ...startBook(plan, 'b'), draft: '带上信', offset: 2 };
   const books = [a, b];

@@ -1,13 +1,13 @@
 /* 演出固定使用深蓝底和暖色字幕，书架和书页跟随作品昼夜。 */
 .story-app {
   --ink: var(--nd-semantic-storybook-backdrop);
-  --story-page: var(--nd-semantic-storybook-page);
-  --story-text: var(--nd-semantic-storybook-text);
-  --story-red: var(--nd-semantic-storybook-accent);
-  --story-stamp: var(--nd-semantic-storybook-action);
-  --rule: color-mix(in srgb, var(--story-text) 40%, transparent);
+  --story-page: var(--nd-semantic-color-canvas);
+  --story-text: var(--nd-semantic-color-text);
+  --story-red: var(--nd-semantic-color-entry);
+  --story-stamp: var(--nd-semantic-color-entry);
+  --rule: var(--nd-semantic-color-line-decorative);
   --margin: clamp(16px, 2.6vw, 60px);
-  --topline: clamp(54px, 4.7vw, 86px);
+  --topline: clamp(54px, 4.2vw, 68px);
   --paper-texture: url('./art/grain.webp');
   --paper: var(--nd-semantic-theater-text);
   --gold: color-mix(in srgb, var(--paper) 70%, var(--nd-semantic-color-warning));
@@ -106,7 +106,7 @@
 .story-stack :is(h1,h2,h3), .story-passage h2 { font-family: var(--nd-semantic-font-title); font-weight: 500; }
 .story-intro h1 { font-size: clamp(24px, 3vw, 38px); margin-block: 10px 12px; }
 .story-intro span { font-size: 13px; letter-spacing: .14em; }
-.story-pair, .story-volume { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.story-pair, .story-volume { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .story-app .story-idea { display: flex; text-align: left; gap: 16px; align-items: center; }
 .story-idea img { width: 78px; }
 .story-idea b { display: block; margin-bottom: 4px; }
@@ -129,7 +129,7 @@
 .story-app[data-motion="full"] :is(.story-cta svg,.story-tools) {
   transition: opacity var(--fade) var(--ease), transform var(--fade) var(--ease);
 }
-.story-app[data-motion="full"] :is(.story-title-block,.story-print,.story-fade,.story-reader,.story-sheet) {
+.story-app[data-motion="full"] :is(.story-title-block,.story-fade,.story-reader,.story-sheet) {
   transition: opacity var(--nd-semantic-motion-page) var(--ease);
   @starting-style { opacity: 0; }
 }

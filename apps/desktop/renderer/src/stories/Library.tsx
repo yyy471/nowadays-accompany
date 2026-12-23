@@ -5,8 +5,6 @@ import { artPath, type Artwork } from './story-api';
 import { slots, type Book, type Shelf } from './story';
 import { StoryBrand } from './StoryImprint';
 
-const shelfColumns = () => window.innerWidth < 860 ? 2 : window.innerWidth < 1180 ? 3 : 4;
-
 interface LibraryProps {
   shelf: Shelf;
   change: (patch: Partial<Shelf>) => void;
@@ -22,8 +20,9 @@ interface LibraryProps {
 
 export function Library({ shelf, change, onOpen, create, back, manageStory }: LibraryProps) {
   const { books } = shelf;
-  const [selectedIndex, select] = useState(0);
-  const index = Math.max(0, Math.min(books.length - 1, selectedIndex));
+  const [selectedId, setSelectedId] = useState<string>();
+  const index = Math.max(0, books.findIndex(b => b.id === selectedId));
+  const select = (i: number) => setSelectedId(books[i]?.id);
   const hasDraft = !!shelf.draft || !!shelf.hasProject;
   const [gallery, setGallery] = useState<Artwork[]>([]);
   const [problem, report] = useState('');
@@ -32,20 +31,14 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   const [name, setName] = useState('');
   const trigger = useRef<HTMLButtonElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
-  const [columns, resize] = useState(shelfColumns);
-  useEffect(() => {
-    const measure = () => resize(shelfColumns());
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, []);
   const drag = useRef<number | null>(null);
   const dragged = useRef(false);
-  const wheelTime = useRef(0);
+  const wheelTime = useRef(-Infinity);
   const sound = useRef<AudioContext | null>(null);
   const confirm = useConfirm();
   const book = books[index];
   const count = books.length;
-  const active = useRef<HTMLButtonElement>(null);
+  const posters = slots(count, index);
   useEffect(() => () => { void sound.current?.close(); }, []);
   useEffect(() => {
     let active = true;
@@ -90,7 +83,7 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
 
   function wheel(event: WheelEvent) {
     const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-    if (event.ctrlKey || !delta || performance.now() - wheelTime.current < 340 || document.querySelector('[role="menu"]')) return;
+    if (event.ctrlKey || edit || !delta || performance.now() - wheelTime.current < 340 || document.querySelector('[role="menu"]')) return;
     wheelTime.current = performance.now();
     move(Math.sign(delta));
   }
@@ -103,6 +96,7 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   function endDrag(event: PointerEvent) {
     if (drag.current !== null && Math.abs(event.clientX - drag.current) > 46 && count > 1) {
       dragged.current = true;
+      primary.current?.focus({ preventScroll: true });
       move(Math.sign(drag.current - event.clientX));
     }
     cancelDrag();
@@ -112,13 +106,13 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (document.querySelector('[aria-modal="true"],[role="menu"]') || event.defaultPrevented) return;
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('[aria-modal="true"],[role="menu"]') || event.defaultPrevented) return;
       if (event.key === 'Escape' && back) { event.preventDefault(); back(); }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
-        const focused = document.activeElement?.closest('.story-poster');
+        const focused = document.activeElement?.closest('.story-carousel');
         move(event.key === 'ArrowLeft' ? -1 : 1);
-        if (focused) requestAnimationFrame(() => active.current?.focus());
+        if (focused || document.activeElement?.closest('.story-count')) primary.current?.focus({ preventScroll: true });
       } else if (event.key === 'Enter' && document.activeElement === document.body) {
         event.preventDefault();
         primary.current?.click();
@@ -144,7 +138,7 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
       description: '将直接删除这部故事的所有卷、记录和图片，无法恢复。' })) return;
     if (manageStory) await manageStory.remove(book.id);
     else change({ books: books.filter(b => b.id !== book.id) });
-    select(Math.max(0, Math.min(index, count - 2)));
+    setSelectedId((books[index + 1] ?? books[index - 1])?.id);
   }
 
   function enter() {
@@ -156,6 +150,11 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   return <main className="story-stage story-library" aria-label="互动故事">
     <header className="story-mast">
       <StoryBrand title="互动故事" back={back} label="返回扩展" />
+      {count > 1 && <div className="story-count">
+        <ControlButton className="story-link" aria-label="上一部" title="上一部" onClick={() => move(-1)}><Icon name="chev-left" /></ControlButton>
+        <span>{String(index + 1).padStart(2, '0')}<i aria-hidden="true">/</i>{String(count).padStart(2, '0')}</span>
+        <ControlButton className="story-link" aria-label="下一部" title="下一部" onClick={() => move(1)}><Icon name="chev-right" /></ControlButton>
+      </div>}
       <div className="story-shelf-actions">
         <ControlButton className="story-link" aria-pressed={shelf.sound} aria-label="翻书音效"
           title={shelf.sound ? '关闭翻书音效' : '开启翻书音效'} onClick={() => change({ sound: !shelf.sound })}>
@@ -170,21 +169,36 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
         </ControlButton>}
       </div>
     </header>
-    <div className={'story-feature' + (!book ? ' story-prologue' : '')}
+    <nav aria-label="选择故事" aria-roledescription="轮播" className={'story-carousel story-feature' + (!book ? ' story-prologue' : '')}
+      data-size={posters.length} data-active={count === 2 ? index : undefined}
       onContextMenu={e => { if (book) { e.preventDefault(); manage(index); } }}
       onWheel={wheel} onPointerDown={startDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag}>
-      <img className="story-print" alt="" draggable={false} key={book?.id ?? 'prologue'}
-        src={book ? artCover(book, shelf) : covers.sky.graphic}
-        onError={e => fallbackArt(e.currentTarget, localArt(book?.motif ?? 'sky'))} />
+      {!book && <img className="story-art" src={covers.sky.graphic} alt="" draggable={false} />}
+      {posters.map((i, slot) => {
+        const b = books[i];
+        const side = i === index ? 'center' : slot === 0 ? 'left' : 'right';
+        return <div className="story-poster" key={b.id} data-side={side} data-slot={slot}
+          onContextMenu={e => { e.preventDefault(); e.stopPropagation(); manage(i); }}>
+          <img draggable={false} className="story-art" alt="" src={artCover(b, shelf)}
+            onError={e => fallbackArt(e.currentTarget, localArt(b.motif))} />
+          {i !== index && <ControlButton className="story-neighbor" title={b.title}
+            aria-label={'选择《' + b.title + '》'} aria-keyshortcuts="Shift+F10" onKeyDown={e => contextKey(e, i)}
+            onClick={e => {
+              if (e.detail && dragged.current) return;
+              chime(587);
+              select(i);
+              primary.current?.focus({ preventScroll: true });
+            }}>
+            <Icon name={side === 'left' ? 'chev-left' : 'chev-right'} />
+            <strong>{b.title}</strong>
+          </ControlButton>}
+        </div>;
+      })}
       <section className="story-heading">
         <div key={book?.id} className="story-title-block" aria-live="polite" aria-atomic="true">
-          <h1 data-size={!book || book.title.length <= 5 ? 'large' : book.title.length <= 7 ? 'medium' : 'small'}
+          {book && <p className="story-genre" title={book.genre}>{book.genre}</p>}
+          <h1 data-size={!book || book.title.length <= 7 ? 'large' : book.title.length <= 15 ? 'medium' : 'small'}
             title={book?.title}>{book?.title ?? '序幕'}</h1>
-          {book && <p className="story-genre"><span>{book.genre}</span><i aria-hidden="true">/</i>
-            {book.volumeNumber ? '第 ' + book.volumeNumber + ' 卷' : book.volume}
-            {book.finished ? ' · 完结' : ''}</p>}
-          {(!book || book.premise) && <p className="story-logline">{book
-            ? book.premise : hasDraft ? '接着写下未完的构想。' : '下一站，去你想去的世界。'}</p>}
         </div>
         <div className="story-feature-actions">
           <ControlButton className="story-cta" ref={primary}
@@ -193,47 +207,14 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
             onClick={e => { if (!e.detail || !dragged.current) enter(); }}>
             {book ? book.needsRepair ? '存档需要修复' : '继续阅读' : hasDraft ? '继续创作' : '开启第一部故事'}<Icon name="arrow-right" />
           </ControlButton>
-          {book && <DropdownMenu label="管理故事" triggerLayout="icon" triggerRef={trigger} triggerAriaLabel={'管理《' + book.title + '》'} items={[
+          {book && <div className="story-management"><DropdownMenu label="管理故事" triggerLayout="icon" triggerRef={trigger} triggerAriaLabel={'管理《' + book.title + '》'} items={[
             { id: 'name', icon: 'edit', label: '重命名', onSelect() { setName(book.title); setEdit('name'); } },
             { id: 'cover', icon: 'image', label: '更换封面', onSelect: () => setEdit('cover') },
             { id: 'delete', icon: 'trash', label: '删除故事', onSelect: remove },
-          ]} />}
+          ]} /></div>}
         </div>
       </section>
-    </div>
-    {book && <nav aria-label="选择故事" className="story-carousel"
-      onWheel={wheel} onPointerDown={startDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag}>
-      <div className="story-row">
-        <h2>我的故事</h2>
-        {count > 1 && <div className="story-count">
-          <ControlButton className="story-link" aria-label="上一部" title="上一部" onClick={() => move(-1)}><Icon name="chev-left" /></ControlButton>
-          <span>{String(index + 1).padStart(2, '0')}<i aria-hidden="true">/</i>{String(count).padStart(2, '0')}</span>
-          <ControlButton className="story-link" aria-label="下一部" title="下一部" onClick={() => move(1)}><Icon name="chev-right" /></ControlButton>
-        </div>}
-      </div>
-      <div className="story-strip">
-        {slots(count, index, columns).map(i => {
-          const b = books[i], selected = index === i;
-          return <ControlButton key={b.id} ref={selected ? active : undefined}
-            className="story-poster" aria-label={(selected ? '继续阅读' : '选择') + '《' + b.title + '》'} aria-keyshortcuts="Shift+F10"
-            aria-current={selected} title={b.title} tabIndex={selected ? 0 : -1}
-            onContextMenu={e => { e.preventDefault(); manage(i); }} onKeyDown={e => contextKey(e, i)}
-            onClick={e => {
-              if (e.detail && dragged.current) return;
-              if (!selected) { chime(587); select(i); return; }
-              enter();
-            }}>
-            <span className="story-thumb">
-              <img draggable={false} src={artCover(b, shelf)} alt="" onError={e => fallbackArt(e.currentTarget, localArt(b.motif))} />
-              {selected && <span className="story-bookmark" aria-hidden="true" />}
-            </span>
-            <span className="story-spine"><strong>{b.title}</strong>
-              <span>{b.volumeNumber ? '第 ' + b.volumeNumber + ' 卷' : b.volume}</span>
-            </span>
-          </ControlButton>;
-        })}
-      </div>
-    </nav>}
+    </nav>
     {book && <Modal open={!!edit} onClose={() => setEdit(null)} title={edit === 'name' ? '重命名故事' : '更换封面'}>
         <div className="ui-modal-content story-stack">
           {problem && <p role="alert">{problem}</p>}

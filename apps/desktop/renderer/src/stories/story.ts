@@ -57,10 +57,10 @@ export function visit(books: Book[], book: Book) {
   return [book, ...books.filter(row => row.id !== book.id)];
 }
 
-/** 按页换书，尾页不足时向前补齐，选中项始终在可见范围。 */
-export function slots(count: number, index: number, columns = 4) {
-  const first = Math.max(0, Math.min(count - columns, Math.floor(index / columns) * columns));
-  return Array.from({ length: Math.min(count, columns) }, (_, i) => first + i);
+/** 双部固定左右位置，三部起相邻预览首尾相接，不复制当前作品。 */
+export function slots(count: number, index: number) {
+  if (count < 3) return Array.from({ length: count }, (_, i) => i);
+  return [(index + count - 1) % count, index, (index + 1) % count];
 }
 
 export function advance(book: Book, nextOffset: number): Book {
