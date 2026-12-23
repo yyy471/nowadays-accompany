@@ -14,6 +14,10 @@ import { StoryStyleTrial, type TrialResult } from './StoryStyleTrial';
 import './art-style.css';
 
 const examples: Partial<Record<StoryPreset, string>> = { luminous, painterly, animationCel };
+
+export function styleExample(options: StoryOptions) {
+  return examples[options.artStyle?.preset ?? defaultStoryPreset];
+}
 type Proof = StoryProject['proof'];
 export interface ArtStudio {
   proof: Proof;
@@ -152,7 +156,7 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
   return <>
     <ControlButton className="story-model-link story-style-link" aria-label={label} disabled={disabled}
       onClick={() => { example(false); test(false); report(''); show(true); }}>
-      {!studio && !live ? <Icon name="palette" size={26} /> : sample || proof ? <img src={proof ? studioImage(proof.asset) : sample} alt="" /> : <Icon name="image" size={24} />}
+      {sample || proof ? <img src={proof ? studioImage(proof.asset) : sample} alt="" /> : <Icon name="palette" size={24} />}
       <span><strong>{label}</strong><small>{subtitle !== '默认' && subtitle + ' · '}{name}</small></span>
       <Icon name="chev-right" />
     </ControlButton>

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, ControlButton, Field, Icon, IconButton, Modal, Textarea } from '../ui';
-import flight from './art/flight.webp';
+import desk from './art/workshop-desk.webp';
+import { optionsSummary, voiceNames } from './preferences';
 import { StorySources } from './StorySources';
 import { StoryArtStyle } from './StoryArtStyle';
 import { Elapsed, StorySettings } from './StorySettings';
@@ -23,10 +24,12 @@ interface WorkshopProps {
   review: () => void;
 }
 
-function Notes({ idea }: { idea: string }) {
-  if (!idea.trim()) return <div className="story-brief-empty">
-    <p>定下来的世界、人物和故事起点会记在这里。</p>
-    <p>备选留在对话里，你可以随时改主意。</p>
+function Notes({ draft }: { draft: StoryProject }) {
+  const { idea } = draft;
+  if (!idea.trim()) return <div className="story-notes">
+    <section><h3>世界与地点</h3><p>聊起世界后，确定的设定会记在这里。</p></section>
+    <section><h3>主角与视角</h3><p>{voiceNames[draft.options.perspective]} · 主角待定</p></section>
+    <section><h3>开篇起点</h3><p>还没有确定第一幕。</p></section>
   </div>;
   return <div className="story-notes">{idea.trim().split(/\n(?=【)/u).map((block, i) => {
     const match = /^【([^】\n]{1,30})】\s*/u.exec(block);
@@ -74,11 +77,16 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
   }, [waiting, panel, busy]);
 
   const notes = (compact: boolean) => <>
-    <div className="story-notes-body"><Notes idea={draft.idea} /></div>
+    <div className="story-notes-scroll">
+      <div className="story-notes-body"><Notes draft={draft} /></div>
+      <StoryArtStyle options={draft.options} models={models} change={options => patch({ options })} disabled={disabled} />
+      <ControlButton className="story-model-link story-production" disabled={disabled} onClick={() => show('settings')}>
+        <span>制作摘要<small title={optionsSummary(draft.options)}>{optionsSummary(draft.options)}</small></span><Icon name="chev-right" />
+      </ControlButton>
+    </div>
     <div className="story-notes-actions">
       {message.trim() && draft.idea && !pending && <small>还有未发送的想法。发送或清空后可以生成。</small>}
       {!ready && <small role="status">请在创作设置里选择可用的执笔服务和型号。</small>}
-      <StoryArtStyle options={draft.options} models={models} change={options => patch({ options })} disabled={disabled} />
       {compact ? <Button variant="primary" disabled={!mayGenerate} onClick={generate}>
         {draft.plan ? '确认并重新构思' : '确认并生成企划'}
       </Button> : <ControlButton className="story-cta" disabled={!mayGenerate} onClick={generate}>
@@ -109,12 +117,12 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
             follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
           }}>
           {opening && <div className="story-welcome">
-            <img className="story-flight-art" src={flight} alt="" draggable={false} />
+            <img className="story-desk-art" src={desk} alt="" draggable={false} />
             <h2>{draft.idea ? '想再聊聊哪一部分？' : '你想走进怎样的故事？'}</h2>
             <p>{draft.idea ? '之前的构想还在。可以接着聊，也可以直接确认。'
               : '从一个人、一处风景，或一句没想完的话开始。'}</p>
-            <ControlButton className="story-inspire" disabled={!ready || disabled || !!message.trim()}
-              onClick={() => begin('我还没有方向，给我几个不同的故事灵感吧。')}><Icon name="spark" />给我几个灵感</ControlButton>
+            <Button size="sm" icon="spark" disabled={!ready || disabled || !!message.trim()}
+              onClick={() => begin('我还没有方向，给我几个不同的故事灵感吧。')}>给我几个灵感</Button>
           </div>}
           {history.map(({ user, reply }, index) => <Fragment key={index}>
             <p className="story-user-line">{user}</p>
@@ -143,10 +151,11 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
               : <ControlButton className="story-new" title="Enter 发送，Shift + Enter 换行"
                   disabled={!message.trim() || !ready || disabled} onClick={() => begin(message)}><Icon name="paper-plane" />发送</ControlButton>}
           </div>
+          <div className="story-row story-hints"><span>Enter 发送　·　Shift + Enter 换行</span><span>确认后再生成企划</span></div>
         </div>
       </div>
       <aside className="story-work-notes" aria-label="当前故事构想">
-        <div className="story-work-title"><span className="story-bookmark" aria-hidden="true" /><h2>故事构想</h2>{pencil}</div>
+        <div className="story-work-title"><h2>故事构想</h2><small>{draft.idea ? '可调整' : '待定稿'}</small>{pencil}</div>
         {notes(false)}
       </aside>
     </section>

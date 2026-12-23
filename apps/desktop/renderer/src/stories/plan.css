@@ -1,0 +1,123 @@
+/* 封面与简介合成刊头，分区就地核对。底部承诺操作始终在滚动区外。 */
+.story-review-frame { min-height: 0; }
+.story-review-frame .story-review {
+  --plan-inset: max(var(--margin), (100vw - 1080px) / 2);
+  height: 100%;
+  width: 100%;
+  display: grid;
+  grid-template-rows: minmax(0,1fr) auto;
+  grid-template-columns: minmax(0,1fr);
+  padding: 0;
+  background: var(--story-page);
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--story-text);
+}
+.story-plan-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 24px var(--plan-inset);
+  scroll-padding-top: 0;
+}
+.story-plan-lead, .story-plan-body {
+  background: var(--nd-semantic-color-surface);
+  border-radius: var(--nd-semantic-radius-card);
+  border: 1px solid var(--rule);
+  box-shadow: var(--nd-semantic-shadow-rest);
+  padding: 24px;
+}
+.story-plan-lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.story-plan-lead > * { min-width: 0; }
+.story-plan-lead .story-plan-cover { gap: 12px; }
+.story-cover-preview, .story-cover-failure {
+  background: var(--story-page);
+  display: grid;
+  width: 100%;
+  aspect-ratio: 16/9;
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--nd-semantic-radius-field);
+  border: 0;
+  overflow: hidden;
+  place-items: center;
+  cursor: zoom-in;
+}
+.story-cover-preview img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+.story-plan-summary small { color: var(--story-red); font-weight: 600; }
+.story-plan-summary h1 { font: 400 clamp(26px,2.45vw,40px)/1.38 var(--nd-semantic-font-title); letter-spacing: .05em; }
+.story-plan-summary :is(h1,p,small) { white-space: pre-wrap; overflow-y: auto; max-height: 8em; scrollbar-width: thin; }
+.story-plan-summary small { max-height: 3.7em; }
+.story-plan-summary h1 { max-height: 4.15em; }
+.story-statline { display: flex; gap: 8px; flex-wrap: wrap; }
+.story-statline span {
+  background: var(--story-page);
+  color: var(--story-text);
+  padding: 4px 8px;
+  font-size: 13px;
+  border-radius: var(--nd-semantic-radius-chip);
+}
+.story-plan-lead .story-row { justify-content: flex-start; }
+.story-plan-lead .story-plan-summary { align-self: center; }
+.story-plan-nav {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px,2vw,32px);
+  position: sticky;
+  top: -24px;
+  z-index: 1;
+  margin-block: 12px 16px;
+  background: var(--story-page);
+  border-bottom: 1px solid var(--rule);
+  overflow-x: auto;
+}
+.story-plan-select {
+  cursor: pointer;
+  color: var(--nd-semantic-color-text-muted);
+  font: 600 15px/1.5 var(--nd-semantic-font-body);
+  background: transparent;
+  padding: 12px 8px;
+  border: 0;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  outline-offset: -4px;
+}
+.story-plan-select[aria-pressed="true"], .story-plan-select:hover {
+  color: var(--story-red);
+  border-color: currentColor;
+}
+.story-plan-body > .story-plan-directory {
+  block-size: clamp(316px,calc(100dvh - var(--topline) - 176px),780px);
+  --ui-layout-inset: 12px;
+}
+.story-plan-body:has(.story-plan-directory) { padding: 8px; }
+.story-plan-body :is(input,textarea,select,button) { scroll-margin-block: 60px 8px; }
+.story-plan-filters { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; min-width: 0; }
+.story-plan-filters .story-row { flex-wrap: nowrap; align-items: end; }
+.story-plan-filters .story-row > :first-child { min-width: 0; flex: 1; }
+.story-plan-index.story-stack { gap: 4px; }
+.story-plan-detail p { white-space: pre-wrap; }
+.story-plan-detail h3 { line-height: 1.65; }
+.story-reference { display: flex; flex-direction: column; align-items: start; gap: 12px; }
+.story-reference img { width: 100%; max-height: 32vh; object-fit: contain; border-radius: var(--nd-semantic-radius-action); }
+.story-review .story-commit {
+  padding: 12px var(--plan-inset);
+  border-top: 1px solid var(--rule);
+  background: var(--nd-semantic-color-surface);
+}
+.story-review .story-commit small { color: var(--nd-semantic-color-text-muted); }
+.story-commit [role="alert"] { max-height: 12vh; overflow: auto; margin: 0 0 8px; color: var(--nd-semantic-color-danger); }
+.story-plan-revision { padding: 16px; background: var(--nd-semantic-color-selection); margin: 0 0 16px; }
+@media(max-width:959px) {
+  .story-plan-lead, .story-plan-body { padding: 16px; gap: 16px; }
+  .story-plan-summary.story-stack { gap: 12px; }
+  .story-plan-nav { justify-content: space-between; gap: 4px; }
+  .story-plan-select { font-size: 14px; }
+  .story-plan-body > .story-plan-directory { --ui-layout-inset: 8px; }
+  .story-review .story-commit .story-row { flex-wrap: nowrap; }
+}

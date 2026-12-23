@@ -43,7 +43,6 @@
   .story-style-grid .story-stack { gap: 10px; }
   .story-style-preview > img:not([data-example]) { max-height: 36dvh; }
   .story-style-reference img { width: 54px; height: 40px; }
-  .story-notes-compact .story-notes-body { max-height: max(90px, 100dvh - 356px); }
 }
 @media (max-width: 659px) {
   .story-style-grid { grid-template-columns: minmax(0, 1fr); }
