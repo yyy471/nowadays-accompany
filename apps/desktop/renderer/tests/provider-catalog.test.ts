@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compatibleModels, describeCapabilities, pricingDraft, pricingOf } from '../src/components/model/model-catalog.ts';
+import { compatibleModels, describeCapabilities, pricingDraft, pricingOf, textCandidates } from '../src/components/model/model-catalog.ts';
 import { modelTestNote, defaultModelBaseUrl, MODEL_ADAPTER_OPTIONS } from '../src/components/model/model-picker.ts';
 import { createImageForm, validateImageForm, toImagePayload, evaluateImageConnectionTest } from '../src/image-config.ts';
 import { voiceServiceCacheKey } from '../src/components/voice/voice-cache.ts';
@@ -11,6 +11,8 @@ test('目录按用途筛选，厂商声明、未知与测试结论分开', () =>
   const caps = { chat: { vision: true, tools: true }, declared: { embedding: true, text: false } };
   assert.deepEqual(compatibleModels(list, caps, 'text'), ['chat', 'manual']);
   assert.deepEqual(compatibleModels(list, caps, 'embedding'), ['example-embedding', 'declared']);
+  assert.deepEqual(textCandidates(list, ['chat', 'online'], caps), ['chat', 'manual', 'online']);
+  assert.deepEqual(textCandidates(['local'], undefined), ['local']);
   assert.match(describeCapabilities(caps.chat), /厂商声明.*识图.*工具/);
   assert.equal(describeCapabilities(undefined), '');
   assert.match(modelTestNote({ ok: true, replyComplete: false }), /截断.*未验证/);

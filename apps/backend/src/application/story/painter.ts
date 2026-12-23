@@ -295,12 +295,15 @@ export class StoryPainter {
       ? { kind: "environment" } : batch && !batch.event && book.options.drawing === "keyframes"
         ? { kind: "tableau" } : { kind: "moment", through: input.frame }, composition: "" };
     if (!batch) return fallback;
-    const model = (book.options.useVisualDirector && this.directory.director()) || book.options.writer;
-    if (!batch.plans && model) {
+    if (!batch.plans && book.options.writer) {
+      const { visualDirector, useVisualDirector, writer } = book.options;
+      // 只有未改选过的旧作品沿用原指定模型。本部型号失效时直接回到本部执笔。
+      const director = visualDirector ? this.directory.director(visualDirector)
+        : visualDirector === undefined && useVisualDirector ? this.directory.director() : undefined;
       // 同一部书串行消费，首个获准发出的镜头负责规划。格式异常时保留已定分镜，不二次请求。
       batch.plans = new Map();
       try {
-        const text = await this.models.text({ owner: book.id, volume, model, purpose: "visual-plan", signal,
+        const text = await this.models.text({ owner: book.id, volume, model: director ?? writer, purpose: "visual-plan", signal,
           ...shotPrompt(book, batch.original, batch.frames, batch.places) });
         batch.plans = parseShots(text, batch.frames, batch.original, batch.places);
       } catch {

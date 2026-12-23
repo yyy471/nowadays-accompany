@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { identity, matchesModel, modelOption, type DirectoryEdit, type DirectorySnapshot, type ModelChoice,
   type ModelIdentity, type ModelSource, type ModelUse } from "../../domain/model-directory.js";
-import type { AppStore } from "../../storage/core/app-store.js";
+import type { AppStore, ResourceRecord } from "../../storage/core/app-store.js";
 import { ImageServiceStore } from "../../storage/media/image-service-store.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 
 type Entry = Pick<ModelChoice, "modelName" | "resourceId" | "endpoint" | "kind" | "referenceLimit" | "origin">;
 type Settings = { entries: Entry[]; director: ModelIdentity | null };
+type Source = { service: ModelSource; preset: string };
 const key = "model-directory-v1";
 
 function fingerprint(protocol: string, address: string) {
@@ -20,6 +21,31 @@ function unavailable() {
   return new AppError(409, "MODEL_CHOICE_UNAVAILABLE", "型号未保存、服务停用或地址已变更。请到设置中确认型号后重新选择。");
 }
 
+function modelSource(r: ResourceRecord): Source {
+  const protocol = String(r.config.protocol ?? "");
+  return { service: { resourceId: r.resourceId, name: r.name, enabled: r.enabled, protocol,
+    endpoint: fingerprint(protocol, String(r.config.baseUrl ?? "")),
+    uses: ["openai-chat", "openai-responses"].includes(protocol) ? ["text", "image"] : ["text"] },
+    preset: String(r.config.modelName ?? "").trim() };
+}
+
+function choices({ service, preset }: Source, entries: Entry[]): ModelChoice[] {
+  const { uses, ...fields } = service;
+  const saved = entries.filter(row => row.resourceId === fields.resourceId &&
+    row.endpoint === fields.endpoint && uses.includes(row.kind));
+  const models: ModelChoice[] = [];
+  if (preset) {
+    const selected = saved.find(row => row.kind === uses[0] && row.modelName === preset);
+    models.push({ ...fields, kind: uses[0]!, modelName: preset,
+      referenceLimit: selected?.referenceLimit ?? 0, origin: selected?.origin === "legacy" ? "legacy" : "default" });
+  }
+  for (const row of saved) {
+    if (row.kind === uses[0] && row.modelName === preset) continue;
+    models.push({ ...fields, ...row });
+  }
+  return models;
+}
+
 /** 仅保存显式型号和能力。默认型号实时读取，旧连接的能力不会落到同名的新连接。 */
 export class ModelDirectory {
   constructor(private readonly store: AppStore) {}
@@ -30,14 +56,7 @@ export class ModelDirectory {
   }
 
   private sources() {
-    const rows: Array<{ service: ModelSource; preset: string }> = [];
-    for (const r of this.store.listResources("model")) {
-      const protocol = String(r.config.protocol ?? "");
-      rows.push({ service: { resourceId: r.resourceId, name: r.name, enabled: r.enabled, protocol,
-        endpoint: fingerprint(protocol, String(r.config.baseUrl ?? "")),
-        uses: ["openai-chat", "openai-responses"].includes(protocol) ? ["text", "image"] : ["text"] },
-        preset: String(r.config.modelName ?? "").trim() });
-    }
+    const rows = this.store.listResources("model").map(modelSource);
     for (const r of new ImageServiceStore(this.store.db).list()) {
       rows.push({ service: { resourceId: r.serviceId, name: r.name, enabled: r.enabled,
         endpoint: fingerprint(r.config.protocol, r.config.baseUrl), uses: ["image"], protocol: r.config.protocol },
@@ -62,6 +81,7 @@ export class ModelDirectory {
     for (const options of library.existingBindings()) {
       register("text", options.writer);
       register("text", options.director);
+      register("text", options.visualDirector);
       register("image", options.painter);
     }
     if (roleSettings) {
@@ -81,25 +101,20 @@ export class ModelDirectory {
   }
 
   list(): DirectorySnapshot {
-    const settings = this.read();
-    const services: ModelSource[] = [];
-    const models: ModelChoice[] = [];
-    for (const { service, preset } of this.sources()) {
-      services.push(service);
-      const { uses, ...fields } = service;
-      const saved = settings.entries.filter(row => row.resourceId === fields.resourceId &&
-        row.endpoint === fields.endpoint && uses.includes(row.kind));
-      if (preset) {
-        const selected = saved.find(row => row.kind === uses[0] && row.modelName === preset);
-        models.push({ ...fields, kind: uses[0]!, modelName: preset,
-          referenceLimit: selected?.referenceLimit ?? 0, origin: selected?.origin === "legacy" ? "legacy" : "default" });
-      }
-      for (const row of saved) {
-        if (row.kind === uses[0] && row.modelName === preset) continue;
-        models.push({ ...fields, ...row });
-      }
-    }
-    return { services, models, director: settings.director };
+    const { entries, director } = this.read();
+    const sources = this.sources();
+    return { services: sources.map(row => row.service), models: sources.flatMap(row => choices(row, entries)), director };
+  }
+
+  /** 复用服务清单已有的连接快照。只附加可用文字型号，不发起探测或读取生图服务。 */
+  withTextModels<T extends ResourceRecord>(items: T[]) {
+    if (!items.some(item => item.kind === "model" && item.enabled)) return items;
+    const { entries } = this.read();
+    return items.map(item => {
+      if (item.kind !== "model" || !item.enabled) return item;
+      const textModels = choices(modelSource(item), entries).filter(m => m.kind === "text").map(m => m.modelName);
+      return { ...item, textModels };
+    });
   }
 
   update(input: DirectoryEdit): DirectorySnapshot {
@@ -136,9 +151,9 @@ export class ModelDirectory {
     return localEndpoint(String(source?.config.baseUrl ?? ""));
   }
 
-  director() {
+  director(selection?: ModelIdentity) {
     const { models, director } = this.list();
-    return modelOption(models, "text", director);
+    return modelOption(models, "text", selection ?? director);
   }
 
   require(kind: ModelUse, selection: ModelIdentity) {

@@ -1,4 +1,5 @@
 import { MediaServiceStart } from '../config/MediaSheet';
+import { ModelDirectory } from '../config/ModelDirectory';
 import { WorkflowPicker } from './WorkflowPicker';
 import { Button, Field, Input, Select, Switch } from '../../ui';
 import type { ImageForm } from '../../image-config';
@@ -77,7 +78,7 @@ export function ImageServiceSection({
   const capacity = saved?.find(row => row.modelName === form.modelPath)?.referenceLimit ?? 0;
   if (!hasAvailableService) return <MediaServiceStart kind="生图" services={services} missing={missingSelectedService} onOpen={onOpenImageSettings}/>;
   return <>
-    <Field label="生图服务" hint={selectedService?.config.protocol === "openai-images" ? "在模型服务的「型号与画面导演」中管理候选。" : "选择服务后可读取工作流或使用内置模板。"} error={fieldError('serviceId')}>
+    <Field label="生图服务" hint={cloud ? "在生图服务的「默认模型」中管理可选型号。" : "选择服务后可读取工作流或使用内置模板。"} error={fieldError('serviceId')}>
       <div className="nd-image-service-row">
         <Select truncateLabel value={form.serviceId} disabled={busy} onChange={event => onSelectService(event.target.value)}>
           {services.length === 0 && <option value="">还没有生图服务</option>}
@@ -99,14 +100,15 @@ export function ImageServiceSection({
       {disabledSelectedService && <p role="alert" className="nd-appearance-hint nd-image-warn">{T33.selectedNote}</p>}
     </Field>
 
-    <Switch label="使用指定的画面导演" disabled={busy} checked={!!form.useVisualDirector}
+    <Switch label="使用共用画面导演" disabled={busy} checked={!!form.useVisualDirector}
       onCheckedChange={value => onPatch({ useVisualDirector: value })}/>
+    {form.useVisualDirector && <ModelDirectory target="companion" disabled={busy} />}
     {selectedService?.enabled && selectedService.config.protocol !== 'openai-images' && <>
     <Field label="生成方式"><Select value={form.modelType} disabled={busy} onChange={e => onPatch({ modelType: e.target.value as ImageForm['modelType'] })}>
       <option value="text2img">文生图</option><option value="img2img">图生图</option>
     </Select></Field>
     {form.modelType === 'img2img' && !capacity &&
-      <p role="status" className="nd-appearance-hint">此型号未开启参考图。请在「型号与画面导演」中设置，否则只使用可用的文生图工作流。</p>}
+      <p role="status" className="nd-appearance-hint">此型号未开启参考图。请在生图服务的「默认模型 → 管理可选型号」中设置，否则只使用可用的文生图工作流。</p>}
     {selectedService && <WorkflowPicker key={JSON.stringify([form.serviceId, selectedService.config.baseUrl, selectedService.updatedAt])} form={form} busy={busy || !selectedService.enabled} onPatch={onPatch} error={fieldError('workflow')}/>}
     {!form.workflows && form.workflow && <>
     <Field label="ComfyUI 工作流" error={fieldError('workflow')} hint={form.workflow ? '可以另选一个 API 格式的 JSON 文件来替换当前工作流。' :
@@ -124,7 +126,7 @@ export function ImageServiceSection({
       workflowOnly={!!form.workflows && !Object.values(form.workflows).some(slot => slot?.mapping.modelPath)}
       label={selectedService?.config.protocol === "openai-images" ? "云端生图型号" : "模型名称或目录"}
       testAnnouncedExternally
-      hint={capacity ? '最多参考 ' + capacity + ' 张已授权图片，工作流可能进一步限制。' : '仅文生图。可在「型号与画面导演」中更改。'}
+      hint={capacity ? '最多参考 ' + capacity + ' 张已授权图片，工作流可能进一步限制。' : '仅文生图。可在生图服务的「默认模型 → 管理可选型号」中更改。'}
       value={form.modelPath}
       onChange={value => onPatch({ modelPath: value })}
       savedOnly={cloud}

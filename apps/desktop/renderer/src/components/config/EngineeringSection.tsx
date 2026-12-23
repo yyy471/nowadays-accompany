@@ -24,7 +24,7 @@ const readinessLabels = {
 const readinessTitles: Partial<Record<EngineeringSettings['readiness'], string>> = {
   unbound: 'unbound：主角色尚未启用工程席位，重新打开工程可启用席位',
 };
-type ModelOption = { resourceId: string; name: string; config: Record<string, unknown> };
+type ModelOption = { resourceId: string; name: string; config: Record<string, unknown>; textModels?: string[] };
 type Patch = Partial<Pick<EngineeringSettings, 'enabled' | 'mode' | 'allowShell' | 'defaultExecutorId'>> &
   { members?: EngineeringMember[]; executors?: ExecutorPatch[] };
 
@@ -290,7 +290,7 @@ export function EngineeringSection({ newResourceId, onResourceHandled, models, c
                 setModelName(typeof resource?.config.modelName === 'string' ? resource.config.modelName : '');
               }}><option value="">请选择模型服务</option>{models.map(item => <option key={item.resourceId} value={item.resourceId}>{item.name}</option>)}</Select>
             </Field>
-            <SavedModelField id="engineering-model-name" resourceId={selected?.resourceId ?? ''} value={modelName}
+            <SavedModelField id="engineering-model-name" resourceId={selected?.resourceId ?? ''} saved={selected?.textModels} value={modelName}
               onChange={setModelName} disabled={saving} error={showAddErrors ? addErrors.modelName : undefined}/>
             <Disclosure title="输出与思考" open={advanced} onOpenChange={setAdvanced}>
               <Field label="最大输出 Token" error={showAddErrors ? addErrors.maxTokens : undefined}>

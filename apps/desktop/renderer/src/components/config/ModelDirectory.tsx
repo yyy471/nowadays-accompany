@@ -12,97 +12,124 @@ function binding({ endpoint, modelName, resourceId }: ModelChoice) {
 
 const capabilities = ['仅文生图', '最多 1 张', '最多 2 张', '最多 3 张'];
 
-export function ModelDirectory({ open, close, changed }: { open: boolean; close: () => void; changed: () => void }) {
-  const [snapshot, setSnapshot] = useState<DirectorySnapshot>();
-  const [selected, select] = useState('');
+type DirectoryProps = { disabled: boolean } & (
+  | { target: 'service'; serviceId: string; models: readonly string[]; changed: () => void }
+  | { target: 'companion' }
+);
+
+interface EditorProps {
+  data: DirectorySnapshot;
+  busy: boolean;
+  update: (body: DirectoryEdit) => Promise<boolean>;
+}
+
+function SharedDirector({ data, busy, update }: EditorProps) {
+  const text = data.models.filter(m => m.kind === 'text' && m.enabled);
+  const index = text.findIndex(m => matchesModel(m, data.director));
+  const stale = !!data.director && index < 0;
+  return <Field label="共用画面导演" hint="选择后立即生效，影响使用共用导演的角色和沿用旧设置的故事。">
+    <Select truncateLabel value={index < 0 ? stale ? 'stale' : '' : String(index)} disabled={busy}
+      onChange={e => void update({ action: 'director', model: e.target.value ? binding(text[Number(e.target.value)]) : null })}>
+      <option value="">跟随各自的对话或执笔模型</option>
+      {stale && <option value="stale" disabled>{data.director?.modelName} · 暂不可用</option>}
+      {text.map((row, i) => <option key={i} value={i}>{row.name} · {row.modelName}</option>)}
+    </Select>
+  </Field>;
+}
+
+function ServiceModels({ data, busy, update, serviceId, models }: EditorProps & {
+  serviceId: string; models: readonly string[];
+}) {
   const [use, setUse] = useState<ModelUse>('text');
   const [name, edit] = useState('');
+  const confirm = useConfirm();
+  const service = data.services.find(s => s.resourceId === serviceId);
+  if (!service) return <p role="alert">服务已移除，请刷新服务目录。</p>;
+  const kind = service.uses.includes(use) ? use : service.uses[0]!;
+  const rows = data.models.filter(m => m.resourceId === serviceId);
+  const saved = new Set(rows.filter(row => row.kind === kind).map(row => row.modelName));
+  const duplicate = saved.has(name.trim());
+  const suggestions = kind === service.uses[0] ? models.filter(model => !saved.has(model)) : [];
+  async function add(endpoint: string) {
+    if (await update({ action: 'save', kind, model: { resourceId: serviceId, endpoint, modelName: name.trim() },
+      referenceLimit: 0 })) edit('');
+  }
+  return <>
+    <strong>{service.name} · {service.protocol}</strong>
+    <small>{service.enabled ? '默认型号自动列出。这里的修改立即保存，供各功能选用。' : '服务已停用，启用后可添加或修改型号。'}</small>
+    {rows.map(row => <div className="model-directory-item" key={row.kind + '/' + row.modelName}>
+      <div><strong>{row.modelName}</strong><small>{row.kind === 'text' ? '文字' : '生图'}
+        {row.origin === 'default' ? ' · 服务默认' : row.origin === 'legacy' ? ' · 旧配置沿用' : ''}
+      </small></div>
+      {row.kind === 'image' && <Field label="参考图">
+        <Select aria-label={row.modelName + ' 参考图'} value={row.referenceLimit} disabled={busy || !service.enabled}
+          onChange={e => void update({ action: 'save', model: binding(row), kind: row.kind, referenceLimit: Number(e.target.value) as ReferenceLimit })}>
+          {capabilities.map((label, i) => <option key={label} value={i}>{label}</option>)}
+        </Select>
+      </Field>}
+      {row.origin !== 'default' && <Button size="sm" variant="ghost" disabled={busy} aria-label={'移除 ' + row.modelName}
+        onClick={async () => {
+          if (await confirm({ title: '移除这个型号？', description: row.modelName + ' 将从可选型号中移除，已选用它的功能可能需要重新选择。', confirmLabel: '移除' }))
+            await update({ action: 'remove', model: binding(row), kind: row.kind });
+        }}>移除</Button>}
+    </div>)}
+    {service.enabled && <div className="model-directory-add">
+      <Field label="用途">
+        <Select value={kind} disabled={busy || service.uses.length < 2} onChange={e => { setUse(e.target.value as ModelUse); edit(''); }}>
+          {service.uses.map(value => <option key={value} value={value}>{value === 'text' ? '文字' : '生图'}</option>)}
+        </Select>
+      </Field>
+      <Field label="新型号" error={duplicate ? '该型号已保存' : undefined}>
+        <EditableCombobox listLabel="可添加的型号" maxLength={300} value={name} disabled={busy}
+          options={suggestions} onChange={edit} />
+      </Field>
+      <Button disabled={busy || !name.trim() || duplicate} onClick={() => void add(service.endpoint)}>添加型号</Button>
+    </div>}
+    {service.uses.includes('image') && <small>新生图型号默认仅收文字。开启参考图后按用途授权和画面需要选图，实际张数受工作流限制。</small>}
+  </>;
+}
+
+/** 每次打开都读取最新目录，编辑服务时只允许操作当前连接的型号。 */
+export function ModelDirectory(props: DirectoryProps) {
+  const [open, setOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState<DirectorySnapshot>();
   const [busy, wait] = useState(false);
   const [issue, report] = useState('');
-  const confirm = useConfirm();
+  const close = () => setOpen(false);
+  const title = props.target === 'service' ? '管理可选型号' : '指定共用画面导演';
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     report('');
     setSnapshot(undefined);
-    edit('');
     void api<DirectorySnapshot>('/v1/model-directory', { signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) setSnapshot(result);
     }).catch(error => { if (!controller.signal.aborted) report(errorText(error)); });
     return () => controller.abort();
   }, [open]);
 
-  const data = snapshot ?? { services: [], models: [], director: null };
-  const text = data.models.filter(m => m.kind === 'text' && m.enabled);
-  const index = text.findIndex(m => matchesModel(m, data.director));
-  const stale = !!data.director && index < 0;
-  const service = data.services.find(s => s.resourceId === selected) ?? data.services.find(s => s.enabled) ?? data.services[0];
-  const kind = service?.uses.includes(use) ? use : service?.uses[0] ?? 'text';
-  const rows = data.models.filter(m => m.resourceId === service?.resourceId);
-  const duplicate = rows.some(m => m.kind === kind && m.modelName === name.trim());
-
   async function update(body: DirectoryEdit) {
-    if (busy) return;
+    if (busy) return false;
     wait(true);
     report('');
     try {
       setSnapshot(await api<DirectorySnapshot>('/v1/model-directory', { method: 'POST', body }));
-      if (body.action === 'save' && name.trim() === body.model.modelName) edit('');
-      changed();
-    } catch (error) { report(errorText(error)); }
+      if (props.target === 'service') props.changed();
+      return true;
+    } catch (error) { report(errorText(error)); return false; }
     finally { wait(false); }
   }
-  return <Modal open={open} title="型号与画面导演" onClose={close} closeDisabled={busy} className="model-directory-dialog">
-    <div className="model-directory-body">
-      {issue && <p role="alert">{issue}</p>}
-      {!snapshot ? !issue && <p role="status">正在读取已保存的型号…</p> : <>
-        <Field label="画面导演" hint="角色或故事可分别启用。留空或停用时，使用对话或执笔模型。">
-          <Select truncateLabel value={index < 0 ? stale ? 'stale' : '' : String(index)} disabled={busy}
-            onChange={e => void update({ action: 'director', model: e.target.value ? binding(text[Number(e.target.value)]) : null })}>
-            <option value="">跟随对话或执笔</option>
-            {stale && <option value="stale" disabled>{data.director?.modelName} · 暂不可用</option>}
-            {text.map((row, i) => <option key={i} value={i}>{row.name} · {row.modelName}</option>)}
-          </Select>
-        </Field>
-        {!service ? <p>请先添加对话或生图服务，再到这里保存型号。</p> : <>
-          <Field label="管理服务" hint={service.enabled ? '服务默认型号自动列出。修改在本机保存，不会发起模型请求。' : '请先在服务详情中启用。'}>
-            <Select value={service.resourceId} disabled={busy} onChange={e => { select(e.target.value); edit(''); }}>
-              {data.services.map(s => <option key={s.resourceId} value={s.resourceId}>{s.name} · {s.protocol}{s.enabled ? '' : '（停用）'}</option>)}
-            </Select>
-          </Field>
-          {rows.map(row => <div className="model-directory-item" key={row.kind + '/' + row.modelName}>
-            <div><strong>{row.modelName}</strong><small>{row.kind === 'text' ? '文字' : '生图'}
-              {row.origin === 'default' ? ' · 服务默认' : row.origin === 'legacy' ? ' · 旧配置沿用' : ''}
-            </small></div>
-            {row.kind === 'image' && <Field label="参考图">
-              <Select aria-label={row.modelName + ' 参考图'} value={row.referenceLimit} disabled={busy || !service.enabled}
-                onChange={e => void update({ action: 'save', model: binding(row), kind: row.kind, referenceLimit: Number(e.target.value) as ReferenceLimit })}>
-                {capabilities.map((label, i) => <option key={label} value={i}>{label}</option>)}
-              </Select>
-            </Field>}
-            {row.origin !== 'default' && <Button size="sm" variant="ghost" disabled={busy} aria-label={'移除 ' + row.modelName}
-              onClick={async () => {
-                if (await confirm({ title: '移除这个型号？', description: row.modelName + ' 将从候选中移除。使用它的故事需要重新选择。', confirmLabel: '移除' }))
-                  await update({ action: 'remove', model: binding(row), kind: row.kind });
-              }}>移除</Button>}
-          </div>)}
-          {service.enabled && <div className="model-directory-add">
-            <Field label="用途">
-              <Select value={kind} disabled={busy || service.uses.length < 2} onChange={e => { setUse(e.target.value as ModelUse); edit(''); }}>
-                {service.uses.map(value => <option key={value} value={value}>{value === 'text' ? '文字' : '生图'}</option>)}
-              </Select>
-            </Field>
-            <Field label="新型号" error={duplicate ? '该型号已保存' : undefined}>
-              <EditableCombobox listLabel="已保存的型号" maxLength={300} value={name} disabled={busy}
-                options={rows.filter(row => row.kind === kind).map(m => m.modelName)} onChange={edit} />
-            </Field>
-            <Button disabled={busy || !name.trim() || duplicate} onClick={() => void update({ action: 'save', kind,
-              model: { resourceId: service.resourceId, endpoint: service.endpoint, modelName: name.trim() }, referenceLimit: 0 })}>添加型号</Button>
-          </div>}
-          <small>新生图型号默认仅收文字。开启参考图后按用途授权和画面需要选图，实际张数受工作流限制。</small>
-        </>}
-      </>}
+  return <>
+    <Button size="sm" disabled={props.disabled} onClick={() => setOpen(true)}>{title}</Button>
+    <Modal open={open} title={title} onClose={close} closeDisabled={busy} className="model-directory-dialog">
+      <div className="ui-modal-content model-directory-body">
+        {issue && <p role="alert">{issue}</p>}
+        {!snapshot && !issue && <p role="status">正在读取已保存的型号…</p>}
+        {snapshot && (props.target === 'companion'
+          ? <SharedDirector data={snapshot} busy={busy} update={update} />
+          : <ServiceModels data={snapshot} busy={busy} update={update} serviceId={props.serviceId} models={props.models} />)}
+      </div>
       <footer className="ui-dialog-actions"><Button variant="primary" disabled={busy} onClick={close}>完成</Button></footer>
-    </div>
-  </Modal>;
+    </Modal>
+  </>;
 }

@@ -284,7 +284,7 @@ function requireLayerWorkflow(settings: SceneImageSettingsInput, layer: SceneIma
     throw new AppError(422, "SCENE_WORKFLOW_REQUIRED", reasons[kind]);
   }
   if (selected.image && referenceLimit === 0) {
-    throw new AppError(422, "SCENE_REFERENCE_DISABLED", "此型号仅允许文生图。请在「设置 → 模型 → 型号与画面导演」为该型号开启参考图，或绑定人物文生图工作流。");
+    throw new AppError(422, "SCENE_REFERENCE_DISABLED", "此型号仅允许文生图。请在生图服务的「默认模型 → 管理可选型号」中开启参考图，或绑定人物文生图工作流。");
   }
   if (selected.image && !hasReference)
     throw new AppError(422, "SCENE_REFERENCE_MISSING", "目标回复的服饰没有可用的图生图参考图");

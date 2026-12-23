@@ -8,6 +8,7 @@
 .story-stack .story-wrap { flex-wrap: wrap; }
 .story-stack [role="alert"] { color: var(--nd-semantic-color-danger); }
 .story-options, .story-usage { padding-block: 12px; }
+.story-options .story-models { gap: 12px; min-width: 0; }
 .story-options p, .story-usage p { font-size: 14px; }
 .story-app .story-toast {
   display: flex;

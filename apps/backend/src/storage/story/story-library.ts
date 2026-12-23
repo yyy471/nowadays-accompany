@@ -150,7 +150,7 @@ export class StoryLibrary {
 
   private references(owner: string, options?: StoryOptions): void {
     this.db.prepare("DELETE FROM story_resource_refs WHERE owner_id=?").run(owner);
-    for (const slot of ["writer", "director", "painter"] as const) {
+    for (const slot of ["writer", "director", "painter", "visualDirector"] as const) {
       const model = options?.[slot];
       if (model) this.db.prepare("INSERT INTO story_resource_refs VALUES(?,?,?)").run(owner, slot, model.resourceId);
     }

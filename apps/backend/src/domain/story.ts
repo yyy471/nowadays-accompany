@@ -29,6 +29,8 @@ export const storyOptions = z.object({
   director: model.nullable().default(null),
   fallback: z.boolean().default(true),
   painter: model.nullable().default(null),
+  // 旧作品只保存了共用开关。选过本部型号后，null 明确表示跟随执笔。
+  visualDirector: model.required().nullable().optional(),
   useVisualDirector: z.boolean().optional(),
   drawing: z.enum(["manual", "places", "keyframes", "cinema"]).default("keyframes"),
   imageLimit: z.int().min(0).max(10000).nullable().default(null),

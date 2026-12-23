@@ -705,6 +705,8 @@ async function verifyModelProviders(roleId) {
   });
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   try {
+    const { service: image } = await request('/v1/image-services', json({ name: '测试画室',
+      config: { protocol: 'openai-images', baseUrl: 'https://image.invalid/v1', modelName: 'offline-image' } }));
     await click(element('.ui-menu-trigger'));
     await click(button('设置', '.ui-menu-panel:not([inert])'));
     await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
@@ -751,9 +753,24 @@ async function verifyModelProviders(roleId) {
     await click(element(`${sheet} .config-save-btn`));
     const saved = await until(async () => (await request('/v1/resources')).items.find(item => item.name === 'MiMo 联调'));
     assert.deepEqual([saved.config.provider, saved.config.protocol, saved.config.modelName], ['mimo','openai-chat','mimo-offline-chat']);
+    const source = (await request('/v1/model-directory')).services.find(row => row.resourceId === saved.resourceId);
+    await request('/v1/model-directory', json({ action: 'save', kind: 'text', referenceLimit: 0,
+      model: { resourceId: saved.resourceId, endpoint: source.endpoint, modelName: 'mimo-pool-choice' } }));
     await until(() => ev(`!${element(sheet)}`));
     await openSheet(element('.config-prose:not([hidden]) [data-service-group="连接"] .config-sum-edit'));
     await until(() => ev(`${select}?.value==='mimo'`));
+    await click(element(`${sheet} button[aria-label="关闭"]`));
+    await until(() => ev(`!${element(sheet)}`));
+    await click(button('生图', '.config-kind-tabs'));
+    await openSheet(element('.config-prose:not([hidden]) [data-service-group="默认模型"] .config-sum-edit'));
+    await click(button('管理可选型号', sheet));
+    const directory = '.model-directory-dialog';
+    const reference = element(`${directory} select[aria-label="offline-image 参考图"]`);
+    await until(() => ev(`${reference}?.value==='0'`), '新服务默认仅文生图');
+    assert.doesNotMatch(await ev(`${element(directory)}.innerText`), /mimo-pool-choice|画面导演/);
+    await ev(setValue(reference, '2'));
+    await until(async () => (await request('/v1/image-services')).items.find(s => s.serviceId === image.serviceId)?.choices[0]?.referenceLimit === 2);
+    await click(button('完成', directory));
     await click(element(`${sheet} button[aria-label="关闭"]`));
     await until(() => ev(`!${element(sheet)}`));
     await click(element('.ui-menu-trigger'));
@@ -765,6 +782,9 @@ async function verifyModelProviders(roleId) {
       await until(() => ev(`[...${select}.options].some(option=>option.value===${JSON.stringify(saved.resourceId)})`));
       await ev(setValue(select, saved.resourceId));
       const previousReads = reads;
+      await openCandidates('mimo-pool-choice');
+      await click(option('mimo-pool-choice'));
+      assert.equal(reads, previousReads, '角色对话与记忆都能离线选择服务保存的型号');
       await click(button('获取可用型号', sheet));
       await until(() => reads === previousReads + 1);
       await openCandidates('mimo-offline-chat');
@@ -774,6 +794,19 @@ async function verifyModelProviders(roleId) {
         .some(item => item.capability === `${kind}_model` && item.resourceId === saved.resourceId && item.modelName === 'mimo-offline-chat'));
       await until(() => ev(`!${element(sheet)}`));
     }
+    await openSheet(element(`${editor} [data-edit="media:image"] .config-sum-edit`));
+    await click(element(`${sheet} button[aria-label="使用共用画面导演"]`));
+    await click(button('指定共用画面导演', sheet));
+    const director = element(`${directory} select`);
+    await until(() => ev(`${director}?.options.length > 1`), '角色共用导演读取文字候选');
+    const choice = await ev(`[...${director}.options].find(o=>o.text.includes('mimo-pool-choice')).value`);
+    await ev(setValue(director, choice));
+    await until(async () => (await request('/v1/model-directory')).director?.modelName === 'mimo-pool-choice');
+    await click(button('完成', directory));
+    await click(element(`${sheet} button[aria-label="关闭"]`));
+    await click(button('放弃修改', sheet));
+    await until(() => ev(`!${element(sheet)}`));
+    assert.equal((await request('/v1/model-directory')).director?.modelName, 'mimo-pool-choice', '放弃角色草稿不撤销已保存的共用选择');
   } finally {
     await new Promise(resolve => upstream.close(resolve));
   }

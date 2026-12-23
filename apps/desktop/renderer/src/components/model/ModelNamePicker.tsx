@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from 'react';
 import { Button, EditableCombobox, Field } from '../../ui';
 import { ProbeFeedback } from '../config/ProbeFeedback';
 import { filterModelNames, visibleProbeNotice, type ProbeNotice } from './model-picker';
+import { textCandidates, type Capabilities } from './model-catalog';
 
 export interface ModelNamePickerProps {
   value: string;
@@ -9,6 +10,8 @@ export interface ModelNamePickerProps {
   roleLayout?: 'service' | 'memory';
   onChange: (value: string) => void;
   models: readonly string[];
+  saved?: readonly string[];
+  capabilities?: Capabilities;
   presets?: readonly string[];
   listBusy: boolean;
   listError: string;
@@ -40,6 +43,8 @@ export function ModelNamePicker({
   roleLayout,
   onChange,
   models,
+  saved,
+  capabilities,
   presets,
   listBusy,
   listError,
@@ -88,7 +93,7 @@ export function ModelNamePicker({
         disabled={disabled}
         filterOptions={filterModelNames}
         listLabel="模型候选"
-        options={presets ?? models}
+        options={textCandidates(saved, presets ?? models, capabilities)}
         placeholder={presets ? '选择预置或手填' : '选择或手填型号'}
       />
       <div className="config-actions">

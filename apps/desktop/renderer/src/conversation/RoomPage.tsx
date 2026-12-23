@@ -125,7 +125,8 @@ function DirectorFields({ service, setService, model, setModel, disabled }: {
       {service && !models.some(item => item.resourceId === service) && <option value={service}>当前服务（未列出）</option>}
       {models.map(item => <option value={item.resourceId} key={item.resourceId}>{item.name}</option>)}
     </Select></Field>
-    {service && <SavedModelField label="导演模型" resourceId={service} value={model} onChange={setModel} maxLength={160} disabled={disabled}/>}
+    {service && <SavedModelField label="导演模型" resourceId={service} saved={models.find(item => item.resourceId === service)?.textModels}
+      value={model} onChange={setModel} maxLength={160} disabled={disabled}/>}
   </>;
 }
 

@@ -1326,7 +1326,7 @@ export function registerApiRoutes(
     }
     return {
       status: 200,
-      body: { items: services.resources.list(kind) },
+      body: { items: services.modelDirectory.withTextModels(services.resources.list(kind)) },
     };
   });
 

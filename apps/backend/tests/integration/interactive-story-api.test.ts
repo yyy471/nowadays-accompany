@@ -5,6 +5,33 @@ import path from "node:path";
 import { createFixture } from "../fixtures/story-models.js";
 import { start, api, errorCode } from "../fixtures/fixture-http.js";
 import { demoProject } from "../fixtures/story-fixture.js";
+import { identity } from "../../src/domain/model-directory.js";
+
+test("创作设置单独保存本部画面导演，草稿和开演后都保护服务引用，改回执笔后释放", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const base = await start(fixture);
+  const { resources, modelDirectory, stories } = fixture.app.services;
+  const writer = identity(stories.list().models.find(row => row.modelName === "offline")!);
+  const { resourceId } = resources.create({ kind: "model", name: "本部画面规划",
+    config: { protocol: "openai-chat", baseUrl: "http://offline.invalid/plan", modelName: "plan" } });
+  const visualDirector = identity(stories.list().models.find(row => row.resourceId === resourceId)!);
+  const draft = demoProject({ writer });
+  const save = await api(base, "PUT", "/v1/story-project", { revision: 0,
+    draft: { ...draft, options: { ...draft.options, visualDirector } } });
+  assert.equal(save.status, 200);
+  assert.deepEqual(stories.list().project.draft?.options.visualDirector, visualDirector);
+  assert.equal(resources.references(resourceId).canDelete, false);
+  const created = await api(base, "POST", "/v1/stories", { revision: 1 });
+  assert.equal(created.status, 201);
+  const story = stories.detail(String(created.body.id));
+  assert.deepEqual(story.options.visualDirector, visualDirector);
+  assert.equal(resources.references(resourceId).canDelete, false);
+  assert.equal(modelDirectory.list().director, null);
+  const edit = { kind: "settings", options: { ...story.options, visualDirector: null } };
+  assert.equal((await api(base, "PATCH", "/v1/stories/" + story.id, { revision: story.revision, edit })).status, 200);
+  assert.equal(resources.references(resourceId).canDelete, true);
+});
 
 test("独立接口处理草稿、书架、恢复、修订冲突与直接删除，不向陪伴角色授予故事或配置", async t => {
   const fixture = createFixture([]);

@@ -38,7 +38,7 @@
 | 专项 | 下一步与验收边界 |
 | --- | --- |
 | 用户资料（DL-276～279） | 专项自验通过，待独立复核。 |
-| 故事共创与绘影（DL-280～334） | [轮播与图文复审](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#斜切轮播与故事页面复审)、渲染器与故事专项通过。三种场景画风待实机试画，待独立复核。 |
+| 故事共创与绘影（DL-280～335） | [共用服务与作品模型](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#共用服务与作品模型)、轮播和图文布局已做离线自验。三种场景画风待实机试画，待独立复核。 |
 | 导入与条件字段（DL-209、DL-243～244、DL-249） | 分层识别、预览与大衣柜中断恢复已隔离自验；待独立复核批次恢复、系统选址、长报错及代理切换。[专项记录](./archive/09-role-runtime-and-transfer/role-runtime-and-transfer.md#92-导入入口与条件字段) |
 | 第五阶段全页优化（DL-147、DL-219～220、DL-249） | 启动选角、首页与其余 12 区域（配置、衣柜、对话、工程、设置、昼夜反向、Windows 居中）已自验；待独立复核。[设计系统记录](./archive/02-desktop-ui-and-relations/desktop-design-system-rollout.md#十二个区域的改版与复验) |
 | 表情语气、微动作与 AVG 剧场（DL-247～248） | 单人/群聊微动作、双布局剧场、原位回复与点名已自验；待独立复核与真实音色试听。[演出记录](./archive/03-appearance-and-performance/avg-dual-layout-development-plan.md#九表情语气与立绘微动作) |

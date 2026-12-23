@@ -49,6 +49,7 @@ import {
   useServiceSheetExit,
 } from './ServiceParts';
 import { T10, T12, T16, T32 } from './config-texts';
+import { ModelDirectory } from './ModelDirectory';
 import {
   ModelConnectionInputs,
   modelAdapterLabel,
@@ -365,7 +366,12 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
           <div className="config-connection-feedback">{staleSite && <p className="config-service-form-note">{credentialNotice}</p>}
             {impactError && connectionDirty && <p role="alert">影响范围读取失败：{impactError}</p>}</div></MediaGroup>
         <MediaGroup title="密钥" group={group}><Field label="模型密钥" error={staleSite ? credentialNotice : undefined}><SecretInput aria-label="模型密钥" disabled={busy} loading={secretLoading} value={secretDraft.value} visible={secretVisible} placeholder={secretDraft.hasExisting ? '留空则保留原密钥' : '选填'} onFocus={event => { if (!secretDraft.dirty && secretDraft.baselineSecret === null && secretDraft.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }} onToggleVisible={() => void toggleSecretVisible()} onChange={nextValue => { setSecretDraft(previous => nextSecretDraftOnInput(previous, nextValue)); setSecretError(''); probe.reset(); }}/></Field>{secretError && <p role="alert">{secretError}</p>}</MediaGroup>
-        <MediaGroup title="模型" group={group}><ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)} value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/>
+        <MediaGroup title="模型" group={group}>
+          <ModelDirectory target="service" serviceId={resource.resourceId} disabled={busy || !sameConnection}
+            models={modelPresets(draftAdapter, draftUrl) ?? probe.textModels} changed={() => onUpdated()} />
+          <ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)}
+            saved={sameConnection ? resource.textModels : undefined} capabilities={probe.capabilities}
+            value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/>
           {describeCapabilities(probe.capabilities[model]) && <p className="config-service-form-note">{describeCapabilities(probe.capabilities[model])}</p>}
           {draftAdapter === 'deepseek' && <p className="config-service-form-note">支持档位的 DeepSeek 型号会把中档映射为高档。</p>}
           {group !== '费用估算' && <Disclosure title="费用估算" description={pricingNote}>{pricingFields}</Disclosure>}

@@ -9,6 +9,11 @@ export function compatibleModels(models: readonly string[], info: Capabilities, 
   });
 }
 
+/** 本机保存的型号优先展示，服务实时目录或预置候选仍可补充，按原有能力规则过滤。 */
+export function textCandidates(saved: readonly string[] = [], listed: readonly string[] = [], info: Capabilities = {}) {
+  return [...new Set([...compatibleModels(saved, info, 'text'), ...listed])];
+}
+
 export function describeCapabilities(caps?: ModelCapabilities) {
   if (!caps) return '';
   const labels = [

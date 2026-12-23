@@ -16,6 +16,7 @@ import { useWrite } from '../config/write-runner';
 import { SecretInput } from '../model/SecretInput';
 import { createSecretDraft, nextSecretDraftOnInput, SECRET_MASK_SENTINEL, secretOperationOf } from '../model/model-picker';
 import { ImageModelPicker } from './ImageModelPicker';
+import { ModelDirectory } from '../config/ModelDirectory';
 import { clearImageModelCache, imageServiceCacheKey, writeImageModelCache } from './image-cache';
 import { useImageProbe, type ImageProbeTarget } from './use-image-probe';
 import { describeImageFailure, imageServiceIssues, savedImageModelOf } from '../../image-config';
@@ -25,6 +26,7 @@ export type ImageService = {
   name: string;
   enabled: boolean;
   updatedAt?: string;
+  choices?: Array<{ modelName: string; referenceLimit: number }>;
   config: { protocol?: 'comfyui' | 'openai-images'; baseUrl: string; modelName?: string; credentialRef?: string; timeoutMs?: number };
   credential: { status: string; reference?: string | null; resolvable?: boolean };
 };
@@ -268,7 +270,8 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const probeNotice = probeNeedsUrl ? { role: 'alert', source: probeNeedsUrl, text: T16.needUrl } as const : serviceProbeNotice(probe.notice, probe.models.length);
   const modelPicker = <ImageModelPicker settings label="默认模型" placeholder={protocol === 'openai-images' ? '如 gpt-image-1' : '可选，如 xxx.safetensors'} value={model}
     onChange={value => { setModel(value); setDraftTest(null); probe.invalidateTest(); }}
-    models={probe.models} listBusy={probe.listBusy} testBusy={probe.testBusy} notice={probeGroup === 'model' ? probeNotice : null}
+    models={matchesSaved ? [...(service?.choices ?? []).map(item => item.modelName), ...probe.models] : probe.models}
+    listBusy={probe.listBusy} testBusy={probe.testBusy} notice={probeGroup === 'model' ? probeNotice : null}
     onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} probeDisabled={mustReplace} disabled={busy}/>;
   return <div className="config-prose">
     {service && <>
@@ -320,6 +323,8 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
           onChange={value => { setSecret(previous => nextSecretDraftOnInput(previous, value)); setDraftTest(null); probe.reset(); }}/></Field>
         </MediaGroup>
         <MediaGroup title="默认模型" group={group}>
+          {service && <ModelDirectory target="service" serviceId={service.serviceId} models={probe.models} disabled={busy || !matchesSaved}
+            changed={() => onUpdated?.(service.serviceId)} />}
           {protocol === 'openai-images' || group === '默认模型' ? modelPicker :
             <Disclosure title="内置 MOSS-Image 模板" open={templateOpen} onOpenChange={setTemplateOpen}>
               {templateOpen && modelPicker}

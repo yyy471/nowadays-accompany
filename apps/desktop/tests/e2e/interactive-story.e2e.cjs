@@ -2,8 +2,9 @@
 const { strict: assert } = require('node:assert');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
+const fs = require('node:fs');
 const path = require('node:path');
-const { backendDir } = require('../helpers/paths.cjs');
+const { backendDir, testResultsDir } = require('../helpers/paths.cjs');
 const { withDesktop } = require('../helpers/live-desktop.cjs');
 
 // 测试通过真实导航和控件进入故事。鼠标、键盘交给 Electron 分发，模型在临时后端离线运行。
@@ -17,6 +18,24 @@ async function run() {
     await withDesktop(base, async ({ cmd, ev, wait }) => {
       await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
       const size = (width, height) => cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      const layouts = async (name, selector) => {
+        const dir = path.join(testResultsDir, 'story-models');
+        fs.mkdirSync(dir, { recursive: true });
+        for (const [width, height] of [[1440, 840], [1280, 800], [720, 540]]) {
+          await size(width, height);
+          await wait(`innerWidth === ${width} && document.fonts.status === 'loaded'`, '窗口尺寸和字体就绪');
+          const fits = await ev(`(async () => {
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const el = document.querySelector('${selector}');
+            return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
+              [...el.querySelectorAll('select,button')].every(b => b.getBoundingClientRect().right <= innerWidth + 1);
+          })()`);
+          assert.ok(fits, name + ' 在 ' + width + ' 宽度可用');
+          const shot = await cmd('Page.captureScreenshot', { format: 'png' });
+          fs.writeFileSync(path.join(dir, name + '-' + width + '.png'), Buffer.from(shot.data, 'base64'));
+        }
+        await size(1280, 800);
+      };
       await size(1280, 800);
       const visible = 'b=>b.getClientRects().length && !b.closest("[inert]") && !b.disabled && b.getAttribute("aria-disabled")!=="true"';
       const button = name => `[...document.querySelectorAll('button,[role=menuitem]')].filter(${visible}).find(b=>
@@ -86,19 +105,55 @@ async function run() {
       await wait("!document.querySelector('[role=dialog]')", '关闭创作资料');
       await click('创作设置');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔型号')", '创作设置');
-      await click('前往设置');
-      await wait("document.querySelector('.model-directory-dialog')?.innerText.includes('offline-chat')", '从故事管理已保存的型号');
-      const director = "document.querySelector('.model-directory-dialog select')";
-      await click('指定画面导演', director);
-      await press('ArrowDown', 40);
-      await press('Enter', 13);
-      await wait(`(${director})?.value==='0'`, '画面导演已指定');
-      await click('完成');
+      const director = "[...document.querySelectorAll('.story-models label')].find(l=>l.innerText==='画面导演型号')?.control";
+      assert.deepEqual(await ev("[...document.querySelectorAll('.story-models label')].map(l => l.innerText)"),
+        ['执笔型号', '剧情导演型号', '绘影型号', '画面导演型号']);
+      await layouts('creation-day', '.story-models');
+      await click('管理模型服务');
+      await wait(`!!(${button('编辑模型')})`, '返回基础服务目录');
+      assert.deepEqual(await ev("[...document.querySelector('.config-index').children].map(n=>n.className)"),
+        ['config-index-caption', 'config-index-heading', 'config-index-list']);
+      assert.equal(await ev("!!document.querySelector('.model-directory-dialog')"), false);
+      await layouts('pool-day', '.config-index');
+      const theme = async (name, preset) => {
+        await click(name, `[...document.querySelectorAll('.ui-theme-switcher button')].find(b=>b.textContent.includes('${name}'))`);
+        await wait(`document.querySelector('.studio-shell')?.dataset.uiPreset==='${preset}' && !document.querySelector('html[data-theme-scene], html[data-switching]')`, name);
+      };
+      await theme('晚风电台', 'nightwave');
+      await layouts('pool-night', '.config-index');
+      await theme('白昼来信', 'daylight');
+      await click('编辑模型');
+      await click('管理可选型号');
+      await wait("document.querySelector('.model-directory-dialog')?.innerText.includes('offline-chat')", '当前服务已保存的型号');
+      assert.doesNotMatch(await ev("document.querySelector('.model-directory-dialog').innerText"), /画面导演/);
+      await click('新型号', "document.querySelector('.model-directory-add input')");
+      await insert('offline-visual');
+      await click('添加型号');
+      await wait("[...document.querySelectorAll('.model-directory-item strong')].some(el=>el.innerText==='offline-visual')", '新增候选');
+      await press('Escape', 27);
+      await wait("!document.querySelector('.model-directory-dialog') && document.activeElement?.innerText==='管理可选型号'", '返回当前服务的纸笺');
+      await press('Escape', 27);
+      await wait("!document.querySelector('.config-sheet')", '退出服务纸笺');
       await click('返回故事');
       await wait("!document.querySelector('.studio-shell') && document.querySelector('[role=dialog]')?.getClientRects().length && document.activeElement?.closest('[role=dialog]')?.innerText.includes('执笔型号')", '返回原面板和键盘焦点')
         .catch(async error => { console.error('返回状态', await ev("[document.body.innerText.slice(-210),document.activeElement?.outerHTML.slice(0,90),document.querySelectorAll('[role=dialog]').length]")); throw error; });
+      await wait(`(${director})?.options.length && [...(${director}).options].some(o=>o.text.includes('offline-visual'))`, '创作设置刷新服务候选');
+      await click('指定本部画面导演', director);
+      await press('End', 35);
+      await press('Enter', 13);
+      const selected = `(${director})?.selectedOptions[0].text.includes('offline-visual')`;
+      await wait(selected, '画面导演已指定');
+      assert.equal(await ev("document.querySelector('.story-models select').selectedOptions[0].text.endsWith(' · offline')"), true);
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起创作设置');
+      await click('返回选书');
+      await click('夜间模式');
+      await click('继续创作');
+      await click('创作设置');
+      await wait(selected, '重开草稿保留本部画面导演');
+      await layouts('creation-night', '.story-models');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '返回夜间共创');
       await click('给我几个灵感');
       await wait(`${transcript}?.innerText.includes('守灯人') && !${compose}.disabled`, '自由讨论备选');
       assert.equal(await ev(`!!(${button('确认并生成企划')})`), false);
@@ -292,6 +347,7 @@ async function run() {
       await press('Escape', 27);
       await wait("!document.querySelector('.story-style-dialog')", '返回阅读设置');
       await click('故事设置', "[...document.querySelectorAll('.ui-disclosure-trigger')].find(b=>b.textContent.startsWith('故事设置'))");
+      await wait(selected, '开演后沿用共创时选择的画面导演');
       await click('绘影服务', painter);
       await press('ArrowDown', 40);
       await press('Enter', 13);

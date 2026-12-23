@@ -2,6 +2,29 @@ import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { createFixture, disableResourceDirect, updateResourceConfigDirect } from "../fixtures/conversation-fixture.js";
 import { directoryEdit, identity } from "../../src/domain/model-directory.js";
+import { start, api } from "../fixtures/fixture-http.js";
+
+test("各功能读取服务清单时仅收到当前连接的文字候选，停用或更换地址后不再列出", async t => {
+  const f = createFixture([]);
+  t.after(() => f.close());
+  const base = await start(f);
+  const { modelDirectory: directory } = f.app.services;
+  const { resourceId, endpoint } = directory.list().services[0]!;
+  const read = async () => {
+    const result = await api(base, "GET", "/v1/resources?kind=model");
+    assert.equal(result.status, 200);
+    const rows = result.body.items as Array<{ resourceId: string; textModels?: string[] }>;
+    return rows.find(row => row.resourceId === resourceId)?.textModels;
+  };
+  for (const kind of ["text", "image"] as const) {
+    directory.update({ action: "save", kind, model: { resourceId, endpoint, modelName: "saved-" + kind }, referenceLimit: 0 });
+  }
+  assert.deepEqual(await read(), ["saved-text"]);
+  updateResourceConfigDirect(f, resourceId, { protocol: "openai-chat", baseUrl: "http://offline.invalid/changed", modelName: "next" });
+  assert.deepEqual(await read(), ["next"]);
+  disableResourceDirect(f, resourceId);
+  assert.equal(await read(), undefined);
+});
 
 test("全局目录区分地址、服务、用途和完整型号。仅显式选择支持图片，服务停用后不再派发", t => {
   const f = createFixture([]);

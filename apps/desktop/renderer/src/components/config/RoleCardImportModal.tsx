@@ -9,7 +9,8 @@ import type {
   RoleCardParsePreview,
 } from '../../types';
 import { MaterialContents } from './MaterialPreview';
-import { Button, Checkbox, Disclosure, fileDropProps, Field, Input, Modal, Select } from '../../ui';
+import { Button, Checkbox, Disclosure, EditableCombobox, fileDropProps, Field, Input, Modal, Select } from '../../ui';
+import { textCandidates } from '../model/model-catalog';
 import { StageCardPreview } from './StageCardPreview';
 import { stageImportChoices, stageImportSelection } from './role-stage-append';
 import { savedModelNameOf, type Resource } from './settings-shared';
@@ -517,12 +518,14 @@ export function RoleCardImportModal({
                     </Select>
                   </Field>
                   <Field label="整理模型 ID">
-                    <Input
+                    <EditableCombobox
                       aria-label="整理模型 ID"
+                      listLabel="整理模型候选"
+                      options={textCandidates(modelResources.find(item => item.resourceId === assistResourceId)?.textModels)}
                       placeholder="输入模型 ID"
                       value={assistModelName}
                       disabled={busy}
-                      onChange={event => setAssistModelName(event.target.value)}
+                      onChange={setAssistModelName}
                     />
                   </Field>
                   <Button

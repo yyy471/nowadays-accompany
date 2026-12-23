@@ -379,6 +379,24 @@ test("空镜和画面规划共享画法。换卷不重设，模型切换不清�
   assert.equal(next.options.artStyle?.preset, "cel");
 });
 
+test("本部画面导演优先，改回执笔或型号失效时不借用其他作品的指定模型", async t => {
+  for (const mode of ["selected", "removed", "writer"] as const) {
+    const writer = new ScriptedChatModel([[...answer(handoff)], [...answer(composition)]]);
+    const { advance, done, directory, stories, id, opened } = setup(t, { drawing: "places", useVisualDirector: true }, undefined, writer);
+    const { resourceId, endpoint } = directory.list().services[0]!;
+    const shared = { resourceId, endpoint, modelName: "offline-director" };
+    const local = { resourceId, endpoint, modelName: "test-writer" };
+    directory.update({ action: "director", model: shared });
+    stories.edit(id, opened.revision, { kind: "settings",
+      options: { ...opened.options, visualDirector: mode === "writer" ? null : local } });
+    if (mode === "removed") directory.update({ action: "remove", kind: "text", model: local });
+    await advance();
+    await done();
+    assert.deepEqual(writer.requests.map(req => req.modelName), ["offline", mode === "selected" ? "test-writer" : "offline"]);
+    assert.deepEqual(directory.list().director, shared);
+  }
+});
+
 test("仅画面规划使用选定型号。全局未指定、停用或本部关闭时直接用执笔", async t => {
   for (const useVisualDirector of [true, false]) {
     for (const assigned of [true, false]) {

@@ -45,7 +45,7 @@ export function ImageModelPicker({
   disabled = false,
   probeDisabled = false,
   label = '默认生图模型',
-  hint = '可以选择或手动输入，其他型号可在「型号与画面导演」中保存。',
+  hint = '可以选择或手动输入，其他型号可在生图服务的「默认模型 → 管理可选型号」中保存。',
   placeholder = 'moss_image_sft_int8_convrot.safetensors',
   error,
 }: ImageModelPickerProps) {

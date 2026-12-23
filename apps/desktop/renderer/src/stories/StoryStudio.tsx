@@ -97,13 +97,14 @@ function difference(a: StoryPlan, b: StoryPlan) {
 
 function canSave(draft: StoryProject) {
   const p = draft.plan;
-  return [draft.options.writer, draft.options.director, draft.options.painter].every(m => !m || m.modelName.trim()) &&
+  return [draft.options.writer, draft.options.director, draft.options.painter, draft.options.visualDirector].every(m => !m || m.modelName.trim()) &&
     (!p || !!(p.title.trim() && p.genre.trim() && p.volume.trim() && p.protagonist.trim() &&
       p.world.facts.every(f => f.subject.trim() && f.detail.trim()) && p.opening.every(f => f.text.trim())));
 }
 
 export function StoryStudio({ library, back, start }: Props) {
   const [draft, display] = useState(() => library.project.draft ?? newProject(library.models));
+  const initialOptions = useRef(draft.options);
   const [costs, setCosts] = useState(library.project.proofCosts);
   const [candidate, propose] = useState<StoryPlan>();
   const [progress, preview] = useState<PublicPreview>();
@@ -146,7 +147,7 @@ export function StoryStudio({ library, back, start }: Props) {
   };
   const valid = canSave(candidate ? { ...draft, plan: candidate } : draft);
   const creating = progress !== undefined;
-  const hasWork = draft.research || draft.options.artStyle || draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
+  const hasWork = draft.options !== initialOptions.current || draft.research || draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
   const error = (cause: unknown) => report(errorText(cause));
   function persist(value: StoryProject | null) {
     window.clearTimeout(timer.current);
@@ -163,13 +164,18 @@ export function StoryStudio({ library, back, start }: Props) {
     return task;
   }
   function patch(p: Partial<StoryProject>) {
+    const previous = current.current.options;
     const value = { ...current.current, ...p };
     current.current = value;
     display(value);
     report('');
     setStatus(canSave(value) ? '保存中…' : '还有空白必填项');
     window.clearTimeout(timer.current);
-    if (canSave(value)) timer.current = window.setTimeout(() => { void persist(value).catch(error); }, 400);
+    if (!canSave(value)) return;
+    // 选完型号可能立即跳到服务设置，页面隐藏会清除文本编辑的防抖计时器。
+    if (p.options && (['writer', 'director', 'painter', 'visualDirector'] as const).some(slot => previous[slot] !== value.options[slot])) {
+      void persist(value).catch(error);
+    } else timer.current = window.setTimeout(() => { void persist(value).catch(error); }, 400);
   }
   useEffect(() => () => {
     window.clearTimeout(timer.current);
