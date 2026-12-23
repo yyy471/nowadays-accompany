@@ -32,7 +32,7 @@ const Line = memo(function Line({ text, speaker, known, onPerson }: {
   text: string; speaker?: string; known: string[]; onPerson: PassageProps['onPerson'];
 }) {
   return <p>
-    {speaker && <b>{paragraph(speaker, known, onPerson)}　</b>}
+    {speaker && <b title={speaker}>{paragraph(speaker, known, onPerson)}</b>}
     {paragraph(text, known, onPerson)}
   </p>;
 });
@@ -48,8 +48,8 @@ export function Passage({ book, end, onPerson, inline }: PassageProps) {
   [inline, known, onPerson, frames, index, end]);
   if (inline !== undefined) return content;
   return <ReadingArea className="story-passage">
-    <small>{book.title}　／　{book.volume}</small>
-    <h2>{book.scene}</h2>
+    <small><span title={book.title}>{book.title}</span>　／　{book.volume}</small>
+    <h2 title={book.scene}>{book.scene}</h2>
     {content}
   </ReadingArea>;
 }

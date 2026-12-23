@@ -1,5 +1,5 @@
 import { modelOption } from '../../../../backend/src/domain/model-directory';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Disclosure, Field, Modal, Select, Switch, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
 import { artPath, type LibraryData } from './story-api';
@@ -97,12 +97,24 @@ function Gallery({ session, shelf, open, models }: Props) {
   const item = list.find(a => a.id === selection);
   const image = item ? artPath(story.id, item.id) : imageOf(book, shelf);
   const index = item ? list.indexOf(item) + 1 : 0;
+  const strip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = strip.current;
+    const tile = node?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!node || !tile) return;
+    const box = node.getBoundingClientRect();
+    const active = tile.getBoundingClientRect();
+    if (active.left < box.left || active.right > box.right) {
+      node.scrollLeft += active.left - box.left - (node.clientWidth - active.width) / 2;
+    }
+  }, [index, list.length]);
   function step(delta: number) {
     const next = (index + delta + list.length + 1) % (list.length + 1);
     view(list[next - 1]?.id ?? '');
   }
   useEffect(() => {
     function handle(e: KeyboardEvent) {
+      if (!strip.current || strip.current.closest('[inert]') || e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return;
       if (e.defaultPrevented || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
       e.preventDefault(); step(e.key === 'ArrowLeft' ? -1 : 1);
     }
@@ -120,7 +132,7 @@ function Gallery({ session, shelf, open, models }: Props) {
   const [selected, mark] = useState('');
   return <>
     <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
-    {list.length > 0 && <div className="story-film story-strip">
+    {list.length > 0 && <div className="story-film story-strip" ref={strip}>
       <ControlButton className="story-tile" aria-pressed={!item} onClick={() => view('')}>
         <img src={imageOf(book, shelf)} alt="" />当前分镜
       </ControlButton>

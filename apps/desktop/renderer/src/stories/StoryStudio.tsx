@@ -9,6 +9,7 @@ import { StoryInProgress } from './StoryInProgress';
 import { StoryArtStyle, styleExample } from './StoryArtStyle';
 import { StoryBrand } from './StoryImprint';
 import { StoryWorkshop } from './StoryWorkshop';
+import { StoryImage } from './StoryImage';
 import { StoryVisuals } from './StoryVisuals';
 import { SourceList, StorySources } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
@@ -290,7 +291,7 @@ export function StoryStudio({ library, back, start }: Props) {
       }} />;
     if (!initial) return button;
     return <div className="story-reference">
-      {image && <img src={studioImage(image.id)} alt={initial.subject + '当前参考图'} />}
+      {image && <StoryImage src={studioImage(image.id)} alt={initial.subject + '当前参考图'} />}
       {button}
     </div>;
   };

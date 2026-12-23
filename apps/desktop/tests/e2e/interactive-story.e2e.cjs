@@ -265,6 +265,10 @@ async function run() {
       await end();
       await click('世界书');
       await wait("document.querySelector('.story-record-image img[alt=车票当前参考]')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
+      await click('放大车票当前参考');
+      await wait("document.querySelector('.story-style-large img')?.naturalWidth===640", '在条目内查看完整图片');
+      await press('Escape', 27);
+      await wait("!document.querySelector('.story-style-large') && document.querySelector('.story-file h2')?.innerText==='车票'", '退出原图后仍停留在原条目');
       await click('查看永久变化', "[...document.querySelectorAll('[role=dialog] .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('已发生的永久变化'))");
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('在风暴中彻底坍塌。仅存石墩。')", '开演后仍有修正过的事实');
       await click('对照原文', "[...document.querySelectorAll('.story-file .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('对照原文'))");
@@ -310,7 +314,11 @@ async function run() {
       await wait(`[...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '已退场的原图可回看');
       await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '当前无图时画册先显示最近已读插画');
       await click('设为画风参考');
+      await wait("!!document.querySelector('[role=alertdialog]') && !!document.querySelector('.story-strip')?.closest('[inert]')", '授权对话框独占键盘');
+      await press('ArrowLeft', 37);
+      assert.equal(await ev("document.querySelector('.story-picture')?.src"), original, '确认期间不能切换画册图片');
       await click('允许并设为参考');
+      await wait("!document.querySelector('[role=alertdialog]') && !document.querySelector('.story-strip')?.closest('[inert]')", '授权结束后画册恢复操作');
       await wait("document.querySelector('.story-gallery')?.innerText.includes('已设为参考')", '允许后可改用已读画册中的场景图');
       await press('ArrowLeft', 37);
       await wait(`!!(${button('重绘当前卷封面')})`, '试画封面可回看');
@@ -347,6 +355,7 @@ async function run() {
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起档案');
       await click('返回选书');
+      await wait("document.querySelectorAll('.story-poster').length===1 && !document.querySelector('.story-count,.story-neighbor')", '单部故事全幅展示，隐藏计数与相邻入口');
       await click('管理作品', "document.querySelector('.story-feature-actions [aria-haspopup]')");
       await click('重命名');
       await click('修改作品名称', "document.querySelector('[role=dialog] input')");

@@ -184,6 +184,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   useLayoutEffect(() => {
     const node = novel.current;
     if (!node) return;
+    // 换段时跟到最新正文。仅因改窗宽而重排时，保留用户回看的位置。
     let following = true;
     const follow = () => { if (following) node.scrollTop = node.scrollHeight; };
     const readPosition = () => { following = node.scrollTop + node.clientHeight >= node.scrollHeight - 4; };
@@ -193,12 +194,13 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     if (node.firstElementChild) observer.observe(node.firstElementChild);
     node.addEventListener('scroll', readPosition);
     return () => { observer.disconnect(); node.removeEventListener('scroll', readPosition); };
-  }, [book.index, book.novel, book.offset, end, hidden]);
+  }, [book.index, book.novel, book.offset, hidden]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || panel || document.querySelector('[aria-modal="true"],[role="menu"]') || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.key === 'Escape' && !event.isComposing) {
+      if (event.isComposing || (event.keyCode === 229 && event.key !== 'Process')) return;
+      if (event.key === 'Escape') {
         if (hidden) hide(false);
         else if (ideas) dismissIdeas();
         else if (writing || event.target === input.current) { write(false); input.current?.blur(); }
@@ -206,8 +208,10 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         else pin(!tools);
         return;
       }
-      if (opening || hidden || event.target === input.current || event.isComposing) return;
-      if ((event.key === ' ' || event.key === 'Enter') && !(event.target instanceof HTMLButtonElement)) {
+      if (opening || hidden || event.target === input.current) return;
+      if (event.key === ' ' || event.key === 'Enter') {
+        if (event.repeat) { event.preventDefault(); return; }
+        if (event.target instanceof HTMLButtonElement) return;
         event.preventDefault();
         play(false);
         step();
@@ -224,7 +228,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   function tool(name: string, icon: IconName, action: () => void, caption?: string, pressed?: boolean) {
     return <ControlButton key={name} title={name} aria-label={name} aria-pressed={pressed}
       className="story-link" disabled={icon === 'play' && last} onClick={action}>
-      <Icon name={icon} size={19} />{caption && <span>{caption}</span>}
+      <Icon name={icon} size={19} />{caption && <span title={caption}>{caption}</span>}
     </ControlButton>;
   }
 
@@ -233,7 +237,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     <Backdrop src={art} book={book} key={session && !opening && !book.picture ? 'rest' : session?.story.validFrom} />
     <div ref={probe} className="story-body story-probe" data-speaker={!!speaker} aria-hidden="true" />
     {opening ? <ControlButton className="story-opening" onClick={begin} aria-label="进入正文">
-      <strong>{book.title}</strong><span>{volumeCaption(book.volume, book.scene)}</span>
+      <strong title={book.title}>{book.title}</strong><span>{volumeCaption(book.volume, book.scene)}</span>
     </ControlButton> : <>
       <ControlButton className="story-stage-action" tabIndex={hidden ? 0 : -1} aria-label={hidden ? '显示界面' : '阅读下一页'}
         onClick={() => { play(false); step(); }} />
@@ -254,8 +258,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         {book.novel ? <div className="story-novel" ref={novel}>
           <Passage book={book} end={end} onPerson={lookup} />
         </div> : <div className="story-caption" key={key}>
-          {speaker && <div className="story-speaker"><span aria-hidden="true" className="story-bookmark" />{speaker === book.person || book.people?.includes(speaker)
-            ? <ControlButton className="story-name" onClick={() => lookup(speaker)}>{speaker}</ControlButton> : speaker}</div>}
+          {speaker && <div className="story-speaker">{speaker === book.person || book.people?.includes(speaker)
+            ? <ControlButton className="story-name" title={speaker} onClick={() => lookup(speaker)}>{speaker}</ControlButton>
+            : <span title={speaker}>{speaker}</span>}</div>}
           <div className="story-body">
             {speaker ? <Passage inline={parts.slice(0, count).join('')} book={book} end={end} onPerson={lookup} /> : parts.slice(0, count).map((part, i) =>
               <span key={i} className={book.reveal && progress.count !== Infinity ? 'story-fade' : undefined}>
@@ -269,6 +274,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         </div>}
         {session && session.story.painting > 0 && <div className="story-painting" role="status"><Icon name="palette" />绘制中</div>}
         <div className="story-controls">
+          {!compose && <small className="story-position">
+            第 {book.index + 1} / {book.end + 1} 段{!last && !auto && '　·　空格翻页'}
+          </small>}
           {!compose && <div className="story-row">
             {finished ? <ControlButton className="story-link" onClick={() => openPanel('卷册')}>已完结 · 卷册</ControlButton>
               : <ControlButton className="story-link" aria-label="接管" title={book.draft ? '接着写未发送的行动' : '接管主角，也可以直接打字'}
@@ -304,7 +312,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
                 onChange={e => patch({ draft: e.target.value })}
                 onFocus={() => { play(false); write(true); }}
                 onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  e.preventDefault();
+                  if (!e.repeat) send();
                 }} />
               <Button size="sm" icon="send" disabled={!book.draft.trim() || asking || session?.saving} onClick={send}>发送</Button>
             </div>

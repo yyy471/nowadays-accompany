@@ -3,6 +3,7 @@ import { Button, ControlButton, Disclosure, Field, Icon, Input, SearchInput, Sel
 import { errorText } from '../lib/error-text';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
+import { StoryImage } from './StoryImage';
 import { StoryVisuals } from './StoryVisuals';
 import { currentVisual } from './playback';
 import { ArticleSource, SourceList } from './StorySources';
@@ -74,9 +75,9 @@ export function People({ term, session, world, editable, quick, details }: Recor
       </div>
       {person ? <>
         <div className="story-portrait story-stack">
-          {current ? <img src={artPath(story.id, current.id)} alt={name + '定妆'} /> :
+          {current ? <StoryImage src={artPath(story.id, current.id)} alt={name + '定妆'} /> :
             illustration ? <>
-              <img src={artPath(story.id, illustration.id)} alt={name + '当前参考'} />
+              <StoryImage src={artPath(story.id, illustration.id)} alt={name + '当前参考'} />
               <small>视觉资料 · {illustration.version || '当前参考'}</small>
             </> : <div className="story-silhouette"><Icon name="user" size={82} /><small>尚未定妆</small></div>}
           {(list.length > 1 || list.length > usable.length) && <div className="story-film">
@@ -120,7 +121,7 @@ function RecordImage({ story, subject, target }: { story: Reading['story']; subj
   const visual = currentVisual(story, target, subject);
   if (!visual) return null;
   return <figure className="story-record-image">
-    <img src={artPath(story.id, visual.id)} alt={subject + '当前参考'} />
+    <StoryImage src={artPath(story.id, visual.id)} alt={subject + '当前参考'} />
     {visual.version && <figcaption>{visual.version}</figcaption>}
   </figure>;
 }
