@@ -1,27 +1,24 @@
-# 现行规范总览（Living Specs）
+# 开发规范与参考
 
-本目录汇总当前各子系统的**现行唯一规范**。与单次实施/复核流水不同，这里的内容随代码同步维护；涉及以下领域的开发与评审优先以本目录及所列权威入口为准。当前实现与未收口范围以 [当前状态看板](../STATUS.md) 为准。
+按改动选择对应章节。后续资料用于回答具体问题，日常开发无需逐份查阅。
 
-## 规范入口
-
-| 领域 | 规范入口 | 说明 |
+| 改动 | 核心规范 | 按需参考 |
 | --- | --- | --- |
-| 测试与验收 | [测试与验收规范](./testing.md) | 验证入口、增量选测、用例分层、慢测试治理、失败复跑、产物清理与交付留证 |
-| 后端开发与评审 | [后端开发规范](./backend-development.md) | 依赖方向与循环检查、会话装配、材料导入、任务终态、制品验收、配置并发、模型计量、工程适配器和回归门禁 |
-| 角色配置、资源与活动守卫 | [角色配置、全局资源与活动守卫规范](./role-config-and-activity.md)（整合 `252`/`254`/`257`/`262`/`278 §1～§3`/`280～282`/`292`） | 角色活动三态与写入守卫、全表绑定冲突合并、全局资源引用与模型维护窗口、角色/资源删除恢复；明确标出 `DL-148` 文本差异，独立复核状态见 [状态页](../STATUS.md) |
-| 对话演出、输入状态、SSE 与过场图 | [对话演出、输入状态、SSE 与过场图规范](./conversation-performance-and-scene-images.md)（整合 `174 §8`/`213`/`223`/`225`/`270 §1～§2`/`280 §2`） | 窗口快照游标、1 秒输入状态、提交去重与 `waitReason`、句段切分与延迟差分标注、13 类 SSE 事件、桌面对话推进与语音协同、手动过场图生命周期；标出 `CG-03`、`CG-04`（独立复核与真实生图适配）及图生图后续能力与 `237～239` 待复核项 |
-| TTS 与生图服务接入 | [TTS 与生图服务接入规范](./tts-and-image-services.md)（整合 `218`～`222`/`243`/`246`～`251`/`292 §6～§9`） | `nowadays-tts-v1` 与旧 IndexTTS 适配、单份语音配置／启停与暂存试听、全局 ComfyUI 服务目录与凭据重验、MOSS-Image 按节点打补丁与草稿探测出图；独立复核状态见 [状态页](../STATUS.md) |
-| 存储、记忆与自主执行 | [存储、记忆与自主执行规范](./storage-memory-and-autonomy.md)（整合 `170`/`174 §1～§7、§9～§14`/`186`/`190`/`196`～`199`/`278 §4`/`306`） | 分库与 `master.key` 静态加密、角色 4 步初始化、自有节点执行循环与慢工具转后台、任务决定与 `unknown` 补录、Skill 脚本、记忆按容量分批／`FTS5`／日记读写、自主额度与零点重置、启动崩溃恢复及桌面首次配置引导 |
-| 桌面前端设计系统 | [前端设计规范](./frontend-design-system.md)（原 `307`） | 字体、颜色、间距、组件选用、布局样板与动效。用 `npm run ui:lab` 看样例，用 `lint:styles` 和 `lint:ui` 检查。令牌唯一源在 [`design/character-studio/tokens.json`](../design/character-studio/tokens.json) |
-| 模型出站网络与代理 | [模型出站网络与代理规范](./outbound-network.md)（`DL-209`） | 三档代理策略（跟随/手动/直连）、绕过列表、30 秒连接上限（含代理隧道三段超时）、设置入口与失败诊断字段 |
-| 角色与美术资产生成 | [美术资产生成指南](../../apps/desktop/ART-GENERATION-GUIDE.md) | 角色与书房背景生图基准、工作流与风格约束 |
-| 后端运行、API 与数据布局 | [后端使用与运行说明](../../apps/backend/README.md) | Node 24 环境、CLI/HTTP/SSE 入口、语音/生图接口概要与 `accept:offline` 验收 |
-| 产品方向与持续决策 | [持续决策记录](../digital-life-direction-decisions.md) | 已确认的产品需求与边界，按稳定的 `DL` 编号查阅 |
+| 后端、工程 MCP、共享接口 | [后端架构规范](./backend-development.md) | [业务入口与实现示例](./backend-reference.md) · [后端运行与 API](../../apps/backend/README.md) |
+| 桌面界面 | [前端设计规范](./frontend-design-system.md) | [组件与页面示例](./frontend-reference.md) · [设计令牌](../design/character-studio/tokens.json) · [美术资产](../../apps/desktop/ART-GENERATION-GUIDE.md) |
+
+[测试指南](./testing.md)提供选测、复跑、交付和产物清理命令。
+
+## 业务参考
+
+核对行为时结合当前调用方、实现和测试。历史方案或示例中的文件名、布局、验收批次随版本变化。
+
+- [角色配置、资源与活动守卫](./role-config-and-activity.md)
+- [对话演出、输入状态、SSE 与过场图](./conversation-performance-and-scene-images.md)
+- [TTS 与生图服务](./tts-and-image-services.md)
+- [存储、记忆与自主执行](./storage-memory-and-autonomy.md)
+- [模型出站网络与代理](./outbound-network.md)
 
 ## 角色文件导入与导出
 
-角色模块导出、多入口导入、预检与确认的接口和验收见[开发接入说明](./role-materials.md)。用户操作和文件契约见[项目手册](../handbook/README.md)。
-
-## 提炼完成说明
-
-原按 [文档组织优化方案](../archive/07-documentation/documentation-optimization-plan.md#4-现行开发契约的提炼方法) 规划的四个领域专项均已提炼为本目录独立 Living Spec（角色配置与活动守卫 · 对话演出与过场图 · TTS 与生图服务接入 · 存储、记忆与自主执行）。`archive/` 中保留原文的历史契约文件已补充顶部「现行规范入口」指针，后续工程变更优先同步对应 Living Spec 与 [当前状态看板](../STATUS.md)。
+[开发接入说明](./role-materials.md) · [用户操作手册](../handbook/README.md)

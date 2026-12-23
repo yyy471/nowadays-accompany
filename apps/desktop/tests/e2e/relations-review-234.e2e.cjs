@@ -168,12 +168,23 @@ async function run() {
   }
 
   if (mode === 'inner') {
-    // 经历页的换人入口在左栏中段：弹层应完整落在书页内，选项可点并真的完成换人。
+    // 检查用户看到的资料和可操作入口，布局调整后仍能切换角色。
     await until(() => ev("document.querySelector('.current-state')?.textContent.includes('甲角色的近况')"), 12000);
+    const checkRealProfile = async () => {
+      assert.doesNotMatch(await ev("document.body.innerText"), /示例内容|未连接后端|掀纸透光|信笺调谐|阿柚|林可|那场没有赶路的雨/);
+      assert.equal(await ev("[...document.images].some(i=>i.getClientRects().length && i.src.includes('clerk.svg'))"), false);
+    };
+    await checkRealProfile();
     await ev("document.querySelector('.tab-experiences').click()");
-    await until(() => ev("!!document.querySelector('.plate-switch.in-rail > button')"), 8000);
-    await delay(1000);
-    await ev("document.querySelector('.plate-switch.in-rail > button').click()");
+    const trigger = "[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label') || b.innerText).trim()==='切换当前角色' && !b.disabled && !b.closest('[inert]'))";
+    await until(() => ev(`(() => {
+      const b = ${trigger};
+      if (!b || !document.body.innerText.includes('甲角色的经历')) return false;
+      const r = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+    })()`), 8000);
+    await checkRealProfile();
+    await ev(`(${trigger}).click()`);
     await until(() => ev("document.querySelectorAll('.person-option').length===20"), 8000);
     await delay(500);
     const bounds = await ev("(()=>{const panel=document.querySelector('.person-selector'),p=panel.getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect(),list=document.querySelector('.person-options'),first=panel.querySelector('.person-option'),f=first.getBoundingClientRect(),firstHit=first.contains(document.elementFromPoint(f.x+f.width/2,f.y+f.height/2)),last=list.lastElementChild;const scrollable=list.scrollHeight>list.clientHeight+1;last.scrollIntoView({block:'nearest'});const l=last.getBoundingClientRect();return {count:panel.querySelectorAll('.person-option').length,panelTop:p.top,panelBottom:p.bottom,panelLeft:p.left,panelRight:p.right,bookTop:b.top,bookBottom:b.bottom,bookLeft:b.left,bookRight:b.right,firstHit,lastHit:last.contains(document.elementFromPoint(l.x+l.width/2,l.y+l.height/2)),scrollable,offsetParent:panel.offsetParent.className}})()");

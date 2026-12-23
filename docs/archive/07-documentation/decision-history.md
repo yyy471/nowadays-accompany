@@ -1,6 +1,6 @@
 # 产品决策确认与修订历史
 
-现行条款见[产品决策](../../digital-life-direction-decisions.md)。本页保留各次确认时的原始边界。
+按编号查阅[历史产品决策](../../digital-life-direction-decisions.md)。本页保留各次确认时的原始边界。
 
 ## 确认与变更记录
 

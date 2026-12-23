@@ -1,6 +1,6 @@
 # 存储、记忆与自主执行规范
 
-> **状态**：现行规范 · **适用范围**：`apps/backend/src/{bootstrap,security,storage,domain,application,mcp,skills,http,cli}` 与 `apps/desktop/renderer/src/{App.tsx,pages/{Home,Conversation,Settings}.tsx,conversation/{ChatPane,use-window-session}.ts}`  
+> 按需核对业务行为与接口约束。历史验收步骤仅供参考，按[本次风险](./testing.md)选测。涉及 `apps/backend/src/{bootstrap,security,storage,domain,application,mcp,skills,http,cli}` 与 `apps/desktop/renderer/src/{App.tsx,pages/{Home,Conversation,Settings}.tsx,conversation/{ChatPane,use-window-session}.ts}`
 > **覆盖关系**：整合 [170](../archive/01-backend-prototype/p1-01-contract.md)（角色与存储）、[174 §1～§7 与 §9～§14](../archive/01-backend-prototype/p2-01-memory-agent-contract.md)（记忆、Agent 与本地 MCP／Skill）、[186](../archive/01-backend-prototype/p3-autonomy-development-guide.md)（自主执行）、[190](../archive/01-backend-prototype/p4-recovery-acceptance-report.md)（启动崩溃恢复）、[196](../archive/01-backend-prototype/backend-capability-gap-plan.md)～[199](../archive/01-backend-prototype/p5-gaps-review-fix-record.md)（`GAP-01`～`GAP-06`）、[278 §4](../archive/06-workflow-simplification/project-workflow-simplification-fix-plan.md#4-第一次配置与对话恢复)（首次配置与对话恢复）及 [306 记忆恢复修复](../archive/06-workflow-simplification/workflow-simplification-independent-review.md#26-306-补修独立复验) 的现行规则。
 
 ---

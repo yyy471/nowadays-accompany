@@ -105,15 +105,29 @@ async function run() {
       await wait("!document.querySelector('[role=dialog]')", '关闭创作资料');
       await click('创作设置');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔型号')", '创作设置');
-      const director = "[...document.querySelectorAll('.story-models label')].find(l=>l.innerText==='画面导演型号')?.control";
-      assert.deepEqual(await ev("[...document.querySelectorAll('.story-models label')].map(l => l.innerText)"),
-        ['执笔型号', '剧情导演型号', '绘影型号', '画面导演型号']);
+      const modelField = name => `[...document.querySelectorAll('[role=dialog] label')].find(l=>l.innerText===${JSON.stringify(name)})?.control`;
+      const director = modelField('画面导演型号');
+      for (const name of ['执笔型号', '剧情导演型号', '绘影型号', '画面导演型号']) {
+        assert.ok(await ev(`(${modelField(name)})?.getClientRects().length`), name + ' 有可见的关联控件');
+      }
       await layouts('creation-day', '.story-models');
       await click('管理模型服务');
       await wait(`!!(${button('编辑模型')})`, '返回基础服务目录');
-      assert.deepEqual(await ev("[...document.querySelector('.config-index').children].map(n=>n.className)"),
-        ['config-index-caption', 'config-index-heading', 'config-index-list']);
-      assert.equal(await ev("!!document.querySelector('.model-directory-dialog')"), false);
+      const services = await ev(`(() => {
+        const categories = document.querySelector('[role=group][aria-label="模型分类"]');
+        const directory = categories.closest('aside');
+        return {
+          heading: directory.innerText.includes('服务目录'),
+          current: categories.querySelector('[aria-pressed=true]')?.innerText,
+          options: [...categories.querySelectorAll('button')].map(b=>b.innerText),
+          selected: !!directory.querySelector('button[aria-current=true]')?.getClientRects().length,
+          add: !!(${button('添加模型服务')}),
+          modal: [...document.querySelectorAll('[role=dialog]')].some(${visible}),
+        };
+      })()`);
+      assert.deepEqual(new Set(services.options), new Set(['对话与通用', '语音', '生图']));
+      assert.ok(services.heading && services.selected && services.add && !services.modal && services.current==='对话与通用',
+        '返回基础服务目录，可选择现有服务或添加服务 ' + JSON.stringify(services));
       await layouts('pool-day', '.config-index');
       const theme = async (name, preset) => {
         await click(name, `[...document.querySelectorAll('.ui-theme-switcher button')].find(b=>b.textContent.includes('${name}'))`);
@@ -143,7 +157,7 @@ async function run() {
       await press('Enter', 13);
       const selected = `(${director})?.selectedOptions[0].text.includes('offline-visual')`;
       await wait(selected, '画面导演已指定');
-      assert.equal(await ev("document.querySelector('.story-models select').selectedOptions[0].text.endsWith(' · offline')"), true);
+      assert.equal(await ev(`(${modelField('执笔型号')}).selectedOptions[0].text.endsWith(' · offline')`), true);
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起创作设置');
       await click('返回选书');

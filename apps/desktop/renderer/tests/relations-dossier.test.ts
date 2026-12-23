@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import * as dossierModule from "../src/relations/dossier.ts";
 import * as foldMarksModule from "../src/relations/fold-marks.ts";
 
@@ -79,16 +78,6 @@ test("纸线与刻度成对，装饰层不替代导航", async () => {
   assert.equal(marks.length, 41);
   assert.ok(marks[0].lineW > 0);
   assert.notEqual(marks[0].tickX, marks[40].tickX);
-});
-
-test("关系页源码不再携带示例文案、掀纸按钮和职员图", () => {
-  const source = readFileSync(new URL("../src/pages/Relations.tsx", import.meta.url), "utf8");
-  for (const banned of ["示例内容", "未连接后端", "掀纸透光", "信笺调谐", "clerk.svg", "阿柚", "林可", "那场没有赶路的雨"]) {
-    assert.equal(source.includes(banned), false, banned);
-  }
-  assert.match(source, /切换当前角色/);
-  assert.match(source, /plate-switch/);
-  assert.doesNotMatch(source, /page-tools[\s\S]{0,180}切换当前角色/);
 });
 
 test('按经历日期倒序合并概况、经历和感受，日记不填补空白日，未知日期不互相串联', () => {

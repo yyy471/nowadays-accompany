@@ -1319,8 +1319,34 @@ async function run() {
     return rows.length > 0 && views.length === 1 && views[0].getAttribute('aria-label') === '收起背景图' && regens.length === 1
       && document.querySelector('.dialogue-stage').dataset.scene === 'background';
   })()`), 'one-scene-per-reply-across-layers');
-  await until(() => ev("!!document.querySelector('.dialogue-background img.active[data-scene-art]')"), 'background-scene-ready');
-  assert.equal(await ev("getComputedStyle(document.querySelector('.dialogue-character')).visibility"), 'visible', '只换背景时角色立绘仍参与演出');
+  // 实际生成的背景图允许淡入，立绘和地点底图必须与句段同步，减少动效时全部直出。
+  const stageFade = () => ev(`(() => {
+    const stage = document.querySelector('.dialogue-stage');
+    const fades = image => {
+      const style = getComputedStyle(image);
+      const durations = style.transitionDuration.split(',').map(parseFloat);
+      return style.transitionProperty.split(',').some((key, i) =>
+        ['opacity', 'all'].includes(key.trim()) && durations[i % durations.length] > 0);
+    };
+    return {
+      portrait: fades(stage.querySelector('img[alt="角色立绘"]')),
+      location: fades(stage.querySelector('[data-location-background] img')),
+      backdrop: fades(stage.querySelector('img[data-scene-art]')),
+    };
+  })()`);
+  await until(() => ev(`['img[alt="角色立绘"]', 'img[data-scene-art]'].every(selector => {
+    const image = document.querySelector('.dialogue-stage ' + selector);
+    return image?.naturalWidth && image.getClientRects().length &&
+      getComputedStyle(image).visibility === 'visible' && Number(getComputedStyle(image).opacity) > 0;
+  })`), 'background-scene-ready');
+  assert.ok(await ev(`!!document.querySelector('.dialogue-stage img[alt="角色立绘"]').closest('[aria-hidden=true]')`),
+    '装饰立绘不重复参与读屏');
+  assert.deepEqual(await stageFade(), { portrait: false, location: false, backdrop: false });
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'no-preference' }] });
+  await until(() => ev("document.querySelector('.dialogue-page')?.dataset.motion === 'full'"), 'stage-full-motion');
+  assert.deepEqual(await stageFade(), { portrait: false, location: false, backdrop: true });
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
+  await until(() => ev("document.querySelector('.dialogue-page')?.dataset.motion === 'reduced'"), 'stage-reduced-motion');
   await clickWhen("document.querySelector('.dialogue-history-button')");
   await until(() => ev("!!document.querySelector('.dialogue-history .dialogue-history-entry')"), 'history-entries-open');
   assert.equal(await ev(`document.querySelectorAll('.dialogue-history-entry .dialogue-scene-chip, .dialogue-history [aria-label^="查看"][aria-label$="场景图"]').length`), 0, 'DL-217：历史面板不保留场景图入口');

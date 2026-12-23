@@ -71,6 +71,38 @@ const suites = {
   "feed-integration": () => discover(desktopDir, "tests/integration", ".test.ts"),
 };
 
+// 只收窄有对应专项的页面样式。未识别、删除、公共主题或混合源码改动均沿用渲染器全量。
+const pageStyles = [
+  [/^stories\/[^/]+\.css$/, /^(interactive-story|story-)/],
+  [/^(conversation\/(rooms|theater)|styles\/conversation(-feedback|-scene-state)?)\.css$/,
+    /^(conversation-|room-|theater-|scene-state|performance-controller|segment-voice-)/],
+  [/^(components\/config\/model-directory|styles\/settings-(catalog|workspace))\.css$/,
+    /^(config-|model-|provider-catalog|network-proxy|image-config|voice-|binding-)/],
+  [/^(components\/image\/visual-editor|styles\/image)\.css$/, /^(image-config|provider-catalog|outfit-)/],
+  [/^styles\/relations-exlibris\.css$/, /^(relations-dossier|experience|role-exchanges)/],
+  [/^styles\/feed\.css$/, /^feed-/],
+];
+
+function pageStyleTests(files) {
+  const sources = files.filter(file => file.startsWith("apps/desktop/renderer/"));
+  if (!sources.length) return;
+  const patterns = new Set();
+  for (const file of sources) {
+    if (!file.startsWith("apps/desktop/renderer/src/")) return;
+    const [, pattern] = pageStyles.find(([source]) => source.test(file.slice("apps/desktop/renderer/src/".length))) ?? [];
+    if (!pattern || !fs.existsSync(path.join(repoRoot, file))) return;
+    patterns.add(pattern);
+  }
+  const all = suites["renderer-tests"]();
+  const selected = new Set();
+  for (const pattern of [...patterns, /^ui-/]) {
+    const related = all.filter(file => pattern.test(path.posix.basename(file)));
+    if (!related.length) return;
+    for (const test of related) selected.add(test);
+  }
+  return [...selected].sort();
+}
+
 function fastSuites(files, filters, add, hints, fallback) {
   if (filters.length) {
     const unmatched = new Set(filters);
@@ -125,10 +157,15 @@ function fastSuites(files, filters, add, hints, fallback) {
   }
   const desktopConfig = shared || files.find(file => /^apps\/desktop\/(?!renderer\/|tests\/|electron\/|README\.md$)/.test(file)) ||
     files.includes("docs/design/character-studio/tokens.json");
-  if (desktopConfig || touches("apps/desktop/renderer/")) add("renderer-tests", "渲染器与设计系统全量");
+  const styles = !desktopConfig && pageStyleTests(files);
+  if (desktopConfig || (!styles && touches("apps/desktop/renderer/"))) add("renderer-tests", "渲染器与设计系统全量");
   else {
     const source = rendererDependency(files);
     if (source) add("renderer-tests", "渲染器跨包依赖 " + source);
+    else if (styles) {
+      add("renderer-tests", "页面样式、布局与动效", styles);
+      hints.push("页面样式选测不覆盖真实窗口，按改动用 e2e --filter <名称> 核对实际布局和操作。");
+    }
   }
   if (desktopConfig || touches("apps/desktop/electron/") || touches("apps/desktop/tests/")) {
     add("desktop-tests", "桌面壳与原生边界");
@@ -164,7 +201,7 @@ export function createPlan({ mode, filters = [], files = [], paths = [], sincePa
     if (mode === "fast") {
       fastSuites(files, filters, add, hints, fallback);
       if (steps.size === 2) hints.push("本轮范围无需业务测试，只检查文档和仓库卫生。");
-      if (paths.length || sincePass) hints.push("只验证本轮范围，交付仍需 gate。");
+      if (paths.length || sincePass || filters.length) hints.push("结果只覆盖本轮所选范围。全仓离线验收用 gate。");
     } else {
       add("verify-tests", "验证入口、选测与产物清理");
       add("backend-eval-tests", "离线评测工具");

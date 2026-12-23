@@ -1,6 +1,6 @@
 # TTS 与生图服务接入规范
 
-> **状态**：现行规范 · **适用范围**：`apps/backend/src/{tts,scene,model,http,application,domain,storage}` 与 `apps/desktop/renderer/src/{components/voice,components/image,voice-config.js,image-config.js,pages/Settings.tsx}`  
+> 按需核对业务行为与接口约束。历史验收步骤仅供参考，按[本次风险](./testing.md)选测。涉及 `apps/backend/src/{tts,scene,model,http,application,domain,storage}` 与 `apps/desktop/renderer/src/{components/voice,components/image,voice-config.js,image-config.js,pages/Settings.tsx}`
 > **覆盖关系**：整合 [218](../archive/03-appearance-and-performance/tts-implementation-record.md)～[222](../archive/03-appearance-and-performance/tts-unified-independent-review.md)、[243](../archive/04-role-settings-and-media/voice-settings-desktop.md)、[246](../archive/04-role-settings-and-media/role-voice-toggle.md)、[247](../archive/04-role-settings-and-media/role-voice-toggle-independent-review.md)、[248](../archive/04-role-settings-and-media/comfyui-adaptation.md)、[250](../archive/04-role-settings-and-media/comfyui-independent-review.md)、[251](../archive/04-role-settings-and-media/comfyui-review-fixes.md) 与 [292 §6～§7](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#6-生图草稿探测语音暂存试听与设置导航收敛) 的语音与生图接入现行规则。角色活动写锁见 [角色配置与活动守卫规范](./role-config-and-activity.md)，过场图任务与按句播报消费见 [对话演出、输入状态、SSE 与过场图规范](./conversation-performance-and-scene-images.md)，待办与复核总表见 [STATUS.md](../STATUS.md)。
 
 ---

@@ -3,9 +3,19 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { backendDir, rendererDir, repoRoot } from "./repo-paths.mjs";
 
-// 集成测试常通过同一个入口创建整套应用。沿启动装配追溯会把每个小改动都扩到全仓。
-// 这里按业务入口保留间接调用的回归，再并入所有直接引用改动文件的正式测试。
+// 只对已梳理的执行入口定向。公共装配、共享写入和恢复实现仍走全量。
+const turnCore = /^application\/conversation\/(agent-graph|agent-tools|agent-context|conversation-execution-runner|turn-engine)\.ts$/;
 const areas = [
+  ["对话执行", turnCore,
+    /^(agent-graph|conversation-|dialogue-action-agreement|checkpoint-|internal-(startup|recovery)|execution-output|task-lifecycle|background-tools|autonomy-(runtime|boundaries)|memory-delivery|group-rooms|phone-conversation|rp-phase7-gates|token-usage)/],
+  ["模型轮次", /^application\/conversation\/(agent-graph|turn-engine)\.ts$/,
+    /^(model-(stream|continuation|protocols)|inline-|dialogue-phase1|scene-output-|task-plan-|tool-images|reconcile-unknown)/],
+  ["上下文选取", /^application\/conversation\/(agent-context|turn-engine)\.ts$/,
+    /^(agent-context|prompt-budget|dialogue-|roleplay-|room-prefix-|autonomy-context|worldbook|story-continue|user-profile)/],
+  ["工具派发", /^application\/conversation\/(agent-tools|conversation-execution-runner)\.ts$/,
+    /^(task-|resource-task|mcp-|skill-|official-skill|engineering-|pi-shared-tools|tool-images|reconcile-unknown|web-reading|behavior-context|proactive-shares|worldbook-lookup|memory-query|diary-write-|sec-04-security)/],
+  ["单轮提交", /^application\/conversation\/conversation-execution-runner\.ts$/,
+    /^(autonomy-|turn-preparation|stage-|scene-(output-|extraction|field-overlay|relocation)|deferred-scene-|roleplay-runtime|story-continue|role-exchanges|feed-actions|daily-outfit|assisted-goal-|dialogue-fact|recall-cancellation)/],
   ["互动故事", /^(domain\/story[.-]|storage\/story\/|application\/story\/|http\/story-routes)/,
     /^(interactive-story-|story-continue|group-rooms)/],
   ["用户资料", /^(domain\/(user-profile|prompt-macros)\.|storage\/role\/user-profile-store\.|application\/conversation\/roleplay\/context\/identity\.)/,
@@ -50,16 +60,20 @@ const areas = [
 ];
 
 // 只在确实需要定向选测时加载后端已安装的 TypeScript。文档巡检不依赖子包安装。
-export function indexBackendImports(tests) {
+export function indexBackendImports(tests, indirect = false) {
   const ts = createRequire(path.join(backendDir, "package.json"))("typescript");
   const index = new Map();
-  for (const test of tests) {
-    const source = fs.readFileSync(path.join(backendDir, test), "utf8");
+  const pending = new Set(tests);
+  for (const importer of pending) {
+    const source = fs.readFileSync(path.join(backendDir, importer), "utf8");
     for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
       if (!fileName.startsWith(".")) continue;
-      const file = path.posix.join(path.posix.dirname(test), fileName).replace(/\.js$/, ".ts");
+      const file = path.posix.join(path.posix.dirname(importer), fileName).replace(/\.js$/, ".ts");
       if (!index.has(file)) index.set(file, new Set());
-      index.get(file).add(test);
+      index.get(file).add(importer);
+      // 测试夹具和间接引用一起跟踪。共用 bootstrap 创建整套应用，入口行为由业务清单覆盖。
+      if (indirect && !pending.has(file) && /^(src\/(?!bootstrap\/)|tests\/).*\.ts$/.test(file) &&
+          fs.statSync(path.join(backendDir, file), { throwIfNoEntry: false })?.isFile()) pending.add(file);
     }
   }
   return index;
@@ -96,7 +110,7 @@ export function rendererDependency(files) {
   }
 }
 
-export function selectBackend(files, tests, getImports = () => indexBackendImports(tests)) {
+export function selectBackend(files, tests, getImports = indexBackendImports) {
   const selected = new Set();
   const reasons = new Set();
   const sources = [];
@@ -125,11 +139,19 @@ export function selectBackend(files, tests, getImports = () => indexBackendImpor
     sources.push(file);
   }
   if (sources.length) {
-    const index = getImports();
+    const core = new Set(sources.filter(file => turnCore.test(file.slice(4))));
+    const index = getImports(tests, core.size > 0);
+    const suites = new Set(tests);
     for (const file of sources) {
-      for (const test of index.get(file) ?? []) selected.add(test);
+      const pending = new Set([file]);
+      for (const source of pending) {
+        for (const importer of index.get(source) ?? []) {
+          if (suites.has(importer)) selected.add(importer);
+          else if (core.has(file)) pending.add(importer);
+        }
+      }
     }
-    reasons.add("直接导入");
+    reasons.add(core.size ? "直接导入及对话间接引用" : "直接导入");
     selected.add("tests/unit/architecture-boundaries.test.ts");
   }
   if (!selected.size) return full("无法确定影响范围");

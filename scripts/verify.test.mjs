@@ -111,6 +111,25 @@ test("无改动与纯文档不启动业务回归，脚本和设计令牌按实�
   assert.ok(find(fast("apps/desktop/package-lock.json"), "desktop-tests"));
 });
 
+test("页面样式保留检查并合并对应专项，公共、移除、混合源码或跨包影响恢复全量", () => {
+  const src = "apps/desktop/renderer/src/";
+  const story = src + "stories/workspace.css";
+  const plan = fast(story, src + "styles/conversation.css");
+  const { tests } = find(plan, "renderer-tests");
+  const full = find(unit, "renderer-tests").tests;
+  assert.ok(find(plan, "renderer-check"));
+  assert.ok(tests.length < full.length);
+  assert.equal(new Set(tests).size, tests.length);
+  for (const name of ["interactive-story", "conversation-stage", "ui-layouts", "ui-motion"]) {
+    assert.ok(tests.includes("tests/" + name + ".test.ts"), name);
+  }
+  for (const file of [src + "ui/theme.css", src + "styles/shell.css", src + "stories/removed.css",
+    src + "stories/StoryStudio.tsx", "apps/backend/src/domain/model-providers.ts"]) {
+    assert.deepEqual(find(fast(story, file), "renderer-tests").tests, full, file);
+  }
+  assert.deepEqual(find(gate, "renderer-tests").tests, full);
+});
+
 test("单改渲染器使用的后端值、类型或间接依赖时，同时验证消费者", () => {
   const sources = ["appearance-import", "model-providers", "message-segments", "reply-format",
     "model-capabilities", "image-service", "scene-image-settings", "sprite-performance", "token-usage",
@@ -173,6 +192,39 @@ test("单文件改动保留直接引用和业务回归，跨模块合并不重�
   assert.equal(new Set(selection.tests).size, selection.tests.length);
   assert.ok(selection.tests.includes(changed));
   assert.ok(selection.tests.includes("tests/unit/architecture-boundaries.test.ts"));
+});
+
+test("对话核心沿夹具与源码回溯，补入运行时装配的直聊、群聊、恢复及工具边界", () => {
+  let imports;
+  const getImports = (tests, indirect) => imports ??= indexBackendImports(tests, indirect);
+  const source = name => "src/application/conversation/" + name + ".ts";
+  for (const [name, ...specific] of [
+    ["agent-context", "prompt-budget", "room-prefix-cache"],
+    ["agent-graph", "model-stream", "agent-graph-inline-performance", "tool-images", "memory-delivery", "autonomy-boundaries"],
+    ["agent-tools", "mcp-execution", "skill-run", "resource-task", "pi-shared-tools", "behavior-context", "proactive-shares"],
+    ["conversation-execution-runner", "stage-proof-delivery", "autonomy-scheduling", "execution-output-crash-recovery",
+      "conversation-inline-performance", "scene-relocation-delivery", "scene-field-overlay-delivery", "behavior-context"],
+    ["turn-engine", "agent-graph", "scene-output-execution", "task-plan-control"],
+  ]) {
+    const { tests } = selectBackend([source(name)], all, getImports);
+    assert.ok(tests.length < all.length && tests.every(test => all.includes(test)), name);
+    for (const suite of ["architecture-boundaries", "conversation-loop", "checkpoint-recovery", "background-tools",
+      "dialogue-action-agreement", "autonomy-runtime", "group-rooms", "rp-phase7-gates", ...specific]) {
+      assert.ok(tests.some(test => test.endsWith("/" + suite + ".test.ts")), name + " → " + suite);
+    }
+  }
+  // 不依赖某条业务用例恰好经由特定夹具，模拟两条路径及夹具相互引用。
+  const viaFixture = "tests/integration/fixture-user.test.ts";
+  const edges = new Map([
+    [source("agent-context"), ["helper.ts", "fixture.ts"]],
+    ["helper.ts", ["fixture.ts", viaFixture]],
+    ["fixture.ts", ["helper.ts", viaFixture]],
+  ]);
+  const indirect = selectBackend([source("agent-context")], [...all, viaFixture], (_, trace) => trace ? edges : new Map());
+  assert.deepEqual(indirect.tests.filter(file => !all.includes(file)), [viaFixture]);
+  const core = "apps/backend/" + source("agent-graph");
+  const mixed = fast(core, "apps/backend/src/application/role/role-access.ts");
+  assert.ok(find(mixed, "backend-tests").full);
 });
 
 test("共享存储、权限、未知或移除路径、锁文件及公共样例升级全量", () => {

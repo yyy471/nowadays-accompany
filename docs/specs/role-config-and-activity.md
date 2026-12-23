@@ -1,6 +1,6 @@
 # 角色配置、全局资源与活动守卫规范
 
-> **状态**：现行规范 · **适用范围**：`apps/backend/src/{http,application,domain,bootstrap,cli}` 与 `apps/desktop/renderer/src/{pages/Settings.tsx,components/*}`  
+> 按需核对业务行为与接口约束。历史验收步骤仅供参考，按[本次风险](./testing.md)选测。涉及 `apps/backend/src/{http,application,domain,bootstrap,cli}` 与 `apps/desktop/renderer/src/{pages/Settings.tsx,components/*}`
 > **覆盖关系**：整合 [252](../archive/04-role-settings-and-media/role-config-settings-development-plan.md)、[254](../archive/04-role-settings-and-media/role-activity-config-guard.md)、[257](../archive/04-role-settings-and-media/resource-management.md)、[262](../archive/04-role-settings-and-media/role-appearance-deletion-history.md)、[278 §1～§3 与 §5 配置守卫部分](../archive/06-workflow-simplification/project-workflow-simplification-fix-plan.md#1-角色配置在原页面完成)、[280](../archive/06-workflow-simplification/progress-role-workspace-dialogue-receipt.md)、[281](../archive/06-workflow-simplification/progress-guarded-panels.md)、[282](../archive/06-workflow-simplification/progress-model-impact-resource-detail.md) 及 [292 §1～§2、§6～§7](../archive/06-workflow-simplification/remaining-deletion-maintenance.md#1-角色删除同页暂停278-14) 的现行配置契约与操作链路规则；历史实施方案保留原文仅作归档。
 
 ---

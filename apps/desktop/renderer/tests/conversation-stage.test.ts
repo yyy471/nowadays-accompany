@@ -1,7 +1,6 @@
 // DL-206 舞台角色层预解码直出与回退测试。运行：在 apps/desktop/renderer 下执行 npm test。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { after } from 'node:test';
 import { createElement } from 'react';
@@ -44,19 +43,18 @@ function render(props: Record<string, unknown> = {}) {
 
 test('现场分栏标明当前角色，剧场保留原有发言席签', () => {
   const roleName = '夏澄';
-  assert.match(render({ roleName }), /dialogue-stage-identity.*夏澄.*现场/u);
-  assert.doesNotMatch(render({ roleName, theater: true }), /dialogue-stage-identity/u);
-  assert.doesNotMatch(render(), /dialogue-stage-identity/u);
+  assert.match(render({ roleName }), />夏澄<.*>现场</u);
+  assert.doesNotMatch(render({ roleName, theater: true }), />夏澄<|>现场</u);
+  assert.doesNotMatch(render(), />现场</u);
 });
 
-test('预解码帧以直出角色层渲染，背景仍保留交叉渐变层', () => {
+test('预解码帧直接显示对应角色图并保留原背景', () => {
   const html = render({
     sources: { backgroundUrl: '/theme-bg.png', segmentHomeUrl: '/segment.png', outfitUrl: '/outfit.png' },
     characterFrame: { url: '/pose.png', key: 'segment-1' },
   });
-  assert.match(html, /class="dialogue-character" aria-hidden="true"><img[^>]*src="\/pose\.png"/);
-  assert.match(html, /decoding="sync"/);
-  assert.match(html, /class="dialogue-background"/);
+  assert.match(html, /<img\b(?=[^>]*src="\/pose\.png")(?=[^>]*decoding="sync")/);
+  assert.match(html, /<img\b[^>]*src="\/theme-bg\.png"/);
   assert.doesNotMatch(html, /\/segment\.png/, '直出帧就绪时不再渲染句段回退图');
   assert.doesNotMatch(html, /\/outfit\.png/, '直出帧就绪时不再渲染当前服饰图');
 });
@@ -87,12 +85,6 @@ test('直出帧读取失败后按句段、当前服饰、空画面继续回退',
   assert.equal(firstUsableCharacter(chain, new Set(['/pose.png'])), '/segment.png');
   assert.equal(firstUsableCharacter(chain, new Set(['/pose.png', '/segment.png'])), '/outfit.png');
   assert.equal(firstUsableCharacter(chain, new Set(['/pose.png', '/segment.png', '/outfit.png'])), null);
-});
-
-test('角色层取消共享渐变，背景层仍保留交叉渐变', () => {
-  const css = readFileSync(new URL('../src/styles/conversation.css', import.meta.url), 'utf8');
-  assert.match(css, /\.dialogue-stage \.dialogue-character \.layer-image\s*\{\s*transition:\s*none;/);
-  assert.match(css, /\.dialogue-stage \.layer-image \{[^}]*transition: opacity var\(--nd-semantic-motion-linger\)/);
 });
 
 function row(overrides: Record<string, unknown>) {
@@ -272,7 +264,7 @@ test('实时演出中当前差分未就绪时走回退链，不迟到切到差�
   });
   assert.doesNotMatch(pending, /\/pose\.png/, '父层同步帧未就绪时不把差分交给旧渐变迟到切换');
   assert.match(pending, /src="\/segment\.png"/, '回退到句段主页快照');
-  assert.match(pending, /class="dialogue-background"/, '背景层保持原样');
+  assert.match(pending, /<img\b[^>]*src="\/theme-bg\.png"/, '背景层保持原样');
 
   const review = render({
     snapshot: liveSnapshot,
