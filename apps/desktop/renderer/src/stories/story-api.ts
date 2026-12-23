@@ -1,7 +1,7 @@
 import type { VisualEdit } from '../../../../backend/src/domain/visual-library';
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryCosts, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, StyleTrial, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
 } from '../../../../backend/src/domain/story';
 
 export type {
@@ -54,6 +54,10 @@ export const stories = {
   list: () => api<LibraryData>(root),
   draft: (revision: number, draft: StoryProject | null) =>
     api<LibraryData['project']>(studio, { method: 'PUT', body: { revision, draft } }),
+  styleTrial: (input: Omit<StyleTrial, 'requestId'>, signal: AbortSignal) =>
+    api<{ data: string; costs: StoryCosts }>(studio + '/style-trial', {
+      method: 'POST', signal, body: { ...input, requestId: crypto.randomUUID() },
+    }),
   proofPreview: (revision: number, signal: AbortSignal) =>
     api<ProofPreview>(studio + '/proof/preview', { method: 'POST', signal, body: { revision } }),
   proof: (revision: number, signal: AbortSignal, approved: string[]) =>

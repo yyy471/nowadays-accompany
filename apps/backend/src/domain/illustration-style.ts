@@ -21,11 +21,46 @@ export function brushText(style: IllustrationStyle): string {
   return [brushes[style.preset], style.detail?.trim()].filter(Boolean).join(" ");
 }
 
-export function storyBrush(style?: IllustrationStyle): string {
-  return brushText(style ?? { preset: "cinematic" });
+// 故事独立选择画法。旧编号仍可读，不能把以前的分镜重新解释成新画法。
+export const defaultStoryPreset = "luminous";
+const storyPaints = [defaultStoryPreset, "painterly", "animationCel"] as const;
+function isStoryPaint(preset: StoryPreset): preset is typeof storyPaints[number] {
+  return storyPaints.some(value => value === preset);
+}
+export const storyPresets = [...storyPaints, "custom", "model"] as const;
+export const storedStoryPresets = [...storyPaints, ...illustrationPresets] as const;
+export type StoryPreset = typeof storedStoryPresets[number];
+export const storyPresetNames: Record<StoryPreset, string> = {
+  ...presetNames, luminous: "通透动画电影", painterly: "精致轻厚涂", animationCel: "动画赛璐璐",
+};
+// 空镜只取场景画法，避免五官、衣饰等词让模型在纯景中添人。
+const storyBrushes: Record<typeof storyPaints[number], { scene: string; figure: string }> = {
+  luminous: {
+    scene: "通透动画电影，纤细收锋的彩色线稿，手绘色块铺满画幅。用前景遮挡、中景投影和远景空气透视拉开空间，远处逐层降低对比与细节。保留通透的环境反光，焦点边缘最清晰。",
+    figure: "有人物时，眉眼和嘴角刻画细微表情，肤色分两到三层赛璐璐明暗，发束边缘点缀细发，衣料与肤色映入周围光色。",
+  },
+  painterly: {
+    scene: "精致轻厚涂，完整手绘场景。用冷暖色块塑造体积，近景保留细腻笔触与材质反光，远景逐层柔化边缘。高光保留固有色，暗部透出环境色。",
+    figure: "有人物时，五官用干净的动画线稿，面部以柔和的两三层色阶塑形。发束亮边穿插细丝，衣料柔边、薄纱透叠，金属点少量锐利反光。",
+  },
+  animationCel: {
+    scene: "动画赛璐璐，日系二维动画原画，深色细线勾勒轮廓，转折处略有粗细变化。用广告色厚涂绘出完整背景，以大块明暗和远近色阶区分景深，投影方向统一。",
+    figure: "有人物时，平涂底色配一层边缘清晰的阴影和少量块状高光。发束概括成大形，衣褶用利落折线，剪影与背景分明。",
+  },
+};
+interface StoryStyle { preset: StoryPreset; detail?: string | undefined }
+
+export function storyBrush(style?: StoryStyle, environment = false): string {
+  const preset = style?.preset ?? "cinematic";
+  const detail = style?.detail;
+  if (isStoryPaint(preset)) {
+    const { scene, figure } = storyBrushes[preset];
+    return [scene + (environment ? "" : figure), detail?.trim()].filter(Boolean).join(" ");
+  }
+  return brushText({ preset, detail });
 }
 
-export function sameBrush(a?: IllustrationStyle, b?: IllustrationStyle) {
+export function sameBrush(a?: StoryStyle, b?: StoryStyle) {
   return (a?.preset ?? "cinematic") === (b?.preset ?? "cinematic") && storyBrush(a) === storyBrush(b);
 }
 

@@ -153,10 +153,11 @@ test("长篇按目录生成三批世界和两批群像，取消中断并发任�
 });
 
 test("共创可单改画风，手选不被建议覆盖，画法不会挤进正文设定", () => {
-  const answer = "可以保留纸纹。\n@@\n沿用\n【作品画风】水彩绘本｜保留细小纸纹";
+  const answer = "可以保留纸纹。\n@@\n沿用\n【作品画风】精致轻厚涂｜保留细小纸纹";
   assert.deepEqual(parseDiscussion(answer, "向北旅行"), { reply: "可以保留纸纹。", idea: "向北旅行",
-    artStyle: { preset: "watercolor", detail: "保留细小纸纹", suggested: true } });
-  const split = answer.replace("】水彩", "】\r\n\r\n水彩");
+    artStyle: { preset: "painterly", detail: "保留细小纸纹", suggested: true } });
+  assert.equal(parseDiscussion(answer.replace("精致轻厚涂", "水彩绘本"), "原稿").artStyle, undefined);
+  const split = answer.replace("】精致", "】\r\n\r\n精致");
   assert.deepEqual(parseDiscussion(split, "原稿"), parseDiscussion(answer, "原稿"));
   assert.deepEqual(parseDiscussion(split, "原稿", { preset: "cel" }), { reply: "可以保留纸纹。", idea: "原稿" });
   assert.equal(parseDiscussion("好。\n@@\n新稿\n【作品画风】\n【开篇】出发", "").idea, "新稿\n【开篇】出发");

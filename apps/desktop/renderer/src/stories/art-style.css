@@ -7,30 +7,41 @@
   object-position: center 35%;
   border-radius: var(--nd-semantic-radius-field);
 }
+.story-style-link img { object-position: center; }
 .story-style-link small { color: var(--nd-semantic-color-text-muted); }
-[data-ui-theme] .story-style-dialog[role="dialog"] { width: min(920px, 94vw); }
+[data-ui-theme] .story-style-dialog[role="dialog"] { width: min(1100px, 94vw); }
+[data-ui-theme] .story-style-large[role="dialog"] { width: min(1400px, 96vw); }
+.story-style-large img {
+  display: block;
+  width: 100%;
+  height: min(78dvh, 100dvh - 136px);
+  object-fit: contain;
+}
 .story-style-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
   gap: clamp(20px, 3vw, 36px);
   align-items: start;
 }
 .story-style-grid .story-stack { min-width: 0; gap: 14px; }
+.story-style-preview small { overflow-wrap: anywhere; }
+.story-style-prompt { display: grid; gap: 6px; user-select: text; }
+.story-style-prompt p { white-space: pre-wrap; }
 .story-style-preview > img {
   display: block;
   width: 100%;
-  max-height: min(42dvh, 360px);
   object-fit: contain;
   background: var(--nd-semantic-color-canvas);
   border-radius: var(--nd-semantic-radius-card);
 }
+.story-style-preview > img:not([data-example]) { max-height: min(50dvh, 520px); }
 .story-style-reference { display: flex; gap: 10px; align-items: center; }
 .story-style-reference small { flex: 1; }
 .story-style-form .story-pair { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 800px), (max-height: 660px) {
-  .story-style-grid { grid-template-columns: minmax(0, .92fr) minmax(0, 1fr); gap: 20px; }
+  .story-style-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; }
   .story-style-grid .story-stack { gap: 10px; }
-  .story-style-preview > img { max-height: 30dvh; }
+  .story-style-preview > img:not([data-example]) { max-height: 36dvh; }
   .story-style-reference img { width: 54px; height: 40px; }
   .story-notes-compact .story-notes-body { max-height: max(90px, 100dvh - 356px); }
 }

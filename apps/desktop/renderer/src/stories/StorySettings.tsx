@@ -13,7 +13,9 @@ interface Props {
   change: (next: StoryOptions) => void;
 }
 
-export function ModelFields({ slot, label, models, options, change }: Props & { slot: 'writer' | 'director' | 'painter'; label: string }) {
+export function ModelFields({ slot, label, models, options, change, trial }: Props & {
+  slot: 'writer' | 'director' | 'painter'; label: string; trial?: boolean;
+}) {
   const image = slot === 'painter';
   const selected = options[slot];
   const use = image ? 'image' : 'text';
@@ -21,7 +23,8 @@ export function ModelFields({ slot, label, models, options, change }: Props & { 
   const choice = modelOption(candidates, use, selected);
   const missing = !!selected && !choice;
   return <Field label={label + '型号'} error={missing ? '服务停用、连接已变更或型号已移除，请重新选择。' : undefined}
-    hint={choice && image ? (storyImageLimit(choice) ? '最多参考 ' + choice.referenceLimit + ' 张已授权图片' : '仅文生图') : undefined}>
+    hint={trial ? '只发送文字，不改变作品的绘影型号。' :
+      choice && image ? (storyImageLimit(choice) ? '最多参考 ' + choice.referenceLimit + ' 张已授权图片' : '仅文生图') : undefined}>
     <Select truncateLabel value={choice ? String(candidates.indexOf(choice)) : missing ? 'missing' : ''} onChange={e => {
       const row = e.target.value === '' ? undefined : candidates[Number(e.target.value)];
       change({ ...options, [slot]: row ? identity(row) : null });

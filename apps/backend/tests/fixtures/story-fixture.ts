@@ -13,7 +13,7 @@ export function projectAnswer(req: ModelRequest): string | undefined {
   if (system.includes("互动故事的创作搭档")) {
     const input = JSON.parse(String(req.messages[0]!.content));
     if (input.本轮玩家.includes("灵感")) return "可以从两件小事开始。\nA　替灯塔送信，寻找失踪的守灯人。\nB　和修表师搭上末班车，沿海岸用手艺换旅费。\n你更想跟哪一条线走？\n@@\n沿用";
-    return "好，我们搭上末班车。沿途的住处可以用修钟的手艺来换。要不要顺便去看看海？\n@@\n【世界与基调】沿着海岸旅行，靠手艺换取旅费。\n【主角与同行】阿黎和修表师秦青同行。\n【故事起点】赶上小镇的末班车，从滨海站出发。\n【作品画风】水彩绘本｜保留透明色层";
+    return "好，我们搭上末班车。沿途的住处可以用修钟的手艺来换。要不要顺便去看看海？\n@@\n【世界与基调】沿着海岸旅行，靠手艺换取旅费。\n【主角与同行】阿黎和修表师秦青同行。\n【故事起点】赶上小镇的末班车，从滨海站出发。\n【作品画风】精致轻厚涂｜保留透明色层";
   }
   if (system.includes("本步检查世界体系")) return JSON.stringify({
     findings: ["车票已有固定价格，补充错过末班车后的去处和秦青的手艺来历。"],

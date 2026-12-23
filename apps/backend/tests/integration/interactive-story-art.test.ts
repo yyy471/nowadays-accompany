@@ -36,6 +36,61 @@ async function setup(t: TestContext, delay?: (task: PaintTask) => Promise<void>)
   return { service, saved, draft, painter, images, base, signal, data, paint, directory: f.app.services.modelDirectory };
 }
 
+test("无企划可切换三种画法试画，只发送描述和画法，单独计费，不影响后续开演", async t => {
+  const { service, base, painter, saved, images, draft, directory } = await setup(t);
+  const initial = service.project(saved.revision, null);
+  const model = { ...painter, endpoint: directory.require("image", painter).endpoint };
+  const path = "/v1/story-project/style-trial";
+  for (const [preset, name] of [["luminous", "通透动画电影"], ["painterly", "精致轻厚涂"], ["animationCel", "动画赛璐璐"]]) {
+    const request = { requestId: randomUUID(), painter: model, artStyle: { preset, detail: "留出纸白" }, description: "  雨夜撑伞  " };
+    const result = await api(base, "POST", path, request);
+    assert.equal(result.status, 200, result.raw);
+    assert.equal(result.body.data, "data:image/png;base64," + Buffer.from("test-image-" + images.length).toString("base64"));
+    assert.equal((result.body.costs as { estimatedUsd: number }).estimatedUsd, 0.12);
+    const task = images.at(-1)!;
+    assert.deepEqual(task.model, model);
+    assert.deepEqual(task.references, []);
+    assert.ok(task.prompt.startsWith("雨夜撑伞\n画风：" + name));
+    assert.match(task.prompt, /留出纸白$/);
+    assert.doesNotMatch(task.prompt, /阿黎|秧秧|玄翎/);
+    assert.equal(errorCode(await api(base, "POST", path, request)), "STORY_PROOF_SENT");
+  }
+  assert.equal(images.length, 3);
+  assert.deepEqual(service.list().project, initial);
+  const updated = service.project(initial.revision, { ...draft, options: { ...draft.options, artStyle: undefined, drawing: "manual" } });
+  const book = service.publish(updated.revision);
+  assert.equal(book.options.artStyle?.preset, "luminous");
+  assert.equal(book.turns[0]!.artStyle?.preset, "luminous");
+  assert.equal(book.costs.images, 0);
+});
+
+test("描述试画拒绝空描述和失效连接，停止后不补发，不替换封面或授权图片", async t => {
+  const wait = deferred<void>();
+  const { service, base, painter, saved, images, directory, data } = await setup(t, () => wait.promise);
+  await service.reference(saved.revision, data);
+  const before = service.list().project;
+  const model = { ...painter, endpoint: directory.require("image", painter).endpoint };
+  const input = { requestId: randomUUID(), painter: model, artStyle: { preset: "model" as const }, description: "夜空" };
+  const path = "/v1/story-project/style-trial";
+  for (const patch of [{ description: "   " }, { artStyle: { preset: "custom" } }, { references: [data] }, { painter }]) {
+    assert.equal(errorCode(await api(base, "POST", path, { ...input, ...patch })), "INVALID_REQUEST");
+  }
+  const changed = { ...model, endpoint: "0".repeat(32) };
+  assert.equal(errorCode(await api(base, "POST", path, { ...input, painter: changed })), "MODEL_CHOICE_UNAVAILABLE");
+  assert.equal(images.length, 0);
+  const controller = new AbortController();
+  const request = service.styleTrial(input, controller.signal);
+  assert.equal(errorCode(await api(base, "POST", path, { ...input, requestId: randomUUID() })), "STORY_PROOF_BUSY");
+  controller.abort();
+  wait.resolve();
+  await assert.rejects(request, { code: "STORY_CANCELLED" });
+  assert.equal(errorCode(await api(base, "POST", path, input)), "STORY_PROOF_SENT");
+  assert.equal(images.length, 1);
+  assert.deepEqual(images[0]!.references, []);
+  assert.equal(images[0]!.prompt, "夜空");
+  assert.deepEqual(service.list().project, before);
+});
+
 test("试画只计一次手动请求，开演复用首卷封面与独立代表图，不把草稿样图交给下一部", async t => {
   const { service, saved, images, signal, base, painter, paint } = await setup(t);
   assert.equal(images.length, 0);

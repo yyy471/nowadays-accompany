@@ -72,7 +72,9 @@ test("本地提示词用当前外形区分主角与同伴，不附往事，空�
   head.world.people[0]!.appearance = "灰色短发，银色领针，腰间三串铜钥匙，红色靴子";
   const prompt = imageBrief(head, turn, input, [], undefined, true);
   assert.match(prompt, /两人同框.*画外/);
-  assert.doesNotMatch(imageBrief(head, turn, { ...input, direction: "两人全身剪影" }, [], undefined, true), /裁在衣领/);
+  assert.match(prompt, /可辨认的现场景物/);
+  assert.doesNotMatch(prompt, /两张面孔填满画幅|背景浅景深虚化/);
+  assert.doesNotMatch(imageBrief(head, turn, { ...input, direction: "两人全身剪影" }, [], undefined, true), /裁在衣领|胸像近景/);
   assert.match(prompt, /画面左侧的主角，阿黎，红色旅行夹克/);
   assert.match(prompt, /画面右侧的另一人，秦青/);
   assert.match(prompt, /秦青，左臂使用义肢/);
@@ -81,6 +83,24 @@ test("本地提示词用当前外形区分主角与同伴，不附往事，空�
   const environment = imageBrief(head, turn, { ...input, kind: "scene" }, [],
     { display: { kind: "environment" }, composition: "站台上的白色长椅" }, true);
   assert.doesNotMatch(environment, /秦青|阿黎|义肢|红色旅行夹克/);
+});
+
+test("三个故事预设都保留场景画法，空镜省略人物笔触，普通分镜按现场统一光色", () => {
+  const { plan, options } = demoProject();
+  for (const preset of ["luminous", "painterly", "animationCel"] as const) {
+    const { turn, edition } = firstEdition("story", "turn", "", plan!, { ...options, artStyle: { preset } });
+    const head = edition.manuscript.head;
+    const input = { kind: "scene" as const, name: "", frame: 0, turnId: turn.id, requestId: "test", direction: "", revision: 1 };
+    for (const compact of [true, false]) {
+      const empty = imageBrief(head, turn, input, [],
+        { display: { kind: "environment" }, composition: "江面和石桥" }, compact);
+      const scene = imageBrief(head, turn, input, [], undefined, compact);
+      assert.match(empty, /无人环境空镜[\s\S]*江面和石桥/);
+      assert.match(empty, /空气透视|冷暖色块|广告色厚涂/);
+      assert.doesNotMatch(empty, /有人物时|眉眼|发束|衣褶|五官|秧秧/);
+      assert.ok(scene.startsWith(empty.split("\n")[0]! + "有人物时"));
+    }
+  }
 });
 
 test("永久变化只抄入确认过的专行，存档恢复、审校、改稿、开演与绘影均保留玩家原文", () => {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, supplement, turnInput } from "../domain/story.js";
+import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, styleTrial, supplement, turnInput } from "../domain/story.js";
 import { visualEdit } from "../domain/visual-library.js";
 import { storyFailure } from "../application/story/model-runner.js";
 import type { ServerResponse } from "node:http";
@@ -53,6 +53,12 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
   router.add("PUT", "/v1/story-project", async ({ request }) => {
     const data = parseBody(saveProject, await readJsonBody(request, 4 * 1024 * 1024));
     return { status: 200, body: stories.project(data.revision, data.draft) };
+  });
+  router.add("POST", "/v1/story-project/style-trial", async ({ request, response }) => {
+    const signal = lifetime(response);
+    const { image, costs } = await stories.styleTrial(parseBody(styleTrial, await readJsonBody(request)), signal);
+    return { status: 200, cacheControl: "private, no-store",
+      body: { data: "data:" + image.media + ";base64," + image.data.toString("base64"), costs } };
   });
   router.add("POST", "/v1/story-project/proof/preview", async ({ request }) => {
     const data = parseBody(publish, await readJsonBody(request));

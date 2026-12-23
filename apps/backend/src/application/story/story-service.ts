@@ -11,7 +11,7 @@ import { currentVolume, type Edition } from "../../domain/story-state.js";
 import { replace, restoreBefore } from "../../domain/story-continuity.js";
 import type { StoryNarrator } from "./narrator.js";
 import type { StoryPainter } from "./painter.js";
-import type { PaintInput, StoryEvent, TurnInput, Supplement } from "../../domain/story.js";
+import type { PaintInput, StoryEvent, TurnInput, Supplement, StyleTrial } from "../../domain/story.js";
 import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StoryTurn } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -99,6 +99,8 @@ export class StoryService {
     if (this.narrator.busy("project")) throw busy();
     return this.withProofCosts(await this.painter.proof(revision, requestId, signal, approved));
   }
+
+  styleTrial(input: StyleTrial, signal: AbortSignal) { return this.painter.styleTrial(input, signal); }
 
   studioImage(id: string) { return this.library.studioImage(id); }
 

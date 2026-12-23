@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { modelIdentity, type ModelChoice } from "./model-directory.js";
 import { visualCatalog, visualEdit, type StoryVisual } from "./visual-library.js";
-import { illustrationPresets } from "./illustration-style.js";
+import { storedStoryPresets } from "./illustration-style.js";
 
 /** 仅定义作品、阅读与发行的公共契约。服务地址、密钥及导演密档不属于该契约。 */
 const name = z.string().trim().min(1).max(160);
@@ -12,11 +12,18 @@ export const revision = z.int().min(0);
 const model = modelIdentity;
 export type StoryModel = z.infer<typeof model>;
 export const artStyle = z.object({
-  preset: z.enum(illustrationPresets),
+  preset: z.enum(storedStoryPresets),
   detail: z.string().trim().max(600).optional(),
   suggested: z.boolean().optional(),
 }).strict();
 export type ArtStyle = z.infer<typeof artStyle>;
+export const styleTrial = z.object({
+  requestId: storyId,
+  painter: model.required(),
+  artStyle,
+  description: z.string().trim().min(1).max(1200),
+}).strict().refine(input => input.artStyle.preset !== "custom" || !!input.artStyle.detail, "请先填写自定义画风。");
+export type StyleTrial = z.infer<typeof styleTrial>;
 export const storyOptions = z.object({
   writer: model.nullable().default(null),
   director: model.nullable().default(null),

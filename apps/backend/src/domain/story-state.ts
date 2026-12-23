@@ -1,4 +1,5 @@
 import { prepareFirstPlan } from "./story.js";
+import { defaultStoryPreset } from "./illustration-style.js";
 import type { Bookmark, StoryHead, StoryPlan, StoryOptions, Supplement, StoryTurn, StoryVolume } from "./story.js";
 
 /** 仅后端使用。公开接口必须显式挑出 head 和 progress。 */
@@ -29,7 +30,10 @@ export function currentVolume(head: StoryHead): StoryVolume {
   return head.volumes[head.volumes.length - 1]!;
 }
 export function firstEdition(id: string, turnId: string, created: string, proposal: StoryPlan, preferences: StoryOptions) {
-  const { plan, options } = prepareFirstPlan(proposal, preferences);
+  // 在新作品和首帧落下具体画法。旧作品中没有画风字段的分镜仍按历史缺省画法回画。
+  const { plan, options } = prepareFirstPlan(proposal, {
+    ...preferences, artStyle: preferences.artStyle ?? { preset: defaultStoryPreset },
+  });
   const { volume, outline, opening, world, review: _review, ...page } = plan;
   const turn: StoryTurn = {
     ...(options.artStyle && { artStyle: options.artStyle }),

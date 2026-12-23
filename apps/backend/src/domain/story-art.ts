@@ -42,7 +42,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const portrait = input.kind === "portrait";
   const cover = input.kind === "cover";
   const environment = shot?.display.kind === "environment";
-  const style = storyBrush(head.options.artStyle);
+  const style = storyBrush(head.options.artStyle, environment);
   const arrival = turn.arrival ?? 0;
   const entered = turn.cuts?.filter(c => c.place && c.frame <= input.frame).at(-1)?.frame ?? 0;
   const first = portrait || cover ? 0 : Math.max(entered, input.frame >= arrival ? arrival : 0);
@@ -79,7 +79,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
     return [
       style,
       portrait ? "单人全身定妆照，从头到脚，双脚入画，背景素净。" :
-        (close ? "两人同框，脸部大特写，两张面孔填满画幅，左前右后，互相侧望。画面边界裁在衣领，肩膀以下在画外，背景浅景深虚化。" : "单幅横向电影画面，主体居中偏上。") +
+        (close ? "两人同框，胸像近景，左前右后，互相侧望。腰部以下在画外，两侧与人物之间露出可辨认的现场景物。" : "单幅横向电影画面，主体居中偏上，完整呈现场景的前中远景。") +
         [turn.place, turn.clock].filter(Boolean).join("，") + "。",
       ...world.facts.map(f => f.subject + "，" + f.detail),
       pose,
@@ -88,7 +88,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
         [crop(person.appearance), !close && person.condition].filter(Boolean).join("。")),
       !portrait && world.visual.slice(0, 300),
       input.direction,
-      close ? "紧凑双人肖像，睫毛和发丝的细腻逆光，镜头紧贴两张面孔，画幅只到衣领，统一光影，无字画面。" : "精确保持各自的身体结构和物件归属。自然的手势与视线，统一光影，干净的无字画面。",
+      close ? "双人近景，光影与现场一致，背景延伸至画面边缘，无字画面。" : "精确保持各自的身体结构和物件归属。自然的手势与视线，统一光影，干净的无字画面。",
     ].filter(Boolean).join("\n");
   }
   const brief = [

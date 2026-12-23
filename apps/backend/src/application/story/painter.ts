@@ -1,7 +1,8 @@
 import { storyReferences } from "./references.js";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
-import type { Artwork, PaintInput, ProofPreview, StoryHead, StoryModel, StoryTurn } from "../../domain/story.js";
+import type { Artwork, PaintInput, ProofPreview, StoryHead, StoryModel, StoryTurn, StyleTrial } from "../../domain/story.js";
+import { storyBrush } from "../../domain/illustration-style.js";
 import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
 import { stageTimeline } from "../../domain/story-stage.js";
 import { currentVolume, firstEdition } from "../../domain/story-state.js";
@@ -57,14 +58,14 @@ export class StoryPainter {
   private readonly errors = new Map<string, string>();
   private readonly removed = new Set<string>();
   private closed = false;
-  private trial?: { task: Promise<unknown>; cancel: AbortController } | undefined;
+  private trial?: { task: Promise<unknown>; cancel: AbortController; owner: string } | undefined;
   constructor(
     private readonly library: StoryLibrary, private readonly calls: StoryCalls,
     private readonly models: StoryModels, private readonly generate: StoryImageGenerator, private readonly now: () => Date,
     private readonly directory: import("../resources/model-directory.js").ModelDirectory,
   ) {}
 
-  get proving() { return !!this.trial; }
+  get proving() { return this.trial?.owner === "proof"; }
 
   private prepareProof(revision: number, requestId: string) {
     if (this.closed || this.trial) throw new AppError(409, "STORY_PROOF_BUSY", "试画正在进行中。");
@@ -101,15 +102,33 @@ export class StoryPainter {
     if (approved && (approved.length !== references.length || preview.attachments.some(({ id }, i) => approved[i] !== id))) {
       throw new AppError(409, "STORY_PROOF_CHANGED", "本次参考图已变化。请重新核对后试画。");
     }
+    return this.runTrial("proof", requestId, { model, prompt, references, high }, signal,
+      image => this.library.saveSample(revision, draft, "proof", image));
+  }
+
+  styleTrial({ requestId, painter, artStyle, description }: StyleTrial, signal: AbortSignal) {
+    if (this.calls.attempted(requestId)) throw new AppError(409, "STORY_PROOF_SENT", "已经提交过这次试画。");
+    if (this.closed || this.trial) throw new AppError(409, "STORY_PROOF_BUSY", "试画正在进行中。");
+    // 独立试画只发文字，不访问企划或作品。单次计量不随首卷封面转入作品。
+    const owner = "style-trial/" + requestId;
+    const style = storyBrush(artStyle);
+    const prompt = [description, style && "画风：" + style].filter(Boolean).join("\n");
+    return this.runTrial(owner, requestId, { model: painter, prompt, references: [], high: false }, signal,
+      image => ({ image, costs: this.calls.costs(owner, 0) }));
+  }
+
+  private async runTrial<T>(owner: string, requestId: string,
+    input: Pick<PaintTask, "model" | "prompt" | "references"> & { high: boolean },
+    signal: AbortSignal, finish: (image: StoryImage) => T) {
+    signal.throwIfAborted();
     const cancel = new AbortController();
-    const task = this.render({ owner: "proof", volume: 0, model, purpose: "proof", automatic: false,
-      callId: requestId }, prompt, references, high,
-      AbortSignal.any([cancel.signal, signal, AbortSignal.timeout(240000)]));
-    this.trial = { task, cancel };
+    const task = this.render({ owner, volume: 0, model: input.model, purpose: "proof", automatic: false,
+      callId: requestId }, input.prompt, input.references, input.high, AbortSignal.any([cancel.signal, signal, AbortSignal.timeout(240000)]));
+    this.trial = { task, cancel, owner };
     try {
       const image = await task;
       signal.throwIfAborted();
-      return this.library.saveSample(revision, draft, "proof", image);
+      return finish(image);
     } finally { this.trial = undefined; }
   }
 
