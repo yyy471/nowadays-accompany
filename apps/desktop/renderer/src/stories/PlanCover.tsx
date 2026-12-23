@@ -17,16 +17,15 @@ interface Props {
 
 /** 切换只用于比对画面；采纳与外发仍须从试画弹窗分别确认。 */
 export function PlanCover({ plan, proof, sample }: Props) {
-  const choices = [
-    ...(proof ? [{ name: proof.asCover ? '首卷试画 · 已选为封面' : '首卷试画 · 尚未采用', url: studioImage(proof.asset) }] : []),
-    ...(sample ? [{ name: '画风样图', url: sample }] : []),
-    { name: '本地艺术封面', url: localArt(plan.motif) },
-  ];
-  const [manual, select] = useState<{ asset: string | undefined; url: string }>();
-  const image = choices.find(c => manual?.asset === proof?.asset && manual?.url === c.url) ?? choices[0];
+  const local = { name: '本地艺术封面', url: localArt(plan.motif) };
+  const trial = proof && { name: proof.asCover ? '首卷试画 · 已选为封面' : '首卷试画 · 尚未采用', url: studioImage(proof.asset) };
+  const cover = trial && proof?.asCover ? trial : local;
+  const choices = [local, ...(trial ? [trial] : []), ...(sample ? [{ name: '画风样图', url: sample }] : [])];
+  const [manual, select] = useState<{ initial: string; url: string }>();
+  const image = choices.find(c => manual?.initial === cover.url && c.url === manual.url) ?? cover;
   return <>
     <StoryImage key={image.url} src={image.url} alt={image.name} cover />
-    <Field label="预览画面"><Select value={image.url} onChange={e => select({ asset: proof?.asset, url: e.target.value })}>
+    <Field label="预览画面"><Select value={image.url} onChange={e => select({ initial: cover.url, url: e.target.value })}>
       {choices.map(choice => <option key={choice.url} value={choice.url}>{choice.name}</option>)}
     </Select></Field>
   </>;

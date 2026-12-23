@@ -181,6 +181,9 @@ async function run() {
       await size(720, 540);
       await wait(`Math.abs(${transcript}.scrollHeight - ${transcript}.scrollTop - ${transcript}.clientHeight) < 2`, '缩窗仍能看见最新回复');
       await click('查看构想并生成');
+      await click('编辑故事构想');
+      await click('保存构想');
+      await wait("document.querySelectorAll('[role=dialog]').length===1 && !!document.querySelector('.story-notes-compact') && !document.querySelector('.story-notes-compact').closest('[inert]')", '修改后返回原构想位置');
       await wait("document.querySelector('[role=dialog] .story-style-link')?.innerText.includes('已选 · 通透动画电影')", '窄窗恢复手选画风');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('秦青')", '窄窗可核对构想');
       await wait(`(${button('确认并生成企划')})?.getBoundingClientRect().bottom <= innerHeight`, '窄窗确认按钮未被裁切');
@@ -233,6 +236,10 @@ async function run() {
       await wait("document.querySelector('[role=dialog] input')?.value==='林岚'", '筛选后仍打开正确人物');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '关闭企划资料');
+      await wait("document.querySelector('.story-cover-preview img[alt=本地艺术封面]')?.naturalWidth>0", '未采用试画时优先展示本地封面');
+      await click('对比画风', "document.querySelector('.story-plan-cover select')");
+      await press('End', 35);
+      await press('Enter', 13);
       await click('放大画风样图');
       await wait("document.querySelector('.story-style-large img')?.naturalWidth>0", '预览画风原图');
       await press('Escape', 27);
@@ -260,6 +267,7 @@ async function run() {
       await wait("document.querySelector('.story-style-reference')?.innerText.includes('暂不发送')", '停用后不发图');
       await click('返回企划');
       await wait("document.querySelector('.story-commit')?.innerText.includes('不再重复绘制')", '采用试画作为封面');
+      await wait("document.querySelector('.story-cover-preview img')?.alt.includes('已选为封面')", '明确采用试画后预览跟随选择');
       await click('开始故事');
       await wait(`!!${stage}`, '剧场出现');
       await end();

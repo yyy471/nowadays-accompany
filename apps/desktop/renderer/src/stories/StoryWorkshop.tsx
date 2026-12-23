@@ -41,7 +41,8 @@ function Notes({ draft }: { draft: StoryProject }) {
 }
 
 export function StoryWorkshop({ header, draft, patch, models, searches, pending, ready, busy, error, send, stop, generate, review }: WorkshopProps) {
-  const [panel, show] = useState<'notes' | 'edit' | 'settings'>();
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [panel, show] = useState<'edit' | 'settings'>();
   const [edit, write] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -73,8 +74,8 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
   }, []);
   const waiting = !!pending;
   useEffect(() => {
-    if (!waiting && !panel && !busy) input.current?.focus({ preventScroll: true });
-  }, [waiting, panel, busy]);
+    if (!waiting && !panel && !notesOpen && !busy) input.current?.focus({ preventScroll: true });
+  }, [waiting, panel, notesOpen, busy]);
 
   const notes = (compact: boolean) => <>
     <div className="story-notes-scroll">
@@ -104,7 +105,7 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
         <Icon name="tune" /><span>创作设置</span>
       </ControlButton>
       <div className="story-work-compact">
-        <ControlButton className="story-link" onClick={() => show('notes')}>
+        <ControlButton className="story-link" onClick={() => setNotesOpen(true)}>
           {draft.idea ? '查看构想并生成' : '故事构想'}
         </ControlButton>
       </div>
@@ -159,17 +160,18 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
         {notes(false)}
       </aside>
     </section>
-    <Modal open={!!panel} onClose={() => show(undefined)}
-      headerExtra={panel === 'notes' ? pencil : null}
-      title={panel === 'settings' ? '创作设置' : panel === 'edit' ? '编辑故事构想' : '故事构想'}>
-      <div className={'ui-modal-content story-stack' + (panel === 'notes' ? ' story-notes-compact' : '')}>
+    <Modal open={notesOpen} title="故事构想" headerExtra={pencil} onClose={() => setNotesOpen(false)}>
+      <div className="ui-modal-content story-stack story-notes-compact">{notes(true)}</div>
+    </Modal>
+    <Modal open={!!panel} onClose={() => show(undefined)} title={panel === 'settings' ? '创作设置' : '编辑故事构想'}>
+      <div className="ui-modal-content story-stack">
         {panel === 'settings' ? <StorySettings expanded models={models} options={draft.options} change={options => patch({ options })} />
           : panel === 'edit' ? <>
             <Field label="用于生成企划的内容" hint="你改过的内容会用于后续讨论，原对话不变。">
               <Textarea rows={10} maxLength={32000} value={edit} onChange={e => write(e.target.value)} />
             </Field>
             <Button variant="primary" disabled={!edit.trim()} onClick={() => { patch({ idea: edit.trim() }); show(undefined); }}>保存构想</Button>
-          </> : panel === 'notes' ? notes(true) : null}
+          </> : null}
       </div>
     </Modal>
   </>;

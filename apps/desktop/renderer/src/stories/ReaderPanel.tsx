@@ -32,7 +32,7 @@ const Line = memo(function Line({ text, speaker, known, onPerson }: {
   text: string; speaker?: string; known: string[]; onPerson: PassageProps['onPerson'];
 }) {
   return <p>
-    {speaker && <b title={speaker}>{paragraph(speaker, known, onPerson)}</b>}
+    {speaker && <><b title={speaker}>{paragraph(speaker, known, onPerson)}</b>　</>}
     {paragraph(text, known, onPerson)}
   </p>;
 });
