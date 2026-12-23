@@ -1,16 +1,16 @@
 import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Button, ControlButton, Disclosure, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
+import { Button, ControlButton, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
+import { defaultStoryPreset, storyPresetNames } from '../../../../backend/src/domain/illustration-style';
 import { covers } from './art';
-import { stories, studioImage, type LibraryData, type PublicPreview, type ProofPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
+import { stories, type LibraryData, type PublicPreview, type ProofPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
 import { newProject, validOptions } from './preferences';
 import { StorySettings } from './StorySettings';
 import { StoryInProgress } from './StoryInProgress';
 import { StoryArtStyle, styleExample } from './StoryArtStyle';
 import { StoryBrand } from './StoryImprint';
 import { StoryWorkshop } from './StoryWorkshop';
-import { StoryImage } from './StoryImage';
-import { StoryVisuals } from './StoryVisuals';
+import { InlineVisuals } from './StoryVisuals';
 import { SourceList, StorySources } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
 import { PlanRecords } from './Dossier';
@@ -23,50 +23,72 @@ interface Props {
   start: (story: StoryDetail) => void;
 }
 
-function Review({ plan, update }: { plan: StoryPlan; update: (change: Partial<StoryPlan>) => void }) {
+type MissingKey = 'title' | 'genre' | 'volume' | 'protagonist' | 'facts' | 'opening' | 'model';
+interface MissingItem { key: MissingKey; label: string; }
+
+function missingFields(draft: StoryProject, modelReady: boolean): MissingItem[] {
+  const items: MissingItem[] = [];
+  const p = draft.plan;
+  if (p) {
+    if (!p.title.trim()) items.push({ key: 'title', label: '片名' });
+    if (!p.genre.trim()) items.push({ key: 'genre', label: '题材' });
+    if (!p.volume.trim()) items.push({ key: 'volume', label: '第一卷卷名' });
+    if (!p.protagonist.trim()) items.push({ key: 'protagonist', label: '主角' });
+    if (p.world.facts.some(f => !f.subject.trim() || !f.detail.trim())) items.push({ key: 'facts', label: '永久变化' });
+    if (p.opening.some(f => !f.text.trim())) items.push({ key: 'opening', label: '开篇正文' });
+  }
+  const modelsBad = [draft.options.writer, draft.options.director, draft.options.painter, draft.options.visualDirector]
+    .some(m => m && !m.modelName.trim());
+  if (modelsBad || !modelReady) items.push({ key: 'model', label: '可用模型' });
+  return items;
+}
+
+function Review({ plan, update, heroVisuals }: {
+  plan: StoryPlan;
+  update: (change: Partial<StoryPlan>) => void;
+  heroVisuals: ReactNode;
+}) {
   const { world } = plan;
   const changeWorld = (patch: Partial<typeof world>) => update({ world: { ...world, ...patch } });
-  function field(key: 'title' | 'genre' | 'premise' | 'volume' | 'protagonist' | 'outline', label: string, rows?: number) {
-    return <Field label={label}>
-      {rows ? <Textarea rows={rows} maxLength={3000} value={plan[key]} onChange={e => update({ [key]: e.target.value })} />
-        : <Input maxLength={160} value={plan[key]} onChange={e => update({ [key]: e.target.value })} />}
-    </Field>;
-  }
+
   return <>
-    <div className="story-pair">{field('title', '片名')}{field('genre', '题材')}</div>
-    {field('premise', '故事简介', 3)}
-    <Disclosure title="主角与首卷" description={plan.volume}>
-      <div className="story-stack">
-        {field('protagonist', '主角', 3)}{field('volume', '第一卷卷名')}{field('outline', '可变的近期规划', 2)}
-        <Field label="当前方向"><Textarea rows={2} value={world.focus} maxLength={3000}
-          onChange={e => changeWorld({ focus: e.target.value })} /></Field>
-        <div className="story-pair">
-          <Field label="开篇地点"><Input maxLength={360} value={world.place} onChange={e => changeWorld({ place: e.target.value })} /></Field>
-          <Field label="故事时间"><Input maxLength={360} value={world.clock} onChange={e => changeWorld({ clock: e.target.value })} /></Field>
-        </div>
-        <Field label="艺术封面"><Select value={plan.motif} onChange={e => update({ motif: e.target.value as StoryPlan['motif'] })}>
-          {Object.entries(covers).map(([id, art]) => <option key={id} value={id}>{art.label}</option>)}
-        </Select></Field>
+    <section className="story-plan-section story-stack" aria-label="主角与开篇现场">
+      <div className="story-plan-section-head">
+        <h2>主角与开篇现场</h2>
+        <small>核对主角定位、开篇时间地点与首卷方向</small>
       </div>
-    </Disclosure>
-    <Disclosure title="开篇已发生的永久变化" description={world.facts.length ? world.facts.length + ' 条 · 用于后文和绘影' : '按需补充'}>
-      <div className="story-stack">
-        <small>只记已经发生且长期生效的变化。修改后请核对已有的人物档案、正文和试画。</small>
-        {world.facts.map((fact, i) => <div className="story-stack story-frame-editor" key={i}>
-          <div className="story-row">
-            <Field label={'人物或事物 ' + (i + 1)}><Input value={fact.subject} maxLength={160}
-              onChange={e => changeWorld({ facts: world.facts.map((f, j) => i === j ? { ...f, subject: e.target.value } : f) })} /></Field>
-            <Button size="sm" variant="ghost" aria-label={'移除永久变化 ' + (i + 1)}
-              onClick={() => changeWorld({ facts: world.facts.filter((_, j) => i !== j) })}>移除</Button>
-          </div>
-          <Field label={'变化与限制 ' + (i + 1)}><Textarea rows={2} value={fact.detail} maxLength={1800}
-            onChange={e => changeWorld({ facts: world.facts.map((f, j) => i === j ? { ...f, detail: e.target.value } : f) })} /></Field>
-        </div>)}
-        <Button size="sm" icon="plus" disabled={world.facts.length >= 1000}
-          onClick={() => changeWorld({ facts: [...world.facts, { subject: '', detail: '' }] })}>添加永久变化</Button>
+      <div className="story-pair">
+        <Field label="第一卷卷名">
+          <Input data-plan-field="volume" maxLength={160} value={plan.volume}
+            onChange={e => update({ volume: e.target.value })} />
+        </Field>
+        <Field label="开篇地点">
+          <Input maxLength={360} value={world.place} onChange={e => changeWorld({ place: e.target.value })} />
+        </Field>
       </div>
-    </Disclosure>
-    <Disclosure title="开篇正文" description={plan.opening[0]?.text.slice(0, 36)}>
+      <div className="story-pair">
+        <Field label="故事时间">
+          <Input maxLength={360} value={world.clock} onChange={e => changeWorld({ clock: e.target.value })} />
+        </Field>
+        <Field label="当前方向">
+          <Input maxLength={3000} value={world.focus} onChange={e => changeWorld({ focus: e.target.value })} />
+        </Field>
+      </div>
+      <Field label="主角">
+        <Textarea data-plan-field="protagonist" rows={3} maxLength={3000} value={plan.protagonist}
+          onChange={e => update({ protagonist: e.target.value })} />
+      </Field>
+      <Field label="可变的近期规划">
+        <Textarea rows={2} maxLength={3000} value={plan.outline} onChange={e => update({ outline: e.target.value })} />
+      </Field>
+      {heroVisuals}
+    </section>
+
+    <section className="story-plan-section story-stack" aria-label="开篇正文与分镜" data-plan-field="opening">
+      <div className="story-plan-section-head">
+        <h2>开篇正文与分镜</h2>
+        <small>{plan.opening.length} 个分镜</small>
+      </div>
       <div className="story-stack">
         {plan.opening.map((frame, i) => <div className="story-stack story-frame-editor" key={i}>
           <div className="story-row">
@@ -75,12 +97,48 @@ function Review({ plan, update }: { plan: StoryPlan; update: (change: Partial<St
             <Button size="sm" variant="ghost" disabled={plan.opening.length <= 1} onClick={() =>
               update({ opening: plan.opening.filter((_, j) => i !== j) })}>移除</Button>
           </div>
-          <Textarea aria-label={'分镜正文 ' + (i + 1)} rows={2} value={frame.text}
+          <Textarea data-plan-empty={!frame.text.trim() || undefined} aria-label={'分镜正文 ' + (i + 1)} rows={2} value={frame.text}
             onChange={e => update({ opening: plan.opening.map((f, j) => j !== i ? f : { ...f, text: e.target.value }) })} />
         </div>)}
-        <Button size="sm" icon="plus" onClick={() => update({ opening: [...plan.opening, { speaker: '', text: '' }] })}>增加分镜</Button>
+        <div>
+          <Button size="sm" icon="plus" onClick={() => update({ opening: [...plan.opening, { speaker: '', text: '' }] })}>增加分镜</Button>
+        </div>
       </div>
-    </Disclosure>
+    </section>
+
+    <section className="story-plan-section story-stack" aria-label="开篇已发生的永久变化" data-plan-field="facts">
+      {world.facts.length === 0 ? (
+        <div className="story-plan-inline-bar">
+          <div>
+            <h2>开篇永久变化</h2>
+            <small>暂无记录 · 仅记录已经发生且长期生效的变化</small>
+          </div>
+          <Button size="sm" icon="plus" disabled={world.facts.length >= 1000}
+            onClick={() => changeWorld({ facts: [...world.facts, { subject: '', detail: '' }] })}>添加永久变化</Button>
+        </div>
+      ) : <>
+        <div className="story-plan-section-head">
+          <h2>开篇永久变化</h2>
+          <small>{world.facts.length} 条 · 只记已经发生且长期生效的变化</small>
+        </div>
+        <div className="story-stack">
+          {world.facts.map((fact, i) => <div className="story-stack story-frame-editor" key={i}>
+            <div className="story-row">
+              <Field label={'人物或事物 ' + (i + 1)}><Input data-plan-empty={!fact.subject.trim() || undefined} value={fact.subject} maxLength={160}
+                onChange={e => changeWorld({ facts: world.facts.map((f, j) => i === j ? { ...f, subject: e.target.value } : f) })} /></Field>
+              <Button size="sm" variant="ghost" aria-label={'移除永久变化 ' + (i + 1)}
+                onClick={() => changeWorld({ facts: world.facts.filter((_, j) => i !== j) })}>移除</Button>
+            </div>
+            <Field label={'变化与限制 ' + (i + 1)}><Textarea data-plan-empty={!fact.detail.trim() || undefined} rows={2} value={fact.detail} maxLength={1800}
+              onChange={e => changeWorld({ facts: world.facts.map((f, j) => i === j ? { ...f, detail: e.target.value } : f) })} /></Field>
+          </div>)}
+          <div>
+            <Button size="sm" icon="plus" disabled={world.facts.length >= 1000}
+              onClick={() => changeWorld({ facts: [...world.facts, { subject: '', detail: '' }] })}>添加永久变化</Button>
+          </div>
+        </div>
+      </>}
+    </section>
   </>;
 }
 
@@ -111,18 +169,45 @@ export function StoryStudio({ library, back, start }: Props) {
   const [instruction, instruct] = useState('');
   const [pending, respond] = useState<{ user: string; reply: string }>();
   const [agent, talk] = useState(false);
+  const [editingBasic, setEditingBasic] = useState(false);
   const [problem, report] = useState('');
-  const [status, setStatus] = useState(library.project.draft ? '草稿已保存' : '');
+  const [status, setStatus] = useState('');
   const [busy, wait] = useState(false);
   const [review, inspect] = useState(!!draft.plan);
   const [section, showSection] = useState<keyof typeof planSections>('opening');
   const planNav = useRef<HTMLElement>(null);
+  const planLead = useRef<HTMLDivElement>(null);
   const scrollSection = useRef(false);
+  const pendingFocus = useRef<MissingKey | undefined>(undefined);
+
   useLayoutEffect(() => {
-    if (!scrollSection.current) return;
-    scrollSection.current = false;
-    planNav.current?.scrollIntoView({ block: 'start' });
-  }, [section]);
+    if (scrollSection.current) {
+      scrollSection.current = false;
+      planNav.current?.scrollIntoView({ block: 'start' });
+    }
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = undefined;
+    if (target === 'title' || target === 'genre') {
+      planLead.current?.scrollIntoView({ block: 'start' });
+      const el = planLead.current?.querySelector<HTMLElement>(`[data-plan-field="${target}"]`);
+      el?.focus({ preventScroll: true });
+      return;
+    }
+    if (target === 'volume' || target === 'protagonist') {
+      const el = document.querySelector<HTMLElement>(`[data-plan-field="${target}"]`);
+      el?.scrollIntoView({ block: 'center' });
+      el?.focus({ preventScroll: true });
+      return;
+    }
+    if (target === 'facts' || target === 'opening') {
+      const block = document.querySelector<HTMLElement>(`[data-plan-field="${target}"]`);
+      const empty = block?.querySelector<HTMLElement>('[data-plan-empty="true"]');
+      (empty ?? block)?.scrollIntoView({ block: 'center' });
+      empty?.focus({ preventScroll: true });
+    }
+  }, [section, editingBasic]);
+
   const confirm = useConfirm();
   const revision = useRef(library.project.revision);
   const saved = useRef(library.project.draft);
@@ -131,6 +216,7 @@ export function StoryStudio({ library, back, start }: Props) {
   const request = useRef<AbortController | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const modelReady = validOptions(draft.options, library.models);
+  const activeDraft = candidate ? { ...draft, plan: candidate } : draft;
   const plan = candidate ?? draft.plan;
   const updatePlan = (patches: Partial<StoryPlan>) => {
     if (candidate) propose({ ...candidate, ...patches });
@@ -145,10 +231,42 @@ export function StoryStudio({ library, back, start }: Props) {
       patch({ plan: { ...draft.plan, ...patches }, ...(visuals && { visuals }) });
     }
   };
-  const valid = canSave(candidate ? { ...draft, plan: candidate } : draft);
+  const valid = canSave(activeDraft);
+  const missing = missingFields(activeDraft, modelReady);
   const creating = progress !== undefined;
-  const hasWork = draft.options !== initialOptions.current || draft.research || draft.message || draft.dialogue?.length || draft.idea || draft.plan || library.project.draft;
+  const hasWork = Boolean(draft.options !== initialOptions.current || draft.research || draft.message || draft.dialogue?.length || draft.idea || draft.plan || saved.current);
+  const artPresetName = storyPresetNames[draft.options.artStyle?.preset ?? defaultStoryPreset];
   const error = (cause: unknown) => report(errorText(cause));
+
+  function jumpToMissing(key: MissingKey) {
+    if (key === 'title' || key === 'genre') {
+      pendingFocus.current = key;
+      if (editingBasic) {
+        planLead.current?.scrollIntoView({ block: 'start' });
+        planLead.current?.querySelector<HTMLElement>(`[data-plan-field="${key}"]`)?.focus({ preventScroll: true });
+        pendingFocus.current = undefined;
+      } else {
+        setEditingBasic(true);
+      }
+      return;
+    }
+    if (key === 'model') {
+      scrollSection.current = true;
+      showSection('production');
+      return;
+    }
+    pendingFocus.current = key;
+    if (section === 'opening') {
+      const target = document.querySelector<HTMLElement>(`[data-plan-field="${key}"]`);
+      const empty = target?.querySelector<HTMLElement>('[data-plan-empty="true"]');
+      (empty ?? target)?.scrollIntoView({ block: 'center' });
+      (empty ?? target)?.focus({ preventScroll: true });
+      pendingFocus.current = undefined;
+    } else {
+      showSection('opening');
+    }
+  }
+
   function persist(value: StoryProject | null) {
     window.clearTimeout(timer.current);
     const task = writing.current.then(async () => {
@@ -158,7 +276,7 @@ export function StoryStudio({ library, back, start }: Props) {
         revision.current = result.revision;
         saved.current = value;
       }
-      if (current.current === value) setStatus('草稿已保存');
+      if (current.current === value) setStatus('');
     });
     writing.current = task.catch(() => {});
     return task;
@@ -169,7 +287,7 @@ export function StoryStudio({ library, back, start }: Props) {
     current.current = value;
     display(value);
     report('');
-    setStatus(canSave(value) ? '保存中…' : '还有空白必填项');
+    setStatus(canSave(value) ? '' : '还有空白必填项');
     window.clearTimeout(timer.current);
     if (!canSave(value)) return;
     // 选完型号可能立即跳到服务设置，页面隐藏会清除文本编辑的防抖计时器。
@@ -182,22 +300,55 @@ export function StoryStudio({ library, back, start }: Props) {
     request.current?.abort();
   }, []);
 
-  async function leave(discard: boolean) {
+  async function leave() {
     if (busy || pending) return;
-    if (discard && !await confirm({ title: '放弃创作草稿？', description: '本机这份未开演的构想和企划将直接删除。',
-      confirmLabel: '放弃草稿', tone: 'danger' })) return;
-    if (!discard && candidate && !await confirm({ title: '离开本次审阅？', description: '未采用的修订将丢弃，原企划保留。',
+    if (candidate && !await confirm({ title: '离开本次审阅？', description: '未采用的修订将丢弃，原企划保留。',
       confirmLabel: '保留原企划' })) return;
-    if (!discard && !valid && !await confirm({ title: '保留最后一次有效草稿？', description: '未填完的字段无法保存。',
+    if (!valid && !await confirm({ title: '保留最后一次有效草稿？', description: '未填完的字段无法保存。',
       confirmLabel: '返回选书' })) return;
     if (request.current) request.current.abort();
     wait(true);
     try {
       window.clearTimeout(timer.current);
-      if (discard) await persist(null);
-      else if (canSave(draft) && hasWork) await persist(draft);
+      if (canSave(draft) && hasWork) await persist(draft);
       back();
     } catch (cause) { error(cause); wait(false); }
+  }
+  async function resetDraft() {
+    if (busy || pending) return;
+    if (!await confirm({
+      title: '重置当前共创？',
+      description: '将清空当前对话、构想和未开演企划，保留当前模型设置并留在共创页重新开始。',
+      confirmLabel: '重置',
+      tone: 'danger',
+    })) return;
+    if (request.current) request.current.abort();
+    const { artReference: _ref, artStyle, ...keptOptions } = current.current.options;
+    const fresh: StoryProject = {
+      idea: '',
+      plan: null,
+      options: { ...keptOptions, ...(artStyle && !artStyle.suggested ? { artStyle } : {}) },
+    };
+    wait(true);
+    try {
+      window.clearTimeout(timer.current);
+      request.current = null;
+      await persist(null);
+      initialOptions.current = fresh.options;
+      current.current = fresh;
+      display(fresh);
+      propose(undefined);
+      preview(undefined);
+      instruct('');
+      talk(false);
+      setEditingBasic(false);
+      inspect(false);
+      showSection('opening');
+      setCosts(undefined);
+      report('');
+      setStatus('');
+    } catch (cause) { error(cause); }
+    finally { wait(false); }
   }
   async function discuss(text: string) {
     if (request.current || !text.trim() || !modelReady || busy) return;
@@ -224,7 +375,7 @@ export function StoryStudio({ library, back, start }: Props) {
   async function generate() {
     if (request.current || !draft.idea.trim() || !modelReady) return;
     const controller = request.current = new AbortController();
-    report(''); preview({}); talk(false);
+    report(''); preview({}); talk(false); setEditingBasic(false);
     try {
       await persist(draft);
       if (controller.signal.aborted) return;
@@ -256,7 +407,7 @@ export function StoryStudio({ library, back, start }: Props) {
       revision.current = project.revision;
       current.current = saved.current = project.draft;
       display(project.draft);
-      setStatus('草稿已保存');
+      setStatus('');
     }
     try {
       await persist(snapshot);
@@ -283,11 +434,12 @@ export function StoryStudio({ library, back, start }: Props) {
     try { await persist(draft); start(await stories.publish(revision.current)); }
     catch (cause) { error(cause); wait(false); }
   }
-  const visuals = (initial?: { target: 'person' | 'lore'; subject: string }) => {
+
+  const inlineVisual = (target: 'hero' | 'person' | 'lore', subject: string, title?: string) => {
     if (!plan || candidate) return null;
-    const image = initial && draft.visuals?.find(v => v.target === initial.target && v.subject === initial.subject && v.current);
-    const button = <StoryVisuals world={plan.world} list={draft.visuals} sources={draft.research?.sources}
-      disabled={busy || !valid} {...(initial && { initial })} apply={async edit => {
+    return <InlineVisuals target={target} subject={subject} title={title}
+      list={draft.visuals} sources={draft.research?.sources} disabled={busy || !valid}
+      apply={async edit => {
         await persist(current.current);
         const project = await stories.visual(revision.current, edit);
         if (!project.draft) return;
@@ -295,24 +447,20 @@ export function StoryStudio({ library, back, start }: Props) {
         current.current = saved.current = project.draft;
         display(project.draft); setStatus('视觉资料已保存');
       }} />;
-    if (!initial) return button;
-    return <div className="story-reference">
-      {image && <StoryImage src={studioImage(image.id)} alt={initial.subject + '当前参考图'} />}
-      {button}
-    </div>;
   };
+
   const style = !candidate && <StoryArtStyle options={draft.options} models={library.models} change={options => patch({ options })}
     studio={{ proof: draft.proof, costs, ready: valid, sample, cover: asCover => {
       if (draft.proof) patch({ proof: { ...draft.proof, asCover } });
     } }} />;
   const header = (actions?: ReactNode) => <header className="story-mast">
     <StoryBrand title={creating ? '故事构思' : review ? '首卷企划' : '故事共创'}
-      label="返回选书" back={() => leave(false)} disabled={busy || !!pending} />
+      label="返回选书" back={() => leave()} disabled={busy || !!pending} />
     <div className="story-work-actions">
       {status && <span className="story-status" role="status">{status}</span>}
-      {!!hasWork && !creating &&
-        <ControlButton className="story-link story-discard" disabled={busy || !!pending} onClick={() => leave(true)}>放弃草稿</ControlButton>}
       {actions}
+      {!!hasWork && !creating &&
+        <ControlButton className="story-link story-discard" disabled={busy || !!pending} onClick={resetDraft}>重置</ControlButton>}
     </div>
   </header>;
   return <main className="story-stage story-studio" aria-label="创作故事">
@@ -326,33 +474,53 @@ export function StoryStudio({ library, back, start }: Props) {
           : plan && <>
           <div className="story-plan-scroll">
             {candidate && draft.plan && <p className="story-plan-revision" role="status">修订预览 · 将调整{difference(draft.plan, candidate) || '部分细节'}。采用后才会替换当前草稿。</p>}
-            <div className="story-plan-lead">
+            <div className="story-plan-lead" ref={planLead}>
               <div className="story-stack story-plan-cover">
                 <PlanCover plan={plan} sample={styleExample(draft.options)} proof={candidate ? undefined : draft.proof} />
               </div>
               <div className="story-stack story-plan-summary">
-                <small>{plan.genre}　·　第一卷　{plan.volume}</small>
-                <h1>{plan.title || '首卷企划'}</h1>
-                {plan.premise && <p>{plan.premise}</p>}
-                <div className="story-statline">
-                  <span>{plan.world.people.length} 位人物</span><span>{plan.world.lore.length} 条世界设定</span>
-                  {!candidate && <span>{draft.visuals?.length ?? 0} 张关联图</span>}
-                  <span>{draft.research?.sources.length ?? 0} 份资料</span>
-                </div>
-                {!candidate && <div className="story-row story-wrap">
-                  <Button icon="edit" size="sm" disabled={busy || !modelReady || !valid} onClick={() => talk(true)}>局部修订</Button>
-                  {visuals()}
-                  <WorldReviewPanel world={plan.world} disabled={busy || !valid || !modelReady}
-                    prepare={async () => { await persist(current.current); return revision.current; }}
-                    accept={async (version, changes) => {
-                      const project = await stories.supplement(version, changes);
-                      if (!project.draft) return;
-                      revision.current = project.revision;
-                      current.current = saved.current = project.draft;
-                      display(project.draft); setStatus('补充已保存');
-                    }} />
-                </div>}
-                {section !== 'production' && style}
+                {editingBasic && !candidate ? (
+                  <div className="story-plan-basic-editor story-stack">
+                    <div className="story-plan-section-head">
+                      <h2>编辑基本信息</h2>
+                      <Button size="sm" variant="primary" onClick={() => setEditingBasic(false)}>完成</Button>
+                    </div>
+                    <div className="story-pair">
+                      <Field label="片名">
+                        <Input data-plan-field="title" maxLength={160} value={plan.title}
+                          onChange={e => updatePlan({ title: e.target.value })} />
+                      </Field>
+                      <Field label="题材">
+                        <Input data-plan-field="genre" maxLength={160} value={plan.genre}
+                          onChange={e => updatePlan({ genre: e.target.value })} />
+                      </Field>
+                    </div>
+                    <Field label="故事简介">
+                      <Textarea rows={3} maxLength={3000} value={plan.premise}
+                        onChange={e => updatePlan({ premise: e.target.value })} />
+                    </Field>
+                    <Field label="艺术封面">
+                      <Select value={plan.motif} onChange={e => updatePlan({ motif: e.target.value as StoryPlan['motif'] })}>
+                        {Object.entries(covers).map(([id, art]) => <option key={id} value={id}>{art.label}</option>)}
+                      </Select>
+                    </Field>
+                  </div>
+                ) : <>
+                  <small>{plan.genre || '未填题材'}　·　第一卷　{plan.volume || '未命名'}</small>
+                  <h1>{plan.title || '未命名企划'}</h1>
+                  {plan.premise && <p>{plan.premise}</p>}
+                  <div className="story-statline">
+                    <span>{plan.world.people.length} 位人物</span>
+                    <span>{plan.world.lore.length} 条世界设定</span>
+                    {!candidate && <span>{draft.visuals?.length ?? 0} 张关联图</span>}
+                    <span>{draft.research?.sources.length ?? 0} 份资料</span>
+                    <span>画风 · {artPresetName}</span>
+                  </div>
+                  {!candidate && <div className="story-row story-wrap story-plan-lead-actions">
+                    <Button icon="edit" size="sm" disabled={busy} onClick={() => setEditingBasic(true)}>编辑基本信息</Button>
+                    <Button icon="spark" size="sm" disabled={busy || !modelReady || !valid} onClick={() => talk(true)}>局部修订</Button>
+                  </div>}
+                </>}
               </div>
             </div>
             <nav ref={planNav} className="story-plan-nav" aria-label="企划内容">
@@ -364,15 +532,28 @@ export function StoryStudio({ library, back, start }: Props) {
                   }}>{planSections[id]}</ControlButton>)}
             </nav>
             <div key={section} className="story-plan-body story-stack">
-              {section === 'opening' && <Review plan={plan} update={updatePlan} />}
+              {section === 'opening' && <Review plan={plan} update={updatePlan}
+                heroVisuals={inlineVisual('hero', '主角', '主角参考图')} />}
               {(section === 'people' || section === 'world') &&
                 <PlanRecords world={plan.world} sources={draft.research?.sources} people={section === 'people'}
-                  picture={(target, subject) => visuals({ target, subject })}
+                  picture={(target, subject) => inlineVisual(target, subject, target === 'person' ? '人物参考图' : '场景参考图')}
                   save={change => updatePlan({ world: { ...plan.world, ...change } })} />}
               {section === 'sources' && <>
-                <div className="story-row"><h2>创作资料</h2>
-                  {!candidate && <StorySources research={draft.research} searches={library.searches}
-                    change={research => patch({ research })} disabled={busy} />}
+                <div className="story-row story-wrap story-sources-toolbar">
+                  <h2>创作资料与核对</h2>
+                  {!candidate && <div className="story-row story-wrap">
+                    <StorySources research={draft.research} searches={library.searches}
+                      change={research => patch({ research })} disabled={busy} />
+                    <WorldReviewPanel world={plan.world} disabled={busy || !valid || !modelReady}
+                      prepare={async () => { await persist(current.current); return revision.current; }}
+                      accept={async (version, changes) => {
+                        const project = await stories.supplement(version, changes);
+                        if (!project.draft) return;
+                        revision.current = project.revision;
+                        current.current = saved.current = project.draft;
+                        display(project.draft); setStatus('补充已保存');
+                      }} />
+                  </div>}
                 </div>
                 {draft.research?.sources.length ? <SourceList sources={draft.research.sources} /> : <p>尚未收录创作资料。</p>}
                 <h2>搭档审读记录</h2>
@@ -386,9 +567,16 @@ export function StoryStudio({ library, back, start }: Props) {
             </div>
           </div>
           <footer className="story-commit">
-            {(problem || !valid || !modelReady) && <p role="alert">{problem || (!valid ? plan.world.facts.some(f => !f.subject.trim() || !f.detail.trim())
-              ? '请补全或移除空白的永久变化。' : '请补全型号、片名、题材、主角、卷名和分镜正文再保存。'
-              : '请到「制作与画风」选择可用的模型。')}</p>}
+            {(problem || missing.length > 0) && <div className="story-commit-issues" role="alert">
+              {problem ? <span>{problem}</span> : <>
+                <span>请先补全：</span>
+                {missing.map(item => (
+                  <ControlButton key={item.key} className="story-missing-chip" onClick={() => jumpToMissing(item.key)}>
+                    {item.label}
+                  </ControlButton>
+                ))}
+              </>}
+            </div>}
             <div className="story-row">
               {!candidate && <Button variant="ghost" disabled={busy || !valid} onClick={() => inspect(false)}>继续共创</Button>}
               {candidate ? <>

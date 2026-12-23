@@ -12,7 +12,7 @@
   min-height: var(--topline);
   padding-inline: var(--margin);
   border-bottom: 1px solid var(--rule);
-  font: 500 14px/1.5 var(--nd-semantic-font-body);
+  font: 400 14px/1.5 var(--nd-semantic-font-body);
 }
 .story-brand {
   font: 400 20px/1.2 var(--nd-semantic-font-title);
@@ -167,12 +167,12 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
-  font: 400 clamp(36px,min(5.2vw,9vh),100px)/1.28 var(--nd-semantic-font-title);
+  font: 400 clamp(32px,min(4.8vw,8.2vh),76px)/1.28 var(--nd-semantic-font-title);
   letter-spacing: .055em;
   text-wrap: balance;
 }
-.story-heading h1[data-size="medium"] { font-size: clamp(28px,min(4vw,7vh),74px); }
-.story-heading h1[data-size="small"] { font-size: clamp(22px,min(2.8vw,5vh),52px); }
+.story-heading h1[data-size="medium"] { font-size: clamp(26px,min(3.8vw,6.4vh),60px); }
+.story-heading h1[data-size="small"] { font-size: clamp(20px,min(2.6vw,4.6vh),44px); }
 .story-heading .story-genre {
   font-size: clamp(14px,1.2vw,22px);
   white-space: nowrap;
@@ -183,22 +183,89 @@
 .story-feature-actions { justify-content: center; margin-top: clamp(16px,3vh,40px); }
 .story-feature-actions > * { pointer-events: auto; }
 .story-feature-actions .story-management {
-  position: absolute;
-  left: calc(50% + 100px);
-  background: var(--nd-semantic-color-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 48px;
   border-radius: var(--nd-semantic-radius-action);
-  color: var(--story-text);
+  border: 1px solid color-mix(in srgb, var(--paper) 28%, transparent);
+  background: color-mix(in srgb, var(--ink) 42%, transparent);
+  color: var(--paper);
+  backdrop-filter: blur(10px);
 }
 .story-app .story-feature .story-cta { min-width: 170px; min-height: 48px; background: var(--paper); color: var(--ink); font-size: 17px; }
 .story-app .story-feature .story-cta:hover { background: var(--gold); }
 .story-bookmark { display: block; background: var(--story-red); width: 1.3em; aspect-ratio: .72; clip-path: polygon(0 0,100% 0,100% 100%,50% 76%,0 100%); }
+.story-all-books { font-size: 14px; font-weight: 500; }
+[data-ui-theme] .story-browse-dialog[role="dialog"] { width: min(820px, 92vw); }
+.story-browse-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 14px;
+  max-height: 58dvh;
+  overflow-y: auto;
+  padding: 2px;
+}
+.story-browse-card {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-card);
+  background: var(--nd-semantic-color-canvas);
+}
+.story-browse-card[data-active] {
+  border-color: var(--nd-semantic-color-entry);
+  background: color-mix(in srgb, var(--nd-semantic-color-entry) 7%, var(--nd-semantic-color-surface));
+}
+.story-browse-select {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nd-semantic-color-text);
+  text-align: left;
+  cursor: pointer;
+}
+.story-browse-select img {
+  width: 100%;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+  border-radius: var(--nd-semantic-radius-field);
+}
+.story-browse-meta { display: grid; gap: 2px; min-width: 0; }
+.story-browse-meta strong {
+  font: 600 15px/1.4 var(--nd-semantic-storybook-print);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.story-browse-meta small { font-size: 12px; color: var(--nd-semantic-color-text-muted); }
 @media(max-width:959px) {
   .story-brand { font-size: 17px; gap: 8px; }
-  .story-shelf-actions { gap: 4px; }
-  .story-app .story-new { padding-inline: 12px; }
-  .story-count { gap: 0; }
-  .story-count i { padding-inline: 8px; }
-  .story-app .story-feature .story-cta { font-size: 16px; min-height: 44px; }
+  .story-shelf-actions { gap: 6px; }
+  .story-app .story-new { padding-inline: 12px; font-size: 14px; }
+  .story-count { gap: 0; font-size: 13px; }
+  .story-count i { padding-inline: 6px; }
+  .story-app .story-feature .story-cta { font-size: 16px; min-height: 44px; min-width: 152px; }
+  .story-feature-actions .story-management { min-width: 44px; min-height: 44px; }
+  .story-neighbor strong { font-size: clamp(14px, 2.2vw, 20px); }
+}
+@media(max-width:780px) {
+  .story-mast { gap: 8px; padding-inline: 14px; }
+  .story-count { position: static; transform: none; margin-inline: auto; }
+  .story-all-books span { display: none; }
+  .story-carousel[data-size="3"] { --left: 16vw; --right: 16vw; --slant: 2.6vw; }
+  .story-app .story-neighbor { padding-inline: calc(var(--slant) + 4px); }
+  .story-neighbor strong { font-size: 13px; }
+  .story-heading { inset: auto calc(var(--right) + 2vw) clamp(24px, 6vh, 64px) calc(var(--left) + 2vw); }
+}
+@media(max-height:600px) {
+  .story-heading { bottom: clamp(20px, 5vh, 48px); }
+  .story-feature-actions { margin-top: 14px; }
 }
 
 /* 纸飞机先从海蓝色的纸幕后飞出，翻开边缘后离场。全程允许点击与退出。 */
@@ -208,9 +275,7 @@
   z-index: var(--nd-semantic-layer-popover);
   pointer-events: none;
   overflow: hidden;
-  background: var(--story-page) var(--paper-texture) repeat;
-  background-size: 560px;
-  background-blend-mode: multiply;
+  background: var(--story-page);
 }
 .story-arrival::before {
   content: "";

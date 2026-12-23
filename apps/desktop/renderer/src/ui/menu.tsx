@@ -3,7 +3,7 @@ import { ControlButton } from './controls';
 import { Icon, type IconName } from './icons';
 import { createMotionScope, readMotionOffset, readMotionTiming, skipsMotion, useMotionPolicy } from './motion';
 
-export type MenuItem = { id: string; label: string; icon?: IconName; disabled?: boolean; onSelect: () => void };
+export type MenuItem = { id: string; label: string; icon?: IconName; disabled?: boolean; separatorBefore?: boolean; tone?: 'danger'; onSelect: () => void };
 
 /** 根据触发器的实际位置和完整菜单高度选边；上下各留 16px 视口边距与 8px 间距。 */
 export function menuPlacement(anchor: Pick<DOMRect, 'top' | 'bottom'>, container: Pick<DOMRect, 'top' | 'bottom'>, viewport: number, height: number, top = 0) {
@@ -213,8 +213,11 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     {present ? <div className="ui-menu-panel" role="menu" tabIndex={-1} aria-label={label} id={id} ref={panel} style={position} onKeyDown={keyboard}
       data-closing={closing || undefined} inert={closing || undefined} aria-hidden={closing || undefined}
       onBlur={event => { if (event.relatedTarget instanceof Node && !root.current?.contains(event.relatedTarget)) requestClose(); }}>
-      {items.map(item => <ControlButton key={item.id} role={selectedPage ? 'menuitemradio' : 'menuitem'} aria-checked={selectedPage ? selectedPage === item.id : undefined} tabIndex={-1} disabled={item.disabled} className="ui-menu-item"
-        onClick={() => { requestClose(true); item.onSelect(); }}>{item.icon ? <Icon name={item.icon} size={20} /> : null}{item.label}</ControlButton>)}
+      {items.map(item => <div key={item.id} className="ui-menu-entry">
+        {item.separatorBefore && <div className="ui-menu-separator" role="separator" />}
+        <ControlButton role={selectedPage ? 'menuitemradio' : 'menuitem'} aria-checked={selectedPage ? selectedPage === item.id : undefined} tabIndex={-1} disabled={item.disabled} data-tone={item.tone} className="ui-menu-item"
+          onClick={() => { requestClose(true); item.onSelect(); }}>{item.icon ? <Icon name={item.icon} size={20} /> : null}{item.label}</ControlButton>
+      </div>)}
     </div> : null}
   </div>;
 }

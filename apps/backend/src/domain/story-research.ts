@@ -7,6 +7,8 @@ export function publicTitle(raw: string): string {
     !/(?:\d{7,}|(?:api|key|token|password|secret|sk)[-:=]|https?|\.{2})/iu.test(name) ? name : "";
 }
 
+const GENERIC_WORK_TERMS = /(?:什么|推荐|几个|哪些|哪种|怎样|怎么|如何|随机|一些|不同|有趣|好玩|好看|好听|经典|热门|类似|风格|原创|自由|自己|自设|架空|这个|那个|这种|那种|某个|任何|随便|大家|我们|你们|他们|奇幻|科幻|悬疑|校园|末世|古风|现代|都市|蒸汽|赛博|玄幻|仙侠|武侠|历史|战争|推理|恐怖|灵异|恋爱|治愈|日常|童话|克苏鲁|废土|西幻|中世纪|星际|修仙|异世界|世界观|题材|设定|故事|背景)/u;
+
 export function originalWork(draft: StoryProject): string {
   const mode = draft.research;
   if (mode?.online === false || /(?:不要|不必|不用|不需|禁止).{0,6}(?:联网|查资料|查证|搜索)/u.test(draft.message ?? "")) return "";
@@ -17,9 +19,12 @@ export function originalWork(draft: StoryProject): string {
   if (!/(?:二创|同人|衍生|原作|原著|世界里|世界中|世界观|为背景|穿越到|平行支线)/u.test(text)) return "";
   const bracket = /《([^《》\n]{1,60})》/u.exec(text);
   if (bracket) return publicTitle(bracket[1]!);
-  // 无书名号时只识别紧邻明确创作指令的短名称，歧义留给讨论阶段核对。
-  const plain = /(?:^|[，,。！？、\s]|(?:想|来|做|写|玩|创作|生成|基于|围绕|按照|设定在|穿越到)(?:一[部个篇段])?)([\p{L}\p{N}·]{2,16}?)(?:游戏|小说|动漫|漫画|电影|的)?(?:同人|二创|的世界里|的世界中|的世界观)/u.exec(text);
-  return publicTitle((plain?.[1] ?? "").replace(/^(?:请|帮我|我想要?|来|给我|想|做|写|玩|创作|生成|基于|围绕|按照|一[部个篇段]|个)+/u, ""));
+  // 无书名号时仅在明确的二创/同人/原作语境下识别具体作品名，避免泛指与题材词误触发联网。
+  if (!/(?:二创|同人|衍生|原作|原著)/u.test(text)) return "";
+  const plain = /(?:^|[，,。！？、\s]|(?:想|来|做|写|玩|创作|生成|基于|围绕|按照|设定在|穿越到)(?:一[部个篇段])?)([\p{L}\p{N}·]{2,16}?)(?:游戏|小说|动漫|漫画|电影|的)?(?:同人|二创|原作|原著|的世界里|的世界中|的世界观)/u.exec(text);
+  const candidate = publicTitle((plain?.[1] ?? "").replace(/^(?:请|帮我|我想要?|来|给我|想|做|写|玩|创作|生成|基于|围绕|按照|一[部个篇段]|个)+/u, ""));
+  if (!candidate || candidate.length < 2 || GENERIC_WORK_TERMS.test(candidate)) return "";
+  return candidate;
 }
 
 export function researchContext(research: StoryResearch | undefined) {

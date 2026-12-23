@@ -1,9 +1,44 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Button, ControlButton, Field, Icon, Modal, ReadingArea, Select, Switch, Textarea } from '../ui';
 import { artCover, imageOf } from './art';
 import type { Book, Shelf } from './story';
 
 export type Panel = '人物' | '人物速览' | '世界书' | '脉络' | '卷册' | '画册' | '历史记录' | '阅读设置';
+
+export const drawerTabs: readonly { id: Panel; label: string }[] = [
+  { id: '人物', label: '人物' },
+  { id: '世界书', label: '世界书' },
+  { id: '脉络', label: '脉络' },
+  { id: '卷册', label: '卷册' },
+  { id: '画册', label: '画册' },
+  { id: '历史记录', label: '历史' },
+  { id: '阅读设置', label: '设置' },
+];
+
+export function DrawerTabs({ active, onSelect }: { active: Panel; onSelect: (panel: Panel) => void }) {
+  const current = active === '人物速览' ? '人物' : active;
+  const listRef = useRef<HTMLDivElement>(null);
+  function moveFocus(nextIndex: number) {
+    const tab = drawerTabs[nextIndex];
+    if (!tab) return;
+    onSelect(tab.id);
+    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[nextIndex]?.focus();
+  }
+  return <div className="story-drawer-tabs" role="tablist" aria-label="故事资料切换" ref={listRef}>
+    {drawerTabs.map((tab, index) => {
+      const selected = tab.id === current;
+      return <ControlButton key={tab.id} role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1}
+        className="story-drawer-tab" onClick={() => onSelect(tab.id)}
+        onKeyDown={e => {
+          if (e.key === 'ArrowRight') { e.preventDefault(); moveFocus((index + 1) % drawerTabs.length); }
+          else if (e.key === 'ArrowLeft') { e.preventDefault(); moveFocus((index - 1 + drawerTabs.length) % drawerTabs.length); }
+          else if (e.key === 'Home') { e.preventDefault(); moveFocus(0); }
+          else if (e.key === 'End') { e.preventDefault(); moveFocus(drawerTabs.length - 1); }
+        }}>{tab.label}</ControlButton>;
+    })}
+  </div>;
+}
 
 interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; }
 
@@ -73,19 +108,23 @@ export function ReaderPanel({ panel, shelf, change, patch, end, open, close }: P
   const cover = artCover(book, shelf);
   const history = panel === '历史记录';
   const gallery = panel === '画册';
-  const canExpand = history || gallery;
-  return <Modal open title={panel} onClose={close} eyebrow={book.title}
-    backdropClassName={history && !wide ? 'story-drawer' : ''}
-    className={canExpand && wide ? 'story-wide' : ''}
-    headerExtra={canExpand && <Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
-    <div className="ui-modal-content story-stack">
+  const displayTitle = panel === '人物速览' ? '人物' : panel === '历史记录' ? '历史' : panel === '阅读设置' ? '设置' : panel;
+  return <Modal open headerClassName="story-archive-header" title={displayTitle} onClose={close} eyebrow={book.title}
+    backdropClassName="story-drawer"
+    className={wide ? 'story-drawer-panel story-wide' : 'story-drawer-panel'}
+    headerExtra={<Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
+    <DrawerTabs active={panel} onSelect={open} />
+    <div className={gallery ? 'ui-modal-content story-stack story-gallery' : 'ui-modal-content story-stack'}>
       {history && <Passage book={book} end={end} onPerson={() => open('人物速览')} />}
       {(panel === '人物' || panel === '人物速览') && (book.person ? <>
+        {panel === '人物速览' && <div className="story-row">
+          <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => open('人物')}>查看全部人物</Button>
+        </div>}
         <div className="story-person">
-          {panel === '人物' && <Icon name="user" size={76} />}
+          <Icon name="user" size={panel === '人物' ? 76 : 64} />
           <div><h2>{book.person}</h2><p>{book.bond || '关系待补充'}</p><p>{book.place}</p></div>
         </div>
-        {panel === '人物速览' ? <Button onClick={() => open('人物')}>查看档案</Button>
+        {panel === '人物速览' ? <Button size="sm" onClick={() => open('人物')}>查看档案</Button>
           : <p>试阅仅展示已知资料，尚无定妆图。</p>}
       </> : <p>还没有登场人物。</p>)}
       {panel === '世界书' && <>
@@ -125,17 +164,19 @@ export function ReaderPanel({ panel, shelf, change, patch, end, open, close }: P
         </div>
       </>}
       {panel === '阅读设置' && <>
-        <Field label="自动播放间隔" hint="只影响分镜停留时间，到本轮末尾自动停止。">
-          <Select value={book.speed} onChange={e => patch({ speed: Number(e.target.value) })}>
-            <option value="0.7">慢速</option><option value="1">标准</option><option value="1.5">快速</option>
-          </Select>
-        </Field>
-        <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
-        <Switch label="晚风主题" checked={shelf.night} onCheckedChange={night => change({ night })} />
-        <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
-        <Switch label="选书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
-        <p>空格补全或翻页，直接打字接管。Enter 发送，Shift + Enter 换行。Esc 收起输入或唤出工具栏。</p>
-        <p>离线试阅仅含本机样文。发送会将原文插入记录，继续故事会翻开预写片段。未连接模型、绘影或陪伴聊天。</p>
+        <section className="story-settings-group" aria-label="阅读偏好">
+          <div className="story-row"><h3>阅读偏好</h3><small>即时生效</small></div>
+          <Field label="自动播放间隔" hint="只影响分镜停留时间，到本轮末尾自动停止。">
+            <Select value={book.speed} onChange={e => patch({ speed: Number(e.target.value) })}>
+              <option value="0.7">慢速</option><option value="1">标准</option><option value="1.5">快速</option>
+            </Select>
+          </Field>
+          <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
+          <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
+          <Switch label="翻书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
+        </section>
+        <p className="story-shortcut-line">空格翻页 · 直接打字接管 · Enter 发送 · Shift+Enter 换行 · Esc 收起</p>
+        <small>离线试阅仅含本机样文，未连接模型、绘影或陪伴聊天。</small>
       </>}
     </div>
   </Modal>;

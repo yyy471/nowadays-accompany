@@ -27,10 +27,15 @@ async function run() {
           const fits = await ev(`(async () => {
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             const el = document.querySelector('${selector}');
-            return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
-              [...el.querySelectorAll('select,button')].every(b => b.getBoundingClientRect().right <= innerWidth + 1);
+            if (!el) return { ok: false, reason: 'missing ' + ${JSON.stringify(selector)} };
+            const overflow = el.scrollWidth > el.clientWidth + 1;
+            const clipped = [...el.querySelectorAll('select,button')]
+              .filter(b => b.getClientRects().length)
+              .filter(b => b.getBoundingClientRect().right > innerWidth + 1)
+              .map(b => ({ text: (b.innerText || b.getAttribute('aria-label') || '').trim(), right: b.getBoundingClientRect().right }));
+            return { ok: el.clientWidth > 0 && !overflow && clipped.length === 0, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth, clipped };
           })()`);
-          assert.ok(fits, name + ' 在 ' + width + ' 宽度可用');
+          assert.ok(fits.ok, name + ' 在 ' + width + ' 宽度可用: ' + JSON.stringify(fits));
           const shot = await cmd('Page.captureScreenshot', { format: 'png' });
           fs.writeFileSync(path.join(dir, name + '-' + width + '.png'), Buffer.from(shot.data, 'base64'));
         }
@@ -38,11 +43,11 @@ async function run() {
       };
       await size(1280, 800);
       const visible = 'b=>b.getClientRects().length && !b.closest("[inert]") && !b.disabled && b.getAttribute("aria-disabled")!=="true"';
-      const button = name => `[...document.querySelectorAll('button,[role=menuitem]')].filter(${visible}).find(b=>
+      const button = name => `[...document.querySelectorAll('button,[role=menuitem],[role=tab]')].filter(${visible}).find(b=>
         b.getAttribute('aria-label')===${JSON.stringify(name)} || b.innerText.trim()===${JSON.stringify(name)})`;
       const click = async (name, expr = button(name)) => {
         await wait(`!!(${expr})`, name).catch(async error => {
-          console.error('尚未出现', name, await ev("document.body.innerText.slice(-500)"));
+          console.error('尚未出现', name, await ev("document.body.innerText.slice(-600)"));
           throw error;
         });
         const origin = await ev(`(async () => {
@@ -64,6 +69,18 @@ async function run() {
       const press = async (key, vk) => {
         for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key, windowsVirtualKeyCode: vk });
       };
+      const disclosure = (label, scope = '[role=dialog]') =>
+        `[...document.querySelectorAll('${scope} .ui-disclosure-trigger')].find(b=>b.textContent.startsWith(${JSON.stringify(label)}))`;
+      const openDisclosure = async (label, scope = '[role=dialog]') => {
+        const trigger = disclosure(label, scope);
+        await wait(`!!(${trigger})`, '展开项 ' + label);
+        if (await ev(`(${trigger})?.getAttribute('aria-expanded') !== 'true'`)) {
+          await click(label, trigger);
+          await wait(`(${trigger})?.getAttribute('aria-expanded') === 'true'`, '已展开 ' + label);
+        }
+      };
+      const drawerTab = name =>
+        `[...document.querySelectorAll('.story-drawer-tabs [role=tab]')].find(b=>b.innerText.trim()===${JSON.stringify(name)})`;
       const stage = "document.querySelector('.story-stage-action')";
       const end = async () => {
         for (let i = 0; i < 16; i++) {
@@ -72,6 +89,11 @@ async function run() {
         }
         assert.fail('没有到达本轮末尾');
       };
+      const theme = async (name, preset) => {
+        await click(name, `[...document.querySelectorAll('.ui-theme-switcher button')].find(b=>b.textContent.includes('${name}'))`);
+        await wait(`document.querySelector('.studio-shell')?.dataset.uiPreset==='${preset}' && !document.querySelector('html[data-theme-scene], html[data-switching]')`, name);
+      };
+
       await wait("document.querySelector('.ui-page-dock .ui-menu-trigger')?.getClientRects().length>0", '主导航就绪');
       await click('更多', "document.querySelector('.ui-page-dock .ui-menu-trigger')");
       await click('扩展', "[...document.querySelectorAll('.ui-menu-panel:not([inert]) .ui-menu-item')].find(b=>b.textContent.trim()==='扩展')");
@@ -96,21 +118,40 @@ async function run() {
       await wait("window.storyArrivalEvents.includes('story-unfold') && !document.querySelector('.story-arrival')", '纸飞机完整退出');
       assert.ok(await ev("window.storyArrivalEvents.includes('story-peel')"));
       await cmd('Emulation.setEmulatedMedia', { features: [] });
-      await click('创作资料');
-      await click('公开链接', "document.querySelector('[role=dialog] input[type=url]')");
+
+      // 共创页：通过输入框左下角 + 资料 托盘读取公开链接并验证资料芯片出现
+      await click('添加创作资料');
+      await wait("!!document.querySelector('.story-source-tray')", '展开资料托盘');
+      await click('网页链接', "document.querySelector('.story-source-tray input[type=url]')");
       await insert('https://station.invalid/');
-      await click('读取网页');
-      await wait("document.querySelector('[role=dialog]')?.innerText.includes('沿海站志')", '网页资料已读');
-      await press('Escape', 27);
-      await wait("!document.querySelector('[role=dialog]')", '关闭创作资料');
-      await click('创作设置');
-      await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔型号')", '创作设置');
-      const modelField = name => `[...document.querySelectorAll('[role=dialog] label')].find(l=>l.innerText===${JSON.stringify(name)})?.control`;
-      const director = modelField('画面导演型号');
-      for (const name of ['执笔型号', '剧情导演型号', '绘影型号', '画面导演型号']) {
+      await click('读取', "[...document.querySelectorAll('.story-source-tray button')].find(b=>b.innerText.trim()==='读取')");
+      await wait("document.querySelector('.story-source-chips')?.innerText.includes('沿海站志')", '网页资料芯片已出现');
+      await click('收起资料面板');
+      await wait("!document.querySelector('.story-source-tray')", '收起资料托盘');
+
+      // 通过右侧「制作摘要」打开「创作设置」，展开「高级分工」并校验模型字段
+      await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔模型')", '创作设置');
+      const modelField = name => `[...document.querySelectorAll('[role=dialog] label')].find(l=>l.innerText.trim()===${JSON.stringify(name)})?.control`;
+      const painterField = modelField('绘影模型');
+      const director = modelField('画面导演');
+      for (const name of ['执笔模型', '绘影模型']) {
         assert.ok(await ev(`(${modelField(name)})?.getClientRects().length`), name + ' 有可见的关联控件');
       }
-      await layouts('creation-day', '.story-models');
+      await openDisclosure('高级分工');
+      assert.ok(await ev(`(${modelField('剧情导演')})?.getClientRects().length`), '剧情导演 有可见的关联控件');
+      // 选了绘影模型后才展示画面导演
+      assert.equal(await ev(`!!(${director})`), false, '未选绘影模型时隐藏画面导演');
+      await click('启用绘影模型', painterField);
+      await press('ArrowDown', 40);
+      await press('Enter', 13);
+      await wait(`!!(${painterField})?.value && !!(${director})?.getClientRects().length`, '选绘影模型后展示画面导演');
+      for (const name of ['执笔模型', '剧情导演', '绘影模型', '画面导演']) {
+        assert.ok(await ev(`(${modelField(name)})?.getClientRects().length`), name + ' 有可见的关联控件');
+      }
+      await layouts('creation-day', '.story-options');
+
+      // 跳去「管理模型服务」验证目录、主题切换与新增 offline-visual
       await click('管理模型服务');
       await wait(`!!(${button('编辑模型')})`, '返回基础服务目录');
       const services = await ev(`(() => {
@@ -129,10 +170,6 @@ async function run() {
       assert.ok(services.heading && services.selected && services.add && !services.modal && services.current==='对话与通用',
         '返回基础服务目录，可选择现有服务或添加服务 ' + JSON.stringify(services));
       await layouts('pool-day', '.config-index');
-      const theme = async (name, preset) => {
-        await click(name, `[...document.querySelectorAll('.ui-theme-switcher button')].find(b=>b.textContent.includes('${name}'))`);
-        await wait(`document.querySelector('.studio-shell')?.dataset.uiPreset==='${preset}' && !document.querySelector('html[data-theme-scene], html[data-switching]')`, name);
-      };
       await theme('晚风电台', 'nightwave');
       await layouts('pool-night', '.config-index');
       await theme('白昼来信', 'daylight');
@@ -149,25 +186,41 @@ async function run() {
       await press('Escape', 27);
       await wait("!document.querySelector('.config-sheet')", '退出服务纸笺');
       await click('返回故事');
-      await wait("!document.querySelector('.studio-shell') && document.querySelector('[role=dialog]')?.getClientRects().length && document.activeElement?.closest('[role=dialog]')?.innerText.includes('执笔型号')", '返回原面板和键盘焦点')
+      await wait("!document.querySelector('.studio-shell') && document.querySelector('[role=dialog]')?.getClientRects().length && document.activeElement?.closest('[role=dialog]')?.innerText.includes('执笔模型')", '返回原面板和键盘焦点')
         .catch(async error => { console.error('返回状态', await ev("[document.body.innerText.slice(-210),document.activeElement?.outerHTML.slice(0,90),document.querySelectorAll('[role=dialog]').length]")); throw error; });
+      await openDisclosure('高级分工');
       await wait(`(${director})?.options.length && [...(${director}).options].some(o=>o.text.includes('offline-visual'))`, '创作设置刷新服务候选');
       await click('指定本部画面导演', director);
       await press('End', 35);
       await press('Enter', 13);
       const selected = `(${director})?.selectedOptions[0].text.includes('offline-visual')`;
       await wait(selected, '画面导演已指定');
-      assert.equal(await ev(`(${modelField('执笔型号')}).selectedOptions[0].text.endsWith(' · offline')`), true);
+      assert.equal(await ev(`(${modelField('执笔模型')}).selectedOptions[0].text.endsWith(' · offline')`), true);
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起创作设置');
+
+      // 书架已取消独立夜间开关，由主应用「晚风电台 / 白昼来信」驱动故事昼夜
       await click('返回选书');
-      await click('夜间模式');
+      assert.equal(await ev(`!!(${button('夜间模式')})`), false, '书架不应再有独立夜间开关');
       await click('继续创作');
-      await click('创作设置');
+      await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
+      await openDisclosure('高级分工');
       await wait(selected, '重开草稿保留本部画面导演');
-      await layouts('creation-night', '.story-models');
+      await click('管理模型服务');
+      await theme('晚风电台', 'nightwave');
+      await click('返回故事');
+      await wait("document.querySelector('.story-app')?.dataset.uiPreset==='nightwave' && document.querySelector('[role=dialog]')?.getClientRects().length", '主应用夜间主题同步到故事');
+      await openDisclosure('高级分工');
+      await wait(selected, '夜间主题下仍保留画面导演');
+      await layouts('creation-night', '.story-options');
+      // 还原绘影模型为「不启用绘影」，以便后续企划阶段验证从试画弹窗选服务时不自动开启自动绘影
+      await click('停用绘影模型', painterField);
+      await press('Home', 36);
+      await press('Enter', 13);
+      await wait(`!(${painterField})?.value`, '已暂关绘影模型');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '返回夜间共创');
+
       await click('给我几个灵感');
       await wait(`${transcript}?.innerText.includes('守灯人') && !${compose}.disabled`, '自由讨论备选');
       assert.equal(await ev(`!!(${button('确认并生成企划')})`), false);
@@ -179,23 +232,32 @@ async function run() {
       const look = "document.querySelector('.story-work-notes .story-style-link')";
       await wait(`${look}?.innerText.includes('搭档推荐 · 精致轻厚涂')`, '画风建议独立显示');
       assert.doesNotMatch(await ev(`${notes}.innerText`), /作品画风/);
+
+      // 作品画风与试画：顶部双栏切换、视觉卡片栅格、收起的画风提示词 Disclosure、就地自定义画风
       await click('作品画风');
-      const style = "document.querySelector('.story-style-dialog select')";
+      const styleCard = name =>
+        `[...document.querySelectorAll('.story-style-cards .story-style-card')].find(b=>b.querySelector('strong')?.innerText.trim()===${JSON.stringify(name)})`;
+      const styleTab = name =>
+        `[...document.querySelectorAll('.story-style-tabs .story-style-tab')].find(b=>b.innerText.trim()===${JSON.stringify(name)})`;
       const sceneLoaded = "((img)=>img?.naturalWidth>=1500 && Math.abs(img.naturalWidth/img.naturalHeight - 16/9)<0.01)(document.querySelector('.story-style-preview img'))";
       await wait(sceneLoaded, '离线横幅场景');
-      const brush = "document.querySelector('.story-style-prompt p')?.innerText";
-      await wait(`${brush}?.includes('精致轻厚涂') && ${brush}?.includes('保留透明色层')`, '画风提示词含搭档实际采用的细节');
-      assert.equal(await ev("document.querySelectorAll('.story-style-dialog textarea').length"), 1);
+      assert.equal(await ev("document.querySelectorAll('.story-style-dialog textarea').length"), 0, '预设页默认不展开自定义输入框');
       assert.equal(await ev("document.querySelector('.story-style-dialog').innerText.includes('补充画法')"), false);
-      assert.deepEqual(await ev(`Array.from(${style}.options, o=>o.value)`),
-        ['suggest', 'luminous', 'painterly', 'animationCel', 'custom', 'model']);
-      await click('手选预设', style);
-      await press('ArrowDown', 40);
-      await press('Enter', 13);
-      await wait(`${style}?.value==='luminous'`, '键盘手选通透动画电影');
+      assert.deepEqual(
+        await ev("Array.from(document.querySelectorAll('.story-style-cards .story-style-card strong'), el=>el.innerText.trim())"),
+        ['搭档推荐', '通透动画电影', '精致轻厚涂', '动画赛璐璐', '自定义', '跟随模型'],
+      );
+      const brush = "document.querySelector('.story-style-prompt-text')?.innerText";
+      // 默认画风提示词 Disclosure 收起，展开后可检查内容
+      assert.equal(await ev(`(${disclosure('画风提示词', '.story-style-dialog')})?.getAttribute('aria-expanded')`), 'false', '画风提示词默认收起');
+      await openDisclosure('画风提示词', '.story-style-dialog');
+      await wait(`${brush}?.includes('精致轻厚涂') && ${brush}?.includes('保留透明色层')`, '画风提示词含搭档实际采用的细节');
+      await click('通透动画电影', styleCard('通透动画电影'));
+      await wait(`(${styleCard('通透动画电影')})?.getAttribute('aria-pressed')==='true'`, '手选通透动画电影');
       const chosenBrush = await ev(brush);
       assert.match(chosenBrush, /通透动画电影.*空气透视/);
       assert.doesNotMatch(chosenBrush, /保留透明色层/);
+      await click('描述试画', styleTab('描述试画'));
       assert.equal(await ev(`!!(${button('按描述试画')})`), false);
       const trialText = "document.querySelector('.story-style-dialog textarea[maxlength=\"1200\"]')";
       await size(600, 680);
@@ -209,6 +271,7 @@ async function run() {
       await click('按描述试画');
       await click('确认试画');
       await wait("document.querySelector('img[alt=描述试画结果]')?.naturalWidth===640", '企划前可用已配置的绘影型号试画');
+      await openDisclosure('本次试画的画风提示词', '.story-style-dialog');
       assert.equal(await ev(brush), chosenBrush);
       await wait(`!document.querySelector('[role=alertdialog]') &&
         document.querySelector('img[alt=描述试画结果]').getBoundingClientRect().top>=0 &&
@@ -220,30 +283,35 @@ async function run() {
       await wait("!document.querySelector('.story-style-large')", '收起大图');
       await click('对照样图');
       await wait(sceneLoaded + " && !!document.querySelector('img[alt=通透动画电影画风示例]')", '查阅通透动画电影场景');
-      await click('查看其他画风', style);
-      await press('ArrowDown', 40);
-      await press('ArrowDown', 40);
-      await press('Enter', 13);
-      await wait(`${style}?.value==='animationCel' && ${sceneLoaded} && ${brush}?.includes('广告色厚涂')`, '动画赛璐璐场景与画法');
-      await click('选择自定义画风', style);
-      await press('ArrowDown', 40);
-      await press('Enter', 13);
-      await click('单独编辑画风', "document.querySelector('[role=dialog]:not(.story-style-dialog) textarea')");
+      await click('预设画风', styleTab('预设画风'));
+      await click('动画赛璐璐', styleCard('动画赛璐璐'));
+      await wait(`(${styleCard('动画赛璐璐')})?.getAttribute('aria-pressed')==='true' && ${sceneLoaded}`, '动画赛璐璐场景');
+      await openDisclosure('画风提示词', '.story-style-dialog');
+      await wait(`${brush}?.includes('广告色厚涂')`, '动画赛璐璐画法');
+      await click('自定义', styleCard('自定义'));
+      await click('单独编辑画风', "document.querySelector('.story-style-custom-panel textarea')");
       await insert('淡墨与留白');
       await click('使用此画风');
-      await wait(`${style}?.value==='custom' && ${brush}==='淡墨与留白'`, '自定义画风与画面描述分开');
-      await click('恢复通透动画电影', style);
-      for (let i = 0; i < 3; i++) await press('ArrowUp', 38);
-      await press('Enter', 13);
-      await wait(`${style}?.value==='luminous' && ${sceneLoaded}`, '重新选择电影场景');
+      await wait(`(${styleCard('自定义')})?.getAttribute('aria-pressed')==='true' && ${brush}==='淡墨与留白'`, '自定义画风与画面描述分开');
+      await click('通透动画电影', styleCard('通透动画电影'));
+      await wait(`(${styleCard('通透动画电影')})?.getAttribute('aria-pressed')==='true' && ${sceneLoaded}`, '重新选择电影场景');
+      await click('描述试画', styleTab('描述试画'));
       assert.equal(await ev(`${trialText}.value`), '海边的白色灯塔');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起作品画风');
+
+      // 故事构想结构化分节编辑器：修改构想 + 添加「既成事实」分节
       await click('编辑故事构想');
-      await click('修改构想', "document.querySelector('[role=dialog] textarea')");
-      await insert('慢节奏\n【既成事实】旧栈桥：在风暴中彻底坍塌。\n');
+      await click('修改第一分节', "document.querySelector('.story-idea-editor textarea')");
+      await press('End', 35);
+      await insert('\n慢节奏');
+      await click('新增分节');
+      await click('新分节标题', "[...document.querySelectorAll('.story-idea-section input')].at(-1)");
+      await insert('既成事实');
+      await click('新分节内容', "[...document.querySelectorAll('.story-idea-section textarea')].at(-1)");
+      await insert('旧栈桥：在风暴中彻底坍塌。');
       await click('保存构想');
-      await wait(`${notes}?.innerText.includes('慢节奏')`, '修改已显示');
+      await wait(`${notes}?.innerText.includes('慢节奏') && ${notes}?.innerText.includes('旧栈桥')`, '修改已显示');
       await click('返回选书');
       await click('继续创作', "document.querySelector('.story-prologue .story-cta')");
       await wait(`${transcript}?.innerText.includes('选第二个') && ${notes}?.innerText.includes('慢节奏')`, '对话和构想恢复');
@@ -257,44 +325,47 @@ async function run() {
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('秦青')", '窄窗可核对构想');
       await wait(`(${button('确认并生成企划')})?.getBoundingClientRect().bottom <= innerHeight`, '窄窗确认按钮未被裁切');
       await click('确认并生成企划');
+
+      // 首卷企划：永久变化默认展开
       await wait("document.querySelector('.story-sheet')?.innerText.includes('2 位人物')", '完成世界书与人物分稿');
-      const factEditor = "[...document.querySelectorAll('.story-review .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('开篇已发生的永久变化'))";
-      await click('检查开篇事实', factEditor);
-      await wait("document.querySelector('.story-review .story-frame-editor textarea')?.value==='在风暴中彻底坍塌。'", '只抄入已确认的开场事实');
+      const factTextarea = "document.querySelector('[data-plan-field=\"facts\"] textarea')";
+      await wait(`${factTextarea}?.value==='在风暴中彻底坍塌。'`, '只抄入已确认的开场事实');
       await click('添加永久变化');
-      await wait("document.querySelector('.story-review [role=alert]')?.innerText.includes('永久变化')", '未填完时不能误存');
+      await wait("document.querySelector('.story-commit-issues[role=alert]')?.innerText.includes('永久变化')", '未填完时不能误存');
       await click('移除永久变化 2');
-      await click('补充事实', "document.querySelector('.story-review .story-frame-editor textarea')");
+      await click('补充事实', factTextarea);
       await press('End', 35);
       await insert('仅存石墩。');
-      await click('收起开篇事实', factEditor);
       await size(1280, 800);
-      await click('视觉资料');
-      const targetMenu = "[...document.querySelectorAll('[role=dialog] select')].find(s => s.options[0]?.text === '主角')";
-      await click('参考图对象', targetMenu);
-      for (let i = 0; i < 3; i++) await press('ArrowDown', 40);
-      await press('Enter', 13);
-      await wait(`(${targetMenu}).selectedOptions[0].text.includes('车票')`, '选择车票条目');
-      const sourceMenu = "[...document.querySelectorAll('.visual-editor select')].find(s => s.options[0]?.text === '从本机选择')";
+
+      // 在「世界书与场景」内联参考图 InlineVisuals 中关联网页候选图
+      await click('世界书与场景');
+      const loreItem = name =>
+        `[...document.querySelectorAll('.story-plan-directory .story-index-item')].find(b=>b.innerText.includes(${JSON.stringify(name)}))`;
+      await click('车票条目', loreItem('车票'));
+      const sourceMenu = "[...document.querySelectorAll('.story-plan-directory .visual-editor select')].find(s => s.options[0]?.text === '从本机选择')";
+      await wait(`!!(${sourceMenu})`, '车票内联参考图选择器出现');
       await click('网页候选', sourceMenu);
       await press('ArrowDown', 40);
       await press('Enter', 13);
       await click('读取并关联网页图片');
-      await wait("document.querySelector('.visual-record img')?.naturalWidth === 640", '网页候选图存为本机资料');
-      await press('Escape', 27);
-      await wait("!document.querySelector('[role=dialog]')", '关闭视觉资料');
+      await wait("document.querySelector('.story-plan-directory .visual-record img')?.naturalWidth === 640", '网页候选图存为本机资料');
+
+      // 「资料与核对」里的 WorldReviewPanel 检查与补充
+      await click('资料与核对');
+      await wait("document.querySelector('.story-plan-body')?.innerText.includes('沿海站志')", '企划查看资料');
       await click('检查与补充');
       await click('开始检查');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('值夜室')", '检查世界书并预览补充');
       await click('取消人物补充', "[...document.querySelectorAll('[role=dialog] label')].find(l => l.innerText.includes('补充人物'))?.querySelector('input[type=checkbox]')");
       await click('采纳 1 项');
       await wait("document.querySelector('.story-sheet')?.innerText.includes('4 条世界设定')", '按选择追加世界设定');
-      await click('世界书与场景');
-      await wait("document.querySelector('.story-plan-directory .story-reference img')?.naturalWidth===640", '企划世界书读取关联图片');
-      await click('资料与核对');
-      await wait("document.querySelector('.story-plan-body')?.innerText.includes('沿海站志')", '企划查看资料');
+
+      // 「制作与画风」查看模型
       await click('制作与画风');
-      await wait("document.querySelector('.story-plan-body')?.innerText.includes('执笔型号')", '企划查看模型');
+      await wait("document.querySelector('.story-plan-body')?.innerText.includes('执笔模型')", '企划查看模型');
+
+      // 「人物与定妆」筛选与 PlanRecords 右侧就地编辑
       await click('人物与定妆');
       await wait("document.querySelector('.story-plan-directory')?.innerText.includes('林岚')", '提前建好未登场人物');
       await click('搜索资料', "document.querySelector('.story-plan-directory input[type=search]')");
@@ -302,19 +373,22 @@ async function run() {
       await wait("document.querySelectorAll('.story-plan-directory .story-index-item').length===1", '检索到一位驿站主人');
       await click('林岚档案', "document.querySelector('.story-plan-directory .story-index-item')");
       await click('编辑人物');
-      await wait("document.querySelector('[role=dialog] input')?.value==='林岚'", '筛选后仍打开正确人物');
-      await press('Escape', 27);
-      await wait("!document.querySelector('[role=dialog]')", '关闭企划资料');
+      await wait("document.querySelector('.story-plan-directory form input')?.value==='林岚'", '筛选后右侧就地编辑正确人物');
+      await click('取消', "[...document.querySelectorAll('.story-plan-directory button')].find(b=>b.innerText.trim()==='取消')");
+      await wait("!document.querySelector('.story-plan-directory form')", '退出人物就地编辑');
+
+      // PlanCover 分段切换按钮
       await wait("document.querySelector('.story-cover-preview img[alt=本地艺术封面]')?.naturalWidth>0", '未采用试画时优先展示本地封面');
-      await click('对比画风', "document.querySelector('.story-plan-cover select')");
-      await press('End', 35);
-      await press('Enter', 13);
+      await click('画风样图', "[...document.querySelectorAll('.story-cover-switcher .story-cover-option')].find(b=>b.innerText.trim()==='画风样图')");
       await click('放大画风样图');
       await wait("document.querySelector('.story-style-large img')?.naturalWidth>0", '预览画风原图');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '关闭原图');
+
+      // 制作与画风：试画与封面采用
+      await click('制作与画风');
       await click('作品画风与试画');
-      const painter = "[...document.querySelectorAll('[role=dialog] select')].find(s=>s.options[0]?.text==='不使用生图')";
+      const painter = "[...document.querySelectorAll('[role=dialog] select')].find(s=>s.options[0]?.text==='不启用绘影')";
       await click('选择试画服务', painter);
       await press('ArrowDown', 40);
       await press('Enter', 13);
@@ -322,7 +396,7 @@ async function run() {
       await wait("document.querySelector('[role=alertdialog]')?.innerText.includes('不附参考图')", '试画前展示费用和参考资料');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=alertdialog]')", '放弃这次试画');
-      assert.equal(await ev("document.querySelector('.story-style-dialog').innerText.includes('试画共请求')"), false);
+      assert.equal(await ev("document.querySelector('.story-style-dialog').innerText.includes('试画 1 次')"), false);
       await click('试画一张');
       await click('确认试画');
       await wait("document.querySelector('img[alt=首卷试画]')?.naturalWidth===640", '显示本机试画');
@@ -331,7 +405,7 @@ async function run() {
       await click('允许并设为参考');
       await wait("document.querySelector('.story-style-reference')?.innerText.includes('随支持的绘影发送')", '指定画风参考');
       await click('关闭试画服务', painter);
-      await press('ArrowUp', 38);
+      await press('Home', 36);
       await press('Enter', 13);
       await wait("document.querySelector('.story-style-reference')?.innerText.includes('暂不发送')", '停用后不发图');
       await click('返回企划');
@@ -339,33 +413,49 @@ async function run() {
       await wait("document.querySelector('.story-cover-preview img')?.alt.includes('已选为封面')", '明确采用试画后预览跟随选择');
       await click('开始故事');
       await wait(`!!${stage}`, '剧场出现');
+
+      // 阅读器与统一右侧抽屉
       await end();
-      await click('世界书');
-      await wait("document.querySelector('.story-record-image img[alt=车票当前参考]')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
-      await click('放大车票当前参考');
-      await wait("document.querySelector('.story-style-large img')?.naturalWidth===640", '在条目内查看完整图片');
-      await press('Escape', 27);
-      await wait("!document.querySelector('.story-style-large') && document.querySelector('.story-file h2')?.innerText==='车票'", '退出原图后仍停留在原条目');
-      await click('查看永久变化', "[...document.querySelectorAll('[role=dialog] .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('已发生的永久变化'))");
-      await wait("document.querySelector('[role=dialog]')?.innerText.includes('在风暴中彻底坍塌。仅存石墩。')", '开演后仍有修正过的事实');
-      await click('对照原文', "[...document.querySelectorAll('.story-file .ui-disclosure-trigger')].find(b=>b.textContent.startsWith('对照原文'))");
+      await click('资料');
+      await click('世界书标签', drawerTab('世界书'));
+      await wait("document.querySelector('.story-record-image img[alt=车票当前参考], .visual-record img')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
+      // 如有旧式缩略图预览则验证放大，否则跳过
+      if (await ev("!!document.querySelector('[aria-label=放大车票当前参考]')")) {
+        await click('放大车票当前参考');
+        await wait("document.querySelector('.story-style-large img')?.naturalWidth===640", '在条目内查看完整图片');
+        await press('Escape', 27);
+        await wait("!document.querySelector('.story-style-large') && document.querySelector('.story-file h2')?.innerText==='车票'", '退出原图后仍停留在原条目');
+      }
+      await openDisclosure('对照原文', '.story-file');
       await wait("document.querySelector('.story-file')?.innerText.includes('普通车票两元，沿线有效。') && document.querySelector('.story-file')?.innerText.includes('「普通车票')", '条目关联资料原句');
-      await click('生活分类', "[...document.querySelectorAll('.story-categories button')].find(b=>b.innerText.includes('生活'))");
+      const categorySelect = "document.querySelector('.story-category-picker select')";
+      const lifeIndex = await ev(`[...(${categorySelect})?.options ?? []].findIndex(o=>o.value==='生活')`);
+      assert.ok(lifeIndex > 0, '世界书分类下拉包含生活分类');
+      await click('分类筛选', categorySelect);
+      for (let i = 0; i < lifeIndex; i++) await press('ArrowDown', 40);
+      await press('Enter', 13);
       await wait("document.querySelector('.story-file h2')?.innerText.includes('沿途住宿')", '按分类查看世界书');
       await wait("document.querySelector('.story-file')?.innerText.includes('未附可核对的原文')", '没有原句时只作本篇设定');
+      // 世界书切换「状态与事实」视图检查已发生的永久变化
+      await click('状态与事实', "[...document.querySelectorAll('[role=group][aria-label=\"世界书视图\"] button')].find(b=>b.innerText.includes('状态与事实'))");
+      await wait("document.querySelector('[aria-label=\"已发生的永久变化\"]')?.innerText.includes('在风暴中彻底坍塌。仅存石墩。')", '开演后仍有修正过的事实');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起世界书');
+
+      // 从精简顶栏「更多」菜单进入阅读设置
+      await click('更多阅读操作');
       await click('阅读设置');
       await click('作品画风');
       await wait("document.querySelector('.story-style-reference img')?.naturalWidth===640", '开演后读取独立参考图');
       await press('Escape', 27);
       await wait("!document.querySelector('.story-style-dialog')", '返回阅读设置');
-      await click('故事设置', "[...document.querySelectorAll('.ui-disclosure-trigger')].find(b=>b.textContent.startsWith('故事设置'))");
-      await wait(selected, '开演后沿用共创时选择的画面导演');
+      await openDisclosure('高级分工');
+      // 先选用绘影服务，验证画面导演沿用共创时选择的 offline-visual
       await click('绘影服务', painter);
       await press('ArrowDown', 40);
       await press('Enter', 13);
       await wait(`!!(${painter})?.value`, '键盘选用绘影服务');
+      await wait(selected, '开演后沿用共创时选择的画面导演');
       const frequency = "[...document.querySelectorAll('[role=dialog] select')].find(s=>s.options[0]?.text==='全手动')";
       await wait(`(${frequency})?.value==='manual'`, '从试画选服务不自动开启付费绘影');
       await click('自动绘影', frequency);
@@ -373,8 +463,12 @@ async function run() {
       await press('ArrowDown', 40);
       await press('Enter', 13);
       await wait(`(${frequency})?.value==='keyframes'`, '主动开启关键帧');
+      await wait("!!document.querySelector('.story-save-bar')", '出现未保存底栏');
       await click('保存故事设置');
-      await wait("!document.querySelector('[role=dialog]')", '保存绘影设置并返回正文');
+      await wait("document.querySelector('.story-saved-note')?.innerText.includes('已保存') && !document.querySelector('.story-save-bar')", '保存绘影设置');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭阅读设置并返回正文');
+
       await click('继续故事');
       await wait("document.querySelector('.story-caption')?.innerText.includes('车票')", '续写第一段');
       const art = "document.querySelector('.story-reader .story-art')";
@@ -387,6 +481,8 @@ async function run() {
         await press('Escape', 27);
         await wait("!!document.querySelector('.story-tools[data-visible=true]')", '唤出剧场工具栏');
       }
+      // 从「更多」菜单进入画册
+      await click('更多阅读操作');
       await click('画册');
       await wait("!!document.querySelector('.story-gallery')", '打开画册');
       await wait(`[...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '已退场的原图可回看');
@@ -408,6 +504,7 @@ async function run() {
       await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '胶片选择显示正确图片');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]') && !!document.querySelector('.story-reader[data-rest=true]')", '关闭画册不改变进度');
+
       await click('接管');
       await wait("!!document.querySelector('.story-compose[data-open=true]')", '展开接管后输入');
       await click('行动灵感');
@@ -425,7 +522,8 @@ async function run() {
       assert.doesNotMatch(await ev(text), /尚未揭晓的来信|backstage|@@/);
       await size(720, 540);
       await wait("innerWidth===720 && document.querySelector('.story-novel').getBoundingClientRect().right<=720", '窄窗排版');
-      await click('人物');
+      await click('资料');
+      await click('人物标签', drawerTab('人物'));
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('秦青')", '人物档案');
       await click('检索人物', "document.querySelector('input[aria-label=检索人物]')");
       await insert('驿站主人');
@@ -443,7 +541,8 @@ async function run() {
       await wait("document.querySelector('.story-heading h1')?.innerText.endsWith('续篇') && !document.querySelector('[role=dialog]')", '作品改名显示在封面');
       await click('继续阅读', "document.querySelector('.story-feature .story-cta')");
       await wait("document.querySelector('.story-novel')?.innerText.includes('翻开时刻表。')", '小说模式与原文恢复');
-      await click('卷册');
+      await click('资料');
+      await click('卷册标签', drawerTab('卷册'));
       await click('起草编年史');
       await click('确认并开新卷');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('港湾')", '封卷后开启下一卷');

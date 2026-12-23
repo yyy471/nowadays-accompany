@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Field, Select } from '../ui';
+import { ControlButton } from '../ui';
 import { StoryImage } from './StoryImage';
 import { localArt } from './art';
 import { studioImage, type StoryPlan, type StoryProject } from './story-api';
@@ -17,16 +17,29 @@ interface Props {
 
 /** 切换只用于比对画面；采纳与外发仍须从试画弹窗分别确认。 */
 export function PlanCover({ plan, proof, sample }: Props) {
-  const local = { name: '本地艺术封面', url: localArt(plan.motif) };
-  const trial = proof && { name: proof.asCover ? '首卷试画 · 已选为封面' : '首卷试画 · 尚未采用', url: studioImage(proof.asset) };
+  const local = { id: 'local', label: '艺术封面', name: '本地艺术封面', url: localArt(plan.motif) };
+  const trial = proof && {
+    id: 'proof',
+    label: '首卷试画',
+    name: proof.asCover ? '首卷试画 · 已选为封面' : '首卷试画 · 尚未采用',
+    url: studioImage(proof.asset),
+  };
+  const styleSample = sample && { id: 'sample', label: '画风样图', name: '画风样图', url: sample };
   const cover = trial && proof?.asCover ? trial : local;
-  const choices = [local, ...(trial ? [trial] : []), ...(sample ? [{ name: '画风样图', url: sample }] : [])];
+  const choices = [local, ...(trial ? [trial] : []), ...(styleSample ? [styleSample] : [])];
   const [manual, select] = useState<{ initial: string; url: string }>();
   const image = choices.find(c => manual?.initial === cover.url && c.url === manual.url) ?? cover;
   return <>
     <StoryImage key={image.url} src={image.url} alt={image.name} cover />
-    <Field label="预览画面"><Select value={image.url} onChange={e => select({ initial: cover.url, url: e.target.value })}>
-      {choices.map(choice => <option key={choice.url} value={choice.url}>{choice.name}</option>)}
-    </Select></Field>
+    {choices.length > 1 && (
+      <div className="story-cover-switcher" role="group" aria-label="切换预览画面">
+        {choices.map(choice => (
+          <ControlButton key={choice.id} className="story-cover-option" aria-pressed={image.url === choice.url}
+            onClick={() => select({ initial: cover.url, url: choice.url })}>
+            {choice.label}
+          </ControlButton>
+        ))}
+      </div>
+    )}
   </>;
 }

@@ -14,14 +14,20 @@ interface Props {
   busy: boolean;
   working: (busy: boolean) => void;
   received: (result: TrialResult) => void;
-  back: ReactNode;
+  back?: ReactNode;
+  description?: string;
+  onDescriptionChange?: (value: string) => void;
 }
 
 /** 试画选择只存在于弹窗，不改作品绑定的服务、自动绘影频率或参考资料。 */
-export function StoryStyleTrial({ models, options, style, busy, working, received, back }: Props) {
+export function StoryStyleTrial({
+  models, options, style, busy, working, received, back, description: controlled, onDescriptionChange,
+}: Props) {
   const first = models.find(m => m.kind === 'image' && m.enabled);
   const [painter, select] = useState(options.painter ?? first ?? null);
-  const [description, describe] = useState('');
+  const [localDescription, setLocalDescription] = useState('');
+  const description = controlled ?? localDescription;
+  const describe = onDescriptionChange ?? setLocalDescription;
   const [issue, report] = useState('');
   const job = useRef<AbortController | null>(null);
   useEffect(() => () => job.current?.abort(), []);
@@ -59,13 +65,13 @@ export function StoryStyleTrial({ models, options, style, busy, working, receive
       </Field>
       {first ? <ModelFields trial slot="painter" label="试画" models={models} options={{ ...options, painter }}
         change={next => select(next.painter)} /> : <small>请先在模型设置中添加并启用绘影型号。</small>}
-      {missing && <small>请先编辑自定义画风。</small>}
+      {missing && <small>请先回到「预设画风」填写自定义画风。</small>}
     </div>
     {issue && <p role="alert">{issue}</p>}
     {busy ? <div className="story-row" role="status">
       <Elapsed label="按描述试画中" />
       <Button onClick={() => job.current?.abort()}>停止试画</Button>
-    </div> : <div className="story-row story-wrap">
+    </div> : <div className="story-row story-wrap story-style-actions">
       {back}
       <Button variant="primary" disabled={!choice || !description.trim() || missing} onClick={draw}>按描述试画</Button>
     </div>}

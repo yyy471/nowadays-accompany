@@ -13,6 +13,13 @@ interface Props {
   change: (next: StoryOptions) => void;
 }
 
+const drawingNotes: Record<StoryOptions['drawing'], string> = {
+  manual: '仅在手动点击时出图。',
+  places: '首次抵达新地点时后台绘制，手动绘影另计。',
+  keyframes: '后台自动绘制封面与关键场景，手动绘影另计。',
+  cinema: '后台绘制封面与多分镜高精图，消耗较高。',
+};
+
 export function ModelFields({ slot, label, models, options, change, trial }: Props & {
   slot: 'writer' | 'director' | 'painter' | 'visualDirector'; label: string; trial?: boolean;
 }) {
@@ -24,16 +31,17 @@ export function ModelFields({ slot, label, models, options, change, trial }: Pro
   const candidates = models.filter(m => m.kind === use && m.enabled);
   const choice = modelOption(candidates, use, selected);
   const missing = !!selected && !choice;
-  return <Field label={label + '型号'} error={missing && !visual ? '服务停用、连接已变更或型号已移除，请重新选择。' : undefined}
-    hint={trial ? '只发送文字，不改变作品的绘影型号。' :
-      visual ? (missing ? '原型号不可用，暂由本部执笔规划画面。' : '只在自动绘影时规划分镜，另计文字用量。') :
-      choice && image ? (storyImageLimit(choice) ? '最多参考 ' + choice.referenceLimit + ' 张已授权图片' : '仅文生图') : undefined}>
+  const fieldLabel = label.endsWith('模型') || label.endsWith('导演') ? label : label + '模型';
+  return <Field label={fieldLabel} error={missing && !visual ? '原模型不可用，请重新选择。' : undefined}
+    hint={trial ? '仅发送文字，不影响作品绘影模型。' :
+      visual ? (missing ? '原模型不可用，暂由执笔规划。' : '自动绘影时规划分镜。') :
+      choice && image ? (storyImageLimit(choice) ? '最多参考 ' + choice.referenceLimit + ' 张图' : '仅文生图') : undefined}>
     <Select truncateLabel value={choice ? String(candidates.indexOf(choice)) : missing ? 'missing' : legacy ? 'legacy' : ''} onChange={e => {
       const row = e.target.value === '' ? undefined : candidates[Number(e.target.value)];
       change({ ...options, [slot]: row ? identity(row) : null, ...(visual && { useVisualDirector: undefined }) });
     }}>
-      <option value="" disabled={slot === 'writer'}>{image ? '不使用生图' : slot === 'writer' ? '请选择' : '与执笔共用'}</option>
-      {legacy && <option value="legacy" disabled>沿用原指定模型（不可用时跟随执笔）</option>}
+      <option value="" disabled={slot === 'writer'}>{image ? '不启用绘影' : slot === 'writer' ? '请选择' : '跟随执笔'}</option>
+      {legacy && <option value="legacy" disabled>跟随原指定模型</option>}
       {missing && <option value="missing" disabled>{selected.modelName} · 不可用</option>}
       {candidates.map((row, i) => <option value={i} key={row.resourceId + '/' + row.modelName}>
         {row.name} · {row.modelName}</option>)}
@@ -53,44 +61,55 @@ export function StorySettings(props: Props & { expanded?: boolean }) {
       </Select>
     </Field>;
   }
+  const advancedParts = [
+    o.director ? '剧情导演：' + o.director.modelName : '',
+    o.painter && (o.visualDirector ? '画面导演：' + o.visualDirector.modelName : o.useVisualDirector ? '画面导演：原指定' : ''),
+  ].filter(Boolean);
+  const advancedSummary = advancedParts.length ? advancedParts.join(' · ') : '默认跟随执笔';
   const fields = (
     <div className="story-stack story-options">
-      <section className="story-stack story-models" aria-label="本部模型">
+      <section className="story-settings-group" aria-label="模型与绘影">
         <div className="story-row">
-          <h3>本部模型</h3>
+          <h3>模型与绘影</h3>
           {configure && <Button size="sm" variant="ghost" onClick={configure}>管理模型服务</Button>}
         </div>
         {!models.some(m => m.enabled && m.kind === 'text') &&
-          <p role="status">请在「设置 → 模型服务」添加并启用文字型号。返回后可以继续编辑这份构想。</p>}
-        <ModelFields {...props} slot="writer" label="执笔" />
-        <ModelFields {...props} slot="director" label="剧情导演" />
-        {o.director && <>
-          <p>每次续写额外请求一次剧情导演，会增加等待与消耗。</p>
-          <Switch label="导演临时超时或限流时由执笔模型接替" checked={o.fallback} onCheckedChange={fallback => patch({ fallback })} />
-        </>}
-        <ModelFields {...props} slot="painter" label="绘影" />
-        <ModelFields {...props} slot="visualDirector" label="画面导演" />
+          <small role="status">请先在「设置 → 模型服务」启用文字模型。</small>}
+        <div className="story-pair">
+          <ModelFields {...props} slot="writer" label="执笔" />
+          <ModelFields {...props} slot="painter" label="绘影" />
+        </div>
       </section>
-      {o.painter && <>
+      {o.painter && <section className="story-settings-group" aria-label="自动绘影设置">
+        <h3>自动绘影设置</h3>
         <div className="story-pair">
           {choice('drawing', '自动绘影', drawingNames)}
-          <Field label="每卷自动绘影上限" hint="留空不限，填 0 暂停。">
-            <Input type="number" min={0} max={10000} step={1} value={o.imageLimit ?? ''} placeholder="不限次数"
+          <Field label="每卷上限" hint="留空不限，填 0 暂停。">
+            <Input type="number" min={0} max={10000} step={1} value={o.imageLimit ?? ''} placeholder="不限"
               onChange={e => patch({ imageLimit: e.target.value === '' ? null : Math.min(10000, Math.max(0, Math.floor(Number(e.target.value)))) })} />
           </Field>
         </div>
-        <p>{o.drawing === 'manual' ? '仅在手动请求时出图。'
-          : o.drawing === 'places' ? '只在首次到达新地点时自动绘制，开卷不另画封面。'
-          : '自动出图包含卷首封面，图片在后台生成。'}
-          {o.drawing === 'cinema' && '电影全帧会为多个分镜分别生成高精图片，费用较高。'}
-          已发出的自动图片请求计次，手动绘影另计。次数不能保证金额。</p>
-      </>}
-      <div className="story-pair">{choice('perspective', '叙述视角', voiceNames)}{choice('pace', '叙事节奏', paceNames)}</div>
-      {choice('background', '世界动态', { pause: '暂停远方主线', natural: '自然发展', active: '各方主动行动' })}
-      <Field label="写作偏好" hint="选填，会持续影响后续文风。">
-        <Textarea rows={2} maxLength={3000} value={o.style} placeholder="例如，少些解释，让人物用行动表达。"
-          onChange={e => patch({ style: e.target.value })} />
-      </Field>
+        <small className="story-settings-note">{drawingNotes[o.drawing]}</small>
+      </section>}
+      <section className="story-settings-group" aria-label="叙事偏好">
+        <h3>叙事偏好</h3>
+        <div className="story-settings-trio">
+          {choice('perspective', '叙述视角', voiceNames)}
+          {choice('pace', '叙事节奏', paceNames)}
+          {choice('background', '世界动态', { pause: '暂停远方主线', natural: '自然发展', active: '各方主动行动' })}
+        </div>
+        <Field label="写作偏好（选填）">
+          <Textarea rows={2} maxLength={3000} value={o.style} placeholder="例如：克制少解释，多用动作与对白推进。"
+            onChange={e => patch({ style: e.target.value })} />
+        </Field>
+      </section>
+      <Disclosure title="高级分工" description={advancedSummary} defaultOpen={false}>
+        <div className="story-stack story-settings-advanced">
+          <ModelFields {...props} slot="director" label="剧情导演" />
+          {o.director && <Switch label="超时由执笔接替" checked={o.fallback} onCheckedChange={fallback => patch({ fallback })} />}
+          {o.painter && <ModelFields {...props} slot="visualDirector" label="画面导演" />}
+        </div>
+      </Disclosure>
     </div>
   );
   return props.expanded ? fields : <Disclosure title="故事设置" description={optionsSummary(o)} defaultOpen={!o.writer}>

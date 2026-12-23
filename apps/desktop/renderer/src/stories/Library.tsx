@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type WheelEvent } from 'react';
-import { Button, ControlButton, DropdownMenu, Field, Icon, Input, Modal, useConfirm } from '../ui';
+import { Button, ControlButton, DropdownMenu, Field, Icon, Input, Modal, SearchInput, useConfirm } from '../ui';
 import { artCover, covers, fallbackArt, localArt } from './art';
 import { artPath, type Artwork } from './story-api';
 import { slots, type Book, type Shelf } from './story';
@@ -29,6 +29,8 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   const [saving, setSaving] = useState(false);
   const [edit, setEdit] = useState<'name' | 'cover' | null>(null);
   const [name, setName] = useState('');
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [browseQuery, setBrowseQuery] = useState('');
   const trigger = useRef<HTMLButtonElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const drag = useRef<number | null>(null);
@@ -39,6 +41,10 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   const book = books[index];
   const count = books.length;
   const posters = slots(count, index);
+  const filteredBooks = books.filter(b => {
+    const q = browseQuery.trim().toLocaleLowerCase();
+    return !q || b.title.toLocaleLowerCase().includes(q) || (b.genre ?? '').toLocaleLowerCase().includes(q);
+  });
   useEffect(() => () => { void sound.current?.close(); }, []);
   useEffect(() => {
     let active = true;
@@ -156,14 +162,9 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
         <ControlButton className="story-link" aria-label="下一部" title="下一部" onClick={() => move(1)}><Icon name="chev-right" /></ControlButton>
       </div>}
       <div className="story-shelf-actions">
-        <ControlButton className="story-link" aria-pressed={shelf.sound} aria-label="翻书音效"
-          title={shelf.sound ? '关闭翻书音效' : '开启翻书音效'} onClick={() => change({ sound: !shelf.sound })}>
-          <Icon name={shelf.sound ? 'speaker' : 'mute'} />
-        </ControlButton>
-        <ControlButton className="story-link" aria-pressed={shelf.night} aria-label="夜间模式"
-          title={shelf.night ? '切到日间' : '切到夜间'} onClick={() => change({ night: !shelf.night })}>
-          <Icon name={shelf.night ? 'sun' : 'moon'} />
-        </ControlButton>
+        {count >= 4 && <ControlButton className="story-link story-all-books" aria-label="全部作品" title="全部作品" onClick={() => { setBrowseQuery(''); setBrowseOpen(true); }}>
+          <Icon name="books" size={18} /><span>全部作品</span>
+        </ControlButton>}
         {!!count && <ControlButton className="story-new" onClick={create}>
           <Icon name={hasDraft ? 'edit' : 'plus'} />{hasDraft ? '继续创作' : '新建故事'}
         </ControlButton>}
@@ -210,11 +211,43 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
           {book && <div className="story-management"><DropdownMenu label="管理故事" triggerLayout="icon" triggerRef={trigger} triggerAriaLabel={'管理《' + book.title + '》'} items={[
             { id: 'name', icon: 'edit', label: '重命名', onSelect() { setName(book.title); setEdit('name'); } },
             { id: 'cover', icon: 'image', label: '更换封面', onSelect: () => setEdit('cover') },
-            { id: 'delete', icon: 'trash', label: '删除故事', onSelect: remove },
+            { id: 'delete', icon: 'trash', label: '删除故事', separatorBefore: true, tone: 'danger', onSelect: remove },
           ]} /></div>}
         </div>
       </section>
     </nav>
+    <Modal open={browseOpen} onClose={() => setBrowseOpen(false)} title="全部作品" className="story-browse-dialog"
+      eyebrow={`共 ${count} 部`}>
+      <div className="ui-modal-content story-stack">
+        <SearchInput label="检索作品" placeholder="按片名或题材筛选" value={browseQuery}
+          clear={{ label: '清除作品检索', onClear: () => setBrowseQuery('') }}
+          onChange={e => setBrowseQuery(e.target.value)} />
+        {filteredBooks.length ? <div className="story-browse-grid">
+          {filteredBooks.map(item => {
+            const active = item.id === book?.id;
+            return <div className="story-browse-card" key={item.id} data-active={active || undefined}>
+              <ControlButton className="story-browse-select" onClick={() => {
+                setSelectedId(item.id);
+                setBrowseOpen(false);
+                primary.current?.focus({ preventScroll: true });
+              }}>
+                <img src={artCover(item, shelf)} alt="" loading="lazy"
+                  onError={e => fallbackArt(e.currentTarget, localArt(item.motif))} />
+                <div className="story-browse-meta">
+                  <strong title={item.title}>{item.title}</strong>
+                  <small>{item.genre || '互动故事'}{active ? ' · 当前' : ''}</small>
+                </div>
+              </ControlButton>
+              <Button size="sm" variant={active ? 'primary' : 'default'} onClick={() => {
+                setSelectedId(item.id);
+                setBrowseOpen(false);
+                onOpen(item);
+              }}>阅读</Button>
+            </div>;
+          })}
+        </div> : <p>没有匹配的作品。</p>}
+      </div>
+    </Modal>
     {book && <Modal open={!!edit} onClose={() => setEdit(null)} title={edit === 'name' ? '重命名故事' : '更换封面'}>
         <div className="ui-modal-content story-stack">
           {problem && <p role="alert">{problem}</p>}

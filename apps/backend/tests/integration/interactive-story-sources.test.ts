@@ -50,10 +50,22 @@ test("已有原作先查正文，创作材料、玩家改写和服务分离，�
   assert.equal(svc.list().project.draft, null);
   assert.equal(originalWork({ ...draft, message: "只借鉴《远方》的画风，在原创世界里旅行" }), "");
   assert.equal(originalWork({ ...draft, message: "我想写一部远方游戏二创" }), "远方");
+  assert.equal(originalWork({ ...draft, message: "写一个《诡秘之主》同人" }), "诡秘之主");
+  assert.equal(originalWork({ ...draft, message: "做海贼王二创" }), "海贼王");
+  for (const prompt of ["有什么推荐的世界观", "给我几个不同的世界观灵感", "想玩一个奇幻世界观的故事", "有什么推荐的同人"]) {
+    const clean = { ...draft, message: prompt, research: { online: true, sources: [] } };
+    assert.equal(originalWork(clean), "", prompt);
+    const untouched = await consult({ ...storySources, async search() { throw Error("UNEXPECTED_SEARCH"); } }, clean, signal);
+    assert.deepEqual(untouched?.sources, []);
+    assert.equal(untouched?.status, undefined);
+  }
   assert.equal(originalWork({ ...draft, research: { online: false, sources: [] } }), "");
-  const failed = await consult({ ...storySources, search: async () => [] }, { ...draft, research: { online: true, sources: [] } }, signal);
-  assert.match(failed!.status!, /未核实/u);
-  assert.deepEqual(failed?.sources, []);
+  const silentFailed = await consult({ ...storySources, search: async () => [] }, { ...draft, research: { online: true, sources: [] } }, signal);
+  assert.equal(silentFailed?.status, undefined);
+  assert.deepEqual(silentFailed?.sources, []);
+  const explicitFailed = await consult({ ...storySources, search: async () => [] }, { ...draft, research: { online: true, work: "远方", sources: [] } }, signal);
+  assert.match(explicitFailed!.status!, /未核实/u);
+  assert.deepEqual(explicitFailed?.sources, []);
 });
 
 test("公网阅读只接收正文和待选图片链接，阻止跳转到未授权环境，MCP 仅放行检索", async t => {

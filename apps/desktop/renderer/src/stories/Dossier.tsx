@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Button, ControlButton, Field, Input, ListDetailLayout, Modal, SearchInput, Select, Switch, Textarea } from '../ui';
+import { Button, ControlButton, Field, Input, ListDetailLayout, SearchInput, Select, Switch, Textarea } from '../ui';
 import { revisedArticle } from '../../../../backend/src/domain/story';
 import { ArticleSource } from './StorySources';
 import type { Article, Character, SourceDocument, StoryWorld } from './story-api';
@@ -122,51 +122,60 @@ export function PlanRecords({ world, save, sources, people, picture }: {
     search(''); choose(''); cancel();
   };
   const label = people ? '人物' : '设定';
-  return <>
-    <ListDetailLayout className="story-plan-directory" listTitle={people ? '人物名单' : '世界书'}
-      listTools={<div className="story-plan-filters">
-        <SearchInput label="搜索资料" placeholder={people ? '姓名、身份或经历' : '条目、正文或关键词'} value={filter}
-          onChange={e => search(e.target.value)} clear={{ label: '清除检索', onClear: () => search('') }} />
-        <div className="story-row">
-          {!people && <Field label="分类"><Select truncateLabel value={group} onChange={e => choose(e.target.value)}>
-            <option value="">全部分类</option>
-            {categories.map(c => <option key={c} value={c}>{c}</option>)}
-          </Select></Field>}
-          <Button size="sm" icon="plus" onClick={() => edit(rows.length)}>添加{label}</Button>
-        </div>
-      </div>}
-      list={open => <div className="story-stack story-plan-index">
-        {!visible.length && <p>没有符合条件的资料。</p>}
-        {visible.map(r => <ControlButton key={r.i} aria-current={r.i === row?.i} className="story-index-item"
-          onClick={event => { select(r.i); open(event.currentTarget); }}>
-          <strong>{r.title}{r.locked ? ' · 已保护' : ''}</strong>
-          <span className="story-file-excerpt">{r.text}</span>
-        </ControlButton>)}
-      </div>}
-      detail={row && {
-        key: row.i, title: <span className="story-file-excerpt" title={row.title}>{row.title}</span>,
-        headerActions: <Button size="sm" icon="edit" onClick={() => edit(row.i)}>编辑{label}</Button>,
-        content: <article className="story-stack story-plan-detail">
-          {article?.category && <small>{article.category}</small>}
-          {picture(people ? 'person' : 'lore', row.title)}
-          {person && [['身份与来历', person.identity], ['形象与衣着', person.appearance], ['性格与动机', person.nature],
-            ['现状', person.condition], ['关系', person.bond], ['共同经历', person.evidence]].map(([name, value]) =>
-            value && <section key={name}><h3>{name}</h3><p>{value}</p></section>)}
-          {article && <><p>{article.text}</p><ArticleSource entry={article} sources={sources} /></>}
-        </article>,
-      }} />
-    <Modal open={editing !== undefined} title={(editing === rows.length ? '添加' : '编辑') + label} onClose={cancel}>
-      <div className="ui-modal-content">
-        {editing !== undefined && (people
-          ? <PersonForm initial={world.people[editing] ?? emptyPerson()} cancel={cancel}
-              existing={world.people.filter((_, i) => i !== editing).map(p => p.name)} save={value => {
-                const next = [...world.people]; next[editing] = value; afterSave({ people: next }, editing);
-              }} />
-          : <ArticleForm sources={sources} initial={world.lore[editing] ?? { ...emptyArticle(), category: group }} cancel={cancel}
-              existing={world.lore.filter((_, i) => i !== editing).map(a => a.title)} save={value => {
-                const next = [...world.lore]; next[editing] = value; afterSave({ lore: next }, editing);
-              }} />)}
+  const isAdding = editing === rows.length;
+
+  const editDetail = editing !== undefined ? {
+    key: 'edit-' + editing,
+    title: (isAdding ? '添加' : '编辑') + label,
+    headerActions: <Button size="sm" variant="ghost" onClick={cancel}>取消</Button>,
+    content: <div className="story-stack story-plan-detail">
+      {people
+        ? <PersonForm key={editing} initial={world.people[editing] ?? emptyPerson()} cancel={cancel}
+            existing={world.people.filter((_, i) => i !== editing).map(p => p.name)} save={value => {
+              const next = [...world.people]; next[editing] = value; afterSave({ people: next }, editing);
+            }} />
+        : <ArticleForm key={editing} sources={sources} initial={world.lore[editing] ?? { ...emptyArticle(), category: group }} cancel={cancel}
+            existing={world.lore.filter((_, i) => i !== editing).map(a => a.title)} save={value => {
+              const next = [...world.lore]; next[editing] = value; afterSave({ lore: next }, editing);
+            }} />}
+    </div>,
+  } : undefined;
+
+  const viewDetail = row ? {
+    key: row.i,
+    title: <span className="story-file-excerpt" title={row.title}>{row.title}</span>,
+    headerActions: <Button size="sm" icon="edit" onClick={() => edit(row.i)}>编辑{label}</Button>,
+    content: <article className="story-stack story-plan-detail">
+      {article?.category && <small>{article.category}</small>}
+      {person && [['身份与来历', person.identity], ['形象与衣着', person.appearance], ['性格与动机', person.nature],
+        ['现状', person.condition], ['关系', person.bond], ['共同经历', person.evidence]].map(([name, value]) =>
+        value && <section key={name}><h3>{name}</h3><p>{value}</p></section>)}
+      {article && <><p>{article.text}</p><ArticleSource entry={article} sources={sources} /></>}
+      {picture(people ? 'person' : 'lore', row.title)}
+    </article>,
+  } : undefined;
+
+  return <ListDetailLayout className="story-plan-directory" listTitle={people ? '人物名单' : '世界书'}
+    listTools={<div className="story-plan-filters">
+      <SearchInput label="搜索资料" placeholder={people ? '姓名、身份或经历' : '条目、正文或关键词'} value={filter}
+        onChange={e => { search(e.target.value); cancel(); }}
+        clear={{ label: '清除检索', onClear: () => { search(''); cancel(); } }} />
+      <div className="story-row">
+        {!people && <Field label="分类"><Select truncateLabel value={group} onChange={e => { choose(e.target.value); cancel(); }}>
+          <option value="">全部分类</option>
+          {categories.map(c => <option key={c} value={c}>{c}</option>)}
+        </Select></Field>}
+        <Button size="sm" icon="plus" onClick={() => edit(rows.length)}>添加{label}</Button>
       </div>
-    </Modal>
-  </>;
+    </div>}
+    list={open => <div className="story-stack story-plan-index">
+      {!visible.length && <p>没有符合条件的资料。</p>}
+      {visible.map(r => <ControlButton key={r.i} aria-current={editing === undefined && r.i === row?.i} className="story-index-item"
+        onClick={event => { cancel(); select(r.i); open(event.currentTarget); }}>
+        <strong>{r.title}{r.locked ? ' · 已保护' : ''}</strong>
+        <span className="story-file-excerpt">{r.text}</span>
+      </ControlButton>)}
+    </div>}
+    detail={editDetail ?? viewDetail}
+    emptyDetail={<p className="story-plan-empty">选择左侧条目查看或编辑{label}。</p>} />;
 }

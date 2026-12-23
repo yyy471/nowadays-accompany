@@ -16,11 +16,12 @@ import './library.css';
 import './reader.css';
 
 const preferenceKey = 'nowadays.story.appearance';
-function readPreferences(night: boolean): Appearance {
+type LocalAppearance = Pick<Appearance, 'sound' | 'motion'>;
+function readPreferences(): LocalAppearance {
   try {
     const value = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null');
-    return { sound: value?.sound !== false, motion: value?.motion !== false, night: value?.night ?? night };
-  } catch { return { sound: true, motion: true, night }; }
+    return { sound: value?.sound !== false, motion: value?.motion !== false };
+  } catch { return { sound: true, motion: true }; }
 }
 
 interface PerformanceProps {
@@ -48,7 +49,8 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
   const [library, setLibrary] = useState<LibraryData>();
   const [creation, create] = useState(false);
   const [current, select] = useState<{ story: StoryDetail; fresh: boolean }>();
-  const [prefs, setPrefs] = useState(() => readPreferences(night));
+  const [localPrefs, setLocalPrefs] = useState(readPreferences);
+  const prefs: Appearance = { ...localPrefs, night };
   const [problem, report] = useState('');
   const [busy, wait] = useState(false);
   const reduced = useMotionPolicy().reduced || !prefs.motion;
@@ -66,9 +68,9 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
     return () => window.clearTimeout(timer);
   }, [library, creation, current, refresh]);
   const card = (id: string) => library!.books.find(b => b.id === id)!;
-  function settings({ sound = prefs.sound, motion = prefs.motion, night = prefs.night }: Partial<Appearance>) {
-    const value = { sound, motion, night };
-    setPrefs(value);
+  function settings({ sound = localPrefs.sound, motion = localPrefs.motion }: Partial<Appearance>) {
+    const value = { sound, motion };
+    setLocalPrefs(value);
     try { localStorage.setItem(preferenceKey, JSON.stringify(value)); } catch { /* 本次偏好继续生效。 */ }
   }
   async function open(book: Book) {
@@ -87,7 +89,7 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
     setLibrary(undefined);
     refresh();
   }
-  return <StoryConfiguration.Provider value={configure}><UiThemeScope theme="xiacheng" preset={prefs.night ? 'nightwave' : 'daylight'}
+  return <StoryConfiguration.Provider value={configure}><UiThemeScope theme="xiacheng" preset={night ? 'nightwave' : 'daylight'}
     motion={reduced ? 'reduced' : 'full'} className="story-app">
     <StoryEntrance reduced={reduced} />
     {!library ? <main className="story-stage story-wait" aria-busy={!problem}>

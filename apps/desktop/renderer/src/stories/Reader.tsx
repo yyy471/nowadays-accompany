@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button, ControlButton, Icon, Textarea, useMotionPolicy, type IconName } from '../ui';
+import { Button, ControlButton, DropdownMenu, Icon, Textarea, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
 import { artCover, fallbackArt, imageOf, readingFallback } from './art';
 import { anchor, volumeCaption } from './playback';
 import { Elapsed } from './StorySettings';
@@ -11,9 +11,7 @@ import { StoryPanel } from './StoryPanel';
 import { advance, nextTurn, pageEnd, takeOver, type Book, type Shelf } from './story';
 import { Passage, ReaderPanel, type Panel } from './ReaderPanel';
 
-const resources = [
-  ['人物', 'user'], ['世界书', 'book'], ['脉络', 'branch'], ['卷册', 'books'], ['画册', 'image'],
-] as const;
+const resourcePanels: readonly Panel[] = ['人物', '世界书', '脉络', '卷册'];
 const letters = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
 const sentences = new Intl.Segmenter('zh-CN', { granularity: 'sentence' });
 
@@ -68,6 +66,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const [book, ...others] = shelf.books;
   const patch = (value: Partial<Book>) => change({ books: [{ ...book, ...value }, ...others] });
   const [panel, show] = useState<Panel | null>(null);
+  const [lastResource, setLastResource] = useState<Panel>('人物');
   const [auto, play] = useState(false);
   const [hidden, hide] = useState(false);
   const [writing, write] = useState(false);
@@ -75,12 +74,14 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const [choices, setChoices] = useState<string[]>([]);
   const request = useRef<AbortController | null>(null);
   const [term, chooseTerm] = useState('');
+  const confirm = useConfirm();
   const pending = session?.pending;
   const finished = session?.story.finished;
   const busy = !!pending;
+  const latest = session?.story.turns.at(-1);
+  const undoable = !!session && !busy && !finished && !!latest && latest.sequence > 1 && latest.volume === session.story.volumes.length;
   const [asking, setAsking] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
-  const [tools, pin] = useState(true);
   const input = useRef<HTMLTextAreaElement>(null);
   const novel = useRef<HTMLDivElement>(null);
   const reduced = useMotionPolicy().reduced || !shelf.motion;
@@ -97,10 +98,21 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const compose = !finished && writing;
   const art = opening ? artCover(book, shelf) : imageOf(book, shelf);
   const complete = () => reveal({ key, count: Infinity });
-  const openPanel = useCallback((value: Panel, name = '') => { play(false); chooseTerm(name); show(value); }, []);
+  const openPanel = useCallback((value: Panel, name = '') => {
+    play(false);
+    chooseTerm(name);
+    if (resourcePanels.includes(value)) setLastResource(value);
+    show(value);
+  }, []);
   const lookup = useCallback((name: string) => {
     openPanel(book.terms?.includes(name) && !book.people?.includes(name) ? '世界书' : '人物速览', name);
   }, [openPanel, book.terms, book.people]);
+  async function undoTurn() {
+    if (!session || !undoable) return;
+    if (!await confirm({ title: '撤回最新一轮？', description: '将撤回这一轮的正文、后果和相关绘影，保留手改内容与实际消耗。', tone: 'danger', confirmLabel: '撤回本轮' })) return;
+    try { await session.edit({ kind: 'undo' }); }
+    catch (error) { session.noticeText(errorText(error)); }
+  }
   function dismissIdeas() {
     suggest(false);
     request.current?.abort();
@@ -156,10 +168,6 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }
 
   useEffect(() => {
-    const timer = window.setTimeout(() => pin(false), 2400);
-    return () => window.clearTimeout(timer);
-  }, []);
-  useEffect(() => {
     if (!opening) return;
     const timer = window.setTimeout(begin, 2000);
     return () => window.clearTimeout(timer);
@@ -205,7 +213,6 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         else if (ideas) dismissIdeas();
         else if (writing || event.target === input.current) { write(false); input.current?.blur(); }
         else if (auto) play(false);
-        else pin(!tools);
         return;
       }
       if (opening || hidden || event.target === input.current) return;
@@ -232,6 +239,16 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     </ControlButton>;
   }
 
+  const moreItems: MenuItem[] = [
+    { id: 'gallery', icon: 'image', label: '画册', onSelect: () => openPanel('画册') },
+    { id: 'settings', icon: 'settings', label: '阅读设置', onSelect: () => openPanel('阅读设置') },
+    { id: 'hide', icon: 'expand', label: '隐藏界面', onSelect: () => { play(false); hide(true); } },
+    ...(undoable && session ? [
+      { id: 'rewrite', icon: 'refresh' as const, label: '重新生成本轮', separatorBefore: true, onSelect: () => { play(false); void session.turn('rewrite'); } },
+      { id: 'undo', icon: 'reset' as const, label: '撤回本轮', tone: 'danger' as const, onSelect: () => { void undoTurn(); } },
+    ] : []),
+  ];
+
   return <main className="story-stage story-reader" data-novel={book.novel && !hidden}
     data-hidden={hidden} data-compose={compose} data-busy={busy} data-rest={!!session && !opening && !book.picture} aria-label={book.title}>
     <Backdrop src={art} book={book} key={session && !opening && !book.picture ? 'rest' : session?.story.validFrom} />
@@ -242,17 +259,17 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
       <ControlButton className="story-stage-action" tabIndex={hidden ? 0 : -1} aria-label={hidden ? '显示界面' : '阅读下一页'}
         onClick={() => { play(false); step(); }} />
       {!hidden && <>
-        <header className="story-tools" data-visible={tools || book.novel}>
+        <header className="story-tools">
           {tool('返回选书', 'arrow-left', back, volumeCaption(book.volume, book.scene))}
-          <nav aria-label="故事资料">{resources.map(([name, icon]) => tool(name, icon, () => openPanel(name), name))}</nav>
           <nav aria-label="阅读工具">
-            {tool('历史记录', 'history', () => openPanel('历史记录'))}
+            {tool('资料', 'books', () => openPanel(lastResource), '资料')}
+            {tool('历史', 'history', () => openPanel('历史记录'), '历史')}
             {tool(auto ? '暂停' : '自动播放', auto ? 'stop' : 'play', () => { write(false); play(!auto); }, undefined, auto)}
             {tool(book.novel ? '切到剧场' : '切到小说', book.novel ? 'image' : 'book', () => {
               play(false); complete(); patch({ novel: !book.novel });
             })}
-            {tool('隐藏界面', 'expand', () => { play(false); hide(true); })}
-            {tool('阅读设置', 'settings', () => openPanel('阅读设置'))}
+            <DropdownMenu label="更多" triggerLayout="icon" triggerClassName="story-link"
+              triggerAriaLabel="更多阅读操作" items={moreItems} />
           </nav>
         </header>
         {book.novel ? <div className="story-novel" ref={novel}>
@@ -274,9 +291,6 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         </div>}
         {session && session.story.painting > 0 && <div className="story-painting" role="status"><Icon name="palette" />绘制中</div>}
         <div className="story-controls">
-          {!compose && <small className="story-position">
-            第 {book.index + 1} / {book.end + 1} 段{!last && !auto && '　·　空格翻页'}
-          </small>}
           {!compose && <div className="story-row">
             {finished ? <ControlButton className="story-link" onClick={() => openPanel('卷册')}>已完结 · 卷册</ControlButton>
               : <ControlButton className="story-link" aria-label="接管" title={book.draft ? '接着写未发送的行动' : '接管主角，也可以直接打字'}
@@ -294,6 +308,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
                 }}>继续故事<Icon name="arrow-right" /></ControlButton>
               : !session && <span className="story-end">试阅已读完</span>)}
           </div>}
+          {!compose && <small className="story-position">
+            第 {book.index + 1} / {book.end + 1} 段{!last && !auto && '　·　空格翻页'}
+          </small>}
           <div className="story-compose" data-open={compose}>
             {ideas && session && <div className="story-ideas" aria-live="polite">
               {asking && <Elapsed label="正在想办法" />}

@@ -12,7 +12,7 @@ import { People, WorldBook } from './StoryRecords';
 import { Records, Threads, Volumes } from './StoryArchives';
 import type { Book, Shelf } from './story';
 import type { Reading } from './useReading';
-import type { Panel } from './ReaderPanel';
+import { DrawerTabs, type Panel } from './ReaderPanel';
 
 interface Props {
   panel: Panel;
@@ -28,48 +28,71 @@ interface Props {
   close: () => void;
 }
 
-function Settings({ session, models, shelf, patch, change, close }: Props) {
+function Settings({ session, models, shelf, patch, change, onDirtyChange }: Props & {
+  onDirtyChange: (dirty: boolean) => void;
+}) {
   const { story, book, pending } = session;
   const [options, update] = useState(story.options);
   const [data, upload] = useState('');
   const [problem, report] = useState('');
-  const confirm = useConfirm();
-  const latest = story.turns.at(-1)!;
-  const undoable = !pending && !story.finished && latest.sequence > 1 && latest.volume === story.volumes.length;
+  const [savedNote, setSavedNote] = useState(false);
   const changed = !!data || JSON.stringify(story.options) !== JSON.stringify(options);
-  async function save() {
-    try { await session.edit({ kind: 'settings', options, ...(data && { referenceData: data }) }); close(); }
-    catch (error) { report(errorText(error)); }
+  useEffect(() => {
+    onDirtyChange(changed);
+    return () => onDirtyChange(false);
+  }, [changed, onDirtyChange]);
+  useEffect(() => {
+    if (!changed) update(story.options);
+  }, [story.options]);
+  function editOptions(next: typeof options) {
+    setSavedNote(false);
+    report('');
+    if (next.painter?.endpoint !== options.painter?.endpoint || next.painter?.resourceId !== options.painter?.resourceId || next.painter?.modelName !== options.painter?.modelName) upload('');
+    update(next);
   }
-  async function undo() {
-    if (!await confirm({ title: '撤回最新一轮？', description: '将撤回这一轮的正文、后果和相关绘影，保留手改内容与实际消耗。', tone: 'danger', confirmLabel: '撤回本轮' })) return;
-    try { await session.edit({ kind: 'undo' }); close(); }
-    catch (error) { report(errorText(error)); }
+  function revert() {
+    upload('');
+    update(story.options);
+    report('');
+    setSavedNote(false);
+  }
+  async function save() {
+    try {
+      report('');
+      await session.edit({ kind: 'settings', options, ...(data && { referenceData: data }) });
+      upload('');
+      setSavedNote(true);
+    } catch (error) { report(errorText(error)); }
   }
   return <>
-    <Field label="自动播放间隔" hint="只改变分镜停留时间，到本轮末尾停止。">
-      <Select value={book.speed} onChange={e => patch({ speed: Number(e.target.value) })}>
-        <option value="0.7">慢速</option><option value="1">标准</option><option value="1.5">快速</option>
-      </Select>
-    </Field>
-    <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
-    <Switch label="夜间模式" checked={shelf.night} onCheckedChange={night => change({ night })} />
-    <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
-    <Switch label="翻书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
-    <StoryArtStyle models={models} options={options} change={update} live={{ id: story.id, data, upload }} />
-    <StorySettings models={models} options={options} change={next => {
-      if (next.painter?.endpoint !== options.painter?.endpoint || next.painter?.resourceId !== options.painter?.resourceId || next.painter?.modelName !== options.painter?.modelName) upload('');
-      update(next);
-    }} />
-    {changed && <Button disabled={!!pending || !validOptions(options, models)} busy={session.saving}
-      variant="primary" onClick={save}>保存故事设置</Button>}
-    {problem && <p role="alert">{problem}</p>}
+    <section className="story-settings-group" aria-label="阅读偏好">
+      <div className="story-row"><h3>阅读偏好</h3><small>即时生效</small></div>
+      <Field label="自动播放间隔" hint="只改变分镜停留时间，到本轮末尾停止。">
+        <Select value={book.speed} onChange={e => patch({ speed: Number(e.target.value) })}>
+          <option value="0.7">慢速</option><option value="1">标准</option><option value="1.5">快速</option>
+        </Select>
+      </Field>
+      <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
+      <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
+      <Switch label="翻书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
+    </section>
+    <section className="story-stack story-story-settings" aria-label="本部故事设置">
+      <div className="story-row"><h3>本部故事设置</h3><small>需保存后生效</small></div>
+      <StoryArtStyle models={models} options={options} change={editOptions} live={{ id: story.id, data, upload: value => { setSavedNote(false); upload(value); } }} />
+      <StorySettings expanded models={models} options={options} change={editOptions} />
+      {savedNote && !changed && <small role="status" className="story-saved-note">故事设置已保存</small>}
+      {problem && <p role="alert">{problem}</p>}
+      {changed && <div className="story-save-bar" role="region" aria-label="未保存的故事设置">
+        <small>本部故事设置有未保存的改动</small>
+        <div className="story-row">
+          <Button size="sm" disabled={session.saving} onClick={revert}>还原</Button>
+          <Button size="sm" disabled={!!pending || !validOptions(options, models)} busy={session.saving}
+            variant="primary" onClick={save}>保存故事设置</Button>
+        </div>
+      </div>}
+    </section>
     <Disclosure title="本部用量" description={'绘影 ' + story.costs.images + ' 次'}><Usage story={story} /></Disclosure>
-    {undoable && <div className="story-row">
-      <Button onClick={undo} busy={session.saving}>撤回本轮</Button>
-      <Button icon="refresh" onClick={() => { close(); void session.turn('rewrite'); }}>重新生成本轮</Button>
-    </div>}
-    <p>空格补全或翻页，直接打字接管。Enter 发送，Shift + Enter 换行。Esc 收起输入或唤出工具栏。</p>
+    <p className="story-shortcut-line">空格翻页 · 直接打字接管 · Enter 发送 · Shift+Enter 换行 · Esc 收起</p>
   </>;
 }
 
@@ -130,6 +153,9 @@ function Gallery({ session, shelf, open, models }: Props) {
   const candidate = item ?? exact;
   const painter = story.options.painter;
   const [selected, mark] = useState('');
+  const canSetCover = !!candidate && candidate.volume === story.volumes.length && story.volumes.at(-1)?.cover !== candidate.id;
+  const canSetRef = !!candidate && !!painter && allowsStyleImage(modelOption(models, 'image', painter));
+  const canPaintCover = !item && !exact && !!painter && !story.volumes.at(-1)?.cover;
   return <>
     <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
     {list.length > 0 && <div className="story-film story-strip" ref={strip}>
@@ -141,67 +167,95 @@ function Gallery({ session, shelf, open, models }: Props) {
         卷 {a.volume} · {a.kind === 'cover' ? '封面' : '场景'}
       </ControlButton>)}
     </div>}
-    <div className="story-row story-wrap">
-      {list.length > 0 && <>
+    <div className="story-gallery-footer">
+      {list.length > 0 && <div className="story-gallery-nav">
         <Button size="sm" icon="chev-left" onClick={() => step(-1)}>上一张</Button>
+        <small className="story-gallery-index">{index + 1} / {list.length + 1}</small>
         <Button size="sm" onClick={() => step(1)}>下一张</Button>
-      </>}
-      {candidate && candidate.volume === story.volumes.length && story.volumes.at(-1)?.cover !== candidate.id &&
-        <Button size="sm" disabled={!!session.pending} busy={busy} onClick={() => request(() => session.edit({ kind: 'cover', asset: candidate.id }))}>
-          设为封面</Button>}
-      {candidate && painter && allowsStyleImage(modelOption(models, 'image', painter)) &&
-        <Button size="sm" disabled={!!session.pending || selected === candidate.id} busy={busy} onClick={async () => {
-          if (!await confirm(referenceConsent(models, painter))) return;
-          await request(async () => {
-            await session.edit({ kind: 'settings', options: { ...story.options, artReference: { asset: candidate.id, painter } } });
-            mark(candidate.id);
-          });
-        }}>{selected === candidate.id ? '已设为参考' : '设为画风参考'}</Button>}
-      {!item && !exact && story.options.painter && !story.volumes.at(-1)?.cover &&
-        <Button busy={busy} disabled={!!session.pending || story.painting > 0}
-          onClick={() => request(() => session.paint({ kind: 'cover' }))}>绘制本卷封面</Button>}
-      {!story.options.painter ? <Button icon="settings" onClick={() => open('阅读设置')}>选择绘影服务</Button>
-        : <Button icon="image" variant="primary" busy={busy} disabled={!!session.pending || story.painting > 0}
-          onClick={() => request(async () => {
-            if (item?.kind === 'cover') await session.paint({ kind: 'cover' });
-            else await session.paint(scene ? { kind: 'scene', frame: item.frame, turnId: item.turnId } : { kind: 'scene' });
-            view('');
-          })}>{item?.kind === 'cover' ? '重绘当前卷封面' : scene || exact ? '重绘此画面' : '绘制当前分镜'}</Button>}
+      </div>}
+      <div className="story-gallery-actions">
+        <div className="story-row story-wrap">
+          {canSetCover && <Button size="sm" disabled={!!session.pending} busy={busy}
+            onClick={() => request(() => session.edit({ kind: 'cover', asset: candidate.id }))}>设为封面</Button>}
+          {canSetRef && <Button size="sm" disabled={!!session.pending || selected === candidate.id} busy={busy} onClick={async () => {
+            if (!await confirm(referenceConsent(models, painter))) return;
+            await request(async () => {
+              await session.edit({ kind: 'settings', options: { ...story.options, artReference: { asset: candidate.id, painter } } });
+              mark(candidate.id);
+            });
+          }}>{selected === candidate.id ? '已设为参考' : '设为画风参考'}</Button>}
+          {canPaintCover && <Button size="sm" busy={busy} disabled={!!session.pending || story.painting > 0}
+            onClick={() => request(() => session.paint({ kind: 'cover' }))}>绘制本卷封面</Button>}
+        </div>
+        {!story.options.painter ? <Button icon="settings" variant="primary" onClick={() => open('阅读设置')}>选择绘影服务</Button>
+          : <Button icon="image" variant="primary" busy={busy} disabled={!!session.pending || story.painting > 0}
+            onClick={() => request(async () => {
+              if (item?.kind === 'cover') await session.paint({ kind: 'cover' });
+              else await session.paint(scene ? { kind: 'scene', frame: item.frame, turnId: item.turnId } : { kind: 'scene' });
+              view('');
+            })}>{item?.kind === 'cover' ? '重绘当前卷封面' : scene || exact ? '重绘此画面' : '绘制当前分镜'}</Button>}
+      </div>
     </div>
     {story.painting > 0 && <div className="story-row"><small role="status">后台绘影中 · 共 {story.painting} 张，关闭画册后继续</small>
       <Button size="sm" onClick={() => request(session.stopPainting)}>停止绘影</Button></div>}
     {(problem || story.imageError) && <p role="alert">{problem || story.imageError}</p>}
-    <Usage story={story} />
+    <Disclosure title="查看绘影用量" description={'绘影 ' + story.costs.images + ' 次'} defaultOpen={false}><Usage story={story} /></Disclosure>
   </>;
 }
 
 export function StoryPanel(props: Props) {
   const { panel, term, open, close, session, end, complete } = props;
   const { story, book } = session;
+  const confirm = useConfirm();
   const [wide, expand] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [at, target] = useState<{ number: number; turn?: string }>();
   const history = panel === '历史记录';
   const gallery = panel === '画册';
-  const canExpand = gallery || history;
   const editable = !session.pending && complete && book.index === book.end && end === book.frames[book.index].text.length;
   const world = editable || session.pending ? story.world : story.previousWorld ?? story.world;
   const info = { session, world, editable, term };
-  const read = (number: number, turn?: string) => { target({ number, turn }); open('历史记录'); };
-  const columns = ['人物', '世界书', '卷册'].includes(panel);
-  return <Modal open headerClassName="story-archive-header" title={panel} onClose={close} eyebrow={book.title}
-    backdropClassName={history && !wide ? 'story-drawer' : ''}
-    className={canExpand && wide ? 'story-wide' : columns || gallery ? 'story-records' : ''}
-    headerExtra={canExpand && <Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
-    <div className={gallery ? "ui-modal-content story-stack story-gallery" : "ui-modal-content story-stack"}>
-      {!editable && (columns || panel === '脉络') && <small>显示已读经历。读完本轮后可编辑资料。</small>}
+  const recordPanel = ['人物', '世界书', '卷册', '脉络'].includes(panel);
+  const displayTitle = panel === '人物速览' ? '人物' : panel === '历史记录' ? '历史' : panel === '阅读设置' ? '设置' : panel;
+
+  async function confirmLeaveSettings() {
+    if (panel !== '阅读设置' || !settingsDirty) return true;
+    return confirm({
+      title: '放弃未保存的故事设置？',
+      description: '模型、绘影或画风参考改动尚未保存，离开后将丢失这些修改。',
+      confirmLabel: '放弃并离开',
+      cancelLabel: '继续编辑',
+    });
+  }
+  async function requestSwitch(next: Panel, name?: string) {
+    if (next === panel && !name) return;
+    if (!await confirmLeaveSettings()) return;
+    setSettingsDirty(false);
+    open(next, name);
+  }
+  async function requestClose() {
+    if (!await confirmLeaveSettings()) return;
+    setSettingsDirty(false);
+    close();
+  }
+  const read = (number: number, turn?: string) => { target({ number, turn }); void requestSwitch('历史记录'); };
+
+  return <Modal open headerClassName="story-archive-header" title={displayTitle} onClose={() => { void requestClose(); }} eyebrow={book.title}
+    backdropClassName="story-drawer"
+    className={wide ? 'story-drawer-panel story-wide' : 'story-drawer-panel'}
+    headerExtra={<Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
+    <DrawerTabs active={panel} onSelect={next => { void requestSwitch(next); }} />
+    <div className={gallery ? 'ui-modal-content story-stack story-gallery' : 'ui-modal-content story-stack'}>
+      {!editable && recordPanel && <small>显示已读经历。读完本轮后可编辑资料。</small>}
       {history && <Records session={session} end={end} number={at?.number ?? story.volumes.length} target={at?.turn}
-        lookup={name => open(book.people?.includes(name) ? '人物速览' : '世界书', name)} />}
-      {(panel === '人物' || panel === '人物速览') && <People {...info} quick={panel === '人物速览'} details={name => open('人物', name)} />}
+        lookup={name => { void requestSwitch(book.people?.includes(name) ? '人物速览' : '世界书', name); }} />}
+      {(panel === '人物' || panel === '人物速览') && <People {...info} quick={panel === '人物速览'}
+        details={name => { void requestSwitch('人物', name); }} onOpenSettings={() => { void requestSwitch('阅读设置'); }} />}
       {panel === '世界书' && <WorldBook {...info} />}
       {panel === '脉络' && <Threads {...info} read={read} />}
       {panel === '卷册' && <Volumes {...info} read={read} />}
-      {gallery && <Gallery {...props} />}
-      {panel === '阅读设置' && <Settings {...props} />}
+      {gallery && <Gallery {...props} open={(next, name) => { void requestSwitch(next, name); }} />}
+      {panel === '阅读设置' && <Settings {...props} onDirtyChange={setSettingsDirty} />}
     </div>
   </Modal>;
 }

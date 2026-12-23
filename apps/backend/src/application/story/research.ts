@@ -80,7 +80,12 @@ export async function consult(sources: StorySources, draft: StoryProject, signal
   const found = await sources.search(work, research.search, signal).catch(() => []);
   signal.throwIfAborted();
   const current = found.filter(s => !research.sources.some(old => old.url === s.url)).slice(0, 12 - research.sources.length);
-  return { ...research, sources: [...research.sources, ...current],
-    status: current.length ? "《" + work + "》已读取 " + current.length + " 份网页原文。版本、来源可信度及改写范围仍需核对。"
-      : "《" + work + "》暂未读到可用的新原文。相关设定未核实，可导入文档、补充链接或继续创作。" };
+  const explicit = Boolean(publicTitle(research.work ?? ""));
+  const status = current.length
+    ? "《" + work + "》已读取 " + current.length + " 份网页原文。"
+    : explicit
+      ? "《" + work + "》暂未读到可用的新原文。相关设定未核实，可导入文档、补充链接或继续创作。"
+      : undefined;
+  const { status: _previous, ...rest } = research;
+  return { ...rest, sources: [...research.sources, ...current], ...(status ? { status } : {}) };
 }
