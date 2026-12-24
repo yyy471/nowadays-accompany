@@ -9,7 +9,7 @@ import type {
   RoleCardParsePreview,
 } from '../../types';
 import { MaterialContents } from './MaterialPreview';
-import { Button, Checkbox, Disclosure, EditableCombobox, fileDropProps, Field, Input, Modal, Select } from '../../ui';
+import { Button, Checkbox, Disclosure, EditableCombobox, fileDropProps, Field, Input, Modal, Select, useConfirm } from '../../ui';
 import { textCandidates } from '../model/model-catalog';
 import { StageCardPreview } from './StageCardPreview';
 import { stageImportChoices, stageImportSelection } from './role-stage-append';
@@ -46,7 +46,6 @@ const FORMAT_LABELS: Record<RoleCardParsePreview['detectedFormat'], string> = {
 export function RoleCardImportModal({
   source,
   onPick,
-  onUseMaterials,
   mode,
   existingCard,
   targetName,
@@ -59,6 +58,8 @@ export function RoleCardImportModal({
   onSuccess,
 }: RoleCardImportModalProps) {
   const write = useWrite();
+  const confirm = useConfirm();
+  const mountedRef = useRef(true);
   const parseSeqRef = useRef(0);
   const assistAbortRef = useRef<AbortController | null>(null);
 
@@ -92,8 +93,10 @@ export function RoleCardImportModal({
     else void previewFiles(picked.files);
   });
   useEffect(() => {
+    mountedRef.current = true;
     readSource(source);
     return () => {
+      mountedRef.current = false;
       parseSeqRef.current++;
       assistAbortRef.current?.abort();
     };
@@ -231,6 +234,20 @@ export function RoleCardImportModal({
       setError('请先选择已启用的模型服务与模型 ID。');
       return;
     }
+    const pickedModel = modelResources.find(item => item.resourceId === assistResourceId);
+    const modelLabel = pickedModel ? `${pickedModel.name}（${assistModelName.trim()}）` : assistModelName.trim();
+    const accepted = await confirm(reactions ? {
+      title: '提炼人物反应',
+      description: `将向「${modelLabel}」发送当前各阶段名称与示范对话，用于提炼人物反应标签。原卡正文和阶段条件保持不变；本次操作会调用 1 次模型并可能产生费用。`,
+      confirmLabel: '确认发送并提炼',
+      cancelLabel: '取消',
+    } : {
+      title: '使用 AI 辅助结构化整理',
+      description: `将向「${modelLabel}」发送当前角色卡${selectedFiles.some(file => !file.name.toLowerCase().endsWith('.png')) ? '原文' : '内容'}，用于归类到规范阶段槽位。本次操作会调用 1 次模型并可能产生费用。`,
+      confirmLabel: '确认发送并整理',
+      cancelLabel: '取消',
+    });
+    if (!accepted || !mountedRef.current) return;
     setError('');
     setAssisting(true);
     const controller = new AbortController();
@@ -260,18 +277,19 @@ export function RoleCardImportModal({
           },
         },
       );
+      if (!mountedRef.current || controller.signal.aborted) return;
       setPreAssistSet(prev => prev ?? cardSet);
       setCardSet(result.stageCardSet);
       if ((!displayName.trim() || !displayNameEdited) && result.stageCardSet.name.trim()) {
         setDisplayName(result.stageCardSet.name);
       }
     } catch (reason) {
-      if (!controller.signal.aborted) {
+      if (mountedRef.current && !controller.signal.aborted) {
         setError(errorText(reason));
       }
     } finally {
       if (assistAbortRef.current === controller) assistAbortRef.current = null;
-      setAssisting(false);
+      if (mountedRef.current) setAssisting(false);
     }
   };
 
@@ -281,6 +299,16 @@ export function RoleCardImportModal({
     if (!appending && !displayName.trim()) {
       setError('请填写角色显示名。');
       return;
+    }
+    if (mode === 'reimport') {
+      const accepted = await confirm({
+        title: '替换当前角色卡',
+        description: `确认后，将用当前预览内容替换「${targetName || displayName.trim()}」的现有角色卡，原有设定与阶段结构将被覆盖。`,
+        confirmLabel: '确认替换',
+        cancelLabel: '取消',
+        tone: 'danger',
+      });
+      if (!accepted || !mountedRef.current) return;
     }
     setError('');
     setSubmitting(true);
@@ -349,7 +377,7 @@ export function RoleCardImportModal({
       title={title}
       description={appending && targetName ? `为「${targetName}」添加阶段` : undefined}
       className="role-transfer-modal role-transfer-import role-card-import-modal"
-      closeDisabled={busy}
+      closeDisabled={submitting}
       onClose={onClose}
     >
       <div className="role-transfer-body" data-autofocus tabIndex={-1} {...fileDropProps(files => void drop(files), busy)}>
@@ -359,11 +387,6 @@ export function RoleCardImportModal({
               {sourcePath ? sourcePath.split(/[\\/]/).filter(Boolean).at(-1) : selectedFiles.length > 1
                 ? `已选 ${selectedFiles.length} 个文件` : selectedFiles[0]?.name}
             </strong>
-            {preview && onUseMaterials && source.path && selectedFiles.length === 1 && !preAssistSet && !displayNameEdited &&
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
-                try { onUseMaterials(source.path!); }
-                catch (reason) { setError(errorText(reason)); }
-              }}>选择导入目标</Button>}
             <RoleSourceButton label="更换来源" disabled={busy} onPick={onPick} onError={setError}/>
           </div>
           {sourceCards.length > 1 && (
@@ -543,6 +566,11 @@ export function RoleCardImportModal({
                     size="sm" disabled={busy || !assistResourceId || !assistModelName.trim()}
                     onClick={() => void runAssistNormalize(true)}
                   >只提炼人物反应</Button>}
+                  {assisting && (
+                    <Button size="sm" variant="ghost" onClick={() => assistAbortRef.current?.abort()}>
+                      停止整理
+                    </Button>
+                  )}
                   {preAssistSet && (
                     <Button
                       size="sm"
@@ -603,9 +631,10 @@ export function RoleCardImportModal({
         hint={parsing ? '正在解析角色卡结构…' : appending ? '只追加选中的阶段，原剧情进度保留。'
           : mode === 'reimport' ? '确认后将替换当前角色的整张卡。' : '确认后将创建新角色。'}/>
       <footer className="ui-dialog-actions">
-        <Button size="sm" variant="ghost" disabled={submitting} onClick={onClose}>取消</Button>
+        {assisting
+          ? <Button variant="ghost" onClick={() => assistAbortRef.current?.abort()}>停止整理</Button>
+          : <Button variant="ghost" disabled={submitting} onClick={onClose}>取消</Button>}
         <Button
-          size="sm"
           variant="primary"
           busy={submitting}
           disabled={busy || !preview || !cardSet || (appending && (!selectedStageIds.length || !!stageSelection?.messages.length))}

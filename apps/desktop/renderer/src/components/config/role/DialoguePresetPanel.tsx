@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { WritingPicker } from '../../../writing/WritingPicker';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
 import {
@@ -37,6 +36,7 @@ import { FORM_INVALID_HINT, MediaGroup, MediaStateRow, RoleSaveActions } from '.
 import { RoleModuleImportModal, useMaterialImportSource } from '../RoleModuleImportModal';
 import { Sheet } from '../sheet/Sheet';
 import { useSheet } from '../sheet/sheet-context';
+import { WritingPicker } from '../../../writing/WritingPicker';
 import {
   buildSaveRolePresetPayload,
   countRolePresetChanges,
@@ -77,14 +77,14 @@ type InspectTarget =
 const ITEM_KIND_LABEL: Record<DialoguePresetItemKind, string> = {
   prompt: '普通提示词',
   recency: '临场提醒',
-  custom_scene: '自定义场景字段',
-  tag_capture: '起止标签抓取',
+  custom_scene: '自定义场景记录',
+  tag_capture: '隐藏标签抓取',
 };
 
 const CUSTOM_VALUE_KIND_LABEL: Record<'text' | 'kv' | 'list', string> = {
-  text: '文本（text）',
-  kv: '键值对（kv）',
-  list: '列表（list）',
+  text: '单行/短文本',
+  kv: '键值对',
+  list: '列表清单',
 };
 
 const GUARDRAIL_LABELS: Record<keyof GuardrailRules, string> = {
@@ -94,34 +94,125 @@ const GUARDRAIL_LABELS: Record<keyof GuardrailRules, string> = {
   emotionalDrive: '情绪内驱与推进感',
   attireAndStageBoundary: '着装与阶段边界连续性',
 };
+
 const SAMPLING_NUMBERS = [
-  { key: 'temperature', label: '温度', min: 0, max: 2 },
-  { key: 'topP', label: 'Top P', min: 0, max: 1 },
-  { key: 'frequencyPenalty', label: '频率惩罚', min: -2, max: 2 },
-  { key: 'presencePenalty', label: '存在惩罚', min: -2, max: 2 },
+  { key: 'temperature', label: '温度', hint: '0–2，越高越发散', min: 0, max: 2 },
+  { key: 'topP', label: 'Top P（核采样）', hint: '0–1，限制候选范围', min: 0, max: 1 },
+  { key: 'frequencyPenalty', label: '频率惩罚', hint: '-2–2，抑制重复用词', min: -2, max: 2 },
+  { key: 'presencePenalty', label: '存在惩罚', hint: '-2–2，鼓励引入新话题', min: -2, max: 2 },
 ] as const;
+
+type SamplingNumericKey = (typeof SAMPLING_NUMBERS)[number]['key'];
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
 
 function SamplingFields({ value, disabled, onChange }: {
   value?: DialogueSampling;
   disabled: boolean;
   onChange: (sampling: DialogueSampling | undefined) => void;
 }) {
-  const patch = (key: keyof DialogueSampling, next: string) => {
-    const sampling = { ...value };
-    if (key === 'reasoningEffort') {
-      if (next) sampling.reasoningEffort = next as DialogueSampling['reasoningEffort'];
-      else delete sampling.reasoningEffort;
-    } else if (next) sampling[key] = Number(next);
-    else delete sampling[key];
-    onChange(Object.keys(sampling).length ? sampling : undefined);
+  const [rawInputs, setRawInputs] = useState<Partial<Record<SamplingNumericKey, string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<SamplingNumericKey, string>>>({});
+
+  // 切换模板或外部重置采样参数时清空临时输入文本与报错。
+  useEffect(() => {
+    setRawInputs(prev => {
+      const next: Partial<Record<SamplingNumericKey, string>> = {};
+      for (const field of SAMPLING_NUMBERS) {
+        const external = value?.[field.key];
+        const currentRaw = prev[field.key];
+        if (currentRaw !== undefined && Number(currentRaw) === external) next[field.key] = currentRaw;
+      }
+      return next;
+    });
+    setErrors({});
+  }, [value?.temperature, value?.topP, value?.frequencyPenalty, value?.presencePenalty]);
+
+  const emit = (nextSampling: DialogueSampling) => {
+    onChange(Object.keys(nextSampling).length ? nextSampling : undefined);
   };
+
+  const patchNumber = (field: (typeof SAMPLING_NUMBERS)[number], next: string) => {
+    const trimmed = next.trim();
+    if (!trimmed) {
+      setRawInputs(prev => {
+        const copy = { ...prev };
+        delete copy[field.key];
+        return copy;
+      });
+      setErrors(prev => {
+        const copy = { ...prev };
+        delete copy[field.key];
+        return copy;
+      });
+      const sampling = { ...value };
+      delete sampling[field.key];
+      emit(sampling);
+      return;
+    }
+
+    setRawInputs(prev => ({ ...prev, [field.key]: next }));
+    // 允许输入负号或小数点等中间态，但不写入 NaN。
+    if (trimmed === '-' || trimmed === '.' || trimmed === '-.') {
+      setErrors(prev => ({ ...prev, [field.key]: `请输入 ${field.min} 到 ${field.max} 之间的数字` }));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setErrors(prev => ({ ...prev, [field.key]: '请输入有效数字' }));
+      return;
+    }
+    if (parsed < field.min || parsed > field.max) {
+      setErrors(prev => ({ ...prev, [field.key]: `取值范围需在 ${field.min} 至 ${field.max} 之间` }));
+      return;
+    }
+    setErrors(prev => {
+      const copy = { ...prev };
+      delete copy[field.key];
+      return copy;
+    });
+    emit({ ...value, [field.key]: parsed });
+  };
+
+  const patchReasoning = (next: string) => {
+    const sampling = { ...value };
+    if (next) sampling.reasoningEffort = next as DialogueSampling['reasoningEffort'];
+    else delete sampling.reasoningEffort;
+    emit(sampling);
+  };
+
   return <div className="config-preset-item-subgrid">
-    {SAMPLING_NUMBERS.map(field => <Field key={field.key} label={field.label}>
-      <Input type="number" min={field.min} max={field.max} step="any" placeholder="服务默认"
-        disabled={disabled} value={value?.[field.key] ?? ''} onChange={event => patch(field.key, event.target.value)} />
+    {SAMPLING_NUMBERS.map(field => <Field key={field.key} label={field.label} hint={field.hint} error={errors[field.key]}>
+      <Input
+        type="number"
+        min={field.min}
+        max={field.max}
+        step="any"
+        placeholder="服务默认"
+        disabled={disabled}
+        value={rawInputs[field.key] ?? (value?.[field.key] !== undefined && Number.isFinite(value[field.key]) ? String(value[field.key]) : '')}
+        onChange={event => patchNumber(field, event.target.value)}
+        onBlur={() => {
+          // 失焦时若仍无效则回退到已保存合法值，避免脏文本滞留。
+          if (errors[field.key]) {
+            setRawInputs(prev => {
+              const copy = { ...prev };
+              delete copy[field.key];
+              return copy;
+            });
+            setErrors(prev => {
+              const copy = { ...prev };
+              delete copy[field.key];
+              return copy;
+            });
+          }
+        }}
+      />
     </Field>)}
-    <Field label="推理深度">
-      <Select value={value?.reasoningEffort ?? ''} disabled={disabled} onChange={event => patch('reasoningEffort', event.target.value)}>
+    <Field label="推理深度" hint="部分推理模型支持调整思考强度">
+      <Select value={value?.reasoningEffort ?? ''} disabled={disabled} onChange={event => patchReasoning(event.target.value)}>
         <option value="">沿用服务</option><option value="default">默认</option><option value="off">关闭</option>
         <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
       </Select>
@@ -199,6 +290,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
   const [showTplErrors, setShowTplErrors] = useState(false);
   const [tplTouched, setTplTouched] = useState<Set<string>>(() => new Set());
   const [tplError, setTplError] = useState('');
+  const [openTechItems, setOpenTechItems] = useState<Set<string>>(() => new Set());
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
   const [showItems, setShowItems] = useState(false);
   const itemsHeading = useRef<HTMLHeadingElement>(null);
@@ -211,21 +303,58 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
   const savingRef = useRef(false);
   const rolePath = `/v1/roles/${encodeURIComponent(roleId)}/dialogue-preset`;
 
+  // 角色切换与卸载令牌，避免并发请求写回过期状态。
+  const mountedRef = useRef(true);
+  const roleTokenRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const actionAbortRef = useRef<AbortController | null>(null);
+  const lastRoleRef = useRef(roleId);
+  if (lastRoleRef.current !== roleId) {
+    lastRoleRef.current = roleId;
+    roleTokenRef.current += 1;
+    actionSeqRef.current += 1;
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = null;
+  }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      roleTokenRef.current += 1;
+      actionSeqRef.current += 1;
+      actionAbortRef.current?.abort();
+      actionAbortRef.current = null;
+    };
+  }, []);
+
+  const beginAction = () => {
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
+    const seq = ++actionSeqRef.current;
+    const token = roleTokenRef.current;
+    const isStale = () => !mountedRef.current || roleTokenRef.current !== token || actionSeqRef.current !== seq || controller.signal.aborted;
+    return { controller, isStale };
+  };
+
   const loadAll = useCallback(async (signal?: AbortSignal) => {
+    const token = roleTokenRef.current;
     setReadError('');
     try {
       const [roleCfg, catalog] = await Promise.all([
         api<RoleDialoguePresetView>(rolePath, signal ? { signal } : undefined),
         api<DialoguePresetsListResponse>('/v1/dialogue-presets', signal ? { signal } : undefined),
       ]);
-      if (signal?.aborted || (signal && preserveDraft.current)) return;
+      if (!mountedRef.current || roleTokenRef.current !== token || signal?.aborted || (signal && preserveDraft.current)) return;
       setSaved(roleCfg);
       setDraft(createRolePresetDraft(roleCfg));
       setTemplates(catalog.items);
       setConflict(false);
       setWriteError('');
     } catch (error) {
-      if (!signal?.aborted) setReadError(errorText(error));
+      if (mountedRef.current && roleTokenRef.current === token && !signal?.aborted && !isAbortError(error)) {
+        setReadError(errorText(error));
+      }
     }
   }, [rolePath]);
 
@@ -302,51 +431,69 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     setWriteError('');
     setNotice('');
     if (nextId === roleDraft.presetId) { setPreview(null); setShowItems(true); return; }
+    const { controller, isStale } = beginAction();
     setBusy(true);
     try {
       const tpl = nextId === SYSTEM_DIALOGUE_PRESET_ID ? null
         : nextId === saved?.presetId ? saved.presetSnapshot
-        : await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(nextId)}`);
-      setPreview({ ...roleDraft, presetId: nextId, presetName: tpl?.name ?? '系统原生预设',
-        presetSnapshot: tpl, applyTemplateDefaults: false });
+        : await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(nextId)}`, { signal: controller.signal });
+      if (isStale()) return;
+      setPreview({
+        ...roleDraft,
+        presetId: nextId,
+        presetName: tpl?.name ?? '系统原生预设',
+        presetSnapshot: tpl,
+        applyTemplateDefaults: false,
+      });
       setShowItems(true);
     } catch (error) {
-      setWriteError(sceneStateErrorText(error));
+      if (!isStale() && !isAbortError(error)) setWriteError(sceneStateErrorText(error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        actionAbortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
   const openEditTemplate = async () => {
     if (!draft || draft.presetId === SYSTEM_DIALOGUE_PRESET_ID || busy) return;
+    const { controller, isStale } = beginAction();
     setBusy(true);
     setTplError('');
     setShowTplErrors(false);
     setTplTouched(new Set());
     try {
-      const tpl = await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(draft.presetId)}`);
+      const tpl = await api<ImportedDialoguePreset>(`/v1/dialogue-presets/${encodeURIComponent(draft.presetId)}`, { signal: controller.signal });
+      if (isStale()) return;
       startEditor(createTemplateEditorDraft(tpl));
-    } catch {
+    } catch (error) {
+      if (isStale() || isAbortError(error)) return;
       if (draft.presetSnapshot) {
         startEditor(createTemplateEditorDraft(draft.presetSnapshot));
       } else {
         setWriteError('原全局预设模板已删除；可先「复制模板」后再编辑。');
       }
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        actionAbortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
   const duplicateCurrentTemplate = async () => {
     if (!draft || busy) return;
+    const { controller, isStale } = beginAction();
     setBusy(true);
     setWriteError('');
     setNotice('');
     try {
       const copy = await api<ImportedDialoguePreset>(
         `/v1/dialogue-presets/${encodeURIComponent(draft.presetId)}/duplicate`,
-        { method: 'POST' },
+        { method: 'POST', signal: controller.signal },
       );
+      if (isStale()) return;
       setTemplates(prev => [{
         id: copy.id,
         name: copy.name,
@@ -361,26 +508,32 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       setPreview({ ...draft, presetId: copy.id, presetName: copy.name, presetSnapshot: copy, applyTemplateDefaults: false });
       setNotice(`已复制为「${copy.name}」。`);
     } catch (error) {
-      setWriteError(sceneStateErrorText(error));
+      if (!isStale() && !isAbortError(error)) setWriteError(sceneStateErrorText(error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        actionAbortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
   const deleteSelectedTemplate = async () => {
     if (!draft || draft.presetId === SYSTEM_DIALOGUE_PRESET_ID || busy) return;
+    const token = roleTokenRef.current;
+    const deletedId = draft.presetId;
     const ok = await confirm({
       title: '删除全局预设模板',
       description: `确认删除模板「${draft.presetName}」吗？已保存了副本的其他角色不会受影响。`,
       confirmLabel: '删除模板',
       tone: 'danger',
     });
-    if (!ok) return;
+    if (!ok || !mountedRef.current || roleTokenRef.current !== token) return;
+    const { controller, isStale } = beginAction();
     setBusy(true);
     setWriteError('');
     try {
-      const deletedId = draft.presetId;
-      await api(`/v1/dialogue-presets/${encodeURIComponent(deletedId)}`, { method: 'DELETE' });
+      await api(`/v1/dialogue-presets/${encodeURIComponent(deletedId)}`, { method: 'DELETE', signal: controller.signal });
+      if (isStale()) return;
       setTemplates(prev => prev.filter(item => item.id !== deletedId));
       if (saved?.presetId === deletedId) {
         setSaved(prev => prev ? { ...prev, latestTemplateDeleted: true, templateUpdateAvailable: false } : prev);
@@ -400,9 +553,12 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       } : prev);
       setNotice('已删除全局预设模板，当前角色已切换回系统原生预设草稿。');
     } catch (error) {
-      setWriteError(sceneStateErrorText(error));
+      if (!isStale() && !isAbortError(error)) setWriteError(sceneStateErrorText(error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        actionAbortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -411,23 +567,36 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     setTplError('');
     if (tplIssues.length > 0) {
       setShowTplErrors(true);
+      setOpenTechItems(prev => {
+        const next = new Set(prev);
+        for (const issue of tplIssues) {
+          if (issue.field.endsWith(':customKey') || issue.field.endsWith(':captureOpen') || issue.field.endsWith(':captureClose')) {
+            const parts = issue.field.split(':');
+            if (parts[1]) next.add(parts[1]);
+          }
+        }
+        return next;
+      });
       requestAnimationFrame(() => {
         document.querySelector<HTMLElement>('.config-preset-template-form [aria-invalid="true"]')?.focus();
       });
       return;
     }
+    const { controller, isStale } = beginAction();
     setBusy(true);
     try {
       const body = templateDraftToInput(templateEditor);
       const savedTpl = templateEditor.editingId
         ? await api<ImportedDialoguePreset>(
             `/v1/dialogue-presets/${encodeURIComponent(templateEditor.editingId)}`,
-            { method: 'PATCH', body },
+            { method: 'PATCH', body, signal: controller.signal },
           )
         : await api<ImportedDialoguePreset>('/v1/dialogue-presets', {
             method: 'POST',
             body,
+            signal: controller.signal,
           });
+      if (isStale()) return;
       setTemplates(prev => [
         {
           id: savedTpl.id,
@@ -462,14 +631,18 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       setShowTplErrors(false);
       setTplTouched(new Set());
     } catch (error) {
-      setTplError(sceneStateErrorText(error));
+      if (!isStale() && !isAbortError(error)) setTplError(sceneStateErrorText(error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        actionAbortRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
   const syncRolePreset = async () => {
     if (!saved || busy || savingRef.current) return;
+    const token = roleTokenRef.current;
     setBusy(true);
     setWriteError('');
     setNotice('');
@@ -482,21 +655,24 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
         '同步对话预设模板',
         false,
       );
+      if (!mountedRef.current || roleTokenRef.current !== token) return;
       setSaved(updated);
       setDraft(createRolePresetDraft(updated));
       setNotice('已同步全局模板的最新内容到本角色副本。');
     } catch (error) {
+      if (!mountedRef.current || roleTokenRef.current !== token) return;
       if (error instanceof ApiError && error.code === 'ROLE_DIALOGUE_PRESET_VERSION_CONFLICT') {
         setConflict(true);
       }
       setWriteError(sceneStateErrorText(error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && roleTokenRef.current === token) setBusy(false);
     }
   };
 
   const saveRolePreset = async () => {
     if (!saved || !roleDraft || !dirtyCount || conflict || savingRef.current) return;
+    const token = roleTokenRef.current;
     savingRef.current = true;
     setBusy(true);
     setWriteError('');
@@ -507,20 +683,21 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
           return await api<RoleDialoguePresetView>(rolePath, { method: 'PUT', body: payload });
         } catch (error) {
           if (error instanceof ApiError && error.code === 'ROLE_DIALOGUE_PRESET_VERSION_CONFLICT') {
-            setConflict(true);
+            if (mountedRef.current && roleTokenRef.current === token) setConflict(true);
           }
           throw error;
         }
       }, '保存角色对话预设', false);
+      if (!mountedRef.current || roleTokenRef.current !== token) return;
       setSaved(updated);
       setDraft(createRolePresetDraft(updated));
       setNotice('已保存对话预设');
       announceLive('已保存对话预设');
     } catch (error) {
-      setWriteError(sceneStateErrorText(error));
+      if (mountedRef.current && roleTokenRef.current === token) setWriteError(sceneStateErrorText(error));
     } finally {
       savingRef.current = false;
-      setBusy(false);
+      if (mountedRef.current && roleTokenRef.current === token) setBusy(false);
     }
   };
 
@@ -574,6 +751,23 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     } : prev);
   };
 
+  const removeTemplateItem = async (item: TemplateItemDraft, index: number) => {
+    if (!templateEditor || busy || templateEditor.items.length <= 1) return;
+    const token = roleTokenRef.current;
+    const ok = await confirm({
+      title: '删除预设条目',
+      description: `确认删除「${item.title.trim() || `条目 ${index + 1}`}」吗？`,
+      confirmLabel: '删除条目',
+      cancelLabel: '保留',
+      tone: 'danger',
+    });
+    if (!ok || !mountedRef.current || roleTokenRef.current !== token) return;
+    setTemplateEditor(prev => prev ? {
+      ...prev,
+      items: prev.items.filter(entry => entry.id !== item.id),
+    } : prev);
+  };
+
   const moveTemplateItem = (index: number, delta: -1 | 1) => {
     setTemplateEditor(prev => {
       if (!prev) return prev;
@@ -590,40 +784,69 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     if (!inspectTarget) return null;
     if (inspectTarget.kind === 'story_mode' || inspectTarget.kind === 'story_continue') {
       const { promptText, autoContinuePromptText } = systemDetails.storyMode;
-      return <pre className="config-preset-detail-pre">{inspectTarget.kind === 'story_mode' ? promptText : autoContinuePromptText}</pre>;
+      return <div className="config-preset-detail">
+        <p>{inspectTarget.kind === 'story_mode'
+          ? '以小说式自然段落推进剧情，自动区隔旁白与对白，可与任意预设叠加使用。'
+          : '在故事模式下，不输入内容直接发送时会接着上一幕继续书写。'}</p>
+        <Disclosure title="查看技术细节">
+          <pre className="config-preset-detail-pre">{inspectTarget.kind === 'story_mode' ? promptText : autoContinuePromptText}</pre>
+        </Disclosure>
+      </div>;
     }
     if (inspectTarget.kind === 'guardrails') {
-      return <pre className="config-preset-detail-pre">{systemDetails.guardrails.intro}</pre>;
+      return <div className="config-preset-detail">
+        <p>控制空间连续、信息差、表达鲜活度、情绪推进与着装边界等一致性守则。</p>
+        <Disclosure title="查看技术细节">
+          <pre className="config-preset-detail-pre">{systemDetails.guardrails.intro}</pre>
+        </Disclosure>
+      </div>;
     }
     if (inspectTarget.kind === 'guardrail') {
       const index = Object.keys(GUARDRAIL_LABELS).indexOf(inspectTarget.key);
-      return <pre className="config-preset-detail-pre">{systemDetails.guardrails.rules[index]}</pre>;
+      return <div className="config-preset-detail">
+        <p>{systemDetails.guardrails.rules[index]}</p>
+      </div>;
     }
     if (inspectTarget.kind === 'builtin_group') {
       const detail = systemDetails.builtinGroups[inspectTarget.key];
       return <div className="config-preset-detail">
         <p>{detail.summary}</p>
-        <ul className="config-preset-detail-list">
-          {detail.fields.map(fieldText => <li key={fieldText}>{fieldText}</li>)}
-        </ul>
-        {detail.promptSample && <pre className="config-preset-detail-pre" data-code="true">{formatJsonSample(detail.promptSample)}</pre>}
+        {(detail.fields.length > 0 || detail.promptSample) && (
+          <Disclosure title="查看技术细节">
+            <div className="config-preset-detail">
+              {detail.fields.length > 0 && (
+                <ul className="config-preset-detail-list">
+                  {detail.fields.map(fieldText => <li key={fieldText}>{fieldText}</li>)}
+                </ul>
+              )}
+              {detail.promptSample && (
+                <pre className="config-preset-detail-pre" data-code="true">{formatJsonSample(detail.promptSample)}</pre>
+              )}
+            </div>
+          </Disclosure>
+        )}
       </div>;
     }
     if (inspectTarget.kind !== 'preset_item') return null;
     const { item } = inspectTarget;
     return <div className="config-preset-detail">
+      <p>{ITEM_KIND_LABEL[item.kind]}{item.customSchema?.description ? ` · ${item.customSchema.description}` : ''}</p>
       <pre className="config-preset-detail-pre">{item.text}</pre>
-      {(item.customSchema || item.captureTags) && <dl className="config-preset-detail-kv">
-        {item.customSchema && <>
-          <div><dt>字段键名</dt><dd><code>{item.customSchema.key}</code></dd></div>
-          <div><dt>值格式</dt><dd>{CUSTOM_VALUE_KIND_LABEL[item.customSchema.valueKind]}</dd></div>
-          {item.customSchema.description && <div><dt>字段说明</dt><dd>{item.customSchema.description}</dd></div>}
-        </>}
-        {item.captureTags && <>
-          <div><dt>起始标签</dt><dd><code>{item.captureTags.open}</code></dd></div>
-          <div><dt>结束标签</dt><dd><code>{item.captureTags.close}</code></dd></div>
-        </>}
-      </dl>}
+      {(item.customSchema || item.captureTags) && (
+        <Disclosure title="查看技术细节">
+          <dl className="config-preset-detail-kv">
+            {item.customSchema && <>
+              <div><dt>字段键名</dt><dd><code>{item.customSchema.key}</code></dd></div>
+              <div><dt>值格式</dt><dd>{CUSTOM_VALUE_KIND_LABEL[item.customSchema.valueKind]}</dd></div>
+              {item.customSchema.description && <div><dt>字段说明</dt><dd>{item.customSchema.description}</dd></div>}
+            </>}
+            {item.captureTags && <>
+              <div><dt>起始标签</dt><dd><code>{item.captureTags.open}</code></dd></div>
+              <div><dt>结束标签</dt><dd><code>{item.captureTags.close}</code></dd></div>
+            </>}
+          </dl>
+        </Disclosure>
+      )}
     </div>;
   };
 
@@ -649,11 +872,10 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       <div className="config-sheet-spacer" role={tplError ? 'alert' : undefined}>
         {tplError || (showTplErrors && tplIssues.length > 0 ? FORM_INVALID_HINT : '')}
       </div>
-      <Button size="sm" disabled={busy} onClick={exitEditor}>返回预设</Button>
-      <ControlButton className="config-save-btn" data-on="true" busy={busy} disabled={busy} onClick={() => void saveTemplateForm()}>
-        {busy && <span className="spinner" aria-hidden="true" />}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void exitEditor()}>返回预设</Button>
+      <Button size="sm" variant="primary" busy={busy} disabled={busy} onClick={() => void saveTemplateForm()}>
         {templateEditor.editingId ? '保存模板' : '创建预设'}
-      </ControlButton>
+      </Button>
     </div>
   ) : (
     <RoleSaveActions count={dirtyCount} pause={false} busy={busy} invalid={conflict} error={writeError}
@@ -671,6 +893,20 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       target?.focus();
     });
   };
+
+  const hasTemplateDefaultsErrors = Boolean(
+    showTplErrors && templateEditor && tplIssues.length > 0 && tplIssues.some(issue => issue.field === 'name'),
+  );
+  const templateDefaultsConfigured = Boolean(
+    templateEditor && (
+      templateEditor.defaultDialogueMode !== undefined
+      || templateEditor.defaultGuardrailsEnabled !== undefined
+      || templateEditor.defaultStoryAutoContinue !== undefined
+      || templateEditor.defaultBuiltinGroups !== undefined
+      || templateEditor.defaultSampling !== undefined
+    ),
+  );
+  const targetRoleLabel = roleName || '此角色';
 
   return <div className="config-preset-page" {...fileDropProps(chooseSource, busy || dirtyCount > 0)}>
     <header className="config-sec-head">
@@ -690,68 +926,86 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     {notice && <p className="config-sheet-note" role={notice === '已保存对话预设' ? undefined : 'status'}>{notice}</p>}
     {(readError || (writeError && !dirtyCount)) && <p className="config-sheet-note" role="alert">{readError || writeError}</p>}
     {templateEditor ? (
-        <form className="config-preset-template-form" noValidate onSubmit={event => { event.preventDefault(); void saveTemplateForm(); }}>
-          <MediaGroup title="模板基本信息">
-            <Field label="模板名称" error={tplFieldError('name')}>
-              <Input
-                value={templateEditor.name}
-                maxLength={160}
-                disabled={busy}
-                onBlur={() => setTplTouched(prev => new Set(prev).add('name'))}
-                onChange={event => setTemplateEditor(prev => prev ? { ...prev, name: event.target.value } : prev)}
-              />
-            </Field>
-            <Field label="模板说明">
-              <Input
-                value={templateEditor.description}
-                maxLength={600}
-                disabled={busy}
-                placeholder="可选，记录此套预设适用题材"
-                onChange={event => setTemplateEditor(prev => prev ? { ...prev, description: event.target.value } : prev)}
-              />
-            </Field>
-          </MediaGroup>
-          <MediaGroup title="模板默认值">
-            <div className="config-preset-item-subgrid">
-              <Field label="对话模式"><Select disabled={busy} value={templateEditor.defaultDialogueMode ?? ''}
-                onChange={event => setTemplateEditor(previous => previous ? { ...previous,
-                  defaultDialogueMode: (event.target.value || undefined) as TemplateEditorDraft['defaultDialogueMode'],
-                } : previous)}>
-                <option value="">沿用角色</option><option value="chat">对话</option><option value="story">故事</option>
-              </Select></Field>
-              {([
-                ['defaultGuardrailsEnabled', '防穿帮与防复读约束'],
-                ['defaultStoryAutoContinue', '空输入推进故事'],
-              ] as const).map(([key, label]) => <Field label={label} key={key}><Select disabled={busy}
-                  value={templateEditor[key] === undefined ? '' : String(templateEditor[key])}
-                  onChange={event => setTemplateEditor(previous => previous ? { ...previous,
-                    [key]: event.target.value === '' ? undefined : event.target.value === 'true',
-                  } : previous)}>
-                  <option value="">沿用角色</option><option value="true">开启</option><option value="false">关闭</option>
-                </Select></Field>)}
-              {BUILTIN_SCENE_GROUP_KEYS.map(key => {
-                const group = templateEditor.defaultBuiltinGroups?.[key];
-                return <Field label={BUILTIN_SCENE_GROUP_LABELS[key]} key={key}><Select disabled={busy}
-                  value={group ? String(group.enabled) : ''} onChange={event => {
-                    const next = event.target.value;
-                    setTemplateEditor(previous => {
-                      if (!previous) return previous;
-                      const groups = { ...previous.defaultBuiltinGroups };
-                      if (next === '') delete groups[key];
-                      else groups[key] = { enabled: next === 'true', showInDialogue: next === 'true' };
-                      return { ...previous, defaultBuiltinGroups: Object.keys(groups).length ? groups : undefined };
-                    });
-                  }}>
-                  <option value="">沿用角色</option><option value="true">开启</option><option value="false">关闭</option>
-                </Select></Field>;
-              })}
-            </div>
-            <SamplingFields value={templateEditor.defaultSampling} disabled={busy}
-              onChange={defaultSampling => setTemplateEditor(previous => previous ? { ...previous, defaultSampling } : previous)} />
-          </MediaGroup>
-          <MediaGroup title="模板条目">
-            <div className="config-preset-items-editor">
-              {templateEditor.items.map((item, index) => (
+      <form className="config-preset-template-form" noValidate onSubmit={event => { event.preventDefault(); void saveTemplateForm(); }}>
+        <div className="config-actions config-material-header config-preset-editor-bar">
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void exitEditor()}>
+            <Icon name="chev-left" size={14} /> 返回预设
+          </Button>
+          <h3>{templateEditor.editingId ? '编辑全局模板' : '新建全局模板'}</h3>
+        </div>
+        <MediaGroup title="模板基本信息">
+          <Field label="模板名称" error={tplFieldError('name')}>
+            <Input
+              value={templateEditor.name}
+              maxLength={160}
+              disabled={busy}
+              onBlur={() => setTplTouched(prev => new Set(prev).add('name'))}
+              onChange={event => setTemplateEditor(prev => prev ? { ...prev, name: event.target.value } : prev)}
+            />
+          </Field>
+          <Field label="模板说明">
+            <Input
+              value={templateEditor.description}
+              maxLength={600}
+              disabled={busy}
+              placeholder="可选，记录此套预设适用题材"
+              onChange={event => setTemplateEditor(prev => prev ? { ...prev, description: event.target.value } : prev)}
+            />
+          </Field>
+        </MediaGroup>
+        <Disclosure title="高级：模板默认值（可选）" defaultOpen={templateDefaultsConfigured && !hasTemplateDefaultsErrors}>
+          <div className="config-preset-item-subgrid">
+            <Field label="对话模式"><Select disabled={busy} value={templateEditor.defaultDialogueMode ?? ''}
+              onChange={event => setTemplateEditor(previous => previous ? { ...previous,
+                defaultDialogueMode: (event.target.value || undefined) as TemplateEditorDraft['defaultDialogueMode'],
+              } : previous)}>
+              <option value="">沿用角色</option><option value="chat">对话</option><option value="story">故事</option>
+            </Select></Field>
+            {([
+              ['defaultGuardrailsEnabled', '一致性守则'],
+              ['defaultStoryAutoContinue', '空输入推进故事'],
+            ] as const).map(([key, label]) => <Field label={label} key={key}><Select disabled={busy}
+              value={templateEditor[key] === undefined ? '' : String(templateEditor[key])}
+              onChange={event => setTemplateEditor(previous => previous ? { ...previous,
+                [key]: event.target.value === '' ? undefined : event.target.value === 'true',
+              } : previous)}>
+              <option value="">沿用角色</option><option value="true">开启</option><option value="false">关闭</option>
+            </Select></Field>)}
+            {BUILTIN_SCENE_GROUP_KEYS.map(key => {
+              const group = templateEditor.defaultBuiltinGroups?.[key];
+              return <Field label={BUILTIN_SCENE_GROUP_LABELS[key]} key={key}><Select disabled={busy}
+                value={group ? String(group.enabled) : ''} onChange={event => {
+                  const next = event.target.value;
+                  setTemplateEditor(previous => {
+                    if (!previous) return previous;
+                    const groups = { ...previous.defaultBuiltinGroups };
+                    if (next === '') delete groups[key];
+                    else groups[key] = { enabled: next === 'true', showInDialogue: next === 'true' };
+                    return { ...previous, defaultBuiltinGroups: Object.keys(groups).length ? groups : undefined };
+                  });
+                }}>
+                <option value="">沿用角色</option><option value="true">开启</option><option value="false">关闭</option>
+              </Select></Field>;
+            })}
+          </div>
+          <SamplingFields value={templateEditor.defaultSampling} disabled={busy}
+            onChange={defaultSampling => setTemplateEditor(previous => previous ? { ...previous, defaultSampling } : previous)} />
+        </Disclosure>
+        <MediaGroup title="模板条目">
+          <div className="config-preset-items-editor">
+            {templateEditor.items.map((item, index) => {
+              const techOpen = openTechItems.has(item.id)
+                || (item.kind === 'custom_scene' && !item.customKey.trim())
+                || (item.kind === 'tag_capture' && (!item.captureOpen.trim() || !item.captureClose.trim()));
+              const setTechOpen = (nextOpen: boolean) => {
+                setOpenTechItems(prev => {
+                  const next = new Set(prev);
+                  if (nextOpen) next.add(item.id);
+                  else next.delete(item.id);
+                  return next;
+                });
+              };
+              return (
                 <fieldset key={item.id} className="config-preset-item-fieldset">
                   <legend>条目 {index + 1} · {ITEM_KIND_LABEL[item.kind]}</legend>
                   <div className="config-preset-item-head">
@@ -778,8 +1032,8 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                       >
                         <option value="prompt">普通提示词</option>
                         <option value="recency">临场提醒</option>
-                        <option value="custom_scene">自定义场景字段（经场景账本回填）</option>
-                        <option value="tag_capture">起止标签抓取（流式隐藏抓取）</option>
+                        <option value="custom_scene">自定义场景记录（高级）</option>
+                        <option value="tag_capture">隐藏标签抓取（高级）</option>
                       </Select>
                     </Field>
                   </div>
@@ -790,59 +1044,63 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                     <option value="scene">现场</option><option value="phone">手机</option><option value="all">全部</option>
                   </Select></Field>}
                   {item.kind === 'custom_scene' && (
-                    <div className="config-preset-item-subgrid">
-                      <Field label="字段键名" hint="英文标识，如 level、hp、inventory" error={tplFieldError(`item:${item.id}:customKey`)}>
-                        <Input
-                          value={item.customKey}
-                          maxLength={80}
-                          disabled={busy}
-                          onBlur={() => setTplTouched(prev => new Set(prev).add(`item:${item.id}:customKey`))}
-                          onChange={event => updateTemplateItem(item.id, { customKey: event.target.value })}
-                        />
-                      </Field>
-                      <Field label="值格式">
-                        <Select
-                          value={item.customValueKind}
-                          disabled={busy}
-                          onChange={event => updateTemplateItem(item.id, { customValueKind: event.target.value as 'text' | 'kv' | 'list' })}
-                        >
-                          <option value="text">单行/短文本（text）</option>
-                          <option value="kv">键值对（kv）</option>
-                          <option value="list">列表清单（list）</option>
-                        </Select>
-                      </Field>
-                      <Field label="字段说明">
-                        <Input
-                          value={item.customDescription}
-                          maxLength={400}
-                          disabled={busy}
-                          placeholder="可选，提示模型如何更新此字段"
-                          onChange={event => updateTemplateItem(item.id, { customDescription: event.target.value })}
-                        />
-                      </Field>
-                    </div>
+                    <Disclosure title="高级：自定义字段配置" open={techOpen} onOpenChange={setTechOpen}>
+                      <div className="config-preset-item-subgrid">
+                        <Field label="字段英文标识" hint="用于记录的内部名称，例如 level、hp、inventory" error={tplFieldError(`item:${item.id}:customKey`)}>
+                          <Input
+                            value={item.customKey}
+                            maxLength={80}
+                            disabled={busy}
+                            onBlur={() => setTplTouched(prev => new Set(prev).add(`item:${item.id}:customKey`))}
+                            onChange={event => updateTemplateItem(item.id, { customKey: event.target.value })}
+                          />
+                        </Field>
+                        <Field label="记录格式">
+                          <Select
+                            value={item.customValueKind}
+                            disabled={busy}
+                            onChange={event => updateTemplateItem(item.id, { customValueKind: event.target.value as 'text' | 'kv' | 'list' })}
+                          >
+                            <option value="text">单行/短文本</option>
+                            <option value="kv">键值对</option>
+                            <option value="list">列表清单</option>
+                          </Select>
+                        </Field>
+                        <Field label="字段说明">
+                          <Input
+                            value={item.customDescription}
+                            maxLength={400}
+                            disabled={busy}
+                            placeholder="可选，提示模型如何更新此字段"
+                            onChange={event => updateTemplateItem(item.id, { customDescription: event.target.value })}
+                          />
+                        </Field>
+                      </div>
+                    </Disclosure>
                   )}
                   {item.kind === 'tag_capture' && (
-                    <div className="config-preset-item-subgrid">
-                      <Field label="起始标签" error={tplFieldError(`item:${item.id}:captureOpen`)}>
-                        <Input
-                          value={item.captureOpen}
-                          maxLength={64}
-                          disabled={busy}
-                          onBlur={() => setTplTouched(prev => new Set(prev).add(`item:${item.id}:captureOpen`))}
-                          onChange={event => updateTemplateItem(item.id, { captureOpen: event.target.value })}
-                        />
-                      </Field>
-                      <Field label="结束标签" error={tplFieldError(`item:${item.id}:captureClose`)}>
-                        <Input
-                          value={item.captureClose}
-                          maxLength={64}
-                          disabled={busy}
-                          onBlur={() => setTplTouched(prev => new Set(prev).add(`item:${item.id}:captureClose`))}
-                          onChange={event => updateTemplateItem(item.id, { captureClose: event.target.value })}
-                        />
-                      </Field>
-                    </div>
+                    <Disclosure title="高级：标签抓取规则" open={techOpen} onOpenChange={setTechOpen}>
+                      <div className="config-preset-item-subgrid">
+                        <Field label="开始标记" hint="如 <thought>" error={tplFieldError(`item:${item.id}:captureOpen`)}>
+                          <Input
+                            value={item.captureOpen}
+                            maxLength={64}
+                            disabled={busy}
+                            onBlur={() => setTplTouched(prev => new Set(prev).add(`item:${item.id}:captureOpen`))}
+                            onChange={event => updateTemplateItem(item.id, { captureOpen: event.target.value })}
+                          />
+                        </Field>
+                        <Field label="结束标记" hint="如 </thought>" error={tplFieldError(`item:${item.id}:captureClose`)}>
+                          <Input
+                            value={item.captureClose}
+                            maxLength={64}
+                            disabled={busy}
+                            onBlur={() => setTplTouched(prev => new Set(prev).add(`item:${item.id}:captureClose`))}
+                            onChange={event => updateTemplateItem(item.id, { captureClose: event.target.value })}
+                          />
+                        </Field>
+                      </div>
+                    </Disclosure>
                   )}
                   <Field label="条目指令 / 提示正文" error={tplFieldError(`item:${item.id}:text`)}>
                     <Textarea
@@ -856,9 +1114,8 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                   </Field>
                   <div className="config-preset-item-controls">
                     <div className="config-preset-editor-switch">
-                      <span>默认启用</span>
                       <Switch
-                        label={`默认启用 ${item.title || `条目 ${index + 1}`}`}
+                        label="默认启用"
                         hideValue
                         checked={item.enabled}
                         disabled={busy}
@@ -868,48 +1125,47 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                     <div className="config-preset-item-order">
                       <Button size="sm" variant="ghost" disabled={busy || index === 0} onClick={() => moveTemplateItem(index, -1)}>上移</Button>
                       <Button size="sm" variant="ghost" disabled={busy || index === templateEditor.items.length - 1} onClick={() => moveTemplateItem(index, 1)}>下移</Button>
-                      <Button size="sm" variant="danger" disabled={busy || templateEditor.items.length <= 1} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: prev.items.filter(entry => entry.id !== item.id) } : prev)}>删除</Button>
+                      <Button size="sm" variant="danger" disabled={busy || templateEditor.items.length <= 1} onClick={() => void removeTemplateItem(item, index)}>删除</Button>
                     </div>
                   </div>
                 </fieldset>
-              ))}
-              <div className="config-actions">
-                <Button size="sm" disabled={busy} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: [...prev.items, createEmptyTemplateItem('prompt')] } : prev)}>
-                  <Icon name="plus" size={14} /> 添加普通提示词
-                </Button>
-                <Button size="sm" disabled={busy} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: [...prev.items, createEmptyTemplateItem('custom_scene')] } : prev)}>
-                  <Icon name="plus" size={14} /> 添加自定义场景字段
-                </Button>
-                <Button size="sm" disabled={busy} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: [...prev.items, createEmptyTemplateItem('tag_capture')] } : prev)}>
-                  <Icon name="plus" size={14} /> 添加标签抓取条目
-                </Button>
-              </div>
+              );
+            })}
+            <div className="config-actions">
+              <Button size="sm" disabled={busy} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: [...prev.items, createEmptyTemplateItem('prompt')] } : prev)}>
+                <Icon name="plus" size={14} /> 添加普通提示词
+              </Button>
+              <Button size="sm" disabled={busy} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: [...prev.items, createEmptyTemplateItem('custom_scene')] } : prev)}>
+                <Icon name="plus" size={14} /> 添加自定义场景记录
+              </Button>
+              <Button size="sm" disabled={busy} onClick={() => setTemplateEditor(prev => prev ? { ...prev, items: [...prev.items, createEmptyTemplateItem('tag_capture')] } : prev)}>
+                <Icon name="plus" size={14} /> 添加隐藏标签抓取
+              </Button>
             </div>
-          </MediaGroup>
-        </form>
+          </div>
+        </MediaGroup>
+      </form>
     ) : !showItems ? (
-      <ul ref={presetList} className="config-material-list" aria-label="预设列表">
-        {availableTemplates.map(template => <li key={template.id}>
-          <ControlButton className="config-material-row-trigger" aria-current={template.id === saved.presetId || undefined} data-preset-id={template.id} disabled={busy}
-            onClick={() => void selectTemplate(template.id)}>
-            <strong>{template.name}</strong>
-            {template.id === saved.presetId && <small>当前使用</small>}
-            {template.id === roleDraft?.presetId && template.id !== saved.presetId && <small>待保存</small>}
-            <Icon name="chev-right" size={16} />
-          </ControlButton>
-        </li>)}
-      </ul>
+      <>
+        <p className="config-sheet-note">选择一套模板查看详情或用于{targetRoleLabel}；角色级配置与全局模板库互相独立。</p>
+        <ul ref={presetList} className="config-material-list" aria-label="预设列表">
+          {availableTemplates.map(template => <li key={template.id}>
+            <ControlButton className="config-material-row-trigger" aria-current={template.id === saved.presetId || undefined} data-preset-id={template.id} disabled={busy}
+              onClick={() => void selectTemplate(template.id)}>
+              <strong>{template.name}</strong>
+              {template.id === saved.presetId && <small>当前使用</small>}
+              {template.id === roleDraft?.presetId && template.id !== saved.presetId && <small>待保存</small>}
+              <Icon name="chev-right" size={16} />
+            </ControlButton>
+          </li>)}
+        </ul>
+      </>
     ) : (
       <div className="config-preset-items">
         <div className="config-actions config-material-header">
           <Button size="sm" variant="ghost" disabled={busy} onClick={goBack}><Icon name="chev-left" size={14} /> 返回预设列表</Button>
           <h3 ref={itemsHeading} tabIndex={-1}>{draft.presetName}</h3>
-          {preview && <Button size="sm" variant="primary" disabled={busy} onClick={() => {
-            setDraft(preview);
-            setPreview(null);
-            setNotice('保存后生效。');
-          }}>用于{roleName || '此角色'}</Button>}
-          <DropdownMenu label="管理模板" items={[
+          <DropdownMenu label="管理全局模板" items={[
             { id: 'copy', label: '复制模板', disabled: busy, onSelect: () => void duplicateCurrentTemplate() },
             ...(isCustomTemplate ? [
               { id: 'edit', label: '编辑模板', disabled: busy, onSelect: () => void openEditTemplate() },
@@ -917,6 +1173,16 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
             ] : []),
           ]} />
         </div>
+        {preview && (
+          <div className="config-preset-preview-banner" role="status">
+            <span>正在预览模板（只读），如需编辑请先点「用于{targetRoleLabel}」。</span>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => {
+              setDraft(preview);
+              setPreview(null);
+              setNotice('已切换草稿，点击底部保存后生效。');
+            }}>用于{targetRoleLabel}</Button>
+          </div>
+        )}
         {saved.migratedFromMixedWindows && <p className="config-sheet-note" role="status">已合并该角色原多个对话窗口的配置，保存后消除本提示。</p>}
         {saved.templateUpdateAvailable && saved.presetId === draft.presetId && (
           <div className="config-preset-sync-banner" role="status">
@@ -931,7 +1197,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
           <Button size="sm" disabled={busy} onClick={applyDefaults}>应用模板默认值</Button>
         </div>}
         <section className="config-material-group">
-          <h4>回复方式</h4>
+          <h4>回复方式与篇幅</h4>
           <PresetToggleRow title={systemDetails.storyMode.title} switchLabel="故事模式"
             checked={draft.dialogueMode === 'story'} disabled={!!preview || busy}
             onInspect={trigger => openInspect(systemDetails.storyMode.title, { kind: 'story_mode' }, trigger)}
@@ -948,9 +1214,23 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
             onInspect={trigger => openInspect('留空发送时续写', { kind: 'story_continue' }, trigger)}
             onToggle={storyAutoContinue => setDraft(prev => prev ? { ...prev, storyAutoContinue } : prev)}
           />
+          <div className="config-preset-item-subgrid config-preset-pacing-row">
+            <Field label="回复篇幅">
+              <Select value={draft.replyPacing ?? 'auto'} disabled={!!preview || busy}
+                onChange={event => {
+                  const replyPacing = event.target.value as ReplyPacing;
+                  setDraft(previous => previous ? { ...previous, replyPacing } : previous);
+                }}>
+                <option value="auto">{draft.writing ? '自动（跟随文风）' : '跟随角色卡'}</option><option value="concise">简短</option>
+                <option value="balanced">适中</option><option value="rich">丰富</option>
+              </Select>
+            </Field>
+          </div>
         </section>
+        <WritingPicker roleId={roleId} value={draft.writing} disabled={!!preview || busy} mode="scene"
+          onChange={writing => setDraft(prev => prev ? { ...prev, writing } : prev)} />
         {draft.presetSnapshot && <section className="config-material-group">
-          <h4>预设条目</h4>
+          <h4>自定义条目开关</h4>
           {draft.presetSnapshot.items.map(item => <PresetToggleRow
             key={item.id}
             title={item.title}
@@ -964,9 +1244,9 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
           />)}
         </section>}
         <Disclosure title="一致性守则">
-          <PresetToggleRow title={systemDetails.guardrails.title} switchLabel={systemDetails.guardrails.title}
+          <PresetToggleRow title="启用一致性守则" switchLabel="启用一致性守则"
             checked={draft.guardrailsEnabled} disabled={!!preview || busy}
-            onInspect={trigger => openInspect(systemDetails.guardrails.title, { kind: 'guardrails' }, trigger)}
+            onInspect={trigger => openInspect('一致性守则', { kind: 'guardrails' }, trigger)}
             onToggle={guardrailsEnabled => setDraft(prev => prev ? { ...prev, guardrailsEnabled } : prev)}
           />
           {(Object.keys(GUARDRAIL_LABELS) as Array<keyof GuardrailRules>).map(key => <PresetToggleRow key={key}
@@ -991,21 +1271,8 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
             })}
           </Disclosure>
         </div>
-        <WritingPicker roleId={roleId} value={draft.writing} disabled={!!preview || busy} mode="scene"
-          onChange={writing => setDraft(prev => prev ? { ...prev, writing } : prev)} />
-        <Disclosure title="回复节奏与模型参数">
-          <div className="config-preset-item-subgrid">
-            <Field label="回复节奏">
-              <Select value={draft.replyPacing ?? 'auto'} disabled={!!preview || busy}
-                onChange={event => {
-                  const replyPacing = event.target.value as ReplyPacing;
-                  setDraft(previous => previous ? { ...previous, replyPacing } : previous);
-                }}>
-                <option value="auto">{draft.writing ? '自动（跟随文风）' : '跟随角色卡'}</option><option value="concise">简短</option>
-                <option value="balanced">适中</option><option value="rich">丰富</option>
-              </Select>
-            </Field>
-          </div>
+        <Disclosure title="高级参数（模型采样）">
+          <p className="config-sheet-note">留空则沿用所选模型服务的默认设置。</p>
           <SamplingFields value={draft.sampling} disabled={!!preview || busy}
             onChange={sampling => setDraft(previous => previous ? { ...previous, sampling, samplingEdited: true } : previous)} />
         </Disclosure>

@@ -104,7 +104,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
     await ev(setValue(control, value));
   };
   const bookOption = label => `[...document.querySelectorAll('${page} select[aria-label="世界书"] option, ${page} .config-worldbook-book-tools select option')].find(el=>el.textContent.trim()===${JSON.stringify(label)})`;
-  const bookSwitch = label => `[...document.querySelectorAll('${page} .config-worldbook-book-row [role=switch]')].find(el=>(el.getAttribute('aria-label')||'').includes(${JSON.stringify(label)}))`;
+  const bookSwitch = () => element(`${page} .config-worldbook-book-row [role=switch][aria-label="启用此书"]`);
   const entryTrigger = label => `[...document.querySelectorAll('${page} .config-worldbook-entry-row button.config-material-row-trigger')].find(el=>el.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
   const save = () => click(element('#config-leaf-actions .config-save-btn'));
   const saved = () => until(() => ev(`!${element('#config-leaf-actions .config-save-btn')}`));
@@ -137,7 +137,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await click(button('继续编辑', '.ui-modal-panel'));
   await until(() => ev(`${modalField('条目标题')}?.value==='海港' && document.querySelector('${modal} img[alt="地点背景图预览"]')?.naturalWidth>0`), 'Esc 后保留条目和图片');
-  await click(button('加入草稿', modal));
+  await click(button('添加条目（待底部保存）', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   await click(button('新增条目', page));
@@ -158,14 +158,14 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await until(() => ev(`document.querySelectorAll('${modal} .visual-record img')[1]?.naturalWidth > 0`), '大图生成本机副本');
   await click(element(`${modal} [aria-label="设为地点条目"]`));
   await fillModal('通用背景类别', 'outdoor');
-  await click(button('加入草稿', modal));
+  await click(button('添加条目（待底部保存）', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
-  // 空标题点击「加入草稿」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
+  // 空标题点击「添加条目（待底部保存）」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
   const booksBeforeInvalidSubmit = (await request(route)).books;
   await click(button('新增条目', page));
   await until(() => ev(`!!document.querySelector('${modal}')`));
-  await click(button('加入草稿', modal));
+  await click(button('添加条目（待底部保存）', modal));
   await until(() => ev(`document.querySelector('${modal}')?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
   await until(() => ev(`document.activeElement === ${modalField('条目标题')}`), 'worldbook-invalid-focus');
   assert.equal(await ev(`${modalField('条目标题')}?.getAttribute('aria-invalid')`), 'true', '条目标题应就地标错');
@@ -175,7 +175,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fillModal('设定正文', '作者笔记');
   await fillModal('角色知情范围', 'author_only');
   await click(element(`${modal} [role="switch"]`));
-  await click(button('加入草稿', modal));
+  await click(button('添加条目（待底部保存）', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   // 列表使用纯滑块，不重复展示「已开启/已关闭」。
@@ -218,7 +218,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
 
   // 筛选搜索、三段式弹窗几何、整本开关与从弹窗内移除条目。
   await openBooks();
-  await click(bookSwitch('海岸记录'));
+  await click(bookSwitch());
   await ev(setValue(element(`${page} .config-worldbook-toolbar input[type=search]`), '暗号'));
   await until(() => ev(`document.querySelectorAll('${page} .config-worldbook-entry-row').length === 1`));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
@@ -250,6 +250,9 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   assert.ok(compactModalBox.headerBottom < compactModalBox.footerBottom && compactModalBox.footerBottom <= compactModalBox.panelBottom + 1, JSON.stringify(compactModalBox));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await click(button('移除条目', modal));
+  const confirmRemoveModal = '.ui-modal-panel:not(.config-worldbook-modal)';
+  await until(() => ev(`!!document.querySelector('${confirmRemoveModal}')`));
+  await click(button('移除条目', confirmRemoveModal));
   await until(() => ev(`!document.querySelector('${modal}')`));
   await save();
   await saved();
@@ -270,6 +273,8 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await openBooks();
   await until(() => ev(`(${sheetField('书名')})?.value==='另一窗口的书名'`));
   await click(button('移除这本书', page));
+  await until(() => ev("!!document.querySelector('.ui-modal-panel')"));
+  await click(button('移除', '.ui-modal-panel'));
   await save();
   await saved();
   assert.deepEqual((await request(route)).books, []);
@@ -444,7 +449,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   const rowTrigger = label => findInPage('.config-preset-row-trigger', 'node.querySelector("strong")?.textContent===' + JSON.stringify(label));
   const menuItem = label => byText('[role=menuitem]', label);
   const menuAction = async label => {
-    await click(button('管理模板', page));
+    await click(button('管理全局模板', page));
     await click(menuItem(label));
   };
   const save = async () => {
@@ -455,6 +460,10 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   const inspect = async (label, text) => {
     const trigger = rowTrigger(label);
     await click(trigger);
+    await until(() => exists(element(details)));
+    if (await ev(`!${element(details)}?.innerText.includes(${JSON.stringify(text)}) && [...document.querySelectorAll('${details} .ui-disclosure-trigger')].some(el => el.textContent.includes('查看技术细节'))`)) {
+      await expandDisclosure('查看技术细节', details);
+    }
     await until(() => ev(element(details) + '?.innerText.includes(' + JSON.stringify(text) + ')'));
     await until(() => ev(`(() => {
       const detail = ${element(details)};
@@ -467,7 +476,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
     await click(element(details + ' [aria-label="关闭"]'));
     await until(() => ev('!' + element(details) + ' && document.activeElement === (' + trigger + ')'));
   };
-  const expandSampling = () => expandDisclosure('回复节奏与模型参数', page);
+  const expandSampling = () => expandDisclosure('高级参数（模型采样）', page);
   const checked = label => ev('(' + switchFor(label) + ')?.getAttribute("aria-checked")');
 
   await enterList();
@@ -477,10 +486,10 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await until(() => ev("document.querySelectorAll('.config-preset-page .config-preset-row').length === 15"));
   await verifyMaterialLayout();
   assert.doesNotMatch(await ev(element(page) + '.innerText'), /已开启|已关闭|瞬移/);
-  await click(button('管理模板', page));
+  await click(button('管理全局模板', page));
   await until(() => exists(menuItem('复制模板')));
   assert.equal(await exists('(' + menuItem('编辑模板') + ') || (' + menuItem('删除模板') + ')'), false);
-  await click(button('管理模板', page));
+  await click(button('管理全局模板', page));
   await inspect('空间与物理连续性', '不得瞬移或凭空换手');
   await inspect('留空发送时续写', '本轮没有新的用户发言');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
@@ -507,7 +516,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   assert.equal(await ev('(' + field('模板名称') + ')?.value'), '地下城测试预设', '返回后可继续编辑模板');
   await fill('条目标题', '人物等级');
   await fill('条目类型', 'custom_scene');
-  await fill('字段键名', 'rpg_level');
+  await expandDisclosure('高级：自定义字段配置', page);
+  await fill('字段英文标识', 'rpg_level');
   await fill('条目指令 / 提示正文', '记录当前角色等级与属性变化。');
   await click(button('创建预设', footer));
   await applyPreview();
@@ -516,7 +526,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
 
   await click(switchFor('故事模式'));
   await click(switchFor('留空发送时续写'));
-  await click(switchFor('防穿帮与防复读约束'));
+  await click(switchFor('启用一致性守则'));
   await tab('世界书');
   await tab('预设');
   assert.equal(await checked('留空发送时续写'), 'true', '页签往返保留预设草稿');
@@ -588,9 +598,9 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   }
   await click(switchFor(ruleLabels[1]));
   await click(switchFor(ruleLabels[3]));
-  await fill('回复节奏', 'rich');
+  await fill('回复篇幅', 'rich');
   await fill('温度', '0.7');
-  await fill('Top P', '0.85');
+  await fill('Top P（核采样）', '0.85');
   await fill('频率惩罚', '0.2');
   await fill('存在惩罚', '-0.1');
   await fill('推理深度', 'high');
@@ -608,7 +618,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
 
   await openPreset('跑团手机分支与采样');
   await expandSampling();
-  for (const [label, value] of [['回复节奏', 'rich'], ['温度', '0.7'], ['推理深度', 'high']]) {
+  for (const [label, value] of [['回复篇幅', 'rich'], ['温度', '0.7'], ['推理深度', 'high']]) {
     assert.equal(await ev('(' + field(label) + ')?.value'), value);
   }
   for (const [index, label] of ruleLabels.entries()) {
@@ -624,8 +634,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await until(async () => (await request(route)).templateVersion > customSaved.templateVersion);
 }
 async function verifyOfficialGuide() {
-  await tab('技能');
-  const trigger = button('官方手册与作品');
+  const guideTrigger = button('官方技能手册');
+  const worksTrigger = button('已发行作品');
   const dialog = '.official-skill-dialog';
   const press = async (key, code) => {
     for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', {
@@ -639,9 +649,10 @@ async function verifyOfficialGuide() {
     await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector("html[data-theme-scene]")'));
     for (const [width, height] of [[1440, 840], [720, 540], [930, 690], [1280, 800]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      await until(() => ev('innerWidth === ' + width + ' && !!' + trigger));
+      await tab('技能');
+      await until(() => ev('innerWidth === ' + width + ' && !!' + guideTrigger));
       console.log('OFFICIAL_SKILL_GUIDE', theme, width);
-      await until(() => ev(`(()=>{const el=${trigger};el?.focus();return !!el && document.activeElement===el})()`));
+      await until(() => ev(`(()=>{const el=${guideTrigger};el?.focus();return !!el && document.activeElement===el})()`));
       await press('Enter', 13);
       const search = element(dialog + ' input');
       await until(() => ev('!!' + search));
@@ -650,7 +661,7 @@ async function verifyOfficialGuide() {
       await until(() => ev(`document.querySelectorAll('.official-skill-topics button').length === 1`));
       await ev(topic + '.focus()');
       await press('Enter', 13);
-      await until(() => ev(`[...document.querySelectorAll('.official-skill-source')].some(node=>node.getClientRects().length && node.textContent.includes('防粉红大象'))`));
+      await until(() => ev(`[...document.querySelectorAll('.official-skill-doc')].some(node=>node.getClientRects().length && node.textContent.includes('防粉红大象'))`));
       const fits = await ev(`[...document.querySelectorAll('.official-skill-dialog, .official-skill-dialog .ui-dialog-actions button')].every(el=>{
         const r=el.getBoundingClientRect();return r.top>=-1 && r.bottom<=innerHeight+1 && r.left>=-1 && r.right<=innerWidth+1;
       })`);
@@ -664,8 +675,14 @@ async function verifyOfficialGuide() {
         await until(() => ev("document.querySelector('.official-skill-message')?.textContent.includes('已导出')"));
         assert.ok(fs.existsSync(path.join(temp, 'nowadays/scripts/materials.mjs')));
       }
+      await press('Escape', 27);
+      await until(() => ev(`!document.querySelector('.official-skill-dialog') && document.activeElement===${guideTrigger}`));
       if (width === 1440 || width === 720) {
-        await click(button('已发行作品', dialog));
+        await tab('角色管理');
+        await until(() => ev('!!' + worksTrigger));
+        await until(() => ev(`(()=>{const el=${worksTrigger};el?.focus();return !!el && document.activeElement===el})()`));
+        await press('Enter', 13);
+        await until(() => ev('!!' + button('林夏 · 第 1 版', dialog)));
         await click(button('林夏 · 第 1 版', dialog));
         const picker = element(dialog + ' .official-skill-work select');
         await until(() => ev('!!' + picker));
@@ -683,9 +700,9 @@ async function verifyOfficialGuide() {
           await until(() => fs.existsSync(path.join(temp, 'bookshop-r1/nowadays-files/card/card.json')));
           await until(() => ev("document.querySelector('.official-skill-message')?.textContent.includes('已导出')"));
         }
+        await press('Escape', 27);
+        await until(() => ev(`!document.querySelector('.official-skill-dialog') && document.activeElement===${worksTrigger}`));
       }
-      await press('Escape', 27);
-      await until(() => ev(`!document.querySelector('.official-skill-dialog') && document.activeElement===${trigger}`));
     }
   }
   await cmd('Emulation.setEmulatedMedia', { features: [] });
