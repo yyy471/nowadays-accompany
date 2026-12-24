@@ -6,6 +6,19 @@ import type { NetworkProxyDraft } from './network-proxy';
 import type { SheetContextValue } from './sheet/sheet-context';
 import type { useWrite } from './write-runner';
 
+// 角色脏分区提示顺序与文案。
+const ROLE_DIRTY_LABELS: Array<[keyof RoleDirty, string]> = [
+  ['profile', '设定'],
+  ['look', '外观'],
+  ['models', '模型'],
+  ['voice', '语音'],
+  ['image', '生图'],
+  ['worldbooks', '世界书'],
+  ['presets', '预设'],
+  ['ext', '工具与技能'],
+  ['quota', '自主额度'],
+];
+
 // 两页常驻。导航、窗口关闭和切换角色共用当前编辑器登记，角色、代理与记忆检索草稿分别保留。
 export function useSettingsDrafts(
   navigationGuard: MutableRefObject<ConfigNavigationGuard | null> | undefined,
@@ -14,7 +27,7 @@ export function useSettingsDrafts(
   focusSectionHeadingSoon: () => void,
 ) {
   // 底栏角色下拉的目标：脏改动时先出 T37 确认，再把切换交给纸笺回调（规范 §7.9）。
-  const [pendingSwitch, setPendingSwitch] = useState<{ roleId: string; to: string; count: number } | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<{ roleId: string; to: string; count: number; sections: string[] } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [roleDirty, setRoleDirty] = useState<Record<string, RoleDirty>>({});
   const [profileCounts, setProfileCounts] = useState<Record<string, number>>({});
@@ -23,6 +36,7 @@ export function useSettingsDrafts(
   const [embeddingSaving, setEmbeddingSaving] = useState(false);
   const [proxyDraft, setProxyDraft] = useState<NetworkProxyDraft | null>(null);
   const [proxySaving, setProxySaving] = useState(false);
+  const [localDiscardToken, setLocalDiscardToken] = useState(0);
   const updateEditorState = useCallback((roleId: string, value: RoleEditorState | null) => {
     if (!value) { editorActions.current.delete(roleId); return; }
     editorActions.current.set(roleId, value);
@@ -60,6 +74,7 @@ export function useSettingsDrafts(
           const leave = () => {
             setProxyDraft(null);
             setEmbeddingDraft(null);
+            setLocalDiscardToken(token => token + 1);
             editorActions.current.forEach(item => { if (Object.values(item.dirty).some(Boolean)) item.discard(); });
             proceed();
           };
@@ -92,9 +107,14 @@ export function useSettingsDrafts(
   return {
     drafts, setDrafts, roleDirty, profileCounts, updateEditorState,
     embeddingDraft, setEmbeddingDraft, embeddingSaving, setEmbeddingSaving,
-    proxyDraft, setProxyDraft, proxySaving, setProxySaving, pendingSwitch, setPendingSwitch,
+    proxyDraft, setProxyDraft, proxySaving, setProxySaving, localDiscardToken, pendingSwitch, setPendingSwitch,
     profileCount: (id: string) => editorActions.current.get(id)?.profileCount ?? 0,
+    dirtySections: (id: string) => {
+      const dirty = editorActions.current.get(id)?.dirty;
+      return dirty ? ROLE_DIRTY_LABELS.filter(([key]) => Boolean(dirty[key])).map(([, label]) => label) : [];
+    },
     busy: (id: string) => editorActions.current.get(id)?.busy ?? false,
     discardProfile: (id: string) => editorActions.current.get(id)?.discardProfile(),
+    discardRole: (id: string) => editorActions.current.get(id)?.discard(),
   };
 }

@@ -1,4 +1,4 @@
-[data-ui-theme="xiacheng"] .ui-modal-panel.memory-correction {
+.ui-modal-backdrop .ui-modal-panel.memory-correction {
   display: flex;
   flex-direction: column;
   width: min(680px, 100%);
@@ -26,7 +26,7 @@
   scrollbar-width: thin;
 }
 
-[data-ui-theme="xiacheng"] .memory-correction .memory-correction-fields,
+.ui-modal-backdrop .memory-correction .memory-correction-fields,
 .memory-correction .ui-dialog-actions {
   padding: var(--nd-semantic-space-field-group) var(--nd-component-modal-padding);
 }
@@ -65,7 +65,10 @@
   gap: var(--nd-semantic-space-icon-label);
 }
 
-[data-motion=reduced] .memory-correction-loading .spinner { animation: none; }
+[data-motion="reduced"] .memory-correction-loading .spinner { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .memory-correction-loading .spinner { animation: none; }
+}
 
 .memory-correction-fields p {
   margin: 0;
@@ -113,3 +116,11 @@
 }
 
 .memory-read { white-space:pre-wrap; overflow-wrap:anywhere; line-height:var(--nd-semantic-type-body-line); }
+
+.memory-progress-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nd-semantic-space-icon-label);
+}
+.memory-progress-bar .config-sheet-note { margin: 0; flex: 1 1 auto; min-width: 0; }

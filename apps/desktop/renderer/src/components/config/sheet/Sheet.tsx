@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { T9 } from '../config-texts';
 import { focusableControls, isInnerEscape } from '../../../ui/focus';
-import { useMotionPolicy } from '../../../ui';
+import { Button, IconButton, useMotionPolicy } from '../../../ui';
 import { SheetScrims } from './scrims';
 import { animateSheetEnter } from './sheet-motion';
 import { useSheet, type SheetState } from './sheet-context';
@@ -18,6 +18,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
 }) {
   const { sheet, dirtyCount, busy, confirming, closing, motionScope, requestClose, resolveConfirm } = useSheet();
   const { reduced } = useMotionPolicy();
+  const titleId = useId();
   // 多个分区各挂一张 Sheet：只有自己负责的纸笺编号才渲染，避免同时弹出空纸笺。
   // `enabled` 用于「常驻但非激活」的角色编辑器：访问过的角色会保留组件以保住草稿，
   // 但只有激活角色才能认领纸笺，否则同一张纸笺会被多个角色实例各渲染一份（R11-1）。
@@ -38,16 +39,23 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
   }, []);
 
   useLayoutEffect(() => {
-    const body = document.querySelector<HTMLElement>('.config-leaf-body');
-    const foot = document.querySelector<HTMLElement>('.config-leaf-foot');
     if (!owned) return;
-    body?.setAttribute('inert', '');
-    foot?.setAttribute('inert', '');
+    const book = host?.closest<HTMLElement>('.config-book');
+    // 纸笺打开时只锁定被覆盖的右页正文/底栏与纯装饰立绘区；
+    // 保留左侧书脊页签（.config-tabs）和服务目录（.config-index）可点击，以触发自动关闭/T9 确认。
+    const targets = [
+      host?.querySelector<HTMLElement>('.config-leaf-body'),
+      host?.querySelector<HTMLElement>('.config-leaf-foot'),
+      book?.querySelector<HTMLElement>('.config-stage'),
+    ].filter((element): element is HTMLElement => Boolean(element));
+    const previous = targets.map(element => [element, element.hasAttribute('inert')] as const);
+    for (const [element] of previous) element.setAttribute('inert', '');
     return () => {
-      body?.removeAttribute('inert');
-      foot?.removeAttribute('inert');
+      for (const [element, hadInert] of previous) {
+        if (!hadInert) element.removeAttribute('inert');
+      }
     };
-  }, [Boolean(owned)]);
+  }, [Boolean(owned), host]);
 
   useLayoutEffect(() => {
     if (confirming && owned) panel.current?.querySelector<HTMLElement>('.config-sheet-confirm [data-sheet-focus]')?.focus({ preventScroll: true });
@@ -147,7 +155,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     if (event.shiftKey && (activeEl === first || !frame.contains(activeEl))) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && activeEl === last) {
+    } else if (!event.shiftKey && (activeEl === last || !frame.contains(activeEl))) {
       event.preventDefault();
       first.focus();
     }
@@ -158,7 +166,7 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
       className={`config-sheet${active?.shape === 'full' ? '' : ' compact'}${exiting ? ' exiting' : ''}`}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="config-sheet-title"
+      aria-labelledby={titleId}
       aria-busy={busy || undefined}
       aria-hidden={exiting || undefined}
       inert={exiting || undefined}
@@ -170,14 +178,16 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
     >
       <span className="config-sheet-grip" aria-hidden="true" />
       <header className="config-sheet-head">
-        <h3 id="config-sheet-title">{active?.title}</h3>
-        <button
-          type="button"
+        <h3 id={titleId}>{active?.title}</h3>
+        <IconButton
+          icon="close"
+          label="关闭"
+          size={16}
+          variant="ghost"
           className="config-sheet-x"
-          aria-label="关闭"
           disabled={busy}
           onClick={() => onCancelConfirmation ? onCancelConfirmation() : requestClose()}
-        >×</button>
+        />
       </header>
       <div className="config-sheet-body" inert={confirming || busy || undefined}>{exiting ? lastContents.current.children : children}</div>
       <footer className="config-sheet-foot">
@@ -185,8 +195,8 @@ export function Sheet({ children, footer, idPrefix, enabled = true, confirmation
           ? <div className="config-sheet-confirm" role="alert">
             <p>{T9.text(dirtyCount)}</p>
             <div className="config-sheet-confirm-actions">
-              <button type="button" data-sheet-focus onClick={() => resolveConfirm(true)}>{T9.keep}</button>
-              <button type="button" className="danger" onClick={() => resolveConfirm(false)}>{T9.drop}</button>
+              <Button size="sm" data-sheet-focus onClick={() => resolveConfirm(true)}>{T9.keep}</Button>
+              <Button size="sm" variant="danger" onClick={() => resolveConfirm(false)}>{T9.drop}</Button>
             </div>
           </div>
           : exiting ? lastContents.current.footer : footer}

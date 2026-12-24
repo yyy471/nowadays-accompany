@@ -1,4 +1,4 @@
-/** 可选记忆语义检索：设置快照、草稿转换与提交前校验（DL-51 方案 A）。 */
+/** 可选语义记忆搜索：设置快照、草稿转换与提交前校验（DL-51 方案 A）。 */
 
 export type MemoryEmbeddingSettings = {
   enabled: boolean;
@@ -36,12 +36,12 @@ export type EmbeddingModelOption = {
   protocol?: string;
 };
 
-/** 仅 OpenAI 兼容协议提供 `/embeddings`，其余协议不能用于语义召回。 */
+/** 仅 OpenAI 兼容协议支持向量检索，避免不支持的服务误选。 */
 export function isEmbeddingCompatibleProtocol(protocol: unknown): boolean {
   return protocol === 'openai-chat' || protocol === 'openai-responses';
 }
 
-/** 过滤出可安全用于 Embedding 的服务，避免 Anthropic / Google Vertex 误选。 */
+/** 过滤出可安全用于语义记忆搜索的服务，避免 Anthropic / Google Vertex 误选。 */
 export function filterEmbeddingCompatibleModels<T extends { protocol?: string }>(
   models: readonly T[],
 ): T[] {
@@ -98,24 +98,24 @@ export function embeddingFieldErrors(
   const resourceId = draft.resourceId.trim();
   const modelName = draft.modelName.trim();
   const errors: EmbeddingFieldErrors = {};
-  if (!resourceId) errors.resourceId = '请选择用于语义召回的向量模型服务';
+  if (!resourceId) errors.resourceId = '请选择用于语义记忆搜索的模型服务';
   else if (!enabledModelIds.includes(resourceId)) errors.resourceId = '所选模型服务已停用或不可用，请重新选择';
-  if (!modelName) errors.modelName = '请填写 Embedding 型号，例如 text-embedding-3-small';
+  if (!modelName) errors.modelName = '请填写检索型号，例如 text-embedding-3-small';
   return errors;
 }
 
-/** 状态点三态：关闭只用 FTS5；开启且就绪走混合召回；开启未就绪自动退回 FTS5。 */
+/** 状态点三态：关闭只搜关键词；开启且就绪使用语义记忆搜索；开启未就绪自动退回关键词搜索。 */
 export function embeddingStatusLabel(settings: MemoryEmbeddingSettings | null): {
   tone: 'ok' | 'dirty' | 'off';
   label: string;
 } {
   if (!settings || !settings.enabled) {
-    return { tone: 'off', label: '仅使用本地全文检索' };
+    return { tone: 'off', label: '仅在本机搜索关键词' };
   }
-  if (settings.ready && settings.lastCheck === 'degraded') return { tone: 'dirty', label: '最近向量请求失败，检索可回退到本地全文' };
-  if (settings.ready && settings.lastCheck === 'verified') return { tone: 'ok', label: '最近向量请求成功' };
+  if (settings.ready && settings.lastCheck === 'degraded') return { tone: 'dirty', label: '最近连接失败，搜索会自动退回关键词' };
+  if (settings.ready && settings.lastCheck === 'verified') return { tone: 'ok', label: '最近连接正常' };
   if (settings.ready) {
-    return { tone: 'ok', label: '已启用混合语义召回' };
+    return { tone: 'ok', label: '已开启语义记忆搜索' };
   }
-  return { tone: 'dirty', label: '已启用（模型未就绪，自动退回本地全文检索）' };
+  return { tone: 'dirty', label: '已开启（服务未就绪，自动退回关键词搜索）' };
 }

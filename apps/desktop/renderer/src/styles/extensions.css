@@ -206,7 +206,13 @@ iframe[data-extension-slot="widget"], iframe[data-extension-slot="overlay"] { he
   line-height: var(--nd-semantic-type-caption-line);
   color: var(--nd-semantic-color-text-muted);
 }
-.extension-recent-status[data-status="running"] { color: var(--nd-semantic-color-accent-decorative); }
+.extension-recent-meta {
+  margin: 0;
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--nd-semantic-color-text-muted);
+}
+.extension-recent-status[data-status="running"] { color: var(--nd-semantic-color-entry); }
 .extension-recent-status:is([data-status="failed"], [data-status="timed_out"], [data-status="interrupted_unknown"]) {
   color: var(--nd-semantic-color-danger);
 }

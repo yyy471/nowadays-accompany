@@ -107,7 +107,7 @@ function RecentStepRow({ step }: { step: RecentStep }) {
     step.durationMs === undefined ? '' : durationText(step.durationMs)].filter(Boolean).join(' · ');
   return <li>
     <span>{step.tool}{step.target ? ` · ${step.target}` : ''}</span>
-    <span className="nd-usage-caption">{meta}</span>
+    <span className="extension-recent-meta">{meta}</span>
     {step.tail && <pre>{step.tail}</pre>}
   </li>;
 }
@@ -142,7 +142,7 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
           <strong>{job.extId} · {job.title}</strong>
           <span className="extension-recent-status" data-status={job.status}>{recentStatusLabels[job.status]}</span>
         </div>
-        <p className="nd-usage-caption">{[engineeringRoundLabel(job), job.modelName, durationText(job.durationMs),
+        <p className="extension-recent-meta">{[engineeringRoundLabel(job), job.modelName, durationText(job.durationMs),
           job.verification && job.status === 'completed' && job.purpose !== 'review' &&
             { passed: '测试通过', failed: '测试未通过', unknown: '测试结果待核验', not_run: '未运行测试' }[job.verification],
         ].filter(Boolean).join(' · ')}</p>

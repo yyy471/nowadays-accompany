@@ -54,6 +54,7 @@ import { useSettingsDrafts } from '../components/config/use-settings-drafts';
 import { canRestoreConfigFocus } from '../components/config/restore-focus';
 import { NetworkProxyGroup } from '../components/config/NetworkProxyGroup';
 import { MemoryEmbeddingGroup } from '../components/config/MemoryEmbeddingGroup';
+import { BrowserSettings } from '../components/config/BrowserSettings';
 import { isOrdinaryResource } from '../components/config/engineering-settings';
 import {
   PausedRolesFooter,
@@ -523,10 +524,13 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const switchRole = (roleId: string) => {
     if (roleId === editId) return;
     const afterClose = () => {
-      const count = draftState.profileCount(editId);
-      if (roleId !== '__new' && count > 0) {
+      const sections = draftState.dirtySections(editId);
+      const profileChanges = draftState.profileCount(editId);
+      const otherChanges = sections.filter(label => label !== '设定').length;
+      const count = profileChanges + otherChanges;
+      if (roleId !== '__new' && sections.length > 0) {
         const to = roles.find(role => role.roleId === roleId)?.displayName || '该角色';
-        setPendingSwitch({ roleId, to, count });
+        setPendingSwitch({ roleId, to, count, sections });
         sheetController.current?.open({ id: 'switch-role', title: '切换角色', shape: 'confirm', focusReturn: switchRef.current });
       } else applyRoleAndFocus(roleId);
     };
@@ -776,7 +780,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
           {catalogKind && !catalogLoading && !catalogError && <span>{indexEntries.length} 项</span>}
         </div>}
         {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '对话与通用'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div></div>}
-        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['notifications','来信通知'], ['network','网络代理'], ['memory-embedding','记忆搜索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{(id === 'network' && proxyDraft || id === 'memory-embedding' && embeddingDraft) ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
+        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['notifications','来信通知'], ['browser','浏览器与登录'], ['network','网络代理'], ['memory-embedding','记忆搜索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{(id === 'network' && proxyDraft || id === 'memory-embedding' && embeddingDraft) ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
           : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
       </aside>}
       <section className="config-leaf"><header className="config-leaf-head">{roleActive ? <>
@@ -884,8 +888,19 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
                   onCheckedChange={enabled => { setShareNotifications(enabled); saveShareNotifications(enabled); }}/>
               </div>
             </div>
-            <NetworkProxyGroup active={localVisible} initialDraft={proxyDraft} onDraftChange={setProxyDraft} onSaving={setProxySaving}/>
-            <MemoryEmbeddingGroup active={localVisible} initialDraft={embeddingDraft} onDraftChange={setEmbeddingDraft}
+            <div className="config-grp" id="config-local-browser">
+              <div className="config-grp-label"><b>浏览器与登录</b><small>路径需保存生效</small></div>
+              <div className="config-grp-fields">
+                {(() => {
+                  const browserResource = resources.find(item => item.kind === 'mcp' && item.config.command === 'nowadays-browser');
+                  if (!catalogReady.resources) return <p role="status" className="nd-usage-caption">正在检测浏览器服务…</p>;
+                  if (!browserResource) return <p className="nd-usage-caption">未检测到内置浏览器服务，可在「MCP」分区查看。</p>;
+                  return <BrowserSettings resource={browserResource} active={localVisible}/>;
+                })()}
+              </div>
+            </div>
+            <NetworkProxyGroup active={localVisible} initialDraft={proxyDraft} discardToken={draftState.localDiscardToken} onDraftChange={setProxyDraft} onSaving={setProxySaving}/>
+            <MemoryEmbeddingGroup active={localVisible} initialDraft={embeddingDraft} discardToken={draftState.localDiscardToken} onDraftChange={setEmbeddingDraft}
               onSaving={setEmbeddingSaving} focusOnReturn={focusEmbedding || (localAnchor === 'memory-embedding' && !!embeddingDraft?.enabled)}
               onAddService={draft => changeSection('model', () => {
                 setEmbeddingDraft(draft);
@@ -918,7 +933,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         </div>
         <footer className="config-leaf-foot" id="config-leaf-actions" data-empty={!materialActions && (!roleActive || !dirtyScopes?.profile) ? 'true' : undefined}><span className="config-leaf-foot-label" hidden={!!materialActions}>{roleActive && dirtyScopes?.profile ? roleSection === 'profile' ? T6.state(profileCounts[editId] ?? 0) : T7(['设定']) : ''}</span>{roleActive && dirtyScopes?.profile && roleSection !== 'profile' && !materialActions && <button type="button" className="config-sheet-link" onClick={() => changeSection('profile')}>回去保存</button>}</footer>
         {/* 工作区级纸笺（T37／新建角色）挂在右页内：与分区纸笺共用双层压暗、右页承载与外部点击关闭（R11-3）。 */}
-        <WorkspaceSheets resources={resources} pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { draftState.discardProfile(editId); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
+        <WorkspaceSheets resources={resources} pendingSwitch={pendingSwitch} clearPendingSwitch={() => setPendingSwitch(null)} onSwitch={roleId => { draftState.discardRole(editId); applyRoleAndFocus(roleId); }} onCreated={createFromSheet}/>
       </section>
     </div>
   </div></TransferContext.Provider></SheetProvider></WriteProvider>;

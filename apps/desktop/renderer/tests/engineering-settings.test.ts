@@ -70,16 +70,18 @@ test('工程执行器控件使用服务清单，新产品、停用与旧设置�
   assert.match(markup, /fixture-protocol/);
   assert.match(markup, /工程已关闭/);
   assert.match(markup, /检测版本/);
-  assert.match(markup, /恢复自动查找/);
+  assert.match(markup, /清除自定义位置/);
+  assert.match(markup, /已使用自定义位置/);
   assert.match(markup, /源 B · shared/);
+  assert.match(markup, /<h4/);
   const renderPool = (compatibleMembers: EngineeringMember[]) => render({ enabled: true, members: [first, { ...second, resourceName: '源 B' }],
     executors: [{ id: 'codex', displayName: 'Codex CLI', driver: 'cli', modelProtocols: ['openai-responses'],
       enabled: true, allowedMembers: [], compatibleMembers, compatibleCount: 0, readiness: 'empty' }] });
   assert.match(renderPool([first]), /源 A · shared/);
   assert.doesNotMatch(renderPool([first]), /源 B · shared/);
   assert.match(renderPool([]), /请检查协议和模型参数上限/);
-  assert.match(markup, /DeepSeek 官方 Chat 服务可共用同一成员/);
-  assert.match(markup, /CLI 不沿用池中的思考等级/);
+  assert.match(markup, /DeepSeek 官方 Chat 服务可共用同一工程模型/);
+  assert.match(markup, /CLI 执行器不使用此处设置的深度思考档位/);
 });
 
 test('工程排序保留独立服务和启停状态，提交字段只包含有序成员', () => {
@@ -128,7 +130,7 @@ test('添加成员按项校验：服务、型号、Token 与重复项分开标�
   );
   assert.deepEqual(
     engineeringAddErrors({ resourceId: 'a', modelName: 'm', maxTokens: '' }, { serviceAvailable: true, duplicate: true }),
-    { modelName: '这个服务和型号已在池中' },
+    { modelName: '这个服务和型号已在列表中' },
   );
   // Token 留空按协议自动；非整数或越界给出同一条原因。
   assert.deepEqual(
@@ -148,7 +150,7 @@ test('添加成员按项校验：服务、型号、Token 与重复项分开标�
   // 缺服务与型号重复各自独立标记，调用方按服务优先聚焦。
   assert.deepEqual(
     engineeringAddErrors({ resourceId: '', modelName: 'm', maxTokens: '' }, { serviceAvailable: false, duplicate: true }),
-    { resourceId: '请选择模型服务', modelName: '这个服务和型号已在池中' },
+    { resourceId: '请选择模型服务', modelName: '这个服务和型号已在列表中' },
   );
 });
 
@@ -174,14 +176,11 @@ test('工程 Shell 默认关闭，说明风险并仅提交修改字段', () => {
   const section = ShellSetting({ disabled: false, save: (patch: unknown) => patches.push(patch) });
   const [toggle, caption] = section.props.children;
   assert.equal(toggle.props.checked, false);
-  assert.equal(toggle.props.label, '允许后台工程使用完整本机 Shell（高风险）');
-  assert.match(String(toggle.props.title), /Pi/);
-  assert.match(caption.props.children, /草稿目录.*draft_test/);
-  assert.match(caption.props.children, /外部 CLI 不开放原生 Shell/);
-  assert.match(caption.props.children, /当前账户权限.*访问个人文件、修改文件与运行系统命令/);
-  assert.match(caption.props.children, /仅影响新工程/);
-  assert.doesNotMatch(caption.props.children, /Pi/);
-  assert.match(String(caption.props.title), /Pi/);
+  assert.equal(toggle.props.label, '允许内置执行器使用完整本机 Shell（高风险）');
+  assert.match(caption.props.children, /外部 CLI 不开放/);
+  assert.match(caption.props.children, /访问和修改本机文件并执行系统命令/);
+  assert.match(caption.props.children, /仅影响新任务/);
+  assert.doesNotMatch(caption.props.children, /draft_test/);
   toggle.props.onCheckedChange(true);
   assert.deepEqual(patches, [{ allowShell: true }]);
   const saved = ShellSetting({ allowShell: true, disabled: false, save: (patch: unknown) => patches.push(patch) });

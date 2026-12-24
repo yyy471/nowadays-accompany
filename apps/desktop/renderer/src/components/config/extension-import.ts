@@ -153,7 +153,7 @@ export function extensionIssues(input: {
         issues.push({ field: 'headers', group: '请求头', message: '服务地址已更换，请重新填写请求头中的密钥或移除占位符 ***。' });
       }
     } else {
-      if (!(input.command ?? '').trim()) issues.push({ field: 'command', group: '配置来源', message: T10.command });
+      if (!(input.command ?? '').trim()) issues.push({ field: 'command', group: '启动命令', message: T10.command });
       if (!parseExtensionEnv(input.env ?? '')) issues.push({ field: 'env', group: '环境变量', message: T11 });
     }
   } else if (!input.source.trim()) {

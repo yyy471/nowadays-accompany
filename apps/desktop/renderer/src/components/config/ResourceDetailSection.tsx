@@ -157,6 +157,7 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
     setMessage('');
     setShowErrors(false);
   }, [active, probe.clearLog]);
+  const activitySummary = activities.map(item => `${item.roleId}:${item.state}`).sort().join(',');
   useEffect(() => {
     if (!active || resource.kind !== 'model') return;
     let alive = true;
@@ -165,7 +166,7 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
       .then(value => { if (alive) setImpact(value); })
       .catch(reason => { if (alive) { setImpact(null); setImpactError(errorText(reason)); } });
     return () => { alive = false; };
-  }, [active, resource.resourceId, impactVersion, activities]);
+  }, [active, resource.kind, resource.resourceId, impactVersion, activitySummary]);
   const toggleSecretVisible = async () => {
     if (busy || secretLoading) return;
     setSecretError('');
@@ -337,6 +338,15 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
     ...(visionKey ? [visionKey] : resource.lastTest?.vision === 'unknown' ? ['识图未验证'] : []),
   ];
   const pricingNote = '每百万 Token 单价，留空不估算。优先采用厂商返回的费用。';
+  const savedPrice = pricingDraft(resource.config.pricing);
+  const hasSavedPrice = Boolean(savedPrice.input || savedPrice.output || savedPrice.cached);
+  const priceCurrencyLabel = savedPrice.currency === 'USD' ? '美元' : '人民币';
+  const priceSummaryValue = hasSavedPrice
+    ? `${savedPrice.model || savedModelNameOf(resource) || '默认型号'} · 输入 ${savedPrice.input || '—'} / 输出 ${savedPrice.output || '—'}`
+    : '未设置';
+  const priceSummaryKeys = hasSavedPrice
+    ? [`${priceCurrencyLabel} / 百万 Token`, ...(savedPrice.cached ? [`缓存读取 ${savedPrice.cached}`] : [])]
+    : ['点击配置单价以估算费用'];
   const pricingFields = <>
     <Field label="计价型号" hint="仅为该型号估算，清空三项单价可关闭。"><Input value={price.model} disabled={busy} placeholder={model} onChange={e => setPrice({ ...price, model: e.target.value })}/></Field>
     <Field label="币种"><Select disabled={busy} value={price.currency} onChange={e => setPrice({ ...price, currency: e.target.value })}>
@@ -351,6 +361,7 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
     <ServiceRow label="连接" value={modelAdapterLabel(savedAdapter)} keys={[String(resource.config.baseUrl || '')]} onOpen={trigger => open('连接', trigger)}/>
     <ServiceRow label="密钥" keys={secretUpdated ? ['刚刚更新'] : []} value={secretStatus === 'none' ? '未设置' : secretStatus === 'error' ? '不可用' : '已设置'} status={secretStatus} statusText={secretStatus === 'none' ? '未设置（选填）' : secretStatus === 'error' ? '密钥不可用' : '已设置'} onOpen={trigger => open('密钥', trigger)}/>
     <ServiceRow label="模型" value={savedModelNameOf(resource) || '未选择'} keys={modelKeys} status={tested === null ? 'off' : tested ? 'ok' : 'error'} statusText={tested === null ? '尚未测试' : tested ? '连接正常' : '连接失败'} onOpen={trigger => open('模型', trigger)}/>
+    <ServiceRow label="费用估算" value={priceSummaryValue} keys={priceSummaryKeys} status={hasSavedPrice ? 'ok' : 'none'} statusText={hasSavedPrice ? '已配置' : '未配置'} onOpen={trigger => open('费用估算', trigger)}/>
     <ModelManagement resource={resource} roles={roles} activities={activities} impact={impact} active={active} canWrite={canWrite} onRemoved={onRemoved} onUpdated={onUpdated}/>
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors ? (nameInvalid ? T10.name : addressInvalid ? (draftAddress.error || T10.url) : staleSite ? credentialNotice : '') : ''} error={message} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void save()}/>}>
@@ -367,13 +378,16 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
             {impactError && connectionDirty && <p role="alert">影响范围读取失败：{impactError}</p>}</div></MediaGroup>
         <MediaGroup title="密钥" group={group}><Field label="模型密钥" error={staleSite ? credentialNotice : undefined}><SecretInput aria-label="模型密钥" disabled={busy} loading={secretLoading} value={secretDraft.value} visible={secretVisible} placeholder={secretDraft.hasExisting ? '留空则保留原密钥' : '选填'} onFocus={event => { if (!secretDraft.dirty && secretDraft.baselineSecret === null && secretDraft.value === SECRET_MASK_SENTINEL) event.currentTarget.select(); }} onToggleVisible={() => void toggleSecretVisible()} onChange={nextValue => { setSecretDraft(previous => nextSecretDraftOnInput(previous, nextValue)); setSecretError(''); probe.reset(); }}/></Field>{secretError && <p role="alert">{secretError}</p>}</MediaGroup>
         <MediaGroup title="模型" group={group}>
-          <ModelDirectory target="service" serviceId={resource.resourceId} disabled={busy || !sameConnection}
-            models={modelPresets(draftAdapter, draftUrl) ?? probe.textModels} changed={() => onUpdated()} />
+          <div className="config-directory-row">
+            <ModelDirectory target="service" serviceId={resource.resourceId} disabled={busy || !sameConnection}
+              models={modelPresets(draftAdapter, draftUrl) ?? probe.textModels} changed={() => onUpdated()} />
+            {!sameConnection && !busy && <span className="config-service-hint">连接地址或密钥改动未保存，保存后可管理可选型号。</span>}
+          </div>
           <ModelNamePicker settings presets={modelPresets(draftAdapter, draftUrl)}
             saved={sameConnection ? resource.textModels : undefined} capabilities={probe.capabilities}
             value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/>
-          {describeCapabilities(probe.capabilities[model]) && <p className="config-service-form-note">{describeCapabilities(probe.capabilities[model])}</p>}
-          {draftAdapter === 'deepseek' && <p className="config-service-form-note">支持档位的 DeepSeek 型号会把中档映射为高档。</p>}
+          {describeCapabilities(probe.capabilities[model]) && <p className="config-service-hint">{describeCapabilities(probe.capabilities[model])}</p>}
+          {draftAdapter === 'deepseek' && <p className="config-service-hint">支持档位的 DeepSeek 型号会把中档映射为高档。</p>}
           {group !== '费用估算' && <Disclosure title="费用估算" description={pricingNote}>{pricingFields}</Disclosure>}
         </MediaGroup>
       </>}
@@ -410,8 +424,8 @@ function ResourceUseDetails({ entries, roles, busy, pending, closeBindings, endT
 }) {
   if (!entries.length) return null;
   const boundRoles = [...new Set(entries.flatMap(item => item.reason === 'ROLE_BINDING' && item.bindingEnabled ? [item.roleId] : []))];
-  return <details className="config-occupancy-details"><summary>查看占用详情</summary>
-    <ul>
+  return <Disclosure title="查看占用详情">
+    <ul className="config-occupancy-list">
       {boundRoles.map(roleId => <li key={roleId}>{roleDisplayName(roles, roleId)} · 已绑定
         <Button size="sm" busy={pending === `binding:${roleId}`} disabled={busy} onClick={() => void closeBindings([roleId], `binding:${roleId}`)}>关闭该角色绑定</Button>
       </li>)}
@@ -421,7 +435,7 @@ function ResourceUseDetails({ entries, roles, busy, pending, closeBindings, endT
       </li>)}
     </ul>
     {boundRoles.length > 1 && <Button size="sm" busy={pending === 'all-bindings'} disabled={busy} onClick={() => void closeBindings(boundRoles, 'all-bindings')}>关闭全部启用绑定</Button>}
-  </details>;
+  </Disclosure>;
 }
 
 /** 资源详情中的任务终结：只结束指定任务的后续执行（278 §3）。 */
@@ -500,7 +514,7 @@ function useResourceUseActions(resourceId: string, roles: RoleListItem[], onChan
   const endTask = async (roleId: string, taskId: string) => {
     const accepted = await confirm({
       title: '结束运行中的任务？',
-      description: `结束任务 ${taskId}？后续步骤不再执行，已发出的调用按原任务结算。`,
+      description: `确定结束「${roleDisplayName(roles, roleId)}」的这个运行中任务？后续步骤不再执行，已发出的调用按原任务结算。`,
       confirmLabel: '结束任务',
       cancelLabel: '取消',
       tone: 'danger',
@@ -623,11 +637,13 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
   const [reportError, setReportError] = useState('');
   const sheetApi = useSheet();
   const write = useWrite();
+  const confirm = useConfirm();
   const savedRef = useRef(resource);
   useEffect(() => { savedRef.current = resource; }, [resource]);
   const [name, setName] = useState(resource.name);
-  const command = String(resource.config.command || '');
-  const browser = resource.kind === 'mcp' && command === 'nowadays-browser';
+  const [command, setCommand] = useState(String(resource.config.command || ''));
+  const args = Array.isArray(resource.config.args) ? resource.config.args.filter((item): item is string => typeof item === 'string') : [];
+  const browser = resource.kind === 'mcp' && String(resource.config.command || '') === 'nowadays-browser';
   const remote = resource.kind === 'mcp' && isRemoteMcpConfig(resource.config);
   const [env, setEnv] = useState(JSON.stringify(resource.config.env || {}, null, 2));
   const [url, setUrl] = useState(String(resource.config.url || ''));
@@ -663,12 +679,14 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
   const headersSaved = JSON.stringify(resource.config.headers || {}, null, 2);
   const headersChanged = parsedHeaders ? !sameExtensionEnv(parsedHeaders, resource.config.headers) : headers !== headersSaved;
   const urlChanged = remote && url.trim() !== String(resource.config.url || '');
-  const connectionChanges = isMcp ? (remote ? [urlChanged, headersChanged] : [envChanged]) : [];
+  const commandChanged = isMcp && !remote && !browser && command.trim() !== String(resource.config.command || '');
+  const connectionChanges = isMcp ? (remote ? [urlChanged, headersChanged] : [commandChanged, envChanged]) : [];
   const count = [name.trim() !== resource.name, ...connectionChanges, !isMcp && sourcePath.trim() !== String(resource.config.sourcePath || '')].filter(Boolean).length;
   // 外部刷新资源且当前无未保存草稿时同步表单状态，避免显示过时值。
   useEffect(() => {
     if (sheetApi.sheet?.id === sheetId || count > 0) return;
     setName(resource.name);
+    setCommand(String(resource.config.command || ''));
     setEnv(JSON.stringify(resource.config.env || {}, null, 2));
     setUrl(String(resource.config.url || ''));
     setHeaders(JSON.stringify(resource.config.headers || {}, null, 2));
@@ -700,6 +718,16 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
     if (busy || !report || (operation === 'save' && (!report.canUpdate || !count)) || (operation === 'disable' && !report.canDisable) || (operation === 'delete' && (!report.canDelete || activeUsers.length))) return;
     if (operation === 'save' && fieldInvalid) { expandAndFocus(); return; }
     if (operation === 'enable' || operation === 'disable') {
+      if (operation === 'enable' && isMcp && isCommandMcp(resource.config)) {
+        const accepted = await confirm({
+          title: '启用本机命令型 MCP？',
+          description: `${COMMAND_MCP_RISK}。确定启用「${resource.name}」吗？`,
+          confirmLabel: '确认启用',
+          cancelLabel: '取消',
+          tone: 'danger',
+        });
+        if (!accepted) return;
+      }
       setToggleBusy(true);
       const enabled = operation === 'enable';
       const feedback = captureSavedSummary();
@@ -731,11 +759,12 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
       const config = isMcp
         ? remote
           ? { ...resource.config, transport: 'streamable-http', url: url.trim(), headers: parsedHeaders }
-          : { ...resource.config, env: variables }
+          : { ...resource.config, ...(browser ? {} : { command: command.trim() }), env: variables }
         : { ...resource.config, sourcePath: sourcePath.trim(), description: sourcePath.trim() === resource.config.sourcePath ? resource.config.description : undefined };
       const updated = await api<Resource>(path, { method: 'PATCH', body: { name: name.trim(), config } });
       savedRef.current = updated;
       setName(updated.name);
+      setCommand(String(updated.config.command || ''));
       setEnv(JSON.stringify(updated.config.env || {}, null, 2));
       setUrl(String(updated.config.url || ''));
       setHeaders(JSON.stringify(updated.config.headers || {}, null, 2));
@@ -751,6 +780,7 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
   const discard = () => {
     const saved = savedRef.current;
     setName(saved.name);
+    setCommand(String(saved.config.command || ''));
     setEnv(JSON.stringify(saved.config.env || {}, null, 2));
     setUrl(String(saved.config.url || ''));
     setHeaders(JSON.stringify(saved.config.headers || {}, null, 2));
@@ -777,7 +807,10 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
     {browser ? active && <BrowserSettings resource={resource}/> : remote ? <>
       <ServiceRow label="服务地址" value={String(resource.config.url || '')} onOpen={trigger => open('服务地址', trigger)}/>
       <ServiceRow label="请求头" value={headerKeys.join('、') || '无'} status={headerKeys.length ? 'ok' : 'none'} statusText={headerKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('请求头', trigger)}/>
-    </> : isMcp ? <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
+    </> : isMcp ? <>
+      <ServiceRow label="启动命令" value={String(resource.config.command || '') || '未设置'} keys={args.length ? [`${args.length} 个参数`] : []} onOpen={trigger => open('启动命令', trigger)}/>
+      <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/>
+    </> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
     {isMcp && isCommandMcp(resource.config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}</p>}
     <ServiceUseRow entries={names} loading={!report} error={reportError}/>
     <ResourceUseDetails entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>
@@ -786,7 +819,7 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
     {useActions.error && <p role="alert">{useActions.error}</p>}
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors && fieldInvalid} blockedReason={report ? !report.canUpdate ? '请先解除正在使用的绑定或任务。' : undefined : reportError || '正在检查占用…'} error={writeError} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void run('save')}/>}>
-      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} transport={transport} group={group} name={name} onName={setName} command={command} managed={browser} env={env} onEnv={setEnv} url={url} savedUrl={savedUrl} onUrl={setUrl} headers={headers} onHeaders={setHeaders} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
+      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} transport={transport} group={group} name={name} onName={setName} command={command} onCommand={browser ? undefined : setCommand} args={args} managed={browser} env={env} onEnv={setEnv} url={url} savedUrl={savedUrl} onUrl={setUrl} headers={headers} onHeaders={setHeaders} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
     </ServiceSheet>
     <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void run('delete')}/>
   </div>;

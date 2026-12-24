@@ -36,6 +36,8 @@ export function ExtensionFields({
   name,
   onName,
   command,
+  onCommand,
+  args,
   managed,
   env,
   onEnv,
@@ -57,6 +59,8 @@ export function ExtensionFields({
   name: string;
   onName: (value: string) => void;
   command: string;
+  onCommand?: (value: string) => void;
+  args?: string[];
   managed?: boolean;
   env: string;
   onEnv: (value: string) => void;
@@ -89,7 +93,10 @@ export function ExtensionFields({
       {!managed && transport === 'streamable-http' ? <>
         <MediaGroup title="服务地址" group={group}><div className="config-service-field-one"><Field label="服务地址" error={errorOf('url')} hint="仅支持标准 Streamable HTTP（http:// 或 https://）。"><Input value={url} maxLength={2000} disabled={busy} placeholder="https://example.com/mcp" spellCheck={false} onChange={event => onUrl?.(event.target.value)}/></Field></div></MediaGroup>
         <MediaGroup title="请求头" group={group}><div className="config-service-unlabelled"><Field label="请求头" error={errorOf('headers')} hint="可选静态请求头 JSON，未修改项保持 *** 即可；更换站点时请重新填写密钥。"><Textarea className="config-service-code" rows={4} value={headers} disabled={busy} placeholder='{"Authorization": "Bearer ..."}' spellCheck={false} onChange={event => onHeaders?.(event.target.value)}/></Field></div></MediaGroup>
-      </> : !managed && <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>}
+      </> : !managed && <>
+        <MediaGroup title="启动命令" group={group}><div className="config-service-field-one"><Field label="启动命令" error={errorOf('command')} hint={args?.length ? `启动参数：${args.join(' ')}` : '例如 npx、uvx、node'}><Input value={command} maxLength={1000} disabled={busy} readOnly={!onCommand} placeholder="例如 npx、uvx、node" spellCheck={false} onChange={event => onCommand?.(event.target.value)}/></Field></div></MediaGroup>
+        <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>
+      </>}
     </> : officialSkill ? <p className="config-muted">官方内容随应用更新，使用其他目录请单独添加 Skill。</p> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
       <span className="config-skill-source" title={source}>{source || '尚未选择目录'}</span>
       <Button size="sm" disabled={busy || choosing} {...fileDropProps(choose, busy || choosing)}
@@ -366,7 +373,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
         <Field label="工具名称" error={showErrors ? extensionFieldError(issues, 'name') : undefined}><Input value={name} disabled={busy} onChange={e => setName(e.target.value)}/></Field>
         {imported.transport === 'streamable-http'
           ? Object.entries(imported.headers).filter(([key, initial]) => !initial || SENSITIVE_FIELD.test(key) || personalArgument(initial)).map(([key]) => {
-              const currentHeaders = parseExtensionEnv(headers) ?? imported.headers;
+              const currentHeaders = parseExtensionHeaders(headers) ?? imported.headers;
               return <Field key={key} label={key} hint="按远程服务说明填写。"><Input aria-label={key} type={SENSITIVE_FIELD.test(key) ? 'password' : 'text'} value={currentHeaders[key] ?? ''} disabled={busy} onChange={e => { probe.clear(); const cleaned = e.target.value.replace(/[\r\n\0]/g, ''); setHeaders(JSON.stringify({ ...currentHeaders, [key]: cleaned }, null, 2)); }}/></Field>;
             })
           : Object.entries(imported.env).filter(([key, initial]) => !initial || SENSITIVE_FIELD.test(key) || personalArgument(initial)).map(([key]) => {
@@ -389,7 +396,7 @@ export function ExtensionCreate<R extends { resourceId: string; name: string }>(
           showErrors && selectionMissing && !discovering ? <p className="config-sheet-error" role="alert">请至少选择一个技能。</p> :
           <p className="config-sheet-note" role="status">{discovering ? '正在识别技能…' : `识别到 ${skills.length} 个技能，已选 ${selected.length} 个。`}</p>}
       </div>
-      {skills.map(skill => <label key={skill.directory} className="config-toggle-row"><Checkbox checked={selected.includes(skill.directory)} disabled={busy}
+      {skills.map(skill => <label key={skill.directory} className="config-skill-check-row"><Checkbox checked={selected.includes(skill.directory)} disabled={busy}
         onChange={e => setSelected(e.target.checked ? [...selected, skill.directory] : selected.filter(item => item !== skill.directory))}/><span><strong>{skill.name}</strong><small>{skill.description}</small></span></label>)}
     </MediaGroup>}
   </ServiceSheet>;

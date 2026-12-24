@@ -1,7 +1,5 @@
 @import "./styles/legacy/base.css";
-@import "./styles/legacy/components.css";
 @import "./styles/legacy/pages.css";
-@import "./styles/legacy/settings-auth.css";
 @import "./styles/legacy/providers-policy-jobs.css";
 @import "./styles/legacy/legacy-overrides.css";
 

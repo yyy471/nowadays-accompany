@@ -131,20 +131,24 @@ export function worldbookFieldError(
 /** 汇总单本世界书的条目规模与知情分布。 */
 export function summarizeWorldbook(book: Pick<WorldbookBook, 'entries'>): {
   total: number;
+  places: number;
   known: number;
   authorOnly: number;
   enabled: number;
   disabled: number;
 } {
+  let places = 0;
   let known = 0;
   let enabled = 0;
   for (const entry of book.entries) {
+    if (entry.place) places += 1;
     if (entry.visibility === 'known') known += 1;
     if (entry.enabled) enabled += 1;
   }
   const total = book.entries.length;
   return {
     total,
+    places,
     known,
     authorOnly: total - known,
     enabled,

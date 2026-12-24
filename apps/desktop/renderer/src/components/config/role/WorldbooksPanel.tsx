@@ -85,6 +85,20 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   const confirm = useConfirm();
   const entryReturn = useRef<{ trigger: HTMLElement; scrollTop: number } | null>(null);
   const preserveDraft = useRef(false);
+  const mountedRef = useRef(true);
+  const roleTokenRef = useRef(0);
+  const lastRoleRef = useRef(roleId);
+  if (lastRoleRef.current !== roleId) {
+    lastRoleRef.current = roleId;
+    roleTokenRef.current += 1;
+  }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      roleTokenRef.current += 1;
+    };
+  }, []);
   const [saved, setSaved] = useState<Collection | null>(null);
   const [draft, setDraft] = useState<Book[]>([]);
   const [bookId, selectBook] = useState('');
@@ -220,7 +234,18 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     });
   };
 
-  const removeBook = (targetBookId: string) => {
+  const removeBook = async (targetBookId: string) => {
+    const target = draft.find(item => item.id === targetBookId);
+    if (!target) return;
+    const label = target.name.trim() || '未命名世界书';
+    const accepted = await confirm({
+      title: '移除世界书？',
+      description: `确定移除「${label}」及其 ${target.entries.length} 条设定条目？保存后生效。`,
+      confirmLabel: '移除',
+      cancelLabel: '取消',
+      tone: 'danger',
+    });
+    if (!accepted) return;
     setDraft(books => {
       const next = books.filter(item => item.id !== targetBookId);
       if (book?.id === targetBookId) {
@@ -303,10 +328,19 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     setEntryModal(null);
   };
 
-  const removeModalEntry = () => {
+  const removeModalEntry = async () => {
     if (!entryModal || entryModal.isNew || busy) return;
     const targetBookId = entryModal.bookId;
     const targetEntryId = entryModal.draft.id;
+    const label = entryModal.draft.title.trim() || '未命名条目';
+    const accepted = await confirm({
+      title: '移除设定条目？',
+      description: `确定从世界书中移除「${label}」？`,
+      confirmLabel: '移除条目',
+      cancelLabel: '取消',
+      tone: 'danger',
+    });
+    if (!accepted) return;
     setDraft(books => books.map(item => item.id === targetBookId
       ? { ...item, entries: item.entries.filter(row => row.id !== targetEntryId) }
       : item));
@@ -392,7 +426,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   };
 
   const currentStats = useMemo(
-    () => (book ? summarizeWorldbook(book) : { total: 0, known: 0, authorOnly: 0, enabled: 0, disabled: 0 }),
+    () => (book ? summarizeWorldbook(book) : { total: 0, places: 0, known: 0, authorOnly: 0, enabled: 0, disabled: 0 }),
     [book],
   );
   const filteredEntries = useMemo(
@@ -534,9 +568,10 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               </Select>
             </Field>
             <div className="config-worldbook-modal-switch">
-              <span>启用此条目</span>
               <Switch
                 label="启用此条目"
+                layout="trailing"
+                hideValue
                 checked={entryModal.draft.enabled}
                 disabled={busy}
                 onCheckedChange={enabled => updateModalDraft({ enabled })}
@@ -544,8 +579,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
             </div>
           </div>
           <div className="config-worldbook-modal-switch">
-            <span>设为地点条目</span>
-            <Switch label="设为地点条目" checked={Boolean(place)} disabled={busy}
+            <Switch label="设为地点条目" layout="trailing" hideValue checked={Boolean(place)} disabled={busy}
               onCheckedChange={checked => setEntryModal(prev => prev ? {
                 ...prev, imageRequest: undefined, imageError: undefined,
                 draft: { ...prev.draft, place: checked ? {} : undefined },
@@ -601,7 +635,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
         </div>
         <footer className="ui-dialog-actions config-worldbook-modal-actions">
           {!entryModal.isNew && (
-            <Button size="sm" variant="danger" disabled={busy} onClick={removeModalEntry}>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => void removeModalEntry()}>
               移除条目
             </Button>
           )}
@@ -610,7 +644,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               取消
             </Button>
             <Button size="sm" variant="primary" disabled={busy || Boolean(entryModal.imageRequest) || entryModal.readingVisual} onClick={commitEntryModal}>
-              加入草稿
+              {entryModal.isNew ? '添加条目（待底部保存）' : '更新条目（待底部保存）'}
             </Button>
           </div>
         </footer>
@@ -633,10 +667,9 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
     {notice && <p className="config-sheet-note" role={notice === '已保存世界书' ? undefined : 'status'}>{notice}</p>}
     {writeError && !count && <p className="config-sheet-note" role="alert">{writeError}</p>}
     {conflict && <Button size="sm" disabled={busy} onClick={() => void cancelDraft()}>读取最新版本</Button>}
-    {importWarnings.length > 0 && <details className="config-preset-skip-details">
-      <summary>查看导入处理明细（{importWarnings.length} 项）</summary>
-      <ul>{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
-    </details>}
+    {importWarnings.length > 0 && <Disclosure title={`查看导入处理明细（${importWarnings.length} 项）`}>
+      <ul className="config-preset-skip-list">{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+    </Disclosure>}
     {draft.length >= WORLDBOOK_BOOKS_MAX && <p className="config-sheet-note" data-warning="true">
       当前角色已达 {WORLDBOOK_BOOKS_MAX} 本世界书上限。
     </p>}
@@ -652,11 +685,10 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           <Input data-worldbook-name-input="true" placeholder="海边小镇" value={book.name} maxLength={WORLDBOOK_TITLE_MAX}
             disabled={busy} onChange={event => editBookById(book.id, { name: event.target.value })} />
         </Field>
-        <div className="config-actions config-toggle-row config-worldbook-book-row">
-          <span>启用此书</span>
-          <Switch label={'启用世界书 ' + (book.name.trim() || '未命名世界书')} hideValue checked={book.enabled}
+        <div className="config-actions config-worldbook-book-row">
+          <Switch label="启用此书" hideValue layout="trailing" checked={book.enabled}
             disabled={busy} onCheckedChange={enabled => editBookById(book.id, { enabled })} />
-          <Button size="sm" variant="danger" disabled={busy} onClick={() => removeBook(book.id)}>移除这本书</Button>
+          <Button size="sm" variant="danger" disabled={busy} onClick={() => void removeBook(book.id)}>移除这本书</Button>
         </div>
       </div>
       <div className="config-worldbook-browser" data-show-entry={(showEntry && !!selectedEntry) || undefined}>
@@ -673,7 +705,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
                 setVisibleLimit(VISIBLE_ENTRY_BATCH);
               }}>
               <option value="all">全部 ({currentStats.total})</option>
-              <option value="places">地点</option>
+              <option value="places">地点 ({currentStats.places})</option>
               <option value="known">角色知道 ({currentStats.known})</option>
               <option value="author_only">仅作者可见 ({currentStats.authorOnly})</option>
               <option value="disabled">已停用 ({currentStats.disabled})</option>
@@ -712,7 +744,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           </div>
           <header className="config-actions config-toggle-row config-material-header">
             <h3 ref={entryDetailHeading} tabIndex={-1}>{selectedEntry.title.trim() || '未命名条目'}</h3>
-            <Switch label={'启用条目 ' + selectedEntry.title} hideValue checked={selectedEntry.enabled}
+            <Switch label={'启用条目 ' + (selectedEntry.title.trim() || '未命名条目')} hideValue checked={selectedEntry.enabled}
               disabled={busy} onCheckedChange={enabled => {
                 editEntryById(book.id, selectedEntry.id, { enabled });
                 if (entryFilter === 'disabled' && enabled) setShowEntry(false);
@@ -765,14 +797,17 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
         showImportResult(preview, next, true);
       }}
       onImported={async (_roleId, preview) => {
+        const token = roleTokenRef.current;
         try {
           const latest = await api<Collection>(path);
+          if (!mountedRef.current || roleTokenRef.current !== token) return;
           resetLocalViewState();
           setSaved(latest);
           setDraft(latest.books);
           setConflict(false);
           showImportResult(preview, latest.books, false);
         } catch (error) {
+          if (!mountedRef.current || roleTokenRef.current !== token) return;
           setConflict(true);
           setWriteError(errorText(error));
         }

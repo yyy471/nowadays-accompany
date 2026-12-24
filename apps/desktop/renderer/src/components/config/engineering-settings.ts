@@ -1,4 +1,13 @@
 export type EngineeringThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export const THINKING_LEVEL_LABELS: Record<EngineeringThinkingLevel, string> = {
+  off: '关闭（默认）',
+  minimal: '极简',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+};
 export type EngineeringMember = {
   resourceId: string; modelName: string; enabled: boolean;
   maxTokens?: number; contextWindow?: number; thinkingLevel?: EngineeringThinkingLevel;
@@ -112,7 +121,7 @@ export function engineeringAddErrors(
   if (!context.serviceAvailable) errors.resourceId = '请选择模型服务';
   const modelName = draft.modelName.trim();
   if (!modelName) errors.modelName = '请填写模型名';
-  else if (context.duplicate) errors.modelName = '这个服务和型号已在池中';
+  else if (context.duplicate) errors.modelName = '这个服务和型号已在列表中';
   const tokens = draft.maxTokens.trim();
   if (tokens) {
     const parsed = Number(tokens);

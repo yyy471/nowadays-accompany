@@ -200,7 +200,7 @@ code {
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
-  animation: spin var(--nd-semantic-motion-linger) linear infinite;
+  animation: nd-spin var(--nd-semantic-motion-linger) linear infinite;
 }
 
 .pill {

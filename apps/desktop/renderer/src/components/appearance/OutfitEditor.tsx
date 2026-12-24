@@ -69,7 +69,7 @@ function OutfitChoices({ roleId, outfit, draft, selection, disabled, onSelect, o
 
   const option = (key: OutfitSelection['key']) => ({
     ref: selection.key === key ? active : undefined,
-    'aria-pressed': selection.key === key,
+    'aria-current': selection.key === key ? ('true' as const) : undefined,
     onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
       onSelect(key);
       openDetail(event.currentTarget);
@@ -157,7 +157,7 @@ export function OutfitEditor({ roleId, outfit, draft, selection, disabled, lastO
     detail={{
       key: selection.key,
       title: profile ? '服饰资料' : home ? '主页立绘' : '表情图',
-      description: profile ? '仅预览，不改变当前穿着。' : '图片上传和删除立即生效。',
+      description: profile ? '仅预览，不改变当前穿着。名称和说明需点击保存。' : '立绘/差分图片上传与删除立即生效，名称/语气动作需点击保存。',
       headerActions: !profile && <Button size="sm" icon="upload" disabled={disabled}
         onClick={() => home ? onUpload('home') : onUpload('sprite', asset?.assetId)}>
         {home ? asset ? '替换主页立绘' : '补传主页立绘' : '替换表情图'}
@@ -166,7 +166,7 @@ export function OutfitEditor({ roleId, outfit, draft, selection, disabled, lastO
         <div className="config-outfit-hero">
           {!previewAsset ? <div className="config-outfit-hero-thumb">{T22}</div>
             : !home && !profile
-              ? <div className="config-outfit-hero-thumb"><img key={src} ref={image} src={src} alt="动作预览"/></div>
+              ? <div className="config-outfit-hero-thumb"><img key={src} ref={image} src={src} alt={value.motion ? `${asset?.displayName || outfit.name}（动作预览）` : (asset?.displayName || outfit.name)}/></div>
               : <PhotoImage key={src} className="config-outfit-hero-thumb" src={src} alt={previewAsset.displayName || outfit.name}/>}
           <div className="config-grp-fields">{fields}</div>
         </div>

@@ -1,7 +1,7 @@
 import { useWrite } from './write-runner';
 import { pickImportPath } from './import-source';
-import { ImportFeedback } from './RoleImportSource';
-import { RoleTransferModal, TransferContext } from './RoleTransferModal';
+import { ImportFeedback, type RoleSource } from './RoleImportSource';
+import { RoleTransferBody, RoleTransferFooter, TransferContext, useRoleTransfer } from './RoleTransferModal';
 import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { errorText } from '../../lib/error-text';
@@ -50,6 +50,7 @@ type Props = {
   onWardrobe?: (source: string, scan: Wardrobe, batch?: OutfitBatch) => void;
   onStandaloneCard?: () => void;
   onChooseSource?: (files: File[] | undefined, report: (message: string) => void) => void;
+  onPickSource?: (source: RoleSource) => void;
   onClose: () => void;
   onLegacy?: (file: string) => void;
   onImported: (roleId: string, preview: Preview) => void | Promise<void>;
@@ -91,7 +92,7 @@ export function useMaterialImportSource(active: boolean, kind: 'worldbooks' | 'p
   return { importSource, choosingSource, chooseSource, closeImport: () => setImportSource(null) };
 }
 
-export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onStandaloneCard, onWardrobe, onChooseSource, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
+export function RoleModuleImportModal({ entry, role, roles = [], initialDefinition, initialSource, onStandaloneCard, onWardrobe, onChooseSource, onPickSource, onClose, onLegacy, onImported, confirmWrite, confirmRoleCardWrite, draftBookIndex, onAddToDraft }: Props) {
   const progress = useImportProgress();
   const [path, setPath] = useState(initialSource);
   const [source, setSource] = useState<Extract<Source, { kind: 'modules' }> | null>(null);
@@ -106,12 +107,18 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const [preview, setPreview] = useState<Preview | null>(null);
   const transfer = useContext(TransferContext);
   const [transferFile, setTransferFile] = useState('');
-  const [transferring, setTransferring] = useState(false);
   const [error, setError] = useState('');
   const [errorWarnings, setErrorWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const operation = useRef<AbortController | null>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
+  const inTransfer = Boolean(transferFile && transfer);
+  const transferState = useRoleTransfer({
+    active: inTransfer,
+    file: transferFile,
+    onImported: transfer?.onImported,
+    onActivityChanged: transfer?.onActivityChanged,
+  });
 
   useEffect(() => () => {
     const current = operation.current;
@@ -189,7 +196,6 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
 
   async function inspect(picked: string, signal: AbortSignal) {
     setTransferFile('');
-    setTransferring(false);
     setPath(picked);
     setReading('');
     setSource(null);
@@ -301,31 +307,25 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
   const conflictsReady = preview?.bookConflicts.every(item => Boolean(bookConflicts[item.id]));
   const canAddToDraft = Boolean(onAddToDraft && preview?.draftBookEdits && !preview.bookConflicts.length);
 
-  const titles: Record<Entry, string> = { create: '从材料创建角色', status: '导入角色', worldbooks: '导入世界书', presets: '导入预设', outfits: '导入服饰' };
-  // 单文件先辨别角色卡、模块和完整迁移，避免连续弹出两个窗口。
-  const resolvingFile = Boolean(onStandaloneCard && !source && !error);
+  const titles: Record<Entry, string> = { create: '导入角色', status: '导入角色', worldbooks: '导入世界书', presets: '导入预设', outfits: '导入服饰' };
+  // 单文件先辨别角色卡、模块和完整迁移，在同一弹窗外壳内平滑流转。
+  const resolvingFile = Boolean(onStandaloneCard && !source && !inTransfer && !error);
   const origin = <section className="role-transfer-file-actions role-import-source-bar" aria-label="材料来源">
     <strong className="role-import-source" title={path}>{showReader && <span>来源 · </span>}{path.split(/[\\/]/).filter(Boolean).at(-1)}</strong>
     <Button size="sm" disabled={busy} icon="folder" title="选择或拖入文件、文件夹"
       {...fileDropProps(changeSource, busy)} onClick={() => changeSource()}>更换来源</Button>
   </section>;
-  if (transferFile && transfer) {
-    if (transferring) return <RoleTransferModal {...transfer} open initialFile={transferFile} onClose={onClose}
-      onPick={picked => {
-        const file = picked.path;
-        if (file) void run(signal => inspect(file, signal));
-        else {
-          setTransferring(false);
-          setError('请选择一个完整迁移文件。');
-        }
-      }}/>;
-    return <Modal open title="完整角色迁移" onClose={onClose} closeDisabled={busy}>
-      {origin}
-      <p>此文件包含完整角色，预检后再确认导入。</p>
-      {error && <p role="alert">{error}</p>}
-      <Button variant="primary" disabled={busy} onClick={() => setTransferring(true)}>预检迁移文件</Button>
-    </Modal>;
-  }
+  const handleTransferPick = (picked: RoleSource) => {
+    if (picked.path) {
+      void run(signal => inspect(picked.path!, signal));
+      return;
+    }
+    if (onPickSource) {
+      onPickSource(picked);
+      return;
+    }
+    transferState.setError('请选择一个文件或文件夹。');
+  };
   const nameField = target.kind === 'new' && <Field label="名字">
     <Input value={definition.displayName} maxLength={200} disabled={busy}
       onChange={event => editDefinition('displayName', event.target.value)}/>
@@ -342,11 +342,19 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
     : openItem && !selected.has(activeKey) ? `已选 ${selection.length} 项。当前仅预览「${openItem.label}」，勾选后才会导入。`
     : selectedCard && openItem?.module === 'card' ? `已选 ${selection.length} 项，将导入整张角色卡。浏览阶段不影响起始阶段。`
     : source ? `已选 ${selection.length} 项。${showReader ? '点击名称查看内容，勾选后导入。' : '预览后再确认导入。'}` : undefined}/>;
-  return <Modal open={!resolvingFile} title={titles[entry]} headerExtra={showReader && !preview ? origin : undefined}
-    description={role?.displayName || (lockedModule === 'worldbooks' ? '当前角色的世界书' : lockedModule === 'presets' ? '当前角色的预设' :
-      lockedModule === 'outfits' ? '只导入当前角色的服饰' : undefined)}
-    headerClassName="role-import-header" className={`role-transfer-modal role-transfer-import role-module-import${showReader ? ' role-import-with-reader' : ''}`}
-    closeDisabled={busy} onClose={onClose}>
+  return <Modal open={!resolvingFile} title={inTransfer ? '导入角色' : titles[entry]}
+    headerExtra={!inTransfer && showReader && !preview ? origin : undefined}
+    description={inTransfer ? '先检查迁移内容，再确认对话进度与服务对应关系。'
+      : (role?.displayName || (lockedModule === 'worldbooks' ? '当前角色的世界书' : lockedModule === 'presets' ? '当前角色的预设' :
+        lockedModule === 'outfits' ? '只导入当前角色的服饰' : undefined))}
+    headerClassName="role-import-header"
+    className={`role-transfer-modal role-transfer-import role-module-import${!inTransfer && showReader ? ' role-import-with-reader' : ''}`}
+    closeDisabled={inTransfer ? (transferState.phase === 'apply' || transferState.phase === 'stop') : busy} onClose={onClose}>
+    {inTransfer && transfer ? <>
+      <RoleTransferBody state={transferState} file={transferFile} onPick={handleTransferPick}
+        resources={transfer.resources} voiceServices={transfer.voiceServices} imageServices={transfer.imageServices}/>
+      <RoleTransferFooter state={transferState} onClose={onClose}/>
+    </> : <>
     <div className="role-transfer-body" data-autofocus tabIndex={-1}
       {...fileDropProps(changeSource, busy || Boolean(preview))}>
       <ImportWorkspace key={path} listTitle={preview ? '核对改动' : '选择材料'} split={showReader}
@@ -487,6 +495,7 @@ export function RoleModuleImportModal({ entry, role, roles = [], initialDefiniti
         disabled={busy || !selection.length || needsDefinition || Boolean(preview && !conflictsReady)}
         onClick={() => void run(preflight)}>{preview ? '更新预览' : '预览导入'}</Button>}
     </footer>
+    </>}
   </Modal>;
 }
 

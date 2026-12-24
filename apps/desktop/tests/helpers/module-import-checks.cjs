@@ -289,7 +289,7 @@ async function verifyModuleImports(ev, { directoryChoices, window }) {
   await click(button('角色配置', `.config-status-poster[data-role="${created.roleId}"]`));
   await pickRole(created.roleId);
   await tab('设定');
-  for (const action of ['添加阶段', '导入替换角色卡']) {
+  for (const action of ['从文件导入阶段', '导入替换角色卡']) {
     if (action === '导入替换角色卡') await expandDisclosure('管理角色卡');
     await click(button(action, editor));
     await until(() => ev(`!!${element('.role-card-import-modal .stage-card-preview')}`), action + '从文件夹预览阶段');

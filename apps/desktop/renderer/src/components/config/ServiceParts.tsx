@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api';
-import { Button, ControlButton, fileDropProps, Icon, type IconName, StatusDot, type DotStatus } from '../../ui';
+import { Button, ControlButton, fileDropProps, Icon, type IconName, StatusDot, Switch, type DotStatus } from '../../ui';
 import type { ProbeNotice } from '../model/model-picker';
 import { SheetHost } from './MediaSheet';
 import { ProbeFeedback, type ProbeFeedbackNotice } from './ProbeFeedback';
@@ -99,8 +99,9 @@ export function ServiceManagementRow({ name, enabled, busy, disabled, onChange }
   useEffect(() => { if (!busy) setPending(null); }, [busy]);
   const checked = busy ? pending ?? enabled : enabled;
   return <ServiceRow label="管理" value={enabled ? '全局启用' : '全局停用'} status={enabled ? 'ok' : 'off'} statusText={enabled ? '已启用' : '已全局停用'}>
-    <input type="checkbox" className="config-service-switch" role="switch" aria-label={ARIA.enableService(name)} aria-busy={busy || undefined} aria-checked={checked} checked={checked} disabled={busy || disabled} onChange={event => { setPending(event.target.checked); onChange(event.target.checked); }}/>
-    {busy && <span className="spinner config-service-switch-busy" aria-hidden="true"/>}
+    <Switch checked={checked} busy={busy} disabled={disabled} label={ARIA.enableService(name)} offLabel="已停用" hideValue
+      className="config-service-switch-control"
+      onCheckedChange={next => { setPending(next); onChange(next); }}/>
   </ServiceRow>;
 }
 
@@ -147,7 +148,7 @@ export function ServiceDeleteSheet({ id, active = true, name, occupied, voiceCop
   const owned = active && sheet.sheet?.id === id;
   useEffect(() => { if (owned) sheet.setBusy(busy); }, [owned, busy, sheet.setBusy]);
   return <Sheet idPrefix={id} enabled={active} footer={<div className="config-sheet-actions config-service-delete-actions"><span className="config-sheet-spacer"/>
-    <button type="button" data-sheet-focus disabled={busy} onClick={() => sheet.requestClose()}>{T31.cancel}</button>
+    <Button variant="ghost" data-sheet-focus disabled={busy} onClick={() => sheet.requestClose()}>{T31.cancel}</Button>
     <Button variant="danger" busy={busy} disabled={disabled} onClick={onRemove}>{busy ? T29.deleting : error ? T29.retry(T31.delete) : T31.delete}</Button>
   </div>}>
     <p className="config-service-delete-ask">{T31.service.ask(name)}</p>
@@ -203,9 +204,9 @@ export function ServiceSheetActions({ count, creating, busy, invalid, blockedRea
             : showBlockedReason ? <span id={reasonId}>{blockedReason}</span> : count ? creating ? T8.filled(count) : T8.dirty(count) : null}
     </div>
     {!busy && !error && waiting && <span className="config-service-action-dep" title={pauseNames.join('、')}>{T13(pauseNames)}</span>}
-    <button className="config-sheet-cancel" type="button" disabled={busy} onClick={() => requestClose()}>取消</button>
-    <ControlButton className="config-save-btn" type="button" data-on={count > 0 && !(invalidField && !canSubmitInvalid) && !blockedReason || undefined} busy={busy} disabled={blocked} onClick={submit} aria-describedby={showBlockedReason ? reasonId : undefined}
-      aria-label={!busy && !error ? creating ? invalidField ? ARIA.addNeedRequired : undefined : count === 0 ? ARIA.saveIdle : invalidField ? ARIA.saveInvalid : waiting ? T29.pauseAndSave(count) : ARIA.saveCount(count) : undefined}>{busy && <span className="spinner" aria-hidden="true"/>}{label}{!creating && <span className="config-save-n" data-count-hidden={!showCount || undefined} aria-hidden="true">{showCount ? ` ${count}` : ''}</span>}</ControlButton>
+    <Button variant="ghost" className="config-sheet-cancel" disabled={busy} onClick={() => requestClose()}>取消</Button>
+    <Button variant="primary" className="config-save-btn" data-on={count > 0 && !(invalidField && !canSubmitInvalid) && !blockedReason || undefined} busy={busy} disabled={blocked} onClick={submit} aria-describedby={showBlockedReason ? reasonId : undefined}
+      aria-label={!busy && !error ? creating ? invalidField ? ARIA.addNeedRequired : undefined : count === 0 ? ARIA.saveIdle : invalidField ? ARIA.saveInvalid : waiting ? T29.pauseAndSave(count) : ARIA.saveCount(count) : undefined}>{label}{!creating && <span className="config-save-n" data-count-hidden={!showCount || undefined} aria-hidden="true">{showCount ? ` ${count}` : ''}</span>}</Button>
   </div>;
 }
 

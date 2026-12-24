@@ -749,7 +749,7 @@ async function run() {
   await tab('额度');
   const quota = editor + ' [data-edit=quota]';
   const quotaInput = element(quota + ' input[type=number]');
-  const quotaSave = element(quota + ' .config-save-btn');
+  const quotaSave = element('#config-leaf-actions .config-save-btn');
   await until(() => ev(`!!${quotaInput}`));
   const budgetBefore = { dailyLimit: budgets.b.dailyLimit, unlimited: budgets.b.unlimited };
   for (const invalid of ['0', '1.5', '', '1000001']) {
@@ -763,7 +763,7 @@ async function run() {
   }
   await click(element(quota + ' input[type=checkbox]'));
   await until(() => ev(`!${element(quota)}?.innerText.includes('请输入 1–1000000 的整数')`));
-  assert.equal(await ev(`!!${element(`${quota} .config-save-btn:not(:disabled)`)}`), true, '不限制时无需校验每日限额');
+  assert.equal(await ev(`!!${element('#config-leaf-actions .config-save-btn:not(:disabled)')}`), true, '不限制时无需校验每日限额');
   assert.equal(await ev(`${quotaInput}?.disabled`), true, '不限制时禁用每日额度');
   await click(element(quota + ' input[type=checkbox]'));
   await until(() => ev(`${quotaInput}?.value === '1000001'`), '切回限额后保留本次草稿');
@@ -840,9 +840,9 @@ async function run() {
   await tab('MCP');
   await heading('文件工具');
   await until(() => ev(`${button('删除 MCP…')}?.disabled`));
-  await click(element(`${body} .config-occupancy-details summary`));
-  await until(() => ev("[...document.querySelectorAll('.config-occupancy-details[open] button')].filter(b => b.textContent === '关闭该角色绑定').length === 2"));
-  assert.ok(await ev("document.querySelector('.config-occupancy-details[open]').innerText.includes('关闭全部启用绑定')"), '多角色占用保留批量解绑');
+  await expandDisclosure('查看占用详情', body);
+  await until(() => ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"] button')].filter(b => b.textContent === '关闭该角色绑定').length === 2"));
+  assert.ok(await ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"]')].some(el => el.innerText.includes('关闭全部启用绑定'))"), '多角色占用保留批量解绑');
   await edit();
   await value('input', '有引用时不可写入');
   await sheetText('请先解除正在使用的绑定或任务。');
@@ -866,7 +866,9 @@ async function run() {
   await click(sheetButton('添加'));
   await heading(temporaryTool);
   await edit();
-  assert.doesNotMatch(await ev(`${element(sheet)}.innerText`), /启动命令|启动参数/);
+  // 编辑模式直接展示启动命令与启动参数提示，便于核对与修改。
+  assert.match(await ev(`${element(sheet)}.innerText`), /启动命令/);
+  assert.match(await ev(`${element(sheet)}.innerText`), /启动参数：a b/);
   await ev(setValue(group('环境变量', 'textarea'), '{"LANG":"zh"}'));
   await save();
   await until(() => resources.find(item => item.resourceId === 'x2')?.config.env.LANG === 'zh');
@@ -912,7 +914,7 @@ async function run() {
         await delay(2750);
         assert.ok(await ev(`!!${element(noticeSelector)}`), '悬停暂停回执的自动关闭');
       }
-      await pointClick(noticePoint);
+      await click(element('.config-result-notice-close'));
       await until(() => ev(`!${element(noticeSelector)}`));
     }
   }
@@ -1014,7 +1016,7 @@ async function run() {
   assert.equal(proxySettings.noProxy, 'saved.local');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   const embedding = '#config-local-memory-embedding';
-  const recallSwitch = element(embedding + ' [role="switch"]');
+  const recallSwitch = element(embedding + ' input[type="checkbox"]');
   const recallName = element(embedding + ' input[role=combobox]');
   await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('记忆搜索'))");
   await until(() => ev(`!!${recallSwitch} && !${recallSwitch}.disabled`));
@@ -1023,7 +1025,7 @@ async function run() {
   await ev(setValue(recallName, 'bge-m3'));
   await tab('模型服务');
   await tab('本机');
-  await until(() => ev(`${recallName}?.value === 'bge-m3' && !${recallSwitch}?.disabled && ${recallSwitch}.getAttribute('aria-checked') === 'true'`), '从模型服务返回仍保留记忆搜索开关和型号');
+  await until(() => ev(`${recallName}?.value === 'bge-m3' && !${recallSwitch}?.disabled && ${recallSwitch}.checked === true`), '从模型服务返回仍保留记忆搜索开关和型号');
   assert.ok(await ev(`${element(embedding)}.textContent.includes('未保存') && !!${button('保存', embedding)}`));
   await ev(setValue(recallName, ''));
   await click(recallSwitch);
@@ -1199,9 +1201,10 @@ async function run() {
   })()`);
   await click(imageSwitch);
   await until(() => ev("typeof window.rejectFixtureToggle==='function'"));
-  assert.equal(await ev(`${imageSwitch}?.disabled`), true, '写入期间管理开关禁用');
+  assert.equal(await ev(`${imageSwitch}?.getAttribute('aria-disabled')`), 'true', '写入期间管理开关禁用');
+  assert.equal(await ev(`${imageSwitch}?.getAttribute('aria-busy')`), 'true', '写入期间管理开关显示忙碌');
   await ev('window.rejectFixtureToggle()');
-  await until(() => ev(`${imageSwitch}?.checked && !${imageSwitch}?.disabled && document.body.innerText.includes('已恢复原状')`));
+  await until(() => ev(`${imageSwitch}?.getAttribute('aria-checked') === 'true' && ${imageSwitch}?.getAttribute('aria-disabled') !== 'true' && !${imageSwitch}?.disabled && document.body.innerText.includes('已恢复原状')`));
   assert.equal(imageServices[0].enabled, true, '点击失败不能写入新启停状态');
   await click(imageSwitch);
   await until(() => imageServices[0].enabled === false);
@@ -1330,7 +1333,7 @@ async function run() {
   assert.equal(await ev(`getComputedStyle(document.querySelector('${image} select')).appearance`), 'base-select');
   assert.equal(await ev(`getComputedStyle(document.querySelector('.config-role-switch')).appearance`), 'base-select');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  const selectBox = await ev(`(() => { const r = document.querySelector('${image} .nd-image-service-row select').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+  const selectBox = await ev(`(() => { const el = document.querySelector('${image} .nd-image-service-row select'); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
   await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...selectBox });
   await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...selectBox });
   await until(() => ev(`document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'daylight-select-open');
@@ -1341,7 +1344,7 @@ async function run() {
   assert.equal(await ev(`!!document.querySelector('${sheet}') && !document.querySelector('.config-sheet-confirm')`), true, 'Esc 关闭下拉菜单时不得误触关闭或丢弃确认框');
   await click("[...document.querySelectorAll('.ui-theme-switcher button')].find(item=>item.textContent.includes('晚风电台'))");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.uiPreset==='nightwave' && !document.documentElement.hasAttribute('data-theme-transition')"));
-  const selectBoxNight = await ev(`(() => { const r = document.querySelector('${image} .nd-image-service-row select').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+  const selectBoxNight = await ev(`(() => { const el = document.querySelector('${image} .nd-image-service-row select'); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
   await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...selectBoxNight });
   await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...selectBoxNight });
   await until(() => ev(`document.querySelector('${image} .nd-image-service-row select').matches(':open')`), 'nightwave-select-open');
@@ -1415,52 +1418,9 @@ async function run() {
   await sheetText('sample.wav');
   await close();
 
-  // R3-05 / R3-06：笔记列表三种空态与按角色、路径、刷新轮次绑定的详情预览。
+  // 角色配置「工具与技能」不再重复展示工作区笔记（关系页已有日记展示）。
   await tab('工具与技能');
-  // 旧角色编辑器仍挂载为 [hidden]，所有笔记选择器都限定到可见编辑器并过滤不可见/inert 节点。
-  const notesScope = `${editor} .workspace-notes`;
-  const noteNodes = selector => `[...document.querySelectorAll(${JSON.stringify(`${editor} ${selector}`)})].filter(node=>node.getClientRects().length && !node.closest('[inert]'))`;
-  const noteNode = selector => `${noteNodes(selector)}[0]`;
-  // 列表只展示文件名，完整路径放在 title 上，选择器按 title 精确定位。
-  const noteItem = relativePath => `${noteNodes('.workspace-notes-item')}.find(item=>item.title===${JSON.stringify(relativePath)})`;
-  const noteSays = (selector, text) => `${noteNodes(selector)}.some(node=>node.textContent===${JSON.stringify(text)})`;
-  const noteHas = (selector, text) => `${noteNodes(selector)}.some(node=>node.textContent.includes(${JSON.stringify(text)}))`;
-  await click(`${noteNodes('.ui-disclosure-trigger')}.find(trigger=>trigger.textContent.includes('角色笔记'))`);
-  await until(() => ev(`${noteNodes('.workspace-notes-item')}.length===3`));
-  await until(() => ev(`${noteNode('.workspace-note-body')}?.textContent==='笔记 A 正文'`));
-  const notePreviewText = `${noteNode('.workspace-notes-preview')}?.innerText || ''`;
-  // 慢响应：选中 B 后只能看到加载提示，不能继续展示 A 的正文。
-  holdNotePath = 'notes/b.md';
-  await click(noteItem('notes/b.md'));
-  await until(() => heldNoteReleases.length > 0);
-  assert.match(await ev(notePreviewText), /正在读取笔记/);
-  assert.doesNotMatch(await ev(notePreviewText), /笔记 A 正文/);
-  holdNotePath = '';
-  heldNoteReleases.forEach(release => release()); heldNoteReleases = [];
-  await until(() => ev(`${noteNode('.workspace-note-body')}?.textContent==='笔记 B 正文'`));
-  // 失败只属于当前选择，不能回退显示上一份成功的正文。
-  failNotePath = 'notes/c.md';
-  await click(noteItem('notes/c.md'));
-  await until(() => ev(`!!${noteNode('.workspace-notes-preview')}?.querySelector('[role=alert]')`));
-  assert.doesNotMatch(await ev(notePreviewText), /笔记 B 正文/);
-  failNotePath = '';
-  noteList = { items: [], truncated: false };
-  await click(button('刷新', notesScope));
-  await until(() => ev(noteSays('.workspace-notes-empty', '工作空间里还没有 Markdown 笔记。')));
-  assert.equal(await ev(noteHas('.workspace-notes-notice', '仅展示前')), false, '完整空列表不带截断提示');
-  noteList = { items: [], truncated: true };
-  await click(button('刷新', notesScope));
-  await until(() => ev(noteSays('.workspace-notes-notice', '当前扫描范围内未找到 Markdown 笔记。')));
-  assert.equal(await ev(`${noteNodes('.workspace-notes-empty')}.length`), 0, '截断空列表不显示完整空态');
-  assert.equal(await ev(noteHas('.workspace-notes-notice', '仅展示前')), false, '截断空列表不提示前 0 篇');
-  noteList = { items: noteSummaries, truncated: true };
-  await click(button('刷新', notesScope));
-  await until(() => ev(noteHas('.workspace-notes-notice', '仅展示前 3 篇笔记')));
-  assert.equal(await ev(`${noteNodes('.workspace-notes-item')}.length`), 3, '截断非空保留列表');
-  assert.equal(await ev(`${noteNodes('.workspace-notes-empty')}.length`), 0, '截断非空只显示截断提示');
-  noteList = { items: noteSummaries, truncated: false };
-  await click(button('刷新', notesScope));
-  await until(() => ev(`${noteNodes('.workspace-notes-item')}.length===3`));
+  assert.equal(await ev(`[...document.querySelectorAll(${JSON.stringify(`${editor} .ui-disclosure-trigger`)})].some(trigger=>trigger.getClientRects().length && trigger.textContent.includes('角色笔记'))`), false, '工具与技能不再重复挂载角色笔记');
 
   await pickRole('__new');
   await sheetTitle('新建角色');

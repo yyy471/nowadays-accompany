@@ -1,5 +1,5 @@
 import { RoleSourceButton, type RoleSource } from '../RoleImportSource';
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   NowadaysStageCardSet,
   StageCardGreeting,
@@ -53,29 +53,70 @@ export function nextStageSummary(current: NowadaysStageCardSet | null, text: str
   return !current || text === buildStageCardSummaryClient(current) ? buildStageCardSummaryClient(next) : text;
 }
 
-export function validateStageCardSetClient(cardSet: NowadaysStageCardSet): string | null {
+export type StageCardIssue = {
+  stageId?: string;
+  greetingId?: string;
+  section: 'core' | 'transitions' | 'greetings';
+  field: 'title' | 'profile' | 'trigger' | 'greetingTitle' | 'greetingContent';
+  index?: number;
+  message: string;
+};
+
+export function validateStageCardSetIssues(cardSet: NowadaysStageCardSet): StageCardIssue[] {
+  const issues: StageCardIssue[] = [];
   for (const stage of cardSet.stages) {
+    const label = stage.title.trim() || `第 ${stage.order} 阶段`;
     if (!stage.title.trim()) {
-      return `阶段「${stage.stageId}」的标题不能为空`;
+      issues.push({
+        stageId: stage.stageId,
+        section: 'core',
+        field: 'title',
+        message: `第 ${stage.order} 阶段的标题不能为空`,
+      });
     }
     if (!stage.profile.trim()) {
-      return `阶段「${stage.title}」的核心设定正文不能为空`;
+      issues.push({
+        stageId: stage.stageId,
+        section: 'core',
+        field: 'profile',
+        message: `阶段「${label}」的核心设定正文不能为空`,
+      });
     }
-    for (const rule of stage.transitions) {
+    stage.transitions.forEach((rule, index) => {
       if (!rule.trigger.trim()) {
-        return `阶段「${stage.title}」存在触发条件为空的流转规则`;
+        issues.push({
+          stageId: stage.stageId,
+          section: 'transitions',
+          field: 'trigger',
+          index,
+          message: `阶段「${label}」的第 ${index + 1} 条流转规则触发条件不能为空`,
+        });
       }
-    }
+    });
   }
   for (const greeting of cardSet.greetings) {
     if (!greeting.title.trim()) {
-      return '存在标题为空的开场白';
+      issues.push({
+        greetingId: greeting.id,
+        section: 'greetings',
+        field: 'greetingTitle',
+        message: '存在标题为空的开场白',
+      });
     }
     if (!greeting.content.trim()) {
-      return `开场白「${greeting.title}」的正文不能为空`;
+      issues.push({
+        greetingId: greeting.id,
+        section: 'greetings',
+        field: 'greetingContent',
+        message: `开场白「${greeting.title.trim() || '未命名开场白'}」的正文不能为空`,
+      });
     }
   }
-  return null;
+  return issues;
+}
+
+export function validateStageCardSetClient(cardSet: NowadaysStageCardSet): string | null {
+  return validateStageCardSetIssues(cardSet)[0]?.message ?? null;
 }
 
 export function normalizeStageCardSetForSave(
@@ -121,12 +162,23 @@ export function normalizeStageCardSetForSave(
   };
 }
 
+function hasPerformanceContent(stage: StageCardItem): boolean {
+  return Boolean(
+    stage.appearance?.trim()
+    || stage.behavior?.trim()
+    || stage.boundary?.trim()
+    || stage.style?.trim()
+    || stage.phoneVoiceHint?.trim(),
+  );
+}
+
 export function StageCardEditorSection({
   roleName,
   definitionText,
   payload,
   disabled,
   validationError,
+  validationAttempt = 0,
   onChange,
   onOpenAppend,
   needsSavedProfile,
@@ -137,6 +189,7 @@ export function StageCardEditorSection({
   payload: Record<string, unknown>;
   disabled: boolean;
   validationError?: string;
+  validationAttempt?: number;
   onChange: (nextPayload: Record<string, unknown>, syncedSummaryText: string) => void;
   onOpenAppend: (source: RoleSource) => void;
   needsSavedProfile: boolean;
@@ -145,7 +198,53 @@ export function StageCardEditorSection({
   const confirm = useConfirm();
   const cardSet = readStageCardSetClient(payload);
   const [selectedStageId, setSelectedStageId] = useState<string>('');
+  const [perfOpen, setPerfOpen] = useState(false);
+  const [transOpen, setTransOpen] = useState(false);
+  const [greetOpen, setGreetOpen] = useState(false);
+  const [showErrors, setShowErrors] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
   const transitionsRef = useRef<HTMLDivElement>(null);
+  const lastStageSynced = useRef<string>('');
+
+  const issues = useMemo(
+    () => (cardSet ? validateStageCardSetIssues(cardSet) : []),
+    [cardSet],
+  );
+
+  useEffect(() => {
+    if (issues.length === 0) setShowErrors(false);
+  }, [issues.length]);
+
+  const activeStage = cardSet
+    ? (cardSet.stages.find(s => s.stageId === selectedStageId)
+      ?? cardSet.stages.find(s => s.stageId === cardSet.defaultStageId)
+      ?? cardSet.stages[0]!)
+    : null;
+
+  // 切换阶段时按当前阶段是否有内容自动展开对应折叠区。
+  useEffect(() => {
+    if (!activeStage || !cardSet) return;
+    if (lastStageSynced.current === activeStage.stageId) return;
+    lastStageSynced.current = activeStage.stageId;
+    setPerfOpen(hasPerformanceContent(activeStage));
+    setTransOpen(activeStage.transitions.length > 0);
+    setGreetOpen(cardSet.greetings.length > 0);
+  }, [activeStage, cardSet]);
+
+  // 提交校验失败时自动切换到出错阶段、展开对应区并聚焦首个无效字段。
+  useEffect(() => {
+    if (!validationError || !cardSet || issues.length === 0) return;
+    setShowErrors(true);
+    const first = issues[0]!;
+    if (first.stageId) setSelectedStageId(first.stageId);
+    if (first.section === 'transitions') setTransOpen(true);
+    if (first.section === 'greetings') setGreetOpen(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const target = sectionRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+      target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target?.focus({ preventScroll: true });
+    }));
+  }, [validationError, validationAttempt]);
 
   const updateCardSet = (nextSet: NowadaysStageCardSet) => {
     const nextPayload: Record<string, unknown> = { ...payload };
@@ -154,7 +253,7 @@ export function StageCardEditorSection({
     onChange(nextPayload, nextStageSummary(cardSet, definitionText, nextSet));
   };
 
-  if (!cardSet) {
+  if (!cardSet || !activeStage) {
     return (
       <Disclosure title="按剧情阶段变化" description="可选">
         <div className="config-stage-card-head">
@@ -194,11 +293,6 @@ export function StageCardEditorSection({
     );
   }
 
-  const activeStage =
-    cardSet.stages.find(s => s.stageId === selectedStageId) ??
-    cardSet.stages.find(s => s.stageId === cardSet.defaultStageId) ??
-    cardSet.stages[0]!;
-
   const updateStage = (patch: Partial<StageCardItem>) => {
     const nextStages = cardSet.stages.map(item =>
       item.stageId === activeStage.stageId ? { ...item, ...patch } : item,
@@ -216,17 +310,27 @@ export function StageCardEditorSection({
     const nextStage: StageCardItem = {
       stageId: candidateId,
       order: nextOrder,
-      title: `第${nextOrder}阶段`,
-      profile: '在此填写本阶段设定正文。',
+      title: '',
+      profile: '',
       examples: [],
       transitions: [],
     };
     updateCardSet({ ...cardSet, stages: [...cardSet.stages, nextStage] });
     setSelectedStageId(candidateId);
+    setPerfOpen(false);
+    setTransOpen(false);
   };
 
-  const removeActiveStage = () => {
+  const removeActiveStage = async () => {
     if (cardSet.stages.length <= 1) return;
+    const accepted = await confirm({
+      title: '删除阶段？',
+      description: `确定删除阶段「${activeStage.title.trim() || `第 ${activeStage.order} 阶段`}」？指向该阶段的流转规则也会一并移除。`,
+      confirmLabel: '删除阶段',
+      cancelLabel: '取消',
+      tone: 'danger',
+    });
+    if (!accepted) return;
     const remaining = cardSet.stages
       .filter(s => s.stageId !== activeStage.stageId)
       .map(s => ({
@@ -254,8 +358,9 @@ export function StageCardEditorSection({
     if (!target) return;
     const next: StageTransitionRule[] = [
       ...activeStage.transitions,
-      { toStageId: target.stageId, trigger: '当明确的阶段触发事实在对话中发生时。' },
+      { toStageId: target.stageId, trigger: '' },
     ];
+    setTransOpen(true);
     updateStage({ transitions: next });
   };
 
@@ -270,6 +375,7 @@ export function StageCardEditorSection({
         stageId: activeStage.stageId,
       },
     ];
+    setGreetOpen(true);
     updateCardSet({ ...cardSet, greetings: next });
   };
 
@@ -277,8 +383,38 @@ export function StageCardEditorSection({
   const incoming = new Set(cardSet.stages.flatMap(stage => stage.transitions.map(rule => rule.toStageId)));
   const stagesWithoutIncoming = cardSet.stages.filter(stage => pendingStageIds.includes(stage.stageId) && !incoming.has(stage.stageId));
 
+  const stageTitleError = showErrors
+    ? issues.find(issue => issue.stageId === activeStage.stageId && issue.field === 'title')?.message
+    : undefined;
+  const stageProfileError = showErrors
+    ? issues.find(issue => issue.stageId === activeStage.stageId && issue.field === 'profile')?.message
+    : undefined;
+  const transitionError = (idx: number) => showErrors
+    ? issues.find(issue => issue.stageId === activeStage.stageId && issue.field === 'trigger' && issue.index === idx)?.message
+    : undefined;
+  const greetingTitleError = (id: string) => showErrors
+    ? issues.find(issue => issue.greetingId === id && issue.field === 'greetingTitle')?.message
+    : undefined;
+  const greetingContentError = (id: string) => showErrors
+    ? issues.find(issue => issue.greetingId === id && issue.field === 'greetingContent')?.message
+    : undefined;
+
+  const focusTransitions = () => {
+    if (stagesWithoutIncoming.some(stage => stage.stageId === activeStage.stageId)) {
+      setSelectedStageId(cardSet.defaultStageId);
+    }
+    setTransOpen(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      transitionsRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      transitionsRef.current?.focus({ preventScroll: true });
+    }));
+  };
+
+  const stageOptionLabel = (stage: StageCardItem) =>
+    `${stage.order}. ${stage.title.trim() || '未命名阶段'}`;
+
   return (
-    <section className="config-stage-card-box">
+    <section className="config-stage-card-box" ref={sectionRef}>
       <header className="config-stage-card-head">
         <div>
           <strong>多阶段角色卡（{cardSet.stages.length} 阶段 · {cardSet.greetings.length} 开场白）</strong>
@@ -292,20 +428,15 @@ export function StageCardEditorSection({
                 <p>替换后，摘要将随阶段更新。</p><p>{summary}</p>
               </div>, confirmLabel: '替换摘要', cancelLabel: '保留原文' })) onChange(payload, summary);
             }}>按阶段更新摘要</Button>}
-          <RoleSourceButton label="添加阶段" disabled={disabled || needsSavedProfile || cardSet.stages.length >= 20} onPick={onOpenAppend}/>
+          <RoleSourceButton label="从文件导入阶段" disabled={disabled || needsSavedProfile || cardSet.stages.length >= 20} onPick={onOpenAppend}/>
         </div>
       </header>
       {needsSavedProfile && <p className="config-inline-hint">保存当前设定后可从文件或文件夹添加阶段。</p>}
       {validationError && <p className="role-transfer-error" role="alert">{validationError}</p>}
       {stagesWithoutIncoming.length > 0 && (
         <div className="config-stage-card-actions">
-          <p className="config-inline-hint" role="status">以下阶段尚未设置入口：{stagesWithoutIncoming.map(stage => stage.title).join('、')}</p>
-          <Button size="sm" variant="ghost" onClick={() => {
-            if (stagesWithoutIncoming.some(stage => stage.stageId === activeStage.stageId)) {
-              setSelectedStageId(cardSet.defaultStageId);
-            }
-            transitionsRef.current?.focus();
-          }}>设置流转</Button>
+          <p className="config-inline-hint" role="status">以下阶段尚未设置入口：{stagesWithoutIncoming.map(stage => stage.title.trim() || `第 ${stage.order} 阶段`).join('、')}</p>
+          <Button size="sm" variant="ghost" onClick={focusTransitions}>设置流转</Button>
         </div>
       )}
 
@@ -319,7 +450,7 @@ export function StageCardEditorSection({
           >
             {cardSet.stages.map(stage => (
               <option key={stage.stageId} value={stage.stageId}>
-                {stage.order}. {stage.title}
+                {stageOptionLabel(stage)}
               </option>
             ))}
           </Select>
@@ -333,26 +464,27 @@ export function StageCardEditorSection({
           >
             {cardSet.stages.map(stage => (
               <option key={stage.stageId} value={stage.stageId}>
-                {stage.order}. {stage.title}（{stage.stageId}）
+                {stageOptionLabel(stage)}
               </option>
             ))}
           </Select>
         </Field>
         <div className="config-stage-btn-pair">
           <Button size="sm" variant="ghost" disabled={disabled || cardSet.stages.length >= 20} onClick={addStage}>
-            手动新建阶段
+            新建空白阶段
           </Button>
-          <Button size="sm" variant="ghost" disabled={disabled || cardSet.stages.length <= 1} onClick={removeActiveStage}>
+          <Button size="sm" variant="ghost" disabled={disabled || cardSet.stages.length <= 1} onClick={() => void removeActiveStage()}>
             删除阶段
           </Button>
         </div>
       </div>
 
-      <div className="config-stage-fields">
-        <Field label="阶段标题">
+      <section className="config-stage-fields" aria-label="核心设定">
+        <Field label="阶段名称" error={stageTitleError}>
           <Input
             value={activeStage.title}
             maxLength={120}
+            placeholder={`例如：初识、熟络、告白`}
             disabled={disabled}
             onChange={event => updateStage({ title: event.target.value })}
           />
@@ -368,184 +500,238 @@ export function StageCardEditorSection({
             <option value="third_person">第三人称</option>
           </Select>
         </Field>
-        <Field label="核心设定与关系定位">
+        <Field label="核心设定与关系定位" error={stageProfileError}>
           <Textarea
             rows={5}
             value={activeStage.profile}
+            placeholder="填写本阶段的身份、关系定位与核心人设…"
             disabled={disabled}
             onChange={event => updateStage({ profile: event.target.value })}
           />
         </Field>
-        <Field label="外貌与状态描写">
-          <Textarea
-            rows={3}
-            value={activeStage.appearance ?? ''}
-            disabled={disabled}
-            onChange={event => updateStage({ appearance: event.target.value || undefined })}
-          />
-        </Field>
-        <Field label="行为准则与性格侧写">
-          <Textarea
-            rows={3}
-            value={activeStage.behavior ?? ''}
-            disabled={disabled}
-            onChange={event => updateStage({ behavior: event.target.value || undefined })}
-          />
-        </Field>
-        <Field label="互动边界">
-          <Textarea
-            rows={3}
-            value={activeStage.boundary ?? ''}
-            disabled={disabled}
-            onChange={event => updateStage({ boundary: event.target.value || undefined })}
-          />
-        </Field>
-        <Field label="现场文风与演出要求">
-          <Textarea
-            rows={3}
-            value={activeStage.style ?? ''}
-            disabled={disabled}
-            onChange={event => updateStage({ style: event.target.value || undefined })}
-          />
-        </Field>
-        <Field label="电话与自主通道口吻">
-          <Input
-            value={activeStage.phoneVoiceHint ?? ''}
-            maxLength={2000}
-            disabled={disabled}
-            onChange={event => updateStage({ phoneVoiceHint: event.target.value || undefined })}
-          />
-        </Field>
-      </div>
+      </section>
 
-      <div className="config-stage-sublist" tabIndex={-1} ref={transitionsRef} aria-label="阶段流转">
-        <div className="config-stage-subhead">
-          <strong>阶段流转</strong>
-          <Button size="sm" variant="ghost" disabled={disabled || otherStages.length === 0} onClick={addTransition}>
-            ＋ 添加流转
-          </Button>
-        </div>
-        {activeStage.transitions.map((rule, idx) => (
-          <div key={`${activeStage.stageId}:tr:${idx}`} className="config-stage-subitem">
-            <Field label="目标阶段">
-              <Select
-                value={rule.toStageId}
-                disabled={disabled}
-                onChange={event => {
-                  const next = activeStage.transitions.map((r, i) =>
-                    i === idx ? { ...r, toStageId: event.target.value } : r,
-                  );
-                  updateStage({ transitions: next });
-                }}
-              >
-                {otherStages.map(target => (
-                  <option key={target.stageId} value={target.stageId}>
-                    {target.order}. {target.title}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="触发条件">
-              <Textarea
-                rows={2}
-                value={rule.trigger}
-                disabled={disabled}
-                onChange={event => {
-                  const next = activeStage.transitions.map((r, i) =>
-                    i === idx ? { ...r, trigger: event.target.value } : r,
-                  );
-                  updateStage({ transitions: next });
-                }}
-              />
-            </Field>
-            <Field label="排除条件（可选）">
-              <Input
-                value={rule.exclude ?? ''}
-                disabled={disabled}
-                onChange={event => {
-                  const next = activeStage.transitions.map((r, i) =>
-                    i === idx ? { ...r, exclude: event.target.value || undefined } : r,
-                  );
-                  updateStage({ transitions: next });
-                }}
-              />
-            </Field>
-            <Button
-              size="sm"
-              variant="ghost"
+      <Disclosure
+        title="表现与口吻"
+        description={hasPerformanceContent(activeStage) ? '已填写' : '可选'}
+        open={perfOpen}
+        onOpenChange={setPerfOpen}
+      >
+        <div className="config-stage-fields">
+          <Field label="外貌与状态描写">
+            <Textarea
+              rows={3}
+              value={activeStage.appearance ?? ''}
+              placeholder="可选，描写本阶段外貌、衣着或状态变化"
               disabled={disabled}
-              onClick={() => updateStage({ transitions: activeStage.transitions.filter((_, i) => i !== idx) })}
-            >
-              移除此流转
+              onChange={event => updateStage({ appearance: event.target.value || undefined })}
+            />
+          </Field>
+          <Field label="行为准则与性格侧写">
+            <Textarea
+              rows={3}
+              value={activeStage.behavior ?? ''}
+              placeholder="可选，描述本阶段常见的举止与反应"
+              disabled={disabled}
+              onChange={event => updateStage({ behavior: event.target.value || undefined })}
+            />
+          </Field>
+          <Field label="互动边界">
+            <Textarea
+              rows={3}
+              value={activeStage.boundary ?? ''}
+              placeholder="可选，注明本阶段不会越过的界限"
+              disabled={disabled}
+              onChange={event => updateStage({ boundary: event.target.value || undefined })}
+            />
+          </Field>
+          <Field label="现场文风与演出要求">
+            <Textarea
+              rows={3}
+              value={activeStage.style ?? ''}
+              placeholder="可选，约定本阶段的叙事语气与节奏"
+              disabled={disabled}
+              onChange={event => updateStage({ style: event.target.value || undefined })}
+            />
+          </Field>
+          <Field label="通话与主动消息口吻">
+            <Input
+              value={activeStage.phoneVoiceHint ?? ''}
+              maxLength={2000}
+              placeholder="可选，描述通话或主动发消息时的语气"
+              disabled={disabled}
+              onChange={event => updateStage({ phoneVoiceHint: event.target.value || undefined })}
+            />
+          </Field>
+        </div>
+      </Disclosure>
+
+      <div className="config-stage-sublist" tabIndex={-1} ref={transitionsRef} aria-label="阶段流转规则">
+        <Disclosure
+          title="阶段流转规则"
+          description={`${activeStage.transitions.length} 条`}
+          open={transOpen}
+          onOpenChange={setTransOpen}
+        >
+          <div className="config-stage-subhead">
+            <p className="config-inline-hint">满足条件后，角色会进入目标阶段。</p>
+            <Button size="sm" variant="ghost" disabled={disabled || otherStages.length === 0} onClick={addTransition}>
+              ＋ 添加流转
             </Button>
           </div>
-        ))}
+          {activeStage.transitions.map((rule, idx) => (
+            <div key={`${activeStage.stageId}:tr:${idx}`} className="config-stage-subitem">
+              <Field label="目标阶段">
+                <Select
+                  value={rule.toStageId}
+                  disabled={disabled}
+                  onChange={event => {
+                    const next = activeStage.transitions.map((r, i) =>
+                      i === idx ? { ...r, toStageId: event.target.value } : r,
+                    );
+                    updateStage({ transitions: next });
+                  }}
+                >
+                  {otherStages.map(target => (
+                    <option key={target.stageId} value={target.stageId}>
+                      {stageOptionLabel(target)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="触发条件" error={transitionError(idx)}>
+                <Textarea
+                  rows={2}
+                  value={rule.trigger}
+                  placeholder="描述在对话中发生什么事时进入目标阶段…"
+                  disabled={disabled}
+                  onChange={event => {
+                    const next = activeStage.transitions.map((r, i) =>
+                      i === idx ? { ...r, trigger: event.target.value } : r,
+                    );
+                    updateStage({ transitions: next });
+                  }}
+                />
+              </Field>
+              <Field label="排除条件（可选）">
+                <Input
+                  value={rule.exclude ?? ''}
+                  placeholder="可选，哪些情况不算触发"
+                  disabled={disabled}
+                  onChange={event => {
+                    const next = activeStage.transitions.map((r, i) =>
+                      i === idx ? { ...r, exclude: event.target.value || undefined } : r,
+                    );
+                    updateStage({ transitions: next });
+                  }}
+                />
+              </Field>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() => {
+                  void confirm({
+                    title: '移除流转规则？',
+                    description: '确定移除这条阶段流转规则？',
+                    confirmLabel: '移除',
+                    cancelLabel: '取消',
+                    tone: 'danger',
+                  }).then(accepted => {
+                    if (accepted) updateStage({ transitions: activeStage.transitions.filter((_, i) => i !== idx) });
+                  });
+                }}
+              >
+                移除此流转
+              </Button>
+            </div>
+          ))}
+        </Disclosure>
       </div>
 
       <div className="config-stage-sublist">
-        <div className="config-stage-subhead">
-          <strong>预设开场白（对话前可一键切换）</strong>
-          <Button size="sm" variant="ghost" disabled={disabled} onClick={addGreeting}>
-            ＋ 新增开场白
-          </Button>
-        </div>
-        {cardSet.greetings.map((greeting, idx) => (
-          <div key={greeting.id} className="config-stage-subitem">
-            <Field label="开场白标题">
-              <Input
-                value={greeting.title}
-                maxLength={120}
-                disabled={disabled}
-                onChange={event => {
-                  const next = cardSet.greetings.map((g, i) =>
-                    i === idx ? { ...g, title: event.target.value } : g,
-                  );
-                  updateCardSet({ ...cardSet, greetings: next });
-                }}
-              />
-            </Field>
-            <Field label="关联阶段">
-              <Select
-                value={greeting.stageId ?? ''}
-                disabled={disabled}
-                onChange={event => {
-                  const next = cardSet.greetings.map((g, i) =>
-                    i === idx ? { ...g, stageId: event.target.value || undefined } : g,
-                  );
-                  updateCardSet({ ...cardSet, greetings: next });
-                }}
-              >
-                <option value="">跟随默认阶段</option>
-                {cardSet.stages.map(s => (
-                  <option key={s.stageId} value={s.stageId}>
-                    {s.order}. {s.title}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="开场白正文">
-              <Textarea
-                rows={3}
-                value={greeting.content}
-                disabled={disabled}
-                onChange={event => {
-                  const next = cardSet.greetings.map((g, i) =>
-                    i === idx ? { ...g, content: event.target.value } : g,
-                  );
-                  updateCardSet({ ...cardSet, greetings: next });
-                }}
-              />
-            </Field>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={disabled}
-              onClick={() => updateCardSet({ ...cardSet, greetings: cardSet.greetings.filter((_, i) => i !== idx) })}
-            >
-              移除此开场白
+        <Disclosure
+          title="开场白"
+          description={`${cardSet.greetings.length} 条`}
+          open={greetOpen}
+          onOpenChange={setGreetOpen}
+        >
+          <div className="config-stage-subhead">
+            <p className="config-inline-hint">对话开始前可一键切换。</p>
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={addGreeting}>
+              ＋ 新增开场白
             </Button>
           </div>
-        ))}
+          {cardSet.greetings.map((greeting, idx) => (
+            <div key={greeting.id} className="config-stage-subitem">
+              <Field label="开场白标题" error={greetingTitleError(greeting.id)}>
+                <Input
+                  value={greeting.title}
+                  maxLength={120}
+                  placeholder="例如：雨夜初遇"
+                  disabled={disabled}
+                  onChange={event => {
+                    const next = cardSet.greetings.map((g, i) =>
+                      i === idx ? { ...g, title: event.target.value } : g,
+                    );
+                    updateCardSet({ ...cardSet, greetings: next });
+                  }}
+                />
+              </Field>
+              <Field label="关联阶段">
+                <Select
+                  value={greeting.stageId ?? ''}
+                  disabled={disabled}
+                  onChange={event => {
+                    const next = cardSet.greetings.map((g, i) =>
+                      i === idx ? { ...g, stageId: event.target.value || undefined } : g,
+                    );
+                    updateCardSet({ ...cardSet, greetings: next });
+                  }}
+                >
+                  <option value="">跟随默认阶段</option>
+                  {cardSet.stages.map(s => (
+                    <option key={s.stageId} value={s.stageId}>
+                      {stageOptionLabel(s)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="开场白正文" error={greetingContentError(greeting.id)}>
+                <Textarea
+                  rows={3}
+                  value={greeting.content}
+                  placeholder="填写开场白内容…"
+                  disabled={disabled}
+                  onChange={event => {
+                    const next = cardSet.greetings.map((g, i) =>
+                      i === idx ? { ...g, content: event.target.value } : g,
+                    );
+                    updateCardSet({ ...cardSet, greetings: next });
+                  }}
+                />
+              </Field>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() => {
+                  void confirm({
+                    title: '移除开场白？',
+                    description: `确定移除开场白「${greeting.title.trim() || '未命名开场白'}」？`,
+                    confirmLabel: '移除',
+                    cancelLabel: '取消',
+                    tone: 'danger',
+                  }).then(accepted => {
+                    if (accepted) updateCardSet({ ...cardSet, greetings: cardSet.greetings.filter((_, i) => i !== idx) });
+                  });
+                }}
+              >
+                移除此开场白
+              </Button>
+            </div>
+          ))}
+        </Disclosure>
       </div>
     </section>
   );

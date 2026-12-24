@@ -78,6 +78,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
   const leaving = useRef(false);
   const busyRef = useRef(false);
   const pendingFinalization = useRef<(() => void) | null>(null);
+  const pendingOpen = useRef<SheetState | null>(null);
   const [motionScope] = useState(createMotionScope);
   // 新纸笺可在卸载后立刻打开，旧焦点回调须识别这次打开。
   const closeSeq = useRef(0);
@@ -110,6 +111,30 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     setBusyState(next);
   }, []);
 
+  const applyOpen = useCallback((next: SheetState) => {
+    const sameSheet = current.current?.id === next.id;
+    if (!sameSheet) {
+      const active = document.activeElement;
+      const trigger = next.focusReturn ?? (active instanceof HTMLElement ? active : null);
+      lastTrigger.current = trigger?.matches('.config-chip-v,.config-chip-k')
+        ? trigger.closest('.config-sum')?.querySelector<HTMLElement>('.config-sum-edit') ?? trigger
+        : trigger;
+      savedFeedback.current = captureSavedSummary();
+    }
+    // 重新打开时作废上一次关闭尚未广播的丢弃信号，避免把新纸笺的草稿清掉。
+    closeSeq.current += 1;
+    current.current = next;
+    pendingThen.current = null;
+    setConfirming(false);
+    // 同一纸笺变换形态（如紧凑展开为完整表单）时保留 dirty 状态与防丢计数。
+    if (!sameSheet) {
+      setDirtyState(false);
+      setDirtyCount(0);
+      setBusy(false);
+    }
+    setSheet(next);
+  }, [setBusy]);
+
   const close = useCallback((saved: boolean, after?: () => void, receipt?: string, suspendDraft = false) => {
     const target = current.current;
     if (!target || leaving.current) return;
@@ -128,6 +153,8 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
       pendingFinalization.current = null;
       current.current = null;
       leaving.current = false;
+      const queued = pendingOpen.current;
+      pendingOpen.current = null;
       flushSync(() => {
         setSheet(null);
         setClosing(false);
@@ -143,7 +170,11 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
       savedFeedback.current = null;
       if (receipt) reportResult(receipt);
       if (then) then();
-      else {
+      if (queued) {
+        if (!current.current) applyOpen(queued);
+        return;
+      }
+      if (!then) {
         const previous = document.activeElement;
         requestAnimationFrame(() => {
           if (closeSeq.current === seq && !current.current && canRestoreConfigFocus(previous)) focusAfterClose(target);
@@ -172,7 +203,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
       window.clearTimeout(deadline);
       finalize();
     });
-  }, [motionScope, focusAfterClose, reduced, reportResult, setBusy]);
+  }, [applyOpen, motionScope, focusAfterClose, reduced, reportResult, setBusy]);
 
   const closeNow = useCallback((then?: () => void, receipt?: string) => close(true, then, receipt), [close]);
   const suspend = useCallback((then: () => void) => {
@@ -181,23 +212,13 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
   const discardNow = useCallback((then?: () => void) => close(false, then), [close]);
 
   const open = useCallback((next: SheetState) => {
-    if (leaving.current) return;
-    const active = document.activeElement;
-    const trigger = next.focusReturn ?? (active instanceof HTMLElement ? active : null);
-    lastTrigger.current = trigger?.matches('.config-chip-v,.config-chip-k')
-      ? trigger.closest('.config-sum')?.querySelector<HTMLElement>('.config-sum-edit') ?? trigger
-      : trigger;
-    // 重新打开时作废上一次关闭尚未广播的丢弃信号，避免把新纸笺的草稿清掉。
-    closeSeq.current += 1;
-    current.current = next;
-    savedFeedback.current = captureSavedSummary();
-    pendingThen.current = null;
-    setConfirming(false);
-    setDirtyState(false);
-    setDirtyCount(0);
-    setBusy(false);
-    setSheet(next);
-  }, [setBusy]);
+    // 退出动画期间收到新 open 请求时排队等待收尾后立即打开，避免被静默吞掉。
+    if (leaving.current) {
+      pendingOpen.current = next;
+      return;
+    }
+    applyOpen(next);
+  }, [applyOpen]);
 
   const requestClose = useCallback((then?: () => void) => {
     if (busyRef.current || leaving.current || !current.current) return;
@@ -233,6 +254,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
     return () => {
       document.removeEventListener('visibilitychange', visibility);
       pendingFinalization.current = null;
+      pendingOpen.current = null;
       leaving.current = false;
       motionScope.cancelAll();
     };

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, ControlButton, Field, Icon, Input, Select } from '../../ui';
+import { Button, ControlButton, Disclosure, Field, Icon, Input, Select } from '../../ui';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { ServiceSheet, ServiceSheetActions } from './ServiceParts';
@@ -84,13 +84,17 @@ export function ModelConnectionInputs({ embedding = false, adapter, address, saf
   const regionError = locationError && regionInvalid ? locationError : undefined;
   const projectError = locationError && !regionInvalid ? locationError : undefined;
   const addressError = showErrors && !regionError && !projectError ? errors?.address : undefined;
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  useEffect(() => {
+    if (regionError || projectError) setAdvancedOpen(true);
+  }, [regionError, projectError]);
   const addressField = <Field label="服务地址（必填）" error={addressError}><Input aria-label="服务地址" required disabled={disabled} value={address.url} placeholder={address.error ? '填写地区和项目后生成地址' : modelBaseUrlPlaceholder(adapter)}
     onChange={event => onAddress(event.target.value)}/></Field>;
   return <div className="config-connection">
     <Field label="服务商或兼容接口"><Select disabled={disabled} value={adapter} onChange={event => onAdapter(event.target.value)}>
       {MODEL_ADAPTER_OPTIONS.filter(option => !embedding || isEmbeddingCompatibleProtocol(modelConnectionFields(option.value, '').protocol)).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </Select></Field>
-    {location ? <details open={regionError || projectError ? true : undefined}><summary>高级设置 · {location.region || '自动选择入口'}</summary>
+    {location ? <Disclosure title={`高级设置 · ${location.region || '自动选择入口'}`} open={advancedOpen} onOpenChange={setAdvancedOpen}>
       <Field label="地区" error={regionError} hint="留空时，测试连接会为该模型寻找可用入口。指定地区后始终直连。"><Input disabled={disabled} list={regions} value={location.region} placeholder="自动选择"
         onChange={event => address.setLocation({ ...location, region: event.target.value })}/>
         <datalist id={regions}>{['express', 'global', 'us-central1', 'europe-west4', 'asia-northeast1'].map(region => <option key={region} value={region}/>)}</datalist>
@@ -98,7 +102,7 @@ export function ModelConnectionInputs({ embedding = false, adapter, address, saf
       {manualRegion && <Field label="Google Cloud 项目" error={projectError}><Input disabled={disabled} value={location.project} placeholder="项目 ID 或项目编号"
         onChange={event => address.setLocation({ ...location, project: event.target.value })}/></Field>}
       {addressField}
-    </details> : addressField}
+    </Disclosure> : addressField}
     {(location || hasVertexSafety(adapter, address.url)) && <Field label="安全阈值"><Select aria-label="安全阈值" disabled={disabled} value={safety} onChange={event => onSafety(vertexSafetyOf(event.target.value))}>
       <option value="high">高</option><option value="default">默认</option><option value="off">关闭</option>
     </Select></Field>}

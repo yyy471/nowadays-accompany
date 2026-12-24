@@ -57,7 +57,7 @@ test('启用时缺服务、服务停用、缺型号均拒绝并给出中文提�
 
   const missingModel = validateEmbeddingDraft({ enabled: true, resourceId: 'model-a', modelName: '   ' }, ['model-a']);
   assert.equal(missingModel.ok, false);
-  assert.match(missingModel.ok ? '' : missingModel.message, /Embedding 型号/);
+  assert.match(missingModel.ok ? '' : missingModel.message, /检索型号/);
 });
 
 test('启用且服务可用、型号非空时放行并裁剪型号空白', () => {
@@ -72,8 +72,8 @@ test('embeddingFieldErrors 仅启用时按输入项分别给出原因', () => {
   assert.deepEqual(
     embeddingFieldErrors({ enabled: true, resourceId: '', modelName: '  ' }, ['model-a']),
     {
-      resourceId: '请选择用于语义召回的向量模型服务',
-      modelName: '请填写 Embedding 型号，例如 text-embedding-3-small',
+      resourceId: '请选择用于语义记忆搜索的模型服务',
+      modelName: '请填写检索型号，例如 text-embedding-3-small',
     },
   );
   assert.deepEqual(
@@ -91,15 +91,15 @@ test('embeddingFieldErrors 仅启用时按输入项分别给出原因', () => {
 });
 
 test('embeddingStatusLabel 覆盖未加载、关闭、就绪与未就绪三态', () => {
-  assert.deepEqual(embeddingStatusLabel(null), { tone: 'off', label: '仅使用本地全文检索' });
+  assert.deepEqual(embeddingStatusLabel(null), { tone: 'off', label: '仅在本机搜索关键词' });
   assert.deepEqual(
     embeddingStatusLabel({ enabled: false, resourceId: 'model-a', modelName: 'bge-m3', ready: true }),
-    { tone: 'off', label: '仅使用本地全文检索' },
+    { tone: 'off', label: '仅在本机搜索关键词' },
   );
-  assert.deepEqual(embeddingStatusLabel(ready), { tone: 'ok', label: '已启用混合语义召回' });
+  assert.deepEqual(embeddingStatusLabel(ready), { tone: 'ok', label: '已开启语义记忆搜索' });
   assert.deepEqual(
     embeddingStatusLabel({ ...ready, ready: false }),
-    { tone: 'dirty', label: '已启用（模型未就绪，自动退回本地全文检索）' },
+    { tone: 'dirty', label: '已开启（服务未就绪，自动退回关键词搜索）' },
   );
 });
 

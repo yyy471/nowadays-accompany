@@ -215,11 +215,11 @@ test("candidatesForBinding：按类别挑选本机资源与服务", () => {
   assert.deepEqual(candidatesForBinding(binding("image", "image"), catalogs), [{ id: "image-1", name: "生图服务 A" }]);
 });
 
-test("canApplyTransfer：没有预检结果不放行", () => {
-  assert.deepEqual(canApplyTransfer(null, null), { allowed: false, reason: "请先预检角色包。" });
+test("canApplyTransfer：没有检查结果不放行", () => {
+  assert.deepEqual(canApplyTransfer(null, null), { allowed: false, reason: "请先检查迁移内容。" });
 });
 
-test("canApplyTransfer：角色未停止时即使选了时间线也不放行", () => {
+test("canApplyTransfer：角色未停止时即使选了对话进度也不放行", () => {
   for (const localActivityState of ["active", "stopping"] as const) {
     const gate = canApplyTransfer(preview({ localActivityState, requiresChoice: true }), "package");
     assert.equal(gate.allowed, false);
@@ -227,9 +227,9 @@ test("canApplyTransfer：角色未停止时即使选了时间线也不放行", (
   }
 });
 
-test("canApplyTransfer：分化时间线缺少选择时被拒", () => {
+test("canApplyTransfer：对话进度与本机不同且缺少选择时被拒", () => {
   const diverged = preview({ relation: "diverged", requiresChoice: true, localActivityState: "stopped" });
-  assert.deepEqual(canApplyTransfer(diverged, null), { allowed: false, reason: "请选择要保留的时间线。" });
+  assert.deepEqual(canApplyTransfer(diverged, null), { allowed: false, reason: "请选择要保留的对话进度。" });
 });
 
 test("canApplyTransfer：选择 package 或 local 后放行，一致时无需选择", () => {

@@ -53,7 +53,9 @@ async function desktopSession() {
     assert.equal(await ev(`${button('预览导出内容', modal)}.disabled`), true);
     await click(`[...${boxes}].find(c=>c.labels[0].textContent.includes('记忆'))`);
     await click(button('预览导出内容', modal));
-    await wait("document.querySelector('[role=dialog]')?.innerText.includes('manifest.json')", '确认前预览');
+    await wait("document.querySelector('[role=dialog] [aria-label=\"本次导出的模块摘要\"]')?.innerText.includes('记忆')", '模块摘要可见');
+    await click(button('查看导出文件明细', modal));
+    await wait("document.querySelector('[role=dialog]')?.innerText.includes('manifest.json')", '展开后确认前预览文件明细');
     assert.equal(picks, 0);
     assert.deepEqual(fs.readdirSync(destination), []);
     await click(button('返回', modal));

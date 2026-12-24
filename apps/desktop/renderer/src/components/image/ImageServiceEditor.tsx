@@ -82,6 +82,15 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
   const [timeoutSeconds, setTimeoutSeconds] = useState(String((service?.config.timeoutMs ?? 180000) / 1000));
   const [templateOpen, setTemplateOpen] = useState(!!savedImageModelOf(service));
   const [directory, setDirectory] = useState('');
+  const workflowSeq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      workflowSeq.current += 1;
+    };
+  }, []);
   const [model, setModel] = useState(savedImageModelOf(service));
   const [secret, setSecret] = useState(() => createSecretDraft(service?.credential.status));
   const [visible, setVisible] = useState(false);
@@ -281,13 +290,18 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
         statusText={hasSecret ? '已设置' : '未设置（选填）'} onOpen={anchor => open('密钥', anchor)}/>
       {service.config.protocol !== 'openai-images' && service.enabled && <div className="config-service-field-one">
         <Button size="sm" variant="ghost" disabled={busy} onClick={async () => {
+          const seq = ++workflowSeq.current;
           setDirectory('正在读取工作流…');
           try {
             const { items } = await api<{items: string[]}>('/v1/image-services/' + encodeURIComponent(service.serviceId) + '/workflows');
+            if (!mounted.current || seq !== workflowSeq.current) return;
             setDirectory(items.length ? '工作流 ' + items.length + ' 份 · ' + items.join('、') : '目录为空，可在角色生图设置导入 JSON。');
-          } catch (reason) { setDirectory(imageErrorText(reason)); }
+          } catch (reason) {
+            if (!mounted.current || seq !== workflowSeq.current) return;
+            setDirectory(imageErrorText(reason));
+          }
         }}>查看可用工作流</Button>
-        <p role="status" className="config-service-form-note">{directory || '在角色生图设置中选择人物、背景和参考图工作流。'}</p>
+        <p role="status" className="config-service-hint">{directory || '在角色生图设置中选择人物、背景和参考图工作流。'}</p>
       </div>}
       <ServiceRow label="默认模型" value={savedModel || '未设置'} keys={matchesSaved && probe.listLoaded ? [`${probe.models.length} 个可选`] : []}
         status={tested === false ? 'error' : tested ? 'ok' : 'off'} statusText={tested === false ? '连接失败' : tested ? '连接正常' : savedModel ? '尚未测试' : '未设置'} onOpen={anchor => open('默认模型', anchor)}/>
@@ -312,7 +326,7 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
           <Disclosure title="高级设置" open={advanced} onOpenChange={setAdvanced}>
             <Field label="生成超时（秒）" hint="试画和正式生成共用，范围 5 到 900 秒。"><Input ref={timeoutInput} disabled={busy} value={timeoutSeconds} inputMode="numeric" onChange={e => setTimeoutSeconds(e.target.value)}/></Field>
           </Disclosure>
-          {protocol === 'comfyui' && <p className="config-service-form-note">保存后，可为角色选择对话使用的工作流。</p>}
+          {protocol === 'comfyui' && <p className="config-service-hint">保存后，可为角色选择对话使用的工作流。</p>}
           {(group === '连接' || (protocol === 'comfyui' && !group && !templateOpen)) && <ServiceProbeAction busy={probe.testBusy} disabled={busy || mustReplace || probe.listBusy} notice={probeGroup === 'connection' ? probeNotice : null}
             onClick={() => runProbe('test', 'connection')}/>}
           {mustReplace && <p className="config-service-form-note">{T12}</p>}
@@ -323,8 +337,11 @@ function ImageServiceEditor({ service, trigger, occupancy, roleName = id => id, 
           onChange={value => { setSecret(previous => nextSecretDraftOnInput(previous, value)); setDraftTest(null); probe.reset(); }}/></Field>
         </MediaGroup>
         <MediaGroup title="默认模型" group={group}>
-          {service && <ModelDirectory target="service" serviceId={service.serviceId} models={probe.models} disabled={busy || !matchesSaved}
-            changed={() => onUpdated?.(service.serviceId)} />}
+          {service && <div className="config-directory-row">
+            <ModelDirectory target="service" serviceId={service.serviceId} models={probe.models} disabled={busy || !matchesSaved}
+              changed={() => onUpdated?.(service.serviceId)} />
+            {!matchesSaved && !busy && <span className="config-service-hint">连接地址或密钥改动未保存，保存后可管理可选型号。</span>}
+          </div>}
           {protocol === 'openai-images' || group === '默认模型' ? modelPicker :
             <Disclosure title="内置 MOSS-Image 模板" open={templateOpen} onOpenChange={setTemplateOpen}>
               {templateOpen && modelPicker}

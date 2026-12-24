@@ -6,7 +6,7 @@ import { api, apiUpload, ApiError } from '../../api';
 import type { Outfit, OutfitAsset, RoleStateResponse, SpritePerformance } from '../../types';
 import { assetKey, OutfitEditor, type OutfitDraft, type OutfitSelection } from './OutfitEditor';
 import { appearanceAssetUrl } from '../../types';
-import { Button, Checkbox, ControlButton, createMotionScope, Disclosure, fileDropProps, Icon, Input, Modal, Select, useMotionPolicy } from '../../ui';
+import { Button, Checkbox, ControlButton, createMotionScope, Disclosure, fileDropProps, Icon, Input, Modal, SearchInput, Select, useMotionPolicy } from '../../ui';
 import { PhotoDevelopment } from '../../ui/photo-development';
 import { WardrobeThumbnail } from './WardrobeThumbnail';
 import { Sheet } from '../config/sheet/Sheet';
@@ -116,6 +116,7 @@ export function AppearancePanel({
   const write = useWrite();
   const { reduced } = useMotionPolicy();
   const [items, setItems] = useState<Outfit[]>([]);
+  const [wardrobeQuery, setWardrobeQuery] = useState('');
   const [currentOutfitId, setCurrentOutfitId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState('');
@@ -191,43 +192,73 @@ export function AppearancePanel({
   // 角色切换令牌：导入或补图晚到的回调不能写进另一个角色的页面状态。
   const roleToken = useRef(0);
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
+  }, []);
   const lastRole = useRef(roleId);
   if (lastRole.current !== roleId) {
     lastRole.current = roleId;
     roleToken.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
   }
   const isStale = (token: number) => !mounted.current || roleToken.current !== token;
 
   const load = async (token: number = roleToken.current) => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     try {
-      const result = await api<{ items: Outfit[] }>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`);
-      if (isStale(token)) return;
+      const result = await api<{ items: Outfit[] }>(
+        `/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`,
+        { signal: controller.signal },
+      );
+      if (isStale(token) || controller.signal.aborted) return;
       setItems(result.items);
       setError('');
       return result.items;
     } catch (e) {
-      if (isStale(token)) return;
+      if (isStale(token) || controller.signal.aborted) return;
+      if (e instanceof DOMException && e.name === 'AbortError') return;
       setError(errorMessage(e));
     } finally {
-      if (!isStale(token)) setLoading(false);
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
+      if (!isStale(token) && !controller.signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = controller;
     setModuleImport(null);
-    setItems([]); setError(''); setReadError(''); setLoading(true);
+    setItems([]); setWardrobeQuery(''); setError(''); setReadError(''); setLoading(true);
     setScan(null); setMerges({}); setRenames({}); setHomePicks({}); setImportFailures({}); setImportedIds({});
     setExcluded(new Set()); setPromptReplacements({});
-    void api<{ items: Outfit[] }>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`).then(result => {
-      if (!active) return;
+    void api<{ items: Outfit[] }>(
+      `/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`,
+      { signal: controller.signal },
+    ).then(result => {
+      if (controller.signal.aborted) return;
       setItems(result.items);
       setLoading(false);
     }).catch(e => {
-      if (active) { setReadError(errorMessage(e)); setLoading(false); }
+      if (controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+      setReadError(errorMessage(e));
+      setLoading(false);
+    }).finally(() => {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
     });
-    return () => { active = false; };
+    return () => {
+      controller.abort();
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
+    };
   }, [roleId, readAttempt]);
 
   // 衣柜会留在后台，重新进入时角色可能已经自行换装。
@@ -690,6 +721,15 @@ export function AppearancePanel({
     await load(token);
   };
 
+  const filteredOutfits = useMemo(() => {
+    const q = wardrobeQuery.trim().toLocaleLowerCase();
+    if (!q) return items;
+    return items.filter(item =>
+      item.name.toLocaleLowerCase().includes(q)
+      || (item.description ?? '').toLocaleLowerCase().includes(q),
+    );
+  }, [items, wardrobeQuery]);
+
   const skippedSummary = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of scan?.skipped ?? []) {
@@ -726,8 +766,22 @@ export function AppearancePanel({
       <div className="config-outfit-card config-skel" aria-hidden="true"><div className="config-outfit-thumb"/><div><i/><i className="short"/></div></div>
     </div> : readError ? <MediaStateRow label="衣柜" loading={false} error={readError} onRetry={() => setReadAttempt(value => value + 1)}/> : <>
       {items.length === 0 && scan === null && <p className="config-sheet-note config-wardrobe-empty">{T36.kind('服饰')}</p>}
+      {items.length >= 4 && (
+        <div className="config-wardrobe-search">
+          <SearchInput
+            label="筛选服饰"
+            placeholder="搜索服饰名称或说明…"
+            value={wardrobeQuery}
+            onChange={event => setWardrobeQuery(event.target.value)}
+            clear={{ label: '清空搜索', onClear: () => setWardrobeQuery('') }}
+          />
+        </div>
+      )}
+      {items.length >= 4 && filteredOutfits.length === 0 && (
+        <p className="config-sheet-note" role="status">没有匹配「{wardrobeQuery.trim()}」的服饰。</p>
+      )}
       <div className="config-outfit-grid">
-        {items.map(outfit => {
+        {filteredOutfits.map(outfit => {
           const wearing = outfit.outfitId === currentOutfitId;
           const cover = wardrobeCover(outfit);
           return <ControlButton key={outfit.outfitId} className="config-outfit-card"
@@ -814,23 +868,24 @@ export function AppearancePanel({
                 {plan.standeeDir && <small>立绘目录 · {plan.standeeDir}</small>}
                 {plan.expressionDir && <small>差分目录 · {plan.expressionDir}</small>}
               </Disclosure>}
-              {plan.homeCandidates.length > 1 ? <Select disabled={importing || write.busy || importedIds[plan.id]}
+              {plan.homeCandidates.length > 1 ? <Select aria-label={`选择${plan.name}的主页图`} disabled={importing || write.busy || importedIds[plan.id]}
                 value={String(homePicks[plan.id] ?? 0)}
                 onChange={event => setHomePicks(previous => ({ ...previous, [plan.id]: Number(event.target.value) }))}
               >
                 {plan.homeCandidates.map((file, index) => <option key={file.name + String(index)} value={String(index)}>主页图：{file.name}</option>)}
               </Select> : null}
-              {mergeTargets.length > 0 ? <Select disabled={importing || write.busy || importedIds[plan.id]} value="" onChange={event => mergeInto(plan.id, event.target.value)}>
+              {mergeTargets.length > 0 ? <Select aria-label={`将${plan.name}归并到其他服饰`} disabled={importing || write.busy || importedIds[plan.id]} value="" onChange={event => mergeInto(plan.id, event.target.value)}>
                 <option value="">归并到…</option>
                 {mergeTargets.map(other => <option key={other.id} value={other.id}>{other.name}</option>)}
               </Select> : null}
               {!importedIds[plan.id] && plan.notes.length > 0 ? <small className="nd-import-notes">{plan.notes.join('；')}</small> : null}
               {invalid ? <small className="nd-import-warn">提示词不符合 UTF-8 文本要求、超过 1000 字，或归并的服饰含不同提示词。本次跳过这套提示词。</small> : null}
-              {target && text && current !== text ? <details className="nd-import-prompt">
-                <summary>预览服饰提示词</summary>
-                <small>{text}</small>
-                {current ? <div><small>现有提示词：{current}</small></div> : null}
-              </details> : null}
+              {target && text && current !== text ? <Disclosure title="预览服饰提示词">
+                <div className="nd-import-prompt">
+                  <small>{text}</small>
+                  {current ? <div><small>现有提示词：{current}</small></div> : null}
+                </div>
+              </Disclosure> : null}
               {selection && !importedIds[plan.id] ? <label className="nd-import-prompt-replace">
                 <Checkbox checked={replace} disabled={write.busy || importing} onChange={event =>
                   setPromptReplacements(previous => ({ ...previous, [plan.id]: event.target.checked ? selection : '' }))
@@ -920,7 +975,7 @@ export function AppearancePanel({
                 if (file) void uploadAsset({ file, kind: 'home' });
               }} />
             </div>
-            <span>图片上传、替换和删除立即生效。文字和动作需保存。</span>
+            <span>立绘与差分图片：上传和删除立即生效；名称、说明、语气动作：需点击保存。</span>
           </div>
           {assetUpload && <div className="config-outfit-upload">
             {assetUpload.pending ? <PhotoDevelopment state="pending" pendingLabel={`正在上传 ${assetUpload.input.file.name}…`} />

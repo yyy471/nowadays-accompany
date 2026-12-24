@@ -2,7 +2,8 @@
   display: flex;
   flex-direction: column;
   width: min(100%, 980px);
-  height: min(100%, 740px);
+  height: min(92vh, 740px);
+  max-height: calc(100vh - 24px);
   overflow: hidden;
 }
 .official-skill-reader {
@@ -17,9 +18,82 @@
   overflow: auto;
 }
 .official-skill-topics {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-primitive-space-1);
+}
+.official-skill-topic-item {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--nd-primitive-space-2) var(--nd-primitive-space-3);
+  border: 1px solid transparent;
+  border-inline-start: 3px solid transparent;
+  border-radius: var(--nd-semantic-radius-action);
+  background: transparent;
+  color: var(--nd-semantic-color-text-muted);
+  font: 500 var(--nd-semantic-type-control-size) / var(--nd-semantic-type-control-line) var(--nd-semantic-font-body);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),
+    color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),
+    border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+.official-skill-topic-item:hover {
+  background: color-mix(in srgb, var(--nd-semantic-color-selection) 40%, transparent);
+  color: var(--nd-semantic-color-text);
+}
+.official-skill-topic-item[aria-current="true"] {
+  background: var(--nd-semantic-color-selection);
+  border-inline-start-color: var(--nd-semantic-color-entry);
+  color: var(--nd-semantic-color-text);
+  font-weight: 600;
+}
+.official-skill-topic-item:focus-visible {
+  outline: 2px solid var(--nd-semantic-color-focus);
+  outline-offset: -2px;
+}
+.official-skill-doc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-primitive-space-3);
+  padding: var(--nd-primitive-space-1) 0 var(--nd-primitive-space-4);
+  overflow-wrap: anywhere;
+}
+.official-skill-h {
+  margin: var(--nd-primitive-space-2) 0 0;
+  font: 600 var(--nd-semantic-type-subtitle-size) / var(--nd-semantic-type-subtitle-line) var(--nd-semantic-font-heading);
+  color: var(--nd-semantic-color-text);
+}
+.official-skill-h-sub {
+  margin: var(--nd-primitive-space-1) 0 0;
+  font: 600 var(--nd-semantic-type-body-size) / var(--nd-semantic-type-body-line) var(--nd-semantic-font-heading);
+  color: var(--nd-semantic-color-text);
+}
+.official-skill-para {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: var(--nd-semantic-type-body-line);
+  color: var(--nd-semantic-color-text);
+}
+.official-skill-list {
+  margin: 0;
+  padding-inline-start: 20px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--nd-semantic-space-icon-label);
+  gap: var(--nd-primitive-space-1);
+  line-height: var(--nd-semantic-type-body-line);
+  color: var(--nd-semantic-color-text);
+}
+.official-skill-code {
+  margin: 0;
+  padding: var(--nd-primitive-space-3);
+  border: 1px solid var(--nd-semantic-color-line-decorative);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-canvas);
+  font: var(--nd-semantic-type-caption-size) / 1.6 var(--nd-semantic-font-code);
+  overflow-x: auto;
+  color: var(--nd-semantic-color-text);
 }
 .official-skill-source,
 .official-skill-message {
@@ -27,6 +101,30 @@
   overflow-wrap: anywhere;
 }
 .official-skill-message {
+  margin: var(--nd-primitive-space-2) var(--nd-component-modal-padding) 0;
+  padding: var(--nd-primitive-space-2) var(--nd-primitive-space-3);
+  border-radius: var(--nd-semantic-radius-action);
   max-height: 15vh;
   overflow: auto;
+  font-size: var(--nd-semantic-type-control-size);
+}
+.official-skill-message[role="alert"] {
+  color: var(--nd-semantic-color-danger);
+  background: var(--nd-semantic-color-danger-surface);
+  border: 1px solid color-mix(in srgb, var(--nd-semantic-color-danger) 35%, transparent);
+}
+.official-skill-message[role="status"] {
+  color: var(--nd-semantic-color-success);
+  background: var(--nd-semantic-color-success-surface);
+}
+@media (max-height: 600px) {
+  .ui-modal-panel.official-skill-dialog {
+    height: calc(100vh - 16px);
+  }
+}
+@media (forced-colors: active) {
+  .official-skill-topic-item[aria-current="true"] {
+    outline: 2px solid Highlight;
+    border-inline-start-color: Highlight;
+  }
 }

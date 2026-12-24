@@ -6,7 +6,6 @@ import {
 } from '../ui';
 import { EditorSample, FeedbackSample, ListDetailSample } from './samples';
 import '../styles/legacy/base.css';
-import '../styles/legacy/components.css';
 import '../ui/theme.css';
 import '../ui/fonts.css';
 import '../ui/character-tokens.css';

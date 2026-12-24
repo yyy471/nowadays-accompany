@@ -23,7 +23,7 @@ export function MaterialPreview({ source, entry, roleId, module, id, homeKey, me
   const [detail, setDetail] = useState<Detail>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const label = labels[module];
+  const label = labels[module] ?? '资料';
   const mergeKey = mergeIds?.join(',');
   useEffect(() => {
     setError('');
@@ -74,7 +74,7 @@ export function MaterialContents({ detail, label, picture = '', loading = false,
     </Field>}
     {!outfit && detail.sections.length > 5 && <SearchInput label="筛选预览内容" placeholder="搜索条目、关键词或正文"
       value={query} onChange={event => setQuery(event.target.value)} clear={{ label: '清空筛选', onClear: () => setQuery('') }}/>}
-    <div className="stage-preview-scroll" key={term + picture} tabIndex={0} role="region" aria-label={detail.name}>
+    <div className="stage-preview-scroll" key={picture} tabIndex={0} role="region" aria-label={detail.name}>
       <ReadingArea className={outfit ? 'role-outfit-art' : undefined}>
         {detail.enabled === false && <p>整本世界书已停用</p>}
         {detail.description && <p>{detail.description}</p>}
@@ -105,7 +105,18 @@ function AudioSample({ audio }: { audio: NonNullable<Detail['audio']> }) {
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    const bytes = Uint8Array.from(atob(audio.data), value => value.charCodeAt(0));
+    setFailed(false);
+    setDuration('');
+    setPlaying(false);
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      const binary = atob(audio.data);
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    } catch {
+      setFailed(true);
+      return;
+    }
     const url = URL.createObjectURL(new Blob([bytes], { type: audio.type }));
     const sample = new Audio();
     sample.preload = 'metadata';

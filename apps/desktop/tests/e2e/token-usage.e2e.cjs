@@ -290,12 +290,21 @@ async function run() {
   );
   const metrics = api7d.totals.diagnostics;
   assert.ok(metrics.estimates > 0 && metrics.fees.CNY > 0 && metrics.firstTextMs >= 0, '离线调用应持久化按型号估算费用和首字耗时');
-  const breakdown = await ev(`document.querySelector('[aria-label="调用表现与费用"]')?.textContent`);
+  // 主视野前置展示趋势与明细；工程诊断收入 Disclosure「调用诊断与性能指标」。
+  await until(() => ev("!!document.querySelector('.nd-usage-daily-list') && !!document.querySelector('.nd-usage-breakdowns')"), '趋势与明细默认前置可见');
+  const diagTrigger = `[...document.querySelectorAll('.nd-usage-page .ui-disclosure-trigger')].find(el => el.getClientRects().length && el.textContent.includes('调用诊断与性能指标'))`;
+  await until(() => ev(`!!(${diagTrigger})`), '诊断折叠入口可见');
+  await click(diagTrigger);
+  await until(() => ev("!!document.querySelector('.nd-usage-diagnostics')"), '展开调用诊断与性能指标');
+  const breakdown = await ev(`document.querySelector('.nd-usage-diagnostics')?.textContent`);
+  const formatFeeAmount = (value) => {
+    if (value < 0.01) return value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+    if (value < 1) return value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+    return value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
   assert.match(breakdown, /平均首字/);
-  assert.ok(breakdown.includes('人民币 ' + metrics.fees.CNY.toLocaleString('zh-CN', { maximumFractionDigits: 8 }) + ' 元'));
+  assert.ok(breakdown.includes('¥' + formatFeeAmount(metrics.fees.CNY)), `费用格式不匹配: ${breakdown}`);
   assert.ok(breakdown.includes('其中估算 ' + metrics.estimates + ' 次'));
-  await click(button('趋势与明细', '.nd-usage-page'));
-  await until(() => ev("!!document.querySelector('.nd-usage-breakdowns')"), '查看趋势与明细');
   const kpis7d = await ev(`({
     total: document.querySelector('[data-testid="usage-total-tokens"]')?.textContent?.trim(),
     input: document.querySelector('[data-testid="usage-input-tokens"]')?.textContent?.trim(),
@@ -355,9 +364,7 @@ async function run() {
           return r.top >= frame.top && r.bottom <= frame.bottom;
         };
         const firstScreen = visible('usage-total-tokens') && visible('usage-call-count');
-        leaf.scrollTop = leaf.scrollHeight;
         const filterRect = conditions.getBoundingClientRect();
-        leaf.scrollTop = 0;
         return {
           bookOverflow: book.scrollWidth - book.clientWidth,
           leafOverflow: leaf.scrollWidth - leaf.clientWidth,

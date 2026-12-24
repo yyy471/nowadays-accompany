@@ -64,7 +64,7 @@ export function SheetHost({ id, active, state, children, footer }: { id: string;
   latestState.current = state;
   if (owned) { lastGroup.current = sheet?.group; ownsDiscard.current = true; }
   else if (sheet) ownsDiscard.current = false;
-  useEffect(() => { if (owned) { setDirty(state.dirty, state.count ?? (state.dirty ? 1 : 0)); setBusy(state.busy); } }, [owned, state.dirty, state.count, state.busy, setDirty, setBusy]);
+  useEffect(() => { if (owned) { setDirty(state.dirty, state.count ?? (state.dirty ? 1 : 0)); setBusy(state.busy); } }, [owned, sheet?.shape, sheet?.group, state.dirty, state.count, state.busy, setDirty, setBusy]);
   useEffect(() => {
     if (!discardToken || !ownsDiscard.current) return;
     ownsDiscard.current = false;

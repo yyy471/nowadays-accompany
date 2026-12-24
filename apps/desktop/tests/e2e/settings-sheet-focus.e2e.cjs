@@ -342,7 +342,7 @@ async function run() {
   await click(button('设置', '.ui-menu-panel:not([inert])'));
   await nav('本机');
   const group = '#config-local-memory-embedding';
-  const enable = element(group + ' [role=switch]');
+  const enable = element(group + ' input[type=checkbox]');
   const model = element(group + ' input[role=combobox]');
   const addCompatible = async () => {
     await click(button('添加兼容服务', group));

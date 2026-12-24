@@ -64,16 +64,16 @@ async function run() {
         const panel = row(id);
         await press(panel + '.querySelector(".ui-disclosure-trigger")', 'Enter', 13);
         await wait(`${panel}.dataset.open==='true'`, '展开 ' + id);
-        const sources = await ev(`[...${panel}.querySelectorAll('.engineering-source')].map(node=>node.innerText)`);
+        const sources = await ev(`[...${panel}.querySelectorAll('.engineering-auth-row')].map(node=>node.querySelector('[role=switch]')?.getAttribute('aria-label'))`);
         assert.deepEqual(sources, ['官方地址 · deepseek-offline']);
       }
-      const checkbox = codex + '.querySelector("input[type=checkbox]")';
-      assert.equal(await ev(checkbox + '.checked'), false);
-      await press(checkbox, 'Space', 32);
+      const authSwitch = codex + '.querySelector(".engineering-auth-row [role=switch]")';
+      assert.equal(await ev(authSwitch + '.getAttribute("aria-checked")'), 'false');
+      await press(authSwitch, 'Space', 32);
       await until(() => executor('codex').compatibleCount === 1, '授权官方地址');
       assert.deepEqual(executor('codex').allowedMembers, [{ resourceId: official.resourceId, modelName: official.modelName }]);
       assert.deepEqual(executor('claude').allowedMembers, []);
-      await wait(`!${select}.disabled && ${checkbox}.checked`, '授权写入完毕');
+      await wait(`!${select}.disabled && ${authSwitch}.getAttribute("aria-checked")==='true'`, '授权写入完毕');
       await press(select, 'Tab', 9);
       assert.equal(await ev('document.activeElement.classList.contains("ui-disclosure-trigger")'), true);
       await ev(setValue(select, 'codex'));
@@ -86,11 +86,11 @@ async function run() {
       pool.update({ mode: 'round_robin' });
       await wait("document.querySelector('.engineering-settings select').value==='round_robin'", '轮询读到外部更新');
       assert.equal(await ev(input + '.value'), 'pending-path');
-      assert.equal(await ev(checkbox + '.checked'), true);
+      assert.equal(await ev(authSwitch + '.getAttribute("aria-checked")'), 'true');
       // 旧草稿不能借轮询自动取得新版本的写入权。第一次确认仅更新基准。
       const revision = pool.settings().revision;
       const locationButton = text => `[...${codex}.querySelectorAll("button")].find(button=>button.textContent.includes("${text}"))`;
-      await press(locationButton('确认最新设置'), 'Enter', 13);
+      await press(locationButton('确认最新配置'), 'Enter', 13);
       await wait(`!!${locationButton('保存位置')}`, '已核对新版本，仍需显式保存位置');
       assert.equal(pool.settings().revision, revision);
       assert.equal(executor('codex').hasCustomPath, false);
@@ -101,7 +101,7 @@ async function run() {
           !document.documentElement.hasAttribute('data-switching')`, theme);
         for (const [width, height] of [[1440, 840], [1280, 800], [720, 540]]) {
           await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-          await wait(`innerWidth===${width} && ${checkbox}?.getClientRects().length>0`, theme + width);
+          await wait(`innerWidth===${width} && ${authSwitch}?.getClientRects().length>0`, theme + width);
           await ev('document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
           const parallel = await ev(`(() => {
             const [pool, executors] = [...document.querySelectorAll('.engineering-column')].map(el => el.getBoundingClientRect());
@@ -115,7 +115,7 @@ async function run() {
       }
       await tab('模型服务');
       await tab('工程');
-      await wait(`${select}?.value==='codex' && ${checkbox}?.checked`, '重新打开后读回默认项与授权');
+      await wait(`${select}?.value==='codex' && ${authSwitch}?.getAttribute("aria-checked")==='true'`, '重新打开后读回默认项与授权');
       assert.equal(await ev(input + '.value'), '');
       await ev("window.realFetch=window.fetch;window.fetch=(url,init)=>String(url).endsWith('/resources/" + official.resourceId + "/models') ? Promise.resolve(Response.json({models:['deepseek-updated']})) : realFetch(url,init)");
       await press(element('.engineering-pool-list li button[aria-label^=编辑]'), 'Enter', 13);
@@ -125,7 +125,7 @@ async function run() {
       await press(element('#engineering-model-name'), 'ArrowDown', 40);
       await key('Enter', 13);
       await wait("document.querySelector('#engineering-model-name').value==='deepseek-updated'", '键盘选择候选');
-      await click("[...document.querySelectorAll('.config-save-btn')].find(b=>b.textContent==='保存' && b.getClientRects().length)");
+      await click("[...document.querySelectorAll('.config-sheet button')].find(b=>b.textContent.trim()==='保存' && b.getClientRects().length)");
       await until(() => pool.settings().members[0].modelName==='deepseek-updated', '原位置保存');
       assert.deepEqual(executor('codex').allowedMembers, [{ resourceId: official.resourceId, modelName: 'deepseek-updated' }]);
       assert.deepEqual(executor('claude').allowedMembers, []);

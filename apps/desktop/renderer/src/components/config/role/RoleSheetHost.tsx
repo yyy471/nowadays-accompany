@@ -63,7 +63,7 @@ export function RoleSheetHost({
     ? <div className="config-sheet-actions">
       {error && <p className="config-sheet-error" role="alert">{error}</p>}
       <span className="config-sheet-spacer" />
-      <button type="button" data-sheet-focus disabled={write.busy} onClick={() => requestClose()}>{T31.cancel}</button>
+      <Button size="sm" variant="ghost" data-sheet-focus disabled={write.busy} onClick={() => requestClose()}>{T31.cancel}</Button>
       <Button
         variant="danger"
         disabled={write.busy || roleCount < 2}
@@ -76,9 +76,11 @@ export function RoleSheetHost({
       <div className="config-grp" data-sheet-group>
         <div className="config-grp-label"><b>删除</b></div>
         <div>
-          <p className="config-sheet-ask">{T31.role.ask(roleName)}</p>
-          <label className="config-radio"><input type="radio" name="role-delete" checked={choice === 'keep'} disabled={write.busy} onChange={() => setChoice('keep')} /> {T31.role.keep}</label>
-          <label className="config-radio"><input type="radio" name="role-delete" checked={choice === 'remove'} disabled={write.busy} onChange={() => setChoice('remove')} /> {T31.role.remove}</label>
+          <fieldset className="config-radio-group">
+            <legend className="config-sheet-ask">{T31.role.ask(roleName)}</legend>
+            <label className="config-radio"><input type="radio" name="role-delete" checked={choice === 'keep'} disabled={write.busy} onChange={() => setChoice('keep')} /> {T31.role.keep}</label>
+            <label className="config-radio"><input type="radio" name="role-delete" checked={choice === 'remove'} disabled={write.busy} onChange={() => setChoice('remove')} /> {T31.role.remove}</label>
+          </fieldset>
           {roleCount < 2 && <p className="config-inline-hint">至少保留一个角色。</p>}
         </div>
       </div>

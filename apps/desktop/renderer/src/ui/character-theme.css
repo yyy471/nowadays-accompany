@@ -30,7 +30,8 @@
 [data-ui-theme="xiacheng"], [data-ui-theme="xiacheng"] * { box-sizing: border-box; }
 [data-ui-theme="xiacheng"] :is(button,input,select,textarea) { font-family: inherit; }
 [data-ui-theme="xiacheng"] ::selection { background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-text); }
-:is([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) :is(button, input, select, textarea, a[href], summary, [role="button"], [role="tab"]):focus-visible,
+[data-ui-theme="xiacheng"] code { color: var(--nd-semantic-color-text); }
+:is([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) :is(button, input, select, textarea, a[href], summary, [role="button"], [role="tab"], [tabindex="0"]):focus-visible,
 [data-ui-theme="xiacheng"] [data-preview-state="focus"] {
   outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color);
   outline-offset: var(--nd-component-focus-offset);
@@ -394,7 +395,7 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .ui-menu-item:is(:active, :focus-visible, [aria-checked="true"]):not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background: var(--nd-component-menu-selected-background); }
 [data-ui-theme="xiacheng"] .ui-disclosure { border-block: 1px solid var(--nd-semantic-color-line-decorative); }
 [data-ui-theme="xiacheng"] .ui-disclosure[data-reserve-space][data-open="false"] { border-block-end-color: var(--nd-semantic-color-transparent); }
-[data-ui-theme="xiacheng"] .ui-disclosure h3 { margin: 0; }
+[data-ui-theme="xiacheng"] .ui-disclosure :is(h3, h4) { margin: 0; }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 48px; padding: 12px 16px; text-align: left; border: 0; color: var(--nd-component-disclosure-foreground); background: var(--nd-semantic-color-transparent); font-size: var(--nd-semantic-type-subtitle-size); line-height: var(--nd-semantic-type-subtitle-line); font-weight: var(--nd-semantic-type-emphasis); cursor: pointer; }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger[aria-expanded="true"] { background: var(--nd-component-disclosure-selected-background); }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger > svg { flex-shrink: 0; transition: transform var(--nd-semantic-motion-disclosure) var(--nd-semantic-motion-ease); }
@@ -421,7 +422,8 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .error-note .link-btn { border: 0; padding: 0; min-height: var(--nd-semantic-size-compact); color: inherit; background: var(--nd-semantic-color-transparent); text-decoration: underline; white-space: nowrap; cursor: pointer; }
 [data-ui-theme="xiacheng"] .empty { padding: 24px 0; }
 [data-ui-theme="xiacheng"] .empty h4 { margin: 12px 0 8px; font-size: var(--nd-semantic-type-subtitle-size); }
-[data-ui-theme="xiacheng"] .empty p { color: var(--nd-semantic-color-text-muted); }
+[data-ui-theme="xiacheng"] .empty p { color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); }
+[data-ui-theme="xiacheng"] .settings-dialog-eyebrow { font-size: var(--nd-semantic-type-caption-size); }
 [data-ui-theme="xiacheng"] .empty-action { margin-top: 16px; }
 [data-ui-theme="xiacheng"] .muted { color: var(--nd-semantic-color-text-muted); }
 :is([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"])[data-motion="reduced"] *,
@@ -437,7 +439,7 @@ html[data-motion="reduced"] :is([data-ui-theme="xiacheng"], [data-ui-palette="xi
   [data-ui-theme="xiacheng"] .ui-button-end::after,
   [data-ui-theme="xiacheng"] .ui-button-stamp { display: none; }
   [data-ui-theme="xiacheng"] .ui-switch[aria-checked="true"] .ui-switch-track { background: Highlight; }
-  :is([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) :is(button, input, select, textarea, a[href], summary, [role="button"], [role="tab"]):focus-visible { outline-color: Highlight; }
+  :is([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) :is(button, input, select, textarea, a[href], summary, [role="button"], [role="tab"], [tabindex="0"]):focus-visible { outline-color: Highlight; }
 }
 
 [data-ui-theme="xiacheng"] .ui-button-leading:empty { display:none }

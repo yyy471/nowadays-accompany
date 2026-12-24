@@ -7,7 +7,7 @@ test('MCP 缺失名称、启动命令与环境变量时按顺序就地报错', (
   const issues = extensionIssues({ kind: 'mcp', name: '  ', command: '', env: '不是 JSON', source: '' });
   assert.deepEqual(issues.map(issue => [issue.field, issue.group]), [
     ['name', '名称'],
-    ['command', '配置来源'],
+    ['command', '启动命令'],
     ['env', '环境变量'],
   ]);
   assert.deepEqual(issues.map(issue => issue.message), [

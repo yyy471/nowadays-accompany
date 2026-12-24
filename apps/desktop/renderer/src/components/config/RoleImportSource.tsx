@@ -50,10 +50,11 @@ type ImportState =
   | { kind: 'materials'; path: string; cardFile?: File }
   | { kind: 'transfer'; path: string };
 
-/** 单文件 JSON 交给既有材料识别器分流，避免在界面重复解析大型迁移包。 */
+/** 无论入口是角色管理还是新建角色，单卡（含无路径的拖入文件）都走同一角色卡导入体验；单文件 JSON 交给材料识别器分流。 */
 export function useRoleImport(entry: 'status' | 'create') {
   const [current, setCurrent] = useState<ImportState | null>(null);
   const [version, setVersion] = useState(0);
+  void entry;
   function showMaterials(path: string, cardFile?: File) {
     setVersion(previous => previous + 1);
     setCurrent({ kind: 'materials', path, cardFile });
@@ -63,12 +64,17 @@ export function useRoleImport(entry: 'status' | 'create') {
       showMaterials(source.path);
       return;
     }
+    if (!source.files.length) return;
     const file = source.files[0]!;
-    if (source.files.length > 1 || (entry === 'status' && !/\.json$/i.test(file.name))) {
+    if (source.files.length > 1 || !/\.json$/i.test(file.name)) {
       setCurrent({ kind: 'card', source });
       return;
     }
-    if (source.path) showMaterials(source.path, entry === 'status' ? file : undefined);
+    if (source.path) {
+      showMaterials(source.path, file);
+      return;
+    }
+    setCurrent({ kind: 'card', source });
   }
   const chooseSource = useRolePicker(pick);
   const card = current?.kind === 'materials' ? current.cardFile : undefined;

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { Icon, readMotionTime, readMotionValue, useMotionPolicy } from '../../ui';
+import { Icon, IconButton, readMotionTime, readMotionValue, useMotionPolicy } from '../../ui';
 
 export type ConfigNoticeTone = 'neutral' | 'success' | 'warning' | 'error';
 
@@ -12,6 +12,7 @@ export function ConfigNotice({ message, noticeKey, tone = 'neutral', onDismiss }
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
   const finishMotion = useRef<(() => void) | null>(null);
+  const closeRef = useRef<() => void>(() => dismiss.current());
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || !message) return;
@@ -49,17 +50,21 @@ export function ConfigNotice({ message, noticeKey, tone = 'neutral', onDismiss }
     };
     const resume = () => { if (exit) exit.play(); else schedule(); };
     const close = () => { stopTimer(); exit?.cancel(); dismiss.current(); };
+    closeRef.current = close;
     finishMotion.current = () => {
       enter?.cancel();
       if (exit) close();
     };
-    element.addEventListener('mouseenter', pause); element.addEventListener('mouseleave', resume); element.addEventListener('click', close);
+    element.addEventListener('mouseenter', pause); element.addEventListener('mouseleave', resume);
     if (!element.matches(':hover')) schedule();
-    return () => { finishMotion.current = null; stopTimer(); enter?.cancel(); exit?.cancel(); element.removeEventListener('mouseenter', pause); element.removeEventListener('mouseleave', resume); element.removeEventListener('click', close); };
+    return () => { finishMotion.current = null; closeRef.current = () => dismiss.current(); stopTimer(); enter?.cancel(); exit?.cancel(); element.removeEventListener('mouseenter', pause); element.removeEventListener('mouseleave', resume); };
   }, [message, noticeKey]);
   useLayoutEffect(() => { if (reduced) finishMotion.current?.(); }, [reduced]);
 
-  return message ? <aside className="config-result-notice" data-tone={tone} ref={ref} aria-hidden="true">
-    {tone === 'success' && <span className="config-result-seal" key={noticeKey ?? message}><Icon name="check" size={12}/></span>}{message}
+  return message ? <aside className="config-result-notice" data-tone={tone} ref={ref}>
+    <span className="config-result-notice-text" aria-hidden="true">
+      {tone === 'success' && <span className="config-result-seal" key={noticeKey ?? message}><Icon name="check" size={12}/></span>}{message}
+    </span>
+    <IconButton icon="close" label="关闭提示" size={14} variant="ghost" className="config-result-notice-close" onClick={() => closeRef.current()}/>
   </aside> : null;
 }
