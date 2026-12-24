@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkVisible, prepareScene, settleTraces } from "../../src/application/story/event-scene.js";
+import { checkNovelFacts, checkVisible, prepareScene, settleTraces } from "../../src/application/story/event-scene.js";
+import { turnPrompt } from "../../src/domain/story-continuity.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { parsePatch } from "../../src/domain/story-writing.js";
 import { demoProject } from "../fixtures/story-fixture.js";
@@ -261,18 +262,65 @@ test("回访远期见闻时，只向明确在场的听者保留转述原话，�
   for (const action of ["我想象" + talk, talk + "但没说出口。", talk.replace("阿兰", "小潘")]) {
     const test = await visit(action);
     assert.equal(test.result.timeline.resolved.site0!.learned[0]!.told, undefined);
+    assert.equal(test.currentReport, undefined);
   }
   const told = await visit(talk);
   assert.equal(state.resolved.site0!.learned[0]!.told, undefined);
+  const heard = [["阿兰", "信物0可能是假的。"]];
+  assert.deepEqual(told.currentReport, { listener: "阿兰", quote: "信物0可能是假的。" });
+  assert.deepEqual(told.currentReport, told.result.timeline.resolved.site0!.learned[0]!.told?.[0]);
+  assert.equal(told.guide.先前所得[0]!.后来只听玩家说过, undefined);
+  assert.deepEqual(told.guide.先前所得[0]!.同时知情, []);
+  // 只准备了本轮材料，尚未提交。放弃后不能让听者在另一个分支里知道这句话。
+  assert.equal((await visit("重返港口0。")).guide.先前所得[0]!.后来只听玩家说过, undefined);
   manuscript.continuity.timeline = structuredClone(told.result.timeline);
+  const repeated = await visit(talk);
+  assert.deepEqual(repeated.currentReport, told.currentReport);
+  assert.equal(repeated.guide.先前所得[0]!.后来只听玩家说过, undefined);
+  assert.equal(repeated.result.timeline.resolved.site0!.learned[0]!.told?.length, 1);
   const again = await visit("带阿兰重返港口0。");
   assert.equal(again.guide.先前所得.length, 10);
   const oldest = again.guide.先前所得[0]!;
   assert.equal(oldest.当时所得, events[0]!.clues[0]!.text);
   assert.deepEqual(oldest.后来只听玩家说过, [["阿兰", "信物0可能是假的。"]]);
   assert.deepEqual(oldest.同时知情, []);
+  const other = { ...listener, name: "小潘" };
+  manuscript.head.world.people.push(other);
+  const partial = await visit("我只对小潘说：“如果信物0是真的，我也不收。”");
+  assert.deepEqual(partial.currentReport, { listener: "小潘", quote: "如果信物0是真的，我也不收。" });
+  assert.deepEqual(partial.guide.先前所得[0]!.后来只听玩家说过, heard);
+  assert.deepEqual(partial.guide.先前所得[0]!.同时知情, []);
+  assert.equal(manuscript.continuity.timeline.resolved.site0!.learned[0]!.told?.length, 1);
+  manuscript.continuity.timeline = structuredClone(partial.result.timeline);
   listener.present = false;
+  assert.deepEqual((await visit("重返港口0。")).guide.先前所得[0]!.后来只听玩家说过,
+    [["小潘", "如果信物0是真的，我也不收。"]]);
+  other.present = false;
   assert.equal((await visit("重返港口0。")).guide.先前所得[0]!.后来只听玩家说过, undefined);
+  listener.present = true;
+  manuscript.continuity.timeline = structuredClone(state);
+  manuscript.continuity.timeline.resolved.site0!.learned[0]!.by.push("阿兰");
+  const firsthand = await visit(talk);
+  assert.equal(firsthand.currentReport, undefined);
+  assert.equal(firsthand.guide.先前所得[0]!.后来只听玩家说过, undefined);
+  assert.deepEqual(firsthand.guide.先前所得[0]!.同时知情, ["阿兰"]);
+
+  manuscript.continuity.timeline = structuredClone(state);
+  const quote = "信物0和信物1不一定是一对。";
+  const both = await visit("我对阿兰说：“" + quote + "”");
+  assert.deepEqual(both.currentReport, { listener: "阿兰", quote });
+  const prompt = turnPrompt(manuscript, [], [], both.scene.action, "", both.guide);
+  assert.equal(JSON.parse(prompt.user).本次输入原文, both.scene.action);
+  assert.equal(prompt.user.split(quote).length, 2);
+  await checkNovelFacts(prompt.user, [], parsePatch('{"beat":"还没决定"}'), async ({ user }) => {
+    const args = JSON.parse(user);
+    assert.deepEqual(args.本轮转述, { 听者: "阿兰", 原话: quote });
+    assert.deepEqual(args.上下文, JSON.parse(prompt.user));
+    return '{"issues":[]}';
+  }, both.currentReport);
+  for (const key of ["site0", "site1"]) {
+    assert.deepEqual(both.result.timeline.resolved[key]!.learned[0]!.told, [{ listener: "阿兰", quote }]);
+  }
 });
 
 test("隔日查证按获知顺序回忆，保留原始钟点，未见证据不入场", async () => {

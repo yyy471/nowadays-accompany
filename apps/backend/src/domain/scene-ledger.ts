@@ -846,19 +846,25 @@ function reconcilePresence(previous: WindowSceneState, next: WindowSceneState, p
   }
 }
 
-// 一句泛泛的相处感受不能证明双方撤回了长期约定。只带回原账本中一条完整、明确的约定；
-// 新条件、拒绝、清空或改口均以新值为准。不得从待办、潜台词或别人的消息推断应允。
+// 只有整段都在概括关系或气氛时，才允许沿用旧约。任一分句写了具体事情，就尊重新记录。
+function describesOnlyRapport(text: string): boolean {
+  const relation = /^(?:双方|两人|彼此|互相|相互)?(?:的?关系|相处|配合|合作|交流|气氛)?(?:仍然|依然|依旧|更加|更|很|很是|比较|越来越)?(?:熟络|信任|默契|亲近|亲密|融洽|友好|熟悉|轻松|自然|自在|和睦)(?:了|些|一些)?$/u;
+  const identity = /^(?:多年|老|普通|熟悉的)?(?:同学|同事|朋友|邻居|搭档|伙伴)$/u;
+  const interaction = /^(?:能|可以)?(?:轻松|自在|随意|自然)(?:地)?(?:聊天|交谈|说笑|开玩笑)$/u;
+  const parts = text.split(/[，,。；;、\n]+/u).map(s => s.trim()).filter(Boolean);
+  return parts.some(s => relation.test(s)) &&
+    parts.every(s => relation.test(s) || identity.test(s) || interaction.test(s));
+}
+
 function retainStandingAgreement(previous: string, current: string): string {
-  if (!previous || !current || previous === current ||
-      !/相处|熟络|信任|默契|亲近|陪伴|相伴|亲密|融洽|友好|熟悉/u.test(current)) return current;
-  const agreement = /说好|说定|定下|约好|约定|商定/u;
-  const scope = /今后|以后|往后|每次|下次|只要|一旦|仅限|除非|时才|时就/u;
-  const changed = /取消|作废|撤|改|解除|失效|结束|到期|拒绝|暂缓|放弃|不再|未|没|假如|提议|打算|待确认|不算|[?？]/u;
-  if (agreement.test(current) || scope.test(current) || changed.test(current) ||
-      /不|别|仅|只|禁止|停止|界限|条件|规矩|要求|答应|承诺/u.test(current)) return current;
-  const term = previous.split("\n").find(line => agreement.test(line) && scope.test(line) && !changed.test(line));
-  if (!term || current.length + term.length + 1 > TEXT_LIMITS.relationshipDynamics) return current;
-  return current + "\n" + term;
+  if (!previous || !current || previous === current || !describesOnlyRapport(current)) return current;
+  if (!/说好|说定|定下|约好|约定|商定/u.test(previous) ||
+      !/今后|以后|往后|每次|下次|只要|一旦|仅限|除非|时才|时就/u.test(previous)) return current;
+  // 只换掉上次的气氛前缀。保留同一条记录里的其他约定、限定和修订，不能按行挑选或截断。
+  const lines = previous.split("\n");
+  const first = lines.findIndex(line => !describesOnlyRapport(line));
+  const terms = lines.slice(first).join("\n");
+  return current.length + terms.length + 1 <= TEXT_LIMITS.relationshipDynamics ? current + "\n" + terms : terms;
 }
 
 export function mergeSceneLedgerPatch(

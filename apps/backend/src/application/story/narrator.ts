@@ -292,7 +292,7 @@ export class StoryNarrator {
           if (options.checkNovelFacts) {
             emit({ type: "notice", message: "正在核对本轮事实与人物见闻。" });
             const issues = await checkNovelFacts(prompt.user, held, patch,
-              prompt => this.models.text({ ...task, model, purpose: "fact-check", ...prompt }));
+              prompt => this.models.text({ ...task, model, purpose: "fact-check", ...prompt }), source.prepared.currentReport);
             if (issues.length) {
               if (retried) throw new AppError(409, "STORY_CHECK_FAILED", "重写后仍有事实冲突，已保留原进度。");
               emit({ type: "notice", message: "发现事实冲突，正在根据可见材料重写一次。" });

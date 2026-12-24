@@ -122,18 +122,26 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
       ...eventTime(d.at, d.approximate || kind === "trace") };
   });
   const report = directReport(scene);
+  let currentReport: typeof report;
   const recall = original.events.flatMap(e => {
     const resolved = state.resolved[e.id];
     return resolved?.learned.map(record => {
       const text = evidenceAt(e, record.clue);
       const keys = e.guard.filter(k => k.length >= 2 && text.includes(k));
       const relevant = keys.some(k => action.includes(k)) || (e.place.length >= 2 && action.includes(e.place));
+      // 执笔已收到本次输入原文。这里只列以前听过的内容，避免把同一句转述
+      // 又拼到主角完整的见闻旁。校对与待提交的时间线共用本轮核实的听者和原话。
+      let previous = record.told;
       if (report && !record.by.includes(report.listener) && keys.some(k => report.quote.includes(k)) &&
           !result.forbidden.some(k => report.quote.includes(k))) {
         const copy = result.timeline.resolved[e.id]?.learned.find(r => r.clue === record.clue);
-        if (copy) copy.told = [...(record.told ?? []).filter(t => t.listener !== report.listener || t.quote !== report.quote), report].slice(-4);
+        if (copy) {
+          previous = (record.told ?? []).filter(t => t.listener !== report.listener || t.quote !== report.quote).slice(-3);
+          copy.told = [...previous, report];
+          currentReport = report;
+        }
       }
-      const heard = record.told?.filter(t => scene.people.includes(t.listener) || action.includes(t.listener));
+      const heard = previous?.filter(t => scene.people.includes(t.listener) || action.includes(t.listener));
       return { relevant, data: { 获知时距开局分钟: record.learnedAt ?? resolved.at,
         ...eventTime(resolved.at, resolved.approximate || e.clues[record.clue]?.kind === "trace"),
         当时所得: text, 同时知情: record.by,
@@ -177,7 +185,7 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
   };
   const names = new Set(original.events.flatMap(e => e.witnesses));
   const addressed = result.forbidden.filter(term => names.has(term) && calledByName(action, term));
-  return { scene, result, guide, addressed, traces };
+  return { scene, result, guide, currentReport, addressed, traces };
 }
 export type PreparedScene = Awaited<ReturnType<typeof prepareScene>>;
 
@@ -222,7 +230,8 @@ export function checkVisible(prepared: PreparedScene, frames: StoryFrame[], patc
 
 const factNotes = z.object({ issues: z.array(z.string().trim().min(1).max(280)).max(6) });
 /** 校对可以复核的只有执笔所见和待发稿。禁止把后台的结局或私有裁决送回执笔。 */
-export async function checkNovelFacts(context: string, frames: StoryFrame[], patch: StoryPatch, judge: Judge) {
+export async function checkNovelFacts(context: string, frames: StoryFrame[], patch: StoryPatch, judge: Judge,
+  currentReport?: PreparedScene["currentReport"]) {
   const { backstage: _private, ...visible } = patch;
   const response = await judge({
     system: [
@@ -231,7 +240,9 @@ export async function checkNovelFacts(context: string, frames: StoryFrame[], pat
       "逐项查是否弄反否定和因果、混淆时间、无故改变上一幕空间和视线，或自创了既往事件、历史数值、姓名、记录原句、病因、装置故障等，再当作事实。材料没写就保留未知。新发生的合理互动、可见细节、明确存疑的猜测和未实施的计划无需报错。",
       '只输出JSON {"issues":[]}。每项用一句话指出错误和材料能证明的界限。只报有据可改的重大错误，最多6项，每项不超过180字。无误留空，不要给原作后文或凭空补答案。',
     ].join("\n"),
-    user: JSON.stringify({ 上下文: JSON.parse(context), 待发稿: frames, 场记: visible }),
+    user: JSON.stringify({ 上下文: JSON.parse(context),
+      本轮转述: currentReport && { 听者: currentReport.listener, 原话: currentReport.quote },
+      待发稿: frames, 场记: visible }),
   });
   const parsed = factNotes.safeParse(jsonObject(response));
   if (!parsed.success) throw new AppError(502, "STORY_CHECK_FORMAT", "事实校对结果不完整，已保留原进度。");

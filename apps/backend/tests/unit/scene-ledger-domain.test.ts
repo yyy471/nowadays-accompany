@@ -121,6 +121,47 @@ test("泛泛的相处描述只保留一份既有约定，改口、清除或拒�
   assert.equal(update(update(closer, "提议以后每次都由本人签收，尚未答应"), "更熟络").relationshipAndTone.relationshipDynamics, "更熟络");
 });
 
+test("新的相处事实不能被旧约拼回，单改气氛和省略关系字段不动原记录", () => {
+  const initial = createEmptyWindowSceneState("chat");
+  const first = "双方约好每次出门提前说一声";
+  const second = "两人说好今后有客人来访要先征得同意";
+  initial.relationshipAndTone.relationshipDynamics = first + "\n" + second;
+  const merge = (previous: typeof initial, update: unknown) =>
+    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: update })).state;
+  const read = (s: typeof initial) => s.relationshipAndTone.relationshipDynamics;
+  for (const update of [{}, { tone: "轻松" }]) {
+    assert.equal(read(merge(initial, update)), read(initial));
+  }
+  for (const line of [
+    "双方继续信任，出门报备已经废止",
+    "报平安的事就此打住。彼此更加亲近。",
+    "两人相处融洽，出门报备限于远行",
+    "彼此熟悉，报备还是他一厢情愿",
+    "依然信任彼此，出门报备到此为止\n" + second,
+  ]) {
+    const revised = merge(initial, { relationshipDynamics: line });
+    assert.equal(read(revised), line);
+    const later = read(merge(revised, { relationshipDynamics: "相处融洽" }));
+    assert.ok(!later.includes(first));
+    if (line.includes(second)) assert.ok(later.includes(second));
+  }
+  assert.equal(read(merge(initial, { relationshipDynamics: "" })), "");
+});
+
+test("纯气氛更新不截取多行约定中的半句话，也不挤掉第二条有效条件", () => {
+  const state = createEmptyWindowSceneState("chat");
+  const terms = "双方约定今后共用工具。\n仅限值班期间。\n双方说好每次借用记名。";
+  state.relationshipAndTone.relationshipDynamics = terms;
+  const update = (previous: typeof state, value: string) =>
+    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics: value } })).state;
+  const next = update(update(state, "相处融洽"), "彼此信任");
+  assert.equal(next.relationshipAndTone.relationshipDynamics, "彼此信任\n" + terms);
+  // 即使关系字段接近上限，也不能为一行新的气氛截断或挤掉末尾条件。
+  const full = terms.padStart(800, "甲");
+  state.relationshipAndTone.relationshipDynamics = full;
+  assert.equal(update(state, "关系自然").relationshipAndTone.relationshipDynamics, full);
+});
+
 test("增量补丁只覆盖显式字段并生成变化标记", () => {
   const previous = createEmptyWindowSceneState("story");
   previous.timeAndScene.location = "书房";

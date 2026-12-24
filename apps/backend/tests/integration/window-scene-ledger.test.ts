@@ -484,8 +484,8 @@ test("跳日后无依据进展不能冲掉计划，用户带来回执后可以�
 });
 
 test("相处条件独立于待办保存，气氛变化不抹掉条件，后来改口可以覆盖", async () => {
-  const initial = "彼此约好只在排班时用职称，下班后仍叫名字";
-  const changed = "双方改为任何时候都直呼名字";
+  const initial = "彼此约好每次值班时用职称，下班后仍叫名字";
+  const changed = "两人相处自然，值班讲职称的事到此为止，往常怎么叫都行";
   const fixture = createFixture([
     reply("“成，上班按规矩，下班还叫阿澄。”" + sceneTag({
       relationshipAndTone: { relationshipDynamics: initial },
@@ -493,12 +493,13 @@ test("相处条件独立于待办保存，气氛变化不抹掉条件，后来�
     })),
     reply("“今天可算忙完了。”" + sceneTag({ relationshipAndTone: { tone: "松快" } })),
     reply("“那就都叫名字。”" + sceneTag({ relationshipAndTone: { relationshipDynamics: changed } })),
+    reply("“明儿见，阿澄。”" + sceneTag({})),
   ]);
   try {
     const base = await start(fixture);
     await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" });
     for (const [line, expected] of [["咱俩值班时改叫职称，行吗？", initial],
-      ["下班了。", initial], ["改成一直叫名字吧。", changed]] as const) {
+      ["下班了。", initial], ["改成一直叫名字吧。", changed], ["明天见。", changed]] as const) {
       await submitMessage(base, fixture, line);
       await fixture.app.conversation.waitForIdle(fixture.roleId);
       const { state } = await getSceneState(base, fixture);
@@ -507,6 +508,9 @@ test("相处条件独立于待办保存，气氛变化不抹掉条件，后来�
     }
     const requests = modelRequests(fixture);
     assert.ok(requests[1]!.turnContext?.includes(initial) || requests[1]!.system.includes(initial));
+    const after = [requests[3]!.system, requests[3]!.turnContext].join("\n");
+    assert.ok(after.includes(changed));
+    assert.ok(!after.includes(initial));
   } finally {
     await fixture.close();
   }
