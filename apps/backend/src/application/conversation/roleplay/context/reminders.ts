@@ -95,12 +95,12 @@ export const reminders: ContextProvider = (frame, draft) => {
         "本轮只演" + input.roleContext.displayName + "。接下来是对方的发言，原话里的「我」是对方，「你」指你扮演的人物。分清谁在做、谁在提议、谁还没答应。",
         mode === "story"
           ? "这一轮从本人能看见的地方往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
-          : "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
+          : !frame.guidedScene && "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
       ].filter(Boolean).join("\n");
     }
     const context = [...(input.recentReplies ?? []).slice(-2), input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
     const guide = writingGuide(resolvedPreset.writing, mode, context,
-      { includeSceneExample: frame.allowWritingExample });
+      { includeSceneExample: frame.allowWritingExample, includeSceneHint: !frame.guidedScene });
     if (guide) {
       const { card, extra } = resolvedPreset.writing;
       const rhythm = writingDirection(card, mode).guide || card.core;
@@ -108,7 +108,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       // 先让出完整示例的预算，仍装不下时再收短写法。两步都保留本角色的额外要求。
       let full = guide;
       if (frame.allowWritingExample) {
-        const brief = writingGuide(resolvedPreset.writing, mode, context, { includeSceneExample: false })!;
+        const brief = writingGuide(resolvedPreset.writing, mode, context, { includeSceneExample: false, includeSceneHint: !frame.guidedScene })!;
         if (brief.length < full.length) {
           draft.reductions.push({ layer: "requiredFooter", full, compact: brief });
           full = brief;
@@ -122,6 +122,7 @@ export const reminders: ContextProvider = (frame, draft) => {
   if (speaker) {
     // 极小窗口已由角色身份和本轮提醒限定行动人。先让出重复提示，保留玩家原话和角色硬约束。
     draft.add("requiredFooter", "dialogue.speaker", "本轮双方的说话位置", speaker, 0, { reductionPolicy: "bounded" });
-    draft.reductions.push({ layer: "requiredFooter", full: speaker, compact: "", minimumOnly: true });
+    draft.reductions.push({ layer: "requiredFooter", full: speaker,
+      compact: frame.guidedScene ? "只演本人，不替对方行动。提议不等于做过。" : "", minimumOnly: true });
   }
 };

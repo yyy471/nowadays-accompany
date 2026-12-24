@@ -84,6 +84,17 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
   for (let i = 0; i < review.candidates.length; i += 12) await assess(review.candidates.slice(i, i + 12));
   const result = decideEvents(original, review, scene, choices);
   const stop = result.timeline.blocked && original.events.find(e => e.id === result.timeline.blocked);
+  const end = result.jump === null ? state.elapsed : result.timeline.elapsed;
+  // 首次查到旧闻和随后回忆共用发生时间。跨过午夜未必满一天，无确切时刻时不推算日期。
+  function eventTime(at: number, approximate?: boolean) {
+    const day = (minute: number) => Math.floor(((result.origin ?? 0) + minute) / 1440) + 1;
+    const dated = !approximate && result.origin !== null && day(at) < day(end);
+    return {
+      现象发生钟点: approximate ? undefined : timeLabel(result, at) || undefined,
+      现象发生日: dated ? "开局第" + day(at) + "日，本段末为第" + day(end) + "日" : undefined,
+      距今已过整天: !approximate && end - at >= 1440 ? Math.floor((end - at) / 1440) : undefined,
+    };
+  }
   const allowed = result.disclosures.map(d => {
     const kind = original.events.find(e => e.id === d.event)?.clues[d.via]?.kind;
     const via = d.from === "事后查证" ? "只从被问到的在场者或当时的记录转述，自己没有亲历" :
@@ -91,16 +102,12 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
       kind === "notice" ? "收到的消息" : scene.known?.includes(d.from) ? d.from : "受询者";
     const steps = kind === "site" && d.text.length < 300 ? d.text.split(/(?<=[。！？])/u).filter(Boolean) : [];
     return { 渠道: via, ...(steps.length > 1 ? { 依次可见且每步只发生一次: steps } : { 仅可确认: d.text }), 同时知情的在场者: d.by,
-      现象发生钟点: d.approximate ? undefined : timeLabel(result, d.at) || undefined };
+      ...eventTime(d.at, d.approximate) };
   });
-  const end = result.jump === null ? state.elapsed : result.timeline.elapsed;
   const recall = original.events.flatMap(e => {
     const resolved = state.resolved[e.id];
     return resolved?.learned.map(record => ({ 获知时距开局分钟: record.learnedAt ?? resolved.at,
-      现象发生钟点: resolved.approximate ? undefined : timeLabel(result, resolved.at) || undefined,
-      ...(resolved.approximate || end - resolved.at < 1440 ? {} : {
-        距今已过整天: Math.floor((end - resolved.at) / 1440),
-      }),
+      ...eventTime(resolved.at, resolved.approximate),
       当时所得: evidenceAt(e, record.clue), 同时知情: record.by })) ?? [];
   }).sort((a, b) => a.获知时距开局分钟 - b.获知时距开局分钟);
   // 只从已公开的原话中取关键词。核对时尚未发生的变化，执笔不能抢先把它写完。

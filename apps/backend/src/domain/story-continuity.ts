@@ -1,4 +1,4 @@
-import { pastChoices, trackTurn } from "./story-tracks.js";
+import { pastChoices, trackStamp, trackTurn } from "./story-tracks.js";
 import { AppError } from "./errors.js";
 import { writingGuide } from "./writing-style.js";
 import { character, revisedArticle, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
@@ -80,7 +80,9 @@ function retainedInput(turn: Pick<StoryTurn, "frames" | "action"> | undefined) {
   return first?.speaker === "我" && first.text === turn.action ? turn.action : undefined;
 }
 
-function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[]) {
+const recentTextLimit = 13000;
+
+function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[], writer = false) {
   const { head, continuity } = manuscript;
   const { lore, people, ...permanent } = head.world;
   const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
@@ -91,10 +93,28 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
   const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
   const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"]);
-  const history = recent.map(turn => turn.frames.map((f, i) => {
-    const label = i === 0 && retainedInput(turn) ? "玩家接管原文" : f.speaker || "旁白";
-    return label + "：" + f.text;
-  }).join("\n"));
+  // 原话与当时的回应一起读。按段号核对，避免把同一句话在不同日期的两次出现当成一次。
+  const tracks = new Map((writer ? continuity.tracks : undefined)?.map(t => [t.seq, t]));
+  const covered = new Set<number>();
+  const history = recent.map(turn => {
+    const input = retainedInput(turn);
+    const track = tracks.get(turn.sequence);
+    // 编辑后的段落不再允许从旧索引补回原句。
+    if (track && track.action !== input) covered.add(turn.sequence);
+    const stamp = track && track.action === input ? trackStamp(track) + "｜" : "";
+    return turn.frames.map((f, i) => {
+      const label = i === 0 && input ? stamp + "玩家接管原文" : f.speaker || "旁白";
+      return label + "：" + f.text;
+    }).join("\n");
+  });
+  // 只去掉完整留在窗口里的重复引用，开头被预算裁掉的原话仍可按需召回。
+  let budget = recentTextLimit;
+  for (let i = history.length - 1; i >= 0; i--) {
+    budget -= history[i]!.length;
+    if (budget < 0) break;
+    covered.add(recent[i]!.sequence);
+    budget -= 2;
+  }
   const known = new Set(recent.map(t => t.id));
   const notes = chapterHeaders.filter(h => !known.has(h.id));
   const echoes = notes.filter(h => h.people.some(name => query.includes(name)) || (!!h.place && h.place === permanent.place));
@@ -112,8 +132,9 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     有关旧事: remembered,
     同卷较早事件: within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
-    最近原文: history.join("\n\n").slice(-13000),
+    最近原文: history.join("\n\n").slice(-recentTextLimit),
     最近一次玩家接管原话: last && last.length <= 1200 ? last : undefined,
+    旧事依据: writer ? pastChoices(continuity, action, permanent.focus, covered) : undefined,
   };
 }
 
@@ -148,17 +169,16 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     options.drawing === "cinema" && options.painter
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
-  const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers),
+  const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers, true),
     仅作者可见: c.timeline ? undefined : c.backstage, 独立导演建议: direction || undefined,
     玩家亲选方向: manuscript.head.world.direction || undefined,
     文风: writingGuide(options.writing, "story", [manuscript.head.world.focus,
       ...(recent.at(-1)?.frames.slice(-5).map(f => f.text) ?? []), action].join("\n")),
     创作约定: options.style || undefined,
     推进提醒: options.style ? "动笔前核对约定中要回避的体验，不能借同伴催促、环境规则或结尾悬念变相引入。保留已成立的客观限制，必要时让人物自然找到合乎规则的替代办法。" : undefined,
-    旧事依据: pastChoices(c, action, manuscript.head.world.focus),
     本次输入原文: action || undefined,
     本轮现场: scene,
-    核对: c.timeline ? "先完整回应本轮输入已经授权的各步，再停笔。把条件、记录与推断分开。写明证据中的否定、先后、时间和原因，不要反转。材料只记录现象时，人物可说无法确定，用动作表现疑惑。不要补造既往事件、动机、名称、对话原文、数值或诊断。上一轮未交付的东西，须等本轮真正交付才可读取。" : undefined,
+    核对: c.timeline ? "以最近原文里最后发生的事为准。遇到没做完的事，沿着当时的条件往下想：谁能自行决定，哪一步还得等人点头？人物各有打算，写他们现在怎样应对。查过去只认实际拿到的证据，保留原来的先后、否定和分寸。把玩家授权的步骤写完，不替他多走一步。" : undefined,
     本轮控制权: action
       ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
       : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。能推进就自由推进，不刻意设置关卡或索要确认。若唯一的下一步必须承担玩家尚未选择的重大代价，写到决定之前就停下，场记用 invite=true。"

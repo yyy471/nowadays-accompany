@@ -348,6 +348,14 @@ test("完整情景范例后重申当前人物的说话分寸，手机、已切�
   assert.match(scene.stablePrefix!, /卡中反应线索有各自的前提/);
   assert.doesNotMatch(JSON.stringify(scene), /按作者明确要求安排文风|开场白、示例对话和后续剧情只示范人物的表达/);
   assert.match(scene.sessionStable!, /归属|提议、答应、做到/);
+  assert.match(footer, /本轮只演.*分清谁在做、谁在提议、谁还没答应/);
+  assert.match(footer, /从结果接下去。分清现场、转述和假设/);
+  assert.doesNotMatch(footer, /按人物一贯的说法|先看她或他听完|遇到取舍，按自己/);
+  const minimum = scene.sessionReductions!.find(r => r.full.includes("本轮只演"));
+  assert.match(minimum!.compact, /不替对方行动。提议不等于做过/);
+  const phone = runtime.create({ ...base, dialoguePreset, replyChannel: "phone" });
+  assert.match(phone.requiredFooter!, /分清提出、接受和真正动手/);
+  assert.doesNotMatch(phone.requiredFooter!, /现场示例|本轮只演/);
   assert.doesNotMatch(footer, /五段旁白|单轮一次|回声。/);
   const after = runtime.create({ ...base, dialoguePreset, activeStageId: "b" });
   assert.doesNotMatch(JSON.stringify(after), /先问清他的意思|叫小何/);

@@ -13,6 +13,27 @@ function start() {
 }
 
 const record = (data: Record<string, unknown> = {}) => parsePatch(JSON.stringify({ beat: "同车", ...data }));
+test("接管与答复一同留在原文，按段去重，预算裁掉的整句仍能查对，编辑删掉的不能补回", () => {
+  const { edition, turn } = start();
+  const action = "我提议明日把两张船票交给阿杏，先听她的意思。";
+  const frames = [{ speaker: "我", text: action }, { speaker: "阿杏", text: "别给我，我还没答应。" }];
+  const earlier = evolve(edition.manuscript, record(), frames, action, 2, 80);
+  const latest = evolve(earlier, record(), frames, action, 3, 300);
+  const current = { ...turn, sequence: 3, frames, action };
+  const ask = (recent: StoryTurn[]) => JSON.parse(turnPrompt(latest, recent, [], "核对船票的交接。", "").user);
+  const visible = ask([current]);
+  assert.match(visible.最近原文, /第3段末，距开局300分钟.*玩家接管原文：我提议.*\n阿杏：别给我/);
+  assert.deepEqual(visible.旧事依据.当时玩家输入, [["第2段末，距开局80分钟", action]]);
+  const crowded = ask([{ ...current, frames: [...frames, { speaker: "", text: "远处的水声".repeat(2700) }] }]);
+  assert.ok(!crowded.最近原文.includes(action));
+  assert.deepEqual(crowded.旧事依据.当时玩家输入.at(-1), ["第3段末，距开局300分钟", action]);
+  const edited = { ...current, frames: [{ speaker: "我", text: "我提议" }] };
+  const cut = JSON.parse(turnPrompt(earlier, [{ ...edited, sequence: 2 }], [], "核对船票的交接。", "").user);
+  assert.ok(!JSON.stringify(cut).includes(action));
+  const director = JSON.parse(aidPrompt(latest, [current], [], "director").user);
+  assert.ok(!director.旧事依据 && !director.最近原文.includes("距开局300分钟"));
+});
+
 test("旧事只给执笔查对，随原稿回退，不能从残句恢复接管或伪造最终授权", () => {
   const { manuscript } = start().edition;
   const action = "我只是提议用两枚金币周转，暂不授权从蓝布袋付钱。";

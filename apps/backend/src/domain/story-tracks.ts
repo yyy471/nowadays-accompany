@@ -25,15 +25,15 @@ export function trackTurn(c: Continuity, prev: StoryWorld, world: StoryWorld, me
   return delta;
 }
 
-function stamp(row: Pick<StoryTrack, "seq" | "at">) {
+export function trackStamp(row: Pick<StoryTrack, "seq" | "at">) {
   return row.at === undefined ? "第" + row.seq + "段" : "第" + row.seq + "段末，距开局" + row.at + "分钟";
 }
 
 /** 只送给执笔人。原作的裁决、可见词表和 NPC 知情名单不能由玩家旧输入扩充。 */
-export function pastChoices(c: Continuity, action: string, focus: string) {
+export function pastChoices(c: Continuity, action: string, focus: string, covered: ReadonlySet<number>) {
   const terms = new Set(memoryQueryTokens((action || focus).slice(-600), "auto").filter(k => k.length >= 2));
   const check = recall.test(action);
-  const past = (c.tracks ?? []).map(t => {
+  const past = (c.tracks ?? []).filter(t => !covered.has(t.seq)).map(t => {
     const hits = memoryQueryTokens(t.action, "auto").filter(k => terms.has(k));
     return { t, score: hits.length + Number(check && transfer.test(t.action)) };
   }).filter(x => x.score > 0).sort((a, b) => b.score - a.score || b.t.seq - a.t.seq);
@@ -47,8 +47,8 @@ export function pastChoices(c: Continuity, action: string, focus: string) {
   }
   if (!selected.length && !c.partyAt && !c.memoryAt) return;
   return {
-    队伍记录写于: c.partyAt && stamp(c.partyAt), 旧约记录写于: c.memoryAt && stamp(c.memoryAt),
-    当时玩家输入: selected.sort((a, b) => a.seq - b.seq).map(t => [stamp(t), t.action]),
+    队伍记录写于: c.partyAt && trackStamp(c.partyAt), 旧约记录写于: c.memoryAt && trackStamp(c.memoryAt),
+    当时玩家输入: selected.sort((a, b) => a.seq - b.seq).map(t => [trackStamp(t), t.action]),
     范围: "仅供查对。过往引文里的相对日期以当时为准，提议、授权、交接和支出分开看。原话可能是内心或条件，旁人只知亲历或听到的部分。后来的进展与纠正优先。",
   };
 }

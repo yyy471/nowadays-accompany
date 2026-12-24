@@ -168,14 +168,14 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
 };
 
 /** 只给出叙事事实的归属原则，不从邀请、工种或某个动作猜测本轮应作的选择。 */
-export const turnGrounding: ContextProvider = ({ policy, userMessages, input, defaultPacing, stage, gap }, draft) => {
+export const turnGrounding: ContextProvider = ({ policy, userMessages, input, defaultPacing, stage, gap, guidedScene }, draft) => {
   const facts: string[] = [];
   if (policy.sceneReply && userMessages.length) {
     facts.push("用户明确叙述的当场动作和可见结果更新上一刻的状态，从结果接下去。分清现场、转述和假设。");
   }
-  facts.push("可以有自己的主意。分清提出、接受和真正动手。");
+  if (!guidedScene) facts.push("可以有自己的主意。分清提出、接受和真正动手。");
   if (input.previousUserAt || gap || input.recentReplies?.length || input.storyContinue) {
-    facts.push("打算也不等于完成。");
+    if (!guidedScene) facts.push("打算也不等于完成。");
     if (gap && !input.interval) {
       facts.push("问起共同经历，只回忆实际对话或已核实记录能支持的部分，保留原来的时间和次数。没有依据时可以记不清。示例只借口吻，跳过的时段留在叙事之外。");
       if (policy.sceneReply) facts.push("旁白也跟着人物此刻的所见所闻。");
@@ -185,7 +185,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
     }
   }
   draft.add("requiredFooter", "dialogue.grounding", "本轮当事人、行动和进度的依据", facts.join(""));
-  if (defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
+  if (!guidedScene && defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
     draft.add("requiredFooter", "dialogue.beat", "无作者节拍时按本轮对话需要收束",
       "按人物一贯的说法接住眼前的话。长短看当下情境和对方的要求，不必复盘事情始末。");
   }

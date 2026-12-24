@@ -48,7 +48,11 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     displayName: input.roleContext.displayName, userName: userCallName,
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });
+  // 一对一现场由文风负责节奏、由本轮说话位置限定行动人。短消息和续写另有边界。
+  const guidedScene = !!stage && useSceneExample && policy.directCharacterReply && policy.roleplay &&
+    policy.antiOmniscience && !policy.groupChat && !input.storyContinue && userMessages.length > 0;
   return {
+    guidedScene,
     input, settings, policy, card, projection, sceneExpression, writingMode: writingMode as "short" | "scene" | "story", allowWritingExample, useSceneExample, authoredVoice, defaultPacing, userMessages, localClock, previousClock, gap, macroContext, stage,
   };
 }

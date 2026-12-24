@@ -77,7 +77,7 @@ export function matchTechniques(style: WritingStyle, mode: WritingMode, context:
 }
 
 export function writingGuide(selection: WritingSelection | undefined, mode: WritingMode, context: string,
-  { includeSceneExample = true }: { includeSceneExample?: boolean } = {}) {
+  { includeSceneExample = true, includeSceneHint = true }: { includeSceneExample?: boolean; includeSceneHint?: boolean } = {}) {
   if (!selection) return undefined;
   const { card, extra } = selection;
   const priority = extra && "额外要求优先于文风和范例｜" + extra;
@@ -108,6 +108,6 @@ export function writingGuide(selection: WritingSelection | undefined, mode: Writ
     example,
     example && "【回到本轮】只取上述写法，换用当前已有的处境。人称、篇幅和格式按本轮设置。",
     priority,
-    scene && "先看她或他听完会怎么做。写清哪句话让动作变了，或哪个细节改变了一句台词的意思。能看见的变化写具体。提议、递出和伸手都停在本人这一侧，给对方留出选择。",
+    scene && includeSceneHint && "先看她或他听完会怎么做。写清哪句话让动作变了，或哪个细节改变了一句台词的意思。能看见的变化写具体。提议、递出和伸手都停在本人这一侧，给对方留出选择。",
   ].filter(Boolean).join("\n");
 }

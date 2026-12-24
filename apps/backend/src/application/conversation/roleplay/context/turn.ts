@@ -133,11 +133,11 @@ export const stageReference: ContextProvider = ({ stage, input, policy }, draft)
 };
 
 /** 最后回到本人的选择。候选条件只留在判定区，不把目标权力投回演出。 */
-export const stagePerformance: ContextProvider = ({ stage, projection, policy }, draft) => {
+export const stagePerformance: ContextProvider = ({ stage, projection, policy, guidedScene }, draft) => {
   if (!stage) return;
   const lines: string[] = [];
   if (projection.performanceScope) lines.push("【当前设定】" + projection.performanceScope);
-  if (policy.guardrailsEnabled && (policy.resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
+  if (!guidedScene && policy.guardrailsEnabled && (policy.resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
     lines.push("遇到取舍，按自己在意的事拿主意。由你决定的，给出自己的选择。由别人决定的，说清你的意愿。");
   }
   if (stage.review) {

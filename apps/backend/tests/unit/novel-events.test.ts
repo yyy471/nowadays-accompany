@@ -184,6 +184,31 @@ test("点名下令只放行该称呼，不用心声、条件句或假托目击�
   assert.throws(() => check(code, "雾港暗号"), { code: "STORY_EVENT_SPOILER" });
 });
 
+test("初次获知也标明事件原日，跨午夜不虚增整天，模糊时点不冒充精确记录", async () => {
+  const { plan, options } = demoProject();
+  const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
+  const story = { ...book, startMinute: 23 * 60, events: [event("a", 15)] };
+  const state = apply(story, initialTimeline(), { ...scene, jump: 30 }, []).timeline;
+  const check = async (minutes: number, approximate = false) => {
+    manuscript.continuity.timeline = structuredClone(state);
+    if (approximate) manuscript.continuity.timeline.resolved.a!.approximate = true;
+    const result = await prepareScene(story, manuscript, [], "去找阿梨问问经过。", minutes,
+      async () => JSON.stringify({ decisions: [rule("a", "learn", 1)] }));
+    const news = result.guide.本轮新见闻;
+    assert.ok(Array.isArray(news));
+    return news[0]!;
+  };
+  const night = await check(50);
+  assert.equal(night.现象发生钟点, "23时15分");
+  assert.equal(night.现象发生日, "开局第1日，本段末为第2日");
+  assert.equal(night.距今已过整天, undefined);
+  assert.equal((await check(3 * 1440)).距今已过整天, 3);
+  const vague = await check(3 * 1440, true);
+  assert.equal(vague.现象发生日, undefined);
+  assert.equal(vague.距今已过整天, undefined);
+  assert.equal(vague.现象发生钟点, undefined);
+});
+
 test("隔日查证按获知顺序回忆，保留原始钟点，未见证据不入场", async () => {
   const { plan, options } = demoProject();
   const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
