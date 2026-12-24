@@ -32,7 +32,7 @@ export function buildSceneOutputInstructions(
       ...(verifyGoals ? { step: "started", basis: "拆开信封" } : {}) }];
   }
   if (allowBuiltin("relationship_and_tone")) {
-    sample.relationshipAndTone = { tone: "迟疑", relationshipDynamics: "因上次失约，暂时不肯再约时间" };
+    sample.relationshipAndTone = { tone: "迟疑", relationshipDynamics: "两人说好今后借东西先问，急用也不例外" };
   }
   if (allowBuiltin("notes")) {
     sample.appendNotes = ["桌上还有一封未拆的信"];
@@ -79,7 +79,7 @@ export function buildSceneOutputInstructions(
     if (verifyGoals) rules.push("有进展时附 step 和 basis。step 用 intent 打算、proposal 提议、accepted 明确应允、started 已动手、done 做完、confirmed 结果核实、declined 拒绝或 changed 改口。basis 逐字摘本轮支持这一步的当事人原话或当场动作，保留否定与条件，2 至 96 字。谁开口只算谁的意思，建议和征询只到 proposal。没有依据的旧事不更新，不靠复述补出经过");
   }
   if (allowBuiltin("relationship_and_tone")) {
-    rules.push("relationshipAndTone 必须是对象。仅在相处方式确有改变时更新 relationshipDynamics，简记哪件事如何影响自己的选择或边界，仍有效的约定与芥蒂要保留，解决后更新。tone 只记此刻气氛，勿猜对方心意");
+    rules.push("relationshipAndTone 对象内 tone 记气氛。往后怎样相处归 relationshipDynamics，不归待办。双方说定、改口或划清边界时，更新谁答应了什么、适用条件及仍有效的旧约和芥蒂。单方提议不算约定");
   }
   if (allowBuiltin("notes")) {
     rules.push("appendNotes / removeNotes 为字符串数组（只增量追加或移除笔记，不要全量重写）");
@@ -91,7 +91,7 @@ export function buildSceneOutputInstructions(
   if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
   if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
   if (verifyGoals) compact.push("进展附 step(intent/proposal/accepted/started/done/confirmed/declined/changed) 和 basis（本轮原话或当场动作短引）。未决旧事无新依据不更新");
-  if (allowBuiltin("relationship_and_tone")) compact.push("relationshipAndTone 对象含 tone 和 relationshipDynamics，记录事件对选择的影响");
+  if (allowBuiltin("relationship_and_tone")) compact.push("relationshipAndTone 对象内 tone 记气氛，relationshipDynamics 记说定或改过的相处条件与边界");
   if (allowBuiltin("notes")) compact.push("appendNotes/removeNotes 字符串数组");
   if (customItems.length > 0) {
     const fieldSpecs = customItems

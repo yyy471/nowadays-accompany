@@ -139,11 +139,15 @@ export class InlineSceneTagParser {
       }
 
       if (strayCloseIndex >= 0) {
-        // 无配对开标签的闭合符同样从正文剥离。
-        if (strayCloseIndex > 0) {
-          text += this.buffer.slice(0, strayCloseIndex);
-        }
-        this.buffer = this.buffer.slice(strayCloseIndex + SCENE_CLOSE.length);
+        text += this.buffer.slice(0, strayCloseIndex);
+        this.buffer = this.buffer.slice(strayCloseIndex);
+        // 偶有把开符也写成闭符的输出。只在紧随 JSON 对象时走原有的块校验；
+        // 标记恰好切在分片尾部时等到能判断为止，不能先把半份 JSON 发到气泡。
+        const rest = this.buffer.slice(SCENE_CLOSE.length);
+        const prefix = rest.slice(0, 64);
+        if (!final && rest.length < 64 && /^\s*(?:\{\s*)?$/u.test(prefix)) break;
+        this.buffer = rest;
+        if (/^\s*\{\s*["}]/u.test(prefix)) this.depth = 1;
         continue;
       }
 

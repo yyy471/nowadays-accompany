@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { findAgentEvidence } from "../../src/application/conversation/conversation-history.js";
+import { getWindowContextState } from "../../src/application/conversation/window-context-cycle.js";
 import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
@@ -488,6 +489,65 @@ test("连续自动压缩重读已覆盖原话，保留私信渠道且不回灌�
   }
   assert.doesNotMatch(turns.join("\n"), /已转账/u);
   assert.ok(turns.at(-1)!.includes("礼物没有送出。"));
+});
+
+test("滚动摘要触顶后同批恢复，半份不得入库，每次独立计量，连续失败留待下轮", async t => {
+  const requests: ModelRequest[] = [];
+  const stops = ["max_tokens", "stop", "length", "max_output_tokens", "content_filter", "stop"];
+  const f = createFixtureWithModel({
+    async *stream(request): AsyncIterable<ModelEvent> {
+      if (!request.system.startsWith("输出纯文本中文滚动摘要")) {
+        yield* reply("好，按你的意思来。");
+        return;
+      }
+      requests.push(request);
+      const stopReason = stops.shift()!;
+      yield { type: "text_delta", text: stopReason === "stop" ? "双方约好只寄复印件。" : "被截断的错误约定" };
+      yield { type: "usage", inputTokens: 50, outputTokens: requests.length };
+      yield { type: "completed", stopReason };
+    },
+  }, { windowCycle: { baseMessages: 2, triggerNewMessages: 2 }, autonomyReflection: { enabled: false } });
+  t.after(() => f.close());
+  const send = async (content: string) => {
+    f.app.conversation.submitMessage(f.roleId, f.windowId, {
+      content, channel: "phone", sourcePlatform: "qq", submissionId: randomUUID(),
+    });
+    await f.app.conversation.waitForIdle(f.roleId);
+    await f.app.conversation.waitForWindowCompactions(f.roleId);
+    return withStorage(f, ({ business }) => getWindowContextState(business.db, f.windowId)!);
+  };
+  await send("以后只寄复印件，原件留下。");
+  const first = await send("下午见。");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0]!.messages, requests[1]!.messages);
+  assert.deepEqual(requests.map(r => r.maxOutputTokens), [2048, 3072]);
+  assert.equal(first.summaryVersion, 1);
+  assert.equal(first.coveredUntilSequence, 2);
+  assert.equal(first.summaryText, "双方约好只寄复印件。");
+  const resource = f.app.services.resources.list("model")[0]!;
+  await f.app.services.resources.update(resource.resourceId, {
+    config: { ...resource.config, maxOutputTokens: 1536 },
+  });
+  const repeated = await send("到门口了。");
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests.slice(2).map(r => r.maxOutputTokens), [1536, 1536]);
+  assert.equal(repeated.summaryVersion, 1);
+  assert.equal(repeated.historyLeftSequence, first.historyLeftSequence);
+  assert.equal(repeated.summaryText, first.summaryText);
+  const refused = await send("快进来吧。");
+  assert.equal(requests.length, 5);
+  assert.equal(refused.coveredUntilSequence, 2);
+  const recovered = await send("喝什么？");
+  assert.equal(requests.length, 6);
+  assert.equal(recovered.summaryVersion, 2);
+  assert.equal(recovered.coveredUntilSequence, 8);
+  assert.match(requests.at(-1)!.messages[0]!.content, /用户·QQ私信\]: 到门口了/u);
+  assert.doesNotMatch(JSON.stringify(requests.map(r => r.messages)), /被截断的错误约定/u);
+  const bills = f.app.appStore.db.prepare(
+    "SELECT status, output_tokens FROM token_usage_records WHERE source_call_id LIKE 'window-compact:%' ORDER BY rowid",
+  ).all();
+  assert.deepEqual(bills, ["failed", "succeeded", "failed", "failed", "failed", "succeeded"]
+    .map((status, i) => ({ status, output_tokens: i + 1 })));
 });
 
 test("滚动摘要保留跨日消息的渠道和中断标记，发送时间不推进剧情", { timeout: 15_000 }, async () => {

@@ -398,6 +398,21 @@ test("手动驻留、交还与方向改变互不代替，主角代演不计为�
   assert.equal(state.head.world.focus, "归途");
 });
 
+test("相处规则征询中的引文不能夺走长期方向，独立陈述与随后提问分开取证", () => {
+  const source = start().edition.manuscript;
+  source.head.world.direction = "留在船厂学艺";
+  const quote = "来访先敲门";
+  const patch = record({ intent: "choose", direction: "先敲门", intentQuote: quote,
+    memory: "秦青答应以后来访先敲门。", focus: "开门" });
+  const next = evolve(source, patch, [], "“能不能说好来访先敲门？”我问。", 2);
+  assert.equal(next.head.world.direction, "留在船厂学艺");
+  assert.equal(next.continuity.memory, patch.memory);
+  const decision = "我要离开船厂";
+  const last = evolve(next, record({ intent: "choose", direction: "出海", intentQuote: decision }),
+    [], "“来访先敲门？”我顿了顿。“我要离开船厂。你去吗？”", 3);
+  assert.equal(last.head.world.direction, "出海");
+});
+
 test("锁定项总在，普通条目限制递归深度，在场人物不因对话次数速通恋爱", () => {
   const state = start().edition.manuscript;
   const terms = Array.from({ length: 80 }, (_, i) => ({ title: "站点" + i + "号", text: "去站点" + (i + 1) + "号", locked: false, category: "地理" }));

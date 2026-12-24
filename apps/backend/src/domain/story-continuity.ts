@@ -362,6 +362,15 @@ export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[]
   return next;
 }
 
+// 场记可能只摘出征询中的后半句，略去问号。查的是这段原话所在的句子，不把同一轮的另一个提问算进去。
+function statedDirection(action: string, quote: string) {
+  if (/[?？]/u.test(quote)) return false;
+  for (let i = action.indexOf(quote); i !== -1; i = action.indexOf(quote, i + quote.length)) {
+    if (!/^[^。！？!?\n]*[?？]/u.test(action.slice(i))) return true;
+  }
+  return false;
+}
+
 export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame[], action: string, sequence: number, elapsed?: number): Manuscript {
   const { head, continuity: c } = source;
   const world = updateWorld(head.world, patch, frames, action, new Set(c.corrections?.map(x => x.subject)));
@@ -370,7 +379,7 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
   // 区分玩家选择的方向和现场下一步。场景变了，也不能抹掉玩家的长期意愿。
   const aim = patch.direction || patch.focus;
   const quote = patch.intentQuote?.trim();
-  if (action && quote && action.includes(quote) && aim && (patch.intent === "interest" || patch.intent === "choose")) {
+  if (action && quote && aim && (patch.intent === "interest" || patch.intent === "choose") && statedDirection(action, quote)) {
     drift.push(aim);
     if (patch.intent === "choose" || drift.slice(-5).filter(v => v === aim).length >= 3) {
       world.direction = aim;

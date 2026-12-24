@@ -104,6 +104,23 @@ test("空账本按对话模式选择时钟，且除时钟与锁定区外视为�
   assert.equal(isSceneLedgerEmpty(chat), false);
 });
 
+test("泛泛的相处描述只保留一份既有约定，改口、清除或拒绝不会复活旧条件", () => {
+  const state = createEmptyWindowSceneState("chat");
+  const old = "双方约好以后寄送样品之前先询问收件人。";
+  state.relationshipAndTone.relationshipDynamics = old;
+  const update = (previous: typeof state, relationshipDynamics: string) =>
+    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics } })).state;
+  const familiar = update(state, "多年同事，配合默契");
+  const closer = update(familiar, "彼此熟悉，能随意开玩笑");
+  assert.equal(closer.relationshipAndTone.relationshipDynamics, "彼此熟悉，能随意开玩笑\n" + old);
+  for (const line of ["", "关系亲近了，但对方拒绝再收样品", "双方说好改为本人上门领取",
+    "仍然熟悉，原来的约定已取消", "配合默契，今后只在展期邮寄"]) {
+    assert.equal(update(closer, line).relationshipAndTone.relationshipDynamics, line);
+  }
+  assert.equal(update(update(closer, "约定已取消"), "相处融洽").relationshipAndTone.relationshipDynamics, "相处融洽");
+  assert.equal(update(update(closer, "提议以后每次都由本人签收，尚未答应"), "更熟络").relationshipAndTone.relationshipDynamics, "更熟络");
+});
+
 test("增量补丁只覆盖显式字段并生成变化标记", () => {
   const previous = createEmptyWindowSceneState("story");
   previous.timeAndScene.location = "书房";

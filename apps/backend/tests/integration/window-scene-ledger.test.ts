@@ -436,6 +436,7 @@ type SceneStateBody = {
   lastScenePatchInvalid: boolean;
   state: {
     timeAndScene: { location: string; fixedAppearance: string };
+    relationshipAndTone: { tone: string; relationshipDynamics: string };
     present: Array<{ name: string; position: string }>;
     spatialRelations: string;
     notes: string[];
@@ -477,6 +478,35 @@ test("跳日后无依据进展不能冲掉计划，用户带来回执后可以�
         ? { ...finished, lastStep: { step: "confirmed", source: "user", sequence: 5 } }
         : { ...planned, lastStep: { step: "intent", source: "self", sequence: 2 } }]);
     }
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("相处条件独立于待办保存，气氛变化不抹掉条件，后来改口可以覆盖", async () => {
+  const initial = "彼此约好只在排班时用职称，下班后仍叫名字";
+  const changed = "双方改为任何时候都直呼名字";
+  const fixture = createFixture([
+    reply("“成，上班按规矩，下班还叫阿澄。”" + sceneTag({
+      relationshipAndTone: { relationshipDynamics: initial },
+      upsertGoals: [{ title: "称呼", status: "completed", step: "accepted", basis: "他点了头" }],
+    })),
+    reply("“今天可算忙完了。”" + sceneTag({ relationshipAndTone: { tone: "松快" } })),
+    reply("“那就都叫名字。”" + sceneTag({ relationshipAndTone: { relationshipDynamics: changed } })),
+  ]);
+  try {
+    const base = await start(fixture);
+    await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" });
+    for (const [line, expected] of [["咱俩值班时改叫职称，行吗？", initial],
+      ["下班了。", initial], ["改成一直叫名字吧。", changed]] as const) {
+      await submitMessage(base, fixture, line);
+      await fixture.app.conversation.waitForIdle(fixture.roleId);
+      const { state } = await getSceneState(base, fixture);
+      assert.equal(state.relationshipAndTone.relationshipDynamics, expected);
+      assert.deepEqual(state.goals, []);
+    }
+    const requests = modelRequests(fixture);
+    assert.ok(requests[1]!.turnContext?.includes(initial) || requests[1]!.system.includes(initial));
   } finally {
     await fixture.close();
   }

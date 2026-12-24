@@ -846,6 +846,21 @@ function reconcilePresence(previous: WindowSceneState, next: WindowSceneState, p
   }
 }
 
+// 一句泛泛的相处感受不能证明双方撤回了长期约定。只带回原账本中一条完整、明确的约定；
+// 新条件、拒绝、清空或改口均以新值为准。不得从待办、潜台词或别人的消息推断应允。
+function retainStandingAgreement(previous: string, current: string): string {
+  if (!previous || !current || previous === current ||
+      !/相处|熟络|信任|默契|亲近|陪伴|相伴|亲密|融洽|友好|熟悉/u.test(current)) return current;
+  const agreement = /说好|说定|定下|约好|约定|商定/u;
+  const scope = /今后|以后|往后|每次|下次|只要|一旦|仅限|除非|时才|时就/u;
+  const changed = /取消|作废|撤|改|解除|失效|结束|到期|拒绝|暂缓|放弃|不再|未|没|假如|提议|打算|待确认|不算|[?？]/u;
+  if (agreement.test(current) || scope.test(current) || changed.test(current) ||
+      /不|别|仅|只|禁止|停止|界限|条件|规矩|要求|答应|承诺/u.test(current)) return current;
+  const term = previous.split("\n").find(line => agreement.test(line) && scope.test(line) && !changed.test(line));
+  if (!term || current.length + term.length + 1 > TEXT_LIMITS.relationshipDynamics) return current;
+  return current + "\n" + term;
+}
+
 export function mergeSceneLedgerPatch(
   previous: WindowSceneState,
   patch: SceneLedgerPatch,
@@ -944,6 +959,9 @@ export function mergeSceneLedgerPatch(
   }
   if (allowGroup("relationship_and_tone") && patch.relationshipAndTone !== undefined) {
     mergeDefined(next.relationshipAndTone, patch.relationshipAndTone);
+    next.relationshipAndTone.relationshipDynamics = retainStandingAgreement(
+      previous.relationshipAndTone.relationshipDynamics, next.relationshipAndTone.relationshipDynamics,
+    );
   }
 
   if (allowGroup("character_profiles") && patch.characterProfiles !== undefined) {

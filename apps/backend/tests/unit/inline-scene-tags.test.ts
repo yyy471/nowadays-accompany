@@ -15,6 +15,26 @@ test("一次性剥离场景块并返回补丁", () => {
   assert.equal(result.invalidCount, 0);
 });
 
+test("开符误写成闭符时仍隔离场记，分片、截断和校验沿用正常块的处理", () => {
+  const close = "[[/nd:scene]]";
+  const body = '{"relationshipAndTone":{"relationshipDynamics":"约好不在工作时打电话"}}';
+  const input = "前" + close + "\n " + body + close + "后";
+  const expected = { text: "前后", patches: [JSON.parse(body)], invalidCount: 0 };
+  assert.deepEqual(parseInlineSceneTags(input), expected);
+  for (let i = 0; i <= input.length; i++) {
+    const parser = new InlineSceneTagParser();
+    const chunks = [parser.push(input.slice(0, i)), parser.push(input.slice(i)), parser.flush()];
+    assert.equal(chunks.map(c => c.text).join(""), "前后");
+    assert.deepEqual(chunks.flatMap(c => c.patches), expected.patches);
+  }
+  for (const incomplete of [body.slice(0, -1), '{"relationshipAndTone":42}' + close]) {
+    assert.deepEqual(parseInlineSceneTags("前" + close + incomplete), { text: "前", patches: [], invalidCount: 1 });
+  }
+  assert.equal(parseInlineSceneTags("前" + close + " 后" + close).text, "前 后");
+  assert.equal(parseInlineSceneTags("前" + close + "{花括号}后").text, "前{花括号}后");
+  assert.equal(parseInlineSceneTags("前" + BLOCK + body).text, "前" + body);
+});
+
 test("逐字符分片与整段输入结果一致", () => {
   const input = `先说话。${BLOCK}后说话。`;
   const parser = new InlineSceneTagParser();

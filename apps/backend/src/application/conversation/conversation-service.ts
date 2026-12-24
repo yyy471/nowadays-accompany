@@ -1765,7 +1765,12 @@ export class ConversationService {
         : []),
       `${previous && lines.length ? "按原话复核重叠部分并合并" : "新增待并入的"}早期消息（截止序号 #${input.targetCoveredUntilSequence}）：\n${material}`,
     ];
-    return withModelClaim(
+    // 只对明确的输出触顶重试一次。原件、资源和取消信号不变，半份输出不进入下一次输入。
+    const content = promptLines.join("\n\n");
+    const ceiling = binding.config.maxOutputTokens ?? Infinity;
+    const firstLimit = Math.min(2_048, ceiling);
+    const truncated = new Error("WINDOW_COMPACTION_TRUNCATED");
+    const attempt = (maxOutputTokens: number) => withModelClaim(
       this.claimModelCall(input.roleId, binding.resourceId),
       () => new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE"),
       async () => {
@@ -1778,12 +1783,13 @@ export class ConversationService {
             modelName: binding.modelName,
             resourceId: binding.resourceId,
             system: "输出纯文本中文滚动摘要，不附额外寒暄。",
-            messages: [{ role: "user", content: promptLines.join("\n\n") }],
+            messages: [{ role: "user", content }],
             tools: [],
-            maxOutputTokens: 2_048,
+            maxOutputTokens,
             signal: input.signal,
           }, {
-            incomplete: () => new Error("WINDOW_COMPACTION_INCOMPLETE"),
+            incomplete: reason => /^(?:length|max_tokens|max_output_tokens)$/i.test(reason ?? "")
+              ? truncated : new Error("WINDOW_COMPACTION_INCOMPLETE"),
             onUsage: value => { usage = value; },
           });
           // 小段可原样保留来源和顺序。不能完整放下就不推进覆盖线，等下次压缩，绝不截断否定或条件。
@@ -1805,6 +1811,17 @@ export class ConversationService {
         }
       },
     );
+    try {
+      return await attempt(firstLimit);
+    } catch (error) {
+      if (error !== truncated || input.signal.aborted || this.state.closed ||
+          this.context.activity?.canStart(input.roleId) === false ||
+          this.context.isResourceUnderMaintenance?.(binding.resourceId)) throw error;
+      // 仅在上下文有余量时增加恢复请求的输出额度。按字节保守预留输入和消息封装。
+      // 独立领取和结算，再失败时由下次正常调度接续上一版覆盖线。
+      const room = (contextWindowTokens ?? Infinity) - Buffer.byteLength(content) - 256;
+      return attempt(Math.max(firstLimit, Math.min(3_072, ceiling, room)));
+    }
   }
 
   /**

@@ -1,13 +1,26 @@
 import { readNumber } from "./novel.js";
 
 // 限于可直接对照的计量单位。避开日期、相对时长、数量词和世界时间推算。
-const quantity = /(?<![\d.])(\d{1,12}(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]{1,12})\s*(块钱|[美日欧港澳加新银金]?元|英镑|法郎|千米|公里|厘米|毫米|公斤|千克|毫克|毫升|摄氏度|%)(?!素|旦|年|件|音|气|神)/gu;
-const units: Record<string, string> = { 块钱: "元", 千米: "公里", 千克: "公斤" };
+const quantity = /(?<![\d.])(\d{1,12}(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]{1,12})\s*(块钱|块|[美日欧港澳加新银金]?元|英镑|法郎|千米|公里|厘米|毫米|公斤|千克|毫克|毫升|摄氏度|%)(?!素|旦|年|件|音|气|神)/gu;
+const units: Record<string, string> = { 块钱: "元", 块: "元", 千米: "公里", 千克: "公斤" };
+// “块”也可能是实物的量词，只在明确的单价格式下认作金额。单价不为实付总额或不同周期作证。
+const period = "(分钟|小时|天|日|晚|周|月|年|次|趟|公里|千米|公斤|斤)";
+const rateAfter = new RegExp(String.raw`^[ \t]*(?:每|一|\/)[ \t]*${period}(?=$|[\s,、。!?;)”」])`, "u");
+const rateBefore = new RegExp(String.raw`(?:每|一)${period}[ \t]*$`, "u");
+const currency = /(?:元|英镑|法郎)(?:\/\S+)?$/u;
 function quantities(text: string) {
   const values = new Set<string>();
-  for (const [, amount, unit] of text.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "").matchAll(quantity)) {
+  const raw = text.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "");
+  for (const match of raw.matchAll(quantity)) {
+    const [, amount, unit] = match;
+    const normalized = units[unit!] ?? unit!;
+    const tail = raw.slice(match.index + match[0].length);
+    const suffix = currency.test(normalized) ? rateAfter.exec(tail)?.[1] : undefined;
+    const per = suffix ?? (currency.test(normalized)
+      ? rateBefore.exec(raw.slice(Math.max(0, match.index - 16), match.index))?.[1] : undefined);
+    if (unit === "块" && (!per || (!suffix && !/^(?:$|[\s,、。!?;)”」])/u.test(tail)))) continue;
     const n = amount!.includes(".") ? Number(amount) : readNumber(amount!);
-    if (Number.isFinite(n) && n > 0) values.add(n + (units[unit!] ?? unit!));
+    if (Number.isFinite(n) && n > 0) values.add(n + normalized + (per ? "/" + (units[per] ?? per) : ""));
   }
   return values;
 }
@@ -36,7 +49,7 @@ function payments(text: string) {
         const name = clause.slice(op.index).match(/^(?:支付给|付给|交给|退给|转给)([\p{Script=Han}]{1,4}?)(?=[，。；！\d零一二两三四五六七八九十百]|$)/u)?.[1];
         const recipient = name?.includes("的") ? undefined : name;
         for (const value of quantities(clause)) {
-          if (/(?:元|英镑|法郎)$/u.test(value)) rows.push({ value, flow, actor, recipient, tentative: uncertain.test(clause) });
+          if (currency.test(value)) rows.push({ value, flow, actor, recipient, tentative: uncertain.test(clause) });
         }
       }
     }
