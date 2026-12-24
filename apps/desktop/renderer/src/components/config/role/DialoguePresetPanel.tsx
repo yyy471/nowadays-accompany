@@ -953,7 +953,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
             />
           </Field>
         </MediaGroup>
-        <Disclosure title="高级：模板默认值（可选）" defaultOpen={templateDefaultsConfigured && !hasTemplateDefaultsErrors}>
+        <Disclosure title="高级：模板默认值" defaultOpen={templateDefaultsConfigured && !hasTemplateDefaultsErrors}>
           <div className="config-preset-item-subgrid">
             <Field label="对话模式"><Select disabled={busy} value={templateEditor.defaultDialogueMode ?? ''}
               onChange={event => setTemplateEditor(previous => previous ? { ...previous,
@@ -1147,7 +1147,6 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       </form>
     ) : !showItems ? (
       <>
-        <p className="config-sheet-note">选择一套模板查看详情或用于{targetRoleLabel}；角色级配置与全局模板库互相独立。</p>
         <ul ref={presetList} className="config-material-list" aria-label="预设列表">
           {availableTemplates.map(template => <li key={template.id}>
             <ControlButton className="config-material-row-trigger" aria-current={template.id === saved.presetId || undefined} data-preset-id={template.id} disabled={busy}

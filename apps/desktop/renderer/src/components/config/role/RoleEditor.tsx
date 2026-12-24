@@ -545,10 +545,10 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     { label: '角色状态', status: !activityState ? 'none' : activityState === 'active' ? 'ok' : 'off', note: activityState ? T19[activityState] : '正在读取状态', target: 'roles' },
   ];
   return <><div ref={panel} hidden={!active} className="config-role-editor">
-    <div hidden={!active || section !== 'profile'} className="config-prose">
+    <div hidden={!active || section !== 'profile'} className="config-prose config-role-profile">
       <header className="config-sec-head"><h2 tabIndex={-1}>设定</h2></header>
       {!draft && <MediaStateRow label="设定" loading={!detailError} error={detailError} onRetry={() => setDetailRead(previous => previous + 1)}/>}
-      {draft && <><Field label="显示名" error={profileErrors.name}><div className="config-ctl" data-dirty={nameDirty || undefined}><Input ref={nameRef} aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => {
+      {draft && <div className="config-profile-stack"><Field label="显示名" error={profileErrors.name}><div className="config-role-name-row"><div className="config-ctl config-role-name-ctl" data-dirty={nameDirty || undefined}><Input ref={nameRef} aria-label="显示名" aria-describedby={draft.isBuiltin ? `config-builtin-name-${roleId}` : undefined} disabled={saveBusy} value={draft.name} maxLength={200} onChange={event => {
         const name = event.target.value;
         const currentSet = readStageCardSetClient(draft.payload);
         const renamed = currentSet && { ...currentSet, name: name.trim() || currentSet.name };
@@ -558,9 +558,9 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
           definition: renamed ? nextStageSummary(currentSet, draft.definition, renamed) : draft.definition,
         });
         if (profileErrors.name && name.trim()) setProfileErrors(previous => ({ ...previous, name: undefined }));
-      }}/></div>{draft.isBuiltin && <small className="config-inline-hint" id={`config-builtin-name-${roleId}`}>常驻主角色 · 默认保留</small>}</Field>
-      {draft.isBuiltin && <div className="config-ledger"><div className="config-ledger-label"><b>人物介绍（展示给你）</b></div><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></div>}
-      <Field label={readStageCardSetClient(draft.payload) ? '角色摘要' : '人设（影响回复）'} error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" placeholder="例：说话简短，喜欢在夜里散步。" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
+      }}/></div>{draft.isBuiltin && <small className="config-role-name-meta" id={`config-builtin-name-${roleId}`}>常驻主角色</small>}</div></Field>
+      {draft.isBuiltin && <Field label="人物介绍"><div className="config-ctl" data-dirty={bioDirty || undefined}><Textarea aria-label="人物介绍" disabled={saveBusy} rows={3} value={draft.bio} onChange={event => setDraft({ ...draft, bio: event.target.value })}/></div></Field>}
+      <Field label={readStageCardSetClient(draft.payload) ? '角色摘要' : '人设'} error={profileErrors.definition}><div className="config-ctl" data-dirty={definitionDirty || undefined}><Textarea ref={definitionRef} aria-label="角色设定" placeholder="例：说话简短，喜欢在夜里散步。" aria-describedby="config-definition-count" className="config-ruled" disabled={saveBusy} rows={4} value={draft.definition} onChange={event => { const definition = event.target.value; setDraft({ ...draft, definition }); if (profileErrors.definition && definition.trim()) setProfileErrors(previous => ({ ...previous, definition: undefined })); }}/></div><div className="config-field-foot"><span/><span className="config-count" id="config-definition-count"><b>{draft.definition.length}</b> 字</span></div></Field>
       {active && section === 'profile' && <UserProfileSettings key={roleId} roleId={roleId}/>}
       {!draft.isBuiltin && (
         <StageCardEditorSection
@@ -616,11 +616,16 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
         />
       )}
       {!draft.isBuiltin && <Disclosure title="管理角色卡">
-        <RoleSourceButton label="导入替换角色卡" disabled={dirtyProfile || saveBusy || write.busy} onPick={source => setCardImport({ mode: 'reimport', source })}/>
-        {dirtyProfile && <small className="config-inline-hint">先保存设定，再替换角色卡。</small>}
-        <RoleDeleteEntry roleCount={roleCount} isBuiltin={false}/>
+        <div className="config-role-card-manage">
+          <div className="config-role-card-action-row">
+            <RoleSourceButton label="导入替换角色卡" disabled={dirtyProfile || saveBusy || write.busy} onPick={source => setCardImport({ mode: 'reimport', source })}/>
+            {dirtyProfile && <small className="config-inline-hint">先保存设定，再替换角色卡。</small>}
+          </div>
+          <RoleDeleteEntry roleCount={roleCount} isBuiltin={false}/>
+        </div>
       </Disclosure>}
-      <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleCount} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/></>}
+      </div>}
+      {draft && <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleCount} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/>}
     </div>
     <div hidden={!active || section !== 'look'} className="config-prose">{loaded.look && <AppearancePanel active={active && section === 'look'} roleId={roleId} canWrite={!!activity || activityLoading} pausedWrite={activity?.state !== 'stopped'} onPreview={onPreviewOutfit} onPreviewAsset={onPreviewAsset} imageMode={imageSummary?.imageMode} onOpenImageSettings={openOutfitImage} onChanged={() => { onClearPreview(); setLookVersion(v => v + 1); void onRefresh(); }}/>}</div>
     <div hidden={!active || section !== 'models'} className="config-prose config-capabilities"><header className="config-sec-head"><h2 tabIndex={-1}>模型</h2></header>
@@ -714,6 +719,8 @@ function ExtSheetHosts({ active, resources, draft, setDraft, bindings, loaded, n
   const { sheet, requestClose, setDirty, setBusy, discardToken, closedId } = useSheet();
   const kind = active && sheet?.id.startsWith('ext:') ? sheet.id.slice(4) as 'mcp' | 'skill' : null;
   const list = kind ? resources.filter(item => item.kind === kind) : [];
+  const hasCommandMcp = list.some(item => item.kind === 'mcp' && isCommandMcp(item.config));
+  const sharedRiskId = kind ? `extension-command-risk-${kind}` : '';
   const count = list.filter(item => !!draft[item.resourceId] !== !!bindings.find(binding => binding.capability === kind && binding.resourceId === item.resourceId)?.enabled).length;
   useEffect(() => { if (kind) { setDirty(count > 0, count); setBusy(busy); } }, [kind, count, busy, setDirty, setBusy]);
   const savedBindings = useRef(bindings);
@@ -731,16 +738,19 @@ function ExtSheetHosts({ active, resources, draft, setDraft, bindings, loaded, n
       <div className="config-grp" data-sheet-group>
         <div className="config-grp-label"><b>{kind === 'mcp' ? 'MCP' : 'Skill'}</b></div>
         <div>
-          {list.length === 0 ? <p className="config-sheet-note">{T36.settingsKind(kind === 'mcp' ? 'MCP' : 'Skill')}</p> : <div className="config-toggle-list">
-            {list.map(item => { const commandRisk = item.kind === 'mcp' && isCommandMcp(item.config); return <div className="config-toggle-row" data-unavailable={!item.enabled || undefined} key={item.resourceId}
-              data-located={sheet?.resourceId === item.resourceId || undefined}
-              data-sheet-focus={sheet?.resourceId === item.resourceId || undefined}
-              tabIndex={sheet?.resourceId === item.resourceId ? 0 : undefined}
-              onFocus={event => { if (sheet?.resourceId === item.resourceId) event.currentTarget.scrollIntoView({ block: 'nearest' }); }}>
-              <span><strong>{item.name}</strong>{typeof item.config.description === 'string' && item.config.description && <small>{item.config.description}</small>}{commandRisk && <small id={`extension-risk-${item.resourceId}`}>{COMMAND_MCP_RISK}</small>}{!item.enabled && <small id={`extension-disabled-${item.resourceId}`}>{T33.switchNote}</small>}</span>
-              <Switch checked={!!draft[item.resourceId]} disabled={!item.enabled || !loaded} aria-describedby={[commandRisk && `extension-risk-${item.resourceId}`, !item.enabled && `extension-disabled-${item.resourceId}`].filter(Boolean).join(' ') || undefined} label={`为角色开启${item.name}`} onCheckedChange={checked => setDraft({ ...draft, [item.resourceId]: checked })}/>
-            </div>; })}
-          </div>}
+          {list.length === 0 ? <p className="config-sheet-note">{T36.settingsKind(kind === 'mcp' ? 'MCP' : 'Skill')}</p> : <>
+            <div className="config-toggle-list">
+              {list.map(item => { const commandRisk = item.kind === 'mcp' && isCommandMcp(item.config); return <div className="config-toggle-row" data-unavailable={!item.enabled || undefined} key={item.resourceId}
+                data-located={sheet?.resourceId === item.resourceId || undefined}
+                data-sheet-focus={sheet?.resourceId === item.resourceId || undefined}
+                tabIndex={sheet?.resourceId === item.resourceId ? 0 : undefined}
+                onFocus={event => { if (sheet?.resourceId === item.resourceId) event.currentTarget.scrollIntoView({ block: 'nearest' }); }}>
+                <span><strong>{item.name}</strong>{typeof item.config.description === 'string' && item.config.description && <small>{item.config.description}</small>}{commandRisk && <small>本地命令</small>}{!item.enabled && <small id={`extension-disabled-${item.resourceId}`}>{T33.switchNote}</small>}</span>
+                <Switch checked={!!draft[item.resourceId]} disabled={!item.enabled || !loaded} aria-describedby={[commandRisk && sharedRiskId, !item.enabled && `extension-disabled-${item.resourceId}`].filter(Boolean).join(' ') || undefined} label={`为角色开启${item.name}`} onCheckedChange={checked => setDraft({ ...draft, [item.resourceId]: checked })}/>
+              </div>; })}
+            </div>
+            {hasCommandMcp && <p className="config-sheet-note" id={sharedRiskId}>{COMMAND_MCP_RISK}</p>}
+          </>}
           {onReload && <Button size="sm" disabled={busy} onClick={() => void onReload()}>重试读取绑定</Button>}
           <p className="config-sheet-note"><ControlButton className="config-sheet-link" onClick={() => requestClose(() => onManage(kind))}>{list.length ? T25.manage : T25.add}</ControlButton></p>
           {notice && <p className="config-sheet-note" role="status">{notice}</p>}
@@ -775,10 +785,10 @@ function QuotaEditor({ active, footer, budget, draft, setDraft, error, busy, onS
       return String(draft.dailyLimit);
     });
   }, [draft.dailyLimit]);
-  return <div data-edit="quota">
+  return <div className="config-quota-panel" data-edit="quota">
     <p className="config-inline-hint">今日已用 {budget.usedPoints} 点 · 本机 00:00 重置</p>
-    <div className="config-quota-input">
-      <Field label="每天可自主使用（点）" error={invalid && showError ? T28 : undefined}>
+    <Field label="每天可自主使用（点）" error={invalid && showError ? T28 : undefined}>
+      <div className="config-quota-input">
         <Input ref={quotaRef} type="number" min={1} max={1000000} step={1} disabled={busy || draft.unlimited}
           value={rawLimit} aria-label="每日额度"
           onChange={event => {
@@ -791,9 +801,9 @@ function QuotaEditor({ active, footer, budget, draft, setDraft, error, busy, onS
             const parsed = Number(nextRaw);
             setDraft({ ...draft, dailyLimit: Number.isFinite(parsed) ? parsed : 0 });
           }}/>
-      </Field>
-      <label className="config-sheet-check"><Checkbox disabled={busy} checked={draft.unlimited} onChange={event => setDraft({ ...draft, unlimited: event.target.checked })}/> 不限制</label>
-    </div>
+        <label className="config-sheet-check"><Checkbox disabled={busy} checked={draft.unlimited} onChange={event => setDraft({ ...draft, unlimited: event.target.checked })}/> 不限制</label>
+      </div>
+    </Field>
     <p className="config-inline-hint">自主活动每次调用模型或工具用 1 点，聊天不扣这里的点数。</p>
     {active && footer && count > 0 && createPortal(
       <RoleSaveActions count={count} pause={false} busy={busy} invalid={invalid && showError} error={error}

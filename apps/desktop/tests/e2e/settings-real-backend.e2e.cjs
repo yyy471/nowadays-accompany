@@ -137,7 +137,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await click(button('继续编辑', '.ui-modal-panel'));
   await until(() => ev(`${modalField('条目标题')}?.value==='海港' && document.querySelector('${modal} img[alt="地点背景图预览"]')?.naturalWidth>0`), 'Esc 后保留条目和图片');
-  await click(button('添加条目（待底部保存）', modal));
+  await click(button('添加条目', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   await click(button('新增条目', page));
@@ -158,14 +158,14 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await until(() => ev(`document.querySelectorAll('${modal} .visual-record img')[1]?.naturalWidth > 0`), '大图生成本机副本');
   await click(element(`${modal} [aria-label="设为地点条目"]`));
   await fillModal('通用背景类别', 'outdoor');
-  await click(button('添加条目（待底部保存）', modal));
+  await click(button('添加条目', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
-  // 空标题点击「添加条目（待底部保存）」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
+  // 空标题点击「添加条目」：在弹窗内就地标错并聚焦，不得污染草稿或后端。
   const booksBeforeInvalidSubmit = (await request(route)).books;
   await click(button('新增条目', page));
   await until(() => ev(`!!document.querySelector('${modal}')`));
-  await click(button('添加条目（待底部保存）', modal));
+  await click(button('添加条目', modal));
   await until(() => ev(`document.querySelector('${modal}')?.innerText.includes('请填写条目标题。')`), 'worldbook-inline-error');
   await until(() => ev(`document.activeElement === ${modalField('条目标题')}`), 'worldbook-invalid-focus');
   assert.equal(await ev(`${modalField('条目标题')}?.getAttribute('aria-invalid')`), 'true', '条目标题应就地标错');
@@ -175,7 +175,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
   await fillModal('设定正文', '作者笔记');
   await fillModal('角色知情范围', 'author_only');
   await click(element(`${modal} [role="switch"]`));
-  await click(button('添加条目（待底部保存）', modal));
+  await click(button('添加条目', modal));
   await until(() => ev(`!document.querySelector('${modal}')`));
 
   // 列表使用纯滑块，不重复展示「已开启/已关闭」。

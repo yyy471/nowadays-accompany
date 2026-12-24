@@ -532,7 +532,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           <Field
             label="关键词"
             error={modalFieldError('keywords')}
-            hint="每行写一个关键词（最多 16 个、单个不超过 64 字），提到其中任意一个时就可能引用这条设定。"
+            hint="每行一个，命中任意关键词即触发（最多 16 个）。"
           >
             <Textarea
               rows={3}
@@ -644,7 +644,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               取消
             </Button>
             <Button size="sm" variant="primary" disabled={busy || Boolean(entryModal.imageRequest) || entryModal.readingVisual} onClick={commitEntryModal}>
-              {entryModal.isNew ? '添加条目（待底部保存）' : '更新条目（待底部保存）'}
+              {entryModal.isNew ? '添加条目' : '更新条目'}
             </Button>
           </div>
         </footer>

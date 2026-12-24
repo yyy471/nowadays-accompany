@@ -403,7 +403,7 @@ async function run() {
   await until(async () => (await readOutfit()).home === null, 'home-removed');
 
   const sprite = outfit.sprites[0];
-  const activeSprite = element(faces + '[aria-pressed=true]');
+  const activeSprite = element(faces + '[aria-current=true]');
   await until(() => ev(`${activeSprite}?.dataset.assetId === ${JSON.stringify(sprite.assetId)}`), 'sprite-selected');
   await ev(setValue(assetName, '雨后差分'));
   await cmd('Page.setInterceptFileChooserDialog', { enabled: true });

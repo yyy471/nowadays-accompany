@@ -284,8 +284,6 @@ async function run() {
   await dismissImport();
   await chooseFiles(importButton, [path.join(sample, 'card/card.json')]);
   await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('Nowadays 多阶段 JSON')"), '单张 JSON 自动进入角色卡预览');
-  await click(button('选择导入目标', '.role-card-import-modal'));
-  await until(() => ev("!!document.querySelector('.role-module-import select')"), '单卡仍可选择已有角色');
   await dismissImport();
   assert.deepEqual(await request('/v1/roles'), before, '选择、识别和取消没有写入角色');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -303,10 +301,12 @@ async function run() {
   assert.doesNotMatch(await ev(`${element(previewPane)}.innerText`), /这本书借我看看/);
 
   await click(button('只提炼人物反应', '.role-card-import-modal'));
-  await until(() => ev("document.querySelector('.role-card-assist-diff')?.textContent.includes('不愿借出珍本')"), 'reaction-preview');
+  await click(button('确认发送并提炼'));
+  await until(() => ev("document.querySelector('.role-card-assist-diff')?.textContent.includes('人物反应 0→1 条')"), 'reaction-preview');
   await click(`document.querySelectorAll('${previewPane} [aria-label="查看阶段"] button')[0]`);
   await until(() => ev(`${element(previewPane)}.textContent.includes('这本书借我看看') && ${element(previewPane)}.textContent.includes('不愿借出珍本')`), 'original-and-reaction');
-  await click('document.querySelector(".role-card-assist-diff details summary")');
+  await expandDisclosure('核对本阶段的人物反应', '.role-card-assist-diff');
+  await until(() => ev("document.querySelector('.role-card-assist-diff')?.textContent.includes('不愿借出珍本')"), 'reaction-diff-expanded');
   await click(button('不采用这条', '.role-card-assist-diff'));
   await until(() => ev(`!${element(previewPane)}.textContent.includes('不愿借出珍本') && ${element(previewPane)}.textContent.includes('这本书借我看看')`), 'omit-reaction-not-example');
   await click(button('撤销 AI 整理', '.role-card-import-modal'));
@@ -314,10 +314,12 @@ async function run() {
 
   // 点击 AI 辅助结构化整理 -> 验证整理前后对比与「初见（AI整理）」-> 撤销 AI 整理 -> 再次整理后创建角色
   await click(button('使用 AI 辅助结构化整理', '.role-card-import-modal'));
+  await click(button('确认发送并整理'));
   await until(() => ev("!!document.querySelector('.role-card-assist-diff') && document.querySelector('.role-card-import-modal')?.innerText.includes('初见（AI整理）')"), 'assist-normalized');
   await click(button('撤销 AI 整理', '.role-card-import-modal'));
   await until(() => ev("!document.querySelector('.role-card-assist-diff') && !document.querySelector('.role-card-import-modal')?.innerText.includes('初见（AI整理）')"), 'assist-reverted');
   await click(button('使用 AI 辅助结构化整理', '.role-card-import-modal'));
+  await click(button('确认发送并整理'));
   await until(() => ev("!!document.querySelector('.role-card-assist-diff') && document.querySelector('.role-card-import-modal')?.innerText.includes('初见（AI整理）')"), 'assist-reapplied');
 
   await click(button('确认创建角色', '.role-card-import-modal'));
@@ -327,7 +329,7 @@ async function run() {
   const transfer = path.join(temp, 'transfer.json');
   await request('/v1/roles/' + createdRole.roleId + '/transfer/export', jsonReq({ file: transfer }));
   await chooseFiles(importButton, [transfer]);
-  await until(() => ev("document.querySelector('.role-transfer-import')?.innerText.includes('预检结果')"), '迁移 JSON 自动预检');
+  await until(() => ev("document.querySelector('.role-transfer-import')?.innerText.includes('检查结果')"), '迁移 JSON 自动预检');
   assert.equal(await ev("!!document.querySelector('.role-transfer-import input[type=text]')"), false);
   await dismissImport();
 
@@ -507,6 +509,7 @@ async function run() {
   await chooseFiles(button('导入替换角色卡', editor), [stage1Path]);
   await until(() => ev("document.querySelector('.role-card-import-modal')?.innerText.includes('共 1 个阶段')"), 'reimport-preview-ready');
   await click(button('确认替换角色卡', '.role-card-import-modal'));
+  await click(button('确认替换'));
   await until(() => ev("!document.querySelector('.role-card-import-modal')"), 'reimport-modal-closed');
   await until(async () => {
     const res = await request(`/v1/roles/${createdRole.roleId}/activity`);
@@ -521,7 +524,7 @@ async function run() {
   const beforeOutfits = await request(roleRoute + '/appearance/outfits');
   const appendModal = '.role-card-import-modal';
   const chooseDetective = async () => {
-    await chooseFiles(button('添加阶段', editor), [detectivePngPath]);
+    await chooseFiles(button('从文件导入阶段', editor), [detectivePngPath]);
     await until(() => ev(`!!document.querySelector('${appendModal} fieldset input[type=checkbox]')`), '单张酒馆卡的阶段候选');
   };
   await chooseDetective();

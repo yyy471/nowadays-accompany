@@ -796,17 +796,38 @@
   gap: var(--nd-semantic-space-icon-label);
 }
 
-.config-stage-controls,
+.config-stage-card-box p.config-inline-hint {
+  margin: 0;
+}
+
+.config-stage-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  align-items: start;
+}
+
+.config-stage-controls .config-stage-btn-pair {
+  grid-column: 1 / -1;
+}
+
 .config-stage-fields,
 .config-stage-sublist {
   display: grid;
   gap: var(--nd-semantic-space-label-field);
 }
 
+.config-stage-fields-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
+  align-items: start;
+}
+
 .config-stage-subhead {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: var(--nd-semantic-space-icon-label);
 }
 
@@ -842,6 +863,8 @@
 }
 
 @media (max-width: 640px) {
+  .config-stage-controls,
+  .config-stage-fields-row,
   .role-card-assist-fields {
     grid-template-columns: minmax(0, 1fr);
   }

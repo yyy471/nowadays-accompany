@@ -255,7 +255,7 @@ export function StageCardEditorSection({
 
   if (!cardSet || !activeStage) {
     return (
-      <Disclosure title="按剧情阶段变化" description="可选">
+      <Disclosure title="按剧情阶段变化">
         <div className="config-stage-card-head">
           <p className="config-inline-hint">当前人设将成为第一个阶段。</p>
           <div className="config-stage-card-actions">
@@ -418,7 +418,6 @@ export function StageCardEditorSection({
       <header className="config-stage-card-head">
         <div>
           <strong>多阶段角色卡（{cardSet.stages.length} 阶段 · {cardSet.greetings.length} 开场白）</strong>
-          <p className="config-inline-hint">阶段决定角色当前的身份、关系和表现。</p>
         </div>
         <div className="config-stage-card-actions">
           {definitionText !== buildStageCardSummaryClient(cardSet) && <Button size="sm" variant="ghost" disabled={disabled}
@@ -480,26 +479,28 @@ export function StageCardEditorSection({
       </div>
 
       <section className="config-stage-fields" aria-label="核心设定">
-        <Field label="阶段名称" error={stageTitleError}>
-          <Input
-            value={activeStage.title}
-            maxLength={120}
-            placeholder={`例如：初识、熟络、告白`}
-            disabled={disabled}
-            onChange={event => updateStage({ title: event.target.value })}
-          />
-        </Field>
-        <Field label="叙事人称">
-          <Select
-            value={activeStage.pov ?? 'auto'}
-            disabled={disabled}
-            onChange={event => updateStage({ pov: event.target.value as StageNarrationPov })}
-          >
-            <option value="auto">跟随角色预设 / 自动</option>
-            <option value="first_person">第一人称</option>
-            <option value="third_person">第三人称</option>
-          </Select>
-        </Field>
+        <div className="config-stage-fields-row">
+          <Field label="阶段名称" error={stageTitleError}>
+            <Input
+              value={activeStage.title}
+              maxLength={120}
+              placeholder={`例如：初识、熟络、告白`}
+              disabled={disabled}
+              onChange={event => updateStage({ title: event.target.value })}
+            />
+          </Field>
+          <Field label="叙事人称">
+            <Select
+              value={activeStage.pov ?? 'auto'}
+              disabled={disabled}
+              onChange={event => updateStage({ pov: event.target.value as StageNarrationPov })}
+            >
+              <option value="auto">跟随角色预设 / 自动</option>
+              <option value="first_person">第一人称</option>
+              <option value="third_person">第三人称</option>
+            </Select>
+          </Field>
+        </div>
         <Field label="核心设定与关系定位" error={stageProfileError}>
           <Textarea
             rows={5}
@@ -522,7 +523,7 @@ export function StageCardEditorSection({
             <Textarea
               rows={3}
               value={activeStage.appearance ?? ''}
-              placeholder="可选，描写本阶段外貌、衣着或状态变化"
+              placeholder="描写本阶段外貌、衣着或状态变化"
               disabled={disabled}
               onChange={event => updateStage({ appearance: event.target.value || undefined })}
             />
@@ -531,7 +532,7 @@ export function StageCardEditorSection({
             <Textarea
               rows={3}
               value={activeStage.behavior ?? ''}
-              placeholder="可选，描述本阶段常见的举止与反应"
+              placeholder="描述本阶段常见的举止与反应"
               disabled={disabled}
               onChange={event => updateStage({ behavior: event.target.value || undefined })}
             />
@@ -540,7 +541,7 @@ export function StageCardEditorSection({
             <Textarea
               rows={3}
               value={activeStage.boundary ?? ''}
-              placeholder="可选，注明本阶段不会越过的界限"
+              placeholder="注明本阶段不会越过的界限"
               disabled={disabled}
               onChange={event => updateStage({ boundary: event.target.value || undefined })}
             />
@@ -549,7 +550,7 @@ export function StageCardEditorSection({
             <Textarea
               rows={3}
               value={activeStage.style ?? ''}
-              placeholder="可选，约定本阶段的叙事语气与节奏"
+              placeholder="约定本阶段的叙事语气与节奏"
               disabled={disabled}
               onChange={event => updateStage({ style: event.target.value || undefined })}
             />
@@ -558,7 +559,7 @@ export function StageCardEditorSection({
             <Input
               value={activeStage.phoneVoiceHint ?? ''}
               maxLength={2000}
-              placeholder="可选，描述通话或主动发消息时的语气"
+              placeholder="描述通话或主动发消息时的语气"
               disabled={disabled}
               onChange={event => updateStage({ phoneVoiceHint: event.target.value || undefined })}
             />
@@ -574,7 +575,6 @@ export function StageCardEditorSection({
           onOpenChange={setTransOpen}
         >
           <div className="config-stage-subhead">
-            <p className="config-inline-hint">满足条件后，角色会进入目标阶段。</p>
             <Button size="sm" variant="ghost" disabled={disabled || otherStages.length === 0} onClick={addTransition}>
               ＋ 添加流转
             </Button>
@@ -613,10 +613,10 @@ export function StageCardEditorSection({
                   }}
                 />
               </Field>
-              <Field label="排除条件（可选）">
+              <Field label="排除条件">
                 <Input
                   value={rule.exclude ?? ''}
-                  placeholder="可选，哪些情况不算触发"
+                  placeholder="哪些情况不算触发"
                   disabled={disabled}
                   onChange={event => {
                     const next = activeStage.transitions.map((r, i) =>
@@ -657,7 +657,6 @@ export function StageCardEditorSection({
           onOpenChange={setGreetOpen}
         >
           <div className="config-stage-subhead">
-            <p className="config-inline-hint">对话开始前可一键切换。</p>
             <Button size="sm" variant="ghost" disabled={disabled} onClick={addGreeting}>
               ＋ 新增开场白
             </Button>
