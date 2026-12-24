@@ -337,9 +337,17 @@ export function phoneRelationshipHint(
     ? scene.present.find(p => p.kind === "role" && p.name === role) : undefined;
   const relation = (!enabled || enabled.has("relationship_and_tone"))
     ? scene.relationshipAndTone.relationshipDynamics : "";
-  const hints = [relation, own?.mood, own?.subtext].map(x => x?.trim()).filter((x): x is string => !!x);
+  // 气氛、关系约定和本人想法共用原有上限。优先保留完整的相处条件，不能在“但……”之前截断。
+  const hints: string[] = [];
+  let remaining = 540;
+  for (const raw of [relation, own?.mood, own?.subtext]) {
+    const text = raw?.trim();
+    if (!text || text.length > remaining || hints.includes(text)) continue;
+    hints.push(text);
+    remaining -= text.length;
+  }
   if (!hints.length) return "";
-  return "【上次见面留下的感受】" + JSON.stringify(hints.map(x => x.slice(0, 180))) +
+  return "【上次见面留下的感受】" + JSON.stringify(hints) +
     "。仅供把握自己此刻的语气，后来的消息和更正优先，别照搬或假定仍在一起。";
 }
 

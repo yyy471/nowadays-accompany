@@ -236,6 +236,45 @@ test("现场痕迹只在正文呈现后取得，未写出的线索可以回访�
   assert.equal(again.result.timeline.resolved.flight!.learned.length, 1);
 });
 
+test("回访远期见闻时，只向明确在场的听者保留转述原话，猜测不变成亲历", async () => {
+  const { plan, options } = demoProject();
+  const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
+  const listener = manuscript.head.world.people[0]!;
+  listener.name = "阿兰";
+  listener.present = true;
+  const events = Array.from({ length: 12 }, (_, i) => {
+    const item = event("site" + i, i + 1);
+    item.place = "港口" + i;
+    item.guard = ["信物" + i];
+    item.clues = [{ kind: "trace" as const, source: item.place, cues: [], delay: 0, text: "捡到信物" + i + "，背面有划痕。" }];
+    return item;
+  });
+  const original = { ...book, events };
+  const state = initialTimeline();
+  state.elapsed = 3000;
+  for (const [i, item] of events.entries()) state.resolved[item.id] = {
+    status: "settled", at: i + 1, witnesses: [], learned: [{ clue: 0, by: [], learnedAt: i + 2 }],
+  };
+  manuscript.continuity.timeline = state;
+  const visit = (action: string) => prepareScene(original, manuscript, [], action, undefined, async () => '{"decisions":[]}');
+  const talk = "我对阿兰说：“信物0可能是假的。”";
+  for (const action of ["我想象" + talk, talk + "但没说出口。", talk.replace("阿兰", "小潘")]) {
+    const test = await visit(action);
+    assert.equal(test.result.timeline.resolved.site0!.learned[0]!.told, undefined);
+  }
+  const told = await visit(talk);
+  assert.equal(state.resolved.site0!.learned[0]!.told, undefined);
+  manuscript.continuity.timeline = structuredClone(told.result.timeline);
+  const again = await visit("带阿兰重返港口0。");
+  assert.equal(again.guide.先前所得.length, 10);
+  const oldest = again.guide.先前所得[0]!;
+  assert.equal(oldest.当时所得, events[0]!.clues[0]!.text);
+  assert.deepEqual(oldest.后来只听玩家说过, [["阿兰", "信物0可能是假的。"]]);
+  assert.deepEqual(oldest.同时知情, []);
+  listener.present = false;
+  assert.equal((await visit("重返港口0。")).guide.先前所得[0]!.后来只听玩家说过, undefined);
+});
+
 test("隔日查证按获知顺序回忆，保留原始钟点，未见证据不入场", async () => {
   const { plan, options } = demoProject();
   const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;

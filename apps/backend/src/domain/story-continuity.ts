@@ -40,8 +40,9 @@ export function restoreBefore(current: Manuscript, previous: Manuscript): Manusc
 /** 只对检索材料做预算裁切。锁定项、已确认正史和永久变化永远单独保留。 */
 function within<T>(items: T[], limit: number): T[] {
   const result: T[] = [];
+  limit -= 2; // 数组两端，随后每条还要计入分隔逗号。
   for (const item of items) {
-    const size = JSON.stringify(item).length;
+    const size = JSON.stringify(item).length + Number(result.length > 0);
     if (size <= limit) { limit -= size; result.push(item); }
   }
   return result;
@@ -84,7 +85,7 @@ function retainedInput(turn: Pick<StoryTurn, "frames" | "action"> | undefined) {
 const recentTextLimit = 13000;
 
 function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[],
-  writerInputs?: readonly StoryTrack[]) {
+  writerInputs?: readonly StoryTrack[], readTurn?: (id: string) => StoryTurn | null, lookup = action) {
   const { head, continuity } = manuscript;
   const { lore, people, ...permanent } = head.world;
   const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
@@ -118,18 +119,23 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     budget -= 2;
   }
   // 取过的段落未必装得进原文区。截掉的部分要能查到同一段的回应，不能只剩玩家的提议。
-  const past = writerInputs ? pastChoices(continuity, action, permanent.focus, covered, writerInputs) : undefined;
+  const past = writerInputs ? pastChoices(continuity, lookup, permanent.focus, covered, writerInputs) : undefined;
   const matches = new Set(past?.selected.map(t => t.seq));
   const recentById = new Map(recent.map(t => [t.id, t]));
   const notes = chapterHeaders.filter(h => !covered.has(h.sequence)).map(h => recentById.get(h.id) ?? h);
   const echoes = notes.filter(h => matches.has(h.sequence) || h.people.some(name => query.includes(name)) ||
     (!!h.place && h.place === permanent.place));
   // 先给配对结果留预算，最终仍按发生顺序排列。只摘完整答复，过长时用已存的该段场记。
-  const paired = echoes.reverse().sort((a, b) => Number(matches.has(b.sequence)) - Number(matches.has(a.sequence)));
+  const best = readTurn && past?.selected[0];
+  const priority = (seq: number) => seq === best?.seq ? 2 : Number(matches.has(seq));
+  const paired = echoes.reverse().sort((a, b) => priority(b.sequence) - priority(a.sequence));
   const remembered = within(paired.map(t => {
-    const turn = matches.has(t.sequence) && recentById.get(t.id);
+    // 明确回问才按当前卷的段落 ID 补读最相关的一条。用原话校验编辑与重写，不给导演或事件裁决扩充见闻。
+    const exact = best?.seq === t.sequence;
+    const turn = matches.has(t.sequence) && (recentById.get(t.id) ?? (exact && readTurn?.(t.id)));
+    if (turn && exact && retainedInput(turn) !== best.action) return [t.sequence, t.summary] as const;
     const reply = turn && retainedInput(turn) && turn.frames.slice(1).map(f => (f.speaker || "旁白") + "：" + f.text).join("\n");
-    return [t.sequence, reply && reply.length <= 300 ? reply : t.summary] as const;
+    return [t.sequence, reply && reply.length <= (exact ? 900 : 300) ? reply : t.summary] as const;
   }), 1500).sort(([a], [b]) => a - b);
   const mentioned = new Set(remembered.map(([seq]) => seq));
   const opening = currentVolume(head);
@@ -151,8 +157,20 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   };
 }
 
-export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], action: string,
-  direction: string, scene?: object, earlier: readonly StoryTrack[] = []) {
+// 一句内心回想后紧跟对外的直接问话时，对方只能接住动作和问话。原输入照常显示和存档。
+// 纯独白、回忆本身是问题、主动转述及引语归属不清时保留原文。
+function outwardQuestion(input: string) {
+  const match = /^我(?:忽然|突然|又|在心里|暗自|不禁|默默)?(?:想起|回想起|记起|忆起|想到)([^，。；！？“”「」\n]{1,160})[，。；]\s*(.+)$/u.exec(input);
+  if (!match || /[?？]|告诉|说出|提起|转述|回忆一下|决定|打算/u.test(match[1]!)) return input;
+  const rest = match[2]!;
+  if (!/^[^“”「」\n]{0,80}[“「][^“”「」\n]+[？?][”」]$/u.test(rest) ||
+      /心[中里]|默念|暗想|设想|假如|告诉|提起|说出|转述|没说|不说|写下/u.test(rest)) return input;
+  return rest;
+}
+
+export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], playerInput: string,
+  direction: string, scene?: object, earlier: readonly StoryTrack[] = [], readTurn?: (id: string) => StoryTurn | null) {
+  const action = outwardQuestion(playerInput);
   const { continuity: c, head: { options } } = manuscript;
   const threshold = { linger: 1, balanced: 2, brisk: 4 }[options.pace];
   const dwell = action ? c.dwell + 1 >= threshold : c.handback > 0;
@@ -183,7 +201,8 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     options.drawing === "cinema" && options.painter
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
-  const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers, earlier),
+  const lookup = action === playerInput ? action : action.slice(action.search(/[“「]/u));
+  const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers, earlier, readTurn, lookup),
     仅作者可见: c.timeline ? undefined : c.backstage, 独立导演建议: direction || undefined,
     玩家亲选方向: manuscript.head.world.direction || undefined,
     本轮现场: scene,
@@ -310,9 +329,10 @@ export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[]
   previousMemory = ""): StoryPatch {
   const next = { ...patch };
   let evidence: string | undefined;
+  const line = (f: StoryFrame) => f.speaker && f.speaker !== "旁白" ? `[${f.speaker}]: ${f.text}` : f.text;
   const source = () => evidence ??= [
-    recent.flatMap(t => t.frames.map(f => f.text)).join("\n").slice(-recentTextLimit),
-    ...frames.map(f => f.text), world.party, ...world.facts.map(f => f.detail),
+    recent.flatMap(t => t.frames.map(line)).join("\n").slice(-recentTextLimit),
+    ...frames.map(line), world.party, ...world.facts.map(f => f.detail),
   ].join("\n");
   if (!summarySupported(next.beat, source)) {
     // 保留一条完整原文与说话人，不能把独白改成旁白事实，也不从句中截掉否定词。
@@ -324,6 +344,8 @@ export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[]
   const checked = (value: string, previous: string) => summarySupported(value, source) ? value :
     supportedSentences(value, (part, unchanged) => summarySupported(part, source, unchanged), previous);
   if (next.summary) next.summary = checked(next.summary, world.summary) || next.beat;
+  // 队伍与余额是完整快照，不能删掉错误分句后把残缺内容当成新快照。
+  if (next.party && next.party !== world.party && !summarySupported(next.party, source)) delete next.party;
   if (next.memory) {
     const memory = checked(next.memory, previousMemory);
     if (memory) next.memory = memory;

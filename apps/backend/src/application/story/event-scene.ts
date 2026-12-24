@@ -23,6 +23,13 @@ const rules = [
 ].join("\n");
 type Judge = (prompt: { system: string; user: string }) => Promise<string>;
 
+// 只索引明确向在场者说出的短引语。不能把玩家的猜测、转述或部分告知扩展成对方也亲历了整件事。
+function directReport(scene: EventScene) {
+  const m = /^我(?:只|当面|特意)?(?:对|向|跟)([^“「，。！？\n]{1,40}?)(?:说|讲|提到)(?:了)?[：:,，]?[“「]([^”」\n]{1,160})[”」][。！]?$/.exec(scene.action.trim());
+  if (!m || !scene.people.includes(m[1]!)) return;
+  return { listener: m[1]!, quote: m[2]! };
+}
+
 export async function prepareScene(original: Original, manuscript: Manuscript, recent: StoryTurn[], action: string, jump: number | undefined, judge: Judge) {
   const state = manuscript.continuity.timeline!;
   const { world, options } = manuscript.head;
@@ -114,12 +121,28 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
       // 事后看见痕迹不能反推出发生的精确时间。物证上确实记载的日期保留在原文里。
       ...eventTime(d.at, d.approximate || kind === "trace") };
   });
+  const report = directReport(scene);
   const recall = original.events.flatMap(e => {
     const resolved = state.resolved[e.id];
-    return resolved?.learned.map(record => ({ 获知时距开局分钟: record.learnedAt ?? resolved.at,
-      ...eventTime(resolved.at, resolved.approximate || e.clues[record.clue]?.kind === "trace"),
-      当时所得: evidenceAt(e, record.clue), 同时知情: record.by })) ?? [];
-  }).sort((a, b) => a.获知时距开局分钟 - b.获知时距开局分钟);
+    return resolved?.learned.map(record => {
+      const text = evidenceAt(e, record.clue);
+      const keys = e.guard.filter(k => k.length >= 2 && text.includes(k));
+      const relevant = keys.some(k => action.includes(k)) || (e.place.length >= 2 && action.includes(e.place));
+      if (report && !record.by.includes(report.listener) && keys.some(k => report.quote.includes(k)) &&
+          !result.forbidden.some(k => report.quote.includes(k))) {
+        const copy = result.timeline.resolved[e.id]?.learned.find(r => r.clue === record.clue);
+        if (copy) copy.told = [...(record.told ?? []).filter(t => t.listener !== report.listener || t.quote !== report.quote), report].slice(-4);
+      }
+      const heard = record.told?.filter(t => scene.people.includes(t.listener) || action.includes(t.listener));
+      return { relevant, data: { 获知时距开局分钟: record.learnedAt ?? resolved.at,
+        ...eventTime(resolved.at, resolved.approximate || e.clues[record.clue]?.kind === "trace"),
+        当时所得: text, 同时知情: record.by,
+        后来只听玩家说过: heard?.length ? heard.map(t => [t.listener, t.quote]) : undefined } };
+    }) ?? [];
+  });
+  // 同样的十条预算里，给这次回访指向的旧见闻留位，仍按获知先后呈现。
+  const byTime = (a: typeof recall[number], b: typeof recall[number]) => a.data.获知时距开局分钟 - b.data.获知时距开局分钟;
+  recall.sort((a, b) => Number(a.relevant) - Number(b.relevant) || byTime(a, b));
   // 只从已公开的原话中取关键词。核对时尚未发生的变化，执笔不能抢先把它写完。
   const visible = [world.summary, scene.publicHistory].join("\n");
   const held = new Set(review.candidates.flatMap(e => e.kind === "event" && !result.timeline.resolved[e.id] &&
@@ -139,7 +162,7 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
     证据边界: "问及过去时，肯定和否定都要有依据，不确定的过程就明确说看不清。不得为无名者命名。记录、资料和目击概述只能间接转述，不得写成逐字引文。设计、理论可行或个人猜想都不能写成已应用的实例，不能补造事故史、实验或设备来解释原理。判断应限于已经取得的线索。",
     ...(allowed.length && { 先后: "按每条证据原本的动作顺序描写。同一件事的阶段不可颠倒、追加次数或反复发生。以最新状态为准，旧状态只属于过去。向目击者查证时须正面回答能确认的结果，不可另造匿名证人替代实际的见证者。" }),
     消息分寸: "本轮新见闻须在正文兑现。痕迹只写眼前所见，推断保留为推断，记录只转述有据的日期和原意。来源标签不表示互报姓名。同行未必在场，离场者先有联系才参与。同伴只知亲历和有出处的消息。未知的成因、称谓和人数留白，清点按名册。",
-    先前所得: recall.slice(-10),
+    先前所得: recall.slice(-10).sort(byTime).map(row => row.data),
     ...(result.jump !== null && result.jump >= 1440 && manuscript.head.options.background !== "pause" && {
       重逢: "时间也过在别人身上。想一想谁最有理由把上次的事接着做，谁早就顾不上了。让今天碰见的一个人带着自己的打算来，或从一件寻常事的变化看出他当初的选择。给读者自己看懂的余地，别排队交代近况。",
     }),

@@ -128,6 +128,46 @@ test("旧事越过原文字数上限时仍配对保留回应，完全离开近�
   }
 });
 
+test("明确追问早期细节只读最相关的一段，原话已编辑或回应放不下时保留摘要", () => {
+  const { edition, turn } = start();
+  const action = "我把纸风车摆到桌上。";
+  const old = { ...turn, id: randomUUID(), sequence: 3, action, summary: "他笑着说了一句。", frames: [
+    { speaker: "我", text: action }, { speaker: "江师傅", text: "这轮子一转，连风都得坐下来歇一歇。" },
+  ] };
+  const turns = [old, ...Array.from({ length: 20 }, (_, i) => ({ ...turn, id: randomUUID(),
+    sequence: i + 4, action: "我问江师傅今天的活。", summary: "继续清点。" }))];
+  const earlier = turns.map(t => ({ seq: t.sequence, action: t.action }));
+  const calls: string[] = [];
+  const ask = () => JSON.parse(turnPrompt(edition.manuscript, [], turns, "还记得上回的纸风车吗？江师傅怎么说的？",
+    "", undefined, earlier, id => { calls.push(id); return turns.find(t => t.id === id) ?? null; }).user);
+  const test = ask();
+  assert.deepEqual(calls, [old.id]);
+  assert.ok(JSON.stringify(test.有关旧事).length <= 1500);
+  assert.ok(JSON.stringify(test.有关旧事).includes(old.frames[1]!.text));
+  old.frames[1]!.text = "不能把我截成半句。".repeat(200);
+  assert.ok(JSON.stringify(ask().有关旧事).includes(old.summary));
+  old.frames[1]!.text = "被替换的旧回答";
+  old.frames[0]!.text = "不同问题";
+  assert.ok(!JSON.stringify(ask()).includes("被替换的旧回答"));
+});
+
+test("先私下回想再开口时按实际问话查证，明确说出的主题和纯独白仍可查原件", () => {
+  const { edition, turn } = start();
+  const action = "我把银书签送还给老余。";
+  const old = { ...turn, sequence: 2, action, summary: "当场归还。", frames: [
+    { speaker: "我", text: action }, { speaker: "老余", text: "这银书签我就收下了。" },
+  ] };
+  const ask = (s: string) => JSON.parse(turnPrompt(edition.manuscript, [], [old], s, "", undefined,
+    [{ seq: 2, action }], () => old).user);
+  const hidden = ask("我忽然想到那枚银书签，冲老余笑笑。“还记得那回吗？”");
+  assert.equal(hidden.本次输入原文, "冲老余笑笑。“还记得那回吗？”");
+  assert.ok(!JSON.stringify(hidden).includes("银书签"));
+  assert.ok(JSON.stringify(ask("我想起那枚银书签，问他：“上回银书签交给谁了？”")).includes("收下了"));
+  const inner = "我在心里想起那枚银书签，到底是怎么处理的？";
+  assert.equal(ask(inner).本次输入原文, inner);
+  assert.ok(JSON.stringify(ask(inner)).includes("收下了"));
+});
+
 test("旧计量超出近期正文时仅允许逐句沿用，新约定可以独立保存", () => {
   const { manuscript } = start().edition;
   const old = "柜台已收了两百元订金。";
@@ -139,6 +179,25 @@ test("旧计量超出近期正文时仅允许逐句沿用，新约定可以独�
   assert.equal(update("柜台收了八百元。" + fresh), fresh);
   assert.equal(update("如果先交八百元。" + fresh), undefined);
   assert.equal(update("店员说：“得交八百元。" + fresh + "”"), undefined);
+});
+
+test("同额不能证明已退款或是另一人经手，旧约和队伍快照不被错误收支覆盖", () => {
+  const { manuscript } = start().edition;
+  const world = manuscript.head.world;
+  const frames = [{ speaker: "摊主", text: "我已经收下了三十元。" },
+    { speaker: "阿宁", text: "我付给印务所三十元，阿峰付给茶馆十二元。" }];
+  const prior = "一同出门，车票由阿宁保管。";
+  const bad = "阿峰已经退还三十元。";
+  const check = (value: string) => groundStoryNotes({ ...world, party: prior }, [], frames,
+    record({ memory: value, party: value, facts: [{ subject: "账目", detail: value }] }));
+  assert.equal(check(bad).memory, undefined);
+  assert.equal(check(bad).party, undefined);
+  assert.deepEqual(check(bad).facts, []);
+  assert.equal(check("阿峰付给茶馆三十元。").memory, undefined);
+  assert.equal(check("阿宁付给印务所30元。").memory, "阿宁付给印务所30元。");
+  assert.equal(check("摊主收下三十元。").memory, "摊主收下三十元。");
+  assert.equal(check("是否已退款三十元？").memory, "是否已退款三十元？");
+  assert.equal(check(bad + "车票另行保管。").memory, "车票另行保管。");
 });
 
 test("查旧账的原话有上限，近来的改口优先，不相关时不重复注入", () => {

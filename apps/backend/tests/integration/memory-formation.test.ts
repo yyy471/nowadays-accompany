@@ -325,6 +325,27 @@ test("更新经历时没有新增回执不能把承诺改成已履行，也不�
   }
 });
 
+test("从原件发送人核对付款经手人，报价、代付意向与实际收支分开", async t => {
+  const f = createRole();
+  t.after(() => { f.store.close(); fs.rmSync(f.root, { recursive: true, force: true }); });
+  const at = "2026-11-03T08:00:00.000Z";
+  const first = addMessage(f, "我付给小何四十元。小何准备退还四十元。", at);
+  registerMessages(f, [first]);
+  const store = new MemoryStore(f.store.db);
+  const evidenceId = store.listEvidence(f.roleId).find(e => e.sourceId === first)!.evidenceId;
+  const summaries = ["角色已付给小何四十元。", "用户付给小何40元。", "小何已退还四十元。", "用户付给小柳四十元。"];
+  const events = summaries.map((_, i) => store.createEvent({
+    roleId: f.roleId, title: "费用" + i, summary: "原记录", subjectiveExperience: "", occurredAtStart: at,
+    occurredAtEnd: null, experienceDate: "2026-11-03", tags: {}, evidenceIds: [evidenceId], currentRound: 1, now: at,
+  }));
+  const { service } = createService(f, [{ operations: events.map(({ eventId, version }, i) => ({
+    op: "update_event", eventId, expectedVersion: version, patch: { summary: summaries[i], title: "费用核对" },
+  })) }]);
+  const batch = await service.runBatch(f.roleId);
+  assert.equal(batch.status, "completed", batch.errorCode ?? "");
+  assert.deepEqual(events.map(e => store.getEvent(f.roleId, e.eventId).summary), ["原记录", summaries[1], "原记录", "原记录"]);
+});
+
 test("记忆修订只用本事件引用的原件核对计量与明确否定，不借同批次的数字", async t => {
   const f = createRole();
   t.after(() => { f.store.close(); fs.rmSync(f.root, { recursive: true, force: true }); });

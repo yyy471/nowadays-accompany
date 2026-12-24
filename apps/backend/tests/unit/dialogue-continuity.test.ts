@@ -268,6 +268,19 @@ test("手机读本人关系余波，现场、服饰和他人潜台词留在原�
   assert.doesNotMatch(phoneRelationshipHint(scene,new Set(["present_and_spatial"]),"他人"),/暂时不敢/u);
 });
 
+test("短信回场保留完整关系条件，不截掉末尾的撤回，也不拼接他人心声", () => {
+  const state = structuredClone(scene);
+  const old = "那天两人聊了许多关于周末的安排。".repeat(11) + "开头曾答应同行，后来明确撤回，不用去等。";
+  state.relationshipAndTone.relationshipDynamics = old;
+  assert.ok(old.length > 180);
+  const phone = phoneRelationshipHint(state, undefined, "阿琴");
+  assert.ok(phone.includes(old));
+  assert.doesNotMatch(phone, /用户隐情|旁人隐情/u);
+  state.relationshipAndTone.relationshipDynamics = old.repeat(3);
+  assert.ok(!phoneRelationshipHint(state, undefined, "阿琴").includes("周末的安排"));
+  assert.ok(!phoneRelationshipHint(state, new Set(), "阿琴"));
+});
+
 test("锁定与群聊不向演员提供跳转指令，群聊不重复灌入直聊工具说明",()=>{
   const story=build("scene",false,false,false,true);
   assert.equal(story.dialogueClock,undefined);

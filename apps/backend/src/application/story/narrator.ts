@@ -258,9 +258,11 @@ export class StoryNarrator {
         }
         // 旧输入只在事件裁决和导演完成后供执笔查证，重写时永不读回正在被替换的段落。
         const before = source.recent[0]?.sequence ?? source.before.sequence;
-        const earlier = seeksPastInput(source.action) && headers.some(h => h.sequence < before)
+        const recall = seeksPastInput(source.action);
+        const earlier = recall && headers.some(h => h.sequence < before)
           ? store.priorInputs(volume, before) : [];
-        const prompt = turnPrompt(source.book, source.recent, headers, source.action, direction, source.prepared?.guide, earlier);
+        const prompt = turnPrompt(source.book, source.recent, headers, source.action, direction, source.prepared?.guide, earlier,
+          recall ? id => store.turn(id) : undefined);
         const held: StoryFrame[] = [];
         const render = async (correction = "", issues?: string[]) => {
           held.length = 0;

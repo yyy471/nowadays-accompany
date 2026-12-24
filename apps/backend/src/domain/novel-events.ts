@@ -41,7 +41,9 @@ interface Resolution {
   approximate?: boolean;
   /** 见闻有出处。传闻和原著记忆均不能改变此处的结算结果。 */
   witnesses: string[];
-  learned: Array<{ clue: number; by: string[]; learnedAt?: number; aliases?: string[] }>;
+  learned: Array<{ clue: number; by: string[]; learnedAt?: number; aliases?: string[];
+    /** 后来转述给某人的原话。与当时同知者分开，不能用来解锁别的线索。 */
+    told?: { listener: string; quote: string }[] }>;
 }
 export interface Timeline {
   elapsed: number;

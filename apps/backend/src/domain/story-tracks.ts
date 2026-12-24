@@ -47,11 +47,18 @@ export function pastChoices(c: Continuity, action: string, focus: string, covere
     if (!stored && t.action && t.action.length <= 360) candidates.set(t.seq, t);
   }
   // 查旧事只是检索意图，不能凭“上回”让不相干的交接全部入场。
-  const past = [...candidates.values()].filter(t => !covered.has(t.seq)).map(t => {
+  const frequency = new Map<string, number>();
+  const hits = [...candidates.values()].filter(t => !covered.has(t.seq)).map(t => {
     const text = t.action.toLowerCase();
-    const hits = words.size ? new Set(text.match(/[\p{L}\p{M}\p{N}]+/gu)?.filter(w => words.has(w))).size : 0;
-    return { t, score: hits + han.filter(k => text.includes(k)).length };
-  }).filter(x => x.score > 0).sort((a, b) => b.score - a.score || b.t.seq - a.t.seq);
+    const matched = new Set(han.filter(k => text.includes(k)));
+    if (words.size) for (const w of text.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []) if (words.has(w)) matched.add(w);
+    for (const key of matched) frequency.set(key, (frequency.get(key) ?? 0) + 1);
+    return { t, matched };
+  }).filter(x => x.matched.size);
+  // 命中数相同时，具体的旧事比多次出现的人名或地点更能定位当时的回答。
+  const past = hits.map(({ t, matched }) => ({ t, score: matched.size,
+    rarity: Math.min(...Array.from(matched, k => frequency.get(k)!)) }))
+    .sort((a, b) => b.score - a.score || a.rarity - b.rarity || b.t.seq - a.t.seq);
   let budget = 720;
   const selected: StoryTrack[] = [];
   for (const { t } of past) {
@@ -63,7 +70,7 @@ export function pastChoices(c: Continuity, action: string, focus: string, covere
   if (!selected.length && !c.partyAt && !c.memoryAt) return;
   const record = {
     队伍记录写于: c.partyAt && trackStamp(c.partyAt), 旧约记录写于: c.memoryAt && trackStamp(c.memoryAt),
-    当时玩家输入: selected.sort((a, b) => a.seq - b.seq).map(t => [trackStamp(t), t.action]),
+    当时玩家输入: [...selected].sort((a, b) => a.seq - b.seq).map(t => [trackStamp(t), t.action]),
     范围: "供查对。相对日期以当时为准，分清提议、授权、交接和支出，后来的进展与纠正优先。原话可能是心声或条件。旁人只知已有见闻，别倒推一段目击或传话替他补上来路。此刻新听见的，只到说出口的部分。正文只取眼下用得上的结果，让它落在人物的反应或一个具体细节里，省去逐条复述。",
   };
   return { selected, record };

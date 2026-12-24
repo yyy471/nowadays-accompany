@@ -33,7 +33,8 @@ export function outcomeEvidence(
     if (!allows(text, topic)) return false;
     const source = () => transcript ??= originals()
       .filter(row => row.kind === "message" || row.status === "success")
-      .map(row => row.content).join("\n");
+      .map(row => row.kind === "message" && row.speaker
+        ? `[${row.speaker === "user" ? "用户" : "角色"}]: ${row.content}` : row.content).join("\n");
     return summarySupported(text, source) || !originals().length;
   }
   function fields(input: MemoryEventPatch): MemoryEventPatch {
