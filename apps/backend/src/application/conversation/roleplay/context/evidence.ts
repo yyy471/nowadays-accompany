@@ -142,14 +142,21 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
     draft.add("optional", "memory.current", "消歧后的当前事实和计划", ["【当前记忆】计划只代表意向。", ...input.memoryFacts]);
   }
   if (input.recallBriefs.length) {
-    const hint = policy.directCharacterReply && policy.resolvedPreset?.writing ? "相似的往事先分清是不是同一次，眼前无关就不提。" : "";
+    const hint = policy.directCharacterReply && policy.resolvedPreset?.writing
+      ? "分清是哪一次、谁跟谁说的。日期和渠道只供核对，问到或会影响判断时才说。按你们现在的关系接话，无关的往事留在心里。" : "";
     draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）。" + hint, 0, { recallPart: "heading" });
     for (const [index, brief] of input.recallBriefs.entries()) {
       const diary = brief.type === "diary";
       const title = diary && brief.snippet.startsWith(brief.title) ? "个人日记" : brief.title;
       const note = diary ? "（私人记录。只按原文回想，打算不等于做过，也不能推断对方知情。）" : "";
+      const origin = brief.origin ? "〔来源 " + brief.origin.label + "〕" : "";
+      const speaker = brief.origin?.speaker;
+      const snippet = truncate(brief.snippet, 500);
+      const viewpoint = snippet.includes("我") ? "（“我”指对方，内层引语按各自说话人）" : "";
+      const body = speaker === "user" ? `对方当时告诉你${viewpoint}：「${snippet}」`
+        : speaker === "assistant" ? `你当时说：「${snippet}」` : snippet;
       draft.add("optional", "memory.brief." + index, "长期记忆概况",
-        `- [${brief.type}] ${title}${brief.experienceDate ? `〔经历日期 ${brief.experienceDate}〕` : ""}（id=${brief.id}）：${truncate(brief.snippet, 500)}${note}`,
+        `- [${brief.type}] ${title}${brief.experienceDate ? `〔经历日期 ${brief.experienceDate}〕` : ""}${origin}（id=${brief.id}）：${body}${note}`,
         0, {
           ...(brief.evidenceIds?.length && { evidenceIds: brief.evidenceIds }),
           recall: { type: brief.type, id: brief.id, ...(brief.retrievalId ? { retrievalId: brief.retrievalId } : {}) },

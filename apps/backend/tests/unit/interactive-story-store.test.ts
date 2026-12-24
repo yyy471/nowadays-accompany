@@ -12,6 +12,30 @@ import { demoProject } from "../fixtures/story-fixture.js";
 
 const now = "2026-12-21T00:00:00.000Z";
 
+test("旧输入限本卷、限最近九十六段，不恢复残句、不越过改写位置", t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "nd-story-inputs-"));
+  const app = new AppStore(path.join(root, "app.sqlite"));
+  const library = new StoryLibrary(app.db, root);
+  t.after(() => { library.close(); app.close(); rmSync(root, { force: true, recursive: true }); });
+  const draft = demoProject();
+  library.saveProject(0, draft);
+  const store = library.get(library.publish(1, draft.plan!, draft.options, now));
+  const opening = store.latest();
+  const add = (sequence: number, action: string, text = action, speaker = "我", volume = 1) =>
+    store.addTurn({ ...opening, id: randomUUID(), sequence, action, volume, frames: [{ speaker, text }] }, null);
+  for (let i = 2; i < 100; i++) add(i, "原话" + i);
+  add(100, "我交给你看，但不准拿走。", "我交给你看");
+  add(101, "别人的话", "别人的话", "邻座");
+  add(102, "长".repeat(361));
+  add(103, "重写前");
+  add(104, "下一卷", "下一卷", "我", 2);
+  const rows = store.priorInputs(1, 103);
+  assert.equal(rows.length, 96);
+  assert.deepEqual(rows.slice(0, 4).map(t => t.action), ["", "", "", "原话99"]);
+  assert.deepEqual(store.priorInputs(2, 105), [{ seq: 104, action: "下一卷" }]);
+  assert.ok(!store.priorInputs(1, 105).some(t => t.seq === 104));
+});
+
 test("应用库 V23 升级保留旧数据，重复启动不重复建表，故事与呼叫独立归属", t => {
   const root = mkdtempSync(path.join(os.tmpdir(), "nd-story-schema-"));
   const filename = path.join(root, "app.sqlite");

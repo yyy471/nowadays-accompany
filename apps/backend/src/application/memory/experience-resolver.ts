@@ -7,12 +7,36 @@ import type { MemoryFactVersion } from "../../domain/memory-fact.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import type { ExperienceReference } from "../../domain/experience-reference.js";
+import { PLAYER_ID, type ExperienceReference } from "../../domain/experience-reference.js";
 import { messageSource, roomSource } from "../../domain/prompt-budget.js";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
 
 type Target = { type: string; id: string };
+
+function eventOrigin(refs: readonly ExperienceReference[], platforms: ReadonlyMap<string, string>,
+  hash: string): RecallBrief["origin"] {
+  const labels = new Set<string>();
+  for (const ref of refs) {
+    if (ref.scope.kind === "room") labels.add("群聊");
+    else if (ref.scope.kind === "exchange") labels.add("角色间私聊");
+    else if (ref.scope.kind === "autonomy") labels.add("独处经历");
+    else {
+      const platform = platforms.get(ref.sourceId);
+      if (!platform || !ref.actorId) return;
+      const channel = platform === "qq" ? "QQ私信" : ref.scope.channel === "phone" ? "手机消息" : "现场";
+      labels.add((ref.actorId === PLAYER_ID ? "用户" : "角色") + "·" + channel);
+    }
+  }
+  if (!labels.size) return;
+  const label = [...labels].join("、");
+  // 只给单一且逐字相同的直聊原件标发言人。转述、拼接或整理后的摘要保留渠道，不推断叙述人。
+  const [only] = refs;
+  if (refs.length === 1 && only?.scope.kind === "direct" && only.contentHash === hash) {
+    return { label, speaker: only.actorId === PLAYER_ID ? "user" : "assistant" };
+  }
+  return { label };
+}
 
 /** 宿主决定听众。手工管理和私人整理可以核对原件，公开输出必须对每一项依据都有原文披露权。 */
 export class ExperienceResolver {
@@ -115,13 +139,50 @@ export class ExperienceResolver {
       .get(this.roleId, item.retrievalId, item.type, item.id);
   }
 
+  private platforms(links: Map<string, ExperienceReference[]>, allowed?: ReadonlySet<string>) {
+    const sources = [...links].flatMap(([key, refs]) => key.startsWith("event:") && (!allowed || allowed.has(key))
+      ? refs.filter(ref => ref.scope.kind === "direct").map(ref => ref.sourceId) : []);
+    return this.refs.messagePlatforms(this.roleId, sources);
+  }
+
+  /** 深查后同条概况会被去重，工具回执也须保留来源。只改本次投递的副本，原始回执及正文不变。 */
+  private labelEvents(result: Record<string, unknown>, reads: readonly MemoryDelivery[]) {
+    const search = result.action === "search" && Array.isArray(result.items);
+    if (!search && result.action !== "event") return false;
+    const events = reads.filter(r => r.type === "event");
+    if (!events.length) return false;
+    const links = this.refs.links(this.roleId, events);
+    const platforms = this.platforms(links);
+    let changed = false;
+    for (const item of search ? result.items as Record<string, unknown>[] : [result]) {
+      if (!item || search && item.type !== "event") continue;
+      const id = search ? item.id : item.eventId;
+      const text = search ? item.snippet : item.summary;
+      if (typeof id !== "string" || typeof text !== "string") continue;
+      const refs = links.get("event:" + id);
+      if (!refs) continue;
+      const origin = eventOrigin(refs, platforms, createHash("sha256").update(text).digest("hex"));
+      if (!origin) continue;
+      item.origin = origin.label + (origin.speaker === "user" ? "。对方当时告诉你的原话，“我”指对方，内层引语按各自说话人。"
+        : origin.speaker === "assistant" ? "。你当时说的原话。" : "。仅为依据来源。");
+      changed = true;
+    }
+    return changed;
+  }
+
   projectMessages(messages: readonly ModelMessage[], now: string): ModelMessage[] {
     return messages.map(message => {
       if (message.role !== "tool" || !message.toolName?.startsWith("memory_") && !message.source?.memoryReads?.length)
         return message;
-      let result: Record<string, unknown> | undefined;
-      try { result = JSON.parse(message.content)?.result; } catch { /* 旧版截断回执只按原始交付编号校验。 */ }
-      if (this.canReplay(message.toolName ?? "", result, message.source?.memoryReads ?? [], now)) return message;
+      let payload: { result?: Record<string, unknown> } | undefined;
+      try { payload = JSON.parse(message.content); } catch { /* 旧版截断回执只按原始交付编号校验。 */ }
+      const result = payload?.result;
+      const name = message.toolName ?? "";
+      const reads = message.source?.memoryReads?.length ? message.source.memoryReads : savedMemoryReads(name, result);
+      if (this.canReplay(name, result, reads, now)) {
+        if (result && this.labelEvents(result, reads)) return { ...message, content: JSON.stringify(payload) };
+        return message;
+      }
       return {...message, source: {...message.source, memoryReads: []},
         content: JSON.stringify({status: "failed", diagnosticCode: "MEMORY_EVIDENCE_NOT_VISIBLE", result: null})};
     });
@@ -131,7 +192,8 @@ export class ExperienceResolver {
   prompt(recall: {briefs: readonly RecallBrief[]; facts?: readonly MemoryFactVersion[]; factSearch?: string}, now: string) {
     const links = this.refs.links(this.roleId, recall.briefs);
     const allowed = this.allowed(recall.briefs, true, false, links);
-    const recallBriefs = recall.briefs.flatMap(brief => {
+    const platforms = this.platforms(links, allowed);
+    const recallBriefs = recall.briefs.flatMap(({ origin: _origin, evidenceIds: _evidenceIds, ...brief }) => {
       const key = brief.type + ":" + brief.id;
       if (!allowed.has(key) || !this.fresh(brief)) return [];
       // 引用了同一原件的记忆还可能含有独立的感受或进展。只将原文摘录认作该原件的副本。
@@ -139,7 +201,8 @@ export class ExperienceResolver {
       const evidenceIds = links.get(key)?.filter(ref => ref.contentHash === hash)
         .map(ref => ref.scope.kind === "direct" ? messageSource(ref.sourceId)
           : ref.scope.kind === "room" ? roomSource(ref.sourceId) : ref.evidenceId);
-      return [evidenceIds?.length ? { ...brief, evidenceIds } : brief];
+      const origin = brief.type === "event" ? eventOrigin(links.get(key) ?? [], platforms, hash) : undefined;
+      return [{ ...brief, ...(origin && { origin }), ...(evidenceIds?.length && { evidenceIds }) }];
     });
     const ids = new Set(recall.facts?.map(f => f.factVersionId));
     const store = new MemoryFactStore(this.db, this.roleId);
@@ -153,7 +216,9 @@ export class ExperienceResolver {
   }
 
   /** 按来源集合去掉同一次摘要的重复副本，不按向量、姓名或相似文本合并不同事件。 */
-  select<T extends Target & { title: string; body: string }>(items: readonly T[], limit: number, inspect = false): T[] {
+  select<T extends Target & { title: string; body: string }>(
+    items: readonly T[], limit: number, inspect = false, accept?: (item: T) => boolean,
+  ): T[] {
     const links = this.refs.links(this.roleId, items);
     const visible = this.allowed(items, true, inspect, links);
     const seen = new Set<string>();
@@ -166,7 +231,8 @@ export class ExperienceResolver {
       const refs = links.get(key);
       const source = refs ? JSON.stringify(refs.map(ref => ref.evidenceId).sort()) : key;
       const signature = JSON.stringify([source, item.title.trim(), item.body.trim()]);
-      if (seen.has(signature)) continue;
+      // 先核验听众、撤回和重复项。不可见材料不占任何检索名额。
+      if (seen.has(signature) || (accept && !accept(item))) continue;
       seen.add(signature);
       (represented.has(source) ? related : selected).push(item);
       represented.add(source);

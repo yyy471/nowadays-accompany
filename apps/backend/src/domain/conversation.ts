@@ -161,6 +161,8 @@ export interface ConversationContext {
 export interface RecallBrief extends MemoryDelivery {
   /** 经过本次听众权限复核的来源，仅供本地提示去重。 */
   evidenceIds?: readonly string[];
+  /** 依据的渠道与原话说话人。摘要即使只有一个来源也不一定是引文。 */
+  origin?: { label: string; speaker?: "user" | "assistant" };
   experienceDate?: string;
   title: string;
   snippet: string;

@@ -137,7 +137,7 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
       段末已过整天: Math.floor(result.timeline.elapsed / 1440), 另过分钟: result.timeline.elapsed % 1440,
     }) },
     钟表: timeLabel(result) ? timeLabel(result) + (result.jump === null ? "为本轮开始时刻。" :
-      "为本轮结束时刻。正文、表针和场记必须一致。不要继续推进或描写越过此刻的事情。") : undefined,
+      "为本轮结束时刻。场记据此校时，正文只在人物有需要时写出时刻，写时须一致。不要继续推进或描写越过此刻的事情。") : undefined,
     时间: result.jump !== null ? "按指定跨度推进 " + result.jump + " 分钟，已含本次行动的经过。场记 minutes 与之一致。" :
       result.limit === null ? "按眼前场景自然经过，场记记录实际分钟。" : "本段最多经过 " + result.limit + " 分钟，触及边界前停笔。",
     停笔: stop ? stop.intervention + "。写到此刻就停，invite=true，留给玩家决定。" : undefined,

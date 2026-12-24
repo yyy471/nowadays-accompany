@@ -126,6 +126,17 @@ export class StoryStore {
     return (this.db.prepare("SELECT header FROM turns ORDER BY sequence").pluck().all() as string[]).map(raw => JSON.parse(raw));
   }
 
+  /** 只取当前卷近期正文之前的玩家原话，不读前像、后台或世界书。残句用空值遮掉旧索引。 */
+  priorInputs(volume: number, before: number) {
+    return this.db.prepare(`SELECT sequence AS seq,
+        CASE WHEN json_extract(content,'$.frames[0].speaker')='我'
+          AND json_extract(content,'$.frames[0].text')=json_extract(content,'$.action')
+          AND length(json_extract(content,'$.action')) BETWEEN 1 AND 360
+          THEN json_extract(content,'$.action') ELSE '' END AS action
+      FROM turns WHERE volume=? AND sequence<? ORDER BY sequence DESC LIMIT 96`)
+      .all(volume, before) as Array<{ seq: number; action: string }>;
+  }
+
   addTurn(turn: StoryTurn, previous: Manuscript | null): void {
     const { frames: _frames, action: _action, ...header } = turn;
     this.db.prepare("INSERT INTO turns VALUES(?,?,?,?,?,?)").run(turn.sequence, turn.id, turn.volume,

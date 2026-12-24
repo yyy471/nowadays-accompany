@@ -4,6 +4,7 @@ import { AppError } from "../../domain/errors.js";
 import { stageCuts } from "../../domain/story-stage.js";
 import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
+import { seeksPastInput } from "../../domain/story-tracks.js";
 import { reviewPrompt, parseReview } from "../../domain/story-review.js";
 import { discussionPreview, discussionPrompt, parseDiscussion } from "../../domain/story-discussion.js";
 import { StageDecoder, authorFrame, jsonObject, parsePatch, type StoryPatch } from "../../domain/story-writing.js";
@@ -255,7 +256,11 @@ export class StoryNarrator {
             emit({ type: "notice", message: "独立导演暂时无法回应，这次由执笔模型统筹。" });
           }
         }
-        const prompt = turnPrompt(source.book, source.recent, headers, source.action, direction, source.prepared?.guide);
+        // 旧输入只在事件裁决和导演完成后供执笔查证，重写时永不读回正在被替换的段落。
+        const before = source.recent[0]?.sequence ?? source.before.sequence;
+        const earlier = seeksPastInput(source.action) && headers.some(h => h.sequence < before)
+          ? store.priorInputs(volume, before) : [];
+        const prompt = turnPrompt(source.book, source.recent, headers, source.action, direction, source.prepared?.guide, earlier);
         const held: StoryFrame[] = [];
         const render = async (correction = "", issues?: string[]) => {
           held.length = 0;

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
+import { seeksPastInput } from "../../src/domain/story-tracks.js";
 import { activeLore, aidPrompt, evolve, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
 import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
@@ -13,6 +14,23 @@ function start() {
 }
 
 const record = (data: Record<string, unknown> = {}) => parsePatch(JSON.stringify({ beat: "同车", ...data }));
+
+test("追溯时才翻玩家旧输入，查对不唤起无关授权，不扩大导演或配角知情", () => {
+  const { manuscript } = start().edition;
+  const secret = "我默记那支竹笛上刻的三个字，没告诉任何人。";
+  const plan = "我提议把月租交给房东，先别付。";
+  const latest = evolve(manuscript, record(), [{ speaker: "我", text: plan }], plan, 5);
+  const snapshot = structuredClone(latest);
+  const ask = (s: string) => JSON.parse(turnPrompt(latest, [], [], s, "", undefined,
+    seeksPastInput(s) ? [{ seq: 2, action: secret }, { seq: 3, action: "我卖掉了耳环。" }] : []).user);
+  assert.deepEqual(ask("我回想当初竹笛上刻了什么。").旧事依据.当时玩家输入, [["第2段", secret]]);
+  assert.equal(ask("我举起竹笛。").旧事依据, undefined);
+  assert.equal(ask("回想上回收到什么消息。").旧事依据, undefined);
+  assert.equal(ask("我想起了从未说过的事。").旧事依据, undefined);
+  assert.ok(!aidPrompt(latest, [], [], "director", "回忆竹笛").user.includes(secret));
+  assert.deepEqual(latest, snapshot);
+});
+
 test("接管与答复一同留在原文，按段去重，预算裁掉的整句仍能查对，编辑删掉的不能补回", () => {
   const { edition, turn } = start();
   const action = "我提议明日把两张船票交给阿杏，先听她的意思。";

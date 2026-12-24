@@ -4,9 +4,47 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { listen } from "../../src/bootstrap/app.js";
 import { HttpModelAdapter } from "../../src/model/protocols.js";
+import { ExperienceResolver } from "../../src/application/memory/experience-resolver.js";
+import { directAudience } from "../../src/domain/experience-visibility.js";
+import { ExperienceReferenceStore } from "../../src/storage/memory/experience-reference-store.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import type {ModelEvent} from "../../src/domain/model.js";
 import { createFixture, createFixtureWithModel, seedEvent, updateResourceConfigDirect, withStorage } from "../fixtures/conversation-fixture.js";
+
+test("补词只在可见记录中限量，切换窗口按原件标明渠道，群聊不可借私信作答", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const { roleId, app } = fixture;
+  const audience = directAudience(roleId, randomUUID(), "scene");
+  const seed = (day: number, channel: "phone" | "scene", sourcePlatform: "nowadays" | "qq" = "nowadays") => {
+    const summary = "绢囊里放的是第" + day + "批花种，听隔壁说的。";
+    const entry = seedEvent(fixture, { channel, sourcePlatform, content: summary, title: "花种", summary,
+      occurredAt: `2026-11-0${day}T02:00:00Z` });
+    return { ...entry, brief: { type: "event" as const, id: entry.eventId, title: "花种", snippet: summary } };
+  };
+  const phone = seed(1, "phone"), scene = seed(2, "scene"), qq = seed(3, "phone", "qq"), blocked = seed(4, "phone");
+  const now = "2026-11-08T04:00:00Z";
+  withStorage(fixture, ({ business: { db } }) => {
+    new ExperienceReferenceStore(db).revoke(roleId, blocked.evidenceId, "erased", now);
+    const briefs = [phone, scene, qq, blocked].map(row => row.brief);
+    const visible = new ExperienceResolver(db, roleId, audience).prompt({ briefs }, now);
+    assert.deepEqual(visible.recallBriefs.map(b => b.origin?.label), ["用户·手机消息", "用户·现场", "用户·QQ私信"]);
+    assert.ok(visible.recallBriefs.every(b => b.origin?.speaker === "user"));
+    const rewritten = new ExperienceResolver(db, roleId, audience).prompt({
+      briefs: [{ ...qq.brief, snippet: "货已发出", origin: { label: "不可信", speaker: "assistant" } }],
+    }, now);
+    assert.deepEqual(rewritten.recallBriefs[0]?.origin, { label: "用户·QQ私信" });
+    const shared = new ExperienceResolver(db, roleId, { ...audience,
+      scope: { kind: "room", roomId: randomUUID(), revision: 1 }, presentIds: [roleId, randomUUID()] });
+    assert.deepEqual(shared.prompt({ briefs }, now).recallBriefs, []);
+  });
+  const lookup = (query: string, mode: "auto" | "agent" | "manual" = "auto") =>
+    app.services.memory.search(roleId, { query }, { mode, audience }).items.map(m => m.id);
+  assert.deepEqual(lookup("那只绢囊搁在哪？"), [qq.eventId, scene.eventId]);
+  for (const mode of ["manual", "agent"] as const) assert.deepEqual(lookup("那只绢囊搁在哪？", mode), []);
+  assert.equal(lookup("花种").length, 3);
+  assert.deepEqual(lookup("之前自己想起什么了？"), []);
+});
 
 test("自动追问能查到同句的拒绝，显式检索和日期限制保持不变", async () => {
   const fixture = createFixture([]);
@@ -25,6 +63,33 @@ test("自动追问能查到同句的拒绝，显式检索和日期限制保持�
     assert.deepEqual(search("agent"), []);
     assert.deepEqual(search("manual"), []);
   } finally { await fixture.close(); }
+});
+
+test("工具查证去重后保留事件来源，不改原回执，撤回后不再披露", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const { roleId, windowId } = fixture;
+  const summary = "我在楼下见过快递员，只替同事问了一句。";
+  const entry = seedEvent(fixture, { sourcePlatform: "qq", channel: "phone", content: summary, title: "问路",
+    summary, occurredAt: "2026-11-01T03:00:00Z" });
+  withStorage(fixture, ({ business: { db } }) => {
+    const now = "2026-11-08T04:00:00Z";
+    const resolver = new ExperienceResolver(db, roleId, directAudience(roleId, windowId, "scene"));
+    const make = (result: object) => ({ role: "tool" as const, toolCallId: randomUUID(), toolName: "memory_query",
+      content: JSON.stringify({ status: "success", result }) });
+    const event = make({ action: "event", eventId: entry.eventId, version: 1, summary });
+    const search = make({ action: "search", items: [{ type: "event", id: entry.eventId, snippet: summary }] });
+    const [detail, found] = resolver.projectMessages([event, search], now).map(m => JSON.parse(m.content).result);
+    assert.match(detail.origin, /用户·QQ私信.*对方/);
+    assert.equal(detail.summary, summary);
+    assert.equal(found.items[0].origin, detail.origin);
+    assert.equal(JSON.parse(event.content).result.origin, undefined);
+    new ExperienceReferenceStore(db).revoke(roleId, entry.evidenceId, "erased", now);
+    for (const m of resolver.projectMessages([event, search], now)) {
+      assert.equal(JSON.parse(m.content).diagnosticCode, "MEMORY_EVIDENCE_NOT_VISIBLE");
+      assert.ok(!m.content.includes(summary));
+    }
+  });
 });
 
 test("有检索词时接受共用工具的空占位，保留日期和类型筛选，拒绝非空的无效范围", async () => {

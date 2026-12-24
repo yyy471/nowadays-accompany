@@ -82,6 +82,16 @@ export class ExperienceReferenceStore {
     return new Map(rows.map(row => [row.evidence_id, reference(row)]));
   }
 
+  /** 只核对已经获准的消息来源。平台取自原消息，不用当前窗口或正文里的转发标记推测。 */
+  messagePlatforms(roleId: string, ids: readonly string[]) {
+    if (!ids.length) return new Map<string, string>();
+    const rows = this.db.prepare(`SELECT m.message_id, m.source_platform FROM messages m
+      JOIN windows w USING(window_id) WHERE w.role_id=? AND m.deleted_at IS NULL
+      AND m.message_id IN (SELECT value FROM json_each(?))`).all(roleId, JSON.stringify(ids)) as
+      { message_id: string; source_platform: string }[];
+    return new Map(rows.map(row => [row.message_id, row.source_platform]));
+  }
+
   /** 一次读取一组目标的全部依据，不能在联表时提前删掉不获准的来源。 */
   links(roleId: string, targets: readonly { type: string; id: string }[]) {
     const rows = this.db.prepare(`SELECT d.target_kind,d.target_id,${columns}

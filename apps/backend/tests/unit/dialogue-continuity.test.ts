@@ -33,6 +33,15 @@ test("把相邻问句里的物件与单字动作一起查找，保留原始事�
   assert.ok(!recallSearchTerms("车票。我们走开了。买了吗？", "auto").tokens.includes("买票"));
 });
 
+test("自动补词不得跨语句、虚词或用户身份，明确检索仍按原始词查询", () => {
+  const tokens = (text: string) => recallSearchTerms(text, "auto").tokens;
+  assert.ok(tokens("你见过砚匣里的东西吗？").includes("砚匣"));
+  for (const line of ["捡了砚，匣里是空的", "捡了砚。匣里是空的", "砚和匣子都在", "砚\n匣里", "砚你匣里"])
+    assert.ok(!tokens(line).includes("砚匣"));
+  assert.deepEqual(tokens("自己，告诉，最近，回想，那个"), []);
+  assert.deepEqual(recallSearchTerms("自己，告诉", "agent").tokens, ["自己", "告诉"]);
+});
+
 test("短指代能找回上轮主体，独立话题、打断内容和带日期的旧话不污染检索", () => {
   const history = [
     message(1, "昨天我找到了那把蓝伞。" + "雨".repeat(700)),

@@ -271,6 +271,8 @@ export interface SeededEvent {
 export function seedEvent(
   fixture: Fixture,
   input: {
+    sourcePlatform?: "nowadays" | "qq";
+    channel?: "scene" | "phone";
     content: string;
     title: string;
     summary: string;
@@ -286,7 +288,8 @@ export function seedEvent(
       {
         content: input.content,
         submissionId: randomUUID(),
-        sourcePlatform: "nowadays",
+        sourcePlatform: input.sourcePlatform ?? "nowadays",
+        ...(input.channel && { channel: input.channel }),
       },
     );
     const seedExecution = storage.business.createExecution({

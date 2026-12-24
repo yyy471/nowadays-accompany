@@ -547,7 +547,8 @@ export class MemoryQueryService {
           }];
         })
         .sort(compareHybridItems);
-      const visible = new ExperienceResolver(db, roleId, context.audience).select(ranked, request.limit ?? 20, context.mode === "manual");
+      const visible = new ExperienceResolver(db, roleId, context.audience).select(
+        ranked, request.limit ?? 20, context.mode === "manual", limitCompoundHits(terms));
       const items = searchResults(store, roleId, visible, tokens, context, this.timeZone, true);
       const retrievalId = randomUUID();
       signal?.throwIfAborted();
@@ -1204,7 +1205,8 @@ export class MemoryQueryService {
       });
     }
     items.sort(compareSearchItems);
-    const visible = new ExperienceResolver(db, roleId, context.audience).select(items, request.limit ?? 20, mode === "manual");
+    const visible = new ExperienceResolver(db, roleId, context.audience).select(
+      items, request.limit ?? 20, mode === "manual", limitCompoundHits(terms));
     return searchResults(store, roleId, visible, tokens, context, this.timeZone);
   }
 
@@ -1707,6 +1709,19 @@ async function embedWithTimeout(
       signal?.removeEventListener("abort", onAbort);
     }
   }
+}
+
+/** 只靠补词入选的记录共享两个名额。原词、语义、显式查询仍走原有排序和上限。 */
+function limitCompoundHits({ tokens, extra }: ReturnType<typeof recallSearchTerms>) {
+  if (!extra?.size) return;
+  const original = tokens.filter(token => !extra.has(token));
+  let remaining = 2;
+  return ({ title, body }: RankedMemory) => {
+    const text = (title + "\n" + body).toLowerCase();
+    if (original.some(t => text.includes(t))) return true;
+    for (const term of extra) if (text.includes(term)) return remaining-- > 0;
+    return true;
+  };
 }
 
 /** 先排名再取概况，只有自动入选的事件才需要读取线索结构。 */
