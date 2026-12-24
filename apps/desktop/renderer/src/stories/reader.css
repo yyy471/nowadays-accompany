@@ -187,6 +187,9 @@
 }
 .story-entry { padding: 5px 8px; gap: 2px; flex: 1; min-width: 0; }
 .story-reader .story-entry .story-link { font-size: 16px; }
+.story-advance { width: 96px; flex: none; }
+.story-advance select { font-size: 12px; }
+@media (max-width: 520px) { .story-advance { width: 82px; } }
 .story-app .story-reader .story-entry .story-link:hover { color: var(--nd-semantic-color-commit); }
 .story-reader[data-novel="false"] .story-compose { color: var(--paper); }
 .story-reader[data-novel="false"] :is(.story-entry, .story-ideas, .story-idea-text) {

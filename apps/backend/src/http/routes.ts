@@ -565,6 +565,11 @@ export function registerApiRoutes(
     body: services.roles.deleteDialoguePreset(params.presetId ?? ""),
   }));
 
+  router.add("GET", "/v1/roles/:roleId/writing-context", ({ params, url }): JsonResponse => ({
+    status: 200,
+    body: services.roles.writingContext(params.roleId ?? "", url.searchParams.get("mode") === "short"),
+  }));
+
   // 角色级对话预设与内置能力组合（热生效保存，执行期冻结版本号）。
   router.add("GET", "/v1/roles/:roleId/dialogue-preset", ({ params }): JsonResponse => ({
     status: 200,

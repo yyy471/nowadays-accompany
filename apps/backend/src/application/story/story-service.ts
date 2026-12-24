@@ -1,4 +1,7 @@
 import { revisedArticle } from "../../domain/story.js";
+import { extractionKey, inspectBooks, openBooks, writingOwner, type BookFile } from "./writing-workshop.js";
+import type { ExtractionSettings, ReadingOptions } from "../../domain/writing-workshop.js";
+import type { WritingEdit } from "../../domain/writing-style.js";
 import { randomUUID } from "node:crypto";
 import { allowsStyleImage } from "../../domain/illustration-style.js";
 import { modelOption } from "../../domain/model-directory.js";
@@ -53,6 +56,21 @@ export class StoryService {
     private readonly now: () => Date,
   ) {}
 
+  writingPool(edit?: WritingEdit) {
+    const data = edit ? this.library.writing.edit(edit) : this.library.writing.list();
+    return { ...data, models: this.models().filter(m => m.kind === "text") };
+  }
+  writingCosts(id: string) { return this.calls.costs(writingOwner(id), 0); }
+  inspectWriting(files: BookFile[], input?: ExtractionSettings | ReadingOptions) {
+    const result = inspectBooks(openBooks(files), input);
+    const resume = input && "model" in input ?
+      this.library.writing.resume(extractionKey(files, input, result.calls)) : undefined;
+    return { ...result, resume };
+  }
+  discardImport(id: string) {
+    if (this.narrator.busy("writing")) throw new AppError(409, "STORY_BUSY", "提取尚未结束。");
+    this.library.writing.discard(id);
+  }
   list(): LibraryData {
     const books = this.library.list().map(card => this.painter.status(card.id).painting ? { ...card, painting: true } : card);
     return { books, searches: this.narrator.sources.catalog(), project: this.withProofCosts(this.library.project()), models: this.models() };
@@ -154,6 +172,7 @@ export class StoryService {
     const latest = turns.at(-1)!;
     const previousWorld = latest.volume === volume ? store.previous(latest.id)?.head.world : undefined;
     return { ...head, sources: store.sources(), progress, turns, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
+      ...(continuity.timeline && { elapsedMinutes: continuity.timeline.elapsed }),
       costs: this.calls.costs(id, volume), interrupted: store.interrupted(),
       awaitingChoice: !!continuity.awaiting, changes: continuity.updateLog ?? [], ...this.painter.status(id) };
   }

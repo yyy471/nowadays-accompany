@@ -8,6 +8,53 @@ import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import type {ModelEvent} from "../../src/domain/model.js";
 import { createFixture, createFixtureWithModel, seedEvent, updateResourceConfigDirect, withStorage } from "../fixtures/conversation-fixture.js";
 
+test("自动追问能查到同句的拒绝，显式检索和日期限制保持不变", async () => {
+  const fixture = createFixture([]);
+  try {
+    const seed = (summary: string) => seedEvent(fixture, {
+      content: summary, title: "周五的打算", summary, occurredAt: "2026-11-01T03:00:00Z",
+    }).eventId;
+    const id = seed("周末车次还在商量，用户说先不买。");
+    seed("约定了周末车次。饮料没买。");
+    const query = "车票，我们买了吗？";
+    const search = (mode: "auto" | "manual" | "agent", dateTo?: string) => fixture.app.services.memory.search(
+      fixture.roleId, { query, ...(dateTo && { dateTo }) }, { mode },
+    ).items.map(m => m.id);
+    assert.deepEqual(search("auto"), [id]);
+    assert.deepEqual(search("auto", "2025-11-01"), []);
+    assert.deepEqual(search("agent"), []);
+    assert.deepEqual(search("manual"), []);
+  } finally { await fixture.close(); }
+});
+
+test("有检索词时接受共用工具的空占位，保留日期和类型筛选，拒绝非空的无效范围", async () => {
+  const query = (id: string, args: Record<string, unknown>): ModelEvent[] => [
+    { type: "tool_call", name: "memory_query", callId: id, arguments: { action: "search", query: "BANYAN", ...args } },
+    { type: "completed", stopReason: "tool_calls" },
+  ];
+  const fixture = createFixture([
+    query("with-placeholders", { dateFrom: "", dateTo: "", types: ["event"], windowId: "", summaryId: "", eventId: "",
+      diaryId: "", evidenceId: "", fromChar: 0, maxChars: 1200, fromSequence: 0, toSequence: 0, limit: 3 }),
+    query("only-earlier", { dateTo: "2025-11-01", types: ["event"] }),
+    query("bad-scope", { windowId: "other-window" }),
+    [{ type: "text_delta", text: "查过了。" }, { type: "completed", stopReason: "stop" }],
+  ]);
+  try {
+    seedEvent(fixture, { content: "BANYAN 原件", title: "BANYAN", summary: "榕树下的纸条", occurredAt: "2026-11-01T03:00:00Z" });
+    fixture.app.conversation.submitMessage(fixture.roleId, fixture.windowId, {
+      content: "查一下原来的纸条。", submissionId: randomUUID(), sourcePlatform: "nowadays",
+    });
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const statuses = withStorage(fixture, ({ business: { db } }) => db.prepare(
+      "SELECT json_extract(payload_json,'$.outcome.status') AS status, json_extract(payload_json,'$.outcome.adaptedResult.status') AS result " +
+      "FROM execution_stream_events WHERE event_type='tool_result_saved' AND json_extract(payload_json,'$.toolName')='memory_query' ORDER BY rowid",
+    ).all());
+    assert.deepEqual(statuses, [
+      { status: "success", result: "succeeded" }, { status: "success", result: "no_match" }, { status: "failed", result: null },
+    ]);
+  } finally { await fixture.close(); }
+});
+
 test("旧查询回执在后续执行首次送达时补记原命中，只传模型可见的正文", async () => {
   let step = "";
   const fixture = createFixture([

@@ -383,7 +383,7 @@ export async function parseRoleCardFiles(
 
 /**
  * 构建可选「AI 辅助结构化整理」ModelRequest：
- * 只负责把自由文本归类到 NowadaysStageCardSet 规范槽位并抽取流转条件，严禁删减或改写原文。
+ * 把原文归类到规范槽位并抽取流转条件。人物选择只能另附于示例，严禁删改原文。
  */
 export function buildAssistNormalizeModelRequest(input: {
   modelName: string;
@@ -391,7 +391,7 @@ export function buildAssistNormalizeModelRequest(input: {
   fileName?: string | undefined;
 }): ModelRequest {
   const system = [
-    "你是角色卡结构化归类器。唯一职责是将用户提供的原始角色卡/设定文本原封不动归类为 `nowadays.stage-card-bundle/v1` JSON。",
+    "你是角色卡结构化归类器。将用户提供的原始角色卡/设定文本原封不动归类为 `nowadays.stage-card-bundle/v1` JSON。",
     "严格铁律：",
     "1. 只做槽位归类（profile / appearance / behavior / style / boundary / extraSections / examples / greetings / transitions）与阶段流转条件抽取。",
     "2. 严禁删减、缩写、柔和化、审查、润色或改写作者原文的哪怕一个词（包括敏感/亲密描写或规则条款）。",
@@ -498,6 +498,7 @@ export function parseAssistNormalizeOutput(rawModelOutput: string, rawText?: str
 }
 
 export const assistNormalizeBodySchema = z.object({
+  target: z.enum(["normalize", "reactions"]).default("normalize"),
   rawText: z.string().trim().min(1).max(400_000),
   fileName: z.string().trim().max(260).optional(),
   resourceId: z.string().trim().min(1).max(100),

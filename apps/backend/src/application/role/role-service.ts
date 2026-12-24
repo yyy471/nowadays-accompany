@@ -13,7 +13,9 @@ import { RoleStorage } from "../../storage/core/role-storage.js";
 import { RoleActivityStore } from "../../storage/role/role-activity-store.js";
 import type { RoleRecord, WindowRecord, WindowSettingsInput } from "../../storage/role/role-store.js";
 import type { RoleAccess } from "./role-access.js";
+import { writingPortrait } from "./role-card-compiler.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
+import { builtinWritingStyles } from "../../domain/writing-style.js";
 import {
   buildStageCardSummaryText,
   parseNowadaysStageCardSet,
@@ -288,12 +290,13 @@ export class RoleService {
     return db.transaction(() => {
       const created = storage.business.createRoleRecord(input);
       const { role } = created;
-      if (readStageCardSetFromPayload(role.definition.payload)) {
+      const structured = !!readStageCardSetFromPayload(role.definition.payload);
+      if (!role.builtinKey && (structured || input.definitionText.trim() || Object.keys(role.definition.payload).length)) {
         const defaults = defaultStageCardDialoguePresetConfig(role.createdAt);
         new RoleDialoguePresetStore(db, role.roleId).saveConfig({
-          builtinGroups: defaults.builtinGroups,
-          guardrailsEnabled: defaults.guardrailsEnabled,
-          guardrailRules: defaults.guardrailRules,
+          writing: { card: builtinWritingStyles[0]!, extra: "" },
+          ...(structured && { builtinGroups: defaults.builtinGroups, guardrailsEnabled: defaults.guardrailsEnabled,
+            guardrailRules: defaults.guardrailRules }),
         }, null, defaults.updatedAt);
       }
       return created;
@@ -376,6 +379,16 @@ export class RoleService {
       const role = storage.business.getRole(roleId);
       const window = storage.business.getDefaultWindow(roleId);
       return toRoleView(role, window);
+    });
+  }
+
+  writingContext(roleId: string, phone: boolean) {
+    return this.access.withStore(roleId, ({ business }) => {
+      const role = business.getRole(roleId);
+      if (isAdminSeat(role.builtinKey)) throw new AppError(400, "ADMIN_WRITING_FORBIDDEN", "管理员席位不支持角色试写。");
+      const window = business.getDefaultWindow(roleId);
+      const { state } = new SceneLedgerStore(business.db, roleId).getWindowState(window.windowId, window.dialogueMode);
+      return writingPortrait({ displayName: role.displayName, definition: role.definition, progression: state.progression }, phone);
     });
   }
 

@@ -82,6 +82,8 @@ test("Anthropic thinking protects its output reserve and Gemini merges generatio
   assert.deepEqual(gemini("gemini-3-flash", "off").thinkingConfig, { thinkingLevel: "MINIMAL" });
   assert.equal(gemini("gemini-4-flash", "off").thinkingConfig, undefined);
   assert.deepEqual(gemini("gemini-4-hydrogen", "high").thinkingConfig, { thinkingLevel: "HIGH" });
+  assert.deepEqual(gemini("gemini-helium", "low"), { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: "LOW" } });
+  assert.deepEqual(gemini("gemini-helium", "off").thinkingConfig, { thinkingLevel: "MINIMAL" });
 });
 
 test("固定采样型号只调整出站参数，切回支持型号仍可使用同一预设", () => {
@@ -93,7 +95,7 @@ test("固定采样型号只调整出站参数，切回支持型号仍可使用�
       ...request, modelName, ...(modelSampling === undefined ? {} : { sampling: modelSampling }),
     });
 
-  for (const model of ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "publishers/google/models/gemini-3.8-flash", "gemini-4-hydrogen"]) {
+  for (const model of ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "publishers/google/models/gemini-3.8-flash", "gemini-4-hydrogen", "gemini-helium"]) {
     assert.deepEqual(JSON.parse(serialize("google-gemini", model, configured)).generationConfig, { thinkingConfig: { thinkingLevel: "MEDIUM" } });
     assert.equal(serialize("google-gemini", model, { ...sampling, reasoningEffort: "default" }), serialize("google-gemini", model));
   }

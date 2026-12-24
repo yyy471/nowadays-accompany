@@ -49,7 +49,9 @@ export function groupTurn(frame: RoleplayFrame, draft: ContextDraft, goals: Para
       if (decision) text += "对方交给你决定时自己拿主意。直接演出最舍不得放弃的一点，不把选择再推回去。";
     }
   }
-  if (card.activeStageId !== null && !projection.sceneExamples) text += voiceDirection(projection.style ?? "", false, pacing === "auto");
+  if (!resolvedPreset?.writing && card.activeStageId !== null && !projection.sceneExamples) {
+    text += voiceDirection(projection.style ?? "", false, pacing === "auto");
+  }
   const hint = interactionHint(lines, pacing === "auto" || pacing === "concise", antiOmniscience);
   if (hint) text += "\n" + hint;
   if (antiOmniscience && (input.laterScene || lines.some(asksAboutOutcome))) {

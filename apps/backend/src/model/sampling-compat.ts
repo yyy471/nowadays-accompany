@@ -117,16 +117,17 @@ export function geminiSamplingFields(
       thinkingConfig = { thinkingBudget: { off: 0, low: 1024, medium: 4096, high: 8192 }[effort] };
     }
   }
+  const helium = /^gemini-helium(?:-|$)/u.test(model);
   const gemini4 = /^gemini-4-(?:hydrogen|carbon|argon|neon)(?:-|$)/u.test(model);
   const gemini3Minimal = /^gemini-(?:3-flash|3\.6-flash|3\.5-flash-lite|3\.1-flash-lite)(?:-(?!image)|$)/u.test(model);
   const gemini3Pro = /^gemini-3-pro(?:-|$)/u.test(model);
   const gemini3LateFlash = /^gemini-3\.[78]-flash(?:-|$)/u.test(model);
   const gemini3MoreLevels = gemini3LateFlash || /^gemini-3\.1-pro(?:-|$)/u.test(model);
   // Gemini 3.6 Flash 及后续已确认的型号固定采样，推理档位仍独立生效。
-  const fixedSampling = gemini4 || gemini3LateFlash || /^gemini-3\.6-flash(?:-|$)/u.test(model);
-  if (effort === "off" && gemini3Minimal) {
+  const fixedSampling = helium || gemini4 || gemini3LateFlash || /^gemini-3\.6-flash(?:-|$)/u.test(model);
+  if (effort === "off" && (helium || gemini3Minimal)) {
     thinkingConfig = { thinkingLevel: "MINIMAL" };
-  } else if (effort !== "default" && effort !== "off" && (gemini4 || gemini3Minimal || gemini3Pro || gemini3MoreLevels)) {
+  } else if (effort !== "default" && effort !== "off" && (helium || gemini4 || gemini3Minimal || gemini3Pro || gemini3MoreLevels)) {
     thinkingConfig = { thinkingLevel: gemini3Pro && effort === "medium" ? "LOW" : effort.toUpperCase() };
   }
   return {

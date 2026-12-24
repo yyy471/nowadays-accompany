@@ -6,6 +6,8 @@ import { covers } from './art';
 import { stories, type LibraryData, type PublicPreview, type ProofPreview, type StoryDetail, type StoryPlan, type StoryProject } from './story-api';
 import { newProject, validOptions } from './preferences';
 import { StorySettings } from './StorySettings';
+import { BookImport, type Adoption } from '../writing/BookImport';
+import { writing as styleLibrary } from '../writing/api';
 import { StoryInProgress } from './StoryInProgress';
 import { StoryArtStyle, styleExample } from './StoryArtStyle';
 import { StoryBrand } from './StoryImprint';
@@ -174,6 +176,8 @@ export function StoryStudio({ library, back, start }: Props) {
   const [status, setStatus] = useState('');
   const [busy, wait] = useState(false);
   const [review, inspect] = useState(!!draft.plan);
+  const [importing, showImport] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
   const [section, showSection] = useState<keyof typeof planSections>('opening');
   const planNav = useRef<HTMLElement>(null);
   const planLead = useRef<HTMLDivElement>(null);
@@ -300,6 +304,20 @@ export function StoryStudio({ library, back, start }: Props) {
     request.current?.abort();
   }, []);
 
+  async function takeNovel({ story, card }: Adoption) {
+    if ((draft.plan || draft.idea.trim() || draft.dialogue?.length || draft.research || draft.message?.trim()) &&
+      !await confirm({ title: '用导入结果替换当前共创？', description: '将替换当前构想、讨论、企划和资料。保留模型与创作设置，已开演的作品不受影响。',
+        confirmLabel: '替换并审阅', tone: 'danger' })) return;
+    const next: StoryProject = {
+      idea: story.ref.title + ' · ' + story.ref.entry.role + '\n' + story.plan.premise,
+      options: { ...draft.options, ...(card && { writing: { card, extra: draft.options.writing?.extra ?? '' } }) },
+      plan: story.plan, novel: story.ref,
+    };
+    await persist(next);
+    current.current = next; display(next); report(''); propose(undefined); preview(undefined);
+    instruct(''); talk(false); inspect(true); showImport(false); showSection('opening');
+    setStatus('已保存导入企划');
+  }
   async function leave() {
     if (busy || pending) return;
     if (candidate && !await confirm({ title: '离开本次审阅？', description: '未采用的修订将丢弃，原企划保留。',
@@ -459,11 +477,23 @@ export function StoryStudio({ library, back, start }: Props) {
     <div className="story-work-actions">
       {status && <span className="story-status" role="status">{status}</span>}
       {actions}
+      {!review && !creating && <ControlButton className="story-link" disabled={busy || !!pending}
+        onClick={() => showImport(true)}>导入小说</ControlButton>}
       {!!hasWork && !creating &&
         <ControlButton className="story-link story-discard" disabled={busy || !!pending} onClick={resetDraft}>重置</ControlButton>}
     </div>
   </header>;
   return <main className="story-stage story-studio" aria-label="创作故事">
+    {importing && <Modal open title="从小说开始" className="writing-modal writing-import" closeDisabled={readingFile} onClose={() => showImport(false)}
+      description="可分别选择提取和执笔模型。先审阅开场，再决定是否采用。">
+      <div className="ui-modal-content">
+        <BookImport models={library.models} model={draft.options.writer} selection={draft.options.writing} adopt={takeNovel} onBusy={setReadingFile}
+          save={async cards => {
+            const pool = await styleLibrary.list();
+            await styleLibrary.edit({ action: 'save', revision: pool.revision, cards });
+          }} />
+      </div>
+    </Modal>}
     {(progress || review) && header()}
     {!progress && !review ? <StoryWorkshop header={header} searches={library.searches} draft={draft} patch={patch} models={library.models} ready={modelReady && valid}
       pending={pending} busy={busy} error={problem} send={discuss} stop={() => request.current?.abort()}
@@ -515,6 +545,8 @@ export function StoryStudio({ library, back, start }: Props) {
                     {!candidate && <span>{draft.visuals?.length ?? 0} 张关联图</span>}
                     <span>{draft.research?.sources.length ?? 0} 份资料</span>
                     <span>画风 · {artPresetName}</span>
+                    {draft.options.writing && <span>文风 · {draft.options.writing.card.name}</span>}
+                    {draft.novel && <span>第 {draft.novel.entry.start} 章切入 · {draft.novel.events} 个后台节点</span>}
                   </div>
                   {!candidate && <div className="story-row story-wrap story-plan-lead-actions">
                     <Button icon="edit" size="sm" disabled={busy} onClick={() => setEditingBasic(true)}>编辑基本信息</Button>
@@ -562,7 +594,7 @@ export function StoryStudio({ library, back, start }: Props) {
               {section === 'production' && !candidate && <>
                 <h2>作品画风</h2>{style}
                 <h2>模型与演出设置</h2>
-                <StorySettings expanded models={library.models} options={draft.options} change={options => patch({ options })} />
+                <StorySettings expanded imported={!!draft.novel} models={library.models} options={draft.options} change={options => patch({ options })} />
               </>}
             </div>
           </div>

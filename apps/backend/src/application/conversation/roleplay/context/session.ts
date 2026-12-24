@@ -29,7 +29,7 @@ export const phoneSession: ContextProvider = ({ projection, policy }, draft) => 
   draft.add("sessionStable", "channel.phone", "短信表达与可见范围", sessionLines);
 };
 
-export const sceneSession: ContextProvider = ({ input, policy, card, projection, sceneExpression }, draft) => {
+export const sceneSession: ContextProvider = ({ input, policy, card, projection, sceneExpression, useSceneExample, stage }, draft) => {
   const examples = projection.sceneExamples;
   const protect = card.kind === "staged" || examples?.requested || projection.clockScene;
   if (examples && !protect) {
@@ -56,9 +56,13 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     );
   }
   // 群聊保留现场的故事格式。缺省节奏按一棒发言处理，避免每个席位各写一段完整情节。
-  sessionLines.push(naturalGroupTurn
-    ? "接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。"
-    : buildReplyPacingInstruction(mode, pacing, hasAuthorStyle, sceneExpression?.speechOnly));
+  if (useSceneExample && pacing === "auto") {
+    sessionLines.push("以人物此刻的反应为主，顺着正在做的事展开一轮现场互动。需要细写时，用连贯段落写清动作怎么变、话怎么说出口，写到对方可以接话的地方。简单应答可以收短。");
+  } else if (naturalGroupTurn) {
+    sessionLines.push("接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。");
+  } else {
+    sessionLines.push(buildReplyPacingInstruction(mode, pacing, hasAuthorStyle, sceneExpression?.speechOnly));
+  }
   if (hasAuthorStyle && !examples && (!groupChat || card.activeStageId !== null)) {
     sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
   }
@@ -69,6 +73,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
       : presetPov;
   sessionLines.push(
     buildSceneReplyFormatInstruction({
+      ...(resolvedPreset?.writing && { pooled: true }),
       ...(sceneExpression && { expression: sceneExpression }),
       ...(resolvedPreset === null
         ? { narrationPov: effectivePov }
@@ -80,17 +85,25 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
       ...(input.dialogueMode === undefined ? {} : { dialogueMode: input.dialogueMode }),
     }),
   );
-  if ((examples || sceneExpression?.speechOnly) && activeGuardrailRules.length) {
-    // 作者已给出演法，只留下启用的事实边界，不再逐条讲解通用文风。
+  const pooled = !!resolvedPreset?.writing && !policy.adminSeat;
+  if ((examples || sceneExpression?.speechOnly || pooled) && activeGuardrailRules.length) {
+    // 写法已有明确来源。逐项保留用户启用的边界，避免重新指定卡内文风。
     const rules = resolvedPreset?.guardrailRules;
     if (sceneFeatureActive && (rules?.spatialContinuity ?? true)) sessionLines.push(sceneExpression?.speechOnly
       ? "说话时记得在场的位置与持物，别把没做过的事说成已经做完。" : "接续在场位置、接触和持物，写清移动与交接。");
-    if (rules?.antiOmniscience ?? true) draft.add("sessionStable", "channel.authorCausality", "作者示例下的事实边界",
-      "即兴限于当下，旧事以本人见闻和确证为准。承诺不等于履行，若有跳时则留白。",
+    if (rules?.antiOmniscience ?? true) draft.add("sessionStable", "channel.authorCausality", "当前写法下的事实边界",
+      pooled ? "即兴只写眼前。旧事、路线、物件来历和旁人说过的话要有依据。没听清就留着，提议、答应、做到是三件事。" :
+        "即兴限于当下，旧事以本人见闻和确证为准。承诺不等于履行，若有跳时则留白。",
       0, { sourceKey: "rule:causality" });
-    if (rules?.antiRepetition ?? true) sessionLines.push(sceneExpression?.speechOnly
-      ? "接着对方的新话说，别重复上一回的句尾。" : "延续已有姿态，变化时再写动作。");
-    if (sceneFeatureActive && (rules?.emotionalDrive ?? true)) sessionLines.push("让眼前得失落在人物的言行里。");
+    // 分阶段角色已有当轮文风、人物取舍与重复话题提示，不重复指定应该如何表演。
+    const staged = pooled && stage && policy.directCharacterReply && !sceneExpression?.speechOnly;
+    if (rules?.antiRepetition ?? true) {
+      if (staged) sessionLines.push("别照搬上一轮的措辞和动作。");
+      else sessionLines.push(sceneExpression?.speechOnly ? "接着对方的新话说，别重复上一回的句尾。" : pooled
+        ? "延续已有姿态，变化时再写动作。熟悉的外貌不必重新介绍，写清这回跟平时有什么不同。"
+        : "延续已有姿态，变化时再写动作。");
+    }
+    if (!staged && sceneFeatureActive && (rules?.emotionalDrive ?? true)) sessionLines.push("让眼前得失落在人物的言行里。");
     if (sceneFeatureActive && (rules?.attireAndStageBoundary ?? true)) sessionLines.push("遵守当前身份权限和实际穿着。");
   } else if (activeGuardrailRules.length > 0) {
     if (sceneFeatureActive) sessionLines.push(CONSISTENCY_GUARDRAIL_INTRO);

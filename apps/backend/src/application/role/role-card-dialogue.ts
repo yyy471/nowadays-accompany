@@ -368,6 +368,27 @@ export function splitRoleCardForDialogue(
   };
 }
 
+/** 只分离明确的写作栏目。口吻、语气和说话方式仍属人物资料，绝不按字符串值删除其他字段。 */
+export function splitLegacyWriting(core: string) {
+  const rows = core.split(/\r?\n/u);
+  const kept: string[] = [], removed: string[] = [];
+  let section = 0;
+  for (const row of rows) {
+    if (row === "口吻片段（只示范表达，非当前经历）：") break;
+    const title = /^\s*(?:(#{1,6})\s*|[-*]\s+)?(?:\*\*)?(?:文风|叙事风格|写作风格|回复风格|writing style|style)(?:\*\*)?\s*(?:[：:]\s*(.*))?$/iu.exec(row);
+    if (title) {
+      if (title[2]) removed.push(title[2]);
+      section = title[2] ? 0 : (title[1]?.length || -1);
+      continue;
+    }
+    const heading = /^\s*(#{1,6})\s/u.exec(row);
+    if (heading && (section === -1 || heading[1]!.length <= section) ||
+      section === -1 && (!row.trim() || /^\s*(?:\*\*)?[^，。！？：:\s]{1,20}(?:\*\*)?[：:]/u.test(row))) section = 0;
+    (section ? removed : kept).push(row);
+  }
+  return { text: kept.join("\n").trim(), instructions: removed.join("\n") };
+}
+
 /** 普通卡只读取作者明确标出的现场风格。自由叙述、示例和扩展对象不承担格式配置。 */
 export function legacySceneStyle(coreText: string, payload: Record<string, unknown>): string | undefined {
   const lines = coreText.split(/\r?\n/u);

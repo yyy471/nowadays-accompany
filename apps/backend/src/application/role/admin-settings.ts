@@ -50,7 +50,7 @@ export async function manageSettings(input: AdminToolServices, args: unknown, si
     case "preset_get": return input.roles.getRoleDialoguePreset(role());
     case "preset_save":
       if (role() === input.builtinRoleId) throw new AppError(409, "SELF_MODIFICATION_VIA_SETTINGS_ONLY", "主角色预设请在设置页操作");
-      input.roles.saveRoleDialoguePreset(role(), updateRoleDialoguePresetSchema.required({ expectedVersion: true }).parse(config));
+      input.roles.saveRoleDialoguePreset(role(), updateRoleDialoguePresetSchema.omit({ writing: true }).required({ expectedVersion: true }).parse(config));
       return input.roles.getRoleDialoguePreset(role());
     case "model_list": {
       const catalog = await input.modelServices.listModelsForResource(resource(), { signal });

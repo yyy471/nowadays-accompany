@@ -3,15 +3,17 @@ import { asksAboutOutcome, pendingProgressHint } from "../../dialogue-continuity
 import { decisionEvidence } from "../../role-decision.js";
 import { groupTurn } from "./group-turn.js";
 import type { ContextProvider } from "./provider.js";
+import { writingDirection, writingGuide } from "../../../../domain/writing-style.js";
 
 export const reminders: ContextProvider = (frame, draft) => {
   const { input, policy, projection, authoredVoice, userMessages, localClock, macroContext } = frame;
   const { antiOmniscience, roleplay, guardrailsEnabled, resolvedPreset, phoneReply, sceneReply, writableSceneOutput,
     hasSpriteOrVoiceTag, inlinePerf, directCharacterReply, groupChat, sceneFeatureActive, channelScope } = policy;
+  const inStyle = !!resolvedPreset?.writing && directCharacterReply && roleplay && !!frame.stage;
   let requiredFooter: string;
   const examples = !!projection.sceneExamples;
   const knownFactsReminder = antiOmniscience && !examples
-    ? "可以即兴写现在。按说话人的视角分清谁做的、谁亲眼见到、谁只提议过。你可以偏心或让步，事实归属仍和原话一致。没看到的结果、别人的私下交流，留着问本人。"
+    ? inStyle ? "认清原话里的我是谁。转述只算听说，允许去做也可能还没做。" : "可以即兴写现在。按说话人的视角分清谁做的、谁亲眼见到、谁只提议过。你可以偏心或让步，事实归属仍和原话一致。没看到的结果、别人的私下交流，留着问本人。"
     : "";
   if (phoneReply) {
     requiredFooter = `【本轮提醒】仅用纯口语短消息直接回应，勿带动作描写、旁白或演出标记。${knownFactsReminder}`;
@@ -57,7 +59,7 @@ export const reminders: ContextProvider = (frame, draft) => {
         .map(text => ({ text, phone: phoneReply })), goals, asking);
       if (evidence) draft.add("optional", "history.stance", "本人近期原话和目标记录", evidence);
       if (!frame.stage && !examples) requiredFooter += "先想自己在意的事。碰到取舍，按自己的脾性拿主意，让偏爱和代价落在具体言行里。";
-      if (!frame.stage?.entering && (input.previousUserAt || input.recentReplies?.length)) {
+      if (!inStyle && !frame.stage?.entering && (input.previousUserAt || input.recentReplies?.length)) {
         requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走。条件变了可以改主意。";
       }
       if (!authoredVoice) {
@@ -73,7 +75,7 @@ export const reminders: ContextProvider = (frame, draft) => {
     if (!frame.sceneExpression?.speechOnly) {
       requiredFooter += resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "如有旁白，只写镜头能拍到的事。";
     }
-    requiredFooter += "对方的决定和行动留给对方。照角色的方式表达，不在正文解说性格标签。";
+    if (!inStyle) requiredFooter += "对方的决定和行动留给对方。照角色的方式表达，不在正文解说性格标签。";
   }
   if (roleplay && groupChat) requiredFooter += groupTurn(frame, draft, goals);
   const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)
@@ -82,5 +84,44 @@ export const reminders: ContextProvider = (frame, draft) => {
     .join("\n")
     .slice(0, RECENCY_REMINDER_LIMIT);
   if (reminder) requiredFooter = `【临场提醒】\n${reminder}\n${requiredFooter}`;
+  let speaker = "";
+  if (roleplay && resolvedPreset?.writing) {
+    const mode = frame.writingMode;
+    if (inStyle && phoneReply) requiredFooter += "对方只要一句，就在答到的地方收住。";
+    if (mode !== "short" && directCharacterReply && !groupChat && !input.storyContinue && userMessages.length) {
+      const voice = projection.stageVoice;
+      speaker = [
+        voice && "当前交情与说话习惯｜" + voice,
+        "本轮只演" + input.roleContext.displayName + "。接下来是对方的发言，原话里的「我」是对方，「你」指你扮演的人物。分清谁在做、谁在提议、谁还没答应。",
+        mode === "story"
+          ? "这一轮从本人能看见的地方往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
+          : "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
+      ].filter(Boolean).join("\n");
+    }
+    const context = [...(input.recentReplies ?? []).slice(-2), input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
+    const guide = writingGuide(resolvedPreset.writing, mode, context,
+      { includeSceneExample: frame.allowWritingExample });
+    if (guide) {
+      const { card, extra } = resolvedPreset.writing;
+      const rhythm = writingDirection(card, mode).guide || card.core;
+      const compact = ["文风｜" + (rhythm || card.name).split(/(?<=[。！？\n])/u)[0]!.slice(0, 36), extra].filter(Boolean).join("\n");
+      // 先让出完整示例的预算，仍装不下时再收短写法。两步都保留本角色的额外要求。
+      let full = guide;
+      if (frame.allowWritingExample) {
+        const brief = writingGuide(resolvedPreset.writing, mode, context, { includeSceneExample: false })!;
+        if (brief.length < full.length) {
+          draft.reductions.push({ layer: "requiredFooter", full, compact: brief });
+          full = brief;
+        }
+      }
+      if (compact.length < full.length) draft.reductions.push({ layer: "requiredFooter", full, compact, minimumOnly: true });
+      draft.add("requiredFooter", "dialogue.writing", "本轮文风和写法", guide, 0, { reductionPolicy: "bounded" });
+    }
+  }
   draft.add("requiredFooter", "dialogue.reminders", "当前输出约束与临场提醒", requiredFooter);
+  if (speaker) {
+    // 极小窗口已由角色身份和本轮提醒限定行动人。先让出重复提示，保留玩家原话和角色硬约束。
+    draft.add("requiredFooter", "dialogue.speaker", "本轮双方的说话位置", speaker, 0, { reductionPolicy: "bounded" });
+    draft.reductions.push({ layer: "requiredFooter", full: speaker, compact: "", minimumOnly: true });
+  }
 };

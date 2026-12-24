@@ -152,6 +152,10 @@ function startFakeOpenAi() {
         const sys = String(body.messages?.[0]?.content || '');
         let reply = '好的，书在这里。';
         if (sys.includes('pong')) reply = 'pong';
+        else if (sys.includes('你是人物编辑')) {
+          const samples = JSON.parse(body.messages.at(-1).content);
+          reply = JSON.stringify(samples.map(item => [item.id, '不愿借出珍本，委婉说明自己的选择']));
+        }
         else if (sys.includes('角色卡结构化归类器')) {
           reply = JSON.stringify({
             spec: 'nowadays.stage-card-bundle/v1',
@@ -297,6 +301,16 @@ async function run() {
   await click(`[...document.querySelectorAll('${previewPane} summary')].find(node => node.textContent.includes('开场白'))`);
   assert.match(await ev(`${element(previewPane)}.innerText`), /门锁咔哒一声落定/);
   assert.doesNotMatch(await ev(`${element(previewPane)}.innerText`), /这本书借我看看/);
+
+  await click(button('只提炼人物反应', '.role-card-import-modal'));
+  await until(() => ev("document.querySelector('.role-card-assist-diff')?.textContent.includes('不愿借出珍本')"), 'reaction-preview');
+  await click(`document.querySelectorAll('${previewPane} [aria-label="查看阶段"] button')[0]`);
+  await until(() => ev(`${element(previewPane)}.textContent.includes('这本书借我看看') && ${element(previewPane)}.textContent.includes('不愿借出珍本')`), 'original-and-reaction');
+  await click('document.querySelector(".role-card-assist-diff details summary")');
+  await click(button('不采用这条', '.role-card-assist-diff'));
+  await until(() => ev(`!${element(previewPane)}.textContent.includes('不愿借出珍本') && ${element(previewPane)}.textContent.includes('这本书借我看看')`), 'omit-reaction-not-example');
+  await click(button('撤销 AI 整理', '.role-card-import-modal'));
+  await until(() => ev("!document.querySelector('.role-card-assist-diff') && !document.querySelector('.role-card-import-modal')?.textContent.includes('不愿借出珍本')"), 'reaction-undone');
 
   // 点击 AI 辅助结构化整理 -> 验证整理前后对比与「初见（AI整理）」-> 撤销 AI 整理 -> 再次整理后创建角色
   await click(button('使用 AI 辅助结构化整理', '.role-card-import-modal'));

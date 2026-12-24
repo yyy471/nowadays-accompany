@@ -5,7 +5,10 @@ import { storyFailure } from "../application/story/model-runner.js";
 import type { ServerResponse } from "node:http";
 import type { ApiServices } from "./api-services.js";
 import type { Router } from "./router.js";
-import { readJsonBody } from "./body.js";
+import { readJsonBody, readMultipartForm } from "./body.js";
+import { writingEdit } from "../domain/writing-style.js";
+import { extractionRequest, extractionSettings, readingOptions, writingTrial } from "../domain/writing-workshop.js";
+import { AppError } from "../domain/errors.js";
 import { parseBody } from "./validation.js";
 
 const saveProject = z.object({ revision, draft: storyProject.nullable() }).strict();
@@ -43,11 +46,48 @@ async function eventStream(response: ServerResponse, work: (send: (value: unknow
   return undefined;
 }
 
+function parseOptions(raw?: string): unknown {
+  if (raw && raw.length < 250000) {
+    try { return JSON.parse(raw); } catch { /* 统一报告输入错误 */ }
+  }
+  throw new AppError(400, "STORY_OPTIONS_INVALID", "缺少有效的提取选项。");
+}
 const change = z.object({ revision, edit: storyEdit }).strict();
 const progress = z.object({ revision, mark: bookmark }).strict();
 const remove = z.object({ revision, confirm: z.literal(true) }).strict();
 
 export function registerStoryRoutes(router: Router, { stories }: Pick<ApiServices, "stories">) {
+  router.add("GET", "/v1/writing-styles", () => ({ status: 200, body: stories.writingPool() }));
+  router.add("PUT", "/v1/writing-styles", async ({ request }) => {
+    const edit = parseBody(writingEdit, await readJsonBody(request, 4 * 1024 * 1024));
+    return { status: 200, body: stories.writingPool(edit) };
+  });
+  router.add("POST", "/v1/writing-styles/inspect", async ({ request }) => {
+    const form = await readMultipartForm(request);
+    const options = form.fields.get("options");
+    const input = options ? parseBody(readingOptions.or(extractionSettings), parseOptions(options)) : undefined;
+    return { status: 200, body: stories.inspectWriting(form.files.get("books") ?? [], input) };
+  });
+  router.add("POST", "/v1/writing-styles/extract", async ({ request, response }) => {
+    const form = await readMultipartForm(request);
+    const input = parseBody(extractionRequest, parseOptions(form.fields.get("options")));
+    return eventStream(response, async (send, signal) => {
+      const data = await stories.narrator.extract(form.files.get("books") ?? [], input, signal, step => send({ type: "progress", step }));
+      send({ type: "result", result: { ...data, costs: stories.writingCosts(input.requestId) } });
+    });
+  });
+  router.add("DELETE", "/v1/writing-styles/import/:id", ({ params }) => {
+    stories.discardImport(parseBody(z.uuid(), params.id));
+    return { status: 200, body: { discarded: true } };
+  });
+  router.add("POST", "/v1/writing-styles/trial", async ({ request, response }) => {
+    const input = parseBody(writingTrial, await readJsonBody(request, 1024 * 1024));
+    if (stories.writingCosts(input.requestId).requests) throw new AppError(409, "STORY_TRIAL_USED", "这次试写已经计量，请重新发起。");
+    return eventStream(response, async (send, signal) => {
+      const data = await stories.narrator.tryWriting(input, signal, step => send({ type: "progress", step }));
+      send({ type: "result", result: { ...data, costs: stories.writingCosts(input.requestId) } });
+    });
+  });
   const id = (params: Record<string,string>) => parseBody(storyId, params.id);
   router.add("GET", "/v1/stories", () => ({ status: 200, body: stories.list() }));
   router.add("PUT", "/v1/story-project", async ({ request }) => {

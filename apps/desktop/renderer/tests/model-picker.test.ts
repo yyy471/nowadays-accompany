@@ -138,11 +138,12 @@ test("服务商选项回显官网地址、实际协议与独立的凭据范围",
   const express = defaultModelBaseUrl("google-gemini");
   const global = "https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/publishers/google";
   assert.deepEqual(modelPresets("google-gemini", express), [
-    "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
+    "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
     "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3-flash-preview",
     "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
   ]);
   assert.ok(modelPresets("google-gemini", global)?.includes("gemini-4-neon"));
+  assert.ok(modelPresets("google-gemini", global)?.includes("gemini-helium"));
   assert.equal(modelConnectionFields("google-gemini", global, undefined, "off").vertexSafety, "off");
   assert.equal(modelConnectionFields("google-ai-studio", defaultModelBaseUrl("google-ai-studio"), undefined, "off").vertexSafety, undefined);
   assert.equal(modelPresets("google-gemini", shared + "/publishers/google"), undefined);

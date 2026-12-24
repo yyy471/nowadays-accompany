@@ -481,6 +481,21 @@ const ALL_MEMORY_QUERY_ACTIONS = [
 
 type MemoryQueryAction = (typeof ALL_MEMORY_QUERY_ACTIONS)[number];
 
+// 查询与按 ID 取原文共用一个工具。仅在有检索词时清理其他动作的空占位，非空范围仍按原契约校验。
+function memorySearchArgs(args: Record<string, unknown>) {
+  const { action: _action, ...rest } = args;
+  if (typeof rest.query !== "string" || !rest.query.trim()) return rest;
+  for (const key of ["eventId", "summaryId", "diaryId", "evidenceId", "windowId", "dateFrom", "dateTo"]) {
+    if (rest[key] === "") delete rest[key];
+  }
+  for (const key of ["fromSequence", "toSequence", "fromChar"]) {
+    if (rest[key] === 0) delete rest[key];
+  }
+  // maxChars 仅指原文分页长度，不改变搜索页数、过滤条件或查阅范围。
+  if (Number.isSafeInteger(rest.maxChars)) delete rest.maxChars;
+  return rest;
+}
+
 function memoryQueryTool(
   roleId: string,
   memory: MemoryQueryService,
@@ -536,8 +551,7 @@ function memoryQueryTool(
           );
         }
         if (action === "search") {
-          const { action: _action, ...rest } = args;
-          const parsed = memorySearchRequestSchema.safeParse(rest);
+          const parsed = memorySearchRequestSchema.safeParse(memorySearchArgs(args));
           if (!parsed.success) {
             return failedOutcome(
               "INVALID_TOOL_ARGUMENTS",

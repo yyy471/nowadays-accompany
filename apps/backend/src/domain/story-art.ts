@@ -47,7 +47,8 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
   const entered = turn.cuts?.filter(c => c.place && c.frame <= input.frame).at(-1)?.frame ?? 0;
   const first = portrait || cover ? 0 : Math.max(entered, input.frame >= arrival ? arrival : 0);
   const start = Math.max(first, input.frame - 3);
-  const recent = turn.frames.slice(start, input.frame + 1);
+  const recent = turn.frames.slice(start, input.frame + 1).filter(f => !head.basedOnNovel || f.speaker !== "我");
+  const protagonist = head.basedOnNovel ? world.visual : page.protagonist;
   const earlier = nearby.filter(t => t.sequence < turn.sequence && t.sequence >= head.validFrom && t.place === turn.place)
     .flatMap(t => t.frames).concat(turn.frames.slice(first, start))
     .filter(f => !f.speaker).map(f => f.text).join("\n");
@@ -74,8 +75,8 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
       .filter(part => !/(?:肢|手|臂|腕|指尖|腰|握|持|背包|挎|鞋|裤|裙摆|脚|腿|靴|抬|拎|刀|剑|枪|弓|斧|盾)/u.test(part))
       .join("，").slice(0, 96) : text;
     const pose = shot?.composition || (!cover && !portrait && recent.at(-1)?.text) || "";
-    const look = page.protagonist.match(/【[^】]*(?:外貌|形象|外观)[^】]*】([^【\n]+)/u)?.[1];
-    const main = look ? page.protagonist.split(/[\n，。]/u)[0] + "，" + look : page.protagonist;
+    const look = protagonist.match(/【[^】]*(?:外貌|形象|外观)[^】]*】([^【\n]+)/u)?.[1];
+    const main = look ? protagonist.split(/[\n，。]/u)[0] + "，" + look : protagonist;
     return [
       style,
       portrait ? "单人全身定妆照，从头到脚，双脚入画，背景素净。" :
@@ -102,7 +103,7 @@ export function imageBrief(head: StoryHead, turn: StoryTurn, input: PaintInput, 
         : "构图主体放在中上区域，画面下部留出不抢眼的环境。仅画最后一个分镜的现场，之前几行帮助理解，台词无需画成字。人物无需正面看镜头。",
     !portrait && "时间与场所 " + turn.clock + "，" + turn.place,
     cover && cast.length === 1 && "主角和在场同伴同框，前后错开，面孔、体态、随身物件与身体变化分别对应本人。",
-    !portrait && shot?.hero !== false && "主角的已知形象 " + page.protagonist.slice(0, 600),
+    !portrait && shot?.hero !== false && !head.basedOnNovel && "主角的已知形象 " + protagonist.slice(0, 600),
     "可入镜的角色资料，按构图选取。台词和旁白仅提及的人物不入镜 " + JSON.stringify(people),
     !portrait && earlier && "已有场景旁白仅用于延续物件和外观，禁止再演旧动作 " +
       (earlier.length > 2200 ? earlier.slice(0, 1300) + "…" + earlier.slice(-900) : earlier),

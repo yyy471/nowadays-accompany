@@ -29,6 +29,23 @@ const weakAnchors = new Set(
 );
 const functionHan = /[你我他她它的了着过已未不是能会要再且又并与或和在也由将把为于之这那哪有吗吧呢呀啊么让去来还都一二两三四五六七八九十]/u;
 
+/** 仅供自动召回定位。例如“车票，我们买了吗”还可查“买票”，不拿拼出的词更新事实。 */
+export function recallSearchTerms(query: string, mode: "auto" | "agent" | "manual") {
+  const tokens = memoryQueryTokens(query, mode);
+  if (mode !== "auto" || query.length > 160) return { tokens };
+  const pair = /(\p{Script=Han}{2,})[，。？！,!?]\s*(?:我们|咱们|你们|我|你)?(?:当时|后来|上次|那天)?(?:有没有|有|已经)?(\p{Script=Han})(?:过|了)?(?:吗|没|没有)[？?。!！\s]/u.exec(query + " ");
+  if (!pair || functionHan.test(pair[2]!)) return { tokens };
+  const object = Array.from(wordSegmenter.segment(pair[1]!)).at(-1)?.segment;
+  if (!object || object.length > 4 || queryFillers.has(object) || weakAnchors.has(object) ||
+      (object.length === 1 && functionHan.test(object))) return { tokens };
+  const verb = pair[2]!;
+  const letters = Array.from(object);
+  const roots = letters.filter(ch => !functionHan.test(ch) && ch !== verb);
+  // 摘要还可能写成“车票没买”。否定词所在句附近必须有物件线索，不能只凭一个动词召回别的经历。
+  const nearby = roots.length ? new RegExp("[" + roots.join("") + "][^。！？\\n]{0,24}[不没]" + verb, "u") : undefined;
+  return { tokens: [...new Set([...tokens, verb + object, verb + letters.at(-1)])], nearby, verb };
+}
+
 export function adjacentTopicAnchors(value: string): Set<string> {
   const text = value.normalize("NFKC").toLowerCase();
   const anchors = new Set(memoryQueryTokens(text, "auto").filter(token =>

@@ -8,7 +8,9 @@ import {
   type StageCardItem,
   type StageExampleItem,
 } from "../../domain/stage-card.js";
-import { requestedSections } from "./role-card-dialogue.js";
+import { personaRules, personaSlot, reactionClues, stageVoice } from "./role-persona.js";
+export { personaRules } from "./role-persona.js";
+import { requestedSections, roleCardForDialogue, splitLegacyWriting } from "./role-card-dialogue.js";
 
 export type StageCompileChannel = "scene" | "phone" | "autonomy" | "exchange";
 
@@ -27,6 +29,8 @@ export interface CompileStageCardInput extends StageMacroInput {
   userMessages?: readonly string[] | undefined;
   /** 对话运行时按槽位隔离时钟宏。单独预览仍返回完整渲染结果。 */
   splitClock?: boolean;
+  /** 使用文风池时，卡内只保留当前人物的反应倾向与硬约束。 */
+  personaOnly?: boolean;
 }
 
 interface ActiveRoleCardProjectionInput extends StageMacroInput {
@@ -75,6 +79,8 @@ export function resolveActiveRoleCardProjection(input: ActiveRoleCardProjectionI
 export interface CompiledStageCardResult {
   /** 选择时可就近引用的短边界，未单列边界时用短人物设定。长文本留在完整卡核。 */
   performanceScope?: string;
+  /** 文风生效时，用于让较长的写法示例之后仍能听出当前人物。 */
+  stageVoice?: string;
   /** Block 0（coreStable / BP1）渠道中立卡核 XML，不含示例对话与未来阶段正文。 */
   coreXml: string;
   /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
@@ -224,11 +230,12 @@ function compileActiveStage(
   if (appearance.length > 0) {
     slot(stage.appearance).push(`<appearance>\n${appearance}\n</appearance>`);
   }
-  const behavior = prepareSlotText(stage.behavior, macros);
+  const forPersona = (text?: string) => input.personaOnly ? personaSlot(text) : text;
+  const behavior = prepareSlotText(forPersona(stage.behavior), macros);
   if (behavior.length > 0) {
     slot(stage.behavior).push(`<behavior>\n${behavior}\n</behavior>`);
   }
-  const boundary = prepareSlotText(stage.boundary, macros);
+  const boundary = prepareSlotText(forPersona(stage.boundary), macros);
   if (boundary.length > 0) {
     slot(stage.boundary).push(`<stage_bounds>\n${boundary}\n</stage_bounds>`);
   }
@@ -241,15 +248,22 @@ function compileActiveStage(
     }
   }
 
+  if (input.personaOnly) {
+    const traits = prepareSlotText(reactionClues(stage, input.channel === "phone"), macros);
+    const rules = personaRules(prepareSlotText(stage.style, macros), input.channel === "phone");
+    if (traits.length || rules) {
+      coreBlocks.push(["<character_traits>", traits.length && "本阶段不同处境下的反应线索（非经历，按前提取舍，不规定本轮做法）｜" +
+        traits, rules, "</character_traits>"].filter(Boolean).join("\n"));
+    }
+  }
   const coreXml = [
     `<role_card name="${escapeXmlAttr(charName)}" stage="${escapeXmlAttr(renderPromptMacros(stage.title, macros))}">`,
     ...coreBlocks,
     "</role_card>",
   ].join("\n");
-
   let sceneXml: string | null = null;
   let sceneExamples: CompiledStageCardResult["sceneExamples"];
-  if (input.channel === "scene") {
+  if (input.channel === "scene" && !input.personaOnly) {
     const sceneBlocks: string[] = [];
     const style = prepareSlotText(stage.style, macros);
     if (style.length > 0) {
@@ -334,8 +348,10 @@ function compileActiveStage(
   }
 
   const scope = boundary || profile;
+  const voice = input.personaOnly && input.channel === "scene" ? prepareSlotText(stageVoice(stage), macros) : "";
   return {
     coreXml,
+    ...(voice && { stageVoice: voice }),
     ...(clockBlocks.length && { clockCore: clockBlocks.join("\n") }),
     ...(input.splitClock && sceneXml && (hasPromptClock(stage.style ?? "") || stage.examples.some(ex =>
       (ex.turns?.map(t => t.content) ?? [ex.user, ex.assistant]).some(hasPromptClock))) && { clockScene: true }),
@@ -346,4 +362,23 @@ function compileActiveStage(
     phoneVoiceHint,
     onDemandReference,
   };
+}
+
+/** 供用户确认后试写。只取当前阶段的角色描述，不导出原卡、开场白、示例正文及阶段转换条件。 */
+export function writingPortrait(input: ActiveRoleCardProjectionInput, phone: boolean) {
+  const { activeStage: stage, renderText, voiceHint } = resolveActiveRoleCardProjection(input);
+  const legacy = stage ? null : splitLegacyWriting(roleCardForDialogue(input.definition.text, []));
+  const material = [
+    input.displayName,
+    stage?.title,
+    personaSlot(stage?.boundary),
+    stage && reactionClues(stage, phone),
+    personaRules(stage?.style ?? legacy?.instructions, phone),
+    phone && voiceHint,
+    stage?.profile ?? legacy?.text,
+    personaSlot(stage?.behavior),
+    !phone && stage?.appearance,
+  ].filter((s): s is string => typeof s === "string" && !!s.trim());
+  const text = material.map(s => renderText(stripMarkdownShellLosslessly(s))).join("\n\n");
+  return { text: text.slice(0, 8000), shortened: text.length > 8000 };
 }

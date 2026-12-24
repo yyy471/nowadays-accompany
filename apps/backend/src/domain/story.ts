@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { writingSelection } from "./writing-style.js";
+import { importReference } from "./novel-events.js";
 import { modelIdentity, type ModelChoice } from "./model-directory.js";
 import { visualCatalog, visualEdit, type StoryVisual } from "./visual-library.js";
 import { storedStoryPresets } from "./illustration-style.js";
@@ -25,6 +27,8 @@ export const styleTrial = z.object({
 }).strict().refine(input => input.artStyle.preset !== "custom" || !!input.artStyle.detail, "请先填写自定义画风。");
 export type StyleTrial = z.infer<typeof styleTrial>;
 export const storyOptions = z.object({
+  writing: writingSelection.optional(),
+  checkNovelFacts: z.boolean().optional(),
   writer: model.nullable().default(null),
   director: model.nullable().default(null),
   fallback: z.boolean().default(true),
@@ -122,6 +126,7 @@ export const storyResearch = z.object({
 }).strict();
 export type StoryResearch = z.infer<typeof storyResearch>;
 export const storyProject = z.object({
+  novel: importReference.optional(),
   research: storyResearch.optional(),
   visuals: visualCatalog.optional(),
   idea: z.string().max(32000), options: storyOptions, plan: storyPlan.nullable(),
@@ -179,6 +184,7 @@ export interface ShotDisplay {
   subjects?: string[];
 }
 export interface StoryTurn {
+  advanceMinutes?: number;
   id: string;
   volume: number;
   sequence: number;
@@ -229,7 +235,7 @@ export interface LibraryData {
   searches?: Array<{ resourceId: string; name: string }>;
   models: ModelChoice[];
 }
-export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "proof" | "scene" | "portrait" | "cover";
+export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "proof" | "scene" | "portrait" | "cover" | "style" | "trial" | "extract" | "event" | "fact-check";
 export interface StoryCosts {
   requests: number;
   images: number;
@@ -241,6 +247,7 @@ export interface StoryCosts {
   unknown: number;
 }
 export interface StoryHead {
+  basedOnNovel?: true;
   id: string;
   revision: number;
   page: TitlePage;
@@ -255,6 +262,7 @@ export interface StoryHead {
   visualEpoch?: number;
 }
 export interface StoryDetail extends StoryHead {
+  elapsedMinutes?: number;
   sources?: SourceDocument[];
   progress: Bookmark;
   previousWorld?: StoryWorld;
@@ -286,6 +294,7 @@ export const storyEdit = z.discriminatedUnion("kind", [
 ]);
 export type StoryEdit = z.infer<typeof storyEdit>;
 export const turnInput = z.object({
+  advanceMinutes: z.int().positive().max(5256000).optional(),
   revision, requestId: storyId, kind: z.enum(["continue", "speak", "rewrite"]),
   text: z.string().max(32000).default(""),
   anchor: bookmark.pick({ turnId: true, frame: true, offset: true }).optional(),

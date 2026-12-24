@@ -123,6 +123,7 @@ export function isScenePresetItem(kind: DialoguePresetItemKind): boolean {
 }
 
 export interface RolePresetDraft {
+  writing?: RoleDialoguePresetView['writing'];
   replyPacing?: ReplyPacing;
   sampling?: DialogueSampling;
   guardrailRules?: GuardrailRules;
@@ -153,6 +154,7 @@ export function cloneBuiltinGroups(groups: RoleBuiltinGroupsConfig): RoleBuiltin
 
 export function createRolePresetDraft(saved: RoleDialoguePresetView): RolePresetDraft {
   return {
+    ...(saved.writing && { writing: saved.writing }),
     replyPacing: saved.replyPacing ?? "auto",
     sampling: saved.sampling,
     guardrailRules: saved.guardrailRules,
@@ -173,6 +175,7 @@ export function createRolePresetDraft(saved: RoleDialoguePresetView): RolePreset
 export function countRolePresetChanges(saved: RoleDialoguePresetView | null, draft: RolePresetDraft | null): number {
   if (!saved || !draft) return 0;
   let changes = Number(draft.applyTemplateDefaults === true);
+  if (JSON.stringify(saved.writing) !== JSON.stringify(draft.writing)) changes += 1;
   if ((saved.replyPacing ?? "auto") !== (draft.replyPacing ?? "auto")) changes += 1;
   if (JSON.stringify(saved.sampling) !== JSON.stringify(draft.sampling)) changes += 1;
   if (JSON.stringify(saved.guardrailRules ?? DEFAULT_GUARDRAIL_RULES) !== JSON.stringify(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)) changes += 1;
@@ -219,6 +222,7 @@ export function buildSaveRolePresetPayload(
     expectedVersion: saved.version,
   };
   if (draft.applyTemplateDefaults) payload.applyTemplateDefaults = true;
+  if (JSON.stringify(saved.writing) !== JSON.stringify(draft.writing)) payload.writing = draft.writing ?? null;
   if ((saved.replyPacing ?? "auto") !== (draft.replyPacing ?? "auto")) payload.replyPacing = draft.replyPacing ?? "auto";
   if ((draft.applyTemplateDefaults && draft.samplingEdited) || JSON.stringify(saved.sampling) !== JSON.stringify(draft.sampling)) {
     payload.sampling = draft.sampling ?? null;

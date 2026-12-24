@@ -35,6 +35,7 @@ export type StageNarrationPov = 'auto' | 'first_person' | 'third_person';
 export type { StageTransitionRule };
 
 export interface StageExampleItem {
+  reaction?: string;
   turns?: Array<{ speaker: 'user' | 'assistant'; content: string }>;
   title?: string;
   category?: string;

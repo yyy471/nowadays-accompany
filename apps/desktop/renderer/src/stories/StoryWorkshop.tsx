@@ -224,7 +224,7 @@ export function StoryWorkshop({ header, draft, patch, models, searches, pending,
     </Modal>
     <Modal open={!!panel} onClose={() => show(undefined)} title={panel === 'settings' ? '创作设置' : '编辑故事构想'}>
       {panel === 'settings' ? <div className="ui-modal-content story-stack">
-        <StorySettings expanded models={models} options={draft.options} change={options => patch({ options })} />
+        <StorySettings expanded imported={!!draft.novel} models={models} options={draft.options} change={options => patch({ options })} />
       </div> : panel === 'edit' ? <>
         <div className="ui-modal-content story-stack story-idea-editor">
           {sections.map((section, i) => <div className="story-idea-section" key={i}>

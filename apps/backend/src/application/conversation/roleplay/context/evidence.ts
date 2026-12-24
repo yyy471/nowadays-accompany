@@ -18,6 +18,17 @@ export const experience: ContextProvider = ({ input }, draft) => {
       });
     return;
   }
+  const rows = input.speakerEvidence;
+  if (rows?.length) {
+    // 只标注预算选中且已可见的消息，不能用摘录把被裁掉的历史、旧阶段或私下内容带回来。
+    const render = (covered: (key: string) => boolean) => {
+      const visible = rows.filter(r => covered(messageSource(r.id)));
+      return visible.length ? "【原话出处】只供查对。问过或获准不代表做过，以后续行动和更正为准。" +
+        JSON.stringify(visible.map(r => [r.who, r.quotes])) : "";
+    };
+    draft.add("optional", "history.speakers", "已入选的用户原话与短信问句", render(() => true), 9,
+      { renderEvidence: render, evidenceIds: rows.map(r => messageSource(r.id)) });
+  }
   const state = input.facts;
   const facts = state && renderDialogueFacts(state);
   if (facts && state) {
@@ -125,13 +136,14 @@ export function addInteractionHints(
   }
 }
 
-export const recall: ContextProvider = ({ input }, draft) => {
+export const recall: ContextProvider = ({ input, policy }, draft) => {
   addInteractionHints(input, draft);
   if (input.memoryFacts?.length) {
     draft.add("optional", "memory.current", "消歧后的当前事实和计划", ["【当前记忆】计划只代表意向。", ...input.memoryFacts]);
   }
   if (input.recallBriefs.length) {
-    draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）：", 0, { recallPart: "heading" });
+    const hint = policy.directCharacterReply && policy.resolvedPreset?.writing ? "相似的往事先分清是不是同一次，眼前无关就不提。" : "";
+    draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）。" + hint, 0, { recallPart: "heading" });
     for (const [index, brief] of input.recallBriefs.entries()) {
       const diary = brief.type === "diary";
       const title = diary && brief.snippet.startsWith(brief.title) ? "个人日记" : brief.title;

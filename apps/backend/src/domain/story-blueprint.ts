@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { writingGuide } from "./writing-style.js";
 import { findCitation } from "./story-research.js";
 import { AppError } from "./errors.js";
 import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryProject } from "./story.js";
@@ -151,6 +152,7 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
   ].join("\n");
   const page = { ...titlePage.parse(seed), volume: seed.volume, outline: seed.outline };
   return { system, user: JSON.stringify({ 已确认构想: draft.idea, 已发生的永久变化: seed.initialFacts, 作品: page, 人物: people, 世界书: lore,
+    文风: writingGuide(draft.options.writing, "story", draft.idea + seed.outline),
     创作约定: draft.options.style || (!draft.plan ? seed.suggestedStyle : undefined) }) };
 }
 

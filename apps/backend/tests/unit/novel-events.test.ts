@@ -1,0 +1,287 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { checkVisible, prepareScene } from "../../src/application/story/event-scene.js";
+import { firstEdition } from "../../src/domain/story-state.js";
+import { parsePatch } from "../../src/domain/story-writing.js";
+import { demoProject } from "../fixtures/story-fixture.js";
+import {
+  decideEvents, evidenceAt, explicitMinutes, finishTimeline, hiddenTerms, initialTimeline, originalEvent, reviewEvents, timeLabel,
+  type EventScene, type Original, type Ruling, type Timeline,
+} from "../../src/domain/novel-events.js";
+
+const scene: EventScene = { action: "翻开记录", place: "南码头站台", people: ["阿梨"], history: "", situation: "南码头站台有守夜人", background: "natural" };
+function event(id: string, minute: number | null, requires: string[] = []) {
+  return originalEvent.parse({ id, minute, requires, chapter: 3, kind: "event", place: "山顶灯塔", condition: "点火器就绪",
+    intervention: "火星落到引线上", outcome: "纸鸢起飞", witnesses: ["阿梨", "行人"], guard: ["白纸鸢", "真名"],
+    clues: [{ kind: "site", source: "南码头站台", text: "白纸鸢迎风升起。", cues: ["抬头"] },
+      { kind: "witness", source: "阿梨", text: "有人放飞纸鸢。", delay: 3 },
+      { kind: "witness", source: "不在场者", text: "不可能的证词" }] });
+}
+const book: Original = { startMinute: 240, entry: { from: 1, start: 2, through: 4, role: "行人", identity: "visitor", background: "" },
+  events: [event("a", 10), event("b", null, ["a"]), event("c", 240, ["b"])] };
+const rule = (id: string, decision: Ruling["decision"], via: number | null = null): Ruling =>
+  ({ id, decision, via, present: ["阿梨", "无关路人", "行人"] });
+function apply(data: Original, state: Timeline, move: EventScene, rules: Ruling[]) {
+  return decideEvents(data, reviewEvents(data, state, move), move, rules);
+}
+test("报时只接受真实推进，不把预约、假设、否定或私聊中的台词当跳时", () => {
+  for (const text of ["“我睡三小时”", "我打算等待两天", "如果等到八点整会如何", "我不等三分钟", "我问他：能不能等到早上八点？"]) {
+    assert.equal(explicitMinutes(text, 240, 0), null, text);
+  }
+  assert.equal(explicitMinutes("躲在没有窗的值班室，按计划一直睡到北都时间八点十分。", 240, 0), 250);
+  assert.equal(explicitMinutes("快进到明天下午一点半", 1260, 0), 990);
+  assert.equal(explicitMinutes("等到凌晨一点", 1430, 0), 70);
+  assert.equal(explicitMinutes("再等半小时", null, 60), 30);
+  assert.equal(explicitMinutes("我等了两个钟头，然后出门", null, 0), 120);
+  assert.equal(explicitMinutes("休息了一个半小时", null, 0), 90);
+  assert.equal(explicitMinutes("等半个时辰", null, 0), 60);
+  assert.equal(explicitMinutes("一直等到八点整", null, 0), null);
+});
+
+test("开头无钟点时以明确报时对齐，7:59 不提前，跨过 8:00 才能揭示", () => {
+  const item = { ...event("change", null), condition: "群岛时间八点整，岛上鸣笛。", cues: ["八点"] };
+  const source = { ...book, startMinute: null, events: [item] };
+  const tell = (action: string, t: Timeline) => apply(source, t, { ...scene, action }, [rule(item.id, "learn", 0)]);
+  const first = tell("群岛时间清晨五点三十五分，我抬头。", initialTimeline());
+  assert.equal(first.timeline.origin, 335);
+  assert.equal(first.limit, 145);
+  const before = tell("我等到七点五十九分。", first.timeline);
+  assert.equal(timeLabel(before), "7时59分");
+  assert.deepEqual(before.timeline.resolved, {});
+  const onTime = tell("我等到八点整。", before.timeline);
+  assert.equal(onTime.timeline.elapsed, 145);
+  assert.deepEqual(onTime.disclosures.map(d => d.by), [["阿梨"]]);
+  assert.deepEqual(onTime.forbidden, ["真名"]);
+  assert.deepEqual(tell("再等一分钟。", onTime.timeline).disclosures, []);
+});
+
+test("睡过多个节点，必要前提按因果结算。追问只能通过合格渠道，不会重演现场", () => {
+  const before = initialTimeline();
+  const move = { ...scene, jump: 250 };
+  const late = apply(book, before, move, [rule("b", "occur")]);
+  assert.deepEqual(before, initialTimeline());
+  assert.deepEqual(Object.values(late.timeline.resolved).map(x => x.at), [10, 240, 240]);
+  assert.equal(late.timeline.resolved.b!.approximate, true);
+  assert.deepEqual(late.timeline.resolved.c!.witnesses, ["阿梨"]);
+  assert.equal(late.disclosures.length, 0);
+  const missed = apply(book, late.timeline, scene, [rule("c", "learn", 0), rule("b", "learn", 2)]);
+  assert.deepEqual(missed.disclosures, []);
+  const witnessed = apply(book, missed.timeline, scene, [rule("c", "recount", 0)]);
+  assert.equal(witnessed.disclosures[0]?.from, "事后查证");
+  assert.equal(witnessed.disclosures[0]?.text, "白纸鸢迎风升起。");
+  assert.equal(apply(book, witnessed.timeline, scene, [rule("c", "recount", 0)]).disclosures.length, 0);
+  assert.equal(apply(book, late.timeline, { ...scene, action: "翻开记录", situation: "", place: "另一个港口" },
+    [rule("c", "recount", 0)]).disclosures.length, 0);
+});
+
+test("跨过大量定时变化时，较早的独立警报和未满足条件都要核对；无关章节不因先后被结算", () => {
+  const data = { ...book, events: [event("early", null), event("pending", null),
+    { ...event("elsewhere", null), chapter: 2 }, ...Array.from({ length: 14 }, (_, n) => event("time" + n, n + 1))] };
+  const move = { ...scene, jump: 100 };
+  const review = reviewEvents(data, initialTimeline(), move);
+  assert.deepEqual([...review.crossed.keys()], ["early", "pending"]);
+  assert.equal(review.candidates.length, 16);
+  assert.deepEqual(review.candidates.slice(0, 3).map(t => t.id), ["early", "pending", "time0"]);
+  const result = decideEvents(data, review, move, [rule("early", "occur"), rule("pending", "wait")]);
+  assert.equal(Object.keys(result.timeline.resolved).length, 15);
+  assert.equal(result.timeline.resolved.early!.approximate, true);
+  assert.equal(result.timeline.resolved.early!.at, 1);
+  assert.equal(result.timeline.resolved.pending, undefined);
+  assert.equal(result.timeline.resolved.elsewhere, undefined);
+  assert.deepEqual(result.disclosures, []);
+});
+
+test("主动破坏前提不会拉回原作，干预窗口拦在第一处；暂停世界保持余量", () => {
+  const averted = apply(book, initialTimeline(), { ...scene, jump: 250 }, [rule("a", "avert"), rule("c", "occur")]);
+  assert.deepEqual(Object.values(averted.timeline.resolved).map(x => x.status), ["averted", "averted", "averted"]);
+  const choice = apply(book, initialTimeline(), { ...scene, jump: 300 }, [rule("a", "choice")]);
+  assert.equal(choice.timeline.blocked, "a");
+  assert.equal(choice.timeline.elapsed, 10);
+  assert.equal(choice.jump, 10);
+  assert.deepEqual(choice.timeline.resolved, {});
+  const paused = apply(book, initialTimeline(), { ...scene, jump: 400, background: "pause" }, []);
+  assert.deepEqual(paused.timeline.resolved, {});
+  const resumed = apply(book, paused.timeline, scene, []);
+  assert.equal(resumed.limit, 10);
+  assert.throws(() => finishTimeline(resumed, 11, scene), { code: "STORY_TIME_OVERRUN" });
+  assert.equal(resumed.timeline.elapsed, 400);
+});
+
+test("接通、玩家主动汇报、下达命令分步结算，跳时和没有原话依据的判断不能越过选择", () => {
+  const data = { ...book, events: [event("connected", 0),
+    { ...event("report", 1, ["connected"]), playerAction: "汇报现场情况" }, event("order", 2, ["report"])] };
+  const advance = (action: string, quote?: string) => apply(data, initialTimeline(), { ...scene, jump: 10, action }, [
+    rule("connected", "occur"), { ...rule("report", "occur"), ...(quote && { actionQuote: quote }) }, rule("order", "occur"),
+  ]).timeline.resolved;
+  assert.deepEqual(Object.keys(advance("等十分钟")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("我只问对方听得清吗", "我汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("我没有汇报现场情况，只是等着。", "汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("我暂时不汇报现场情况。", "我暂时不汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("如果我汇报现场情况，会怎么样？", "我汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("我没有离开，我汇报没有援军。", "我汇报没有援军")), ["connected", "report", "order"]);
+  assert.deepEqual(Object.keys(advance("我汇报现场情况。", "我汇报现场情况")), ["connected", "report", "order"]);
+});
+
+test("传闻有延迟，迟来的目击者不能凭猜测改写已结算的事实", () => {
+  const report = apply(book, initialTimeline(), { ...scene, jump: 10 }, [rule("a", "learn", 1)]);
+  assert.deepEqual(report.disclosures, []);
+  const future = apply(book, report.timeline, { ...scene, jump: 3 }, [rule("a", "learn", 1)]);
+  assert.equal(future.disclosures.length, 1);
+  const changed = apply(book, future.timeline, scene, [rule("a", "avert")]);
+  assert.equal(changed.timeline.resolved.a?.status, "settled");
+});
+
+test("事后返回可以看到痕迹；按描述找到认识的目击者后可追问，假设和错认不能取得证言", () => {
+  const item = event("a", 10);
+  item.clues.push({ kind: "trace", source: "南码头", text: "栏杆上还缠着半根线。", cues: [], delay: 0 });
+  const source = { ...book, events: [item] };
+  const late = apply(source, initialTimeline(), { ...scene, jump: 75 }, [rule("a", "occur")]);
+  const inquire = (action: string, via: number) => apply(source, late.timeline, { ...scene,
+    known: ["阿梨", "小孟"], people: [], action }, [rule("a", "recount", via)]).disclosures;
+  assert.equal(inquire("我回到码头看现场", 3)[0]?.text, "栏杆上还缠着半根线。");
+  assert.equal(inquire("找到当时在码头目击的人后，我问：“你亲眼看见什么？”", 1)[0]?.from, "阿梨");
+  assert.equal(inquire("我找到阿梨问她刚才看见什么。", 1).length, 1);
+  for (const move of ["我问旁边无关的人。", "如果找到当时的目击者，我想问。", "没找到阿梨，只好问别人。", "我找到小孟问他目击过什么。"]) {
+    assert.deepEqual(inquire(move, 1), [], move);
+  }
+});
+
+test("只能亲身接收的提示由角色身份限定，核对者误报可见时仍不透露", () => {
+  const item = event("a", 10);
+  item.clues[0]!.privateTo = "阿梨";
+  const source = { ...book, events: [item] };
+  const hear = (role: string) => apply({ ...source, entry: { ...book.entry, role } },
+    initialTimeline(), { ...scene, jump: 10 }, [rule("a", "occur", 0)]);
+  assert.deepEqual(hear("行人").disclosures, []);
+  assert.ok(hear("行人").forbidden.includes("白纸鸢"));
+  assert.deepEqual(hear("阿梨").disclosures.map(d => d.by), [[]]);
+});
+
+test("亲口报出的名字可见，未报出的身份仍不可见", () => {
+  const intro = { ...event("a", null), outcome: "来客自称车站老李。", guard: ["车站老李", "隐藏身份"] };
+  intro.clues[0]!.text = "来客报出姓名。";
+  assert.match(evidenceAt(intro, 0), /车站老李/);
+  assert.doesNotMatch(evidenceAt(intro, 0), /隐藏身份/);
+  assert.doesNotMatch(evidenceAt(intro, 1), /车站老李/);
+});
+
+test("点名下令只放行该称呼，不用心声、条件句或假托目击者解锁身份", async () => {
+  const item = { ...event("a", 10), guard: ["阿梨", "真正身份", "雾港暗号"] };
+  const { plan, options } = demoProject();
+  const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
+  manuscript.continuity.timeline = initialTimeline();
+  const prepare = (action: string) => prepareScene({ ...book, events: [item] }, manuscript, [], action, undefined,
+    async () => '{"decisions":[{"id":"a","decision":"wait"}]}');
+  const check = (p: Awaited<ReturnType<typeof prepare>>, text: string) => checkVisible(p, [{ speaker: "", text }], parsePatch('{"beat":"站台"}'));
+  const order = await prepare("我不盘问旁人，只让阿梨检查伤员。");
+  check(order, "阿梨开始检查。");
+  assert.throws(() => check(order, "阿梨说出真正身份。"), { code: "STORY_EVENT_SPOILER" });
+  for (const action of ["我在心里想让阿梨检查伤员。", "如果我让阿梨检查伤员呢？", "我不让阿梨检查伤员。", "我默念“阿梨”。"]) {
+    const scene = await prepare(action);
+    assert.throws(() => check(scene, "阿梨开始检查。"), { code: "STORY_EVENT_SPOILER" }, action);
+  }
+  const code = await prepare("我让雾港暗号检查伤员。");
+  assert.throws(() => check(code, "雾港暗号"), { code: "STORY_EVENT_SPOILER" });
+});
+
+test("隔日查证按获知顺序回忆，保留原始钟点，未见证据不入场", async () => {
+  const { plan, options } = demoProject();
+  const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
+  const state = apply(book, initialTimeline(), { ...scene, jump: 250 }, [rule("b", "occur"), rule("c", "learn", 0)]).timeline;
+  manuscript.continuity.timeline = apply(book, state, { ...scene, jump: 1440 }, [rule("a", "recount", 0)]).timeline;
+  const prepared = await prepareScene(book, manuscript, [], "看看地面", undefined, async () => '{"decisions":[]}');
+  const recalled = prepared.guide.先前所得;
+  assert.deepEqual(recalled.map(c => [c.获知时距开局分钟, c.现象发生钟点]), [[250, "8时00分"], [1690, "4时10分"]]);
+  assert.deepEqual(recalled.map(c => c.距今已过整天), [1, 1]);
+  assert.equal(prepared.guide.重逢, undefined);
+  const later = await prepareScene(book, manuscript, [], "两周后再来", 20160, async () => '{"decisions":[]}');
+  assert.deepEqual(later.guide.先前所得.map(c => c.距今已过整天), [15, 15]);
+  assert.ok(later.guide.重逢);
+  manuscript.head.options.background = "pause";
+  const paused = await prepareScene(book, manuscript, [], "两周后再来", 20160, async () => '{"decisions":[]}');
+  assert.equal(paused.guide.重逢, undefined);
+  assert.doesNotMatch(JSON.stringify(recalled), /不可能的证词|真名/);
+});
+
+test("证据可通过等义复合词表达，另一条线索和玩家独白没有解锁权限", () => {
+  const item = { ...event("a", null), guard: ["南港灯塔", "灯塔密令", "暗语"] };
+  item.clues[0]!.text = "灯塔位于南港。";
+  item.clues[1]!.text = "我在楼下找到灯塔密令。";
+  const result = apply({ ...book, events: [item] }, initialTimeline(),
+    { ...scene, history: "我｜我在心里默念暗语", publicHistory: "" },
+    [{ ...rule("a", "learn", 0), aliases: ["南港灯塔", "灯塔密令", "暗语"] }]);
+  assert.deepEqual(result.forbidden, ["灯塔密令", "暗语"]);
+  assert.equal(result.disclosures.length, 1);
+});
+
+test("现场已明确地点时允许合称，缺席、传闻、私人信息和未取得的第二条证据仍受保护", () => {
+  const item = { ...event("a", null), guard: ["塔顶设备室", "设备室密钥"] };
+  const source = { ...book, events: [item] };
+  const site = item.clues[0]!;
+  site.source = "枢纽塔顶设备室";
+  site.text = "设备室在塔顶；室内情形须进门才能看到。";
+  item.clues[1]!.text = "盒子里放着设备室密钥。";
+  const state = initialTimeline();
+  assert.deepEqual(hiddenTerms(source, state, "塔顶有一扇窗"), item.guard);
+  const learned = apply(source, state, scene, [rule("a", "learn", 0)]);
+  assert.deepEqual(learned.forbidden, ["设备室密钥"]);
+  const saved = structuredClone(learned.timeline);
+  assert.deepEqual(hiddenTerms(source, saved, ""), ["设备室密钥"]);
+  site.text = "设备室位于塔顶。";
+  assert.deepEqual(hiddenTerms(source, saved, ""), ["设备室密钥"]);
+  for (const change of [
+    { text: "设备室在塔顶吗？" }, { text: "设备室不在塔顶。" }, { text: "有人说设备室在塔顶。" },
+    { kind: "witness" as const }, { privateTo: "阿梨" }, { source: "仓库" },
+  ]) {
+    const copy = structuredClone(source);
+    Object.assign(copy.events[0]!.clues[0]!, change);
+    assert.deepEqual(hiddenTerms(copy, saved, ""), item.guard);
+  }
+});
+
+test("隔月再查持有物可按分开的动词与对象找回未读线索，命中本身不算已读", () => {
+  const item = originalEvent.parse({
+    ...event("journal", null), kind: "secret", guard: ["红月"],
+    clues: [
+      { kind: "site", source: "随身物品", text: "已经收好旧册子。", cues: ["收起旧册"] },
+      { kind: "trace", source: "旧册子", text: "最后一行写着红月。", cues: ["辨认末页"] },
+    ],
+  });
+  const data = { ...book, events: [item] };
+  const first = apply(data, initialTimeline(), { ...scene, action: "我收起旧册" }, [rule(item.id, "learn", 0)]);
+  const inspect = { ...scene, action: "我翻到末页，仔细辨认角落的字迹。", jump: 30 * 1440 };
+  for (const action of ["只看末页", "辨认路牌", "我翻到末页。出门辨认路牌。"]) {
+    assert.deepEqual(reviewEvents(data, first.timeline, { ...inspect, action }).candidates, []);
+  }
+  const review = reviewEvents(data, first.timeline, inspect);
+  assert.deepEqual(review.candidates.map(row => row.id), [item.id]);
+  const denied = apply(data, first.timeline, inspect, [rule(item.id, "deny")]);
+  assert.deepEqual(denied.disclosures, []);
+  assert.deepEqual(denied.forbidden, ["红月"]);
+  const found = apply(data, first.timeline, inspect, [rule(item.id, "learn", 1)]);
+  assert.deepEqual(found.disclosures.map(row => row.via), [1]);
+  assert.deepEqual(found.forbidden, []);
+  assert.deepEqual(reviewEvents(data, found.timeline, inspect).candidates, []);
+});
+
+test("多地点事件能在本地追查，不允许拿另一地点的证言充数", () => {
+  const item = event("a", 10);
+  item.clues[0]!.source = "海上船只；南码头站台瞭望台";
+  const data = { ...book, events: [item] };
+  const late = apply(data, initialTimeline(), { ...scene, jump: 60 }, [rule("a", "occur")]);
+  const consult = { ...scene, action: "找当时在岗的同事核对" };
+  assert.equal(apply(data, late.timeline, consult, [rule("a", "recount", 0)]).disclosures.length, 1);
+  assert.equal(apply(data, late.timeline, { ...consult, place: "书房", situation: "" }, [rule("a", "recount", 0)]).disclosures.length, 0);
+});
+
+test("一次行动的公开观察和本人提示分别记录，重复或无资格的渠道不追加", () => {
+  const item = event("a", 10);
+  item.clues.push({ source: "行人本人的意识视野", text: "只有你收到提示。", kind: "site", delay: 0, cues: [] });
+  const result = apply({ ...book, events: [item] }, initialTimeline(), { ...scene, jump: 10 },
+    [{ ...rule("a", "occur", 0), also: [3, 0, 1, 2, 8].map(via => ({ via, present: ["阿梨"] })) }]);
+  assert.deepEqual(result.disclosures.map(c => [c.via, c.by]), [[0, ["阿梨"]], [3, []]]);
+  assert.equal(result.timeline.resolved.a!.learned.length, 2);
+  const late = apply({ ...book, events: [item] }, initialTimeline(), { ...scene, jump: 12 }, [rule("a", "occur")]);
+  const record = { ...scene, situation: "行人本人的意识视野", action: "翻看当时记录" };
+  assert.equal(apply({ ...book, events: [item] }, late.timeline, record, [rule("a", "recount", 3)]).disclosures.length, 0);
+});

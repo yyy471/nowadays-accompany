@@ -1,3 +1,4 @@
+import { containsReportedSpeech } from "../../../domain/message-segments.js";
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { memoryQueryTokens } from "../../../domain/memory-query-tokens.js";
 import { mentionsAgreement, possibleRevision } from "../dialogue-continuity.js";
@@ -102,6 +103,40 @@ export function dialogueContinuity(
     exchanges: exchanges.sort((a, b) => a[0] - b[0]),
     lastSpeaker: last.sender, checkingProgress: checking, changedChannel,
   };
+}
+
+/** 追问时定位用户本人写过的原话。只辨来源，不从动作或答复推断是否履行。 */
+export function userReplyEvidence(recent: readonly Message[], pending: readonly ClaimedMessage[]) {
+  if (!adjacentInput(recent, pending)) return [];
+  const query = pending.map(m => m.content).join("\n").slice(-500);
+  const recall = /谁(?:先|刚才|当时)?(?:说|提|答应|决定|拿|收)|记得|记错|记岔|说过|上回|上次|之前|当时|那天|先前|过吗|有[^，。？！\n]{1,12}吗|了没(?:有)?[，。？]|到底.{0,12}(?:没|过)/u.test(query);
+  if (!recall && !/[?？]/u.test(query)) return [];
+  const keys = new Set(memoryQueryTokens(query, "auto").filter(t => t.length >= 2));
+  const terms = new Set(query.replace(/[^\p{Script=Han}]|[我你他她的了还也有是在和那这一吗不就来去过说没什么个想]/gu, ""));
+  const rows = [];
+  const last = recent.at(-1)!;
+  // 不跨窗口和断口追溯，避免漏掉更正。不拿角色的表演、自主消息和助手回复推断用户做了什么。
+  for (let i = recent.length - 1; i >= Math.max(0, recent.length - 32); i--) {
+    const m = recent[i]!;
+    if (m.windowId !== last.windowId || m.sequence !== last.sequence - (recent.length - 1 - i) || !eligible(m)) break;
+    if (m.sender !== "user" || containsReportedSpeech(m.content)) continue;
+    const phone = m.channel === "phone";
+    const text = m.content.trim();
+    if (phone) {
+      if (!/(?:我可以|我能不能|能否|可不可以|行不行|可以吗)[^。！？!?]*[?？]$/u.test(text) || /[“”「」『』‘’"*]/u.test(text)) continue;
+    } else if (!recall || !text.includes("*") ||
+        /转述|转发|模仿|复述|朗读|照着念|原话|[说道问喊念写][：:]|(?:他|她|别人|有人|对方)(?:又|在|刚才|小声|突然)?(?:说|问|喊|叫|念|写)/u.test(text)) continue;
+    const parts = phone ? [text] : text.split(/\s*\*[^*]+\*\s*/u).filter(Boolean);
+    if (!parts.length || (!phone && !parts.every(p => /^“[^“”「」『』‘’"\n]+”$/u.test(p)))) continue;
+    const quotes = parts.join("");
+    if (quotes.length > 144) continue;
+    const hit = memoryQueryTokens(quotes, "auto").some(k => keys.has(k));
+    // 换说法追问拒绝时，散字只作定位。不能据此认定是同一件事。
+    if (!hit && (phone || !possibleRevision(quotes) || [...new Set(quotes)].filter(ch => terms.has(ch)).length < 2)) continue;
+    rows.push({ id: m.messageId, who: phone ? "用户当时的短信问句" : "用户现场输入", quotes });
+    if (rows.length === 2) break;
+  }
+  return rows.reverse();
 }
 
 /** 自动换卡只引用本窗仍可见、被复核选中的现场来句。绝不从旧设定或复核理由推演经过。 */

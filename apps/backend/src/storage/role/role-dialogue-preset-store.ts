@@ -32,6 +32,7 @@ import { SceneFieldStore } from "../conversation/scene-field-store.js";
 
 export interface SaveRoleDialoguePresetInput {
   presetId?: string | undefined;
+  writing?: RoleDialoguePresetConfig["writing"] | null;
   /** 内部兼容参数：直接提供已加载的模板快照（用于无 appDb 上下文的旧窗口接口映射）。 */
   presetSnapshotOverride?: ImportedDialoguePreset | null | undefined;
   applyTemplateDefaults?: boolean | undefined;
@@ -457,6 +458,7 @@ export class RoleDialoguePresetStore {
           ? 2
           : 1;
       const saved: RoleDialoguePresetConfig = {
+        writing: input.writing === undefined ? current.writing : input.writing ?? undefined,
         presetId: nextPresetId,
         presetName: nextPresetName,
         sourceKind: nextSourceKind,

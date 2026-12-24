@@ -1,9 +1,21 @@
 import { prepareFirstPlan } from "./story.js";
+import type { Timeline } from "./novel-events.js";
 import { defaultStoryPreset } from "./illustration-style.js";
 import type { Bookmark, StoryHead, StoryPlan, StoryOptions, Supplement, StoryTurn, StoryVolume } from "./story.js";
 
+/** 只存当时的原文和时间，既不猜测同意，也不把角色的转述或摘要变成玩家指令。 */
+export interface StoryTrack {
+  seq: number;
+  at?: number;
+  action: string;
+}
+
 /** 仅后端使用。公开接口必须显式挑出 head 和 progress。 */
 export interface Continuity {
+  timeline?: Timeline;
+  tracks?: StoryTrack[];
+  partyAt?: Omit<StoryTrack, "action"> | undefined;
+  memoryAt?: Omit<StoryTrack, "action"> | undefined;
   backstage: string;
   memory: string;
   dwell: number;

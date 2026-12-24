@@ -176,8 +176,8 @@ export class InlinePerformanceTagParser {
       } else if (key === "outfit") {
         outfit = value;
       } else if (this.options.scenePlaces) {
-        if (key === "place" && value.length <= 200) location = value;
-        if (key === "area" && value.length <= 160) subLocation = value;
+        if (key === "place" && value.length <= 200 && value !== "标准地点名") location = value;
+        if (key === "area" && value.length <= 160 && value !== "细部") subLocation = value;
         if (key === "category") category = sceneBackgroundCategorySchema.safeParse(value).data;
       }
     }

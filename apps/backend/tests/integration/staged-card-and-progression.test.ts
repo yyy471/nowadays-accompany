@@ -1046,6 +1046,10 @@ test("DL-236 正式现场入口：漏提名、同目标规则、假设与转述�
 
     assert.equal((await postScene("廊下的雨声轻了一点。")).status, 201);
     assert.equal(verifierMaterials.length, 0, "无关来句不必发起补判");
+    assert.match(sceneRequests.at(-1)!, /文风只决定表达/);
+    assert.doesNotMatch(sceneRequests.at(-1)!, /屋里冷吗|外面又下雨了|scene_examples/);
+    // 同一张卡切回原卡写法后，仍需验证原示例顺序与流转逻辑。
+    app.services.roles.saveRoleDialoguePreset(roleId, { writing: null });
 
     const hypotheticalSubmission = randomUUID();
     const hypothetical = "假如我当面交出纸质信封，可以在这里等一会儿吗？";

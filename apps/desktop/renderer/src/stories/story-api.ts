@@ -20,10 +20,11 @@ export const studioImage = (key: string) => studio + '/images/' + encodeURICompo
 const path = (id: string) => root + '/' + encodeURIComponent(id);
 export const artPath = (id: string, key: string) => path(id) + '/images/' + encodeURIComponent(key);
 
-async function stream<T>(address: string, body: unknown, signal: AbortSignal, receive: (event: T) => void) {
+export async function stream<T>(address: string, body: unknown, signal: AbortSignal, receive: (event: T) => void) {
+  const multipart = body instanceof FormData;
   const res = await desktopFetch(address, {
-    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
-    signal, body: JSON.stringify(body),
+    method: 'POST', headers: { ...(!multipart && { 'content-type': 'application/json' }), accept: 'application/x-ndjson' },
+    signal, body: multipart ? body : JSON.stringify(body),
   });
   if (!res.ok) throw await readError(res);
   if (!res.body) throw new Error('未能接收故事，请检查本地连接。');

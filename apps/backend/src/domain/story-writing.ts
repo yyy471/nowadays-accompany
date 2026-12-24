@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { writingGuide } from "./writing-style.js";
 import { AppError } from "./errors.js";
 import { article, consequence, frame, revisedArticle, storyPlan, type StoryFrame, type StoryOptions, type StoryProject } from "./story.js";
 
@@ -21,7 +22,7 @@ export function narrativeStyle(opts: StoryOptions): string {
   ].join("\n");
 }
 
-export const partyGuidance = "party 只记队伍归属、持有物和资源余额。暂离、返回和位置写入 present 与人物 condition，不写进 party。以片段结束时的在场名单为准。若原 party 夹带过时行踪，移除旧行踪，保留归属与未变资源，给出完整新值。";
+export const partyGuidance = "party 只记队伍归属、持有物和资源余额。暂离、返回和位置写入 present 与人物 condition，不写进 party。以片段结束时的在场名单为准。若原 party 夹带过时行踪，移除旧行踪，保留归属与未变资源，给出完整新值。收支区分经手人和用途，金额不明就留空。party 和 memory 里用可回溯的时间或事件，避免写成“昨日”“四天前”。";
 
 export function planPrompt(draft: StoryProject, instruction: string) {
   const system = [
@@ -35,7 +36,8 @@ export function planPrompt(draft: StoryProject, instruction: string) {
     '只输出一个 JSON 对象，禁止 Markdown。严格照下面的字段名、对象层级和数组结构填写。motif 只能取英文 tide、sky、eclipse、court，present 为布尔值，facts 留空数组，原有永久变化由系统保留，所有改写都须与其一致，只有玩家能在企划中修正。其他文本使用中文字符串，旁白 speaker 填空字符串，不用 null。',
     '{"title":"片名","genre":"简短题材","motif":"tide","premise":"简介","protagonist":"主角","volume":"首卷名","outline":"当前规划","world":{"clock":"故事时间","place":"当前地点","visual":"美术连续性，主角形象、重要器物的颜色和形制、地点辨识特征","focus":"眼下想做的事","party":"同伴、资源与势力","background":"已公开的世界动态","summary":"开场摘要","people":[{"name":"称呼","identity":"身份","appearance":"视觉特征、衣着与常用物品","nature":"性格、矛盾和语气","condition":"现状","bond":"与主角关系","evidence":"已知共同经历","present":true}],"lore":[{"title":"标题","category":"分类","text":"基础规则和例子"}],"facts":[]},"opening":[{"speaker":"","text":"旁白或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
-  return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 创作约定: draft.options.style || undefined, 本次要求: instruction || "请直接完成初版企划。" }) };
+  return { system, user: JSON.stringify({ 构想: draft.idea, 已有企划: draft.plan, 文风: writingGuide(draft.options.writing, "story", draft.idea),
+    创作约定: draft.options.style || undefined, 本次要求: instruction || "请直接完成初版企划。" }) };
 }
 
 /** 草拟时只展示已闭合的公开字段。审阅与保存仍以最终整份校验为准。 */
@@ -177,6 +179,7 @@ const characterChange = z.object({
   learned: z.boolean().catch(false).optional(),
 });
 const storyPatch = z.object({
+  minutes: z.int().nonnegative().max(5256000).optional(),
   beat: z.string().trim().min(1).max(1000),
   summary: context, place: context, visual: context, clock: context, party: context, focus: context, background: context,
   direction: context, intentQuote: context, visualChange: z.boolean().default(false),

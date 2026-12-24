@@ -4,7 +4,7 @@ import type { DialogueFactState } from "../../../domain/dialogue-facts.js";
 import {
   agreementHint, asksAboutOutcome, lastReplyProposed, mentionsAgreement, possibleRevision, recentPlayerEvidence, type HistoryQuoteProjection,
 } from "../dialogue-continuity.js";
-import { adjacentInput, dialogueContinuity, type DialogueContinuity } from "./continuity.js";
+import { adjacentInput, dialogueContinuity, userReplyEvidence, type DialogueContinuity } from "./continuity.js";
 import { dialogueFactState, hasFactUpdate } from "./fact-state.js";
 import { asksAboutGap, dialogueTimeScope, introducesExample, mentionsInterval, type DialogueTimeScope } from "./time-scope.js";
 
@@ -94,6 +94,7 @@ interface ExperienceInput {
 }
 
 export interface ExperienceContext {
+  speakerEvidence?: ReturnType<typeof userReplyEvidence>;
   previousProposal?: boolean;
   continuity?: DialogueContinuity;
   facts?: DialogueFactState;
@@ -152,6 +153,10 @@ export function prepareDialogueExperience(input: ExperienceInput) {
   const continuity = dialogueContinuity(recent, pending, {
     checkingProgress: checkProgress, previousProposal, hasAgreement: !!(agreement || priorExchange),
   });
+  if (input.direct && !stageEntry && !agreement && !priorExchange && !interval) {
+    const evidence = userReplyEvidence(recent, pending);
+    if (evidence.length) context.speakerEvidence = evidence;
+  }
   if (interval) context.interval = interval;
   if (state && hasFactUpdate(state)) context.facts = state;
   if (continuity) context.continuity = continuity;

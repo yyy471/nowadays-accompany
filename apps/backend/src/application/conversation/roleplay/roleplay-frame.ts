@@ -25,13 +25,22 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     localDate: localClock.localDate, weekday: localClock.weekday,
   };
   const projection = card.project({
+    personaOnly: !!policy.resolvedPreset?.writing && !policy.adminSeat,
     channel: policy.cardChannel, displayName: input.roleContext.displayName, userMessages, userCallName,
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });
   // 各提供方共享当前渠道的文风来源。是否有示例不等于作者是否规定了写法。
   const sceneExpression = policy.sceneReply ? resolveSceneExpression(projection.style) : undefined;
+  // 现场详写和节奏提示共用同一判断。群聊默认只接一棒，显式选择丰富才带入整段。
+  const pacing = policy.resolvedPreset?.replyPacing ?? "auto";
+  const writingMode = policy.phoneReply || sceneExpression?.speechOnly ? "short"
+    : input.dialogueMode === "story" ? "story" : "scene";
+  const allowWritingExample = policy.sceneReply && !policy.adminSeat && writingMode !== "short" &&
+    pacing !== "concise" && (!policy.groupChat || pacing === "rich");
+  const useSceneExample = allowWritingExample && writingMode === "scene" &&
+    !!policy.resolvedPreset?.writing?.card.sceneExample;
   const authoredVoice = policy.phoneReply ? !!projection.phoneVoiceHint : projection.hasAuthorStyle;
-  const defaultPacing = !authoredVoice && (policy.resolvedPreset?.replyPacing ?? "auto") === "auto";
+  const defaultPacing = !authoredVoice && pacing === "auto";
   const stage = card.transition.project({
     channel: policy.kind, locked: input.sceneLedger?.state.progression?.stageLocked === true,
     entering: policy.groupChat ? input.room?.stageChanged === true : input.stageJustChanged === true,
@@ -40,7 +49,7 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
   });
   return {
-    input, settings, policy, card, projection, sceneExpression, authoredVoice, defaultPacing, userMessages, localClock, previousClock, gap, macroContext, stage,
+    input, settings, policy, card, projection, sceneExpression, writingMode: writingMode as "short" | "scene" | "story", allowWritingExample, useSceneExample, authoredVoice, defaultPacing, userMessages, localClock, previousClock, gap, macroContext, stage,
   };
 }
 

@@ -35,7 +35,7 @@ export function shotPrompt(head: StoryHead, turn: StoryTurn, frames: number[], p
     people: head.world.people.filter(p => turn.people.includes(p.name)).map(p => [p.name, p.appearance.slice(0, 180), p.condition.slice(0, 160)]),
     place: turn.place,
     candidates: frames.map(frame => frame + 1),
-    lines: turn.frames.map(({ speaker, text }, i) => [i + 1, speaker, text.slice(0, 500)]),
+    lines: turn.frames.map(({ speaker, text }, i) => [i + 1, speaker, head.basedOnNovel && speaker === "我" ? "" : text.slice(0, 500)]),
     places: turn.cuts?.filter(c => c.place).map(c => [c.frame + 1, c.place]),
     facts: head.world.facts,
     visual: head.world.visual.slice(0, 1500),

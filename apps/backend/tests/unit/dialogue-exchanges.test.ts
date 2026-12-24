@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../src/domain/conversation.js";
+import { userReplyEvidence } from "../../src/application/conversation/roleplay/continuity.js";
 import { agreementHint } from "../../src/application/conversation/dialogue-continuity.js";
 import { dialogueContinuity, recentDecisions, sceneHandoff, stageEntryLines } from "../../src/application/conversation/roleplay/continuity.js";
 import { StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
@@ -14,6 +15,32 @@ const turn = (sequence: number, sender: "user" | "assistant", content: string,
   sequence, sender, content, channel, status: sender === "user" ? "received" : "completed",
   messageId: "m" + sequence, windowId: "w", createdAt: "2026-12-16T06:00:00Z",
 });
+test("现场台词按发言来源核对，跨短信追问保留更正，不把表演和第三方消息当直接答复", () => {
+  const scene = turn(1, "user", "*我收起相机，没有告诉她我想离开。* “合照我改主意了，先别拍。”");
+  const reply = turn(2, "assistant", "*她把手机放回袋里。* “合照先不拍，听你的。”");
+  const text = turn(3, "user", "群里在问合照。", "phone");
+  const query = [turn(4, "user", "上次合照是谁说先别拍的？", "phone")];
+  assert.deepEqual(userReplyEvidence([scene, reply, text], query), [
+    { id: "m1", who: "用户现场输入", quotes: "“合照我改主意了，先别拍。”" },
+  ]);
+  const miss = (m: ConversationMessageView) => assert.deepEqual(userReplyEvidence([m, text], query), []);
+  miss({ ...scene, sequence: 2, content: "*我听见社长喊：* “合照先不拍。”" });
+  miss({ ...scene, sequence: 2, content: "*她读着别人的消息。* “他说‘合照不拍’。”" });
+  miss({ ...scene, sequence: 2, content: "*我心想，合照先别拍。*" });
+  miss({ ...scene, sequence: 2, status: "failed" });
+  miss({ ...scene, sequence: 2, windowId: "elsewhere" });
+  miss(reply);
+  miss(scene);
+  const ask = turn(2, "user", "我可以把合照寄给舅舅吗？", "phone");
+  const next = [turn(4, "user", "*有人敲门。* “舅舅又问起了。怎么办？”")];
+  assert.deepEqual(userReplyEvidence([ask, text], next), [
+    { id: "m2", who: "用户当时的短信问句", quotes: ask.content },
+  ]);
+  assert.deepEqual(userReplyEvidence([{ ...ask, content: "妹妹问“我可以寄给舅舅吗？”" }, text], next), []);
+  assert.deepEqual(userReplyEvidence([scene, reply, text], [turn(4, "user", "晚安。")]), []);
+  assert.deepEqual(userReplyEvidence([scene, reply, text], [turn(5, "user", "上次合照呢？")]), []);
+});
+
 const scope = { checkingProgress: false, previousProposal: false, hasAgreement: false };
 const history = [
   turn(1, "user", "我想换个演出地点。"),

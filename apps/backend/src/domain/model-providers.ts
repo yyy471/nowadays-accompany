@@ -38,7 +38,7 @@ export function isVertexPublisherBaseUrl(baseUrl: string): boolean {
 
 // 供用户选择的模型 ID，实际可用性由当前端点和账号决定。
 export const VERTEX_EXPRESS_MODELS = [
-  "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
+  "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
   "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3-flash-preview",
   "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
 ] as const;

@@ -11,6 +11,7 @@ import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { resolveUserProfile, type RoleProfile } from "../../src/domain/user-profile.js";
 import { renderPromptMacros } from "../../src/domain/prompt-macros.js";
 import { parseDialogueExampleBlocks } from "../../src/domain/stage-card-markdown.js";
+import { builtinWritingStyles } from "../../src/domain/writing-style.js";
 
 const now = () => new Date("2026-12-16T03:00:00Z");
 const settings = { now, timeZone: "Asia/Shanghai", maxToolRounds: 5 };
@@ -102,6 +103,30 @@ test("没有占位符的卡也注入已知正文，预设的静态与动态条�
     assert.match(prompt.turnRequired!, /11:00问候星竹/u);
     assert.doesNotMatch(JSON.stringify(prompt), /新称呼|新背景/u);
   }
+});
+
+test("原话出处只标注已入选的当窗材料，不越过专门答复、群聊或守则开关", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const sample = input(textRole);
+  const speakerEvidence = [
+    { id: "source-one", who: "用户现场输入", quotes: "“合照不拍了。”" },
+    { id: "source-two", who: "用户当时的短信问句", quotes: "我可以寄信吗？" },
+  ];
+  const block = (change: Partial<RoleplayPromptInput>) => runtime.create({ ...sample, speakerEvidence, ...change })
+    .contextBlocks?.find(b => b.id === "history.speakers");
+  const current = block({ replyChannel: "phone" })!;
+  assert.equal(current.required, false);
+  assert.equal(current.renderEvidence!(() => false), "");
+  const visible = current.renderEvidence!(key => key === "message:source-two");
+  assert.match(visible, /短信问句.*寄信/u);
+  assert.doesNotMatch(visible, /合照|source-one|source-two/u);
+  assert.ok(!JSON.stringify(current).includes("source-one"));
+  const config = createDefaultRoleDialoguePresetConfig();
+  config.guardrailRules.antiOmniscience = false;
+  for (const change of [
+    { dialoguePreset: resolveEffectiveRolePreset(config) }, { groupChat: true }, { agreement: "最新约定" },
+    { priorExchange: "已澄清" }, { autonomy: { intent: "整理", resumed: false } },
+  ]) assert.equal(block(change), undefined);
 });
 
 test("事实状态对所有直聊卡同构，禁止越过守则、活动渠道或专门的约定核对", () => {
@@ -255,6 +280,80 @@ test("文风保留作者的条件和例外，改名或改写题材不触发另�
     return prompt.requiredFooter;
   });
   assert.equal(new Set(prompts).size, 1);
+});
+
+test("选择文风后，私聊与群聊不再从卡片拾取动作比例，纯台词和手机均使用短句规则", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const dialoguePreset = { ...resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig()),
+    writing: { card: { ...builtinWritingStyles[0]!, core: "先描写晨雾。", short: "短消息用常用词。" }, extra: "不要擅自送礼。" } };
+  const style = "日常以现代白话为主，禁用古装腔。动作和台词1:1。禁止模糊化描写。";
+  const base = { ...input(structured(true, style)), dialoguePreset };
+  for (const args of [base, { ...base, groupChat: true, room: { cast: ["本人在场"], replyHint: "" } }]) {
+    const turn = runtime.create(args);
+    assert.match(turn.requiredFooter!, /先描写晨雾/);
+    assert.match(turn.requiredFooter!, /不要擅自送礼/);
+    assert.match(JSON.stringify(turn), /禁止模糊化描写/);
+    assert.doesNotMatch(JSON.stringify(turn), /按作者的一对一节拍|先想这句话平时会怎么说|<scene_examples>|「回声。」/);
+  }
+  const lines = runtime.create({ ...input(structured(true, "只写台词。不写旁白。")), dialoguePreset });
+  const phone = runtime.create({ ...base, replyChannel: "phone" });
+  for (const request of [lines, phone]) {
+    assert.match(request.requiredFooter!, /短消息用常用词/);
+    assert.match(request.requiredFooter!, /不要擅自送礼/);
+    assert.doesNotMatch(request.requiredFooter!, /先描写晨雾|叙述写法/);
+  }
+});
+
+test("正常陪伴现场从文风库取整段示例，手机、纯台词、简短、默认群聊和小说场景各自隔离", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const sample = "*他沿着褶痕把纸船折回去。*\n“先看这一折。”";
+  const card = { ...builtinWritingStyles[0]!, sceneExample: sample };
+  const dialoguePreset = { ...resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig()),
+    writing: { card, extra: "禁止模糊描写。" } };
+  const base = { ...input(structured(true, "要求逐句用押韵句式。")), dialoguePreset };
+  for (const replyPacing of ["auto", "balanced", "rich"] as const) {
+    const result = runtime.create({ ...base, dialoguePreset: { ...dialoguePreset, replyPacing } });
+    assert.ok(result.requiredFooter!.includes(sample));
+    assert.doesNotMatch(result.requiredFooter!, /回声。|押韵句式/);
+    const reduction = result.sessionReductions!.find(red => red.full.includes(sample))!;
+    assert.ok(!reduction.compact.includes(sample) && reduction.compact.includes(card.core));
+    assert.match(reduction.compact, /禁止模糊描写/);
+  }
+  const story = runtime.create({ ...base, dialogueMode: "story" });
+  assert.ok(story.requiredFooter!.includes(card.storyExample!));
+  assert.match(story.requiredFooter!, /只写能确认的结果/);
+  assert.doesNotMatch(runtime.create(base).requiredFooter!, /只写能确认的结果/);
+  assert.ok(!story.requiredFooter!.includes(card.scene!));
+  const excluded = [
+    runtime.create({ ...base, replyChannel: "phone" }),
+    runtime.create({ ...input(structured(true, "只写台词。不写旁白。")), dialoguePreset }),
+    runtime.create({ ...base, dialoguePreset: { ...dialoguePreset, replyPacing: "concise" } }),
+    runtime.create({ ...base, groupChat: true, room: { cast: ["本人在场"], replyHint: "" } }),
+    runtime.create({ ...base, dialogueMode: "story" }),
+  ];
+  for (const turn of excluded) assert.doesNotMatch(JSON.stringify(turn), /纸船折回去|先看这一折/);
+});
+
+test("完整情景范例后重申当前人物的说话分寸，手机、已切换的阶段和旧版卡隔离", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const card = builtinWritingStyles[1]!;
+  const dialoguePreset = { ...resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig()),
+    writing: { card, extra: "" } };
+  const base = input(structured(true, "- **日常口语**：先问清他的意思。每轮输出五段旁白。\n- **称呼规则**：私下独处才叫小何，单轮一次。"));
+  const scene = runtime.create({ ...base, dialoguePreset });
+  const footer = scene.requiredFooter!;
+  const voice = footer.indexOf("先问清他的意思");
+  assert.ok(footer.includes(card.sceneExample!) && voice > footer.indexOf(card.sceneExample!));
+  assert.match(footer, /私下独处才叫小何/);
+  assert.match(scene.stablePrefix!, /卡中反应线索有各自的前提/);
+  assert.doesNotMatch(JSON.stringify(scene), /按作者明确要求安排文风|开场白、示例对话和后续剧情只示范人物的表达/);
+  assert.match(scene.sessionStable!, /归属|提议、答应、做到/);
+  assert.doesNotMatch(footer, /五段旁白|单轮一次|回声。/);
+  const after = runtime.create({ ...base, dialoguePreset, activeStageId: "b" });
+  assert.doesNotMatch(JSON.stringify(after), /先问清他的意思|叫小何/);
+  for (const other of [runtime.create(base), runtime.create({ ...base, dialoguePreset, replyChannel: "phone" })]) {
+    assert.doesNotMatch(other.requiredFooter ?? "", /当前交情与说话习惯/);
+  }
 });
 
 test("普通卡的明确风格栏沿用既有格式规则，正文、扩展字段和相邻栏目不升格为输出要求", () => {

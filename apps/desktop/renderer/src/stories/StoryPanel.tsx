@@ -32,18 +32,16 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { story, book, pending } = session;
-  const [options, update] = useState(story.options);
+  const [draft, update] = useState<typeof story.options>();
+  const options = draft ?? story.options;
   const [data, upload] = useState('');
   const [problem, report] = useState('');
   const [savedNote, setSavedNote] = useState(false);
-  const changed = !!data || JSON.stringify(story.options) !== JSON.stringify(options);
+  const changed = !!data || (!!draft && JSON.stringify(story.options) !== JSON.stringify(options));
   useEffect(() => {
     onDirtyChange(changed);
     return () => onDirtyChange(false);
   }, [changed, onDirtyChange]);
-  useEffect(() => {
-    if (!changed) update(story.options);
-  }, [story.options]);
   function editOptions(next: typeof options) {
     setSavedNote(false);
     report('');
@@ -52,7 +50,7 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
   }
   function revert() {
     upload('');
-    update(story.options);
+    update(undefined);
     report('');
     setSavedNote(false);
   }
@@ -60,7 +58,9 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
     try {
       report('');
       await session.edit({ kind: 'settings', options, ...(data && { referenceData: data }) });
-      upload('');
+      // 成功后以服务端返回的选项为准。新字段排序、规范化和新素材 ID 都可能改变对象的序列化结果。
+      update(current => current === options ? undefined : current);
+      upload(current => current === data ? '' : current);
       setSavedNote(true);
     } catch (error) { report(errorText(error)); }
   }
@@ -79,7 +79,7 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
     <section className="story-stack story-story-settings" aria-label="本部故事设置">
       <div className="story-row"><h3>本部故事设置</h3><small>需保存后生效</small></div>
       <StoryArtStyle models={models} options={options} change={editOptions} live={{ id: story.id, data, upload: value => { setSavedNote(false); upload(value); } }} />
-      <StorySettings expanded models={models} options={options} change={editOptions} />
+      <StorySettings expanded imported={!!story.basedOnNovel} models={models} options={options} change={editOptions} />
       {savedNote && !changed && <small role="status" className="story-saved-note">故事设置已保存</small>}
       {problem && <p role="alert">{problem}</p>}
       {changed && <div className="story-save-bar" role="region" aria-label="未保存的故事设置">

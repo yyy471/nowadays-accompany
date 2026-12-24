@@ -94,9 +94,12 @@ export const capabilities: ContextProvider = ({ input, settings, policy }, draft
   draft.add("stablePrefix", "tools.capabilities", "已启用的工具与技能", stableLines);
 };
 
-export const exampleBoundary: ContextProvider = (_frame, draft) => {
+export const exampleBoundary: ContextProvider = ({ policy }, draft) => {
+  const guide = policy.resolvedPreset?.writing && !policy.adminSeat
+    ? "角色卡决定人物的取舍、口吻与当前关系。卡中反应线索有各自的前提，没遇到就不演。只从本轮文风学写法，范例与开场设想不算经历。"
+    : "开场白、示例对话和后续剧情只示范人物的表达；示例中的动作、台词、物品归属和约定，只有在本会话真实发生过才算经历。";
   draft.add("stablePrefix", "card.examples", "示例与经历分离",
-    "开场白、示例对话和后续剧情只示范人物的表达；示例中的动作、台词、物品归属和约定，只有在本会话真实发生过才算经历。角色卡内的私有数值或供引擎解析的状态栏勿直接在日常回复展示（用户本轮明确索要代码、JSON 或游戏面板除外）。",
+    guide + "角色卡内的私有数值或供引擎解析的状态栏勿直接在日常回复展示（用户本轮明确索要代码、JSON 或游戏面板除外）。",
   );
 };
 

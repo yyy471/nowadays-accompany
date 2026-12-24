@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { writingSelection } from "./writing-style.js";
 import {
   voiceCapabilitiesSchema,
   voiceEnginesSchema,
@@ -70,6 +71,7 @@ export const saveVoiceSchema = z
 
 export const updateRoleDialoguePresetSchema = z
   .object({
+    writing: writingSelection.nullable().optional(),
     presetId: z.union([z.literal("system"), z.string().uuid()]).optional(),
     applyTemplateDefaults: z.boolean().optional(),
     dialogueMode: z.enum(["chat", "story"]).optional(),

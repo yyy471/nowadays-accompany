@@ -95,7 +95,15 @@ async function run() {
       };
 
       await wait("document.querySelector('.ui-page-dock .ui-menu-trigger')?.getClientRects().length>0", '主导航就绪');
+      if (process.argv.includes('--writing') || process.argv.includes('--writing-role')) {
+        await ev('(() => { window.writingErrors=[]; const previous=console.error; console.error=(...args)=>{window.writingErrors.push(String(args[0]));previous(...args)};window.addEventListener("error",e=>window.writingErrors.push(e.message));window.addEventListener("unhandledrejection",e=>window.writingErrors.push(String(e.reason))) })()');
+      }
       await click('更多', "document.querySelector('.ui-page-dock .ui-menu-trigger')");
+      if (process.argv.includes('--writing-role')) {
+        await require('../helpers/writing-flow.cjs').role({ ev, click, wait, insert, layouts });
+        assert.deepEqual(await ev('window.writingErrors'), []);
+        return;
+      }
       await click('扩展', "[...document.querySelectorAll('.ui-menu-panel:not([inert]) .ui-menu-item')].find(b=>b.textContent.trim()==='扩展')");
       await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
       // 按结束事件验证时序，避免按墙钟断言。纸幕先收起时不能卸载还在飞行的纸飞机。
@@ -118,6 +126,11 @@ async function run() {
       await wait("window.storyArrivalEvents.includes('story-unfold') && !document.querySelector('.story-arrival')", '纸飞机完整退出');
       assert.ok(await ev("window.storyArrivalEvents.includes('story-peel')"));
       await cmd('Emulation.setEmulatedMedia', { features: [] });
+      if (process.argv.includes('--writing')) {
+        await require('../helpers/writing-flow.cjs')({ cmd, ev, click, wait, insert, button, layouts, press });
+        assert.deepEqual(await ev('window.writingErrors'), []);
+        return;
+      }
 
       // 共创页：通过输入框左下角 + 资料 托盘读取公开链接并验证资料芯片出现
       await click('添加创作资料');

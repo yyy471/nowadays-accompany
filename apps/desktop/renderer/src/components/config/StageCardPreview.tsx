@@ -75,6 +75,7 @@ export function StageCardPreview({ card, reader = false }: { card: NowadaysStage
           <summary>示范对白（{stage.examples.length} 组）</summary>
           {stage.examples.map((example, index) => <div className="stage-preview-item" key={index}>
             <strong>{example.title || `示范 ${index + 1}`}{example.category && ` · ${example.category}`}</strong>
+            <Passage label="本阶段的人物反应" text={example.reaction}/>
             {(example.turns?.length ? example.turns : [
               { speaker: 'user', content: example.user }, { speaker: 'assistant', content: example.assistant },
             ]).map((turn, position) => <Passage key={position} label={turn.speaker === 'user' ? '用户' : '角色'} text={turn.content}/>)}

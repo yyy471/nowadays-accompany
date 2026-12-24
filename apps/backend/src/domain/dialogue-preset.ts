@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "./errors.js";
+import { writingSelection, type WritingSelection } from "./writing-style.js";
 import { renderPromptMacros, stripPromptComments, type PromptMacroContext } from "./prompt-macros.js";
 
 /** 系统原生内置预设标识；不可删除，可与角色级开关和系统能力自由组合。 */
@@ -202,6 +203,7 @@ export function resolveSceneExpression(style = "") {
 
 /** 按视角与内心描写策略拼装现场客观白描指令，消除对第三人称角色卡的冲突。 */
 export function buildSceneReplyFormatInstruction(options: {
+  pooled?: boolean;
   sceneStyle?: string;
   expression?: ReturnType<typeof resolveSceneExpression>;
   narrationPov?: NarrationPov;
@@ -216,10 +218,10 @@ export function buildSceneReplyFormatInstruction(options: {
       ? "采用第一人称（我）视角进行外部可见的客观白描"
       : pov === "third_person"
         ? "采用第三人称旁白视角进行外部可见的客观白描"
-        : "采用外部可见的客观白描，旁白人称与角色卡设定或示例保持一致";
+        : options.pooled ? "只写当前可见的变化，保持既定人称" : "采用外部可见的客观白描，旁白人称与角色卡设定或示例保持一致";
   const shortClause =
     options.dialogueMode === "chat" && (options.replyPacing === "concise" || (options.replyPacing ?? "auto") === "auto")
-      ? "若角色卡未规定动作拆拍节奏，简短对话可只保留台词。"
+      ? options.pooled ? "简短对话可只保留台词。" : "若角色卡未规定动作拆拍节奏，简短对话可只保留台词。"
       : "";
   const interiorClause =
     interiority === "allow_inline"
@@ -769,6 +771,7 @@ export type RolePresetItemOverride = z.infer<typeof rolePresetItemOverrideSchema
  * 角色级对话预设配置：存储在角色业务库内（模板选定后保存副本，不随模板删除失效）。
  */
 export const roleDialoguePresetConfigSchema = z.object({
+  writing: writingSelection.optional(),
   presetId: z.union([z.literal(SYSTEM_DIALOGUE_PRESET_ID), z.string().uuid()]),
   presetName: titleSchema.default(SYSTEM_DIALOGUE_PRESET_NAME),
   sourceKind: dialoguePresetSourceKindSchema.default("system"),
@@ -880,6 +883,7 @@ export interface ResolvedTagCaptureItem {
 }
 
 export interface ResolvedDialoguePreset {
+  writing?: WritingSelection;
   presetId: string;
   presetName: string;
   version: number;
@@ -1018,6 +1022,7 @@ export function resolveEffectiveRolePreset(
 
   return {
     presetId: config.presetId,
+    ...(config.writing && { writing: config.writing }),
     presetName: snapshot?.name ?? config.presetName,
     version: config.version,
     dialogueMode: config.dialogueMode,

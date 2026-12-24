@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import path from "node:path";
 import { AppError } from "../../domain/errors.js";
+import type { Original } from "../../domain/novel-events.js";
 import { randomUUID } from "node:crypto";
 import type { SourceDocument, Artwork, Bookmark, StoryHead, StoryTurn, TurnHeader } from "../../domain/story.js";
 import type { Edition, Manuscript } from "../../domain/story-state.js";
@@ -19,6 +20,7 @@ CREATE TABLE artwork(id TEXT PRIMARY KEY, kind TEXT NOT NULL, volume INTEGER NOT
 CREATE INDEX artwork_source ON artwork(turn_id,frame);
 `;
 const SOURCES = "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)));";
+const ORIGINAL = "CREATE TABLE IF NOT EXISTS novel_source(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL CHECK(json_valid(body)));";
 const EXECUTION = `
 CREATE TABLE requests(id TEXT PRIMARY KEY, kind TEXT NOT NULL, fingerprint TEXT NOT NULL,
   status TEXT NOT NULL, started TEXT NOT NULL, checkpoint TEXT, error TEXT);
@@ -42,11 +44,13 @@ export class StoryStore {
   private readonly db: Database.Database;
   private readonly execution: Database.Database;
   constructor(directory: string, create: boolean) {
-    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 3, BUSINESS + SOURCES, {
+    this.db = openVersionedDatabase(path.join(directory, "business.sqlite"), 4, BUSINESS + SOURCES + ORIGINAL, {
+      3: db => db.exec(ORIGINAL),
       2: db => db.exec(SOURCES),
       1: db => db.exec("ALTER TABLE artwork ADD COLUMN display TEXT CHECK(json_valid(display) OR display IS NULL)"),
     },
-      ["book", "turns", "artwork", "sources"], [], [
+      ["book", "turns", "artwork", "sources", "novel_source"], [], [
+        { table: "novel_source", columns: ["singleton", "body"] },
         { table: "sources", columns: ["id", "body"] },
         { table: "book", columns: ["state", "progress", "revision"] },
         { table: "turns", columns: ["id", "header", "content", "previous"] },
@@ -58,16 +62,23 @@ export class StoryStore {
     } catch (error) { this.db.close(); throw error; }
   }
 
-  initialize(edition: Edition, first: StoryTurn, sources: SourceDocument[] = []): void {
+  initialize(edition: Edition, first: StoryTurn, sources: SourceDocument[] = [], original?: Original): void {
     this.db.transaction(() => {
       this.db.prepare("INSERT INTO book VALUES(1,1,?,?)").run(JSON.stringify(edition.manuscript), JSON.stringify(edition.progress));
       for (const doc of sources) this.db.prepare("INSERT INTO sources VALUES(?,?)").run(doc.id, JSON.stringify(doc));
+      if (original) this.db.prepare("INSERT INTO novel_source VALUES(1,?)").run(JSON.stringify(original));
       this.addTurn(first, null);
     })();
   }
 
   sources(): SourceDocument[] {
     return (this.db.prepare("SELECT body FROM sources ORDER BY rowid").pluck().all() as string[]).map(s => JSON.parse(s));
+  }
+
+  original(): Original {
+    const raw = this.db.prepare("SELECT body FROM novel_source WHERE singleton=1").pluck().get() as string | undefined;
+    if (!raw) throw new AppError(409, "STORY_IMPORT_MISSING", "原作事件记录缺失，已保留当前进度。");
+    return JSON.parse(raw);
   }
 
   read(): Edition {

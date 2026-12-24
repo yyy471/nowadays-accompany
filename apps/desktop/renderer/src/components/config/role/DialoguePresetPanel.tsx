@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { WritingPicker } from '../../../writing/WritingPicker';
 import { api, ApiError } from '../../../api';
 import { errorText } from '../../../lib/error-text';
 import {
@@ -990,6 +991,8 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
             })}
           </Disclosure>
         </div>
+        <WritingPicker roleId={roleId} value={draft.writing} disabled={!!preview || busy} mode="scene"
+          onChange={writing => setDraft(prev => prev ? { ...prev, writing } : prev)} />
         <Disclosure title="回复节奏与模型参数">
           <div className="config-preset-item-subgrid">
             <Field label="回复节奏">
@@ -998,7 +1001,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                   const replyPacing = event.target.value as ReplyPacing;
                   setDraft(previous => previous ? { ...previous, replyPacing } : previous);
                 }}>
-                <option value="auto">跟随角色卡</option><option value="concise">简短</option>
+                <option value="auto">{draft.writing ? '自动（跟随文风）' : '跟随角色卡'}</option><option value="concise">简短</option>
                 <option value="balanced">适中</option><option value="rich">丰富</option>
               </Select>
             </Field>

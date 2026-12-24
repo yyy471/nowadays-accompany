@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { initialTimeline } from "../../domain/novel-events.js";
+import { WritingStore } from "./writing-store.js";
 import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
@@ -23,9 +25,11 @@ function unavailable() {
 
 /** 应用库只保存轻量目录、创作草稿、引用和用量。故障限制在单部作品内。 */
 export class StoryLibrary {
+  readonly writing: WritingStore;
   private readonly root: string;
   private readonly opened = new Map<string, StoryStore>();
   constructor(private readonly db: Database.Database, dataRoot: string) {
+    this.writing = new WritingStore(db);
     this.root = path.join(dataRoot, "stories");
   }
 
@@ -131,6 +135,7 @@ export class StoryLibrary {
         checkpoint_json=CASE WHEN draft_json=? THEN checkpoint_json END, draft_json=? WHERE singleton=1 AND revision=?`)
         .run(json, json, revision).changes) throw revisionConflict();
       const proof = draft?.proof?.asset ?? "";
+      this.writing.attach(draft?.novel);
       const ref = draft?.options.artReference?.asset ?? "";
       const lookup = this.db.prepare("SELECT kind FROM story_studio_images WHERE id=?").pluck();
       if ((proof && lookup.get(proof) !== "proof") || (ref && !lookup.get(ref))) {
@@ -175,6 +180,11 @@ export class StoryLibrary {
     const id = randomUUID();
     const directory = this.directory(id);
     const { turn, edition } = firstEdition(id, randomUUID(), now, plan, options);
+    const original = project.draft?.novel && this.writing.attached(project.draft.novel);
+    if (original) {
+      edition.manuscript.continuity.timeline = initialTimeline();
+      edition.manuscript.head.basedOnNovel = true;
+    }
     const visuals = project.draft?.visuals;
     if (visuals?.length) edition.manuscript.head.visuals = visuals;
     // 同一张试画可以同时用作封面与代表图，二者生命周期独立。
@@ -187,7 +197,7 @@ export class StoryLibrary {
       this.db.prepare(`INSERT INTO story_library VALUES(?, 'creating', ?, (SELECT coalesce(max(recency),0)+1 FROM story_library))`)
         .run(id, JSON.stringify(card(edition.manuscript.head)));
       book = new StoryStore(directory, true);
-      book.initialize(edition, turn, project.draft?.research?.sources);
+      book.initialize(edition, turn, project.draft?.research?.sources, original);
       if (style && sample) book.setStyleImage(style, sample);
       for (const image of visuals ?? []) book.visual(image.id, this.studioImage(image.id));
       if (cover && chosen) book.insertImage({ id: cover, kind: "cover", volume: 1, turnId: turn.id,

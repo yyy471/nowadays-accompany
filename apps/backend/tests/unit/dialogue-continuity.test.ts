@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { memoryQueryTokens, recallSearchTerms } from "../../src/domain/memory-query-tokens.js";
 import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { extractDateRange } from "../../src/application/conversation/conversation-prompt-builder.js";
@@ -16,6 +17,21 @@ import type { ModelRequest } from "../../src/domain/model.js";
 const now = new Date("2026-12-14T17:00:00Z");
 const message = (sequence: number, content: string, sender: "user" | "assistant" = "user", status = "completed"): ConversationMessageView =>
   ({ messageId: String(sequence), windowId: "main", sender, status, sequence, createdAt: now.toISOString(), content });
+
+test("把相邻问句里的物件与单字动作一起查找，保留原始事实词与显式搜索的精度", () => {
+  const q = "周末的车票，我们买了吗？";
+  assert.ok(recallSearchTerms(q, "auto").tokens.includes("买票"));
+  assert.ok(recallSearchTerms("木门，你关过吗？", "auto").tokens.includes("关门"));
+  assert.ok(!memoryQueryTokens(q, "auto").includes("买票"));
+  for (const mode of ["agent", "manual"] as const) {
+    assert.deepEqual(recallSearchTerms(q, mode), { tokens: memoryQueryTokens(q, mode) });
+  }
+  const { nearby } = recallSearchTerms(q, "auto");
+  assert.ok(nearby?.test("说好了周末的车次先不买。"));
+  assert.ok(!nearby?.test("车次定了。饮料没买。"));
+  assert.ok(!nearby?.test("只说不买饮料。"));
+  assert.ok(!recallSearchTerms("车票。我们走开了。买了吗？", "auto").tokens.includes("买票"));
+});
 
 test("短指代能找回上轮主体，独立话题、打断内容和带日期的旧话不污染检索", () => {
   const history = [

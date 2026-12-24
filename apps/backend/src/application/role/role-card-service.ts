@@ -37,6 +37,7 @@ import {
   type RoleCardUploadFile,
 } from "./role-card-importer.js";
 import type { RoleService, RoleView } from "./role-service.js";
+import { reactionStudy } from "./role-reactions.js";
 import { appendRoleStages } from "./role-stage-append.js";
 
 export interface RoleCardCommitInput {
@@ -130,7 +131,8 @@ export class RoleCardService {
 
     const controller = new AbortController();
     const runAssist = async (): Promise<{ stageCardSet: NowadaysStageCardSet; summaryText: string }> => {
-      const request = buildAssistNormalizeModelRequest({
+      const study = input.target === "reactions" ? reactionStudy(input.rawText, input.modelName) : null;
+      const request = study?.request ?? buildAssistNormalizeModelRequest({
         modelName: input.modelName,
         rawText: input.rawText,
         fileName: input.fileName,
@@ -160,7 +162,7 @@ export class RoleCardService {
           cancelled: () => new AppError(499, "ROLE_CARD_ASSIST_ABORTED", "AI 结构化整理已取消"),
           onUsage: value => { usage = value; },
         });
-        const stageCardSet = parseAssistNormalizeOutput(text, input.rawText);
+        const stageCardSet = study ? study.apply(text) : parseAssistNormalizeOutput(text, input.rawText);
         const summaryText = buildStageCardSummaryText(stageCardSet);
         succeeded = true;
         return { stageCardSet, summaryText };

@@ -4,8 +4,8 @@ import {
   isMultiStageCardSet, readStageCardSetFromPayload, resolveActiveStage,
   type NowadaysStageCardSet, type StageCardItem,
 } from "../../../domain/stage-card.js";
-import { prepareStageCardCompiler, type CompileStageCardInput, type CompiledStageCardResult } from "../../role/role-card-compiler.js";
-import { legacySceneStyle, splitRoleCardForDialogue } from "../../role/role-card-dialogue.js";
+import { personaRules, prepareStageCardCompiler, type CompileStageCardInput, type CompiledStageCardResult } from "../../role/role-card-compiler.js";
+import { legacySceneStyle, splitLegacyWriting, splitRoleCardForDialogue } from "../../role/role-card-dialogue.js";
 import type { RoleContext } from "./runtime-types.js";
 import { NoStageTransitionPolicy, VerifiedStageTransitionPolicy, type StageTransitionPolicy } from "./stages/transition-policy.js";
 
@@ -38,6 +38,7 @@ export interface CardProjection {
   readonly pov?: StageCardItem["pov"];
   readonly hasAuthorStyle: boolean;
   readonly performanceScope?: string;
+  readonly stageVoice?: string;
 }
 
 export interface CardRuntime {
@@ -82,7 +83,8 @@ function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): 
       ...(compiled.clockPhone && { clockPhone: true }),
       sceneXml: compiled.sceneXml, sceneExamples: compiled.sceneExamples, phoneVoiceHint: compiled.phoneVoiceHint,
       style: stage.style, pov,
-      hasAuthorStyle: Boolean(stage.style?.trim() || stage.examples.length),
+      hasAuthorStyle: !input.personaOnly && Boolean(stage.style?.trim() || stage.examples.length),
+      ...(compiled.stageVoice && { stageVoice: compiled.stageVoice }),
       ...(compiled.performanceScope ? { performanceScope: compiled.performanceScope } : {}),
     };
   };
@@ -105,11 +107,30 @@ export class CardRuntimeFactory {
         : new StandardCardRuntime(stage.stageId, project, supplement);
     }
     const { definitionText, definitionPayload } = role;
-    return new StandardCardRuntime(null, ({ userMessages, displayName, userCallName }) => {
+    return new StandardCardRuntime(null, ({ userMessages, displayName, userCallName, personaOnly, channel }) => {
       const macros = { roleName: displayName, ...(userCallName && { userName: userCallName }) };
       const legacy = splitRoleCardForDialogue(definitionText, definitionPayload, userMessages, admin,
         text => renderPromptMacros(text, macros));
       const style = legacySceneStyle(legacy.coreText, definitionPayload);
+      if (!admin && personaOnly) {
+        const core = splitLegacyWriting(legacy.coreText);
+        const removed = [core.instructions];
+        const clean = (key: string, value: unknown) => {
+          if (/^(?:style|writing_style|文风|叙事风格|写作风格|回复风格)$/iu.test(key)) {
+            if (typeof value === "string") removed.push(value);
+            return undefined;
+          }
+          if (key === "description" && typeof value === "string") {
+            const field = splitLegacyWriting(value);
+            removed.push(field.instructions);
+            return field.text;
+          }
+          return value;
+        };
+        const corePayloadJson = legacy.corePayloadJson && JSON.stringify(JSON.parse(legacy.corePayloadJson), clean);
+        const rules = personaRules(removed.join("\n"), channel === "phone");
+        return { ...legacy, coreText: [core.text, rules].filter(Boolean).join("\n"), corePayloadJson, style, hasAuthorStyle: false };
+      }
       return { ...legacy, style, hasAuthorStyle: !!style };
     }, supplement);
   }

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { builtinWritingStyles } from '../../../backend/src/domain/writing-style.ts';
 import type { RoleBuiltinGroupsConfig, RoleDialoguePresetView } from '../src/conversation/api-types.ts';
 import { BUILTIN_SCENE_GROUP_KEYS } from '../src/conversation/scene-state.ts';
 import {
@@ -104,6 +105,17 @@ function makeSavedRolePreset(): RoleDialoguePresetView {
 }
 
 describe('dialogue-preset-helpers', () => {
+  it('同一份角色文风按改动保存，取消时显式清空，旧配置不引入额外字段', () => {
+    const saved = makeSavedRolePreset();
+    const draft = createRolePresetDraft(saved);
+    const writing = { card: builtinWritingStyles[1]!, extra: '禁止模糊描写' };
+    assert.ok(!Object.hasOwn(buildSaveRolePresetPayload(saved, draft), 'writing'));
+    assert.equal(countRolePresetChanges(saved, { ...draft, writing }), 1);
+    assert.deepEqual(buildSaveRolePresetPayload(saved, { ...draft, writing }).writing, writing);
+    assert.deepEqual(createRolePresetDraft({ ...saved, writing }).writing, writing);
+    assert.equal(buildSaveRolePresetPayload({ ...saved, writing }, draft).writing, null);
+  });
+
   it('computes dirty counts, item overrides, and normalized save payloads', () => {
     const saved = makeSavedRolePreset();
     let draft = createRolePresetDraft(saved);

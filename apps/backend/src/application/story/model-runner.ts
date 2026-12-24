@@ -31,7 +31,7 @@ interface Accounting {
 }
 
 export function storyFailure(error: unknown): AppError {
-  if (error instanceof AppError && (error.code.startsWith("STORY_") || error.code === "MODEL_CHOICE_UNAVAILABLE" || error.code === "IMAGE_REFERENCE_REJECTED")) return error;
+  if (error instanceof AppError && (/^(?:STORY|NOVEL|WRITING)_/.test(error.code) || error.code === "MODEL_CHOICE_UNAVAILABLE" || error.code === "IMAGE_REFERENCE_REJECTED")) return error;
   if (error instanceof Error && error.name === "AbortError") return new AppError(409, "STORY_CANCELLED", "已停止，保留原有故事。");
   if (error instanceof Error && error.name === "TimeoutError") return new AppError(504, "STORY_TIMEOUT", "这次等待过久，已保留原稿。");
   if (error instanceof AppError) {
@@ -100,7 +100,8 @@ export class StoryModels {
       throw new AppError(409, "STORY_CONTEXT_FULL", "核心设定与近期经历超出当前模型容量，请精简设定或更换长上下文模型。");
     }
     const direct = task.purpose === "director" || task.purpose === "visual-plan";
-    const signal = AbortSignal.any([task.signal, AbortSignal.timeout(direct ? 30000 : 155000)]);
+    const analysis = task.purpose === "extract" || task.purpose === "style";
+    const signal = AbortSignal.any([task.signal, AbortSignal.timeout(direct ? 30000 : analysis ? 300000 : 155000)]);
     return this.run(task, async report => {
       let text = "";
       let finished = false;

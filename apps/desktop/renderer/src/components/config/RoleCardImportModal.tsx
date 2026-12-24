@@ -225,7 +225,7 @@ export function RoleCardImportModal({
     }
   };
 
-  const runAssistNormalize = async () => {
+  const runAssistNormalize = async (reactions = false) => {
     if (!preview || !cardSet || busy) return;
     if (!assistResourceId || !assistModelName.trim()) {
       setError('请先选择已启用的模型服务与模型 ID。');
@@ -237,7 +237,7 @@ export function RoleCardImportModal({
     assistAbortRef.current = controller;
     try {
       const textParts: string[] = [];
-      for (const file of selectedFiles) {
+      for (const file of reactions ? [] : selectedFiles) {
         if (!file.name.toLowerCase().endsWith('.png')) {
           textParts.push(await file.text());
         }
@@ -252,6 +252,7 @@ export function RoleCardImportModal({
           signal: controller.signal,
           body: {
             rawText,
+            target: reactions ? 'reactions' : 'normalize',
             fileName: selectedFiles[0]?.name,
             resourceId: assistResourceId,
             modelName: assistModelName.trim(),
@@ -497,9 +498,9 @@ export function RoleCardImportModal({
             {!appending && modelResources.length > 0 && (
               <section className="role-transfer-section">
                 <p className="role-transfer-notice">
-                  可选：若自由文本未能自动切分阶段或触发条件，可由已启用的模型辅助归类到规范槽位（原文完整保留不删改）。
+                  阶段切分不完整时可辅助整理原文。只提炼人物反应时，向所选模型发送阶段名称与示例，调用一次，原卡正文和阶段条件保持不变。核对后再导入。
                 </p>
-                <div className="role-transfer-file-actions">
+                <div className="role-card-assist-fields">
                   <Field label="整理模型服务">
                     <Select
                       aria-label="整理模型服务"
@@ -528,6 +529,8 @@ export function RoleCardImportModal({
                       onChange={setAssistModelName}
                     />
                   </Field>
+                </div>
+                <div className="role-card-assist-actions">
                   <Button
                     size="sm"
                     busy={assisting}
@@ -536,6 +539,10 @@ export function RoleCardImportModal({
                   >
                     {assisting ? '整理中…' : '使用 AI 辅助结构化整理'}
                   </Button>
+                  {cardSet?.stages.some(stage => stage.examples.length > 0) && <Button
+                    size="sm" disabled={busy || !assistResourceId || !assistModelName.trim()}
+                    onClick={() => void runAssistNormalize(true)}
+                  >只提炼人物反应</Button>}
                   {preAssistSet && (
                     <Button
                       size="sm"
@@ -568,7 +575,19 @@ export function RoleCardImportModal({
                             <span>
                               {' '}· 设定 {(before ? before.profile.length : 0)}→{stage.profile.length} 字
                               · 阶段流转 {(before ? before.transitions.length : 0)}→{stage.transitions.length} 条
+                              {' '}· 人物反应 {before?.examples.filter(e => e.reaction).length ?? 0}→{stage.examples.filter(e => e.reaction).length} 条
                             </span>
+                            {stage.examples.some(e => e.reaction) && <Disclosure title="核对本阶段的人物反应" headingLevel={4}>
+                              {stage.examples.map((e, i) => e.reaction && <p key={i} className="role-card-reaction-row">
+                                <span><strong>{e.title ?? '示例 ' + (i + 1)}</strong>　{e.reaction}</span>
+                                <Button variant="ghost" size="sm" disabled={busy} onClick={() => {
+                                  const draft = structuredClone(cardSet);
+                                  const item = draft.stages.find(s => s.stageId === stage.stageId)?.examples[i];
+                                  if (item) delete item.reaction;
+                                  setCardSet(draft);
+                                }}>不采用这条</Button>
+                              </p>)}
+                            </Disclosure>}
                           </li>
                         );
                       })}

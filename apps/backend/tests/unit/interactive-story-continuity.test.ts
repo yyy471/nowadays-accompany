@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
-import { activeLore, aidPrompt, evolve, turnPrompt } from "../../src/domain/story-continuity.js";
+import { activeLore, aidPrompt, evolve, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
 import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
@@ -13,6 +13,41 @@ function start() {
 }
 
 const record = (data: Record<string, unknown> = {}) => parsePatch(JSON.stringify({ beat: "同车", ...data }));
+test("旧事只给执笔查对，随原稿回退，不能从残句恢复接管或伪造最终授权", () => {
+  const { manuscript } = start().edition;
+  const action = "我只是提议用两枚金币周转，暂不授权从蓝布袋付钱。";
+  const prompt = (m: typeof manuscript) => JSON.parse(turnPrompt(m, [], [], "核对蓝布袋那笔账。", "").user);
+  assert.equal(prompt(manuscript).旧事依据, undefined);
+  const first = evolve(manuscript, record({ party: "昨天借来一只布袋" }), [{ speaker: "我", text: action }], action, 2, 300);
+  const next = evolve(first, record({ memory: "明日问账" }), [], "", 3, 7300);
+  const refs = prompt(next).旧事依据;
+  assert.deepEqual(refs.当时玩家输入, [["第2段末，距开局300分钟", action]]);
+  assert.match(refs.队伍记录写于, /300分钟/);
+  assert.match(refs.旧约记录写于, /7300分钟/);
+  assert.ok(!aidPrompt(next, [], [], "director").user.includes(action));
+  const clear = evolve(next, record({ party: "蓝布袋已归还", memory: "已问过账" }), [], "", 4);
+  assert.equal(prompt(clear).旧事依据.队伍记录写于, undefined);
+  assert.equal(prompt(clear).旧事依据.旧约记录写于, undefined);
+  assert.ok(!JSON.stringify(restoreBefore(next, manuscript)).includes(action));
+  const cut = evolve(manuscript, record(), [{ speaker: "我", text: "我只是提议" }], action, 2);
+  assert.ok(!JSON.stringify(prompt(cut)).includes(action));
+});
+
+test("查旧账的原话有上限，近来的改口优先，不相关时不重复注入", () => {
+  let { manuscript } = start().edition;
+  for (let i = 1; i <= 30; i++) {
+    const action = "蓝布袋交给渡船人的第" + i + "笔账，" + "只核对原账".repeat(40);
+    manuscript = evolve(manuscript, record(), [{ speaker: "我", text: action }], action, i + 1);
+  }
+  assert.equal(manuscript.continuity.tracks?.length, 24);
+  const prompt = (ask: string) => JSON.parse(turnPrompt(manuscript, [], [], ask, "").user).旧事依据;
+  const rows = prompt("蓝布袋的账如何？").当时玩家输入 as string[][];
+  assert.ok(rows.length > 0 && rows.length <= 4);
+  assert.ok(rows.map(r => r[1]).join("").length <= 720);
+  assert.match(rows.at(-1)![1]!, /第30笔账/);
+  assert.equal(prompt("沙漠可能下雪吗？"), undefined);
+});
+
 test("省略、空串和空白不抹掉旧约、暗线、队伍和背景，明确结局可以更新", () => {
   const { edition } = start();
   const saved = evolve(edition.manuscript, record({

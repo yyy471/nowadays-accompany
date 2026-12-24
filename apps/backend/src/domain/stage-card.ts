@@ -19,6 +19,8 @@ export interface StageTransitionRule {
 }
 
 export interface StageExampleItem {
+  /** 独立于原始问答的人物取舍，不能作为经历或流转证据。 */
+  reaction?: string | undefined;
   title?: string | undefined;
   category?: string | undefined;
   user: string;
@@ -95,6 +97,7 @@ export const stageTransitionRuleSchema = z.object({
 });
 
 export const stageExampleItemSchema = z.object({
+  reaction: z.string().trim().min(1).max(140).optional(),
   title: z.string().trim().min(1).max(200).optional(),
   category: z.string().trim().min(1).max(120).optional(),
   user: z.string().max(20_000),
@@ -162,7 +165,7 @@ export function measureStageCardTotalChars(set: {
       total += extra.title.length + extra.content.length;
     }
     for (const ex of stage.examples) {
-      total += (ex.title?.length ?? 0) + (ex.category?.length ?? 0) + ex.user.length + ex.assistant.length;
+      total += (ex.reaction?.length ?? 0) + (ex.title?.length ?? 0) + (ex.category?.length ?? 0) + ex.user.length + ex.assistant.length;
       for (const turn of ex.turns ?? []) total += turn.content.length;
     }
     for (const tr of stage.transitions) {

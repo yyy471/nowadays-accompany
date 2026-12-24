@@ -1,10 +1,12 @@
 import { identity, modelOption } from '../../../../backend/src/domain/model-directory';
+import { builtinWritingStyles } from '../../../../backend/src/domain/writing-style';
 import type { LibraryData, StoryOptions, StoryProject } from './story-api';
 
 export function newProject(models: LibraryData['models']): StoryProject {
   const first = models.find(m => m.kind === 'text' && m.enabled && m.modelName.trim());
   return { idea: '', plan: null, options: {
     writer: first ? identity(first) : null,
+    writing: { card: builtinWritingStyles[0]!, extra: '' },
     director: null, fallback: true, painter: null, drawing: 'keyframes', imageLimit: null,
     pace: 'balanced', background: 'natural', perspective: 'first', style: '',
   } };

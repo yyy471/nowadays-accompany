@@ -8,7 +8,7 @@ import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import { ExperienceResolver } from "./experience-resolver.js";
 import { MemoryInvalidationService } from "./memory-invalidation-service.js";
 import { randomUUID } from "node:crypto";
-import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
+import { memoryQueryTokens, recallSearchTerms } from "../../domain/memory-query-tokens.js";
 import type Database from "better-sqlite3";
 import {
   AppError,
@@ -347,7 +347,8 @@ export class MemoryQueryService {
     if (port === null || query.length === 0) {
       return this.search(roleId, request, context);
     }
-    const tokens = memoryQueryTokens(query, context.mode);
+    const terms = recallSearchTerms(query, context.mode);
+    const { tokens } = terms;
     // 先仅收集经结构化条件过滤的候选与 FTS 排序，推迟向量 BLOB 读取至查询向量成功返回后，
     // 避免查询超时/失败时浪费缓存读取与解码，并支持按候选集合缩小 SQL 读取范围（411 R3-09）。
     signal?.throwIfAborted();
@@ -358,7 +359,7 @@ export class MemoryQueryService {
       const allowed = new ExperienceResolver(db, roleId, context.audience).allowed(rows.map(({document: d}) =>
         ({type: d.record_type, id: d.record_id})));
       const candidates = rows.filter(({document: d}) => allowed.has(d.record_type + ":" + d.record_id));
-      const matches = this.matchDocuments(db, roleId, tokens);
+      const matches = this.matchDocuments(db, roleId, terms);
       const ftsMatchedIds = this.rankFtsMatches(
         candidates,
         tokens,
@@ -1129,9 +1130,10 @@ export class MemoryQueryService {
   ): MemorySearchItem[] {
     const {mode} = context;
     const db = store.getDatabase();
-    const tokens = memoryQueryTokens(request.query ?? "", mode);
+    const terms = recallSearchTerms(request.query ?? "", mode);
+    const { tokens } = terms;
     if (request.query?.trim() && tokens.length === 0 && !request.dateFrom && !request.dateTo) return [];
-    const matches = this.matchDocuments(db, roleId, tokens);
+    const matches = this.matchDocuments(db, roleId, terms);
     if (tokens.length && !matches.size) return [];
     const filterByMatch = tokens.length > 0;
     const documents = db
@@ -1393,7 +1395,7 @@ export class MemoryQueryService {
   private matchDocuments(
     db: Database.Database,
     roleId: string,
-    tokens: readonly string[],
+    { tokens, nearby, verb }: ReturnType<typeof recallSearchTerms>,
   ): Map<number, MatchInfo> {
     const matches = new Map<number, MatchInfo>();
     if (tokens.length === 0) {
@@ -1438,6 +1440,18 @@ export class MemoryQueryService {
         if (existing) {
           existing.like = true;
         } else {
+          matches.set(row.document_id, { ftsScore: null, like: true });
+        }
+      }
+    }
+    if (nearby && verb) {
+      // 补查明确问到的动作。仍由同一排序、日期、类型和听众权限过滤，原有命中优先。
+      const candidates = db.prepare(
+        "SELECT document_id, body FROM memory_search_documents WHERE role_id = ? AND record_type = 'event' " +
+        "AND (instr(body, ?) OR instr(body, ?))",
+      ).iterate(roleId, "不" + verb, "没" + verb) as Iterable<{ document_id: number; body: string }>;
+      for (const row of candidates) {
+        if (!matches.has(row.document_id) && nearby.test(row.body)) {
           matches.set(row.document_id, { ftsScore: null, like: true });
         }
       }

@@ -1,4 +1,6 @@
+import { pastChoices, trackTurn } from "./story-tracks.js";
 import { AppError } from "./errors.js";
+import { writingGuide } from "./writing-style.js";
 import { character, revisedArticle, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
 import { currentVolume, type Manuscript } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
@@ -72,7 +74,7 @@ export function activeLore(lore: Article[], query: string, budget = 6500, action
 }
 
 // 只认保存在当前版本中的整句。截断过的接管不能从 action 元数据恢复。
-function retainedInput(turn: StoryTurn | undefined) {
+function retainedInput(turn: Pick<StoryTurn, "frames" | "action"> | undefined) {
   if (!turn?.action) return undefined;
   const first = turn.frames[0];
   return first?.speaker === "我" && first.text === turn.action ? turn.action : undefined;
@@ -115,7 +117,7 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   };
 }
 
-export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], action: string, direction: string) {
+export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], action: string, direction: string, scene?: object) {
   const { continuity: c, head: { options } } = manuscript;
   const threshold = { linger: 1, balanced: 2, brisk: 4 }[options.pace];
   const dwell = action ? c.dwell + 1 >= threshold : c.handback > 0;
@@ -124,6 +126,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     natural: "世界按故事内经过的时间自然运转，消息必须有来源", active: "各方会主动行动，但只在因果触及时浮出水面" }[options.background];
   const system = [
     narrativeStyle(options),
+    c.timeline ? "这是可改写的原作分支。严格限知。不凭你记得的小说补出姓名、内幕或下一幕。已知者根据动机决定是否开口。盘问要有回应，猜中仅是推测，别人只听见明确说出口的话。当前可见材料以本轮现场为界，远方变化不向玩家播报。场记另给 minutes 为本段实际经过的非负整分钟，不足一分钟填0，禁止跨越指定停笔点。" : "",
     "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
     "严格遵守本轮控制权，分清玩家的输入、人物台词和作者自己续写的行为。优先遵循玩家当前方向。direction 是玩家亲选的长线意愿，优先于大纲和原始构想，focus 仅是眼前一步。明确改向当轮生效，原目标可以退到背景；提问、试探和单次好奇不构成改向。主角可以自主作日常决定，不能替玩家告白、誓约、选择归属、牺牲重要同伴或改换人生目标。",
     "最近原文里标为玩家接管的句子是本人意愿，其余主角言行是此前代演。玩家已拒绝的事项不可擅自改成稍后履行或换名接受。原有义务可说明后果，不替玩家重新许诺。留意限定的对象和期限，玩家后来改口时听最新原话。",
@@ -133,22 +136,29 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     "若上一段因玩家接管停在中途，现场以最后显示的原文为准，先在本次场记补记其中已公开的事实、人物和承诺，不推断被中断的后文。",
     "具体事实修正与不可逆变化优先于旧设定、旧图和摘要。保护已有文字，事实有新变化时另记。历史里记下的收支、数量和时限是当时的结果，现有余额及装备以最新队伍资源和刚发生的事件为准。保持伤残、所属权、队伍与资源的影响。别用失忆或奇迹偷偷复原。",
     "重要事件先在密档留真实因果，伏笔可被提前发现、错过或失效。不要提前固定处理方法与结局。",
+    "时间过去，旁人能自行办事。商议的事若办成了，来路和代价要说得通。条件不够，他们会另想办法。别替玩家动用未获准的钱物。",
     background + "。节奏偏好为" + pace + "。",
     dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
     c.awaiting ? "玩家正在回应重大抉择。可另提方案、追问或拒绝。只承接已表明的决定，不准把试探当成同意。" : "",
     action ? "只要玩家表达想停留、聊天或放下任务的意愿，这一轮立刻尊重。有人被直接询问时应有针对性地回应。已有时限可交接、改约或自然承担后果，不随意加压把玩家拽回任务。" : "",
     action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
     writerProtocol,
+    c.timeline ? '本作场记必须另含 "minutes":0 一项，写实际经过分钟数。严格对齐本轮现场给出的钟表。不要用模糊时长跳过关键时刻。' : "",
     options.painter ? '场记可另给 cuts 数组，只有新画面已出现才记。每项如 {"line":3,"place":"抵达地点","people":["当时在场者"],"environment":true}。line 从本次你写的第 1 行起算。只填发生变化的字段。每次实际抵达写 place，人员进出写当时全体在场者（主角除外），同地可见昼夜、天气、环境显著变化写 environment=true。起身、分开等使旧姿态不再成立时只填 line。闲聊、提及地点或打算出门不切场。初抵即有重要动作时优先将 keyframe 定在能同时表现两者的行。' : "",
     options.drawing === "cinema" && options.painter
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
   const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers),
-    仅作者可见: c.backstage, 独立导演建议: direction || undefined,
+    仅作者可见: c.timeline ? undefined : c.backstage, 独立导演建议: direction || undefined,
     玩家亲选方向: manuscript.head.world.direction || undefined,
+    文风: writingGuide(options.writing, "story", [manuscript.head.world.focus,
+      ...(recent.at(-1)?.frames.slice(-5).map(f => f.text) ?? []), action].join("\n")),
     创作约定: options.style || undefined,
     推进提醒: options.style ? "动笔前核对约定中要回避的体验，不能借同伴催促、环境规则或结尾悬念变相引入。保留已成立的客观限制，必要时让人物自然找到合乎规则的替代办法。" : undefined,
+    旧事依据: pastChoices(c, action, manuscript.head.world.focus),
     本次输入原文: action || undefined,
+    本轮现场: scene,
+    核对: c.timeline ? "先完整回应本轮输入已经授权的各步，再停笔。把条件、记录与推断分开。写明证据中的否定、先后、时间和原因，不要反转。材料只记录现象时，人物可说无法确定，用动作表现疑惑。不要补造既往事件、动机、名称、对话原文、数值或诊断。上一轮未交付的东西，须等本轮真正交付才可读取。" : undefined,
     本轮控制权: action
       ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
       : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。能推进就自由推进，不刻意设置关卡或索要确认。若唯一的下一步必须承担玩家尚未选择的重大代价，写到决定之前就停下，场记用 invite=true。"
@@ -161,7 +171,7 @@ export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: 
     创作约定: manuscript.head.options.style || undefined };
   if (purpose === "director") return {
     system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。玩家选定目的不等于选定手段，不要让代演接受未经同意的重大代价。遵守创作约定中的节奏与禁区，避免借他人或环境施加同类压力。",
-    user: JSON.stringify({ ...record, 密档: manuscript.continuity.backstage, 输入: action }),
+    user: JSON.stringify({ ...record, 密档: manuscript.continuity.timeline ? undefined : manuscript.continuity.backstage, 输入: action }),
   };
   if (purpose === "ideas") return {
     system: '给互动小说读者三种真正不同、贴合当前所知且遵守创作约定的可选行动或插话，用第一人称。不要写结果、揭秘或替人承诺。只输出 {"ideas":["...","...","..."]}。',
@@ -253,7 +263,7 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   return result.data;
 }
 
-export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame[], action: string, sequence: number): Manuscript {
+export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame[], action: string, sequence: number, elapsed?: number): Manuscript {
   const { head, continuity: c } = source;
   const world = updateWorld(head.world, patch, frames, action, new Set(c.corrections?.map(x => x.subject)));
   const moves = { linger: 1, balanced: 2, brisk: 4 }[head.options.pace];
@@ -282,7 +292,8 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
     head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom,
       ...(resetImage && { visualEpoch: head.revision + 1 }) },
     continuity: {
-      ...c, unsettled: false, backstage: patch.backstage || c.backstage, memory: patch.memory || c.memory,
+      ...c, ...trackTurn(c, head.world, world, patch.memory || c.memory, retainedInput({ frames, action }) ?? "", sequence, elapsed),
+      unsettled: false, backstage: patch.backstage || c.backstage, memory: patch.memory || c.memory,
       drift: drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,
       handback: action ? Number(c.dwell + 1 >= moves) : 0,
       visits: [...new Set([...c.visits, world.place].filter(Boolean))], updateLog: logs.slice(-100),

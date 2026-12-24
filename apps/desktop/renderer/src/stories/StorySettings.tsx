@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { Button, Disclosure, Field, Input, Select, Switch, Textarea } from '../ui';
 import type { LibraryData, StoryDetail, StoryOptions } from './story-api';
 import { drawingNames, optionsSummary, paceNames, voiceNames } from './preferences';
+import { WritingPicker } from '../writing/WritingPicker';
 
 import { identity, modelOption, storyImageLimit } from '../../../../backend/src/domain/model-directory';
 
@@ -49,7 +50,7 @@ export function ModelFields({ slot, label, models, options, change, trial }: Pro
   </Field>;
 }
 
-export function StorySettings(props: Props & { expanded?: boolean }) {
+export function StorySettings(props: Props & { expanded?: boolean; imported?: boolean }) {
   const { options: o, models, change } = props;
   const configure = useContext(StoryConfiguration);
   function patch(next: Partial<StoryOptions>) { change({ ...o, ...next }); }
@@ -98,6 +99,11 @@ export function StorySettings(props: Props & { expanded?: boolean }) {
           {choice('pace', '叙事节奏', paceNames)}
           {choice('background', '世界动态', { pause: '暂停远方主线', natural: '自然发展', active: '各方主动行动' })}
         </div>
+        <WritingPicker value={o.writing} mode="story" model={o.writer} onChange={writing => patch({ writing })} />
+        {props.imported && <div className="story-stack">
+          <Switch label="校对原作事实" checked={!!o.checkNovelFacts} onCheckedChange={checkNovelFacts => patch({ checkNovelFacts })} />
+          <small>发布每轮正文前，执笔模型会多核对一次人物见闻、时间和证据。发现冲突时最多重写一次，均按模型用量计费。</small>
+        </div>}
         <Field label="写作偏好（选填）">
           <Textarea rows={2} maxLength={3000} value={o.style} placeholder="例如：克制少解释，多用动作与对白推进。"
             onChange={e => patch({ style: e.target.value })} />

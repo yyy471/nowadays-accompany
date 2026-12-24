@@ -1,0 +1,85 @@
+.writing-picker, .writing-line, .writing-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.writing-picker, .writing-line { justify-content: space-between; }
+.writing-picker { padding-block: 9px; border-block: 1px solid var(--line); }
+.writing-picker > div { display: flex; min-width: 0; gap: 12px; align-items: baseline; }
+.writing-picker strong { flex: none; font-size: 13px; }
+.writing-picker span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.ui-modal-backdrop .ui-modal-panel.writing-modal { width: min(880px, 100%); max-height: min(840px, 94dvh); }
+.ui-modal-backdrop .ui-modal-panel.writing-import { width: min(668px, 100%); }
+.writing-modal .writing-stack textarea[rows="2"] { min-height: 72px; }
+.writing-layout {
+  display: grid; grid-template-columns: minmax(142px, 24%) minmax(0, 1fr);
+  height: min(620px, 72dvh); min-height: 0; border-top: 1px solid var(--line);
+}
+.writing-layout aside { padding: 16px; border-inline-end: 1px solid var(--line); background: var(--bg-soft); }
+.writing-layout aside, .writing-scroll { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.writing-layout aside, .writing-main, .writing-shelf { display: flex; flex-direction: column; min-height: 0; }
+.writing-layout aside { gap: 14px; }
+.writing-shelf { gap: 3px; flex: none; }
+.writing-shelf > small:first-child { padding: 0 8px 5px; font-weight: 600; }
+.writing-shelf .writing-option {
+  appearance: none; border: 1px solid transparent; color: inherit; background: transparent; font: inherit; cursor: pointer;
+  display: block; width: 100%; height: auto; padding: 6px 10px; text-align: start;
+  border-radius: var(--nd-semantic-radius-field); white-space: normal; overflow-wrap: anywhere; font-size: 14px;
+}
+.writing-shelf .writing-option:hover { background: var(--panel-2); }
+.writing-shelf .writing-option[aria-pressed="true"] {
+  border-inline-start: 3px solid var(--accent); padding-inline-start: 8px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel)); color: var(--accent-ink); font-weight: 600;
+}
+.writing-scroll { flex: 1; padding: 18px 22px; }
+.writing-foot { padding: 12px 20px; border-top: 1px solid var(--line); }
+.writing-foot > div + div { margin-top: 8px; }
+.writing-stack > .writing-progress { position: sticky; bottom: 0; background: var(--nd-component-modal-background); padding-block: 8px; border-top: 1px solid var(--line); z-index: 1; }
+.writing-progress > span { flex: 1 1 110px; font-size: 13px; }
+.writing-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-width: 0; }
+fieldset.writing-stack { border: 0; margin: 0; padding: 0; }
+.writing-modal :is(p, h3, blockquote) { margin: 0; }
+.writing-modal :is(p, strong, blockquote, small, span, h3) { overflow-wrap: anywhere; }
+.writing-modal h3 { font-size: 19px; font-weight: 600; }
+.writing-modal small { display: block; font-size: 12px; color: var(--muted); line-height: 1.65; }
+.writing-modal strong + small { margin-top: 4px; }
+.writing-modal summary { color: var(--accent-ink); cursor: pointer; font-size: 13px; }
+.writing-scene-text { margin-block: 10px; overflow-wrap: anywhere; font-size: 14px; line-height: 1.8; user-select: text; }
+.writing-scene-text p + p { margin-top: 8px; }
+.writing-scene-text .dialogue-story-speech { color: var(--accent-ink); }
+.writing-modal .writing-problem { color: var(--bad); font-size: 13px; }
+.writing-shelf .writing-default { display: inline-block; margin-inline-start: 8px; font-size: 12px; }
+.writing-intro, .writing-direction { font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+.writing-intro { color: var(--muted); }
+.writing-directions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; border-bottom: 1px solid var(--line); }
+.writing-directions button {
+  cursor: pointer; appearance: none; font: inherit; font-size: 14px; color: var(--muted);
+  padding: 9px 4px; border: 0; background: transparent; border-bottom: 2px solid transparent;
+}
+.writing-directions button:hover { background: var(--bg-soft); }
+.writing-directions button[aria-pressed="true"] { color: var(--accent-ink); border-bottom-color: var(--accent); font-weight: 600; }
+.writing-direction { display: grid; gap: 14px; }
+.writing-example { background: var(--bg-soft); padding: 13px 17px; border-radius: var(--nd-semantic-radius-field); }
+.writing-example .writing-scene-text { margin-bottom: 0; }
+.writing-direction details { padding-block: 6px 10px; border-bottom: 1px solid var(--line); }
+.writing-results p { white-space: pre-wrap; }
+.writing-grid, .writing-book { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.writing-book { grid-template-columns: minmax(0, 1fr) minmax(130px, 32%); align-items: center; padding: 12px 0; border-block: 1px solid var(--line); }
+.writing-third { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.writing-length { grid-template-columns: minmax(110px, 26%) minmax(0, 1fr); }
+.writing-excerpt { display: grid; gap: 5px; margin-top: 10px; padding-block: 12px; border-bottom: 1px solid var(--line); }
+.writing-excerpt blockquote { padding-inline-start: 12px; border-left: 2px solid var(--accent); color: var(--muted); }
+.writing-excerpt, .writing-results { font-size: 14px; line-height: 1.8; }
+.writing-results article { padding: 12px; background: var(--panel-2); border-radius: var(--nd-semantic-radius-field); }
+.writing-results .writing-line strong { font-size: 12px; color: var(--accent-ink); }
+.writing-results p { margin-top: 8px; }
+.writing-results .writing-line { align-items: baseline; }
+.writing-results .writing-line strong { flex: 1 1 104px; }
+.writing-results article { min-width: 0; }
+.writing-results p { user-select: text; }
+@media (max-width: 640px) {
+  .writing-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; height: 77dvh; }
+  .writing-layout aside { max-height: 18dvh; padding: 8px 14px; border: 0; border-bottom: 1px solid var(--line); gap: 8px; }
+  .writing-shelf { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .writing-shelf .writing-option { width: auto; padding: 6px 8px; }
+  .writing-scroll, .writing-foot { padding: 12px; }
+  .writing-grid:not(.writing-third), .writing-book { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button, ControlButton, DropdownMenu, Icon, Textarea, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
+import { Button, ControlButton, DropdownMenu, Icon, Select, Textarea, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
 import { artCover, fallbackArt, imageOf, readingFallback } from './art';
 import { anchor, volumeCaption } from './playback';
 import { Elapsed } from './StorySettings';
@@ -70,6 +70,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const [auto, play] = useState(false);
   const [hidden, hide] = useState(false);
   const [writing, write] = useState(false);
+  const [jumpMinutes, setAdvance] = useState(0);
   const [ideas, suggest] = useState(false);
   const [choices, setChoices] = useState<string[]>([]);
   const request = useRef<AbortController | null>(null);
@@ -160,8 +161,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   function send() {
     if (!book.draft.trim() || asking || session?.saving) return;
     play(false);
-    if (session) void session.turn('speak', anchor(book, end));
+    if (session) void session.turn('speak', anchor(book, end), jumpMinutes || undefined);
     else patch(takeOver(book, end));
+    setAdvance(0);
     dismissIdeas();
     write(false);
     input.current?.blur();
@@ -322,6 +324,13 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               {book.goal || '停下来，仔细观察周围的动静'}　↙
             </ControlButton>}
             <div className="story-entry">
+              {session?.story.basedOnNovel && <div className="story-advance">
+                <Select aria-label="本次行动推进时间" value={jumpMinutes} onChange={e => setAdvance(Number(e.target.value))}>
+                  <option value={0}>随行动</option>
+                  <option value={1}>1 分钟</option><option value={10}>10 分钟</option><option value={30}>半小时</option>
+                  <option value={60}>1 小时</option><option value={240}>4 小时</option><option value={1440}>1 天</option><option value={10080}>1 周</option>
+                </Select>
+              </div>}
               <ControlButton className="story-link" title="行动灵感" aria-label="行动灵感" aria-expanded={ideas}
                 disabled={busy} onClick={inspiration}><Icon name="bolt" /></ControlButton>
               <Textarea variant="inline" maxLength={32000} rows={1} ref={input}

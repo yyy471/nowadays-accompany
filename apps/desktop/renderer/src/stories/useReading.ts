@@ -166,7 +166,7 @@ export function useReading(initial: StoryDetail, leave: () => void) {
     } finally { flight.current = undefined; }
   }
 
-  async function turn(kind: TurnInput['kind'], anchor?: Anchor) {
+  async function turn(kind: TurnInput['kind'], anchor?: Anchor, advanceMinutes?: number) {
     const start = live.current;
     if (start.saving || start.story.finished) return;
     const text = kind === 'speak' ? start.progress.draft : '';
@@ -177,6 +177,7 @@ export function useReading(initial: StoryDetail, leave: () => void) {
     finishTyping();
     const { story, progress } = live.current;
     const input: TurnInput = { kind, revision: story.revision, text, requestId: crypto.randomUUID(),
+      ...(advanceMinutes && story.basedOnNovel && { advanceMinutes }),
       ...(anchor?.turnId === story.turns.at(-1)?.id ? { anchor } : {}) };
     const op: Flight = { input, controller: new AbortController(), started: false, stopping: false };
     flight.current = op;

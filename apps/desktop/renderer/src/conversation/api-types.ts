@@ -424,6 +424,7 @@ export type GuardrailRules = Record<'spatialContinuity' | 'antiOmniscience' | 'a
 export type ReplyPacing = "auto" | "concise" | "balanced" | "rich";
 
 export interface RoleDialoguePresetView {
+  writing?: import('../../../../backend/src/domain/writing-style').WritingSelection;
   replyPacing?: ReplyPacing;
   sampling?: DialogueSampling;
   guardrailRules?: GuardrailRules;
@@ -448,6 +449,7 @@ export interface RoleDialoguePresetView {
 }
 
 export interface SaveRoleDialoguePresetInput {
+  writing?: import('../../../../backend/src/domain/writing-style').WritingSelection | null;
   replyPacing?: ReplyPacing;
   presetId?: string;
   applyTemplateDefaults?: boolean;
