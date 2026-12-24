@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { stageCuts } from "../../domain/story-stage.js";
-import { aidPrompt, evolve, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
+import { aidPrompt, evolve, groundStoryNotes, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
 import { seeksPastInput } from "../../domain/story-tracks.js";
 import { reviewPrompt, parseReview } from "../../domain/story-review.js";
@@ -329,6 +329,7 @@ export class StoryNarrator {
     const { head } = source.book;
     const volume = currentVolume(head).number;
     const sequence = source.before.sequence + Number(!source.rewrite);
+    if (!partial) patch = groundStoryNotes(head.world, source.recent, frames, patch);
     const next = evolve(source.book, patch, frames, source.action, sequence, source.prepared?.result.timeline.elapsed);
     if (source.prepared) next.continuity.timeline = source.prepared.result.timeline;
     next.continuity.unsettled = partial;

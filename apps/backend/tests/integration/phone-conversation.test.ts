@@ -457,6 +457,39 @@ test("窗口历史压缩时保留被移出近期区间的短信来源", async ()
   }
 });
 
+test("连续自动压缩重读已覆盖原话，保留私信渠道且不回灌坏摘要", async t => {
+  const batches: string[] = [], turns: string[] = [];
+  const model: ModelPort = {
+    async *stream(request): AsyncIterable<ModelEvent> {
+      if (request.system.includes("输出纯文本中文滚动摘要")) {
+        batches.push(request.messages[0]!.content);
+        yield* reply(["收到了礼物。", "用户已转账300元。"][batches.length - 1] ?? "礼物没有送出。");
+      } else {
+        turns.push(request.system);
+        yield* reply("知道了。");
+      }
+    },
+  };
+  const f = createFixtureWithModel(model, { windowCycle: { baseMessages: 2, triggerNewMessages: 2 },
+    autonomyReflection: { enabled: false } });
+  t.after(() => f.close());
+  for (const [i, content] of ["想送一份礼物。", "我还没送。", "先放着。", "黄昏了。", "天黑了。"].entries()) {
+    f.app.conversation.submitMessage(f.roleId, f.windowId, {
+      content, channel: "phone", sourcePlatform: i === 0 ? "qq" : "nowadays", submissionId: randomUUID(),
+    });
+    await f.app.conversation.waitForIdle(f.roleId);
+    await f.app.conversation.waitForWindowCompactions(f.roleId);
+  }
+  assert.equal(batches.length, 4);
+  for (const body of batches.slice(1)) {
+    assert.match(body, /用户·QQ私信\]: 想送一份礼物/u);
+    assert.match(body, /用户·短信\]: 我还没送/u);
+    assert.doesNotMatch(body, /收到了礼物|已转账|已有历史摘要/u);
+  }
+  assert.doesNotMatch(turns.join("\n"), /已转账/u);
+  assert.ok(turns.at(-1)!.includes("礼物没有送出。"));
+});
+
 test("滚动摘要保留跨日消息的渠道和中断标记，发送时间不推进剧情", { timeout: 15_000 }, async () => {
   let clockMs = Date.parse("2026-12-01T15:59:00Z");
   const model = new GatedChatModel("旧句。未发表");

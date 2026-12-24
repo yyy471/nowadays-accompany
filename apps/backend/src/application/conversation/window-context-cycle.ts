@@ -194,6 +194,7 @@ function listCommittedPublicMessages(
   windowId: string,
   fromSequence: number,
   pendingIds: ReadonlySet<string>,
+  through = Number.MAX_SAFE_INTEGER,
 ): CycleMessage[] {
   const firstPending = pendingIds.size === 0 ? null : db.prepare(
     "SELECT MIN(sequence) AS sequence FROM messages WHERE window_id = ? AND message_id IN (SELECT value FROM json_each(?))",
@@ -204,11 +205,11 @@ function listCommittedPublicMessages(
               (SELECT w.source = 'nowadays-autonomy' FROM windows w WHERE w.window_id = m.window_id) AS autonomous
        FROM messages m
        WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
-         AND sequence >= ?
+         AND sequence BETWEEN ? AND ?
          AND (sender <> 'user' OR processed_by_execution_id IS NOT NULL OR sequence < ?)
        ORDER BY sequence ASC`,
     )
-    .all(windowId, fromSequence, firstPending?.sequence ?? Number.MAX_SAFE_INTEGER) as CommittedMessageRow[];
+    .all(windowId, fromSequence, through, firstPending?.sequence ?? Number.MAX_SAFE_INTEGER) as CommittedMessageRow[];
   const filtered = rows.filter((row) => !pendingIds.has(row.message_id));
   const attachmentsByMessage = new MessageAttachmentStore(db, roleId).listViewsForMessages(
     filtered.map((row) => row.message_id),
@@ -234,6 +235,18 @@ function listCommittedPublicMessages(
       ...(references && references.length > 0 ? { references } : {}),
     };
   });
+}
+
+/** 最多回读一个基础窗口的已压缩原件，历史再长也不扩大查询。 */
+export function readCompactablePrefix(db: Database.Database, input: WindowSummaryCompactorInput): CycleMessage[] {
+  const end = input.previousCoveredUntilSequence;
+  if (!input.previousSummary || end < 1) return [];
+  const state = getWindowContextState(db, input.windowId);
+  if (state?.roleId !== input.roleId || state.coveredUntilSequence !== end || state.summaryText !== input.previousSummary) return [];
+  const start = Math.max(1, end - DEFAULT_CYCLE_BASE_MESSAGES + 1);
+  const prefix = listCommittedPublicMessages(db, input.roleId, input.windowId, start, new Set(), end);
+  // 不把带缺口的原文冒充完整前史。已撤销、删除或清理的内容不从其它来源补齐。
+  return prefix.length === end - start + 1 ? prefix : [];
 }
 
 /**
@@ -425,7 +438,7 @@ export function tryCommitWindowSummary(
   }
   return db.transaction((): CommitWindowSummaryResult => {
     const current = getWindowContextState(db, input.windowId);
-    if (current === null || current.summaryVersion !== input.expectedSummaryVersion) {
+    if (current === null || current.roleId !== input.roleId || current.summaryVersion !== input.expectedSummaryVersion) {
       return { committed: false, reason: "STALE_VERSION" };
     }
     if (
@@ -438,9 +451,8 @@ export function tryCommitWindowSummary(
     const lastEvicted = db
       .prepare(
         `SELECT MAX(sequence) AS max_seq
-         FROM messages
-         WHERE window_id = ? AND status != 'generating'
-           AND deleted_at IS NULL
+         FROM messages m
+         WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
            AND sequence >= ? AND sequence < ?`,
       )
       .get(
@@ -452,12 +464,15 @@ export function tryCommitWindowSummary(
     if (input.coveredUntilSequence < requiredCoveredUntil) {
       return { committed: false, reason: "INSUFFICIENT_COVERAGE" };
     }
+    if (input.coveredUntilSequence > requiredCoveredUntil) {
+      return { committed: false, reason: "INVALID_BOUNDARY" };
+    }
     // 核对新左边界对应的消息是完整交互起点（若仍存在且为非 user，拒绝错切）。
     const boundaryRow = db
       .prepare(
-        `SELECT sender FROM messages
+        `SELECT sender FROM messages m
          WHERE window_id = ? AND sequence = ? AND status != 'generating'
-           AND deleted_at IS NULL`,
+           AND ${LIVE_MESSAGE_SQL}`,
       )
       .get(input.windowId, input.proposedLeftSequence) as
       | { sender: "user" | "assistant" }

@@ -972,7 +972,8 @@ export class MemoryService {
         if (operation.op === "refine_event") {
           const proof = outcomeEvidence(db, roleId, [], operation.events.map(event => event.eventId));
           // 不用无据的浓缩结论替换仍可检索的原经历。
-          if (!proof.allows(operation.summary, operation.topic)) continue;
+          if ((operation.topic && !proof.allowsSummary(operation.topic)) ||
+              !proof.allowsSummary(operation.summary, operation.topic)) continue;
           this.store.refineEvent({
             roleId,
             events: operation.events,

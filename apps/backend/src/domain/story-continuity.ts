@@ -5,6 +5,7 @@ import { character, revisedArticle, storyWorld, type Article, type StoryFrame, t
 import { currentVolume, type Manuscript, type StoryTrack } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
 import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
+import { summarySupported } from "./summary-evidence.js";
 
 export function replace<T>(values: T[], key: (v: T) => string, next: T) {
   const i = values.findIndex(value => key(value) === key(next));
@@ -292,6 +293,33 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
   });
   if (!result.success) throw new AppError(409, "STORY_WORLD_LIMIT", "本轮状态超出设定容量，原稿未变。");
   return result.data;
+}
+
+/** 同一次发布只产生一份场记。用保留下来的正文核对，不让摘要、幕后计划和被截掉的原稿相互作证。 */
+export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[], frames: readonly StoryFrame[], patch: StoryPatch): StoryPatch {
+  const next = { ...patch };
+  let evidence: string | undefined;
+  const source = () => evidence ??= [
+    recent.flatMap(t => t.frames.map(f => f.text)).join("\n").slice(-recentTextLimit),
+    ...frames.map(f => f.text), world.party, ...world.facts.map(f => f.detail),
+  ].join("\n");
+  if (!summarySupported(next.beat, source)) {
+    // 保留一条完整原文与说话人，不能把独白改成旁白事实，也不从句中截掉否定词。
+    const frame = frames.find(f => f.speaker !== "我" && f.text.trim() && f.text.length <= 280);
+    next.beat = frame ? (frame.speaker ? frame.speaker + "：" : "") + frame.text : "本段经过见原文";
+  }
+  // 现状不能静默退回上一轮。长时记忆则要保留旧约，不能拿一条现场片段整份替换。
+  if (next.summary && !summarySupported(next.summary, source)) next.summary = next.beat;
+  if (next.memory && !summarySupported(next.memory, source)) delete next.memory;
+  // 永久变化和关系依据也会在下一次建场时出现，不能从别的字段把被驳回的断言重新写回去。
+  next.facts = patch.facts.filter(f => summarySupported(f.detail, source));
+  next.people = patch.people.map(person => {
+    const change = { ...person };
+    if (change.evidence && !summarySupported(change.evidence, source)) delete change.evidence;
+    if (change.condition && !summarySupported(change.condition, source)) delete change.condition;
+    return change;
+  });
+  return next;
 }
 
 export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame[], action: string, sequence: number, elapsed?: number): Manuscript {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { dialogueFactHistory } from "../../src/application/conversation/conversation-history.js";
-import { selectCycleHistory, tryCommitWindowSummary } from "../../src/application/conversation/window-context-cycle.js";
+import { readCompactablePrefix, selectCycleHistory, tryCommitWindowSummary } from "../../src/application/conversation/window-context-cycle.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { LatestMessageOperations } from "../../src/storage/conversation/latest-message-operations.js";
@@ -37,6 +37,29 @@ function setup(t: TestContext) {
   }
   return { app, business, db, roleId, windowId, submit, claim, turn };
 }
+
+test("压缩原文只重取本角色完整的已覆盖区间，拒绝多报、跨角色及缺口", t => {
+  const { db, roleId, windowId, turn } = setup(t);
+  const now = new Date().toISOString();
+  const cycle = () => selectCycleHistory(db, roleId, windowId, new Set(), now, { baseMessages: 2, triggerNewMessages: 2 });
+  cycle();
+  const first = turn("周六值班。", "记下了。");
+  turn("改到周一。", "好。");
+  const plan = cycle().compaction!;
+  const commit = { roleId, windowId, now, expectedSummaryVersion: plan.previousSummaryVersion, summaryText: "旧版记录",
+    coveredUntilSequence: plan.targetCoveredUntilSequence, proposedLeftSequence: plan.proposedLeftSequence,
+    latestCommittedSequence: plan.latestCommittedSequence };
+  assert.equal(tryCommitWindowSummary(db, { ...commit, coveredUntilSequence: 3 }).committed, false);
+  assert.equal(tryCommitWindowSummary(db, { ...commit, roleId: randomUUID() }).committed, false);
+  assert.equal(tryCommitWindowSummary(db, commit).committed, true);
+  const input = { windowId, roleId, previousSummary: commit.summaryText, previousCoveredUntilSequence: 2,
+    evictedMessages: [], targetCoveredUntilSequence: 4, signal: new AbortController().signal };
+  assert.deepEqual(readCompactablePrefix(db, input).map(m => m.messageId), first.map(m => m.messageId));
+  assert.deepEqual(readCompactablePrefix(db, { ...input, roleId: randomUUID() }), []);
+  assert.deepEqual(readCompactablePrefix(db, { ...input, previousSummary: "已过期" }), []);
+  db.prepare("UPDATE messages SET deleted_at=? WHERE message_id=?").run(now, first[0].messageId);
+  assert.deepEqual(readCompactablePrefix(db, input), []);
+});
 
 test("跨压缩按当前同窗原文重建，保留渠道、时序与出处，不引入摘要、其他窗口和本轮来句", t => {
   const { app, business, db, roleId, windowId, submit, claim, turn } = setup(t);

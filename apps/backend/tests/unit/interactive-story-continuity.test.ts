@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { seeksPastInput } from "../../src/domain/story-tracks.js";
-import { activeLore, aidPrompt, evolve, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
+import { activeLore, aidPrompt, evolve, groundStoryNotes, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
 import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
@@ -14,6 +14,40 @@ function start() {
 }
 
 const record = (data: Record<string, unknown> = {}) => parsePatch(JSON.stringify({ beat: "同车", ...data }));
+
+test("同轮场记不能循环作证，现状回到有出处的正文，旧约不被坏摘要覆盖", () => {
+  const { manuscript } = start().edition;
+  const prior = "以后每逢雨天都走北边。";
+  manuscript.continuity.memory = prior;
+  const action = "我猜她可能又加了价。";
+  const frames = [{ speaker: "我", text: action }, { speaker: "车长", text: "我没改价，报价仍是五十元。" }];
+  const wrong = "车长已改价，新报价六十元。";
+  const patch = record({ beat: wrong, summary: wrong, memory: wrong, backstage: wrong,
+    facts: [{ subject: "票务", detail: "车长已改价。" }, { subject: "路费", detail: "报价50元。" }],
+    people: [{ name: "车长", evidence: wrong, condition: "已经改价", present: true }] });
+  const checked = groundStoryNotes(manuscript.head.world, [], frames, patch);
+  const updated = evolve(manuscript, checked, frames, action, 2);
+  assert.equal(checked.beat, "车长：我没改价，报价仍是五十元。");
+  assert.equal(updated.head.world.summary, checked.beat);
+  assert.equal(updated.continuity.memory, prior);
+  assert.deepEqual(checked.facts, [{ subject: "路费", detail: "报价50元。" }]);
+  assert.deepEqual(checked.people, [{ name: "车长", present: true }]);
+  assert.equal(patch.beat, wrong);
+  const valid = record({ beat: "车长说报价50元。", memory: "报价仍是五十块钱。", summary: "旅客在询价。" });
+  assert.deepEqual(groundStoryNotes(manuscript.head.world, [], frames, valid), valid);
+});
+
+test("提问、仅有禁止和先否认后亲自执行不能一律判为错误", () => {
+  const { manuscript } = start().edition;
+  const check = (text: string, beat: string) => {
+    const patch = record({ beat });
+    assert.deepEqual(groundStoryNotes(manuscript.head.world, [], [{ speaker: "", text }], patch), patch);
+  };
+  check("还没有确认。", "他问是否已经确认？");
+  check("别松手！", "车夫已经松手。");
+  check("刚才还未登船。后来两人先后登船。", "两人已登船。");
+  check("背包重1,250千克。", "背包重一千二百五十公斤。");
+});
 
 test("追溯时才翻玩家旧输入，查对不唤起无关授权，不扩大导演或配角知情", () => {
   const { manuscript } = start().edition;

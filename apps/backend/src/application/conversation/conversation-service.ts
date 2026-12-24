@@ -102,14 +102,17 @@ import {
 import { StaticTokenCountCache } from "./context-budget.js";
 import {
   adjustWindowContextAfterMutation,
+  readCompactablePrefix,
   tryCommitWindowSummary,
+  type CycleMessage,
   type ProposedWindowCompaction,
   type WindowCyclePolicy,
   type WindowSummaryCompactor,
 } from "./window-context-cycle.js";
 import { randomUUID } from "node:crypto";
 import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
-import type { ModelUsage } from "../../domain/model.js";
+import { messageOrigin, originName, type ModelUsage } from "../../domain/model.js";
+import { summarySupported } from "../../domain/summary-evidence.js";
 import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import {
   readStageCardSetFromPayload,
@@ -1721,28 +1724,46 @@ export class ConversationService {
     if (this.context.isResourceUnderMaintenance?.(binding.resourceId) === true) {
       throw new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE");
     }
-    const transcript = input.evictedMessages
-      .map((msg) => {
-        const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
-        const speaker = msg.sender === "user" ? "用户" : "角色";
-        const channel = msg.autonomous ? "自主记录" : msg.channel === "phone" ? "短信" : "现场";
-        const trailer = msg.status === "interrupted" ? "[以上回复中断，未完成]" : null;
-        const body = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
-        return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`;
-      })
-      .join("\n");
+    const format = (msg: CycleMessage) => {
+      const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
+      const speaker = msg.sender === "user" ? "用户" : "角色";
+      const channel = msg.autonomous ? "自主记录" : originName(messageOrigin(msg));
+      const trailer = msg.status === "interrupted" ? "[以上回复中断，未完成]" : null;
+      const body = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
+      return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`;
+    };
+    const transcript = input.evictedMessages.map(format).join("\n");
+    // 优先用完整原件替代旧摘要。长窗口只带得下部分原件时，保留旧摘要，附上能放下的最近完整问答。
+    const { maxInputTokens, contextWindowTokens } = binding.config;
+    const budget = Math.min(6000, Math.floor((maxInputTokens ?? contextWindowTokens ?? 8192) / 3));
+    const prior = input.previousSummary && transcript.length < budget ? this.roleAccess.withStore(input.roleId, storage =>
+      readCompactablePrefix(storage.business.db, input)) : [];
+    const lines: string[] = [];
+    let remaining = budget - transcript.length;
+    for (let i = prior.length - 1; i >= 0; i--) {
+      const line = format(prior[i]!);
+      remaining -= line.length + 1;
+      if (remaining < 0) break;
+      lines.unshift(line);
+    }
+    const rebuild = prior[0]?.sequence === 1 && lines.length === prior.length;
+    if (!rebuild) {
+      while (lines.length && prior[prior.length - lines.length]?.sender !== "user") lines.shift();
+    }
+    const material = [...lines, transcript].join("\n");
+    const previous = rebuild ? "" : input.previousSummary.trim();
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请将对话压缩成 800 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
-      "按序号理清谁说了什么、做了什么。发送时间只用于核对消息先后，剧情时间以原文为准，勿用设备日期推进剧情。保留现场与短信的来源，区分亲历和转述。",
+      "按序号理清谁说了什么、做了什么。发送时间只用于核对先后，剧情时间以原文为准。保留各条原话的渠道，区分亲历和转述。",
       "保留角色自己的打算、已有动机和未决事项。记录重要选择时连同当时在意的得失和后来改主意的缘由，不把一次选择写成固定性格。分清提议、约定和实际进展，勿将计划写成已完成。对方只同意一部分时留下范围和条件，未回应的请求仍是单方提议。中断的回复只记已说出的部分，勿补写后文。",
       "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体回应、转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
-      ...(input.evictedMessages.some(m => m.autonomous)
+      ...(input.evictedMessages.some(m => m.autonomous) || prior.slice(prior.length - lines.length).some(m => m.autonomous)
         ? ["本窗口是独处时的内部记录。包括旧摘要在内，自己的想法和收尾说明不代表向用户说过，任务结束也不能证明计划已履行。"]
         : []),
-      ...(input.previousSummary.trim().length > 0
-        ? [`已有历史摘要（覆盖至 #${input.previousCoveredUntilSequence}）：\n${input.previousSummary.trim()}`]
+      ...(previous
+        ? [`已有历史摘要（覆盖至 #${input.previousCoveredUntilSequence}）：\n${previous}`]
         : []),
-      `新增待并入的早期消息（截止序号 #${input.targetCoveredUntilSequence}）：\n${transcript}`,
+      `${previous && lines.length ? "按原话复核重叠部分并合并" : "新增待并入的"}早期消息（截止序号 #${input.targetCoveredUntilSequence}）：\n${material}`,
     ];
     return withModelClaim(
       this.claimModelCall(input.roleId, binding.resourceId),
@@ -1753,7 +1774,7 @@ export class ConversationService {
         let usage: ModelUsage | null = null;
         let succeeded = false;
         try {
-          const summaryText = await collectModelText(port, {
+          let summaryText = await collectModelText(port, {
             modelName: binding.modelName,
             resourceId: binding.resourceId,
             system: "输出纯文本中文滚动摘要，不附额外寒暄。",
@@ -1765,6 +1786,12 @@ export class ConversationService {
             incomplete: () => new Error("WINDOW_COMPACTION_INCOMPLETE"),
             onUsage: value => { usage = value; },
           });
+          // 小段可原样保留来源和顺序。不能完整放下就不推进覆盖线，等下次压缩，绝不截断否定或条件。
+          if (!summarySupported(summaryText, () => previous + "\n" + material)) {
+            const exact = previous ? previous + "\n" + transcript : material;
+            if (exact.length > Math.min(1200, budget)) throw new Error("WINDOW_COMPACTION_UNSUPPORTED");
+            summaryText = exact;
+          }
           succeeded = true;
           return { summaryText, coveredUntilSequence: input.targetCoveredUntilSequence };
         } finally {
