@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { assertedCompletions, supportsCompletion, type OutcomeSource } from "../../domain/action-outcome.js";
 import type { MemoryEventPatch } from "../../domain/memory.js";
-import { summarySupported } from "../../domain/summary-evidence.js";
+import { summarySupported, supportedSentences } from "../../domain/summary-evidence.js";
 
 /** 同一条候选的多个字段按需共享原件。不要借用同批次其他事件或其他窗口的回执。 */
 export function outcomeEvidence(
@@ -40,7 +40,11 @@ export function outcomeEvidence(
     const patch = { ...input };
     // 只移除无据字段。增补沿用已有值，首次创建由调用方补中性描述，原件与引文完整保留。
     if (patch.title && !allowsSummary(patch.title)) delete patch.title;
-    if (patch.summary && !allowsSummary(patch.summary, input.title)) delete patch.summary;
+    if (patch.summary && !allowsSummary(patch.summary, input.title)) {
+      const verified = supportedSentences(patch.summary, sentence => allowsSummary(sentence, input.title));
+      if (verified) patch.summary = verified;
+      else delete patch.summary;
+    }
     if (patch.subjectiveExperience && !allows(patch.subjectiveExperience, input.title)) delete patch.subjectiveExperience;
     return patch;
   }

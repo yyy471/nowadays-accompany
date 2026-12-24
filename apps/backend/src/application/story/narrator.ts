@@ -15,7 +15,7 @@ import { developProject } from "./project.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryStore } from "../../storage/story/story-store.js";
 import { StoryModels, storyFailure } from "./model-runner.js";
-import { checkNovelFacts, checkVisible, prepareScene, type PreparedScene } from "./event-scene.js";
+import { checkNovelFacts, checkVisible, prepareScene, settleTraces, type PreparedScene } from "./event-scene.js";
 import { finishTimeline, hiddenTerms, timeLabel } from "../../domain/novel-events.js";
 import { extractBooks, trialWriting, type BookFile } from "./writing-workshop.js";
 import type { ExtractionRequest, WritingStep, WritingTrial } from "../../domain/writing-workshop.js";
@@ -298,6 +298,7 @@ export class StoryNarrator {
             }
           }
           const { result, scene } = source.prepared;
+          settleTraces(source.prepared, held);
           finishTimeline(result, patch.minutes, scene, patch.clock);
           const stamp = timeLabel(result);
           if (stamp) {
@@ -329,7 +330,7 @@ export class StoryNarrator {
     const { head } = source.book;
     const volume = currentVolume(head).number;
     const sequence = source.before.sequence + Number(!source.rewrite);
-    if (!partial) patch = groundStoryNotes(head.world, source.recent, frames, patch);
+    if (!partial) patch = groundStoryNotes(head.world, source.recent, frames, patch, source.book.continuity.memory);
     const next = evolve(source.book, patch, frames, source.action, sequence, source.prepared?.result.timeline.elapsed);
     if (source.prepared) next.continuity.timeline = source.prepared.result.timeline;
     next.continuity.unsettled = partial;

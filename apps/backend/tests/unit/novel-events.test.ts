@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkVisible, prepareScene } from "../../src/application/story/event-scene.js";
+import { checkVisible, prepareScene, settleTraces } from "../../src/application/story/event-scene.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { parsePatch } from "../../src/domain/story-writing.js";
 import { demoProject } from "../fixtures/story-fixture.js";
@@ -207,6 +207,33 @@ test("初次获知也标明事件原日，跨午夜不虚增整天，模糊时�
   assert.equal(vague.现象发生日, undefined);
   assert.equal(vague.距今已过整天, undefined);
   assert.equal(vague.现象发生钟点, undefined);
+});
+
+test("现场痕迹只在正文呈现后取得，未写出的线索可以回访，不能凭痕迹推断事发时间", async () => {
+  const { plan, options } = demoProject();
+  const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
+  const item = event("flight", 5);
+  item.clues = [{ kind: "trace", source: "南码头", cues: ["检查栏杆"], delay: 0, text: "栏杆上粘着白纸鸢的碎片。" }];
+  const original = { ...book, events: [item] };
+  manuscript.continuity.timeline = apply(original, initialTimeline(), { ...scene, jump: 40 }, []).timeline;
+  const visit = () => prepareScene(original, manuscript, [], "我到南码头检查栏杆。", 10,
+    async () => JSON.stringify({ decisions: [rule("flight", "learn", 0)] }));
+  const first = await visit();
+  assert.equal(first.traces.length, 1);
+  const news = first.guide.本轮新见闻;
+  assert.ok(Array.isArray(news));
+  assert.equal(news[0]!.现象发生钟点, undefined);
+  const missed = [{ speaker: "", text: "我停在台阶下。" }];
+  assert.throws(() => checkVisible(first, missed, parsePatch('{"beat":"我见到白纸鸢。"}')), { code: "STORY_EVENT_SPOILER" });
+  settleTraces(first, missed);
+  manuscript.continuity.timeline = first.result.timeline;
+  const settled = first.result.timeline.resolved.flight!;
+  assert.equal(settled.status, "settled");
+  assert.deepEqual(settled.learned, []);
+  const again = await visit();
+  settleTraces(again, [{ speaker: "", text: "白纸鸢的碎片粘住了栏杆。" }]);
+  assert.equal(again.result.timeline.resolved.flight!.at, settled.at);
+  assert.equal(again.result.timeline.resolved.flight!.learned.length, 1);
 });
 
 test("隔日查证按获知顺序回忆，保留原始钟点，未见证据不入场", async () => {

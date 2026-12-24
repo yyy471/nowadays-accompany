@@ -5,7 +5,7 @@ import { character, revisedArticle, storyWorld, type Article, type StoryFrame, t
 import { currentVolume, type Manuscript, type StoryTrack } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
 import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
-import { summarySupported } from "./summary-evidence.js";
+import { summarySupported, supportedSentences } from "./summary-evidence.js";
 
 export function replace<T>(values: T[], key: (v: T) => string, next: T) {
   const i = values.findIndex(value => key(value) === key(next));
@@ -117,10 +117,20 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     covered.add(recent[i]!.sequence);
     budget -= 2;
   }
-  const known = new Set(recent.map(t => t.id));
-  const notes = chapterHeaders.filter(h => !known.has(h.id));
-  const echoes = notes.filter(h => h.people.some(name => query.includes(name)) || (!!h.place && h.place === permanent.place));
-  const remembered = within(echoes.slice().reverse().map(t => [t.sequence, t.summary] as const), 1500).reverse();
+  // 取过的段落未必装得进原文区。截掉的部分要能查到同一段的回应，不能只剩玩家的提议。
+  const past = writerInputs ? pastChoices(continuity, action, permanent.focus, covered, writerInputs) : undefined;
+  const matches = new Set(past?.selected.map(t => t.seq));
+  const recentById = new Map(recent.map(t => [t.id, t]));
+  const notes = chapterHeaders.filter(h => !covered.has(h.sequence)).map(h => recentById.get(h.id) ?? h);
+  const echoes = notes.filter(h => matches.has(h.sequence) || h.people.some(name => query.includes(name)) ||
+    (!!h.place && h.place === permanent.place));
+  // 先给配对结果留预算，最终仍按发生顺序排列。只摘完整答复，过长时用已存的该段场记。
+  const paired = echoes.reverse().sort((a, b) => Number(matches.has(b.sequence)) - Number(matches.has(a.sequence)));
+  const remembered = within(paired.map(t => {
+    const turn = matches.has(t.sequence) && recentById.get(t.id);
+    const reply = turn && retainedInput(turn) && turn.frames.slice(1).map(f => (f.speaker || "旁白") + "：" + f.text).join("\n");
+    return [t.sequence, reply && reply.length <= 300 ? reply : t.summary] as const;
+  }), 1500).sort(([a], [b]) => a - b);
   const mentioned = new Set(remembered.map(([seq]) => seq));
   const opening = currentVolume(head);
   // 大段输入沿用最近原文的预算，不截取片段反复强调，避免丢掉前提或否定词。
@@ -134,7 +144,7 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     有关旧事: remembered,
     同卷较早事件: within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
     // 旧资料放在近景之前，避免最后读到的过往原话变成当下对白或下一段的起点。
-    旧事依据: writerInputs ? pastChoices(continuity, action, permanent.focus, covered, writerInputs) : undefined,
+    旧事依据: past?.record,
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
     最近原文: history.join("\n\n").slice(-recentTextLimit),
     最近一次玩家接管原话: last && last.length <= 1200 ? last : undefined,
@@ -296,7 +306,8 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
 }
 
 /** 同一次发布只产生一份场记。用保留下来的正文核对，不让摘要、幕后计划和被截掉的原稿相互作证。 */
-export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[], frames: readonly StoryFrame[], patch: StoryPatch): StoryPatch {
+export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[], frames: readonly StoryFrame[], patch: StoryPatch,
+  previousMemory = ""): StoryPatch {
   const next = { ...patch };
   let evidence: string | undefined;
   const source = () => evidence ??= [
@@ -309,8 +320,15 @@ export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[]
     next.beat = frame ? (frame.speaker ? frame.speaker + "：" : "") + frame.text : "本段经过见原文";
   }
   // 现状不能静默退回上一轮。长时记忆则要保留旧约，不能拿一条现场片段整份替换。
-  if (next.summary && !summarySupported(next.summary, source)) next.summary = next.beat;
-  if (next.memory && !summarySupported(next.memory, source)) delete next.memory;
+  // 仅原字段中逐句未变的记录可沿用既有计量。金额相同但换了人或行为仍须查原件。
+  const checked = (value: string, previous: string) => summarySupported(value, source) ? value :
+    supportedSentences(value, (part, unchanged) => summarySupported(part, source, unchanged), previous);
+  if (next.summary) next.summary = checked(next.summary, world.summary) || next.beat;
+  if (next.memory) {
+    const memory = checked(next.memory, previousMemory);
+    if (memory) next.memory = memory;
+    else delete next.memory;
+  }
   // 永久变化和关系依据也会在下一次建场时出现，不能从别的字段把被驳回的断言重新写回去。
   next.facts = patch.facts.filter(f => summarySupported(f.detail, source));
   next.people = patch.people.map(person => {

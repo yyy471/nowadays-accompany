@@ -106,6 +106,41 @@ test("旧事只给执笔查对，随原稿回退，不能从残句恢复接管�
   assert.ok(!JSON.stringify(prompt(cut)).includes(action));
 });
 
+test("旧事越过原文字数上限时仍配对保留回应，完全离开近期区后用同段场记", () => {
+  const { edition, turn } = start();
+  const action = "我提议交给小邱一串车钥匙，请他代为保管。";
+  const reply = "我不接，你放回去。";
+  const frames = [{ speaker: "我", text: action }, { speaker: "小邱", text: reply }];
+  const book = evolve(edition.manuscript, record(), frames, action, 2);
+  const old = { ...turn, id: randomUUID(), sequence: 2, frames, action, people: ["小邱"], summary: "小邱拒绝代管车钥匙。" };
+  const ask = (after: number) => {
+    const turns = [old, ...Array.from({ length: after }, (_, i) => ({ ...turn, id: randomUUID(),
+      sequence: i + 3, summary: "日常整理。", frames: [{ speaker: "", text: "街上的行人来来往往。".repeat(100) }] }))];
+    return JSON.parse(turnPrompt(book, turns.slice(-18), turns.slice(0, -1), "当时我把车钥匙交给小邱保管了吗？", "").user);
+  };
+  for (const n of [9, 14, 17, 18, 26]) {
+    const prompt = ask(n);
+    assert.ok(prompt.最近原文.length <= 13000);
+    assert.equal(JSON.stringify(prompt).split(action).length, 2);
+    const evidence = JSON.stringify([prompt.最近原文, prompt.有关旧事]);
+    assert.ok(evidence.includes(n < 18 ? reply : old.summary));
+    if (n < 18) assert.ok(!evidence.includes(old.summary));
+  }
+});
+
+test("旧计量超出近期正文时仅允许逐句沿用，新约定可以独立保存", () => {
+  const { manuscript } = start().edition;
+  const old = "柜台已收了两百元订金。";
+  const fresh = "改为本人凭号码牌领取。";
+  const update = (text: string) => groundStoryNotes(manuscript.head.world, [], [{ speaker: "店员", text: fresh }],
+    record({ memory: text }), old).memory;
+  assert.equal(update(old + fresh), old + fresh);
+  assert.equal(update("店员退回两百元订金。" + fresh), fresh);
+  assert.equal(update("柜台收了八百元。" + fresh), fresh);
+  assert.equal(update("如果先交八百元。" + fresh), undefined);
+  assert.equal(update("店员说：“得交八百元。" + fresh + "”"), undefined);
+});
+
 test("查旧账的原话有上限，近来的改口优先，不相关时不重复注入", () => {
   let { manuscript } = start().edition;
   for (let i = 1; i <= 30; i++) {

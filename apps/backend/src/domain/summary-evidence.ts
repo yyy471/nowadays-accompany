@@ -24,8 +24,8 @@ function onlyDenied(source: string, action: string) {
 }
 
 /** 只拦明确冲突。缺乏同词证据时无法判断转述真伪，不能以相似度强行否决。 */
-export function summarySupported(text: string, source: () => string): boolean {
-  const values = quantities(text);
+export function summarySupported(text: string, source: () => string, unchanged = false): boolean {
+  const values = unchanged ? new Set<string>() : quantities(text);
   if (values.size) {
     const original = quantities(source());
     for (const value of values) if (!original.has(value)) return false;
@@ -38,4 +38,15 @@ export function summarySupported(text: string, source: () => string): boolean {
     }
   }
   return true;
+}
+
+/** 只在完整句之间分离冲突。引语、条件和转折中的片段不能独立升级成事实。 */
+export function supportedSentences(text: string, allows: (sentence: string, unchanged: boolean) => boolean, previous = "") {
+  const split = (s: string) => s.split(/(?<=[。！？\n])/u);
+  const old = new Set(split(previous).map(s => s.trim()));
+  const parts = split(text);
+  if (parts.length > 1 && /[“”「」『』"]|如果|假如|只要|除非/u.test(text)) {
+    return allows(text, text === previous) ? text : "";
+  }
+  return parts.filter(part => !part.trim() || allows(part, old.has(part.trim()))).join("").trim();
 }

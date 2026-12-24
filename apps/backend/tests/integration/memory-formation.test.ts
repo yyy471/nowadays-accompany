@@ -334,18 +334,18 @@ test("记忆修订只用本事件引用的原件核对计量与明确否定，�
   registerMessages(f, [first, other]);
   const store = new MemoryStore(f.store.db);
   const evidenceId = store.listEvidence(f.roleId).find(e => e.sourceId === first)!.evidenceId;
-  const events = ["包裹重量", "包裹去向", "快递记录"].map(title => store.createEvent({
+  const events = ["包裹重量", "包裹去向", "快递记录", "分开查证"].map(title => store.createEvent({
     roleId: f.roleId, title, summary: "包裹待取", subjectiveExperience: "", occurredAtStart: at,
     occurredAtEnd: null, experienceDate: "2026-11-03", tags: {}, evidenceIds: [evidenceId], currentRound: 1, now: at,
   }));
   const { service } = createService(f, [{ operations: events.map(({ eventId, version }, i) => ({
     op: "update_event", eventId, expectedVersion: version,
-    patch: { summary: ["包裹重十公斤。", "用户已经签收。", "包裹重2千克，尚未签收。"][i], title: "物流进度" },
+    patch: { summary: ["包裹重十公斤。", "用户已经签收。", "包裹重2千克，尚未签收。", "包裹重十公斤。尚未签收。"][i], title: "物流进度" },
   })) }]);
   const batch = await service.runBatch(f.roleId);
   assert.equal(batch.status, "completed", batch.errorCode ?? "");
   const updated = events.map(e => store.getEvent(f.roleId, e.eventId));
-  assert.deepEqual(updated.map(e => e.summary), ["包裹待取", "包裹待取", "包裹重2千克，尚未签收。"]);
+  assert.deepEqual(updated.map(e => e.summary), ["包裹待取", "包裹待取", "包裹重2千克，尚未签收。", "尚未签收。"]);
   assert.ok(updated.every(e => e.title === "物流进度"));
 });
 

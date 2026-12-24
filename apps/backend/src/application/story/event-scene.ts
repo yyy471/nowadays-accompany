@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { jsonObject, type StoryPatch } from "../../domain/story-writing.js";
-import { canRecount, decideEvents, evidenceAt, reviewEvents, ruling, timeLabel, type EventScene, type Original, type Ruling } from "../../domain/novel-events.js";
+import { canRecount, decideEvents, evidenceAt, hiddenTerms, reviewEvents, ruling, timeLabel, type EventScene, type Original, type Ruling } from "../../domain/novel-events.js";
 import type { StoryFrame, StoryTurn } from "../../domain/story.js";
 import type { Manuscript } from "../../domain/story-state.js";
 
@@ -95,19 +95,29 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
       距今已过整天: !approximate && end - at >= 1440 ? Math.floor((end - at) / 1440) : undefined,
     };
   }
+  const traces: { event: string; via: number; terms: string[] }[] = [];
+  let hiddenBefore: Set<string> | undefined;
   const allowed = result.disclosures.map(d => {
-    const kind = original.events.find(e => e.id === d.event)?.clues[d.via]?.kind;
+    const item = original.events.find(e => e.id === d.event);
+    const kind = item?.clues[d.via]?.kind;
+    if (item && kind === "trace") {
+      hiddenBefore ??= new Set(hiddenTerms(original, state, scene.publicHistory + "\n" + scene.situation));
+      const terms = item.guard.filter(t => hiddenBefore!.has(t) && d.text.includes(t));
+      if (terms.length) traces.push({ event: d.event, via: d.via, terms });
+    }
     const via = d.from === "事后查证" ? "只从被问到的在场者或当时的记录转述，自己没有亲历" :
       kind === "site" ? "现场所见" : kind === "trace" ? "现场痕迹" :
       kind === "notice" ? "收到的消息" : scene.known?.includes(d.from) ? d.from : "受询者";
     const steps = kind === "site" && d.text.length < 300 ? d.text.split(/(?<=[。！？])/u).filter(Boolean) : [];
-    return { 渠道: via, ...(steps.length > 1 ? { 依次可见且每步只发生一次: steps } : { 仅可确认: d.text }), 同时知情的在场者: d.by,
-      ...eventTime(d.at, d.approximate) };
+    return { 渠道: via, ...(kind === "trace" ? { 眼前能看到的痕迹: d.text } :
+      steps.length > 1 ? { 依次可见且每步只发生一次: steps } : { 仅可确认: d.text }), 同时知情的在场者: d.by,
+      // 事后看见痕迹不能反推出发生的精确时间。物证上确实记载的日期保留在原文里。
+      ...eventTime(d.at, d.approximate || kind === "trace") };
   });
   const recall = original.events.flatMap(e => {
     const resolved = state.resolved[e.id];
     return resolved?.learned.map(record => ({ 获知时距开局分钟: record.learnedAt ?? resolved.at,
-      ...eventTime(resolved.at, resolved.approximate),
+      ...eventTime(resolved.at, resolved.approximate || e.clues[record.clue]?.kind === "trace"),
       当时所得: evidenceAt(e, record.clue), 同时知情: record.by })) ?? [];
   }).sort((a, b) => a.获知时距开局分钟 - b.获知时距开局分钟);
   // 只从已公开的原话中取关键词。核对时尚未发生的变化，执笔不能抢先把它写完。
@@ -128,7 +138,7 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
     空间: "沿用上一刻的空间限制。如果输入连续操作跨过了不同地点，先交代如何到达下一处，才写在那里可以做的事。确实做不到时说明阻碍，不凭空添加设施。",
     证据边界: "问及过去时，肯定和否定都要有依据，不确定的过程就明确说看不清。不得为无名者命名。记录、资料和目击概述只能间接转述，不得写成逐字引文。设计、理论可行或个人猜想都不能写成已应用的实例，不能补造事故史、实验或设备来解释原理。判断应限于已经取得的线索。",
     ...(allowed.length && { 先后: "按每条证据原本的动作顺序描写。同一件事的阶段不可颠倒、追加次数或反复发生。以最新状态为准，旧状态只属于过去。向目击者查证时须正面回答能确认的结果，不可另造匿名证人替代实际的见证者。" }),
-    消息分寸: "人物只知亲历和有来源的消息。本轮新见闻是已经取得的结果，必须在本段兑现，不能另写找不到人、没有回音等相反情况。来源标签不表示互报姓名。同伴不知玩家未说的事，先前得知的结果保持一致。未确认的成因、称谓或人数留白。查阅记录时只能给已有日期或原意，不要续编原文。同行未必在场，离场者要先有联系才参与。清点时按名册列出，人数不明确就不报总数。",
+    消息分寸: "本轮新见闻须在正文兑现。痕迹只写眼前所见，推断保留为推断，记录只转述有据的日期和原意。来源标签不表示互报姓名。同行未必在场，离场者先有联系才参与。同伴只知亲历和有出处的消息。未知的成因、称谓和人数留白，清点按名册。",
     先前所得: recall.slice(-10),
     ...(result.jump !== null && result.jump >= 1440 && manuscript.head.options.background !== "pause" && {
       重逢: "时间也过在别人身上。想一想谁最有理由把上次的事接着做，谁早就顾不上了。让今天碰见的一个人带着自己的打算来，或从一件寻常事的变化看出他当初的选择。给读者自己看懂的余地，别排队交代近况。",
@@ -144,9 +154,18 @@ export async function prepareScene(original: Original, manuscript: Manuscript, r
   };
   const names = new Set(original.events.flatMap(e => e.witnesses));
   const addressed = result.forbidden.filter(term => names.has(term) && calledByName(action, term));
-  return { scene, result, guide, addressed };
+  return { scene, result, guide, addressed, traces };
 }
 export type PreparedScene = Awaited<ReturnType<typeof prepareScene>>;
+
+// 未写入正文的受保护痕迹仍可在下一次调查时发现。只撤销本次新增的知情，不撤销世界事件。
+export function settleTraces(prepared: PreparedScene, frames: readonly StoryFrame[]) {
+  for (const { event, via, terms } of prepared.traces) {
+    if (terms.every(term => frames.some(f => f.text.includes(term)))) continue;
+    const resolved = prepared.result.timeline.resolved[event];
+    if (resolved) resolved.learned = resolved.learned.filter(row => row.clue !== via);
+  }
+}
 
 // 玩家明确点名称呼某人，只允许沿用这一个称呼。未出口的独白或设想不构成公开称呼。
 function calledByName(action: string, name: string) {
@@ -172,7 +191,8 @@ export function checkVisible(prepared: PreparedScene, frames: StoryFrame[], patc
     return [m[1]!];
   });
   const content = JSON.stringify([frames, visible]);
-  if (prepared.result.forbidden.some(term => content.includes(term) && !prepared.addressed.includes(term) && !spoken.some(line => line?.includes(term)))) {
+  const omitted = prepared.traces.flatMap(t => t.terms).filter(term => !frames.some(f => f.text.includes(term)));
+  if ([...prepared.result.forbidden, ...omitted].some(term => content.includes(term) && !prepared.addressed.includes(term) && !spoken.some(line => line?.includes(term)))) {
     throw new AppError(409, "STORY_EVENT_SPOILER", "这段续写提前引入了未获知的信息。已拦下，原进度未变，可换个行动重试。");
   }
 }
