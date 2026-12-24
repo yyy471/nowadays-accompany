@@ -1,4 +1,5 @@
 import type { ClaimedMessage, ConversationMessageView } from "../../domain/conversation.js";
+import { messageOrigin, originName } from "../../domain/model.js";
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { describeGoalStep } from "../../domain/goal-evidence.js";
@@ -167,7 +168,7 @@ export function agreementHint(recent: readonly ConversationMessageView[], pendin
   const asked = recent[index]!;
   const answer = recent[index + 1]!;
   const excerpt = (m: ConversationMessageView, text: string) =>
-    [m.sender === "user" ? "用户" : "角色本人", m.channel === "phone" ? "短信" : "现场", text];
+    [m.sender === "user" ? "用户" : "角色本人", originName(messageOrigin(m)), text];
   const reply = (m: ConversationMessageView) => m.sender === "user" ? m.content : ownLines(m).join("…");
   const spoken = reply(answer);
   if (!spoken.trim() || answer.references?.some(r => r.messageId !== asked.messageId)) return "";

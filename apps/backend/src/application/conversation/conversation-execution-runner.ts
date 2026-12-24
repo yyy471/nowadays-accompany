@@ -694,6 +694,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
           laterScene: !!laterScene,
+          returningFromPhone: directDialogue && adjacent && replyChannel === "scene" && recent.at(-1)?.channel === "phone",
           ...(previousUserAt ? { previousUserAt } : {}),
           dialogueRecallEnabled,
           taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId,

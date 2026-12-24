@@ -1268,12 +1268,12 @@ function joinParts(parts: readonly (string | undefined)[]): string {
   return parts.map((part) => part?.trim() ?? "").filter((part) => part.length > 0).join("，");
 }
 
-function formatPresentEntry(entry: WindowSceneState["present"][number]): string {
+function formatPresentEntry(entry: WindowSceneState["present"][number], prior = false): string {
   const details = joinParts([
     entry.position,
     entry.actionOngoing && entry.action ? `持续动作：${entry.action}` : "",
-    entry.holding.length > 0 ? `手持${entry.holding}` : "",
-    entry.appearanceDelta.length > 0 ? `当前造型变化：${entry.appearanceDelta}` : "",
+    entry.holding.length > 0 ? `${prior ? "当时手持" : "手持"}${entry.holding}` : "",
+    entry.appearanceDelta.length > 0 ? `${prior ? "当时" : "当前"}造型变化：${entry.appearanceDelta}` : "",
     entry.mood.length > 0 ? `${entry.kind === "role" ? "情绪" : "神态推测"}：${entry.mood}` : "",
     entry.kind === "role" && entry.subtext.length > 0 ? `潜台词：${entry.subtext}` : "",
   ]);
@@ -1311,6 +1311,8 @@ function formatCustomValue(value: CustomSceneValue): string {
 }
 
 export interface FormatScenePromptOptions {
+  /** 跳时后保留上一场的物品线索，不直接断言当下仍然持有。 */
+  prior?: boolean;
   directDialogue?: boolean;
   enabledBuiltinGroups?: ReadonlySet<BuiltinSceneGroupKey>;
   customItems?: readonly { title: string; customSchema: CustomSceneFieldSchema }[];
@@ -1342,19 +1344,21 @@ export function formatSceneStateForPrompt(
       scene.lightingAndEnv,
       scene.fixedAppearance.length > 0 ? `固定样貌：${scene.fixedAppearance}` : "",
     ]);
-    if (sceneParts.length > 0) lines.push(`【时空与场景】${sceneParts}`);
+    if (sceneParts.length > 0) lines.push(`【${options.prior ? "上次场景" : "时空与场景"}】${sceneParts}`);
   }
   if (allowGroup("present_and_spatial")) {
     if (state.contactPresence && state.contactPresence !== "unknown") {
-      lines.push(state.contactPresence === "face_to_face" ? "【相处状态】用户与角色面对面" : "【相处状态】用户与角色已分开");
+      lines.push((options.prior ? "【上次相处状态】" : "【相处状态】") +
+        (state.contactPresence === "face_to_face" ? "用户与角色面对面" : "用户与角色已分开"));
     }
     if (state.present.length > 0) {
-      lines.push(`【在场人物】${state.present.map(entry => formatPresentEntry(
+      lines.push(`【${options.prior ? "上次在场" : "在场人物"}】${state.present.map(entry => formatPresentEntry(
         entry.kind === "role" && hasExplicitAttire(state.roleAttire) ? { ...entry, appearanceDelta: "" } : entry,
+        options.prior,
       )).join("；")}`);
     }
     if (hasContent(state.spatialRelations)) {
-      lines.push(`【空间关系】${state.spatialRelations}`);
+      lines.push(`【${options.prior ? "上次空间关系" : "空间关系"}】${state.spatialRelations}`);
     }
   }
   if (allowGroup("character_profiles") && state.characterProfiles.length > 0) {

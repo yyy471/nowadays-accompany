@@ -9,7 +9,7 @@ import {
   recentRhythmHint, recallContextQuery, startsLaterScene, storyContextQuery, voiceDirection,
 } from "../../src/application/conversation/dialogue-continuity.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
-import { prepareSceneForNextTurn, windowSceneStateSchema } from "../../src/domain/scene-ledger.js";
+import { formatSceneStateForPrompt, prepareSceneForNextTurn, windowSceneStateSchema } from "../../src/domain/scene-ledger.js";
 import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import type { ConversationMessageView } from "../../src/domain/conversation.js";
 import type { ModelRequest } from "../../src/domain/model.js";
@@ -168,12 +168,20 @@ test("明确跳时才结束持续动作，保留人物、持有物与上次见�
   assert.equal(after.present[0]?.action, "");
   assert.equal(after.present[0]?.actionOngoing, undefined);
   assert.equal(after.present[0]?.holding, "琴盒");
+  assert.match(formatSceneStateForPrompt(before), /【在场人物】.*手持琴盒/u);
+  const returning = formatSceneStateForPrompt(before, { prior: true });
+  assert.match(returning, /【上次相处状态】用户与角色面对面/u);
+  assert.match(returning, /【上次空间关系】并肩/u);
+  assert.match(returning, /【上次在场】.*当时手持琴盒/u);
+  const earlier = formatSceneStateForPrompt(after, { prior: true });
+  assert.match(earlier, /【上次在场】.*当时手持琴盒/u);
+  assert.doesNotMatch(earlier, /【在场人物】|牵着手|左侧半步|初一深夜/u);
   assert.equal(after.present[0]?.subtext, "暂时不敢提借书");
   assert.deepEqual(after.relationshipAndTone, before.relationshipAndTone);
   assert.equal(before.present[0]?.action, "牵着手");
 });
 
-function build(channel: "phone"|"scene", groupChat=false, locked=false, large=false, story=false, previousUserAt="2026-12-12T01:05:00Z", pending="", goals=false) {
+function build(channel: "phone"|"scene", groupChat=false, locked=false, large=false, story=false, previousUserAt="2026-12-12T01:05:00Z", pending="", goals=false, returningFromPhone=false) {
   const preset = createDefaultRoleDialoguePresetConfig();
   preset.builtinGroups.present_and_spatial.enabled = true;
   preset.builtinGroups.relationship_and_tone.enabled = true;
@@ -192,7 +200,7 @@ function build(channel: "phone"|"scene", groupChat=false, locked=false, large=fa
     roleContext:{builtinKey:null,isBuiltin:false,displayName:"阿琴",bioText:"",definitionText:"",definitionPayload:{stageCardSet:card},state:{},stateVersion:1},
     recallBriefs:[],recallWarning:null,skillBriefs:[],warnings:[],tools:[],pendingMessages:pending?[message(2,pending)]:[],taskBrief:null,continuation:null,autonomy:null,
     outfitBrief:null,segmentHalt:null,groupChat,replyChannel:channel,dialoguePreset:resolveEffectiveRolePreset(preset),
-    previousUserAt,
+    previousUserAt, returningFromPhone,
     sceneLedger:{enabled:true,state:{...scene,progression:{currentStageId:"a",stageLocked:locked},
       ...(story ? {timeAndScene:{...scene.timeAndScene,clockMode:"story",storyTime:"前一日傍晚"}} : {})}},
   });
@@ -221,6 +229,14 @@ test("仅有一行设定的角色沿用同一套选择与语体规则，兼顾�
   assert.doesNotMatch(make("scene",true,true,true).sessionStable!,/交给下一位/u);
   assert.doesNotMatch(JSON.stringify(make("scene",false,false)),/转开话题不算答应|先铺动作|反复提过|眼下的小偏好/u);
   assert.doesNotMatch(JSON.stringify(build("scene")),/眼下的小偏好|交给下一位/u);
+});
+
+test("手机聊完回到现场，先前站位仅作上次见面记录，不推断已经跳时或改动关系", () => {
+  const last = JSON.stringify(build("scene", false, false, false, false, undefined, "回来了。", false, true));
+  assert.match(last, /【上次见面记录】.*【上次场景】.*旧车站.*【上次在场】/u);
+  assert.match(last, /失约后尚未和好/u);
+  assert.doesNotMatch(last, /已切到另一日|【当前场景账本（最新一份，仅此一份）】/u);
+  assert.match(JSON.stringify(build("scene")), /【时空与场景】.*旧车站/u);
 });
 
 test("核对进展时只提醒当前可见的未决目标，禁用或转短信不带入私有账本",()=>{

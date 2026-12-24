@@ -1,4 +1,5 @@
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
+import { messageOrigin } from "../../domain/model.js";
 import type { MemoryFactVersion } from "../../domain/memory-fact.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import { materialTaskDraft } from "../../skills/material-store.js";
@@ -128,7 +129,7 @@ export class ConversationPromptBuilder {
     // 重试可能同时领取旧问题和新请求。按窗口序号合并，保留旧问题与中断回复的因果顺序。
     const pendingIds = new Set(pendingMessages.map((message) => message.messageId));
     const source = (message: ClaimedMessage) => ({
-      messageId: message.messageId, messageChannel: message.channel ?? "scene", sentAt: message.createdAt,
+      messageId: message.messageId, messageChannel: messageOrigin(message), sentAt: message.createdAt,
       windowSequenceKey: sequenceSource(message.windowId, message.sequence),
     });
     const history = recent.flatMap((message): Array<{ sequence: number; model: ModelMessage }> => {

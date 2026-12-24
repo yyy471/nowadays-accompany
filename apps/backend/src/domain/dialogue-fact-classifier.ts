@@ -6,6 +6,7 @@ export interface FactSource {
   readonly messageId: string;
   readonly sequence: number;
   readonly channel: "scene" | "phone";
+  readonly sourcePlatform?: string;
   readonly speaker: "user" | "assistant";
   readonly quote: string;
   readonly form: "input" | "speech" | "performance";

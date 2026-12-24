@@ -760,7 +760,8 @@ test("DL-233 Vertex 双向回查原发言渠道，保留当前现场来句原文
       originalInChannel(userParts, "现场", sceneOriginal);
       originalInChannel(userParts, "短信", phoneQuestion);
       originalInChannel(modelParts, "现场", "“我知道钥匙放在哪儿了。”");
-      assert.ok(userParts.some((part) => part.startsWith("[系统本轮上下文（非用户发言）]") && part.includes("先找真正说出那句话的用户原话")));
+      assert.ok(userParts.some((part) => part.startsWith("[系统本轮上下文（非用户发言）]") &&
+        part.includes("本轮来句的渠道是短信") && part.includes("各条原话的标记")));
       return reply("你是当面告诉我的，那时我们还站在一起呢。");
     },
     reply("知道了，西墙那边。"),

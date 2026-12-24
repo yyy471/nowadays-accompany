@@ -70,19 +70,19 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
     const scope = describeUncertainFields(input.sceneLedger.uncertainKeys ?? []);
     turnRequiredLines.push((scope || "最近一幕") + "尚待核对，以原话和实际动作接续，未交代的结果留空。");
   }
-  const formattedScene =
-    resolvedPreset !== null
-      ? formatSceneStateForPrompt(scene, {
-          directDialogue: policy.directCharacterReply,
-          enabledBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
-          customItems: resolvedPreset.customSceneItems,
-          captureItems: resolvedPreset.tagCaptureItems,
-        })
-      : formatSceneStateForPrompt(scene, { directDialogue: policy.directCharacterReply });
+  const prior = !!input.laterScene || !!input.returningFromPhone;
+  const formattedScene = formatSceneStateForPrompt(scene, {
+    directDialogue: policy.directCharacterReply, prior,
+    ...(resolvedPreset && {
+      enabledBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
+      customItems: resolvedPreset.customSceneItems,
+      captureItems: resolvedPreset.tagCaptureItems,
+    }),
+  });
   // 空账本的判断专用于可写字段。用户锁定规则即使是唯一可见内容也必须保留。
   if (formattedScene.length > 0) {
     turnRequiredLines.push(
-      input.sceneLedger?.incomplete ? "【当前仍可确认的现场】" : "【当前场景账本（最新一份，仅此一份）】",
+      prior ? "【上次见面记录】" : input.sceneLedger?.incomplete ? "【当前仍可确认的现场】" : "【当前场景账本（最新一份，仅此一份）】",
       formattedScene,
     );
   }

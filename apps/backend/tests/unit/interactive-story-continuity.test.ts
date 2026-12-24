@@ -121,6 +121,39 @@ test("在场名单单列，队伍旧记不覆盖回到场内的人，同行的�
   assert.match(prompt.system, /移除旧行踪/);
 });
 
+test("正文中明确在场但沉默的新人可以继续行动，不因提及未到场者、内部名单或主角自称立档", () => {
+  const state = start().edition.manuscript;
+  const input = "我接过小贺递来的伞，问起阿梁。";
+  const next = evolve(state, record({ present: ["我", "小贺", "未公开的人", "小贺"] }),
+    [{ speaker: "我", text: input }], input, 2);
+  const people = next.head.world.people.filter(person => person.present);
+  assert.deepEqual(people.map(p => p.name), ["小贺"]);
+  assert.equal(people[0]!.evidence, "");
+  assert.equal(people[0]!.bond, "");
+  const visible = JSON.parse(turnPrompt(next, [], [], "我向他道谢。", "").user);
+  assert.deepEqual(visible.当前在场配角, ["小贺"]);
+  assert.ok(!JSON.stringify(visible).includes("未公开的人"));
+  const after = evolve(next, record({ present: [], people: [{ name: "小贺", condition: "回家了" }] }), [], "", 3);
+  assert.equal(after.head.world.people.find(p => p.name === "小贺")?.present, false);
+});
+
+test("没有成立的关系升级不得把新依据留给下一轮，也不能覆盖已经核实的旧依据", () => {
+  const state = start().edition.manuscript;
+  const change = record({ people: [{ name: "小贺", bond: "恋人", evidence: "曾经问路" }] });
+  const find = (m: typeof state) => m.head.world.people.find(p => p.name === "小贺")!;
+  const first = evolve(state, change, [], "", 2);
+  assert.equal(find(first).evidence, "");
+  const retry = evolve(first, change, [], "我问他几点了。", 3);
+  assert.equal(find(retry).bond, "初识");
+  const known = evolve(retry, record({ people: [{ name: "小贺", bond: "工友", evidence: "一起在厂里值夜班" }] }),
+    [], "我们一块儿上工。", 4);
+  const rejected = evolve(known, change, [], "", 5);
+  assert.equal(find(rejected).bond, "工友");
+  assert.equal(find(rejected).evidence, "一起在厂里值夜班");
+  const visible = turnPrompt(rejected, [], [], "我请小贺来帮个忙。", "").user;
+  assert.ok(visible.includes("一起在厂里值夜班") && !visible.includes("曾经问路"));
+});
+
 test("续写和导演可区分接管原文与代演，截断后不恢复未保留的输入", () => {
   const { edition, turn } = start();
   const input = "我不再接上次的活。";

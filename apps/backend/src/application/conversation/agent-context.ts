@@ -1,4 +1,4 @@
-import { modelMessageText, withMessageSendDate } from "../../domain/model.js";
+import { modelMessageText, originName, withMessageSendDate } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import { memorySource, PromptSources, type PromptBudgetReport } from "../../domain/prompt-budget.js";
 import { contextTerms } from "./context-terms.js";
@@ -305,9 +305,11 @@ function selectForWire(
       hasCrossDay && clock
         ? `本轮当地日期 ${clock.today}。旧消息中相对日期以其发送日为准。`
         : "";
-    const currentChannel = messages.find((message) => message.source?.currentUserRequest)?.source?.messageChannel;
-    const channelNote = messages.some(message => message.source?.messageChannel === "phone")
-      ? `${currentChannel === undefined ? "" : `本轮来句的渠道是${currentChannel === "phone" ? "短信" : "现场"}。`}历史里的 [现场] 和 [短信] 是对应消息的来源信息。区分当面说过与短信写过的内容。被问及某句话的出处，先找真正说出那句话的用户原话或自己的原回复，只看那条旧消息的标记；不要用本轮提问渠道、转述或无标记历史判断出处。必要时用 history_lookup 核对原话和渠道，回复时自然说清。渠道标记由系统记录，正文不要添加渠道行；用户明确要求引用字面标记时，按原样写。`
+    const current = new Set(messages.filter(m => m.source?.currentUserRequest).map(m => m.source?.messageChannel));
+    const currentChannel = current.size === 1 ? current.values().next().value : undefined;
+    const channelNote = messages.some(m => m.source?.messageChannel === "phone" || m.source?.messageChannel === "qq")
+      ? (currentChannel && currentChannel !== "autonomy" ? `本轮来句的渠道是${originName(currentChannel)}。` : "") +
+        "渠道看各条原话的标记。分清谁转述、谁亲历，一方的见闻和行动不能推给另一方。无标记时不猜，必要时用 history_lookup 核对。除非要求引用，正文省去标记。"
       : "";
     if (notes) {
       notes.date = dateNote.length;

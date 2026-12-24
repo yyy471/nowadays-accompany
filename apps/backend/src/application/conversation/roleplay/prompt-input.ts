@@ -96,6 +96,8 @@ export interface RoleplayPromptInput extends ExperienceContext {
   recentBoundary?: boolean;
   previousUserAt?: string;
   laterScene?: boolean;
+  /** 切回现场时，手机聊天前的最后一幕仅作上次记录，不据此重置存档。 */
+  returningFromPhone?: boolean;
   dialoguePreset?: ResolvedDialoguePreset | null;
   /** 正式执行只接受 planSceneOutput 冻结的模式。纯正文只供显式对照评测使用。 */
   sceneOutputMode?: RpOutputMode;

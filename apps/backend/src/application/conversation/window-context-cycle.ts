@@ -111,6 +111,7 @@ interface WindowContextStateRow {
 
 interface CommittedMessageRow {
   autonomous: 0 | 1;
+  source_platform: string;
   channel: "scene" | "phone";
   message_id: string;
   window_id: string;
@@ -199,7 +200,7 @@ function listCommittedPublicMessages(
   ).get(windowId, JSON.stringify([...pendingIds])) as { sequence: number | null };
   const rows = db
     .prepare(
-      `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel,
+      `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel, source_platform,
               (SELECT w.source = 'nowadays-autonomy' FROM windows w WHERE w.window_id = m.window_id) AS autonomous
        FROM messages m
        WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
@@ -223,6 +224,7 @@ function listCommittedPublicMessages(
       windowId: row.window_id,
       sender: row.sender,
       channel: row.channel,
+      sourcePlatform: row.source_platform,
       ...(row.autonomous && { autonomous: true as const }),
       content: row.content,
       status: row.status,

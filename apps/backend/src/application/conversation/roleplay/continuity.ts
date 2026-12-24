@@ -1,11 +1,12 @@
 import { containsReportedSpeech } from "../../../domain/message-segments.js";
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { memoryQueryTokens } from "../../../domain/memory-query-tokens.js";
+import { messageOrigin, originName } from "../../../domain/model.js";
 import { mentionsAgreement, possibleRevision } from "../dialogue-continuity.js";
 import { publicLines } from "../role-decision.js";
 
 type Message = ConversationMessageView;
-type Utterance = readonly [number, "对方" | "你", "现场" | "短信", string | readonly string[]];
+type Utterance = readonly [number, "对方" | "你", ReturnType<typeof originName>, string | readonly string[]];
 export interface DialogueContinuity {
   readonly exchanges: readonly Utterance[];
   readonly lastSpeaker: Message["sender"];
@@ -70,7 +71,7 @@ export function dialogueContinuity(
     const hits = keys.filter(key => terms.has(key));
     const matched = hits.some(k => k.length >= (/\p{Script=Han}/u.test(k) ? 3 : 6)) ||
       hits.some(k => hits.some(t => !t.includes(k) && !k.includes(t)));
-    const quote: Utterance = [m.sequence, m.sender === "user" ? "对方" : "你", wasPhone ? "短信" : "现场",
+    const quote: Utterance = [m.sequence, m.sender === "user" ? "对方" : "你", originName(messageOrigin(m)),
       m.sender === "user" ? m.content : lines];
     return { m, quote, lines, matched };
   });
@@ -133,7 +134,7 @@ export function userReplyEvidence(recent: readonly Message[], pending: readonly 
     const hit = memoryQueryTokens(quotes, "auto").some(k => keys.has(k));
     // 换说法追问拒绝时，散字只作定位。不能据此认定是同一件事。
     if (!hit && (phone || !possibleRevision(quotes) || [...new Set(quotes)].filter(ch => terms.has(ch)).length < 2)) continue;
-    rows.push({ id: m.messageId, who: phone ? "用户当时的短信问句" : "用户现场输入", quotes });
+    rows.push({ id: m.messageId, who: phone ? "用户当时的" + originName(messageOrigin(m)) + "问句" : "用户现场输入", quotes });
     if (rows.length === 2) break;
   }
   return rows.reverse();

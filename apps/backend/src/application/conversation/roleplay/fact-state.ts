@@ -1,6 +1,7 @@
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { replayDialogueFacts, type DialogueFact, type DialogueFactState } from "../../../domain/dialogue-facts.js";
 import { memoryQueryTokens } from "../../../domain/memory-query-tokens.js";
+import { messageOrigin, originName } from "../../../domain/model.js";
 import { asksAboutOutcome, mentionsAgreement, possibleRevision } from "../dialogue-continuity.js";
 import { adjacentInput } from "./continuity.js";
 
@@ -74,7 +75,7 @@ const commitments = { accepted: "发言者应允", limited: "表态有限定", d
 function project(record: DialogueFact, covered?: (id: string) => boolean) {
   const { source, statement, commitment, action, result } = record;
   const who = source.speaker === "user" ? "对方" : "角色";
-  const where = source.channel === "phone" ? "短信" : "现场";
+  const where = originName(messageOrigin(source));
   const status = [
     record.proposalSequence ? "回应第" + record.proposalSequence + "条" : "",
     record.recheckAt ? "旧表态，须核对第" + record.recheckAt + "条" :

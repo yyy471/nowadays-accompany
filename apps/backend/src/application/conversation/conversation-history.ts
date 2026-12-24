@@ -45,7 +45,7 @@ interface HistoryRow {
   content: string;
   occurredAt: string;
   background: 0 | 1;
-  channel: "scene" | "phone" | "autonomy" | null;
+  channel: "scene" | "phone" | "qq" | "autonomy" | null;
   memoryReads?: MemoryDelivery[];
 }
 
@@ -55,7 +55,8 @@ const historyRowsSql = `
   WITH matches AS (
     SELECT 'message' AS kind, m.message_id AS id, ev.evidence_id AS evidenceId,
            m.sender AS label, m.status, m.content, m.created_at AS occurredAt, 0 AS background,
-           CASE WHEN w.source = 'nowadays-autonomy' THEN 'autonomy' ELSE m.channel END AS channel
+           CASE WHEN w.source = 'nowadays-autonomy' THEN 'autonomy'
+                WHEN m.source_platform = 'qq' THEN 'qq' ELSE m.channel END AS channel
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id

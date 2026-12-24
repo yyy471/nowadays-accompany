@@ -24,7 +24,7 @@ const sceneStart = new RegExp([
   String.raw`^(?<open>[*＊（(【\[])?\s*(?:转眼间?[，,\s]*)?(?<shift>时间(?:来到|跳到))?`,
   `(?:(?<elapsed>(?:又?过(?:去)?了|隔了)${duration}|${duration}过去了)`,
   `|(?<relative>${duration}[之以过]?后)|翌日|次日|隔天|第[二三四五六七八九十2-9](?:天|晚|日))`,
-  String.raw`(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|清早|夜里))?(?<now>了)?(?=[，,。.！!:：\s*＊）)】\]]|$)`,
+  String.raw`(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|清早|夜里))?(?<now>了)?(?=[，,。.！!:：\s*＊）)】\]]|$|(?<attached>[我他她]))`,
 ].join(""), "u");
 const closing: Readonly<Record<string, string>> = { "（": "）", "(": ")", "【": "】", "[": "]", "*": "*", "＊": "＊" };
 const hypothetical = /假[如设装]|如果|要是|倘若|比如|想象|的话/u;
@@ -32,15 +32,24 @@ const metatext = /台词|旁白|这句|这个说法|转场|改成|引用/u;
 const prospective = /打算|计划|要不要|接下来|(?:我|你|咱|他|她|大家)(?:们|俩)?(?:还|也)?(?:将要?|会|想再|要|再)/u;
 const interrogative = /[？?]|[吗呢]$|是不是|有没有|是否|怎么|哪[里儿些个]|几[次回趟]|多少|(?<!没|没有)什么(?![^，,。]{0,3}[都也])/u;
 
+function sceneDateCue(lead: string) {
+  const cue = sceneStart.exec(lead);
+  if (!cue?.groups?.attached) return cue;
+  // 只在完整的动作块内接受日期与主语紧连的写法，正文、引语和问句不能借此触发跳时。
+  const end = closing[cue.groups.open ?? ""];
+  const cut = end ? lead.indexOf(end, cue[0].length) : -1;
+  return cut > cue[0].length && !/[？?]/u.test(lead.slice(1, cut)) ? cue : null;
+}
+
 /** 只判断句首是否带时间标记。日期后也可能是在商量未来。 */
 export function startsWithSceneDate(text: string): boolean {
-  return sceneStart.test(text.trimStart());
+  return !!sceneDateCue(text.trimStart());
 }
 
 /** 只有独立场记或已经到来的场面才能结束旧站位。“过了两天”后的问句可以问这两天的事。 */
 export function isLaterScene(text: string, previousText?: string): boolean {
   const lead = text.trim();
-  const cue = sceneStart.exec(lead);
+  const cue = sceneDateCue(lead);
   if (!cue?.groups || (previousText && introducesExample(previousText))) return false;
   const { open, shift, elapsed, relative, now } = cue.groups;
   const rest = lead.slice(cue[0].length).trimStart();

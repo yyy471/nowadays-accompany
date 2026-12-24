@@ -252,8 +252,15 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
     }
     if (candidate.bond !== old?.bond && (!item.evidence || (commitments.test(candidate.bond) && (!old?.evidence || !action)))) {
       candidate.bond = old?.bond ?? "初识";
+      // 未成立的关系与其依据一同退回，防止下一次把这次驳回当作已有进展。
+      candidate.evidence = old?.evidence ?? "";
     }
     people.set(item.name, { ...candidate, present });
+  }
+  // 明确在场但没有台词的新人物也可能参与本段行动。只补正文已出现的名字，不从内部名单引入隐情。
+  for (const name of patch.present ?? []) {
+    if (name === "我" || name === "主角" || name === "旁白" || people.has(name) || appeared.has(name)) continue;
+    if (frames.some(f => f.text.includes(name))) people.set(name, character.parse({ name }));
   }
   for (const speaker of appeared) {
     // 有明确在场名单时，未登记的临时台词标签可能只是同一人的称呼，不能凭它凭空创建第二份档案。

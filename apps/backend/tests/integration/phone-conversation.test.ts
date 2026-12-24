@@ -72,7 +72,8 @@ test("手机与现场同窗存储，历史先按渠道分页，手机不会发�
     request => {
       const wire = serialize(request);
       assert.match(wire, /\[短信\]\\n你到哪了？/u);
-      assert.match(wire, /区分当面说过与短信写过/u);
+      assert.match(wire, /\[现场\]\\n稍后我把地址发你的手机。/u);
+      assert.match(wire, /本轮来句的渠道是短信/u);
       assert.doesNotMatch(wire, /\[短信\]\\n稍后我把地址/u);
       assert.ok(request.messages.some(message => message.source?.currentUserRequest && message.source.messageChannel === "phone"));
       assert.ok(request.messages.some(message => message.content.includes("稍后我把地址发你的手机。")));

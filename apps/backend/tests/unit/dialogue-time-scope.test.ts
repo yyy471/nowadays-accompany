@@ -16,6 +16,18 @@ const reply = line(4, "一年后。那三个月我们天天在一起。", "assis
 const question = line(5, "那几个月我们一起做过什么？");
 const prior = { kind: "scene", beforeSequence: 2, resumedSequence: 3, current: false, asksAboutGap: true };
 
+test("完整动作块可省略日期后的停顿，不能把约定、疑问或引用转成已发生的场面", () => {
+  const arrived = "*第二天我空手走进了小院。* “还在等吗？”";
+  assert.ok(startsWithSceneDate(arrived));
+  assert.ok(isLaterScene(arrived));
+  assert.ok(isLaterScene("（隔天她又回到了前厅。）"));
+  assert.equal(isLaterScene(arrived, "假如是这样："), false);
+  for (const line of ["第二天我空手走进了小院。", "*第二天我空手走进了小院。", "“第二天我回来了。”",
+    "【次日我打算出门】", "*隔天我们再约吧。*", "*次日他回来了吗？*", "（隔天我出门了】"]) {
+    assert.equal(isLaterScene(line), false, line);
+  }
+});
+
 test("已过去的时间和独立场记可以起新场，日期开头的约定、条件、提问和引语保留原现场", () => {
   for (const content of [
     "第二晚，还是这段河堤，只剩我们俩。", "（三天后）我推开琴房门。", "（次日清晨）要不要吃早饭？",

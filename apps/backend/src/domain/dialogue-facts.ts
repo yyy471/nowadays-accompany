@@ -17,7 +17,7 @@ export interface DialogueFactState {
 function sourceOf(m: ConversationMessageView): FactSource | undefined {
   const { messageId, sequence, sender: speaker, content } = m;
   const channel = m.channel ?? "scene";
-  const origin = { messageId, sequence, speaker, channel };
+  const origin = { messageId, sequence, speaker, channel, ...(m.sourcePlatform && { sourcePlatform: m.sourcePlatform }) };
   if (speaker === "user") return { ...origin, quote: content, form: "input" };
   if (content.length > 160 || containsReportedSpeech(content)) return;
   const quote = content.trim();

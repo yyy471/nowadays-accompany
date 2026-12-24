@@ -55,6 +55,8 @@ export interface PendingWindow {
 }
 
 export interface ClaimedMessage {
+  /** 仅随原件投影，不从本轮渠道推测早先消息的来源。 */
+  sourcePlatform?: string;
   channel?: "scene" | "phone";
   messageId: string;
   windowId: string;

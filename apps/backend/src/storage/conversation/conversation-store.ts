@@ -727,7 +727,7 @@ export class ConversationStore {
       }
       const pending = this.db
         .prepare(
-          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, r.request_id
+          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, m.source_platform, r.request_id
              FROM messages m JOIN windows w ON w.window_id = m.window_id
              LEFT JOIN task_reply_requests r ON r.reply_message_id=m.message_id AND r.status='settled'
             WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
@@ -744,6 +744,7 @@ export class ConversationStore {
         sequence: number;
         created_at: string;
         channel: MessageChannel;
+        source_platform: string;
         request_id: string | null;
       }>;
       const first = pending[0];
@@ -848,6 +849,7 @@ export class ConversationStore {
           messageId: row.message_id,
           windowId: row.window_id,
           channel: row.channel,
+          sourcePlatform: row.source_platform,
           content: row.content,
           sequence: row.sequence,
           createdAt: row.created_at,
@@ -1080,6 +1082,7 @@ export class ConversationStore {
       windowId: row.window_id,
       sender: row.sender,
       channel: row.channel,
+      sourcePlatform: row.source_platform,
       content: row.content,
       status: row.status,
       sequence: row.sequence,
@@ -2659,7 +2662,7 @@ export class ConversationStore {
   listClaimedMessages(executionId: string): ClaimedMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel
+        `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, m.source_platform
            FROM messages m JOIN windows w ON w.window_id = m.window_id
           WHERE m.claimed_by_execution_id = ? AND w.role_id = ?
             AND m.sender = 'user' AND m.processed_by_execution_id IS NULL
@@ -2673,11 +2676,13 @@ export class ConversationStore {
       sequence: number;
       created_at: string;
       channel: MessageChannel;
+      source_platform: string;
     }>;
     return withAttachmentViews(this.db, this.roleId, rows.map((row) => ({
       messageId: row.message_id,
       windowId: row.window_id,
       channel: row.channel,
+      sourcePlatform: row.source_platform,
       content: row.content,
       sequence: row.sequence,
       createdAt: row.created_at,

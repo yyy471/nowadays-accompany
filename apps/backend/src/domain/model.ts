@@ -65,7 +65,16 @@ export interface ModelImageAttachment {
   dataBase64: string;
 }
 
-export const MESSAGE_CHANNEL_LABELS = { scene: "[现场]", phone: "[短信]" } as const;
+export const MESSAGE_CHANNEL_LABELS = { scene: "[现场]", phone: "[短信]", qq: "[QQ私信]" } as const;
+
+/** 来源只用于呈现。消息的互动模式仍按原有现场或手机渠道处理。 */
+export function messageOrigin(message: { channel?: "scene" | "phone"; sourcePlatform?: string }): keyof typeof MESSAGE_CHANNEL_LABELS {
+  return message.sourcePlatform === "qq" ? "qq" : message.channel ?? "scene";
+}
+
+export function originName(channel: keyof typeof MESSAGE_CHANNEL_LABELS) {
+  return channel === "qq" ? "QQ私信" : channel === "phone" ? "短信" : "现场";
+}
 
 export function modelMessageChannelPrefix(message: ModelMessage): string {
   const channel = message.source?.messageChannel;
@@ -102,7 +111,7 @@ export function modelMessageText(message: ModelMessage): string {
 
 export interface ModelMessageSource {
   /** 出站时单独标记独处记录，不改变原消息或新增面向用户的对话渠道。 */
-  messageChannel?: "scene" | "phone" | "autonomy";
+  messageChannel?: keyof typeof MESSAGE_CHANNEL_LABELS | "autonomy";
   /** 本条实际包含的记忆，供出站确认记账，不进入厂商协议。 */
   memoryReads?: MemoryDelivery[];
   /** 当前内部查证的世界书引用版本，不随厂商请求正文送出。 */
