@@ -80,8 +80,8 @@ test('工程执行器控件使用服务清单，新产品、停用与旧设置�
   assert.match(renderPool([first]), /源 A · shared/);
   assert.doesNotMatch(renderPool([first]), /源 B · shared/);
   assert.match(renderPool([]), /请检查协议和模型参数上限/);
-  assert.match(markup, /DeepSeek 官方 Chat 服务可共用同一工程模型/);
-  assert.match(markup, /CLI 执行器不使用此处设置的深度思考档位/);
+  assert.doesNotMatch(markup, /DeepSeek 官方 Chat 服务可共用同一工程模型/);
+  assert.match(markup, /不适用深度思考与 Token 上限设置/);
 });
 
 test('工程排序保留独立服务和启停状态，提交字段只包含有序成员', () => {

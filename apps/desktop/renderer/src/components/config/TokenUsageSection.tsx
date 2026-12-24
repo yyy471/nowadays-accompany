@@ -103,12 +103,10 @@ function Diagnostics({ totals, priceAction }: { totals: TokenUsageTotalsView; pr
       <p className="nd-usage-caption">
         {hasPriced
           ? `${formatFeeSummary(data.fees)} · 已计价 ${formatExactTokenCount(data.pricedCalls)} / ${formatExactTokenCount(totals.callCount)} 次${parseTokenBigInt(data.estimates) > 0n ? `（其中估算 ${formatExactTokenCount(data.estimates)} 次）` : ''}`
-          : '暂无费用数据，可为常用模型配置单价以估算费用。'}
+          : '暂无费用数据，可为模型配置单价。'}
       </p>
       {hasUnpriced && priceAction}
-      <p className="nd-usage-caption">
-        仅统计有记录的调用。{data.reasoningMs !== null ? '推理耗时从首个推理片段起算。' : ''}
-      </p>
+      {data.reasoningMs !== null && <p className="nd-usage-caption">推理耗时从首个推理片段起算。</p>}
     </div>
   </Disclosure>;
 }
@@ -428,7 +426,7 @@ export function TokenUsageSection({ active, onShowPrice }: { active: boolean; on
 
             {coverage !== 'empty' && <p className="nd-usage-caption">
               {primaryUse && summary.totals.totalTokens !== '0' && <strong>主要用途为{categoryLabel(primaryUse.category)}，共 {formatTokenCount(primaryUse.totalTokens)} Token。 </strong>}
-              按本机日期统计，删除角色或模型服务后仍保留记录。
+              按本机日期统计。
             </p>}
 
             {totalCalls === 0n ? (
@@ -438,7 +436,6 @@ export function TokenUsageSection({ active, onShowPrice }: { active: boolean; on
                 <section className="nd-usage-section" aria-label="每日趋势">
                   <div className="nd-usage-section-head">
                     <h3>每日趋势</h3>
-                    <span className="nd-usage-caption">只读汇总</span>
                   </div>
                   {summary.daily.length === 0 ? (
                     <p className="nd-usage-empty">还没有每日用量记录。</p>

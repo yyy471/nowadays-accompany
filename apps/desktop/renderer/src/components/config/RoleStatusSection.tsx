@@ -197,7 +197,7 @@ function RoleStatusCards({ directory, focusRoleId, onFocused, onConfigureChat, r
     }
   };
   return <div className="config-prose config-status-page" {...fileDropProps(files => void importing.chooseSource(files), write.busy || write.resuming)}><header className="config-sec-head"><div className="config-status-title"><h2 tabIndex={-1}>角色管理</h2>
-        <small>可拖入角色卡、阶段文档或文件夹</small></div>
+        <small>支持拖入导入</small></div>
       <Button size="sm" variant="ghost" disabled={write.busy || write.resuming} onClick={() => setWorksOpen(true)}>已发行作品</Button>
       <RoleSourceButton label="导入角色" disabled={write.busy || write.resuming} onPick={importing.pick}/>
       <Button size="sm" disabled={write.busy || write.resuming} onClick={onCreate}>新建角色</Button><SettingsRefresh label="刷新状态" success="状态已刷新" disabled={write.busy || write.resuming} onRefresh={onRefresh}/></header>

@@ -73,6 +73,123 @@ export function isCommandMcp(config: Record<string, unknown>): boolean {
   return script && args.some((arg, i) => arg === '--mode' && args[i + 1] === 'command');
 }
 
+export type ExtensionPair = {
+  id: string;
+  key: string;
+  value: string;
+};
+
+let nextPairSeq = 1;
+export function createExtensionPair(key = '', value = ''): ExtensionPair {
+  return { id: `pair-${nextPairSeq++}`, key, value };
+}
+
+export function pairsFromConfig(raw: unknown): ExtensionPair[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  return Object.entries(raw as Record<string, unknown>).map(([key, value]) =>
+    createExtensionPair(key, typeof value === 'string' ? value : value == null ? '' : String(value)),
+  );
+}
+
+export function pairsFromJson(raw: string): { pairs: ExtensionPair[]; invalidJson: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { pairs: [], invalidJson: false };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { pairs: pairsFromConfig(parsed), invalidJson: false };
+    }
+  } catch { /* fall through */ }
+  return { pairs: [], invalidJson: true };
+}
+
+export function pairsToRecord(pairs: ExtensionPair[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const pair of pairs) {
+    const key = pair.key.trim();
+    if (!key && !pair.value) continue;
+    if (key) out[key] = pair.value;
+  }
+  return out;
+}
+
+export function validateExtensionPairs(
+  pairs: ExtensionPair[],
+  kind: 'env' | 'headers',
+  options?: { url?: string; savedUrl?: string },
+): {
+  record: Record<string, string> | null;
+  error?: string;
+  rowErrors: Record<string, string>;
+} {
+  const rowErrors: Record<string, string> = {};
+  const seen = new Map<string, string>();
+  const normalized: Record<string, string> = {};
+  const nonEmpty = pairs.filter(pair => pair.key.trim() !== '' || pair.value !== '');
+  if (kind === 'headers' && nonEmpty.length > 64) {
+    return { record: null, error: '请求头最多支持 64 项。', rowErrors };
+  }
+  const siteChanged = Boolean(
+    kind === 'headers'
+    && options?.savedUrl
+    && options?.url
+    && isValidRemoteMcpUrl(options.url)
+    && !sameOrigin(options.savedUrl, options.url),
+  );
+  let firstError: string | undefined;
+  const markError = (id: string, message: string) => {
+    if (!rowErrors[id]) rowErrors[id] = message;
+    if (!firstError) firstError = message;
+  };
+  for (const pair of nonEmpty) {
+    const key = pair.key.trim();
+    if (!key) {
+      markError(pair.id, '请填写键名，或删除此行。');
+      continue;
+    }
+    if (kind === 'headers') {
+      if (key.length > 200 || !HTTP_HEADER_NAME.test(key)) {
+        markError(pair.id, '请求头名称含非法字符或过长。');
+        continue;
+      }
+      if (pair.value.length > 4000 || HTTP_HEADER_VALUE_FORBIDDEN.test(pair.value)) {
+        markError(pair.id, '请求头值不能包含换行或超过 4000 字符。');
+        continue;
+      }
+      const lower = key.toLowerCase();
+      if (RESERVED_MCP_HEADERS.has(lower)) {
+        markError(pair.id, '不能覆盖协议保留请求头。');
+        continue;
+      }
+      const prev = seen.get(lower);
+      if (prev) {
+        markError(prev, `键名「${key}」重复。`);
+        markError(pair.id, `键名「${key}」重复。`);
+        continue;
+      }
+      if (siteChanged && pair.value === '***') {
+        markError(pair.id, '服务地址已更换，请重新填写请求头中的密钥或移除占位符 ***。');
+        continue;
+      }
+      seen.set(lower, pair.id);
+    } else {
+      const prev = seen.get(key);
+      if (prev) {
+        markError(prev, `键名「${key}」重复。`);
+        markError(pair.id, `键名「${key}」重复。`);
+        continue;
+      }
+      seen.set(key, pair.id);
+    }
+    normalized[key] = pair.value;
+  }
+  return {
+    record: firstError ? null : normalized,
+    error: firstError,
+    rowErrors,
+  };
+}
+
 export function parseExtensionEnv(value: string): Record<string, string> | null {
   try {
     const parsed: unknown = JSON.parse(value);

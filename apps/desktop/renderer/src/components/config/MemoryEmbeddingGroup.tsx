@@ -2,7 +2,7 @@ import { useModelProbe } from '../model/use-model-probe';
 import { errorText } from '../../lib/error-text';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import { Button, Checkbox, Disclosure, EditableCombobox, Field, Select, StatusDot } from '../../ui';
+import { Button, Checkbox, EditableCombobox, Field, Select, StatusDot } from '../../ui';
 import {
   embeddingFieldErrors,
   embeddingStatusLabel,
@@ -220,7 +220,7 @@ export function MemoryEmbeddingGroup({ active, models, initialDraft, discardToke
       <small>{dirty ? '未保存 · 需保存生效' : '需保存生效'}</small>
     </div>
     <div className="config-grp-fields">
-      <p className="nd-usage-caption">默认在本机搜关键词。开启语义记忆搜索后会调用模型，失败时仍可用关键词搜索。</p>
+      <p className="nd-usage-caption">开启后按语义召回记忆，未开启或不可用时自动使用关键词检索。</p>
       {settings?.enabled && !dirty && <StatusDot status={status.tone} label={settings?.ready && !settings.lastCheck ? '已配置 · 尚未验证' : status.label}/>}
       <label className="config-checkbox-row">
         <Checkbox checked={draft.enabled} disabled={blocked || settings === null}
@@ -257,9 +257,8 @@ export function MemoryEmbeddingGroup({ active, models, initialDraft, discardToke
         </Field></div>
         <Button size="sm" variant="ghost" busy={catalog.listBusy} disabled={!draft.resourceId || blocked}
           onClick={() => void catalog.refresh({ kind: 'saved', resourceId: draft.resourceId })}>读取可选型号</Button>
-        {catalog.listLoaded && <p className="nd-usage-caption" role="status">发现 {catalog.vectorModels.length} 个候选，仍可手填并测试。</p>}
+        {catalog.listLoaded && <p className="nd-usage-caption" role="status">已读取 {catalog.vectorModels.length} 个候选型号</p>}
         {catalog.listError && <p role="alert">{catalog.listError}</p>}
-        <Disclosure title="兼容接口说明"><p>请选择支持向量检索的 OpenAI 兼容模型服务，并填写对应的检索型号名称。</p></Disclosure>
       </>}
       <div className="config-field-actions">
         <div className="config-actions">
@@ -269,7 +268,6 @@ export function MemoryEmbeddingGroup({ active, models, initialDraft, discardToke
           </>}
           {draft.enabled && <Button size="sm" busy={testing} disabled={!validation.ok || blocked || testing} onClick={() => void testConnection()}>测试连接</Button>}
         </div>
-        {draft.enabled && !validation.ok && !showErrors && <p className="nd-usage-caption">{validation.message}，填写完整后可测试连接。</p>}
         {showErrors && !validation.ok && <p className="nd-usage-caption" role="alert">{FORM_INVALID_HINT}</p>}
         {readError && <p role="alert">{readError}</p>}
         {writeError && <p role="alert">{writeError}</p>}

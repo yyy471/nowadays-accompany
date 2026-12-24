@@ -8,9 +8,9 @@ import { Button, Field, Input, useConfirm } from '../../ui';
 import { useSheet } from './sheet/sheet-context';
 import { useWrite } from './write-runner';
 import { captureSavedSummary } from './sheet/save-feedback';
-import { BrowserSettings } from './BrowserSettings';
-import { ExtensionFields, SavedMcpProbe, parseExtensionEnv, parseExtensionHeaders } from './ExtensionImport';
-import { COMMAND_MCP_RISK, extensionIssues, isCommandMcp, isRemoteMcpConfig } from './extension-import';
+import { ExtensionFields, SavedMcpProbe } from './ExtensionImport';
+import { COMMAND_MCP_RISK, extensionIssues, isCommandMcp, isRemoteMcpConfig, pairsFromConfig, validateExtensionPairs } from './extension-import';
+import { OfficialSkillGuide } from './OfficialSkillGuide';
 import { MediaGroup } from './MediaSheet';
 import { ModelNamePicker } from '../model/ModelNamePicker';
 import { SecretInput } from '../model/SecretInput';
@@ -61,9 +61,9 @@ import {
   type Resource,
 } from './settings-shared';
 
-type ExtensionTarget = { targetRole: string; onSelectRole: (roleId: string) => void; onConfigure: (roleId: string) => void };
+type ExtensionTarget = { onOpenBrowserSettings?: () => void };
 
-function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSelectRole, onConfigure, roles, activities, active, canWrite, testedOverride, onTested, onRemoved, onUpdated }: ExtensionTarget & { showPrice: boolean; onPriceOpened: () => void; resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; canWrite: boolean; testedOverride?: boolean | null; onTested: (tested: boolean | null) => void; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
+function ResourceDetail({ resource, showPrice, onPriceOpened, onOpenBrowserSettings, roles, activities, active, canWrite, testedOverride, onTested, onRemoved, onUpdated }: ExtensionTarget & { showPrice: boolean; onPriceOpened: () => void; resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; canWrite: boolean; testedOverride?: boolean | null; onTested: (tested: boolean | null) => void; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
   const sheetApi = useSheet();
   const write = useWrite();
   const savedRef = useRef(resource);
@@ -324,7 +324,7 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
     sheetApi.open({ id: sheetId, title: resource.name + ' · 费用估算', shape: 'compact', group: '费用估算' });
     onPriceOpened();
   }, [active, resource.kind, resource.name, sheetId, sheetApi, showPrice, onPriceOpened]);
-  if (resource.kind !== 'model') return <ExtensionManagement targetRole={targetRole} onSelectRole={onSelectRole} onConfigure={onConfigure} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
+  if (resource.kind !== 'model') return <ExtensionManagement onOpenBrowserSettings={onOpenBrowserSettings} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
   const open = (group?: string, trigger?: HTMLElement) => sheetApi.open({ id: sheetId, title: group ? `${resource.name} · ${group}` : `编辑「${resource.name}」`, shape: group ? 'compact' : 'full', group, anchor: trigger?.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLElement>('.config-sum-edit') });
   const discard = () => { const saved = savedRef.current; setPrice(pricingDraft(saved.config.pricing)); setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
   const secretStatus = !resource.credential?.status || resource.credential.status === 'missing' ? 'none' : resource.credential?.status === 'unavailable' ? 'error' : 'ok';
@@ -387,7 +387,6 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, targetRole, onSele
             saved={sameConnection ? resource.textModels : undefined} capabilities={probe.capabilities}
             value={model} onChange={value => { setModel(value); probe.invalidateTest(); }} models={probe.textModels} listBusy={probe.listBusy} listError={probe.listError} listLoaded={probe.listLoaded} testBusy={probe.testBusy} testNote={probe.testModel === model ? probe.testNote : ''} notice={probeGroup === 'model' ? probeNotice : null} onRefresh={() => runProbe('list')} onTest={() => runProbe('test')} disabled={busy}/>
           {describeCapabilities(probe.capabilities[model]) && <p className="config-service-hint">{describeCapabilities(probe.capabilities[model])}</p>}
-          {draftAdapter === 'deepseek' && <p className="config-service-hint">支持档位的 DeepSeek 型号会把中档映射为高档。</p>}
           {group !== '费用估算' && <Disclosure title="费用估算" description={pricingNote}>{pricingFields}</Disclosure>}
         </MediaGroup>
       </>}
@@ -418,13 +417,13 @@ function referenceUsers(entries: ResourceReferences['references'], roles: RoleLi
   }));
 }
 
-function ResourceUseDetails({ entries, roles, busy, pending, closeBindings, endTask }: {
+function ResourceUseList({ entries, roles, busy, pending, closeBindings, endTask }: {
   entries: ResourceReferences['references']; roles: RoleListItem[]; busy: boolean; pending: string | null;
   closeBindings: (roleIds: string[], key: string) => Promise<void>; endTask: (roleId: string, taskId: string) => Promise<void>;
 }) {
   if (!entries.length) return null;
   const boundRoles = [...new Set(entries.flatMap(item => item.reason === 'ROLE_BINDING' && item.bindingEnabled ? [item.roleId] : []))];
-  return <Disclosure title="查看占用详情">
+  return <>
     <ul className="config-occupancy-list">
       {boundRoles.map(roleId => <li key={roleId}>{roleDisplayName(roles, roleId)} · 已绑定
         <Button size="sm" busy={pending === `binding:${roleId}`} disabled={busy} onClick={() => void closeBindings([roleId], `binding:${roleId}`)}>关闭该角色绑定</Button>
@@ -435,7 +434,15 @@ function ResourceUseDetails({ entries, roles, busy, pending, closeBindings, endT
       </li>)}
     </ul>
     {boundRoles.length > 1 && <Button size="sm" busy={pending === 'all-bindings'} disabled={busy} onClick={() => void closeBindings(boundRoles, 'all-bindings')}>关闭全部启用绑定</Button>}
-  </Disclosure>;
+  </>;
+}
+
+function ResourceUseDetails(props: {
+  entries: ResourceReferences['references']; roles: RoleListItem[]; busy: boolean; pending: string | null;
+  closeBindings: (roleIds: string[], key: string) => Promise<void>; endTask: (roleId: string, taskId: string) => Promise<void>;
+}) {
+  if (!props.entries.length) return null;
+  return <Disclosure title="查看占用详情"><ResourceUseList {...props}/></Disclosure>;
 }
 
 /** 资源详情中的任务终结：只结束指定任务的后续执行（278 §3）。 */
@@ -632,7 +639,7 @@ function sameExtensionEnv(next: Record<string, string>, saved: unknown): boolean
   return keys.length === Object.keys(baseline).length && keys.every(key => Object.hasOwn(baseline, key) && baseline[key] === next[key]);
 }
 
-function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, roles, activities, active, onRemoved, onUpdated }: ExtensionTarget & { resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
+function ExtensionManagement({ resource, onOpenBrowserSettings, roles, activities, active, onRemoved, onUpdated }: ExtensionTarget & { resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
   const [report, setReport] = useState<ResourceReferences | null>(null);
   const [reportError, setReportError] = useState('');
   const sheetApi = useSheet();
@@ -645,9 +652,9 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
   const args = Array.isArray(resource.config.args) ? resource.config.args.filter((item): item is string => typeof item === 'string') : [];
   const browser = resource.kind === 'mcp' && String(resource.config.command || '') === 'nowadays-browser';
   const remote = resource.kind === 'mcp' && isRemoteMcpConfig(resource.config);
-  const [env, setEnv] = useState(JSON.stringify(resource.config.env || {}, null, 2));
+  const [envPairs, setEnvPairs] = useState(() => pairsFromConfig(resource.config.env));
   const [url, setUrl] = useState(String(resource.config.url || ''));
-  const [headers, setHeaders] = useState(JSON.stringify(resource.config.headers || {}, null, 2));
+  const [headerPairs, setHeaderPairs] = useState(() => pairsFromConfig(resource.config.headers));
   const [sourcePath, setSourcePath] = useState(String(resource.config.sourcePath || ''));
   const [busy, setBusy] = useState(false);
   const [toggleBusy, setToggleBusy] = useState(false);
@@ -668,16 +675,32 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
   const isMcp = resource.kind === 'mcp';
   const kind = isMcp ? 'mcp' : 'skill';
   const transport = remote ? 'streamable-http' : 'stdio';
-  const variables = parseExtensionEnv(env);
-  const parsedHeaders = parseExtensionHeaders(headers);
   const savedUrl = remote ? String(resource.config.url || '') : undefined;
-  const issues = extensionIssues({ kind, transport, name, command, env, url, savedUrl, headers, source: sourcePath });
+  const envCheck = validateExtensionPairs(envPairs, 'env');
+  const headerCheck = validateExtensionPairs(headerPairs, 'headers', { url, savedUrl });
+  const variables = envCheck.record;
+  const parsedHeaders = headerCheck.record;
+  const baseIssues = extensionIssues({
+    kind,
+    transport,
+    name,
+    command,
+    env: JSON.stringify(variables ?? {}),
+    url,
+    savedUrl,
+    headers: JSON.stringify(parsedHeaders ?? {}),
+    source: sourcePath,
+  });
+  const firstPairIssue = isMcp
+    ? remote
+      ? headerCheck.error ? { field: 'headers' as const, group: '请求头', message: headerCheck.error } : undefined
+      : envCheck.error ? { field: 'env' as const, group: '环境变量', message: envCheck.error } : undefined
+    : undefined;
+  const issues = firstPairIssue ? [...baseIssues, firstPairIssue] : baseIssues;
   const fieldInvalid = issues.length > 0;
   const firstIssue = issues[0];
-  const envSaved = JSON.stringify(resource.config.env || {}, null, 2);
-  const envChanged = variables ? !sameExtensionEnv(variables, resource.config.env) : env !== envSaved;
-  const headersSaved = JSON.stringify(resource.config.headers || {}, null, 2);
-  const headersChanged = parsedHeaders ? !sameExtensionEnv(parsedHeaders, resource.config.headers) : headers !== headersSaved;
+  const envChanged = variables ? !sameExtensionEnv(variables, resource.config.env) : true;
+  const headersChanged = parsedHeaders ? !sameExtensionEnv(parsedHeaders, resource.config.headers) : true;
   const urlChanged = remote && url.trim() !== String(resource.config.url || '');
   const commandChanged = isMcp && !remote && !browser && command.trim() !== String(resource.config.command || '');
   const connectionChanges = isMcp ? (remote ? [urlChanged, headersChanged] : [commandChanged, envChanged]) : [];
@@ -687,16 +710,13 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
     if (sheetApi.sheet?.id === sheetId || count > 0) return;
     setName(resource.name);
     setCommand(String(resource.config.command || ''));
-    setEnv(JSON.stringify(resource.config.env || {}, null, 2));
+    setEnvPairs(pairsFromConfig(resource.config.env));
     setUrl(String(resource.config.url || ''));
-    setHeaders(JSON.stringify(resource.config.headers || {}, null, 2));
+    setHeaderPairs(pairsFromConfig(resource.config.headers));
     setSourcePath(String(resource.config.sourcePath || ''));
   }, [resource.name, resource.config]);
   const entries = (report?.references ?? []).filter(item => item.reason !== 'ROLE_BINDING' || item.bindingEnabled);
   const users = referenceUsers(entries, roles, activities, () => '已开启');
-  const selectedRole = roles.find(role => role.roleId === targetRole) ?? roles[0];
-  const bound = selectedRole && entries.some(entry => entry.reason === 'ROLE_BINDING' && entry.roleId === selectedRole.roleId && entry.bindingEnabled);
-  const noun = isMcp ? '工具' : '技能';
   const activeUsers = users.filter(item => item.state !== 'stopped');
   const names = users.map(item => `${item.name} · ${item.usages.join('、')}`);
   const pauseNames: string[] = [];
@@ -765,9 +785,9 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
       savedRef.current = updated;
       setName(updated.name);
       setCommand(String(updated.config.command || ''));
-      setEnv(JSON.stringify(updated.config.env || {}, null, 2));
+      setEnvPairs(pairsFromConfig(updated.config.env));
       setUrl(String(updated.config.url || ''));
-      setHeaders(JSON.stringify(updated.config.headers || {}, null, 2));
+      setHeaderPairs(pairsFromConfig(updated.config.headers));
       sheetApi.closeNow(undefined, `${updated.name} 已保存`);
       onUpdated(updated);
     } catch (error) {
@@ -781,47 +801,56 @@ function ExtensionManagement({ resource, targetRole, onSelectRole, onConfigure, 
     const saved = savedRef.current;
     setName(saved.name);
     setCommand(String(saved.config.command || ''));
-    setEnv(JSON.stringify(saved.config.env || {}, null, 2));
+    setEnvPairs(pairsFromConfig(saved.config.env));
     setUrl(String(saved.config.url || ''));
-    setHeaders(JSON.stringify(saved.config.headers || {}, null, 2));
+    setHeaderPairs(pairsFromConfig(saved.config.headers));
     setSourcePath(String(saved.config.sourcePath || ''));
     setWriteError('');
     setShowErrors(false);
   };
-  const address = browser ? '内置受管 MCP' : remote ? `远程 MCP · ${serviceHost(String(resource.config.url || ''))}` : isMcp ? '本地 MCP' : String(resource.config.sourcePath || '');
+  const remoteHost = serviceHost(String(resource.config.url || ''));
+  const address = browser ? '内置工具' : remote ? (remoteHost ? `远程 · ${remoteHost}` : '远程 MCP') : isMcp ? (command.trim() ? `本地 · ${command.trim()}` : '本地 MCP') : String(resource.config.sourcePath || '');
   const envKeys = Object.keys((resource.config.env || {}) as Record<string, unknown>);
   const headerKeys = Object.keys((resource.config.headers || {}) as Record<string, unknown>);
+  const skillDescription = String(resource.config.description || '').trim() || (resource.officialSkill ? 'Nowadays 官方创作与校验手册，随应用版本更新。' : '');
+  const usageSummary = reportError ? '读取失败' : users.length ? `${users.length} 位角色已开启` : `${entries.length} 处使用中`;
+  const hasUsage = entries.length > 0 || Boolean(reportError);
   return <div hidden={!active} className="config-prose">
-    <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={trigger => open(undefined, trigger)}/>
+    <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={!isMcp && resource.officialSkill ? undefined : trigger => open(undefined, trigger)}/>
+    {isMcp ? <>
+      {browser ? <div className="config-sum ro config-browser-redirect">
+        <span className="config-sum-name"><strong>浏览器与登录</strong></span>
+        <span className="config-sum-val"><span>浏览器路径与账号登录已在「本机 → 浏览器与登录」统一管理</span></span>
+        <span className="config-sum-end">{onOpenBrowserSettings && <Button size="sm" onClick={onOpenBrowserSettings}>前往本机设置</Button>}</span>
+      </div> : remote ? <>
+        <ServiceRow label="服务地址" value={String(resource.config.url || '')} onOpen={trigger => open('服务地址', trigger)}/>
+        <ServiceRow label="请求头" value={headerKeys.join('、') || '无'} status={headerKeys.length ? 'ok' : 'none'} statusText={headerKeys.length ? '已设置' : '未设置'} onOpen={trigger => open('请求头', trigger)}/>
+      </> : <>
+        <ServiceRow label="启动命令" value={String(resource.config.command || '') || '未设置'} keys={args.length ? [args.join(' ')] : []} onOpen={trigger => open('启动命令', trigger)}/>
+        <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '已设置' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/>
+      </>}
+      {active && <div className="config-mcp-probe"><SavedMcpProbe managed={browser} key={version} resourceId={resource.resourceId} enabled={resource.enabled}/></div>}
+    </> : <>
+      {skillDescription && <p className="config-skill-desc">{skillDescription}</p>}
+      {resource.officialSkill
+        ? <ServiceRow label="来源" value="应用内置，随版本更新" status="none" statusText="应用内置"><OfficialSkillGuide/></ServiceRow>
+        : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
+    </>}
     <ServiceManagementRow name={resource.name} enabled={resource.enabled} busy={toggleBusy} disabled={write.busy || write.resuming || !report || (resource.enabled && !report.canDisable)} onChange={enabled => void run(enabled ? 'enable' : 'disable')}/>
-    {resource.enabled && selectedRole && <div className="config-extension-target">
-      {roles.length > 1 && <Field label="角色"><Select aria-label="配置对象" value={selectedRole.roleId} onChange={event => onSelectRole(event.target.value)}>
-        {roles.map(role => <option key={role.roleId} value={role.roleId}>{role.displayName}</option>)}
-      </Select></Field>}
-      <Button size="sm" onClick={() => onConfigure(selectedRole.roleId)}>
-        {bound ? '管理' + selectedRole.displayName + '的' + noun : '为' + selectedRole.displayName + '设置' + noun}
-      </Button>
-    </div>}
-    {!isMcp && <p className="config-muted">角色会在任务需要时查阅已开启的技能。</p>}
-    {isMcp && active && <SavedMcpProbe managed={browser} key={version} resourceId={resource.resourceId} enabled={resource.enabled}/>}
-    {browser ? active && <BrowserSettings resource={resource}/> : remote ? <>
-      <ServiceRow label="服务地址" value={String(resource.config.url || '')} onOpen={trigger => open('服务地址', trigger)}/>
-      <ServiceRow label="请求头" value={headerKeys.join('、') || '无'} status={headerKeys.length ? 'ok' : 'none'} statusText={headerKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('请求头', trigger)}/>
-    </> : isMcp ? <>
-      <ServiceRow label="启动命令" value={String(resource.config.command || '') || '未设置'} keys={args.length ? [`${args.length} 个参数`] : []} onOpen={trigger => open('启动命令', trigger)}/>
-      <ServiceRow label="环境变量" value={envKeys.join('、') || '无'} status={envKeys.length ? 'ok' : 'none'} statusText={envKeys.length ? '值已保存' : '未设置'} onOpen={trigger => open('环境变量', trigger)}/>
-    </> : resource.officialSkill ? <ServiceRow label="来源" value="应用内置，随版本更新"/> : <ServiceRow label="来源目录" value={String(resource.config.sourcePath || '')} onOpen={trigger => open('来源目录', trigger)}/>}
     {isMcp && isCommandMcp(resource.config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}</p>}
-    <ServiceUseRow entries={names} loading={!report} error={reportError}/>
-    <ResourceUseDetails entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>
-    <ServiceDeleteEntry id={deleteId} kind={kind} disabled={busy || write.busy || !report?.canDelete} activeNames={activeUsers.map(item => item.name)}
-      blocker={report && !report.canDelete ? '资源仍在使用，请查看占用详情。' : undefined}/>
+    {hasUsage && <div className="config-extension-usage"><Disclosure title="使用情况" description={usageSummary}>
+      {reportError ? <p role="alert">{reportError}</p> : <ResourceUseList entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>}
+    </Disclosure></div>}
     {useActions.error && <p role="alert">{useActions.error}</p>}
+    {(isMcp || !resource.officialSkill) && <>
+      <ServiceDeleteEntry id={deleteId} kind={kind} disabled={busy || write.busy || !report?.canDelete} activeNames={activeUsers.map(item => item.name)}
+        blocker={report && !report.canDelete ? '资源仍在使用，请展开「使用情况」处理。' : undefined}/>
+      <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void run('delete')}/>
+    </>}
     <ServiceSheet id={sheetId} active={active} count={count} busy={busy} onDiscard={discard}
       footer={<ServiceSheetActions count={count} busy={busy} invalid={showErrors && fieldInvalid} blockedReason={report ? !report.canUpdate ? '请先解除正在使用的绑定或任务。' : undefined : reportError || '正在检查占用…'} error={writeError} pauseNames={pauseNames} onInvalidSubmit={showErrors && fieldInvalid ? expandAndFocus : undefined} onSubmit={() => void run('save')}/>}>
-      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} transport={transport} group={group} name={name} onName={setName} command={command} onCommand={browser ? undefined : setCommand} args={args} managed={browser} env={env} onEnv={setEnv} url={url} savedUrl={savedUrl} onUrl={setUrl} headers={headers} onHeaders={setHeaders} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
+      {group => <><ExtensionFields officialSkill={resource.officialSkill} kind={kind} transport={transport} group={group} name={name} onName={setName} command={command} onCommand={browser ? undefined : setCommand} args={args} managed={browser} env={JSON.stringify(variables ?? {})} onEnv={() => {}} envPairs={envPairs} onEnvPairs={setEnvPairs} url={url} savedUrl={savedUrl} onUrl={setUrl} headers={JSON.stringify(parsedHeaders ?? {})} onHeaders={() => {}} headerPairs={headerPairs} onHeaderPairs={setHeaderPairs} source={sourcePath} onSource={setSourcePath} busy={busy} showErrors={showErrors}/></>}
     </ServiceSheet>
-    <ServiceDeleteSheet id={deleteId} active={active} name={resource.name} occupied={names} busy={busy} disabled={!report?.canDelete || activeUsers.length > 0} error={deleteError} onRemove={() => void run('delete')}/>
   </div>;
 }
 

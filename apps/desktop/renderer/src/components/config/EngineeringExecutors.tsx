@@ -23,12 +23,11 @@ export function EngineeringExecutors({ settings, blocked, save }: {
       onChange={event => void save({ defaultExecutorId: event.target.value }, '已更新默认执行器')}>
       {settings.executors.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
     </Select></Field>
-    <p className="nd-usage-caption">新任务默认使用此执行器。停用执行器不会中断已有任务。</p>
+    <p className="nd-usage-caption">仅影响新任务。</p>
     <div className="engineering-executors">
       {settings.executors.map(item => <ExecutorRow key={item.id} item={item} members={settings.members}
         enabled={settings.enabled} revision={settings.revision} blocked={blocked} save={save}/>)}
     </div>
-    <p className="nd-usage-caption">DeepSeek 官方 Chat 服务可共用同一工程模型，系统会按执行器选择请求地址。</p>
   </section>;
 }
 
@@ -55,8 +54,7 @@ function ExecutorRow({ item, members, enabled, revision, blocked, save }: {
       {item.driver === 'cli' && <ProgramLocation item={item} revision={revision} blocked={blocked}
         onSave={path => update({ executablePath: path }, path ? '已保存程序位置' : '已清除自定义位置并恢复自动查找')}/>}
       {item.driver === 'sdk' && !item.installed && <p className="nd-usage-caption">{probeMessage(item)}</p>}
-      {item.modelProtocols.length > 0 && <p className="nd-usage-caption">支持 {item.modelProtocols.join('、')}
-        {item.driver === 'cli' && '。CLI 执行器不使用此处设置的深度思考档位；设置了最大输出或上下文上限的模型无法用于此执行器。'}</p>}
+      {item.modelProtocols.length > 0 && <p className="nd-usage-caption">协议：{item.modelProtocols.join('、')}{item.driver === 'cli' ? '（不适用深度思考与 Token 上限设置）' : ''}</p>}
       <Field label="可用模型"><Select disabled={blocked || busySource !== null} value={allowedMembers === null ? 'all' : 'selected'}
         onChange={event => {
           setAuthError('');
@@ -135,7 +133,7 @@ function ProgramLocation({ item, revision, blocked, onSave }: {
     <p className="nd-usage-caption engineering-path-state">
       当前路径状态：<strong>{item.hasCustomPath ? '已使用自定义位置' : '自动查找'}</strong>
     </p>
-    <Field label={item.displayName + ' 程序位置'} hint={item.hasCustomPath ? '出于隐私保护，界面不回显旧路径；输入新路径可替换，或点击「清除自定义位置」恢复自动查找。' : '留空将自动查找系统中的可执行文件。'}>
+    <Field label={item.displayName + ' 程序位置'} hint={item.hasCustomPath ? '出于隐私保护不回显旧路径，输入新路径可替换。' : '留空自动查找系统可执行文件。'}>
       <Input value={path} disabled={blocked || busy} maxLength={4096}
         placeholder={item.hasCustomPath ? '输入新的可执行文件完整路径以替换' : '输入可执行文件的完整路径'}
         onChange={event => {
@@ -148,6 +146,6 @@ function ProgramLocation({ item, revision, blocked, onSave }: {
       {item.hasCustomPath && <Button size="sm" variant="ghost" disabled={blocked || busy || changed} onClick={() => void saveLocation(null)}>清除自定义位置</Button>}
       <Button size="sm" disabled={blocked || !!path.trim()} busy={busy} onClick={() => void probe()}>检测版本</Button>
     </div>
-    <p className="nd-usage-caption" role="status">{changed ? '配置已被更新，请确认后再保存输入的位置。' : path.trim() ? '请先保存位置，再检测版本。' : result || probeMessage(item)}</p>
+    <p className="nd-usage-caption" role="status">{changed ? '配置已被更新，请确认后再保存。' : path.trim() ? '保存位置后可检测版本。' : result || probeMessage(item)}</p>
   </div>;
 }

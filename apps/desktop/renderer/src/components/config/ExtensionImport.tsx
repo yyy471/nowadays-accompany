@@ -2,7 +2,7 @@ import { pickImportPath } from './import-source';
 import { errorText } from '../../lib/error-text';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { Button, Checkbox, Disclosure, fileDropProps, Field, Input, Select, Textarea } from '../../ui';
+import { Button, Checkbox, Disclosure, fileDropProps, Field, IconButton, Input, Select, Textarea } from '../../ui';
 import { ProbeFeedback } from './ProbeFeedback';
 import { MediaGroup } from './MediaSheet';
 import { useSheet } from './sheet/sheet-context';
@@ -18,8 +18,13 @@ import {
   COMMAND_MCP_RISK,
   parseExtensionEnv,
   parseExtensionHeaders,
+  createExtensionPair,
+  pairsFromJson,
+  pairsToRecord,
+  validateExtensionPairs,
   extensionIssues,
   extensionFieldError,
+  type ExtensionPair,
   type McpDraft,
   type McpTransport,
 } from './extension-import';
@@ -27,6 +32,82 @@ import {
 export { parseExtensionEnv, parseExtensionHeaders };
 
 const SENSITIVE_FIELD = /key|secret|token|pass|credential|auth|bearer|cookie/i;
+
+export function ExtensionPairEditor({
+  label,
+  kind,
+  pairs,
+  onPairsChange,
+  keyPlaceholder,
+  valuePlaceholder,
+  hint,
+  url,
+  savedUrl,
+  disabled,
+  showErrors = false,
+  rawJson,
+  onRawJsonChange,
+}: {
+  label: string;
+  kind: 'env' | 'headers';
+  pairs: ExtensionPair[];
+  onPairsChange: (next: ExtensionPair[]) => void;
+  keyPlaceholder: string;
+  valuePlaceholder: string;
+  hint?: string;
+  url?: string;
+  savedUrl?: string;
+  disabled: boolean;
+  showErrors?: boolean;
+  rawJson?: string;
+  onRawJsonChange?: (next: string) => void;
+}) {
+  const validation = validateExtensionPairs(pairs, kind, { url, savedUrl });
+  const visibleError = showErrors ? validation.error : undefined;
+  const fallbackInvalid = rawJson !== undefined && pairsFromJson(rawJson).invalidJson;
+
+  if (fallbackInvalid && onRawJsonChange) {
+    return <div className="config-kv-editor">
+      <Field label={label} error={showErrors ? '当前 JSON 无法解析为键值对象，请修正后切换为表格编辑。' : undefined} hint={hint}>
+        <Textarea className="config-service-code" rows={4} value={rawJson} disabled={disabled} spellCheck={false}
+          onChange={event => {
+            const nextRaw = event.target.value;
+            onRawJsonChange(nextRaw);
+            const parsed = pairsFromJson(nextRaw);
+            if (!parsed.invalidJson) onPairsChange(parsed.pairs);
+          }}/>
+      </Field>
+    </div>;
+  }
+
+  return <div className="config-kv-editor" role="group" aria-label={label}>
+    {hint && <p className="config-service-hint">{hint}</p>}
+    {pairs.length > 0 && <div className="config-kv-list">
+      {pairs.map((pair, index) => {
+        const rowError = showErrors ? validation.rowErrors[pair.id] : undefined;
+        return <div key={pair.id} className="config-kv-item">
+          <div className="config-kv-row">
+            <Input aria-label={`${label}键名 ${index + 1}`} aria-invalid={rowError ? true : undefined}
+              placeholder={keyPlaceholder} value={pair.key} maxLength={200} disabled={disabled} spellCheck={false}
+              onChange={event => onPairsChange(pairs.map(item => item.id === pair.id ? { ...item, key: event.target.value } : item))}/>
+            <Input aria-label={`${label}值 ${index + 1}`} aria-invalid={rowError && !pair.key.trim() ? undefined : (rowError && /密钥|占位符|换行|4000/.test(rowError) ? true : undefined)}
+              placeholder={valuePlaceholder} value={pair.value} maxLength={4000} disabled={disabled} spellCheck={false}
+              onChange={event => onPairsChange(pairs.map(item => item.id === pair.id ? { ...item, value: event.target.value } : item))}/>
+            <IconButton icon="trash" size={15} variant="ghost" label={`删除${label}第 ${index + 1} 项`} disabled={disabled}
+              className="config-kv-remove"
+              onClick={() => onPairsChange(pairs.filter(item => item.id !== pair.id))}/>
+          </div>
+          {rowError && <p className="config-kv-error" role="alert">{rowError}</p>}
+        </div>;
+      })}
+    </div>}
+    {visibleError && !Object.keys(validation.rowErrors).length && <p className="config-kv-error" role="alert">{visibleError}</p>}
+    <div className="config-kv-actions">
+      <Button size="sm" variant="ghost" icon="plus" disabled={disabled}
+        onClick={() => onPairsChange([...pairs, createExtensionPair()])}>添加一项</Button>
+    </div>
+  </div>;
+}
 
 export function ExtensionFields({
   kind,
@@ -41,11 +122,15 @@ export function ExtensionFields({
   managed,
   env,
   onEnv,
+  envPairs,
+  onEnvPairs,
   url = '',
   savedUrl,
   onUrl,
   headers = '{}',
   onHeaders,
+  headerPairs,
+  onHeaderPairs,
   source,
   onSource,
   busy,
@@ -64,11 +149,15 @@ export function ExtensionFields({
   managed?: boolean;
   env: string;
   onEnv: (value: string) => void;
+  envPairs?: ExtensionPair[];
+  onEnvPairs?: (next: ExtensionPair[]) => void;
   url?: string;
   savedUrl?: string;
   onUrl?: (value: string) => void;
   headers?: string;
   onHeaders?: (value: string) => void;
+  headerPairs?: ExtensionPair[];
+  onHeaderPairs?: (next: ExtensionPair[]) => void;
   source: string;
   onSource: (value: string) => void;
   busy: boolean;
@@ -77,6 +166,22 @@ export function ExtensionFields({
 }) {
   const [choosing, setChoosing] = useState(false);
   const [chooseError, setChooseError] = useState('');
+  const [internalEnvPairs, setInternalEnvPairs] = useState<ExtensionPair[]>(() => pairsFromJson(env).pairs);
+  const [internalHeaderPairs, setInternalHeaderPairs] = useState<ExtensionPair[]>(() => pairsFromJson(headers).pairs);
+  useEffect(() => {
+    if (onEnvPairs) return;
+    const parsed = pairsFromJson(env);
+    if (!parsed.invalidJson && JSON.stringify(parsed.pairs.map(({ key, value }) => [key, value])) !== JSON.stringify(Object.entries(pairsToRecord(internalEnvPairs)))) {
+      setInternalEnvPairs(parsed.pairs);
+    }
+  }, [env, onEnvPairs]);
+  useEffect(() => {
+    if (onHeaderPairs) return;
+    const parsed = pairsFromJson(headers);
+    if (!parsed.invalidJson && JSON.stringify(parsed.pairs.map(({ key, value }) => [key, value])) !== JSON.stringify(Object.entries(pairsToRecord(internalHeaderPairs)))) {
+      setInternalHeaderPairs(parsed.pairs);
+    }
+  }, [headers, onHeaderPairs]);
   const choose = async (files?: File[]) => {
     if (busy || choosing) return;
     setChoosing(true);
@@ -87,17 +192,39 @@ export function ExtensionFields({
   };
   const issues = extensionIssues({ kind, transport, name, command, env, url, savedUrl, headers, source });
   const errorOf = (field: 'name' | 'command' | 'env' | 'url' | 'headers' | 'source') => showErrors ? extensionFieldError(issues, field) : undefined;
+  const activeEnvPairs = envPairs ?? internalEnvPairs;
+  const updateEnvPairs = (next: ExtensionPair[]) => {
+    if (onEnvPairs) onEnvPairs(next);
+    else {
+      setInternalEnvPairs(next);
+      onEnv(JSON.stringify(pairsToRecord(next), null, 2));
+    }
+  };
+  const activeHeaderPairs = headerPairs ?? internalHeaderPairs;
+  const updateHeaderPairs = (next: ExtensionPair[]) => {
+    if (onHeaderPairs) onHeaderPairs(next);
+    else {
+      setInternalHeaderPairs(next);
+      onHeaders?.(JSON.stringify(pairsToRecord(next), null, 2));
+    }
+  };
   return <>
     <MediaGroup title="名称" group={group}><div className="config-service-field-one"><Field label="名称" error={errorOf('name')}><Input value={name} maxLength={200} disabled={busy} placeholder={creating ? '起一个好认的名字' : undefined} onChange={event => onName(event.target.value)}/></Field></div></MediaGroup>
     {kind === 'mcp' ? <>
       {!managed && transport === 'streamable-http' ? <>
-        <MediaGroup title="服务地址" group={group}><div className="config-service-field-one"><Field label="服务地址" error={errorOf('url')} hint="仅支持标准 Streamable HTTP（http:// 或 https://）。"><Input value={url} maxLength={2000} disabled={busy} placeholder="https://example.com/mcp" spellCheck={false} onChange={event => onUrl?.(event.target.value)}/></Field></div></MediaGroup>
-        <MediaGroup title="请求头" group={group}><div className="config-service-unlabelled"><Field label="请求头" error={errorOf('headers')} hint="可选静态请求头 JSON，未修改项保持 *** 即可；更换站点时请重新填写密钥。"><Textarea className="config-service-code" rows={4} value={headers} disabled={busy} placeholder='{"Authorization": "Bearer ..."}' spellCheck={false} onChange={event => onHeaders?.(event.target.value)}/></Field></div></MediaGroup>
+        <MediaGroup title="服务地址" group={group}><div className="config-service-field-one"><Field label="服务地址" error={errorOf('url')} hint="支持 Streamable HTTP（http:// 或 https://）。"><Input value={url} maxLength={2000} disabled={busy} placeholder="https://example.com/mcp" spellCheck={false} onChange={event => onUrl?.(event.target.value)}/></Field></div></MediaGroup>
+        <MediaGroup title="请求头" group={group}><ExtensionPairEditor label="请求头" kind="headers" pairs={activeHeaderPairs} onPairsChange={updateHeaderPairs}
+          keyPlaceholder="Authorization" valuePlaceholder="Bearer ..." hint="已保存的敏感值显示为 ***，保留不变即可。"
+          url={url} savedUrl={savedUrl} disabled={busy} showErrors={showErrors}
+          rawJson={onHeaderPairs ? undefined : headers} onRawJsonChange={onHeaderPairs ? undefined : onHeaders}/></MediaGroup>
       </> : !managed && <>
         <MediaGroup title="启动命令" group={group}><div className="config-service-field-one"><Field label="启动命令" error={errorOf('command')} hint={args?.length ? `启动参数：${args.join(' ')}` : '例如 npx、uvx、node'}><Input value={command} maxLength={1000} disabled={busy} readOnly={!onCommand} placeholder="例如 npx、uvx、node" spellCheck={false} onChange={event => onCommand?.(event.target.value)}/></Field></div></MediaGroup>
-        <MediaGroup title="环境变量" group={group}><div className="config-service-unlabelled"><Field label="环境变量" error={errorOf('env')}><Textarea className="config-service-code" rows={4} value={env} disabled={busy} placeholder='{"KEY": "value"}' spellCheck={false} onChange={event => onEnv(event.target.value)}/></Field></div></MediaGroup>
+        <MediaGroup title="环境变量" group={group}><ExtensionPairEditor label="环境变量" kind="env" pairs={activeEnvPairs} onPairsChange={updateEnvPairs}
+          keyPlaceholder="KEY" valuePlaceholder="值" hint="已保存的敏感值显示为 ***，保留不变即可。"
+          disabled={busy} showErrors={showErrors}
+          rawJson={onEnvPairs ? undefined : env} onRawJsonChange={onEnvPairs ? undefined : onEnv}/></MediaGroup>
       </>}
-    </> : officialSkill ? <p className="config-muted">官方内容随应用更新，使用其他目录请单独添加 Skill。</p> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
+    </> : officialSkill ? <p className="config-muted">官方内容随应用更新。</p> : <MediaGroup title="来源目录" group={group}><div className="config-service-folder config-service-unlabelled">
       <span className="config-skill-source" title={source}>{source || '尚未选择目录'}</span>
       <Button size="sm" disabled={busy || choosing} {...fileDropProps(choose, busy || choosing)}
         onClick={() => void choose()}>更换来源</Button></div>
@@ -136,7 +263,7 @@ function ToolProbe({ probe, disabled, onTest, managed }: { managed?: boolean; pr
     </div>
     <ProbeFeedback busy={busy} notice={error ? { role: 'alert', text: error } : tools
       ? { role: 'status', text: managed ? `内置 ${tools.length} 个工具` : `连接成功，发现 ${tools.length} 个工具`, attempt } : null}/>
-    {!!tools?.length && <ul>{tools.map(tool => <li key={tool.name}><strong>{tool.name}</strong> {tool.description}</li>)}</ul>}
+    {!!tools?.length && <ul className="config-mcp-tool-list">{tools.map(tool => <li key={tool.name}><strong>{tool.name}</strong> {tool.description}</li>)}</ul>}
   </div>;
 }
 

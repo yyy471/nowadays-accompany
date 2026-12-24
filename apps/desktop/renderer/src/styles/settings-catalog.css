@@ -395,14 +395,110 @@
   font-size: var(--nd-semantic-type-control-size);
   color: var(--cfg-ink);
 }
-.config-profile-actions {
+.config-profile-form {
   display: grid;
+  gap: var(--nd-primitive-space-4);
+  max-width: 640px;
+  margin-top: var(--nd-primitive-space-4);
+}
+.config-profile-form .field {
+  margin: 0;
+}
+.config-profile-name {
+  max-width: 320px;
+}
+.config-profile-editor .config-profile-actions {
+  display: grid;
+  align-items: start;
   gap: var(--nd-primitive-space-2);
   padding-top: var(--nd-primitive-space-4);
   border-top: 1px solid var(--cfg-rule);
 }
 .config-profile-status p {
   margin: 0;
+}
+
+.config-mcp-probe {
+  padding-block: var(--nd-primitive-space-4);
+  border-top: 1px solid color-mix(in srgb, var(--cfg-ink) 10%, transparent);
+}
+.config-mcp-tool-list {
+  display: grid;
+  gap: var(--nd-primitive-space-2);
+  max-height: 240px;
+  overflow-y: auto;
+  margin: var(--nd-primitive-space-3) 0 0;
+  padding: var(--nd-primitive-space-2) var(--nd-primitive-space-3) var(--nd-primitive-space-2) var(--nd-primitive-space-6);
+  border: 1px solid var(--cfg-line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: color-mix(in srgb, var(--cfg-paper) 75%, transparent);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nd-semantic-color-line-control) 65%, transparent) transparent;
+}
+.config-mcp-tool-list li {
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  color: var(--cfg-muted);
+  overflow-wrap: anywhere;
+}
+.config-mcp-tool-list strong {
+  color: var(--cfg-ink);
+  font-family: var(--nd-semantic-font-code);
+}
+.config-extension-usage {
+  margin-top: var(--nd-primitive-space-3);
+}
+.config-skill-desc {
+  margin: 0 0 var(--nd-primitive-space-3);
+  color: var(--cfg-muted);
+  font-size: var(--nd-semantic-type-control-size);
+  line-height: var(--nd-semantic-type-body-line);
+  overflow-wrap: anywhere;
+}
+.config-browser-redirect .config-sum-val > span {
+  color: var(--cfg-muted);
+  font-size: var(--nd-semantic-type-control-size);
+  overflow-wrap: anywhere;
+}
+.config-kv-editor {
+  display: grid;
+  gap: var(--nd-primitive-space-2);
+  width: 100%;
+  min-width: 0;
+}
+.config-kv-list {
+  display: grid;
+  gap: var(--nd-primitive-space-2);
+}
+.config-kv-item {
+  display: grid;
+  gap: var(--nd-primitive-space-1);
+}
+.config-kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto;
+  align-items: center;
+  gap: var(--nd-primitive-space-2);
+}
+.config-kv-row .ui-input {
+  min-width: 0;
+}
+.config-kv-remove {
+  flex: none;
+  color: var(--cfg-muted);
+}
+.config-kv-remove:hover {
+  color: var(--nd-semantic-color-danger);
+}
+.config-kv-error {
+  margin: 0;
+  color: var(--nd-semantic-color-danger);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+}
+.config-kv-actions {
+  display: flex;
+  align-items: center;
 }
 
 .config-network-route {

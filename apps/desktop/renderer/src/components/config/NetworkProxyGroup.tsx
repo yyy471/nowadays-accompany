@@ -117,7 +117,7 @@ export function NetworkProxyGroup({ active, initialDraft, discardToken, onDraftC
       setDraft(toNetworkProxyDraft(result.settings));
       restored.current = null;
       onDraftChange?.(null);
-      setNotice('已保存网络代理设置，新请求立即生效');
+      setNotice('已保存，新请求生效');
       write.reportResult('网络代理设置已保存');
     } catch (reason) {
       setWriteError(errorText(reason));
@@ -139,7 +139,6 @@ export function NetworkProxyGroup({ active, initialDraft, discardToken, onDraftC
       <small>{dirty ? '未保存 · 需保存生效' : '需保存生效'}</small>
     </div>
     <div className="config-grp-fields">
-      <p className="nd-usage-caption">本机地址始终直连。保存后对新请求生效。</p>
       <div role="status" className="config-network-route nd-usage-caption">
         <span aria-hidden="true"><StatusDot status={status.tone} label={status.label} bare/></span>
         <span>{route}</span>

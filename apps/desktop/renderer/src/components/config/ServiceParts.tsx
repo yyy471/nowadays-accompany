@@ -17,8 +17,8 @@ const serviceIntro: Record<ServiceKind, [IconName, string]> = {
   model: ['messages', '连接模型服务后，就能为角色选择对话模型。'],
   voice: ['speaker', '接入语音服务后，可在角色配置中为每位角色选择声音。'],
   image: ['image', '连接生图服务后，可为角色配置场景图。'],
-  mcp: ['package', '添加工具服务后，可为不同角色分别启用。'],
-  skill: ['notebook', '选择或拖入 SKILL.md 或技能文件夹，再为角色启用。'],
+  mcp: ['package', '添加工具服务后，可在各角色配置中按需开启。'],
+  skill: ['notebook', '选择或拖入 SKILL.md 或技能文件夹，再在角色配置中开启。'],
 };
 const SERVICE_ROW_COUNTS: Record<ServiceKind, number> = { model: 5, voice: 4, image: 5, mcp: 4, skill: 3 };
 export const serviceAction = (verb: string, kind: ServiceKind) => `${verb}${kind === 'mcp' ? ' ' : ''}${SERVICE_NAMES[kind]}`;
@@ -82,9 +82,9 @@ export function ServiceIndexState({ kind, loading, error, onRetry }: {
   </div>;
 }
 
-export function ServiceHeading({ title, address, enabled, tested, onEdit }: { title: string; address: string; enabled: boolean; tested?: boolean | null; onEdit: (anchor: HTMLElement) => void }) {
+export function ServiceHeading({ title, address, enabled, tested, onEdit }: { title: string; address: string; enabled: boolean; tested?: boolean | null; onEdit?: (anchor: HTMLElement) => void }) {
   const [status, label] = serviceStatus(enabled, tested);
-  return <header className="config-sec-head config-service-head"><div className="config-service-line"><h2 tabIndex={-1} title={title}>{title}</h2><StatusDot status={status} label={label} bare faint/><button type="button" className="config-service-edit" aria-label={ARIA.editItem(title)} onClick={event => onEdit(event.currentTarget)}><Icon name="edit" size={13}/>编辑</button><p title={address}>{address}</p></div></header>;
+  return <header className="config-sec-head config-service-head"><div className="config-service-line"><h2 tabIndex={-1} title={title}>{title}</h2><StatusDot status={status} label={label} bare faint/>{onEdit && <button type="button" className="config-service-edit" aria-label={ARIA.editItem(title)} onClick={event => onEdit(event.currentTarget)}><Icon name="edit" size={13}/>编辑</button>}<p title={address}>{address}</p></div></header>;
 }
 
 export function ServiceRow({ label, value, fullValue, keys = [], status = 'ok', statusText = '已保存', onOpen, children }: { label: string; value: string; fullValue?: string; keys?: string[]; status?: DotStatus; statusText?: string; onOpen?: (anchor: HTMLElement) => void; children?: ReactNode }) {

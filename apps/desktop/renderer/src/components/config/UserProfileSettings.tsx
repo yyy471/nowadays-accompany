@@ -124,19 +124,21 @@ export function UserProfileSettings({ roleId }: { roleId?: string }) {
   };
 
   if (!roleId) {
-    return <div className="config-prose config-local-page config-profile-editor">
+    return <div className="config-prose config-profile-editor">
       <header className="config-sec-head"><h2 tabIndex={-1}>{title}</h2></header>
-      <p className="config-muted">默认供所有角色使用，也可在角色的「我的身份」中单独更改。只有设为「预先知晓」的角色会收到设定全文。</p>
-      <MediaGroup title="全局资料">
-        <Field label="用户称呼" hint="留空时使用「你」。">
-          <Input value={current.profile.callName} maxLength={200} disabled={blocked} placeholder="例如：小陈、阿林"
-            onChange={event => {
-              setSaveNotice('');
-              setSaveError('');
-              setDraft({ ...current, profile: { ...current.profile, callName: event.target.value } });
-            }}/>
-        </Field>
-        <Field label="用户设定" hint="可留空。仅在「预先知晓」时随角色卡提供全文。">
+      <p className="config-muted">默认供所有角色使用，可在角色的「我的身份」中单独调整。仅「预先知晓」的角色会收到设定全文。</p>
+      <div className="config-profile-form">
+        <div className="config-profile-name">
+          <Field label="用户称呼" hint="留空时使用「你」。">
+            <Input value={current.profile.callName} maxLength={200} disabled={blocked} placeholder="例如：小陈、阿林"
+              onChange={event => {
+                setSaveNotice('');
+                setSaveError('');
+                setDraft({ ...current, profile: { ...current.profile, callName: event.target.value } });
+              }}/>
+          </Field>
+        </div>
+        <Field label="用户设定">
           <Textarea rows={8} value={current.profile.persona} maxLength={32000} disabled={blocked}
             placeholder="身份、经历或喜好"
             onChange={event => {
@@ -145,23 +147,23 @@ export function UserProfileSettings({ roleId }: { roleId?: string }) {
               setDraft({ ...current, profile: { ...current.profile, persona: event.target.value } });
             }}/>
         </Field>
-      </MediaGroup>
-      <div className="config-profile-actions">
-        <div className="config-actions">
-          <Button variant="primary" busy={saving} disabled={blocked || count === 0} onClick={() => void save()}>
-            {count > 0 ? `保存 ${count}` : '保存'}
-          </Button>
-          <Button variant="ghost" disabled={blocked || count === 0} onClick={restore}>还原</Button>
-          {conflict && <Button variant="ghost" disabled={blocked} onClick={() => setRefresh(v => v + 1)}>刷新最新资料</Button>}
-        </div>
-        <div className="config-profile-status">
-          {saveError
-            ? <p role="alert" className="config-sheet-error">{saveError}</p>
-            : saveNotice
-              ? <p role="status" className="nd-usage-caption">{saveNotice}</p>
-              : count > 0
-                ? <p className="nd-usage-caption">{count} 处改动未保存</p>
-                : null}
+        <div className="config-profile-actions">
+          <div className="config-actions">
+            <Button variant="primary" busy={saving} disabled={blocked || count === 0} onClick={() => void save()}>
+              {count > 0 ? `保存 ${count}` : '保存'}
+            </Button>
+            <Button variant="ghost" disabled={blocked || count === 0} onClick={restore}>还原</Button>
+            {conflict && <Button variant="ghost" disabled={blocked} onClick={() => setRefresh(v => v + 1)}>刷新最新资料</Button>}
+          </div>
+          <div className="config-profile-status">
+            {saveError
+              ? <p role="alert" className="config-sheet-error">{saveError}</p>
+              : saveNotice
+                ? <p role="status" className="nd-usage-caption">{saveNotice}</p>
+                : count > 0
+                  ? <p className="nd-usage-caption">{count} 处改动未保存</p>
+                  : null}
+          </div>
         </div>
       </div>
     </div>;

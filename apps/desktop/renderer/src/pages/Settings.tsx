@@ -163,7 +163,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const [requestScene, setRequestScene] = useState(false);
   const [statusTarget, setStatusTarget] = useState('');
   const [createdId, setCreatedId] = useState('');
-  const [extensionRole, setExtensionRole] = useState('');
   const [returnTool, setReturnTool] = useState('');
   const [engineeringSource, setEngineeringSource] = useState('');
   const [focusEmbedding, setFocusEmbedding] = useState(false);
@@ -299,7 +298,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const [refreshVersion, setRefreshVersion] = useState(0);
   const roleActive = page === 'role-config';
   const settingsActive = page === 'settings';
-  const directory = useRoleDirectory(settingsActive && (settingsSection === 'roles' || settingsSection === 'skill'), roles, refreshVersion);
+  const directory = useRoleDirectory(settingsActive && settingsSection === 'roles', roles, refreshVersion);
   const newModelVisible = settingsActive && settingsSection === 'model' && modelKind === 'model' && newModel;
   const viewRef = useRef({ roleActive, settingsActive, settingsSection, newModel, newExtension, editId });
   viewRef.current = { roleActive, settingsActive, settingsSection, newModel, newExtension, editId };
@@ -432,7 +431,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     }
     if (section === 'roles') setStatusTarget(options?.resourceId ?? editId);
     else if (options?.resourceId) setRequestedService(options.resourceId);
-    if (section === 'skill' || section === 'mcp') setExtensionRole(editId);
     setSettingsSection(section);
     onNavigate('settings');
     // 跨页跳转后原按钮随角色页面卸载，焦点会落回 body；交给设置分区的标题（R12-1 同类）。
@@ -598,7 +596,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     lastPage.current = page;
     if (page === 'settings') {
       setReturnUsage(false);
-      setExtensionRole(previous === 'role-config' ? editId : currentId);
       setReturnFromSettings(previous === 'extensions' ? 'extensions' : previous === 'role-config' ? 'role-config' : null);
     } else {
       serviceSource.current = null;
@@ -661,9 +658,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const catalogSource = catalogKind === 'voice' || catalogKind === 'image' ? catalogKind : 'resources';
   const catalogError = catalogSource === 'voice' ? voiceServiceError : catalogSource === 'image' ? imageServiceError : resourceError;
   const catalogLoading = !catalogReady[catalogSource];
-  const skillUsers = (resource: Resource) => roles.filter(role =>
-    directory.get(role.roleId)?.some(binding => binding.enabled && binding.resourceId === resource.resourceId)
-  ).map(role => role.displayName).join('、');
   const indexEntries: ServiceIndexEntry[] = catalogKind === 'voice' ? voiceServices.map(item => ({
     id: item.serviceId, name: item.name, subtitle: `${item.config.defaultEngine || '自动引擎'} · ${serviceHost(item.config.baseUrl)}`, status: serviceStatus(item.enabled, catalogTests[item.serviceId] ?? undefined),
   })) : catalogKind === 'image' ? imageServices.map(item => ({
@@ -671,8 +665,19 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   })) : filtered.map(item => ({
     id: item.resourceId, name: item.name,
     subtitle: item.kind === 'model' ? `${savedModelNameOf(item) || '未选模型'} · ${serviceHost(String(item.config.baseUrl ?? ''))}`
-      : item.kind === 'mcp' ? item.config.command === 'nowadays-browser' ? '内置受管 MCP' : item.config.transport === 'streamable-http' ? `远程 MCP · ${serviceHost(String(item.config.url ?? ''))}` : '本地 MCP'
-      : skillUsers(item) || (item.officialSkill ? '应用内置' : '尚未启用'),
+      : item.kind === 'mcp' ? (() => {
+        if (item.config.command === 'nowadays-browser') return '内置工具';
+        if (item.config.transport === 'streamable-http') {
+          const host = serviceHost(String(item.config.url ?? ''));
+          return host ? `远程 · ${host}` : '远程 MCP';
+        }
+        const cmd = String(item.config.command ?? '').trim();
+        return cmd ? `本地 · ${cmd}` : '本地 MCP';
+      })()
+      : item.officialSkill ? '应用内置' : (() => {
+        const leaf = String(item.config.sourcePath ?? '').trim().replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
+        return leaf ? `本地技能 · ${leaf}` : '本地技能';
+      })(),
     status: serviceStatus(item.enabled, item.kind === 'model' ? item.resourceId in catalogTests ? catalogTests[item.resourceId] : item.lastTest && !item.lastTest.stale ? item.lastTest.ok : null : undefined),
   }));
   const afterSheetClose = (action: () => void) => {
@@ -807,8 +812,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
             if (!resource) return null;
             const visible = settingsActive && !catalogError && id === selectedResource && resource.kind === catalogKind;
             return <ResourceDetail key={id} resource={resource}
-              targetRole={roles.find(role => role.roleId === extensionRole)?.roleId ?? currentId}
-              onSelectRole={setExtensionRole} onConfigure={roleId => onConfigureResource(roleId, id)}
+              onOpenBrowserSettings={() => changeSection('local', () => setLocalAnchor('browser'))}
               showPrice={visible && pendingPrice === id} onPriceOpened={() => setPendingPrice('')} roles={roles} activities={activities} active={visible} canWrite={true} testedOverride={catalogTests[id]} onTested={tested => rememberTest(id, tested)}
               onRemoved={resourceId => { removeCatalogItem(resourceId); setResources(previous => previous.filter(item => item.resourceId !== resourceId)); setRemovedResources(previous => previous.includes(resourceId) ? previous : [...previous, resourceId]); }}
               onUpdated={item => { if (item) setResources(previous => previous.map(existing => existing.resourceId === item.resourceId ? item : existing)); setRefreshVersion(v => v + 1); }}/>;

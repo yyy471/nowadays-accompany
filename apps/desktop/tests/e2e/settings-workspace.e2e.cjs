@@ -840,7 +840,8 @@ async function run() {
   await tab('MCP');
   await heading('文件工具');
   await until(() => ev(`${button('删除 MCP…')}?.disabled`));
-  await expandDisclosure('查看占用详情', body);
+  assert.equal(await ev(`!!document.querySelector('.config-extension-target')`), false, 'MCP 详情不再平铺角色跳转区');
+  await expandDisclosure('使用情况', body);
   await until(() => ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"] button')].filter(b => b.textContent === '关闭该角色绑定').length === 2"));
   assert.ok(await ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"]')].some(el => el.innerText.includes('关闭全部启用绑定'))"), '多角色占用保留批量解绑');
   await edit();
@@ -866,10 +867,12 @@ async function run() {
   await click(sheetButton('添加'));
   await heading(temporaryTool);
   await edit();
-  // 编辑模式直接展示启动命令与启动参数提示，便于核对与修改。
+  // 编辑模式直接展示启动命令与启动参数提示，环境变量使用键值对编辑器。
   assert.match(await ev(`${element(sheet)}.innerText`), /启动命令/);
   assert.match(await ev(`${element(sheet)}.innerText`), /启动参数：a b/);
-  await ev(setValue(group('环境变量', 'textarea'), '{"LANG":"zh"}'));
+  await click(`[...document.querySelectorAll('${sheet} .config-grp')].find(g=>g.querySelector('.config-grp-label b')?.textContent==='环境变量')?.querySelector('.config-kv-actions button')`);
+  await ev(setValue(group('环境变量', 'input[aria-label="环境变量键名 1"]'), 'LANG'));
+  await ev(setValue(group('环境变量', 'input[aria-label="环境变量值 1"]'), 'zh'));
   await save();
   await until(() => resources.find(item => item.resourceId === 'x2')?.config.env.LANG === 'zh');
   assert.deepEqual(resources.find(item => item.resourceId === 'x2').config.args, ['a b', '']);
@@ -924,8 +927,12 @@ async function run() {
   await until(() => !resources.some(item => item.resourceId === 'x2'));
   await select('x90');
   await heading('角色独立浏览器');
-  const loginButton = element('.config-browser-login button');
-  const pathEdit = element('[aria-label="编辑浏览器路径"]');
+  assert.equal(await ev(`!!document.querySelector('${body} .config-browser-login')`), false, '内置浏览器 MCP 不再重复嵌入登录列表');
+  await click(button('前往本机设置', body));
+  await until(() => ev("!!document.querySelector('#config-local-browser .config-browser-login button')"), '跳转至本机浏览器与登录');
+  const browserGroup = '#config-local-browser';
+  const loginButton = element(`${browserGroup} .config-browser-login button`);
+  const pathEdit = element(`${browserGroup} [aria-label="编辑浏览器路径"]`);
   await until(() => ev(`!!${pathEdit}`));
   for (const preset of ['nightwave','daylight']) {
     await click(element(themeControl(preset)));
@@ -954,6 +961,7 @@ async function run() {
   await until(() => ev(`${loginButton}.disabled && ${loginButton}.textContent.includes('用户操作中')`));
   browserStatus.roles[0].login = 'closed';
   await until(() => ev(`!${loginButton}.disabled`));
+  await tab('MCP');
   await select('x1');
   await click(button('删除 MCP…'));
   await click(sheetButton('删除'));
@@ -1051,31 +1059,16 @@ async function run() {
   assert.equal(resources.find(item => item.resourceId === 'x3').config.sourcePath, path.join(temp, 'skill'));
   await select('x4');
   await heading('摘录方法');
-  const skillTarget = element(body + ' select[aria-label="配置对象"]');
-  await ev(setValue(skillTarget, 'b'));
-  const editedRole = await ev(`${skillTarget}.value`);
-  await click(button('为乙角色设置技能', body));
-  const focusSnapshot = () => ev(`(() => {
-    const active = document.activeElement;
-    const located = document.querySelector('.config-toggle-row[data-located]');
-    const panel = document.querySelector('.config-sheet:not([hidden],[data-exiting],[aria-hidden="true"])');
-    const clean = text => (text || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
-    return {
-      page: document.querySelector('.studio-shell')?.dataset.page ?? null,
-      role: document.querySelector('.config-footer-ident strong')?.textContent?.trim() ?? document.querySelector('.config-role-switch')?.value ?? null,
-      sheet: panel ? (panel.querySelector('h3')?.textContent ?? panel.getAttribute('data-shape')) : null,
-      located: located ? clean(located.innerText) : null,
-      focused: active ? { tag: active.tagName.toLowerCase(), text: clean(active.textContent), ariaLabel: active.getAttribute('aria-label') } : null,
-      focusedInLocated: !!active?.closest('.config-toggle-row[data-located]')
-    };
-  })()`);
-  try {
-    await until(() => ev("document.activeElement?.closest('.config-toggle-row[data-located]')?.innerText.includes('摘录方法')"));
-  } catch (error) {
-    throw new Error(`扩展定位焦点未落到「摘录方法」行：${JSON.stringify(await focusSnapshot())}；${error.message}`);
-  }
-  if (editedRole) assert.equal(await ev("document.querySelector('.config-role-switch').value"), editedRole);
-  assert.equal(await ev("document.querySelector('.config-toggle-row[data-located] [role=switch]').getAttribute('aria-checked')"), 'false');
+  assert.equal(await ev(`!!document.querySelector('.config-extension-target')`), false, '技能详情不再平铺角色跳转区');
+  assert.equal(await ev(`document.querySelector('.config-index-item[data-resource-id="x4"] .config-index-sub')?.textContent`), '本地技能 · other', '技能目录副标题仅体现资源属性');
+  assert.match(await ev(`${element(body)}?.innerText`), /整理摘录/, '技能详情展示简介');
+  assert.doesNotMatch(await ev(`${element(body)}?.innerText`), /角色会在任务需要时查阅已开启的技能/, '移除空洞废话');
+  await returnRole();
+  await pickRole('b');
+  await tab('工具与技能');
+  await openRoleRow('ext:skill');
+  await until(() => ev(`[...document.querySelectorAll('.config-toggle-row')].some(row => row.innerText.includes('摘录方法'))`));
+  assert.equal(await ev(`[...document.querySelectorAll('.config-toggle-row')].find(row => row.innerText.includes('摘录方法'))?.querySelector('[role=switch]')?.getAttribute('aria-checked')`), 'false');
   await click(sheetButton('在设置中管理 →'));
   await until(() => ev("document.querySelector('.studio-shell').dataset.page==='settings'"));
 

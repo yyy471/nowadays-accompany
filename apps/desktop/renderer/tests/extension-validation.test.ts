@@ -1,7 +1,16 @@
 // MCP / Skill 新建与编辑的就地字段校验（DL-205）。运行：在 apps/desktop/renderer 下执行 `npm test`。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extensionFieldError, extensionIssues, parseExtensionEnv, parseExtensionHeaders } from '../src/components/config/extension-import';
+import {
+  createExtensionPair,
+  extensionFieldError,
+  extensionIssues,
+  pairsFromConfig,
+  pairsFromJson,
+  parseExtensionEnv,
+  parseExtensionHeaders,
+  validateExtensionPairs,
+} from '../src/components/config/extension-import';
 
 test('MCP 缺失名称、启动命令与环境变量时按顺序就地报错', () => {
   const issues = extensionIssues({ kind: 'mcp', name: '  ', command: '', env: '不是 JSON', source: '' });
@@ -97,4 +106,46 @@ test('远程 Streamable HTTP MCP 校验地址、保留头与换站凭据重填',
     headers: '{"Authorization":"***"}',
     source: '',
   }), []);
+});
+
+test('键值对编辑器校验支持去重、非空键名、脱敏保留与换站提示', () => {
+  const fromObj = pairsFromConfig({ LANG: 'zh', TOKEN: '***' });
+  assert.deepEqual(fromObj.map(({ key, value }) => [key, value]), [['LANG', 'zh'], ['TOKEN', '***']]);
+  assert.deepEqual(validateExtensionPairs(fromObj, 'env'), {
+    record: { LANG: 'zh', TOKEN: '***' },
+    error: undefined,
+    rowErrors: {},
+  });
+
+  // 忽略完全空白行，非空值但缺键名时标错。
+  const blankOk = [createExtensionPair('', ''), createExtensionPair('FOO', 'bar')];
+  assert.deepEqual(validateExtensionPairs(blankOk, 'env').record, { FOO: 'bar' });
+  const missingKey = [createExtensionPair('  ', 'bar')];
+  assert.equal(validateExtensionPairs(missingKey, 'env').record, null);
+  assert.match(validateExtensionPairs(missingKey, 'env').error ?? '', /键名/);
+
+  // 环境变量区分大小写；请求头按小写去重并保留 *** 在同站通过、换站拦截。
+  const dupEnv = [createExtensionPair('API_KEY', '1'), createExtensionPair('API_KEY', '2')];
+  assert.equal(validateExtensionPairs(dupEnv, 'env').record, null);
+  assert.equal(Object.keys(validateExtensionPairs(dupEnv, 'env').rowErrors).length, 2);
+
+  const dupHeaders = [createExtensionPair('X-Key', '1'), createExtensionPair('x-key', '2')];
+  assert.equal(validateExtensionPairs(dupHeaders, 'headers').record, null);
+
+  const maskedHeaders = [createExtensionPair('Authorization', '***')];
+  assert.deepEqual(
+    validateExtensionPairs(maskedHeaders, 'headers', { savedUrl: 'https://a.example.com/v1', url: 'https://a.example.com/v2' }).record,
+    { Authorization: '***' },
+  );
+  assert.match(
+    validateExtensionPairs(maskedHeaders, 'headers', { savedUrl: 'https://a.example.com/v1', url: 'https://b.example.net/v1' }).error ?? '',
+    /服务地址已更换/,
+  );
+
+  // 异常 JSON 回落标记 invalidJson，合法对象平滑转换。
+  assert.equal(pairsFromJson('{broken').invalidJson, true);
+  assert.equal(pairsFromJson('["a"]').invalidJson, true);
+  const parsed = pairsFromJson('{"PORT": 8080, "FLAG": true}');
+  assert.equal(parsed.invalidJson, false);
+  assert.deepEqual(parsed.pairs.map(({ key, value }) => [key, value]), [['PORT', '8080'], ['FLAG', 'true']]);
 });

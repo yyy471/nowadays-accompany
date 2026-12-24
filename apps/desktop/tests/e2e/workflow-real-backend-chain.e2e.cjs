@@ -682,9 +682,13 @@ async function run() {
   await clickWhen(sheetButton('添加'));
   await waitService('文件工具');
   const extension = (await request('/v1/resources')).items.find(item => item.name === '文件工具');
-  await setSelect(element('.config-prose:not([hidden]) select[aria-label="配置对象"]'), roleA.roleId);
-  await clickWhen(button('为甲角色设置工具', '.config-prose:not([hidden])'));
-  await until(() => ev("document.querySelector('.config-toggle-row[data-located]')?.innerText.includes('文件工具')"), '导入资源定位');
+  await clickWhen(element('.config-return-link'));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"), 'return to role-config for ext binding');
+  await pickRole(roleA.roleId);
+  await until(() => ev("document.querySelector('.config-role-switch')?.value===" + JSON.stringify(roleA.roleId)), 'pick roleA');
+  await tab('工具与技能');
+  await openRoleRow('ext:mcp');
+  await until(() => ev(`[...document.querySelectorAll('.config-toggle-row')].some(row => row.innerText.includes('文件工具'))`), '文件工具行可见');
   assert.equal(await ev(`${field('[role=switch][aria-label="为角色开启文件工具"]')}.getAttribute('aria-checked')`), 'false');
   await clickWhen(field('[role=switch][aria-label="为角色开启文件工具"]'));
   await clickWhen(saveButton(true), 'pause for extension binding');

@@ -139,8 +139,8 @@ export function BrowserSettings({ resource, active = true }: { resource: Resourc
       <section className="config-browser-roles" aria-label="角色登录">
         <strong>角色登录</strong>
         <p className="config-muted">{status.roles.length
-          ? '每个角色使用独立账号。登录时角色暂停浏览，关窗后即可继续。'
-          : '为角色开启浏览器后即可登录。'}</p>
+          ? '各角色账号独立，关闭登录窗口后恢复浏览。'
+          : '为角色开启浏览器后可在此登录。'}</p>
         {status.roles.map(role => {
           const pending = opening === role.roleId || role.login === 'opening';
           const open = role.login === 'open';

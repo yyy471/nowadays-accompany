@@ -198,7 +198,7 @@ export function EngineeringSection({ newResourceId, onResourceHandled, models, c
           onCheckedChange={enabled => void save({ enabled }, enabled ? '已启用工程' : '已关闭工程')}/>
       </>}
     </header>
-    <p className="config-muted">让主角色制作和修复扩展。工程模型独立于日常对话。</p>
+    <p className="config-muted">独立于日常对话，用于制作和修复扩展。</p>
     <AsyncBoundary hasData={!!settings} error={readError} loading={!settings && !readError} onRetry={() => setRefresh(value => value + 1)}>
       {settings && <>
         {!adding && writeError && <div className="engineering-conflict-bar" role="alert">
@@ -223,7 +223,7 @@ export function EngineeringSection({ newResourceId, onResourceHandled, models, c
                 <option value="priority">按顺序自动降级</option><option value="round_robin">按任务轮流分配</option>
               </Select></Field>
               <p className="nd-usage-caption">{settings.mode === 'priority'
-                ? '按顺序使用，当前模型不可用时自动切换下一个。'
+                ? '当前模型不可用时自动切换下一个。'
                 : '新任务轮流使用可用模型。'}</p>
             </>}
             {catalogError && <p role="alert">{catalogError}</p>}
@@ -284,7 +284,6 @@ export function EngineeringSection({ newResourceId, onResourceHandled, models, c
           <h3><Icon name="shield" size={18}/>高级权限</h3>
           <ShellSetting allowShell={settings.allowShell} disabled={blocked} save={patch => void save(patch, '已更新本机 Shell 权限')}/>
         </section>
-        <p className="nd-usage-caption">共享主角色已启用的 Skill 与常规外部 MCP。独立审查只能读取草稿。</p>
         <ServiceSheet id={addSheet} active={adding} count={count} busy={saving} onDiscard={resetForm}
           footer={<div className="config-sheet-actions config-service-actions">
             <div className="config-service-action-status">

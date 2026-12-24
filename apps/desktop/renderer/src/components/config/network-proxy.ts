@@ -35,9 +35,9 @@ export const NETWORK_PROXY_MODES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { value: 'auto', label: '跟随系统代理', hint: '没有代理时自动直连' },
-  { value: 'manual', label: '手动填写', hint: '固定使用下面填写的地址' },
-  { value: 'off', label: '直接连接', hint: '不使用任何代理，适合不需要代理的网络' },
+  { value: 'auto', label: '跟随系统代理', hint: '无代理时自动直连，本机地址始终直连。' },
+  { value: 'manual', label: '手动填写', hint: '固定使用下方地址，本机地址始终直连。' },
+  { value: 'off', label: '直接连接', hint: '不使用任何代理。' },
 ];
 
 /** 后端快照 → 可编辑草稿；null 统一转为空串，便于受控输入。 */
