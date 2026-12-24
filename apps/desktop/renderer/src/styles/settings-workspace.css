@@ -1,4 +1,4 @@
-/* ds-allow-file: ds/color=30, ds/shadow=14, ds/font-size=9 — color：配置书的封面/书脊/丝带是昼夜两套艺术色（--cfg-*），与语义色不同值；待设计确认再入令牌；shadow：书页/纸片投影用 color-mix 配色的逐件几何（负扩散、偏移），暂不并入 rest/hover/raised/overlay；font-size：配置书 9–11px 的编号/页脚辅助字，待主题 CSS 拆分（G7）后收敛 */
+/* ds-allow-file: ds/color=26, ds/shadow=11 — color：配置书的封面/书脊/丝带是昼夜两套艺术色（--cfg-*），与语义色不同值；待设计确认再入令牌；shadow：书页/纸片投影用 color-mix 配色的逐件几何（负扩散、偏移），暂不并入 rest/hover/raised/overlay */
 /* 角色配置与设置共用 v6 书本和纸笺。 */
 .config-workspace {
   --cfg-ink:var(--nd-semantic-color-text); --cfg-muted:var(--nd-semantic-color-text-muted);
@@ -41,14 +41,15 @@
 .config-footer-tools{width:100%;min-width:0}
 
 .config-book { position:relative; isolation:isolate; min-height:0; height:calc(100% - 4px); display:grid; grid-template-columns:var(--cfg-lw) var(--cfg-tw) minmax(0,1fr); grid-template-rows:minmax(0,1fr); box-sizing:border-box; padding:3px 6px 6px; margin-bottom:4px; border-radius:var(--nd-semantic-radius-card); overflow:hidden; background:var(--cfg-cover); box-shadow:var(--nd-semantic-shadow-rest); }
-.config-book[data-layout="wide"] { --cfg-lw:18px; }
 .config-book>* { min-width:0; min-height:0; grid-row:1; }
 .config-book-surface { position:absolute; inset:3px 6px 6px; z-index:0; display:grid; grid-template-columns:var(--cfg-lw) var(--cfg-tw) minmax(0,1fr); border-radius:var(--nd-semantic-radius-field); overflow:hidden; pointer-events:none; background:var(--cfg-paper); }
 .config-paper-left { background:var(--cfg-left); position:relative; }.config-paper-left:before { content:""; position:absolute; inset:0; background:radial-gradient(circle,color-mix(in srgb,var(--cfg-line) 90%,transparent) 1px,transparent 1.3px) 10px 10px/20px 20px; }
 [data-ui-preset="nightwave"] .config-paper-left:before { display:none; }
 .config-gutter { background:var(--cfg-gutter); }.config-paper-right { background:var(--cfg-right); }
-.config-grain { position:absolute; inset:0; opacity:.05; mix-blend-mode:multiply; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2'/%3E%3C/filter%3E%3Cpath d='M0 0h100v100H0z' filter='url(%23g)'/%3E%3C/svg%3E"); }
-[data-ui-preset="nightwave"] .config-grain { opacity:.025; mix-blend-mode:screen; }
+.config-grain { position:absolute; inset:0; opacity:var(--nd-semantic-texture-paper-opacity); mix-blend-mode:multiply; background-image:url("../assets/textures/paper-grain.svg"); pointer-events:none; }
+.config-book[data-layout="role"] .config-grain { left:calc(var(--cfg-lw) + var(--cfg-tw)); }
+[data-ui-preset="nightwave"] .config-grain { opacity:var(--nd-semantic-texture-paper-opacity); mix-blend-mode:screen; }
+@media (forced-colors: active) { .config-grain { display:none; } }
 .config-thread { position:absolute; left:var(--cfg-lw); top:34px; bottom:34px; width:1px; background:color-mix(in srgb,var(--cfg-ink) 12%,transparent); }.config-thread i { position:absolute; left:-2px; top:0; width:5px; height:18px; border:1px solid var(--cfg-outline); border-radius:50%; opacity:.45; }.config-thread i:last-child { top:auto; bottom:0; }
 .config-stage {
   position: relative; z-index: 2; grid-column: 1; display: grid; min-height: 0;
@@ -101,9 +102,6 @@
 .config-note { padding:10px 12px; border:1px solid color-mix(in srgb,var(--cfg-accent) 30%,var(--cfg-line)); border-radius:var(--nd-semantic-radius-action); background:color-mix(in srgb,var(--cfg-selection) 45%,var(--cfg-paper)); }.config-text-button { margin-left:10px; }.config-actions,.config-subtabs { display:flex; flex-wrap:wrap; gap:8px; }.config-subtabs { margin:16px 0; }.config-subtabs button[aria-pressed="true"] { border-color:var(--cfg-accent); color:var(--cfg-accent); }
 .config-workspace button:not(.ui-button,.btn,.ui-switch,.ui-icon-button,.ui-menu-trigger,.ui-disclosure-trigger) { cursor:pointer; border:1px solid var(--cfg-outline); border-radius:var(--nd-semantic-radius-action); padding:6px 12px; color:inherit; background:var(--cfg-paper); font:inherit; }.config-workspace button:focus-visible,.config-footer-tools button:focus-visible { outline:2px solid var(--nd-semantic-color-focus); outline-offset:2px; }
 .config-tabs button:not(.ui-button) { border-right:0; border-radius:var(--nd-semantic-radius-field) 0 0 var(--nd-semantic-radius-field); padding:0 2px; background:var(--cfg-tab); }.config-tabs button[aria-current="page"]:not(.ui-button) { background:var(--cfg-paper); }
-.config-index { position:relative; z-index:2; grid-column:1; min-height:0; display:flex; flex-direction:column; gap:8px; padding:16px 16px 12px 18px; overflow:auto; }.config-book[data-layout="wide"] .config-index { visibility:hidden; padding:0; }.config-index-heading { flex:none; }.config-index-heading small { color:var(--cfg-muted); font:var(--nd-semantic-type-caption-size)/16px var(--nd-semantic-font-code); letter-spacing:.06em; }
-.config-kind-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:3px; margin-bottom:6px; border:1px solid var(--cfg-line); border-radius:var(--nd-semantic-radius-action); }.config-workspace .config-kind-tabs button:not(.ui-button) { border:0; border-radius:var(--nd-semantic-radius-action); padding:3px 4px; background:transparent; font-size:12px; }
-.config-workspace .config-index-item:not(.ui-button) { position:relative; display:grid; grid-template-columns:22px minmax(0,1fr); grid-template-areas:"no name" "no sub" "no status"; gap:1px 8px; align-items:start; box-sizing:border-box; width:calc(100% - 12px); padding:9px 12px 9px 10px; border:1px solid var(--cfg-line); border-radius:var(--nd-semantic-radius-chip) var(--nd-semantic-radius-action) var(--nd-semantic-radius-action) var(--nd-semantic-radius-chip); text-align:left; background:var(--cfg-mat); box-shadow:0 1px 2px rgba(30,20,40,.06); transition:transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),box-shadow var(--nd-semantic-motion-component),border-color var(--nd-semantic-motion-component); }.config-index-item>small:first-child { grid-area:no; font:var(--nd-semantic-type-caption-size)/20px var(--nd-semantic-font-code); color:var(--cfg-accent); }.config-index-item strong { grid-area:name; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.config-index-item small { color:var(--cfg-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.config-index-item>small:nth-of-type(2){grid-area:sub}.config-index-item>small:nth-of-type(3){grid-area:status}
 .config-connection { display:grid; grid-template-columns:220px minmax(0,1fr); gap:12px; }.config-connection .field { margin:0; }.config-ledger code { padding:8px 10px; display:block; border:1px solid var(--cfg-line); border-radius:var(--nd-semantic-radius-action); background:color-mix(in srgb,var(--cfg-line) 18%,var(--cfg-paper)); overflow-wrap:anywhere; }
 .config-status-wall { display:flex; gap:20px; overflow-x:auto; overflow-y:hidden; padding:22px 12px 18px; }.config-status-poster { position:relative; flex:0 0 clamp(148px,17%,185px); min-width:0; display:flex; flex-direction:column; gap:6px; box-sizing:border-box; padding:9px; border:1px solid var(--cfg-line); border-radius:var(--nd-semantic-radius-action); background:var(--cfg-mat); box-shadow:0 16px 26px -18px color-mix(in srgb,var(--cfg-ink) 55%,transparent); }.config-status-poster .config-portrait { width:100%; aspect-ratio:2/3; }.config-status-poster small { color:var(--cfg-muted); }.config-status-stamp { align-self:flex-end; display:grid; place-items:center; width:42px; height:42px; margin-top:-44px; z-index:1; border:1px solid currentColor; border-radius:50%; background:var(--cfg-paper); color:var(--cfg-ok); font-size:var(--nd-semantic-type-caption-size); transform:rotate(-8deg); }.config-status-poster[data-stopped="true"] .config-status-stamp { color:var(--cfg-muted); border-style:dashed; }.config-status-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:auto; padding-top:7px; border-top:1px dashed var(--cfg-line); }
 .config-workspace .nd-appearance { gap:12px; }.config-workspace .nd-appearance-hint { font-size:12px; line-height:19px; }.config-workspace .nd-outfit-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(135px,150px)); gap:14px; max-height:none; overflow:visible; padding:0; }.config-workspace .nd-outfit { padding:7px; border:1px solid var(--cfg-line); border-radius:var(--nd-semantic-radius-action); background:var(--cfg-mat); box-shadow:0 10px 18px -14px color-mix(in srgb,var(--cfg-ink) 60%,transparent); }.config-workspace .nd-outfit.selected { border-color:var(--cfg-accent); box-shadow:0 0 0 1px var(--cfg-accent),0 10px 18px -14px color-mix(in srgb,var(--cfg-ink) 60%,transparent); }.config-workspace .nd-outfit-card { display:flex; width:100%; flex-direction:column; gap:7px; align-items:stretch; padding:0!important; border:0!important; background:transparent!important; text-align:left; }.config-workspace .nd-outfit-thumb { display:grid; place-items:center; width:100%; height:auto; aspect-ratio:2/3; overflow:hidden; border-radius:var(--nd-semantic-radius-chip); background:var(--cfg-lightbox); }.config-workspace .nd-outfit-thumb img { width:100%; height:100%; object-fit:contain; }.config-workspace .nd-outfit-meta { display:flex; flex-direction:column; min-width:0; gap:2px; }.config-workspace .nd-outfit-meta small { color:var(--cfg-muted); font-size:var(--nd-semantic-type-caption-size); }.config-workspace .nd-outfit-sprites { display:none; }.config-workspace .nd-sprite-upload { margin-top:10px; padding-top:12px; border-top:1px solid var(--cfg-line); }
@@ -175,10 +173,10 @@
 .config-sum-end>.ui-dot>.ui-dot-label{position:absolute;right:13px;max-width:122px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .config-save-sweep{position:absolute;inset-block:0;left:0;width:42%;pointer-events:none;background:linear-gradient(105deg,transparent,color-mix(in srgb,var(--nd-semantic-color-selection) 70%,transparent),transparent)}
 /* 固定在顶栏下方的中间区域，两侧留出纸笺关闭与设置返回的空间。 */
-.config-result-notice{position:fixed;z-index:var(--nd-semantic-layer-notice);top:66px;inset-inline:0;margin-inline:auto;display:flex;align-items:center;gap:6px;box-sizing:border-box;inline-size:max-content;max-inline-size:min(420px,calc(100% - 256px));max-block-size:80px;overflow:auto;padding:6px 8px 6px 14px;border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-text);color:var(--nd-semantic-color-surface);font-size:12.5px;box-shadow:var(--nd-semantic-shadow-overlay);pointer-events:auto;overflow-wrap:anywhere}
+.config-result-notice{position:fixed;z-index:var(--nd-semantic-layer-notice);top:calc(var(--studio-header-height) + var(--nd-primitive-space-2));inset-inline:0;margin-inline:auto;display:flex;align-items:center;gap:6px;box-sizing:border-box;inline-size:max-content;max-inline-size:min(420px,calc(100% - 256px));max-block-size:80px;overflow:auto;padding:6px 8px 6px 14px;border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-text);color:var(--nd-semantic-color-surface);font-size:12.5px;box-shadow:var(--nd-semantic-shadow-overlay);pointer-events:auto;overflow-wrap:anywhere}
 .config-result-notice-text{min-width:0;flex:1 1 auto}
 .config-result-notice-close{flex:none;color:inherit}
-@media(max-width:900px){.config-result-notice{top:calc(var(--nd-semantic-size-shell-header-narrow) + 46px);max-inline-size:min(420px,calc(100% - 24px))}}
+@media(max-width:900px){.config-result-notice{top:calc(var(--studio-header-height) + 46px);max-inline-size:min(420px,calc(100% - 24px))}}
 .config-old-value{position:absolute;pointer-events:none;overflow:hidden}
 .config-sum-val[data-config-feedback-pending]{visibility:hidden}
 /* 状态点右侧统一槽位：编辑按钮 / 开关 / 空位同格叠放，宽度由隐形「编辑」撑开。 */
@@ -253,7 +251,7 @@
   .config-sum{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name end" "val end";gap:2px 10px;padding:11px 12px}
   .config-sum-name{grid-area:name}.config-sum-val{grid-area:val}.config-sum-end{grid-area:end;gap:10px}
   .config-sum-name strong{font-size:14px}
-  .config-sheet{position:fixed;z-index:var(--nd-semantic-layer-sheet);left:0;right:0;top:52px;bottom:0;border-radius:var(--nd-semantic-radius-card) var(--nd-semantic-radius-card) 0 0;border-bottom:0;grid-template-rows:auto auto minmax(0,1fr) auto}
+  .config-sheet{position:fixed;z-index:var(--nd-semantic-layer-sheet);left:0;right:0;top:calc(var(--studio-header-height) + var(--nd-primitive-space-2));bottom:0;border-radius:var(--nd-semantic-radius-card) var(--nd-semantic-radius-card) 0 0;border-bottom:0;grid-template-rows:auto auto minmax(0,1fr) auto}
   .config-sheet:before{display:none}
   .config-sheet-grip{display:block}
   .config-sheet{--config-sheet-inset:16px}
@@ -262,10 +260,11 @@
   .config-sheet .config-grp{padding-block:10px}
   .config-sheet-actions{flex-wrap:wrap;justify-content:flex-end}
   .config-sheet-actions>.config-sheet-error{flex-basis:100%;overflow-wrap:anywhere}
-  .config-sheet.compact:not([data-placement="right-center"]){top:auto!important;bottom:0;left:0;right:0;width:auto;max-height:calc(100% - 52px)}
+  .config-sheet.compact:not([data-placement="right-center"]){top:auto!important;bottom:0;left:0;right:0;width:auto;max-height:calc(100% - var(--studio-header-height) - var(--nd-primitive-space-2))}
   .config-sheet.compact .config-sheet-grip{align-self:center}
   /* 任一底角有浮层时，为底栏和纸笺操作各留一行。 */
-  .studio-shell:has(.studio-floating-column > *, .share-slip) .config-sheet{bottom:54px;max-height:calc(100dvh - 106px)}
+  .studio-shell:has(.config-sheet:not([hidden])){--studio-bottom-clearance:calc(var(--studio-footer-height) + 54px)}
+  .studio-shell:has(.studio-floating-column > *, .share-slip) .config-sheet{bottom:var(--studio-footer-height);max-height:calc(100dvh - var(--studio-header-height) - var(--nd-primitive-space-2) - var(--studio-footer-height))}
   .config-sheet.compact[data-placement="right-center"]{
     position:absolute;inset-inline:auto var(--nd-primitive-space-2);bottom:auto;
     width:min(600px,calc(100% - 2 * var(--nd-primitive-space-2)));max-height:calc(100% - 14px);
@@ -413,9 +412,7 @@
 .config-media-range input{flex:1;min-width:0;accent-color:var(--nd-semantic-color-entry)}
 .config-media-range output{min-width:36px;font:12px var(--nd-semantic-font-code);color:var(--cfg-muted)}
 @media(max-width:900px){.config-media-performance{grid-template-columns:minmax(0,1fr)}}
-/* 设置页：目录宽度、空页脚与角色状态卡按 v6 书页比例。 */
-.config-book[data-layout="catalog"]{--cfg-lw:clamp(220px,20%,276px)}
-.config-book[data-layout="wide"]{--cfg-lw:18px}
+/* 设置页：稳态双栏工作台（零三栏跳变）。 */
 .config-leaf-head .config-return-link{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
 .config-status-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,212px));gap:20px;overflow:visible;padding:2px 2px 8px}
 .config-status-poster{display:grid;gap:4px;min-width:0;padding:10px 10px 12px;border:0;background:var(--cfg-mat);transition:background-color var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out),box-shadow var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out)}
@@ -434,8 +431,7 @@
 .config-status-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:0;border:0}
 .config-workspace .config-status-actions .config-status-link:not(.ui-button){padding:0;border:0;background:none;color:var(--cfg-accent);font-size:12px!important}
 .config-workspace .config-status-refresh:not(.ui-button){display:grid;place-items:center;width:28px;height:28px;padding:0;border:1px solid var(--cfg-line);border-radius:var(--nd-semantic-radius-round);background:transparent;color:var(--cfg-muted)}
-@media(max-width:1100px){.config-book[data-layout="catalog"]{--cfg-lw:clamp(200px,22%,240px)}}
-@media(max-width:900px){.config-book[data-layout="catalog"]{--cfg-lw:clamp(150px,22%,176px)}.config-book[data-layout="wide"]{--cfg-lw:12px}.config-status-wall{grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:12px}.config-status-poster{padding:8px 8px 10px}.config-status-name{font-size:14px}.config-status-actions{flex-wrap:wrap}}
+@media(max-width:900px){.config-status-wall{grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:12px}.config-status-poster{padding:8px 8px 10px}.config-status-name{font-size:14px}.config-status-actions{flex-wrap:wrap}}
 @media(forced-colors:active){.config-status-poster[data-state="stopped"]{border:1px dashed GrayText}}
 
 .config-leaf-body:has(.config-status-page){padding-top:6px}
@@ -626,14 +622,9 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
   --cfg-cut: color-mix(in srgb,var(--cfg-paper) 78%,var(--nd-semantic-color-canvas));
   --cfg-rule: color-mix(in srgb,var(--cfg-line) 65%,var(--cfg-paper));
   background: var(--cfg-rule);
-  padding: 1px 1px 4px;
+  padding: 1px 1px 3px;
 }
-.config-book-surface { inset: 1px 1px 4px; }
-/* 服务目录内的状态和操作保持与原书口对齐。 */
-.config-book[data-layout="catalog"] .config-leaf { margin-inline-end: 5px; }
-@media (max-width: 900px) {
-  .config-book[data-layout="catalog"] .config-leaf { margin-inline-end: 3px; }
-}
+.config-book-surface { inset: 1px 1px 3px; }
 .config-paper-right { background: var(--cfg-paper); }
 .config-gutter { background: var(--cfg-cut); border-right: 1px solid var(--cfg-rule); }
 .config-thread { background: var(--cfg-rule); }
@@ -683,7 +674,7 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
   margin: 16px 0 6px; display: flex; align-items: center; gap: 14px;
   font: 600 var(--nd-semantic-type-control-size)/1.5 var(--nd-semantic-font-body); color: var(--cfg-muted);
 }
-.config-capabilities-label:after { content: ""; flex: 1; border-top: 1px solid var(--cfg-rule); }
+.config-capabilities-label:after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--nd-semantic-color-line-binding), var(--nd-semantic-color-line-decorative) 55%, transparent); }
 @media(max-width: 960px) {
   .config-book[data-layout="role"] { --cfg-tw: 82px; --cfg-lw: 25%; }
   .config-book[data-layout="role"]:not([data-section="look"]) { --cfg-lw: 18%; }
@@ -703,60 +694,102 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-capabilities-label { margin: 6px 0; }
   .config-capabilities .config-sum { padding-block: 8px; }
 }
-/* 设置固定分区，目录在导航右侧展开。角色配置仍然以立绘为左页。 */
-.config-book:is([data-layout="wide"], [data-layout="catalog"]) {
-  --cfg-tw: clamp(116px, 10.4vw, 150px);
-  grid-template-columns: var(--cfg-tw) var(--cfg-lw) minmax(0,1fr);
+/* 设置页稳态双栏工作台：所有 8 个分区共享同一外框与列宽。角色配置保持原三栏档案书。 */
+.config-book[data-layout="workbench"] {
+  --cfg-tw: 184px;
+  grid-template-columns: var(--cfg-tw) minmax(0, 1fr);
 }
-.config-book[data-layout="wide"] { --cfg-lw: 0px; }
-.config-book:not([data-layout="role"]) .config-book-surface {
-  grid-template-columns: var(--cfg-tw) var(--cfg-lw) minmax(0,1fr);
+.config-book[data-layout="workbench"] .config-book-surface {
+  grid-template-columns: var(--cfg-tw) minmax(0, 1fr);
 }
-.config-book:not([data-layout="role"]) .config-paper-left {
-  background: var(--cfg-cut);
+.config-book[data-layout="workbench"] .config-paper-left {
+  grid-column: 1;
+  background: var(--nd-semantic-color-canvas);
   border-inline-end: 1px solid var(--cfg-rule);
 }
-.config-book:not([data-layout="role"]) .config-gutter { background: var(--cfg-paper); }
-.config-book:not([data-layout="role"]) .config-thread { display: none; }
-.config-book:not([data-layout="role"]) .config-tabs {
+.config-book[data-layout="workbench"] .config-paper-right {
+  grid-column: 2;
+  background: var(--nd-semantic-color-surface);
+}
+.config-book[data-layout="workbench"] .config-gutter,
+.config-book[data-layout="workbench"] .config-thread { display: none; }
+.config-book[data-layout="workbench"] .config-leaf {
+  grid-column: 2;
+  margin-inline-end: 0;
+}
+.config-book[data-layout="workbench"] .config-tabs {
   grid-column: 1;
-  padding: clamp(10px, 2.5vh, 24px) 0;
+  padding: var(--nd-primitive-space-3) var(--nd-primitive-space-2);
   gap: var(--nd-primitive-space-1);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
 }
 .config-book .config-tabs:not([data-role-tabs]) button {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: start;
-  flex: 0 1 52px;
+  flex: 0 1 44px;
+  min-height: 36px;
   gap: var(--nd-primitive-space-3);
-  padding-inline: clamp(18px,2vw,32px) 6px;
-}
-.config-book .config-tabs:not([data-role-tabs]) strong { font-size: var(--nd-semantic-type-body-size); }
-.config-book .config-tabs:not([data-role-tabs]) button[aria-current] {
-  border: 0;
-  background: var(--cfg-selection);
-  color: var(--cfg-accent);
-}
-.config-book .config-tabs:not([data-role-tabs]) button[aria-current]::before { inset: 6px auto 6px 0; }
-.config-book .config-tabs:not([data-role-tabs]) button:not([aria-current]):hover { transform: none; }
-.config-book .config-index { grid-column: 2; }
-.config-index-caption {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--nd-primitive-space-1);
-  padding-block: var(--nd-primitive-space-1) var(--nd-primitive-space-2);
+  padding-inline: var(--nd-primitive-space-3) var(--nd-primitive-space-2);
+  border-radius: var(--nd-semantic-radius-action);
+  border: 1px solid transparent;
   color: var(--cfg-muted);
-  font-size: var(--nd-semantic-type-caption-size);
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.config-index-caption strong { font: 400 var(--nd-semantic-type-section-size)/1.3 var(--nd-semantic-font-title); color: var(--cfg-ink); }
+.config-book .config-tabs:not([data-role-tabs]) button[data-group-start] {
+  margin-top: var(--nd-primitive-space-2);
+}
+.config-book .config-tabs:not([data-role-tabs]) button[data-group-start]::after {
+  content: "";
+  position: absolute;
+  inset: -6px var(--nd-primitive-space-2) auto;
+  height: 1px;
+  background: var(--cfg-rule);
+  pointer-events: none;
+}
+.config-book .config-tabs:not([data-role-tabs]) strong {
+  font-size: var(--nd-semantic-type-body-size);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.config-book .config-tabs:not([data-role-tabs]) .config-tab-label-short { display: none; }
+.config-book .config-tabs:not([data-role-tabs]) button:not([aria-current]):hover {
+  transform: none;
+  background: color-mix(in srgb, var(--cfg-selection) 45%, transparent);
+  color: var(--cfg-ink);
+}
+.config-book .config-tabs:not([data-role-tabs]) button[aria-current="page"] {
+  background: var(--nd-semantic-color-surface-raised);
+  border-color: var(--cfg-rule);
+  color: var(--cfg-ink);
+  box-shadow: var(--nd-semantic-shadow-rest);
+}
+.config-book .config-tabs:not([data-role-tabs]) button[aria-current="page"] strong {
+  font-weight: 600;
+}
+.config-book .config-tabs:not([data-role-tabs]) button[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: 9px auto 9px 0;
+  width: 3px;
+  border-radius: 0 var(--nd-semantic-radius-tick) var(--nd-semantic-radius-tick) 0;
+  background: var(--cfg-accent);
+}
+.config-book[data-layout="workbench"] .config-tabs .tab-dot {
+  top: 7px;
+  right: 7px;
+}
 .config-local-page { container-type: inline-size; }
 .config-user-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--nd-semantic-type-body-line); }
 .config-local-page .config-grp {
   grid-template-columns: clamp(128px, 18%, 194px) minmax(0,1fr);
   padding-block: clamp(16px, 3vh, 28px);
   border-color: var(--cfg-rule);
+  scroll-margin-block-start: var(--local-nav-offset, 56px);
 }
 .config-local-page .config-grp-label b { font-size: var(--nd-semantic-type-body-size); color: var(--cfg-ink); }
 .config-local-page .config-grp-fields { max-width: 680px; }
@@ -764,17 +797,50 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
   .config-local-page .config-grp { grid-template-columns: minmax(0,1fr); gap: var(--nd-primitive-space-2); }
   .config-local-page .config-grp-label { position: static; }
 }
-@media(max-width: 1100px) {
-  .config-book:is([data-layout="wide"], [data-layout="catalog"]) { --cfg-tw: 64px; }
+@media(max-width: 1199px) {
+  .config-book[data-layout="workbench"] { --cfg-tw: 154px; }
   .config-book .config-tabs:not([data-role-tabs]) button {
+    gap: var(--nd-primitive-space-2);
+    padding-inline: var(--nd-primitive-space-2);
+  }
+}
+@media(max-width: 959px) {
+  .config-book[data-layout="workbench"] { --cfg-tw: 82px; }
+  .config-book[data-layout="workbench"] .config-tabs {
+    padding: var(--nd-primitive-space-2) var(--nd-primitive-space-1);
+    gap: 2px;
+  }
+  .config-book .config-tabs:not([data-role-tabs]) button {
+    flex: 0 1 48px;
+    min-height: 38px;
     flex-direction: column;
     justify-content: center;
-    padding: 0;
-    gap: var(--nd-primitive-space-1);
+    padding: 4px 2px;
+    gap: 2px;
   }
-  .config-book .config-tabs:not([data-role-tabs]) strong { font-size: var(--nd-semantic-type-caption-size); }
+  .config-book .config-tabs:not([data-role-tabs]) button[data-group-start] {
+    margin-top: 6px;
+  }
+  .config-book .config-tabs:not([data-role-tabs]) button[data-group-start]::after {
+    inset: -4px var(--nd-primitive-space-1) auto;
+  }
+  .config-book .config-tabs:not([data-role-tabs]) .config-tab-label-full { display: none; }
+  .config-book .config-tabs:not([data-role-tabs]) .config-tab-label-short {
+    display: block;
+    font-size: var(--nd-semantic-type-caption-size);
+    line-height: 1.2;
+  }
+  .config-book .config-tabs:not([data-role-tabs]) button[aria-current="page"]::before {
+    inset: 8px auto 8px 0;
+  }
 }
-@media(max-width: 900px), (max-height: 560px) {
-  .config-index-caption { padding-block: 0; }
-  .config-index-caption strong { font: 600 var(--nd-semantic-type-control-size)/1.5 var(--nd-semantic-font-heading); }
+@media(max-height: 600px) {
+  .config-book[data-layout="workbench"] .config-tabs {
+    padding-block: var(--nd-primitive-space-2);
+    gap: 2px;
+  }
+  .config-book .config-tabs:not([data-role-tabs]) button {
+    flex-basis: 42px;
+    min-height: 34px;
+  }
 }

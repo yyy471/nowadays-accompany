@@ -64,8 +64,8 @@ export function captureSavedSummary() {
   const summary = [...(host?.querySelectorAll<HTMLElement>('.config-sum') ?? [])].map(row => ({
     row, valueSelector: ':scope > .config-sum-val:not(.config-old-value)', status: () => rowStatus(row),
   }));
-  const titles = [...document.querySelectorAll<HTMLElement>('.config-service-head, .config-index-item[aria-current]')].map(row => ({
-    row, valueSelector: row.matches('.config-service-head') ? 'h2:not(.config-old-value)' : 'strong:not(.config-old-value)',
+  const titles = [...document.querySelectorAll<HTMLElement>('.config-service-head')].map(row => ({
+    row, valueSelector: 'h2:not(.config-old-value)',
     status: () => '',
   }));
   const previous = [...summary, ...titles].flatMap(target => {

@@ -7,7 +7,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { api } from '../api';
 import type { RoleDetail, RoleListItem } from '../types';
 import { readShareNotifications, saveShareNotifications } from '../conversation/share-notice';
-import { Button, Switch, ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
+import { Button, ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, Switch, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
 import { readMotionPx, type MotionPreference } from '../ui/motion';
 import { wardrobeCover } from '../outfit-display';
 import { RolePortrait } from '../components/RolePortrait';
@@ -16,16 +16,37 @@ import { WriteProvider, WriteResultNotice, useWrite } from '../components/config
 import { useRoleActivity } from '../activity/role-activity';
 import { MediaGroup } from '../components/config/MediaSheet';
 import {
-  ServiceIndex,
-  ServiceIndexState,
+  ServiceCatalogList,
+  ServiceDetailBar,
   serviceHost,
+  serviceMaintenanceOf,
   serviceProbeNotice,
   serviceStatus,
+  serviceWriteFailure,
   type ServiceIndexEntry,
   type ServiceKind,
 } from '../components/config/ServiceParts';
 import { sweepSavedElement } from '../components/config/sheet/save-feedback';
 import { T6, T7, T10, T16, T26, T32 } from '../components/config/config-texts';
+import { COMMAND_MCP_RISK, isCommandMcp } from '../components/config/extension-import';
+import { clearVoiceProbeCache, voiceServiceCacheKey } from '../components/voice/voice-cache';
+import { clearImageModelCache, imageServiceCacheKey } from '../components/image/image-cache';
+import {
+  applyWorkspaceNavigationIntent,
+  clearPendingRestore,
+  computeActiveLocalAnchor,
+  createInitialWorkbenchCatalogState,
+  enterSectionList,
+  getListSnapshot,
+  openServiceDetail,
+  pickRestoredRowId,
+  removeServiceFromWorkbench,
+  resolvePendingServiceTarget,
+  returnToList,
+  switchServiceInDetail,
+  switchServiceKind,
+  updateListSearch,
+} from '../components/config/settings-workbench-nav';
 import { VoiceServiceCreate, VoiceServiceDetail } from '../components/voice/VoiceServiceEditor';
 import { ImageServiceCreate, ImageServiceDetail, type ImageService } from '../components/image/ImageServiceEditor';
 import { type VoiceServiceItem } from '../voice-config';
@@ -67,7 +88,8 @@ import {
   roleDisplayName,
   roleSections,
   settingSections,
-  wideSection,
+  settingsShortLabels,
+  LOCAL_ANCHORS,
   type ConfigNavigationGuard,
   type EditorRequest,
   type OpenSettingsOptions,
@@ -100,6 +122,7 @@ type Props = { onOpenChat: (roleId: string) => void; page: string; roles: RoleLi
 /** 两页常驻以保留跨页草稿；编辑对象绝不隐式改变当前角色（DL-147）。 */
 export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleListError, retryingRoles, onRetryRoles, onRoleDeleted, onRefresh, onNavigate, navigationGuard, footerLeft, footerRight, workspaceRequest, onConfigureResource, onWorkspaceRequestHandled }: Props) {
   const motion = useMotionPolicy();
+  const confirm = useConfirm();
   const { preset } = useThemePreset();
   const [editId, setEditId] = useState('');
   const [visited, setVisited] = useState<string[]>([]);
@@ -124,10 +147,11 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   // 新建角色纸笺的入口：设置页创建后留在列表，页脚入口创建后切到角色配置（DL-205）。
   const createOrigin = useRef<'settings' | 'role' | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const indexRef = useRef<HTMLElement>(null);
-  const lastIndexSection = useRef<SettingsSection | null>(null);
+  const localNavRef = useRef<HTMLElement>(null);
+  const localPageRef = useRef<HTMLDivElement>(null);
   const sectionAnimations = useRef<Animation[]>([]);
   const sectionSequence = useRef(0);
+  const navIntentSeq = useRef(10000);
   // 分区／页面切换后的焦点接管：纸笺关闭（R12-1）与「角色配置 → 设置」跳转共用同一落点，
   // 双帧等目标分区标题渲染完成；标题均带 tabIndex={-1}，可直接接收焦点。
   const focusSectionHeading = () => {
@@ -144,10 +168,10 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
           !sheetController.current?.sheet && canRestoreConfigFocus(previous)) focusSectionHeading();
     }));
   };
-  const [selectedResource, setSelectedResource] = useState('');
-  const lastCatalogSelection = useRef<Partial<Record<ServiceKind, string>>>({});
-  const [visitedResources, setVisitedResources] = useState<string[]>([]);
+  const [workbenchState, setWorkbenchState] = useState(createInitialWorkbenchCatalogState);
+  const [inlineToggleBusyId, setInlineToggleBusyId] = useState<string | null>(null);
   const [modelKind, setModelKind] = useState<'model' | 'voice' | 'image'>('model');
+  const selectedResource = workbenchState.mode === 'detail' ? workbenchState.selectedId : '';
   const [voiceServices, setVoiceServices] = useState<VoiceServiceItem[]>([]);
   const [voiceServiceError, setVoiceServiceError] = useState('');
   const [newVoiceService, setNewVoiceService] = useState(false);
@@ -168,7 +192,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const [focusEmbedding, setFocusEmbedding] = useState(false);
   const [pendingPrice, setPendingPrice] = useState('');
   const [returnUsage, setReturnUsage] = useState(false);
-  const [requestedService, setRequestedService] = useState('');
   const localVisible = page === 'settings' && settingsSection === 'local';
   const anchorLock = useRef<{ id: string; top: number } | null>(null);
   useEffect(() => {
@@ -179,27 +202,49 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       .catch(() => { if (active) setDesktop({ version: desktopVersion, canOpenLogs: false }); });
     return () => { active = false; };
   }, [localVisible]);
-  const goLocal = (id: string) => {
+  const localNavHeight = () => Math.ceil(localNavRef.current?.getBoundingClientRect().height ?? 0);
+  const goLocal = (id: string, options?: { smooth?: boolean }) => {
     const host = contentRef.current;
     const group = document.getElementById('config-local-' + id);
     if (!host || !group) return;
-    host.scrollTop = id === 'appearance' ? 0 : host.scrollTop + group.getBoundingClientRect().top - host.getBoundingClientRect().top;
-    anchorLock.current = { id, top: host.scrollTop };
+    const navOffset = localNavHeight();
+    const targetTop = id === 'appearance' ? 0 : Math.max(0, host.scrollTop + group.getBoundingClientRect().top - host.getBoundingClientRect().top - navOffset);
+    anchorLock.current = { id, top: targetTop };
+    const useSmooth = Boolean(options?.smooth && !motion.reduced && typeof host.scrollTo === 'function');
+    if (useSmooth) host.scrollTo({ top: targetTop, behavior: 'smooth' });
+    else host.scrollTop = targetTop;
     setLocalAnchor(id);
+    // 确保窄窗下激活的锚点按钮滚进横向可视区
+    const activeAnchor = localNavRef.current?.querySelector<HTMLElement>(`[data-local-anchor="${id}"]`);
+    activeAnchor?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
+  useLayoutEffect(() => {
+    if (!localVisible) return;
+    const pageEl = localPageRef.current;
+    const navEl = localNavRef.current;
+    if (!pageEl || !navEl) return;
+    const updateOffset = () => {
+      pageEl.style.setProperty('--local-nav-offset', `${Math.ceil(navEl.getBoundingClientRect().height) + 12}px`);
+    };
+    updateOffset();
+    const observer = new ResizeObserver(updateOffset);
+    observer.observe(navEl);
+    return () => observer.disconnect();
+  }, [localVisible]);
   useLayoutEffect(() => {
     if (!localVisible) return;
     const host = contentRef.current;
     if (!host) return;
     goLocal(localAnchor);
     const sync = () => {
-      if (anchorLock.current && Math.abs(anchorLock.current.top - host.scrollTop) < 1) return;
+      if (anchorLock.current && Math.abs(anchorLock.current.top - host.scrollTop) < 2) return;
       anchorLock.current = null;
-      const line = host.getBoundingClientRect().top + 20;
-      const current = [...host.querySelectorAll<HTMLElement>('.config-local-page .config-grp[id]')]
-        .filter(group => group.getBoundingClientRect().top <= line).at(-1);
-      const bottom = host.scrollTop > 0 && host.scrollTop + host.clientHeight >= host.scrollHeight - 1;
-      setLocalAnchor(bottom ? 'connection' : current?.id.replace('config-local-', '') ?? 'appearance');
+      const line = host.getBoundingClientRect().top + localNavHeight() + 24;
+      const groups = [...host.querySelectorAll<HTMLElement>('.config-local-page .config-grp[id]')].map(group => ({
+        id: group.id.replace('config-local-', ''),
+        top: group.getBoundingClientRect().top,
+      }));
+      setLocalAnchor(computeActiveLocalAnchor(groups, line, { top: host.scrollTop, clientHeight: host.clientHeight, scrollHeight: host.scrollHeight }));
     };
     host.addEventListener('scroll', sync);
     return () => host.removeEventListener('scroll', sync);
@@ -320,8 +365,19 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       else if (workspaceRequest.fromConversation) setReturnFromSettings('conversation');
       else if (workspaceRequest.fromExtensions) setReturnFromSettings('extensions');
       if (workspaceRequest.section === 'roles') setStatusTarget(workspaceRequest.roleId ?? '');
-      if (workspaceRequest.resourceId) setRequestedService(workspaceRequest.resourceId);
+      const targetKind: ServiceKind | null = workspaceRequest.section === 'model'
+        ? (workspaceRequest.modelKind ?? modelKind)
+        : workspaceRequest.section === 'mcp' || workspaceRequest.section === 'skill'
+          ? workspaceRequest.section
+          : null;
       if (workspaceRequest.modelKind) setModelKind(workspaceRequest.modelKind);
+      setPendingPrice('');
+      setWorkbenchState(prev => applyWorkspaceNavigationIntent(prev, {
+        key: workspaceRequest.key,
+        kind: targetKind,
+        resourceId: workspaceRequest.resourceId,
+        isCreate: false,
+      }));
       setSettingsSection(workspaceRequest.section);
       focusSectionHeadingSoon();
       onWorkspaceRequestHandled?.(workspaceRequest.key);
@@ -399,17 +455,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     }
     if (confirmed.length) writeController.current?.reportResult(`${confirmed.join('、')} 已停止`);
   }, [activities, roles]);
-  useLayoutEffect(() => {
-    const previous = lastIndexSection.current;
-    lastIndexSection.current = settingsActive ? settingsSection : null;
-    if (!settingsActive || !previous || previous === settingsSection || wideSection(previous) || wideSection(settingsSection)) return;
-    const element = indexRef.current;
-    if (!element) return;
-    const duration = readMotionTime(element, '--nd-semantic-motion-component', 220);
-    if (duration <= 0) return;
-    const animation = element.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing: readMotionValue(element, '--nd-semantic-motion-ease-out', 'ease-out') });
-    return () => animation.cancel();
-  }, [settingsActive, settingsSection, motion.reduced]);
   useEffect(() => {
     if (newModelVisible) return;
     newModelProbe.clearLog();
@@ -418,19 +463,31 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     setNewModelErrors(false);
   }, [newModelVisible, newModelProbe.clearLog]);
   const openSettings = (section: SettingsSection, options?: OpenSettingsOptions) => {
+    const isCreate = Boolean(options?.newModel || options?.newVoiceService || options?.newImageService);
+    const targetKind: ServiceKind | null = section === 'model'
+      ? (options?.modelKind ?? modelKind)
+      : section === 'mcp' || section === 'skill'
+        ? section
+        : null;
     serviceSource.current = options?.editor ? {
       source: { roleId: editId, target: options.editor },
-      direct: !!(options.newModel || options.newVoiceService || options.newImageService),
+      direct: isCreate,
     } : null;
     setNewModel(!!options?.newModel);
     setNewExtension(null);
     setNewVoiceService(Boolean(options?.newVoiceService));
     setNewImageService(Boolean(options?.newImageService));
+    setPendingPrice('');
     if (options?.modelKind) {
       setModelKind(options.modelKind);
     }
     if (section === 'roles') setStatusTarget(options?.resourceId ?? editId);
-    else if (options?.resourceId) setRequestedService(options.resourceId);
+    setWorkbenchState(prev => applyWorkspaceNavigationIntent(prev, {
+      key: ++navIntentSeq.current,
+      kind: targetKind,
+      resourceId: options?.resourceId,
+      isCreate,
+    }));
     setSettingsSection(section);
     onNavigate('settings');
     // 跨页跳转后原按钮随角色页面卸载，焦点会落回 body；交给设置分区的标题（R12-1 同类）。
@@ -564,20 +621,30 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       });
     });
   };
-  // 书脊普通切换只过渡正文；设置角色状态改变整本书的列宽，因此连同书脊与底栏一起过渡。
+  // 稳态双栏工作台下，设置分区切换只过渡右页内容区域，左栏与外框位置始终不变。
   const changeSection = (id: string, onEntered?: () => void) => {
     if (proxySaving || embeddingSaving) return;
     const apply = (takeFocus = false) => {
       const currentSection = roleActive ? roleSection : settingsSection;
-      if (currentSection === id) { cancelWorkspaceMotion(); return; }
+      if (currentSection === id) {
+        if (settingsActive && catalogKind && workbenchState.mode === 'detail') {
+          setPendingPrice('');
+          setWorkbenchState(prev => returnToList(prev, catalogKind));
+          if (takeFocus) focusSectionHeadingSoon();
+          return;
+        }
+        cancelWorkspaceMotion();
+        return;
+      }
       const content = contentRef.current;
-      const currentWide = wideSection(currentSection);
-      const nextWide = wideSection(id);
-      const full = settingsActive && currentWide !== nextWide;
-      const targets = () => full ? [...document.querySelectorAll<HTMLElement>('.studio-shell :is(.config-stage,.config-index,.config-leaf,#config-footer-left,#config-footer-right)')].filter(item => item.offsetParent !== null) : content ? [content] : [];
+      const targets = () => content ? [content] : [];
       animateWorkspaceChange(targets, sequence => {
-        if (id !== 'model') { setPendingPrice(''); setReturnUsage(false); setRequestedService(''); }
+        if (id !== 'model') { setPendingPrice(''); setReturnUsage(false); }
         if (id !== 'local') setFocusEmbedding(false);
+        if (settingsActive) {
+          const nextKind: ServiceKind | null = id === 'model' ? modelKind : id === 'mcp' || id === 'skill' ? id : null;
+          setWorkbenchState(prev => nextKind ? enterSectionList(prev, nextKind) : applyWorkspaceNavigationIntent(prev, { key: ++navIntentSeq.current, kind: null }));
+        }
         onEntered?.();
         if (roleActive) { setStagePreview(null); setRoleSection(id as RoleSection); }
         else setSettingsSection(id as SettingsSection);
@@ -633,37 +700,40 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   };
   const filtered = resources.filter(item => item.kind === settingsSection);
   const catalogKind: ServiceKind | null = settingsSection === 'model' ? modelKind : settingsSection === 'mcp' || settingsSection === 'skill' ? settingsSection : null;
-  useEffect(() => {
-    if (!catalogKind) return;
-    const ids = catalogKind === 'voice' ? voiceServices.map(item => item.serviceId) : catalogKind === 'image' ? imageServices.map(item => item.serviceId)
-      : resources.filter(item => item.kind === catalogKind).map(item => item.resourceId);
-    if (requestedService) {
-      if (ids.includes(requestedService)) {
-        setSelectedResource(requestedService);
-        setRequestedService('');
-        return;
-      }
-      if (!(catalogKind === 'voice' ? catalogReady.voice : catalogKind === 'image' ? catalogReady.image : catalogReady.resources)) return;
-      setRequestedService('');
-      setPendingPrice('');
-    }
-    if (ids.includes(selectedResource)) {
-      lastCatalogSelection.current[catalogKind] = selectedResource;
-      return;
-    }
-    const previous = lastCatalogSelection.current[catalogKind];
-    setSelectedResource(previous && ids.includes(previous) ? previous : ids[0] || '');
-  }, [catalogKind, resources, selectedResource, voiceServices, imageServices, requestedService, catalogReady]);
-  useEffect(() => { if (resources.some(item => item.resourceId === selectedResource)) setVisitedResources(previous => previous.includes(selectedResource) ? previous : [...previous, selectedResource]); }, [resources, selectedResource]);
   const catalogSource = catalogKind === 'voice' || catalogKind === 'image' ? catalogKind : 'resources';
   const catalogError = catalogSource === 'voice' ? voiceServiceError : catalogSource === 'image' ? imageServiceError : resourceError;
   const catalogLoading = !catalogReady[catalogSource];
+  const catalogIds = useMemo(() => (
+    catalogKind === 'voice' ? voiceServices.map(item => item.serviceId)
+      : catalogKind === 'image' ? imageServices.map(item => item.serviceId)
+        : catalogKind ? resources.filter(item => item.kind === catalogKind).map(item => item.resourceId)
+          : []
+  ), [catalogKind, voiceServices, imageServices, resources]);
+  useEffect(() => {
+    if (!settingsActive || !catalogKind || !workbenchState.pendingTarget) return;
+    const ready = catalogKind === 'voice' ? catalogReady.voice : catalogKind === 'image' ? catalogReady.image : catalogReady.resources;
+    const resolved = resolvePendingServiceTarget(workbenchState, catalogKind, catalogIds, ready);
+    if (resolved.state === workbenchState) return;
+    if (resolved.missing) setPendingPrice('');
+    setWorkbenchState(resolved.state);
+  }, [settingsActive, catalogKind, catalogIds, catalogReady, workbenchState]);
   const indexEntries: ServiceIndexEntry[] = catalogKind === 'voice' ? voiceServices.map(item => ({
-    id: item.serviceId, name: item.name, subtitle: `${item.config.defaultEngine || '自动引擎'} · ${serviceHost(item.config.baseUrl)}`, status: serviceStatus(item.enabled, catalogTests[item.serviceId] ?? undefined),
+    id: item.serviceId,
+    name: item.name,
+    subtitle: `${item.config.defaultEngine || '自动引擎'} · ${serviceHost(item.config.baseUrl)}`,
+    searchText: `${item.config.protocol} ${item.config.baseUrl} ${item.config.speech?.model ?? ''}`,
+    enabled: item.enabled,
+    status: serviceStatus(item.enabled, catalogTests[item.serviceId] ?? undefined),
   })) : catalogKind === 'image' ? imageServices.map(item => ({
-    id: item.serviceId, name: item.name, subtitle: `${savedImageModelOf(item).replace(/\.safetensors$/, '') || '未设默认模型'} · ${serviceHost(item.config.baseUrl)}`, status: serviceStatus(item.enabled, catalogTests[item.serviceId] ?? null),
+    id: item.serviceId,
+    name: item.name,
+    subtitle: `${savedImageModelOf(item).replace(/\.safetensors$/, '') || '未设默认模型'} · ${serviceHost(item.config.baseUrl)}`,
+    searchText: `${item.config.protocol ?? 'comfyui'} ${item.config.baseUrl} ${savedImageModelOf(item)}`,
+    enabled: item.enabled,
+    status: serviceStatus(item.enabled, catalogTests[item.serviceId] ?? null),
   })) : filtered.map(item => ({
-    id: item.resourceId, name: item.name,
+    id: item.resourceId,
+    name: item.name,
     subtitle: item.kind === 'model' ? `${savedModelNameOf(item) || '未选模型'} · ${serviceHost(String(item.config.baseUrl ?? ''))}`
       : item.kind === 'mcp' ? (() => {
         if (item.config.command === 'nowadays-browser') return '内置工具';
@@ -678,6 +748,12 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         const leaf = String(item.config.sourcePath ?? '').trim().replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '';
         return leaf ? `本地技能 · ${leaf}` : '本地技能';
       })(),
+    searchText: item.kind === 'model'
+      ? `${String(item.config.protocol ?? '')} ${String(item.config.provider ?? '')} ${String(item.config.baseUrl ?? '')} ${savedModelNameOf(item)}`
+      : item.kind === 'mcp'
+        ? `${String(item.config.transport ?? 'stdio')} ${String(item.config.url ?? '')} ${String(item.config.command ?? '')}`
+        : `${String(item.config.sourcePath ?? '')} ${String(item.config.description ?? '')}`,
+    enabled: item.enabled,
     status: serviceStatus(item.enabled, item.kind === 'model' ? item.resourceId in catalogTests ? catalogTests[item.resourceId] : item.lastTest && !item.lastTest.stale ? item.lastTest.ok : null : undefined),
   }));
   const afterSheetClose = (action: () => void) => {
@@ -686,42 +762,63 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     else if (!sheet?.closing && !writeController.current?.busy) action();
   };
   const changeServiceKind = (kind: typeof modelKind) => {
-    if (kind === modelKind) { cancelWorkspaceMotion(); return; }
+    if (kind === modelKind && workbenchState.mode === 'list') { cancelWorkspaceMotion(); return; }
     afterSheetClose(() => {
-      const surfaces = () => [contentRef.current, indexRef.current?.querySelector<HTMLElement>('.config-index-list')]
-        .filter((item): item is HTMLElement => Boolean(item));
+      const surfaces = () => contentRef.current ? [contentRef.current] : [];
       animateWorkspaceChange(surfaces, () => {
         setModelKind(kind);
+        setPendingPrice('');
         setNewModel(false);
         setNewVoiceService(false);
         setNewImageService(false);
-        for (const element of surfaces()) element.scrollTop = 0;
+        setWorkbenchState(prev => switchServiceKind(prev, kind));
+        if (contentRef.current) contentRef.current.scrollTop = 0;
       });
     });
   };
   const selectAfterChange = (id: string, sweep: boolean) => {
     catalogFocus.current = { id, sweep };
-    setSelectedResource(id);
+    if (!catalogKind || !id) {
+      if (catalogKind) setWorkbenchState(prev => returnToList(prev, catalogKind));
+      return;
+    }
+    setWorkbenchState(prev => openServiceDetail(prev, catalogKind, id, contentRef.current?.scrollTop ?? 0));
   };
   useEffect(() => {
     const next = catalogFocus.current;
-    if (!settingsActive || !next || selectedResource !== next.id) return;
+    if (!settingsActive || !next || workbenchState.mode !== 'detail' || selectedResource !== next.id) return;
     catalogFocus.current = null;
     requestAnimationFrame(() => {
-      const entry = next.id ? document.querySelector<HTMLElement>(`.config-index-item[data-resource-id="${CSS.escape(next.id)}"]`) : document.querySelector<HTMLElement>('.config-leaf-body h2');
-      entry?.scrollIntoView({ block: 'nearest' });
-      entry?.focus({ preventScroll: true });
+      const heading = document.querySelector<HTMLElement>('.config-prose:not([hidden]) .config-service-head h2');
+      heading?.scrollIntoView({ block: 'nearest' });
+      heading?.focus({ preventScroll: true });
       if (next.sweep) {
-        sweepSavedElement(entry);
         sweepSavedElement(document.querySelector<HTMLElement>('.config-prose:not([hidden]) .config-service-head'));
       }
     });
-  }, [settingsActive, selectedResource]);
+  }, [settingsActive, selectedResource, workbenchState.mode]);
+  // 返回清单时恢复原滚动位置与触发行焦点（若被删除则由 removeServiceFromWorkbench 指向相邻行或回退添加按钮）。
+  useEffect(() => {
+    const restore = workbenchState.pendingRestore;
+    if (!settingsActive || !restore || workbenchState.mode !== 'list' || catalogKind !== restore.kind) return;
+    setWorkbenchState(clearPendingRestore);
+    requestAnimationFrame(() => {
+      if (contentRef.current) contentRef.current.scrollTop = restore.scrollTop;
+      const visibleIds = [...document.querySelectorAll<HTMLElement>('.config-service-list-row[data-resource-id]')]
+        .map(node => node.dataset.resourceId || '').filter(Boolean);
+      const targetId = restore.fallbackToAdd ? '' : pickRestoredRowId(visibleIds, restore.focusId);
+      const target = targetId
+        ? document.querySelector<HTMLElement>(`.config-service-list-row[data-resource-id="${CSS.escape(targetId)}"] .config-service-row-main`)
+        : document.querySelector<HTMLElement>('.config-catalog-add');
+      (target ?? contentRef.current?.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
+    });
+  }, [settingsActive, workbenchState.pendingRestore, workbenchState.mode, catalogKind]);
   const removeCatalogItem = (id: string) => {
     const index = indexEntries.findIndex(entry => entry.id === id);
     if (index >= 0) writeController.current?.reportResult(`已删除「${indexEntries[index].name}」`);
-    const next = indexEntries[index + 1]?.id ?? indexEntries[index - 1]?.id ?? '';
-    selectAfterChange(next, false);
+    if (catalogKind) {
+      setWorkbenchState(prev => removeServiceFromWorkbench(prev, catalogKind, indexEntries.map(entry => entry.id), id).state);
+    }
   };
   const addCatalogItem = (anchor: HTMLElement, dropped?: File[]) => {
     afterSheetClose(() => {
@@ -732,6 +829,132 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       else if (catalogKind === 'image') setNewImageService(true);
       else if (catalogKind) setNewExtension(catalogKind);
     });
+  };
+  const handleInlineToggle = async (id: string, nextEnabled: boolean) => {
+    if (!catalogKind || inlineToggleBusyId || writeController.current?.busy || writeController.current?.resuming) return;
+    const write = writeController.current;
+    if (!write) return;
+    setInlineToggleBusyId(id);
+    try {
+      if (catalogKind === 'voice') {
+        const service = voiceServices.find(item => item.serviceId === id);
+        if (!service) return;
+        let activeIds: string[] = [];
+        if (!nextEnabled) {
+          const readyRoles = roles.filter(role => role.status !== 'initializing' && role.status !== 'failed');
+          const matches = await Promise.all(readyRoles.map(async role => {
+            const data = await api<{ voice?: { serviceId?: string | null } | null }>(`/v1/roles/${encodeURIComponent(role.roleId)}/voice`);
+            return data.voice?.serviceId === id ? role.roleId : null;
+          }));
+          activeIds = matches.filter((roleId): roleId is string => roleId !== null && activities.find(item => item.roleId === roleId)?.state !== 'stopped');
+        }
+        const result = await write.runWrite({
+          roleIds: activeIds,
+          verb: nextEnabled ? '启用' : '停用',
+          toggle: true,
+          announceSuccess: false,
+          commit: async () => {
+            const res = await api<{ service: VoiceServiceItem; maintenance?: { pausedRoleIds: string[] } }>(
+              `/v1/voice-services/${encodeURIComponent(id)}`, { method: 'PATCH', body: { enabled: nextEnabled } },
+            );
+            write.recordPaused(res.maintenance?.pausedRoleIds ?? []);
+            if (!nextEnabled) {
+              clearVoiceProbeCache(voiceServiceCacheKey(service));
+              rememberTest(id, null);
+            }
+            setVoiceServices(prev => prev.map(item => item.serviceId === id ? res.service : item));
+            bumpVoiceServiceEpoch(id);
+            setVoiceServiceVersion(v => v + 1);
+            setRefreshVersion(v => v + 1);
+          },
+        });
+        if (result.ok) write.reportResult(`${service.name} ${nextEnabled ? '已全局启用' : '已全局停用'}`);
+        else if (result.failure.message) write.reportFailure(result.failure.message);
+      } else if (catalogKind === 'image') {
+        const service = imageServices.find(item => item.serviceId === id);
+        if (!service) return;
+        let activeIds: string[] = [];
+        if (!nextEnabled) {
+          const readyRoles = roles.filter(role => role.status !== 'initializing' && role.status !== 'failed');
+          const matches = await Promise.all(readyRoles.map(async role => {
+            const data = await api<{ settings?: { serviceId?: string } | null }>(`/v1/roles/${encodeURIComponent(role.roleId)}/scene-image`);
+            return data.settings?.serviceId === id ? role.roleId : null;
+          }));
+          activeIds = matches.filter((roleId): roleId is string => roleId !== null && activities.find(item => item.roleId === roleId)?.state !== 'stopped');
+        }
+        const result = await write.runWrite({
+          roleIds: activeIds,
+          verb: nextEnabled ? '启用' : '停用',
+          toggle: true,
+          announceSuccess: false,
+          commit: async () => {
+            const res = await api<{ service: ImageService; maintenance?: { pausedRoleIds: string[] } }>(
+              `/v1/image-services/${encodeURIComponent(id)}`, { method: 'PATCH', body: { enabled: nextEnabled } },
+            );
+            write.recordPaused(res.maintenance?.pausedRoleIds ?? []);
+            if (!nextEnabled) {
+              clearImageModelCache(imageServiceCacheKey(service));
+              rememberTest(id, null);
+            }
+            setImageServices(prev => prev.map(item => item.serviceId === id ? res.service : item));
+            bumpImageServiceEpoch(id);
+            setImageServiceVersion(v => v + 1);
+            setRefreshVersion(v => v + 1);
+          },
+        });
+        if (result.ok) write.reportResult(`${service.name} ${nextEnabled ? '已全局启用' : '已全局停用'}`);
+        else if (result.failure.message) write.reportFailure(result.failure.message);
+      } else {
+        const resource = resources.find(item => item.resourceId === id);
+        if (!resource) return;
+        if (nextEnabled && resource.kind === 'mcp' && isCommandMcp(resource.config)) {
+          const accepted = await confirm({
+            title: '启用本机命令型 MCP？',
+            description: `${COMMAND_MCP_RISK}。确定启用「${resource.name}」吗？`,
+            confirmLabel: '确认启用',
+            cancelLabel: '取消',
+            tone: 'danger',
+          });
+          if (!accepted) return;
+        }
+        const report = await api<{ references: Array<{ roleId: string | null; reason: string; capability?: string | null; bindingEnabled: boolean | null }>; canDisable: boolean }>(
+          `/v1/resources/${encodeURIComponent(id)}/references`,
+        );
+        if (!nextEnabled && !report.canDisable) {
+          write.reportFailure(`「${resource.name}」仍在使用中，请进入详情查看占用情况后再停用。`);
+          return;
+        }
+        let activeRoleIds: string[] = [];
+        if (!nextEnabled) {
+          if (resource.kind === 'model') {
+            const impact = await api<{ roles: Array<{ roleId: string; state: string; usages: Array<'chat' | 'memory' | 'task'> }> }>(
+              `/v1/resources/${encodeURIComponent(id)}/impact`,
+            );
+            activeRoleIds = impact.roles.filter(item => item.state !== 'stopped' && item.usages.some(u => u === 'chat' || u === 'memory')).map(item => item.roleId);
+          } else {
+            activeRoleIds = [...new Set(report.references.flatMap(item => item.roleId && item.reason === 'ROLE_BINDING' && item.bindingEnabled && activities.find(act => act.roleId === item.roleId)?.state !== 'stopped' ? [item.roleId] : []))];
+          }
+        }
+        const result = await write.runWrite({
+          roleIds: activeRoleIds,
+          verb: nextEnabled ? '启用' : '停用',
+          toggle: true,
+          announceSuccess: false,
+          commit: async () => {
+            const updated = await api<Resource>(`/v1/resources/${encodeURIComponent(id)}`, { method: 'PATCH', body: { enabled: nextEnabled } });
+            setResources(prev => prev.map(item => item.resourceId === id ? updated : item));
+            setRefreshVersion(v => v + 1);
+          },
+        });
+        if (result.ok) write.reportResult(`${resource.name} ${nextEnabled ? '已全局启用' : '已全局停用'}`);
+        else if (result.failure.message) write.reportFailure(result.failure.message);
+      }
+    } catch (reason) {
+      write.recordPaused(serviceMaintenanceOf(reason).paused);
+      write.reportFailure(serviceWriteFailure(reason, nextEnabled ? '启用' : '停用', errorText(reason), roleId => roleDisplayName(roles, roleId)));
+    } finally {
+      setInlineToggleBusyId(null);
+    }
   };
   const configureChat = (roleId: string) => {
     setEditId(roleId);
@@ -760,7 +983,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       {roles.map(role => { const state = activities.find(item => item.roleId === role.roleId)?.state; return <option key={role.roleId} value={role.roleId}>{role.displayName}{state === 'stopped' ? '（已停止）' : state === 'stopping' ? '（收尾中）' : state === 'active' ? '（活动中）' : ''}</option>; })}
       {!roleListError && <option value="__new">＋ 新建角色…</option>}
     </Select></div>, footerRight)}
-    <div className="config-book" data-section={roleActive ? roleSection : settingsSection} data-layout={settingsActive && wideSection(settingsSection) ? 'wide' : settingsActive ? 'catalog' : 'role'}>
+    <div className="config-book" data-section={roleActive ? roleSection : settingsSection} data-layout={settingsActive ? 'workbench' : 'role'}>
       <div className="config-book-surface" aria-hidden="true"><div className="config-paper-left"/><div className="config-gutter"/><div className="config-paper-right"/><div className="config-grain"/><div className="config-thread"><i/><i/></div></div>
       {roleActive && <aside className="config-stage"><figure className="config-plate">
         <RolePortrait framing="bust" wardrobe={roleSection === 'look'} key={editId} roleId={editId} version={refreshVersion} randomSection={roleSection === 'look' ? undefined : roleSection}
@@ -776,18 +999,11 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
         event.preventDefault(); tabs[next]?.focus();
-      }}>{(roleActive ? roleSections : settingSections).map(([id, title]) => <ControlButton key={id} aria-current={(roleActive ? roleSection : settingsSection) === id ? 'page' : undefined} aria-label={`${id === 'quota' ? '额度' : title}${(settingsActive && id === 'local' && (proxyDraft || embeddingDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image))) ? '，有未保存的改动' : ''}`} onClick={() => changeSection(id)}>
+      }}>{(roleActive ? roleSections : settingSections).map(([id, title]) => <ControlButton key={id} data-section-id={id} data-group-start={!roleActive && (id === 'roles' || id === 'local') ? '' : undefined} aria-current={(roleActive ? roleSection : settingsSection) === id ? 'page' : undefined} aria-label={`${id === 'quota' ? '额度' : title}${(settingsActive && id === 'local' && (proxyDraft || embeddingDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image))) ? '，有未保存的改动' : ''}`} onClick={() => changeSection(id)}>
         {!roleActive && <Icon name={settingsIcons[id as SettingsSection]} size={17}/>}
-        <strong>{id === 'quota' ? '额度' : title}</strong>{((settingsActive && id === 'local' && Boolean(proxyDraft || embeddingDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)))) && <i className="tab-dot" aria-hidden="true"/>}</ControlButton>)}</nav>
-      {!roleActive && <aside className="config-index" ref={indexRef}>
-        {!wideSection(settingsSection) && <div className="config-index-caption">
-          <strong>{settingsSection === 'local' ? '本机选项' : settingsSection === 'skill' ? '技能目录' : settingsSection === 'mcp' ? '工具目录' : '服务目录'}</strong>
-          {catalogKind && !catalogLoading && !catalogError && <span>{indexEntries.length} 项</span>}
-        </div>}
-        {settingsSection === 'model' && <div className="config-index-heading"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '对话与通用'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div></div>}
-        {settingsSection === 'local' ? <div className="config-index-list">{([['appearance','外观与动效'], ['notifications','来信通知'], ['browser','浏览器与登录'], ['network','网络代理'], ['memory-embedding','记忆搜索'], ['connection','版本与连接']] as const).map(([id, label], index) => <ControlButton key={id} className="config-index-item config-local-anchor" data-selected={localAnchor === id} aria-current={localAnchor === id ? 'true' : undefined} onClick={() => goLocal(id)}><small>{String(index + 1).padStart(2, '0')}</small><strong>{label}{(id === 'network' && proxyDraft || id === 'memory-embedding' && embeddingDraft) ? ' · 未保存' : ''}</strong></ControlButton>)}</div>
-          : catalogKind && <ServiceIndex kind={catalogKind} entries={indexEntries} selected={selectedResource} loading={catalogLoading} onSelect={id => { if (id !== selectedResource) afterSheetClose(() => setSelectedResource(id)); }} onAdd={addCatalogItem}/>}
-      </aside>}
+        <strong className={roleActive ? undefined : 'config-tab-label-full'}>{id === 'quota' ? '额度' : title}</strong>
+        {!roleActive && <strong className="config-tab-label-short" aria-hidden="true">{settingsShortLabels[id as SettingsSection]}</strong>}
+        {((settingsActive && id === 'local' && Boolean(proxyDraft || embeddingDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)))) && <i className="tab-dot" aria-hidden="true"/>}</ControlButton>)}</nav>
       <section className="config-leaf"><header className="config-leaf-head">{roleActive ? <>
         <div className="config-crumb">角色配置 <i>/</i> <b>{sectionTitle}</b></div>
         {returnTool && roleSection === 'ext' && <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => openSettings('mcp', { resourceId: returnTool }))}><Icon name="chev-left" size={14}/>返回浏览器登录</ControlButton>}
@@ -807,31 +1023,70 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
             <div className="config-chat-next"><Button size="sm" icon="messages" onClick={() => configureChat(createdId)}>为{chosen.displayName}配置对话</Button></div>}
           {visited.filter(id => roles.some(role => role.roleId === id)).map(id => <RoleEditor resourcesReady={catalogReady.resources} key={id} roleId={id} onOpenChat={() => onOpenChat(id)} openPresetDetails={roleOrigin === 'conversation' && requestScene && roleSection === 'presets' && editId === id} editorRequest={editorRequest?.roleId === id ? editorRequest : null} onEditorHandled={() => setEditorRequest(null)} roleCount={roles.length} active={roleActive && editId === id} activity={activities.find(item => item.roleId === id)} activityLoading={!activityError && (!activityReady || activityRefreshing)} voiceServiceVersion={voiceServiceVersion} voiceServiceEpochs={voiceServiceEpochs} imageServiceVersion={imageServiceVersion} imageServiceEpochs={imageServiceEpochs} section={roleSection} draft={drafts[id]} setDraft={draft => setDrafts(previous => ({ ...previous, [id]: draft }))} resources={resources} removedResources={removedResources} resourceError={resourceError} onEditorState={updateEditorState} onOpenSettings={openSettings} onPreviewOutfit={outfit => setStagePreview({ roleId: id, assetId: wardrobeCover(outfit)?.assetId ?? null })} onPreviewAsset={assetId => setStagePreview({ roleId: id, assetId })} onClearPreview={() => setStagePreview(previous => previous?.roleId === id ? null : previous)} onChangeSection={changeSection} onDeleted={async (roleId, keepHistory, filesRemoved) => { const removedIndex = roles.findIndex(item => item.roleId === roleId); const nextRole = roles[removedIndex + 1] ?? roles[removedIndex - 1]; if (nextRole) setEditId(nextRole.roleId); onRoleDeleted(roleId); setStagePreview(previous => previous?.roleId === roleId ? null : previous); const message = keepHistory ? '角色已移除，记忆与对话数据保留在本机目录。' : filesRemoved ? '角色及其本机数据已删除。' : '角色已移除，部分文件尚待清理，后端将继续处理。'; writeController.current?.reportResult(message, !keepHistory && !filesRemoved ? 'warning' : 'success'); await onRefresh(); setDrafts(previous => { const next = { ...previous }; delete next[roleId]; return next; }); setRefreshVersion(v => v + 1); focusSectionHeadingSoon(); }} onRefresh={async () => { await onRefresh(); setRefreshVersion(v => v + 1); }} />)}
           {roleActive && !roleListError && !editId && <p>还没有角色，可以从下方新建一位。</p>}
-          {visitedResources.map(id => {
-            const resource = resources.find(item => item.resourceId === id);
+          {settingsActive && catalogKind && workbenchState.mode === 'list' && <ServiceCatalogList
+            kind={catalogKind}
+            heading={settingsSection === 'model' ? '模型服务' : settingsSection === 'mcp' ? 'MCP' : '技能'}
+            entries={indexEntries}
+            search={getListSnapshot(workbenchState, catalogKind).search}
+            onSearchChange={next => setWorkbenchState(prev => updateListSearch(prev, catalogKind, next))}
+            loading={catalogLoading}
+            error={catalogError}
+            onRetry={() => {
+              setCatalogReady(previous => ({ ...previous, [catalogSource]: false }));
+              setRefreshVersion(v => v + 1);
+            }}
+            categoryTabs={settingsSection === 'model' ? <div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '对话与通用'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div> : undefined}
+            missingNotice={workbenchState.missingNotice?.kind === catalogKind ? workbenchState.missingNotice.message : undefined}
+            onDismissMissing={() => setWorkbenchState(prev => ({ ...prev, missingNotice: null }))}
+            inlineToggleBusyId={inlineToggleBusyId}
+            toggleDisabled={Boolean(writeController.current?.busy || writeController.current?.resuming)}
+            onSelect={id => afterSheetClose(() => {
+              setWorkbenchState(prev => openServiceDetail(prev, catalogKind, id, contentRef.current?.scrollTop ?? 0));
+            })}
+            onToggleEnabled={(id, nextEnabled) => void handleInlineToggle(id, nextEnabled)}
+            onAdd={addCatalogItem}
+          />}
+          {settingsActive && catalogKind && workbenchState.mode === 'detail' && selectedResource && <ServiceDetailBar
+            kind={catalogKind}
+            entries={indexEntries}
+            selectedId={selectedResource}
+            onBack={() => afterSheetClose(() => {
+              setPendingPrice('');
+              setWorkbenchState(prev => returnToList(prev, catalogKind));
+            })}
+            onSwitch={id => afterSheetClose(() => {
+              setPendingPrice('');
+              setWorkbenchState(prev => switchServiceInDetail(prev, catalogKind, id));
+            })}
+          />}
+          {settingsActive && catalogKind && workbenchState.mode === 'detail' && !catalogError && selectedResource && (() => {
+            if (catalogKind === 'voice') {
+              const service = voiceServices.find(item => item.serviceId === selectedResource);
+              if (!service) return null;
+              return <VoiceServiceDetail key={selectedResource} service={service} activities={activities} roles={roles}
+                tested={catalogTests[selectedResource]} onTested={tested => rememberTest(selectedResource, tested)}
+                onUpdated={(changedId, updated) => { if (updated) setVoiceServices(previous => previous.map(item => item.serviceId === updated.serviceId ? updated : item)); bumpVoiceServiceEpoch(changedId); setVoiceServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}
+                onRemoved={removedId => { removeCatalogItem(removedId); bumpVoiceServiceEpoch(removedId); setVoiceServices(previous => previous.filter(item => item.serviceId !== removedId)); setVoiceServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>;
+            }
+            if (catalogKind === 'image') {
+              const service = imageServices.find(item => item.serviceId === selectedResource);
+              if (!service) return null;
+              return <ImageServiceDetail key={selectedResource} service={service} activities={activities} roles={roles}
+                tested={catalogTests[selectedResource]} onTested={tested => rememberTest(selectedResource, tested)}
+                onUpdated={(changedId, updated) => { if (updated) setImageServices(previous => previous.map(item => item.serviceId === updated.serviceId ? updated : item)); bumpImageServiceEpoch(changedId); setImageServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}
+                onRemoved={removedId => { removeCatalogItem(removedId); bumpImageServiceEpoch(removedId); setImageServices(previous => previous.filter(item => item.serviceId !== removedId)); setImageServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>;
+            }
+            const resource = resources.find(item => item.resourceId === selectedResource && item.kind === catalogKind);
             if (!resource) return null;
-            const visible = settingsActive && !catalogError && id === selectedResource && resource.kind === catalogKind;
-            return <ResourceDetail key={id} resource={resource}
+            return <ResourceDetail key={resource.resourceId} resource={resource}
               onOpenBrowserSettings={() => changeSection('local', () => setLocalAnchor('browser'))}
-              showPrice={visible && pendingPrice === id} onPriceOpened={() => setPendingPrice('')} roles={roles} activities={activities} active={visible} canWrite={true} testedOverride={catalogTests[id]} onTested={tested => rememberTest(id, tested)}
+              showPrice={pendingPrice === resource.resourceId} onPriceOpened={() => setPendingPrice('')} roles={roles} activities={activities} active canWrite={true} testedOverride={catalogTests[resource.resourceId]} onTested={tested => rememberTest(resource.resourceId, tested)}
               onRemoved={resourceId => { removeCatalogItem(resourceId); setResources(previous => previous.filter(item => item.resourceId !== resourceId)); setRemovedResources(previous => previous.includes(resourceId) ? previous : [...previous, resourceId]); }}
               onUpdated={item => { if (item) setResources(previous => previous.map(existing => existing.resourceId === item.resourceId ? item : existing)); setRefreshVersion(v => v + 1); }}/>;
-          })}
+          })()}
           {(['mcp', 'skill'] as const).map(kind => <ExtensionCreate key={kind} kind={kind} dropped={droppedSkill.current} active={settingsActive && settingsSection === kind && newExtension === kind} trigger={addTrigger.current}
             onCancel={() => setNewExtension(null)}
             onCreated={(added: Resource[]) => { const resource = added[0]!; setResources(previous => [...previous, ...added]); setRefreshVersion(v => v + 1); if (viewRef.current.settingsActive && viewRef.current.settingsSection === kind && viewRef.current.newExtension === kind) { selectAfterChange(resource.resourceId, true); setNewExtension(null); } }}/>)}
-          {settingsActive && catalogKind && (catalogLoading || catalogError || !indexEntries.length) && <ServiceIndexState kind={catalogKind} loading={catalogLoading} error={catalogError} onRetry={() => {
-            setCatalogReady(previous => ({ ...previous, [catalogSource]: false }));
-            setRefreshVersion(v => v + 1);
-          }}/>}
-          {settingsActive && catalogKind === 'voice' && !catalogError && voiceServices.some(item => item.serviceId === selectedResource) && <VoiceServiceDetail key={selectedResource} service={voiceServices.find(item => item.serviceId === selectedResource)} activities={activities} roles={roles}
-            tested={catalogTests[selectedResource]} onTested={tested => rememberTest(selectedResource, tested)}
-            onUpdated={(changedId, updated) => { if (updated) setVoiceServices(previous => previous.map(item => item.serviceId === updated.serviceId ? updated : item)); bumpVoiceServiceEpoch(changedId); setVoiceServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}
-            onRemoved={removedId => { removeCatalogItem(removedId); bumpVoiceServiceEpoch(removedId); setVoiceServices(previous => previous.filter(item => item.serviceId !== removedId)); setVoiceServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>}
-          {settingsActive && catalogKind === 'image' && !catalogError && imageServices.some(item => item.serviceId === selectedResource) && <ImageServiceDetail key={selectedResource} service={imageServices.find(item => item.serviceId === selectedResource)} activities={activities} roles={roles}
-            tested={catalogTests[selectedResource]} onTested={tested => rememberTest(selectedResource, tested)}
-            onUpdated={(changedId, updated) => { if (updated) setImageServices(previous => previous.map(item => item.serviceId === updated.serviceId ? updated : item)); bumpImageServiceEpoch(changedId); setImageServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}
-            onRemoved={removedId => { removeCatalogItem(removedId); bumpImageServiceEpoch(removedId); setImageServices(previous => previous.filter(item => item.serviceId !== removedId)); setImageServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>}
           {settingsActive && catalogKind === 'voice' && newVoiceService && <VoiceServiceCreate trigger={addTrigger.current} onCancel={() => { setNewVoiceService(false); restoreServiceSource(true); }} onCreated={(service, tested) => { if (tested !== undefined) rememberTest(service.serviceId, tested); bumpVoiceServiceEpoch(service.serviceId); setVoiceServices(previous => [...previous.filter(item => item.serviceId !== service.serviceId), service]); if (!restoreServiceSource(true, undefined, service.serviceId)) selectAfterChange(service.serviceId, true); setNewVoiceService(false); setVoiceServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>}
           {settingsActive && catalogKind === 'image' && newImageService && <ImageServiceCreate trigger={addTrigger.current} onCancel={() => { setNewImageService(false); restoreServiceSource(true); }} onCreated={(service, tested) => { if (tested !== undefined) rememberTest(service.serviceId, tested); bumpImageServiceEpoch(service.serviceId); setImageServices(previous => [...previous.filter(item => item.serviceId !== service.serviceId), service]); if (!restoreServiceSource(true, undefined, service.serviceId)) selectAfterChange(service.serviceId, true); setNewImageService(false); setImageServiceVersion(v => v + 1); setRefreshVersion(v => v + 1); }}/>}
           <NewModelSheet active={newModelVisible} title={newServiceRole ? '为' + newServiceRole + '添加模型服务' : source === 'embedding' ? '添加记忆搜索服务' : source === 'engineering' ? '添加工程模型服务' : '添加模型服务'} trigger={addTrigger.current}
@@ -873,7 +1128,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
             <TokenUsageSection active={settingsSection === 'usage'} onShowPrice={id => changeSection('model', () => {
               setReturnUsage(true);
               setModelKind('model');
-              setRequestedService(id);
+              setWorkbenchState(prev => applyWorkspaceNavigationIntent(prev, { key: ++navIntentSeq.current, kind: 'model', resourceId: id }));
               setPendingPrice(id);
             })}/>
           </div>}
@@ -883,7 +1138,25 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
               serviceSource.current = { source: 'engineering', direct: true };
               setModelKind('model'); setNewModel(true);
             })}/>}
-          {settingsActive && settingsSection === 'local' && <div className="config-prose config-local-page"><header className="config-sec-head"><h2 tabIndex={-1}>本机</h2></header>
+          {settingsActive && settingsSection === 'local' && <div className="config-prose config-local-page" ref={localPageRef}><header className="config-sec-head"><h2 tabIndex={-1}>本机</h2></header>
+            <nav className="config-local-nav" ref={localNavRef} aria-label="本机设置分类">
+              {LOCAL_ANCHORS.map(({ id, label, shortLabel }) => {
+                const dirty = (id === 'network' && Boolean(proxyDraft)) || (id === 'memory-embedding' && Boolean(embeddingDraft));
+                return <ControlButton
+                  key={id}
+                  className="config-local-anchor"
+                  data-local-anchor={id}
+                  data-selected={localAnchor === id}
+                  aria-current={localAnchor === id ? 'true' : undefined}
+                  aria-label={`${label}${dirty ? '，有未保存的改动' : ''}`}
+                  onClick={() => goLocal(id, { smooth: true })}
+                >
+                  <span className="config-local-label-full">{label}</span>
+                  <span className="config-local-label-short" aria-hidden="true">{shortLabel}</span>
+                  {dirty && <i className="config-local-dirty-dot" aria-hidden="true"/>}
+                </ControlButton>;
+              })}
+            </nav>
             <div className="config-grp" id="config-local-appearance"><div className="config-grp-label"><b>外观与动效</b><small>立即生效</small></div><div className="config-grp-fields"><Field label="动效偏好"><Select value={motion.preference} onChange={event => motion.select(event.target.value as MotionPreference)}><option value="system">跟随系统</option><option value="reduced">减少动效</option><option value="full">完整动效</option></Select></Field></div></div>
             <div className="config-grp" id="config-local-notifications">
               <div className="config-grp-label"><b>来信通知</b><small>立即生效</small></div>

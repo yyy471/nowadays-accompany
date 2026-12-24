@@ -16,7 +16,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid var(--nd-semantic-color-line-decorative);
 }
 .role-entry-header .role-entry-brand { cursor: default; margin-inline-end:auto; }
 .role-entry-stage {

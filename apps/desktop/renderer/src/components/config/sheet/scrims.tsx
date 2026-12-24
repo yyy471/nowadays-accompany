@@ -42,7 +42,7 @@ export function SheetScrims({ idPrefix, enabled = true }: { idPrefix?: string; e
     if (!owned || !book || closing) return;
     const dismissAt = (event: PointerEvent) => {
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest('.config-sheet,.config-scrim,.config-tabs button,.config-index-item,.config-index-new,.config-kind-tabs button,.config-return-link')) return;
+      if (event.target.closest('.config-sheet,.config-scrim,.config-tabs button,.config-service-list-row,.config-catalog-add,.config-kind-tabs button,.config-detail-back,.config-detail-switcher,.config-return-link')) return;
       event.preventDefault();
       requestClose();
     };

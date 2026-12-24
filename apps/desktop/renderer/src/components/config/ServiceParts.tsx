@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api';
-import { Button, ControlButton, fileDropProps, Icon, type IconName, StatusDot, Switch, type DotStatus } from '../../ui';
+import { Button, ControlButton, fileDropProps, Icon, type IconName, SearchInput, StatusDot, Switch, type DotStatus } from '../../ui';
 import type { ProbeNotice } from '../model/model-picker';
 import { SheetHost } from './MediaSheet';
 import { ProbeFeedback, type ProbeFeedbackNotice } from './ProbeFeedback';
@@ -10,6 +10,7 @@ import { useWrite } from './write-runner';
 import { ARIA, T8, T13, T16, T17, T29, T31, T32, T35, T35_RETRY, T36 } from './config-texts';
 import { FORM_INVALID_HINT } from './MediaSheet';
 import { OfficialSkillGuide } from './OfficialSkillGuide';
+import { ALL_SERVICES_LABEL, filterServiceEntries } from './settings-workbench-nav';
 
 export type ServiceKind = 'model' | 'voice' | 'image' | 'mcp' | 'skill';
 export const SERVICE_NAMES: Record<ServiceKind, string> = { model: '模型服务', voice: '语音服务', image: '生图服务', mcp: 'MCP', skill: '技能' };
@@ -20,7 +21,6 @@ const serviceIntro: Record<ServiceKind, [IconName, string]> = {
   mcp: ['package', '添加工具服务后，可在各角色配置中按需开启。'],
   skill: ['notebook', '选择或拖入 SKILL.md 或技能文件夹，再在角色配置中开启。'],
 };
-const SERVICE_ROW_COUNTS: Record<ServiceKind, number> = { model: 5, voice: 4, image: 5, mcp: 4, skill: 3 };
 export const serviceAction = (verb: string, kind: ServiceKind) => `${verb}${kind === 'mcp' ? ' ' : ''}${SERVICE_NAMES[kind]}`;
 
 export function serviceHost(address: string): string {
@@ -38,47 +38,225 @@ export interface ServiceIndexEntry {
   id: string;
   name: string;
   subtitle: string;
+  searchText?: string;
+  enabled: boolean;
   status: [DotStatus, string];
 }
 
-export function ServiceIndex({ kind, entries, selected, loading, onSelect, onAdd }: {
+export function ServiceCatalogList({
+  kind,
+  heading,
+  entries,
+  search,
+  onSearchChange,
+  loading,
+  error,
+  onRetry,
+  categoryTabs,
+  missingNotice,
+  onDismissMissing,
+  inlineToggleBusyId,
+  toggleDisabled,
+  onSelect,
+  onToggleEnabled,
+  onAdd,
+}: {
   kind: ServiceKind;
+  heading: string;
   entries: ServiceIndexEntry[];
-  selected: string;
+  search: string;
+  onSearchChange: (next: string) => void;
   loading: boolean;
+  error: string;
+  onRetry: () => void;
+  categoryTabs?: ReactNode;
+  missingNotice?: string;
+  onDismissMissing?: () => void;
+  inlineToggleBusyId?: string | null;
+  toggleDisabled?: boolean;
   onSelect: (id: string) => void;
+  onToggleEnabled: (id: string, nextEnabled: boolean) => void;
   onAdd: (anchor: HTMLElement, dropped?: File[]) => void;
 }) {
-  return <div className="config-index-list" aria-busy={loading || undefined}>
-    {loading ? Array.from({ length: 3 }, (_, index) => <div key={index} className="config-index-item config-skel" aria-hidden="true"><i/><i className="short"/></div>) : <>
-      {entries.map((entry, index) => <ControlButton className="config-index-item" key={entry.id} data-resource-id={entry.id} data-selected={entry.id === selected} aria-current={entry.id === selected ? 'true' : undefined} onClick={() => onSelect(entry.id)}>
-        <small>{String(index + 1).padStart(2, '0')}</small>
-        <strong title={entry.name}>{entry.name}</strong>
-        <StatusDot status={entry.status[0]} label={entry.status[1]} bare/>
-        <span className="config-index-sub" title={entry.subtitle}>{entry.subtitle}</span>
-      </ControlButton>)}
-      {kind === 'skill' && <OfficialSkillGuide/>}
-      <Button className="config-index-new" variant={entries.length ? 'default' : 'primary'} icon="plus" size="sm" {...(kind === 'skill' && fileDropProps((files, target) => onAdd(target, files)))}
-        title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined} onClick={event => onAdd(event.currentTarget)}>{serviceAction('添加', kind)}</Button>
+  const filteredEntries = useMemo(() => filterServiceEntries(entries, search), [entries, search]);
+  const showToolbarAdd = !loading && !error && entries.length > 0;
+  const skillDrop = kind === 'skill' ? fileDropProps((files, target) => onAdd(target, files)) : {};
+  return <div className="config-prose config-catalog-page" {...(kind === 'skill' ? skillDrop : {})}>
+    <header className="config-sec-head config-catalog-head">
+      <div className="config-catalog-title">
+        <h2 tabIndex={-1}>{heading}</h2>
+        {!loading && !error && <span className="config-catalog-count">{entries.length} 项</span>}
+      </div>
+      <div className="config-catalog-head-actions">
+        {kind === 'skill' && <OfficialSkillGuide/>}
+        {showToolbarAdd && <Button className="config-catalog-add" variant="primary" icon="plus" size="sm"
+          title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined}
+          onClick={event => onAdd(event.currentTarget)}>{serviceAction('添加', kind)}</Button>}
+      </div>
+    </header>
+    {categoryTabs}
+    {missingNotice && <div className="config-catalog-notice" role="alert">
+      <StatusDot status="dirty" label={missingNotice}/>
+      {onDismissMissing && <Button size="sm" variant="ghost" onClick={onDismissMissing}>知道了</Button>}
+    </div>}
+    {loading ? <div className="config-service-list" aria-busy="true">
+      {Array.from({ length: 4 }, (_, index) => <div key={index} className="config-service-list-row config-skel" aria-hidden="true"><i/><i className="short"/></div>)}
+    </div> : error ? <div className="config-catalog-empty" role="alert">
+      <StatusDot status="error" label={T35(SERVICE_NAMES[kind], error)}/>
+      <Button size="sm" onClick={onRetry}>{T35_RETRY}</Button>
+    </div> : entries.length === 0 ? <div className="config-catalog-empty config-catalog-start">
+      <div className="config-catalog-mark" aria-hidden="true"><Icon name={serviceIntro[kind][0]} size={32}/></div>
+      <p>{T36.kind(SERVICE_NAMES[kind])}</p>
+      <small>{serviceIntro[kind][1]}</small>
+      <Button className="config-catalog-add" variant="primary" finish="framed" icon="plus" size="sm"
+        title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined}
+        onClick={event => onAdd(event.currentTarget)}>{serviceAction('添加', kind)}</Button>
+    </div> : <>
+      <div className="config-catalog-filter">
+        <SearchInput
+          label={`搜索${SERVICE_NAMES[kind]}`}
+          placeholder="搜索名称、协议、地址或默认模型"
+          value={search}
+          onChange={event => onSearchChange(event.target.value)}
+          clear={{ label: '清除搜索', onClear: () => onSearchChange('') }}
+        />
+      </div>
+      {filteredEntries.length === 0 ? <div className="config-catalog-empty">
+        <p>没有匹配“{search.trim()}”的{SERVICE_NAMES[kind]}。</p>
+        <Button size="sm" variant="ghost" onClick={() => onSearchChange('')}>清除筛选</Button>
+      </div> : <div className="config-service-list" role="list" aria-label={`${SERVICE_NAMES[kind]}列表`}>
+        {filteredEntries.map(entry => {
+          const rowBusy = inlineToggleBusyId === entry.id;
+          return <div key={entry.id} role="listitem" className="config-service-list-row" data-resource-id={entry.id} data-disabled={!entry.enabled || undefined}>
+            <ControlButton className="config-service-row-main" onClick={() => onSelect(entry.id)}>
+              <span className="config-service-row-copy">
+                <strong title={entry.name}>{entry.name}</strong>
+                <span className="config-service-row-sub" title={entry.subtitle}>{entry.subtitle}</span>
+              </span>
+              <span className="config-service-row-meta">
+                <StatusDot status={entry.status[0]} label={entry.status[1]} bare faint={entry.status[0] === 'ok' || entry.status[0] === 'off'}/>
+                <Icon name="chev-right" size={16}/>
+              </span>
+            </ControlButton>
+            <div className="config-service-row-switch">
+              <Switch
+                checked={entry.enabled}
+                busy={rowBusy}
+                disabled={toggleDisabled || (Boolean(inlineToggleBusyId) && !rowBusy)}
+                label={ARIA.enableService(entry.name)}
+                offLabel="已停用"
+                hideValue
+                className="config-service-switch-control"
+                onCheckedChange={next => onToggleEnabled(entry.id, next)}
+              />
+            </div>
+          </div>;
+        })}
+      </div>}
     </>}
   </div>;
 }
 
-export function ServiceIndexState({ kind, loading, error, onRetry }: {
+export function ServiceDetailBar({
+  kind,
+  entries,
+  selectedId,
+  onBack,
+  onSwitch,
+}: {
   kind: ServiceKind;
-  loading: boolean;
-  error: string;
-  onRetry: () => void;
+  entries: ServiceIndexEntry[];
+  selectedId: string;
+  onBack: () => void;
+  onSwitch: (id: string) => void;
 }) {
-  return <div className="config-prose">
-    <header className="config-sec-head" aria-busy={loading || undefined}><h2 tabIndex={-1}>{SERVICE_NAMES[kind]}</h2></header>
-    {loading ? <div aria-busy="true">{Array.from({ length: SERVICE_ROW_COUNTS[kind] }, (_, index) => <div key={index} className="config-sum config-skel" aria-hidden="true"><i/><span><i/><i className="short"/></span></div>)}</div>
-      : error ? <div className="config-catalog-empty" role="alert"><StatusDot status="error" label={T35(SERVICE_NAMES[kind], error)}/><Button size="sm" onClick={onRetry}>{T35_RETRY}</Button></div>
-      : <div className="config-catalog-empty config-catalog-start">
-          <div className="config-catalog-mark" aria-hidden="true"><Icon name={serviceIntro[kind][0]} size={32}/></div>
-          <p>{T36.kind(SERVICE_NAMES[kind])}</p>
-          <small>{serviceIntro[kind][1]}</small>
-        </div>}
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const filtered = useMemo(() => filterServiceEntries(entries, query), [entries, query]);
+  const current = entries.find(entry => entry.id === selectedId);
+
+  useEffect(() => {
+    if (!open) { setQuery(''); return; }
+    requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  return <div className="config-detail-bar">
+    <ControlButton className="config-detail-back" onClick={onBack}>
+      <Icon name="chev-left" size={14}/>
+      <span>{ALL_SERVICES_LABEL[kind]}</span>
+    </ControlButton>
+    {entries.length > 1 && <div className="config-detail-switcher" ref={rootRef}>
+      <ControlButton
+        ref={triggerRef}
+        className="config-detail-switch-trigger"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => setOpen(previous => !previous)}
+      >
+        <span>切换服务</span>
+        <Icon name="chev-down" size={14}/>
+      </ControlButton>
+      {open && <div className="config-detail-switch-menu" role="dialog" aria-label={`切换${SERVICE_NAMES[kind]}`}>
+        <SearchInput
+          ref={searchRef}
+          label="筛选服务"
+          placeholder="搜索名称或地址"
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+          clear={{ label: '清除搜索', onClear: () => setQuery('') }}
+        />
+        <div className="config-detail-switch-options" id={listId}
+          onKeyDown={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+            const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.config-detail-switch-option')];
+            if (!buttons.length) return;
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+              : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+            event.preventDefault();
+            buttons[next]?.focus({ preventScroll: true });
+          }}>
+          {filtered.length === 0 ? <p className="config-detail-switch-empty">无匹配服务</p>
+            : filtered.map(entry => <ControlButton
+              key={entry.id}
+              aria-current={entry.id === current?.id ? 'true' : undefined}
+              data-resource-id={entry.id}
+              className="config-detail-switch-option"
+              onClick={() => {
+                setOpen(false);
+                if (entry.id !== selectedId) onSwitch(entry.id);
+              }}
+            >
+              <span className="config-detail-switch-copy">
+                <strong title={entry.name}>{entry.name}</strong>
+                <small title={entry.subtitle}>{entry.subtitle}</small>
+              </span>
+              <StatusDot status={entry.status[0]} label={entry.status[1]} bare/>
+            </ControlButton>)}
+        </div>
+      </div>}
+    </div>}
   </div>;
 }
 

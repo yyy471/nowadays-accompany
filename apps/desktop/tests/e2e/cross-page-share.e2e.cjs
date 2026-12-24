@@ -193,11 +193,11 @@ check(async ({cmd, ev, until, errors, electronLog}) => {
   await key('Escape', 27);
   await until(() => ev("document.activeElement.matches('.ui-menu-trigger') && !document.querySelector('.ui-menu-panel')"), '关闭菜单归还焦点');
   await key('ArrowUp', 38);
-  await until(() => ev("document.activeElement===document.querySelector('.ui-menu-item:last-child')"), '向上进入末项');
+  await until(() => ev("document.activeElement===document.querySelector('.ui-menu-entry:last-child .ui-menu-item')"), '向上进入末项');
   await key('ArrowDown', 40);
-  assert.equal(await ev("document.activeElement===document.querySelector('.ui-menu-item:first-child')"), true);
+  assert.equal(await ev("document.activeElement===document.querySelector('.ui-menu-entry:first-child .ui-menu-item')"), true);
   await key('End', 35);
-  assert.equal(await ev("document.activeElement===document.querySelector('.ui-menu-item:last-child')"), true);
+  assert.equal(await ev("document.activeElement===document.querySelector('.ui-menu-entry:last-child .ui-menu-item')"), true);
   await key('Escape', 27);
   await click("[...document.querySelectorAll('.extension-overlays button')].find(b=>b.textContent.includes('关闭提示'))");
   engineeringStream.write('event: snapshot\ndata: []\n\n');

@@ -309,8 +309,8 @@ async function run() {
   // === #5：读取 /models 404 时给出手填指引，保存草稿后保留已测通状态 ===
   await openMenuPage('设置');
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'page-settings-model');
-  await until(() => ev("!!document.querySelector('.config-index button.config-index-new')"), 'new-model-btn');
-  await ev("document.querySelector('.config-index button.config-index-new').click()");
+  await until(() => ev("!!document.querySelector('.config-catalog-add')"), 'new-model-btn');
+  await ev("document.querySelector('.config-catalog-add').click()");
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='添加模型服务'"), 'new-model-form');
   await setInput("document.querySelector('.config-sheet input[aria-label=模型服务名称]')", '兼容直连服务');
   await setInput("document.querySelector('.config-sheet .config-connection input')", fakeAi.baseUrl);

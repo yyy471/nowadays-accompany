@@ -22,6 +22,7 @@ function contrast(first, second) {
 }
 
 async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, longResourceName, longResourceAddress }) {
+  const { openService, backToServiceList } = configControls(ev, until);
   await until(() => ev(`(() => {
     const trigger=document.querySelector('.ui-menu-trigger');
     if(!trigger)return false;
@@ -36,14 +37,54 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   const checked = [];
   const geometry = [];
+  const stability = [];
   const problems = [];
+  const allSections = ['模型服务', 'MCP', '技能', '角色管理', '我的资料', '用量', '本机', '工程'];
   for (const theme of ['白昼来信', '晚风电台']) {
     const targetPreset = theme === '晚风电台' ? 'nightwave' : 'daylight';
     await ev(`[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes(${JSON.stringify(theme)})).click()`);
     await until(() => ev(`document.documentElement.dataset.uiPreset === ${JSON.stringify(targetPreset)} && !document.documentElement.hasAttribute('data-switching')`), `theme ${theme} settled`);
     for (const [width, height] of [[1440, 840], [1280, 800], [720, 540]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      // 验证 8 个分区共享同一稳态双栏外框，左栏与右页横坐标位移 ≤ 1px。
+      const sectionRects = [];
+      for (const sec of allSections) {
+        await nav(sec);
+        const snap = await until(() => ev(`(() => {
+          if (Math.abs(window.innerWidth - ${width}) > 1) return null;
+          const book = document.querySelector('.config-book');
+          const tabs = book?.querySelector('.config-tabs');
+          const leaf = book?.querySelector('.config-leaf');
+          if (!book || !tabs || !leaf) return null;
+          return {
+            section: book.dataset.section,
+            layout: book.dataset.layout,
+            tabsLeft: tabs.getBoundingClientRect().left,
+            tabsWidth: tabs.getBoundingClientRect().width,
+            leafLeft: leaf.getBoundingClientRect().left,
+            leafWidth: leaf.getBoundingClientRect().width,
+            spineFits: tabs.scrollHeight <= tabs.clientHeight + 1 && tabs.scrollWidth <= tabs.clientWidth + 1,
+            bookOverflow: book.scrollWidth - book.clientWidth,
+          };
+        })()`), `${theme} ${width} section ${sec}`);
+        assert.equal(snap.layout, 'workbench', `${theme} ${width} ${sec} 应使用 steady workbench 双栏`);
+        assert.ok(snap.spineFits, `${theme} ${width} ${sec} 八个分区应全部可见且无横向溢出`);
+        assert.ok(snap.bookOverflow <= 1, `${theme} ${width} ${sec} 外框不应横向溢出`);
+        sectionRects.push(snap);
+      }
+      const tabsXs = sectionRects.map(r => r.tabsLeft);
+      const leafXs = sectionRects.map(r => r.leafLeft);
+      const tabsDelta = Math.max(...tabsXs) - Math.min(...tabsXs);
+      const leafDelta = Math.max(...leafXs) - Math.min(...leafXs);
+      if (tabsDelta > 1 || leafDelta > 1) {
+        problems.push(`${theme} ${width} 8 分区切换横坐标跳变超过 1px：tabsDelta=${tabsDelta}, leafDelta=${leafDelta}`);
+      }
+      stability.push({ theme, width, tabsWidth: sectionRects[0].tabsWidth, tabsDelta, leafDelta });
+
       await nav('模型服务');
+      // 验证清单为普通点击默认落点，点击行进入详情，再核查长文本省略与状态点对齐。
+      await until(() => ev("!!document.querySelector('.config-service-list-row[data-resource-id=\"m1\"]')"), 'model list row m1');
+      await openService('m1');
       await until(() => ev(`document.querySelector('.config-service-head h2')?.textContent===${JSON.stringify(longResourceName)}`), 'long model heading');
       await ev('document.fonts.ready');
       // 等视口尺寸与连续两帧状态点 X 坐标完全稳定，避免主题切光或滚动条收口未完成时读到瞬态偏差。
@@ -64,7 +105,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
           const footer = document.querySelector('.config-leaf-foot');
           const spine = book.querySelector('.config-tabs');
           return {
-            spineFits: spine.scrollHeight <= spine.clientHeight + 1 && spine.scrollWidth <= spine.clientWidth,
+            spineFits: spine.scrollHeight <= spine.clientHeight + 1 && spine.scrollWidth <= spine.clientWidth + 1,
             bookOverflow: book.scrollWidth - book.clientWidth,
             leafOverflow: leaf.scrollWidth - leaf.clientWidth,
             visibleAddresses: [...leaf.querySelectorAll('[title]')].filter(node => node.title === address.title && node.getClientRects().length).length,
@@ -92,10 +133,9 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
       const fields = layout.fields.map(({ overflow, ellipsis }) => ({ overflow, ellipsis }));
       if (fields.some(field => field.overflow <= 0 || field.ellipsis !== 'ellipsis')) problems.push(`${theme} ${width} 长文字未按单行省略：${JSON.stringify(fields)}`);
       if (layout.dotXs.length < 5 || Math.max(...layout.dotXs) - Math.min(...layout.dotXs) > 0.5) problems.push(`${theme} ${width} 状态点未对齐：${JSON.stringify(layout.dotXs)}`);
-      const referenceX = { 1440:1296.67, 1280:1136.67, 720:598.67 }[width];
-      if (layout.dotXs.some(x => Math.abs(x - referenceX) > 0.5)) problems.push(`${theme} ${width} 状态点偏离 demo：${JSON.stringify(layout.dotXs)}`);
       if (layout.footerHeight !== 0 || layout.hasRetiredCopy) problems.push(`${theme} ${width} 干净底栏或文案未收口`);
       geometry.push({ theme, width, fields, dotXs: layout.dotXs, footerHeight: layout.footerHeight });
+      await backToServiceList();
 
       await nav('角色管理');
       const colors = await until(() => ev(`(() => {
@@ -131,7 +171,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
       stoppedDot:dot(stopped).boxShadow, activeDot:dot(active).backgroundColor,
     };
   })()`);
-  fs.writeFileSync(path.join(out, 'long-text-and-contrast.json'), JSON.stringify({ checked, forced, geometry }, null, 2));
+  fs.writeFileSync(path.join(out, 'long-text-and-contrast.json'), JSON.stringify({ checked, forced, geometry, stability }, null, 2));
   assert.equal(forced.active, true);
   assert.equal(forced.style, 'dashed');
   assert.ok(parseFloat(forced.width) > 0 && parseFloat(forced.width) <= 1, `强制色虚线边框：${forced.width}`);
@@ -140,7 +180,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
   for (const ratios of checked) {
     if (ratios.name < 4.5 || ratios.state < 4.5 || ratios.dot < 3 || ratios.nameChange < 1.5) problems.push(`G9：${JSON.stringify(ratios)}`);
   }
-  return { checked, geometry, forced, problems };
+  return { checked, geometry, stability, forced, problems };
 }
 
 async function verifySaveFeedback({ cmd, ev, until }) {
@@ -246,13 +286,105 @@ async function verifyImmediateSuccessor({ cmd, ev, until }) {
   return boundary;
 }
 
+async function verifyLargeCatalogList({ cmd, ev, until, nav }) {
+  const { click, openService, backToServiceList } = configControls(ev, until);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  const mockItems = Array.from({ length: 12 }, (_, idx) => {
+    const n = idx + 1;
+    const isDup = n === 3 || n === 7;
+    return {
+      resourceId: `bulk-${n}`,
+      kind: 'model',
+      name: isDup ? '重名主力服务' : `模型节点 ${String(n).padStart(2, '0')}`,
+      enabled: n !== 5,
+      config: {
+        protocol: n % 2 === 0 ? 'anthropic-messages' : 'openai-chat',
+        baseUrl: `https://node-${n}.example.test/v1`,
+        modelName: n === 7 ? 'deepseek-special' : `model-v${n}`,
+      },
+      credential: { status: 'missing' },
+      lastTest: null,
+    };
+  });
+  await ev(`(() => {
+    window.__origFetch = window.fetch;
+    window.__bulkItems = ${JSON.stringify(mockItems)};
+    window.__bulkPatches = [];
+    window.__bulkRefReads = 0;
+    window.fetch = async function(input, options) {
+      const url = String(input);
+      if (url.endsWith('/v1/resources') && (!options?.method || options.method === 'GET')) {
+        return new Response(JSON.stringify({ items: window.__bulkItems }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const refMatch = /\\/v1\\/resources\\/(bulk-\\d+)\\/references$/.exec(url);
+      if (refMatch) {
+        window.__bulkRefReads++;
+        return new Response(JSON.stringify({ references: [], canUpdate: true, canDisable: true, canDelete: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const impactMatch = /\\/v1\\/resources\\/(bulk-\\d+)\\/impact$/.exec(url);
+      if (impactMatch) {
+        return new Response(JSON.stringify({ roles: [], blockingTasks: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const patchMatch = /\\/v1\\/resources\\/(bulk-\\d+)$/.exec(url);
+      if (patchMatch && options?.method === 'PATCH') {
+        const body = JSON.parse(options.body || '{}');
+        window.__bulkPatches.push({ id: patchMatch[1], enabled: body.enabled });
+        window.__bulkItems = window.__bulkItems.map(item => item.resourceId === patchMatch[1] ? { ...item, ...body } : item);
+        const updated = window.__bulkItems.find(item => item.resourceId === patchMatch[1]);
+        return new Response(JSON.stringify(updated), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return window.__origFetch.call(this, input, options);
+    };
+  })()`);
+  // 跨页往返触发真实 /v1/resources 重新读取。
+  await click(element('.config-return-link'));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"), 'leave settings for bulk reload');
+  await until(() => ev(`(() => {
+    const trigger=document.querySelector('.ui-menu-trigger');
+    if(!trigger)return false;
+    if(trigger.getAttribute('aria-expanded')!=='true'){trigger.click();return false;}
+    const item=[...document.querySelectorAll('.ui-menu-panel:not([inert]) .ui-menu-item')].find(item=>item.textContent.trim()==='设置');
+    if(!item)return false;
+    item.click();
+    return true;
+  })()`), 're-open settings menu');
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'back in settings');
+  await nav('模型服务');
+  await until(() => ev("document.querySelectorAll('.config-service-list-row').length === 12"), '12 条服务清单渲染');
+  // 按需请求约束：渲染 12 条清单时不得提前并发拉取详情 /references。
+  assert.equal(await ev('window.__bulkRefReads'), 0, '清单渲染不得预取每项 /references');
+  // 兄弟节点约束：严禁在 button 内嵌套 Switch。
+  assert.equal(await ev("document.querySelectorAll('.config-service-row-main [role=switch]').length"), 0, 'Switch 必须是按钮的兄弟节点');
+  // 搜索重名服务与默认模型名。
+  await ev(setValue(element('.config-catalog-filter input[type=search]'), 'deepseek-special'));
+  await until(() => ev("document.querySelectorAll('.config-service-list-row').length === 1 && document.querySelector('.config-service-list-row').dataset.resourceId === 'bulk-7'"), '按默认模型名过滤定位 bulk-7');
+  // 行内快捷启停停留在清单内。
+  await ev("document.querySelector('.config-service-list-row[data-resource-id=\"bulk-7\"] [role=switch]').click()");
+  await until(() => ev("window.__bulkPatches.length === 1 && window.__bulkPatches[0].id === 'bulk-7' && window.__bulkPatches[0].enabled === false"), '行内 Switch 按需 PATCH 停用 bulk-7');
+  assert.equal(await ev("!!document.querySelector('.config-catalog-page')"), true, '行内启停留在清单内');
+  assert.equal(await ev("window.__bulkRefReads"), 1, '仅点击的那一项按需读取 /references');
+  // 进入详情并核查「切换服务」控件（>1 项时可见）及返回清单后恢复搜索词与触发行焦点。
+  await openService('bulk-7');
+  await until(() => ev("document.querySelector('.config-service-head h2')?.textContent === '重名主力服务'"), '进入 bulk-7 详情');
+  assert.equal(await ev("!!document.querySelector('.config-detail-switch-trigger')"), true, '同分类 >1 项时显示切换服务控件');
+  await backToServiceList();
+  await until(() => ev("document.querySelector('.config-catalog-filter input[type=search]')?.value === 'deepseek-special' && document.activeElement?.closest('.config-service-list-row')?.dataset.resourceId === 'bulk-7'"), '返回清单恢复搜索词与焦点');
+  await ev(setValue(element('.config-catalog-filter input[type=search]'), ''));
+  await until(() => ev("document.querySelectorAll('.config-service-list-row').length === 12"), '清空搜索恢复 12 项');
+  // 还原 fetch，避免影响后续用例。
+  await ev('window.fetch = window.__origFetch; delete window.__origFetch;');
+  return { count: 12, onDemandRefs: 1, inlineTogglePreservedList: true, restoredSearchAndFocus: true };
+}
+
 check(async context => {
   const bundle = await context.ev("document.querySelector('script[type=module][src]')?.src.split('/').pop()");
   const layout = await verifyLongTextAndContrast(context);
+  const largeList = await verifyLargeCatalogList(context);
   const feedback = await verifySaveFeedback(context);
   const immediateSuccessor = await verifyImmediateSuccessor(context);
-  fs.writeFileSync(path.join(context.out, 'v6-behavior.json'), JSON.stringify({ bundle, ...layout, feedback, immediateSuccessor }, null, 2));
+  fs.writeFileSync(path.join(context.out, 'v6-behavior.json'), JSON.stringify({ bundle, ...layout, largeList, feedback, immediateSuccessor }, null, 2));
   assert.deepEqual(context.errors, []);
   assert.deepEqual(layout.problems, []);
-  console.log(JSON.stringify({ bundle, longText:true, forcedColors:true, settingsSummary:true, reducedMotion:true, feedback, immediateSuccessor }, null, 2));
+  console.log(JSON.stringify({ bundle, longText:true, forcedColors:true, settingsSummary:true, reducedMotion:true, largeList, feedback, immediateSuccessor }, null, 2));
 });

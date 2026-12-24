@@ -79,7 +79,7 @@ async function run() {
       assert.equal(await ev("document.querySelector('.engineering-summary').textContent"), '后台工程 2 项');
       assert.equal(await ev("document.querySelector('.engineering-jobs').offsetHeight"), 0);
       const column = await ev("document.querySelector('.studio-floating-column').getBoundingClientRect().toJSON()");
-      assert.deepEqual([column.x, column.bottom, column.height].map(Math.round), [24,436,40]);
+      assert.deepEqual([column.x, column.bottom, column.height].map(Math.round), [24,466,40]);
       assert.ok(column.width <= 320);
       async function hit(selector) {
         // 切页和收窄窗口后，布局尺寸会先于鼠标命中区域更新。等中心点真实可点再发一次点击。

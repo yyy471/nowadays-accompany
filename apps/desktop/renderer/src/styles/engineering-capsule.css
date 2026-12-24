@@ -1,7 +1,7 @@
 .studio-floating-column {
   position: fixed;
   left: 24px;
-  bottom: 104px;
+  bottom: var(--studio-bottom-clearance);
   z-index: 60;
   width: min(320px, calc(50vw - 40px));
   max-height: 192px;
@@ -14,7 +14,7 @@
   z-index: calc(var(--nd-semantic-layer-sheet) + 1);
 }
 .studio-floating-column > * { min-height: 0; pointer-events: auto; }
-.studio-shell[data-dialogue-dock-hidden] .studio-floating-column { bottom: 24px; }
+.studio-shell[data-dialogue-dock-hidden] .studio-floating-column { bottom: var(--studio-bottom-clearance); }
 .engineering-capsule {
   display: flex;
   flex-direction: column;

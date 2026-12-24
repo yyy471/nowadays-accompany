@@ -79,6 +79,17 @@ const server = http.createServer((req, res) => {
     if (req.method === 'PUT') { let body = ''; req.on('data', chunk => body += chunk); return req.on('end', () => { bindings[bind[1]] = JSON.parse(body || '{}').bindings || []; return json({ items: bindings[bind[1]], revision: 'r2' }); }); }
     return json({ items: bindings[bind[1]] || [], revision: 'r1' });
   }
+  if (p === '/v1/usage/tokens') return json({
+    range: '7d', startDate: '2026-11-13', endDate: '2026-11-19', timeZone: 'Asia/Shanghai',
+    totals: { inputTokens: '0', cachedTokens: '0', cacheCreationTokens: '0', outputTokens: '0', totalTokens: '0', cacheHitRate: null, callCount: '0', reportedCallCount: '0', missingUsageCount: '0', failedCallCount: '0' },
+    daily: [], byCategory: [], byRole: [], byModel: [],
+    availableFilters: { roles: [], models: [] },
+  });
+  if (p === '/v1/engineering/settings') return json({
+    revision: 1, enabled: false, allowShell: false, mode: 'priority', members: [], readiness: 'disabled', executors: [],
+  });
+  if (p === '/v1/network/proxy-settings') return json({ settings: { mode: 'auto', proxyUrl: null, noProxy: '', systemProxyUrl: null, effective: { kind: 'direct', source: 'none', proxyUrl: null } } });
+  if (p === '/v1/memory/embedding-settings') return json({ settings: { enabled: false, resourceId: null, modelName: null, ready: false } });
   if (p.includes('/autonomy/budget')) return json({ localDate: '2026-11-19', usedPoints: 12, dailyLimit: 200, unlimited: false });
   if (p.endsWith('/activity')) return json({ activity: { state: p.startsWith('/v1/roles/b/') ? 'stopped' : 'active', initStatus: 'ready' } });
   if (p.endsWith('/state')) return json({ state: {}, stateVersion: 1, updatedAt: date });

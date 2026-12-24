@@ -58,7 +58,7 @@ function configControls(evaluate, until) {
   }
 
   async function tab(label) {
-    const matching = `[...document.querySelectorAll('.config-tabs button')].find(button=>button.querySelector('strong')?.textContent.trim()===${JSON.stringify(label)})`;
+    const matching = `[...document.querySelectorAll('.config-tabs button')].find(button=>button.querySelector('.config-tab-label-full, strong')?.textContent.trim()===${JSON.stringify(label)})`;
     let tryAgainAt = 0;
     await until(async () => {
       const result = await evaluate(`(()=>{
@@ -76,6 +76,29 @@ function configControls(evaluate, until) {
     }, `tab ${label}`);
   }
 
+  function serviceRow(idOrName) {
+    return `[...document.querySelectorAll('.config-service-list-row')].find(row=>row.dataset.resourceId===${JSON.stringify(idOrName)} || row.querySelector('strong')?.textContent.trim()===${JSON.stringify(idOrName)})`;
+  }
+
+  async function openService(idOrName) {
+    const target = `(${serviceRow(idOrName)})?.querySelector('.config-service-row-main')`;
+    await click(target);
+  }
+
+  async function backToServiceList() {
+    await click(element('.config-detail-back'));
+    await until(() => evaluate("!!document.querySelector('.config-catalog-page')"), '回到服务清单');
+  }
+
+  async function switchModelKind(label) {
+    await click(button(label, '.config-kind-tabs'));
+    await until(() => evaluate(`document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent.trim()===${JSON.stringify(label)}`), `切换到模型分类 ${label}`);
+  }
+
+  async function clickLocalAnchor(label) {
+    await click(`[...document.querySelectorAll('.config-local-anchor')].find(node=>node.textContent.includes(${JSON.stringify(label)}) || node.getAttribute('aria-label')?.includes(${JSON.stringify(label)}))`);
+  }
+
   async function openSheet(trigger, title) {
     const titleCheck = title ? `sheet.querySelector('h3')?.textContent.trim()===${JSON.stringify(title)}` : 'true';
     await until(() => evaluate(`(()=>{
@@ -91,7 +114,11 @@ function configControls(evaluate, until) {
     await openSheet(element(`${editor} [data-edit="${row}"] .config-sum-edit`));
   }
 
-  return { click, expandDisclosure, pickRole, tab, openRoleRow, openSheet };
+  return { click, expandDisclosure, pickRole, tab, serviceRow, openService, backToServiceList, switchModelKind, clickLocalAnchor, openRoleRow, openSheet };
 }
 
-module.exports = { button, configControls, editor, element, prepareConfigWindow, setValue, sheet, waitConfigIdle };
+const settingsAddButton = '.config-catalog-add';
+const settingsListRow = '.config-service-list-row';
+const settingsDetailBack = '.config-detail-back';
+
+module.exports = { button, configControls, editor, element, prepareConfigWindow, setValue, settingsAddButton, settingsDetailBack, settingsListRow, sheet, waitConfigIdle };

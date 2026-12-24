@@ -612,7 +612,7 @@ async function run() {
   const save = async (scope = actions) => click(`[...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(button=>/^(?:暂停并|重试)?保存(?:资料|并启用语音)?(?: *[0-9]+)?$/.test(button.textContent.trim()))`);
   const close = async () => { await click(field('.config-sheet-x')); await closed(); };
   const discard = () => click(button('放弃修改', sheet + ' .config-sheet-confirm'));
-  const select = id => click(element(`.config-index-item[data-resource-id="${id}"]`));
+  const select = id => click(`document.querySelector('.config-service-list-row[data-resource-id="${id}"] .config-service-row-main')`);
   const edit = () => openSheet(element(`${body} .config-service-edit`));
   const assertSingleProbe = async () => assert.equal(await ev("[...document.querySelectorAll('.config-sheet button')].filter(b => b.getClientRects().length && ['测试连接','探测服务'].includes(b.textContent.trim())).length"), 1, '每个可见表单只有一个连接测试入口');
   async function checkCompactProbe(groupName) {
@@ -620,8 +620,9 @@ async function run() {
     await assertSingleProbe();
     await close();
   }
-  const add = title => openSheet(element('.config-index .config-index-new'), title);
+  const add = title => openSheet(element('.config-catalog-add'), title);
   const kind = async text => {
+    if (await ev("!!document.querySelector('.config-detail-back')")) await click(element('.config-detail-back'));
     await click(button(text, '.config-kind-tabs'));
     await until(() => ev(`document.querySelector('.config-kind-tabs button[aria-pressed=true]')?.textContent===${JSON.stringify(text)}`));
   };
@@ -793,6 +794,7 @@ async function run() {
   await until(() => roleStates.a === 'stopped');
   await until(() => ev(`${poster('甲角色')}?.dataset.state==='stopped'`));
   await tab('模型服务');
+  await select('m1');
   await edit();
   assert.ok(!(await ev(`${element(sheet)}.innerText`)).includes('测试通过 ·'), '重开纸笺不保留旧测试点击日志');
   const name = 'input[aria-label="模型服务名称"]';
@@ -823,6 +825,7 @@ async function run() {
   await until(() => modelPatches.length === 2);
   assert.equal(Object.hasOwn(savedModelBody, 'secret'), false);
   await closed();
+  await click(element('.config-detail-back'));
   await add('添加模型服务');
   await setFields([['input[aria-label="模型服务名称"]', '新模型'], ['.config-connection input', 'http://127.0.0.1:9000'], ['input[type=password]', 'secret'], [modelName, 'gemini-2.5-flash']]);
   await click(sheetButton('添加'));
@@ -838,6 +841,7 @@ async function run() {
   bindings.a.push(secondRoleBinding);
   bindings.b.find(item => item.capability === 'mcp').enabled = true;
   await tab('MCP');
+  await select('x1');
   await heading('文件工具');
   await until(() => ev(`${button('删除 MCP…')}?.disabled`));
   assert.equal(await ev(`!!document.querySelector('.config-extension-target')`), false, 'MCP 详情不再平铺角色跳转区');
@@ -1006,8 +1010,9 @@ async function run() {
   await tab('用量');
   await tab('本机');
   await until(() => ev(`${policy}?.value === 'manual' && !${policy}.disabled && ${address}?.value === 'ftp://invalid'`), '重新进入本机保留未保存的策略和地址');
-  assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]').innerText.includes('网络代理')"), true);
-  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.innerText.includes('记忆搜索'))"), true);
+  assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]')?.getAttribute('aria-label')?.includes('网络代理')"), true);
+  assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]')?.innerText.trim()"), '代理', '窄窗使用单行短标签');
+  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.getAttribute('aria-label')?.includes('记忆搜索'))"), true);
   const proxyLayout = () => ev(`[${element(proxy)}.offsetHeight, (${button('保存', proxy)}).offsetTop]`);
   const beforeError = await proxyLayout();
   await click(button('保存', proxy));
@@ -1057,10 +1062,14 @@ async function run() {
   await click(sheetButton('添加'));
   await heading('临时方法');
   assert.equal(resources.find(item => item.resourceId === 'x3').config.sourcePath, path.join(temp, 'skill'));
+  await click(element('.config-detail-back'));
   await select('x4');
   await heading('摘录方法');
   assert.equal(await ev(`!!document.querySelector('.config-extension-target')`), false, '技能详情不再平铺角色跳转区');
-  assert.equal(await ev(`document.querySelector('.config-index-item[data-resource-id="x4"] .config-index-sub')?.textContent`), '本地技能 · other', '技能目录副标题仅体现资源属性');
+  await click(element('.config-detail-back'));
+  assert.equal(await ev(`document.querySelector('.config-service-list-row[data-resource-id="x4"] .config-service-row-sub')?.textContent`), '本地技能 · other', '技能清单副标题仅体现资源属性');
+  await select('x4');
+  await heading('摘录方法');
   assert.match(await ev(`${element(body)}?.innerText`), /整理摘录/, '技能详情展示简介');
   assert.doesNotMatch(await ev(`${element(body)}?.innerText`), /角色会在任务需要时查阅已开启的技能/, '移除空洞废话');
   await returnRole();
@@ -1271,6 +1280,7 @@ async function run() {
   await sheetText('处改动未保存');
   await click(button('在设置中管理 →', image));
   await heading('默认 ComfyUI');
+  await click(element('.config-detail-back'));
   await add('添加生图服务');
   await ev(setValue(group('名称', 'input'), '备用生图'));
   await ev(setValue(group('连接', 'input'), 'http://127.0.0.1:8189'));

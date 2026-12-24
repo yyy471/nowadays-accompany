@@ -142,7 +142,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     const targets = () => {
       if (!withinConfig) return pageBody.current ? [pageBody.current] : [];
       return [...document.querySelectorAll<HTMLElement>(
-        '.studio-shell :is(.config-stage,.config-index,.config-tabs,.config-leaf,#config-footer-left,#config-footer-right)',
+        '.studio-shell :is(.config-stage,.config-tabs,.config-leaf,#config-footer-left,#config-footer-right)',
       )].filter(element => element.offsetParent !== null);
     };
     // 对话启动要读取窗口和立绘。立即挂载，避免等待上一页退出和整页文字的二次绘制。

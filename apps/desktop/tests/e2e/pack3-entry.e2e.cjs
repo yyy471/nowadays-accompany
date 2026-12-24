@@ -88,7 +88,7 @@ async function checkLayout(page) {
       if (document.querySelector('.studio-header button[aria-label="减少动效"]')) issues.push('顶栏不应展示减少动效入口');
       if (theme) {
         const heights = ['.studio-header', '.studio-footer', '.ui-page-dock'].map(selector => rect(selector)?.height);
-        const expected = innerWidth <= 959 ? [44, 54, 48] : [58, 68, 60];
+        const expected = innerWidth <= 959 ? [44, 54, 48] : [44, 60, 50];
         if (heights.some((height, i) => height !== expected[i])) issues.push('壳层高度 ' + heights.join('/'));
       }
       const brand = rect('.studio-header .ui-studio-brand');
@@ -288,7 +288,7 @@ async function run() {
     await checkLayout(page);
     if (page === 'settings' || page === 'conversation') {
       const settings = page === 'settings';
-      await click(element(settings ? '.config-index-new' : '.dialogue-history-button'));
+      await click(element(settings ? '.config-catalog-add' : '.dialogue-history-button'));
       await until(() => ev(settings ? "!!document.querySelector('.config-sheet')" : "!!document.querySelector('.dialogue-history[data-open]')"));
       await delay(350);
       if (!settings) {

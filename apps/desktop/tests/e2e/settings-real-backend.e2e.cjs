@@ -729,9 +729,9 @@ async function verifyModelProviders(roleId) {
     await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
     await verifyOfficialGuide();
     await tab('模型服务');
-    await until(() => ev("!!document.querySelector('.config-index-new')"));
+    await until(() => ev("!!document.querySelector('.config-catalog-add')"));
     assert.equal(await ev("[...document.querySelectorAll('.config-workspace button')].filter(b => b.getClientRects().length && b.textContent.includes('添加模型服务')).length"), 1, '目录只有一个添加入口');
-    await openSheet(element('.config-index-new'));
+    await openSheet(element('.config-catalog-add'));
     const select = element(`${sheet} select`);
     const address = element(`${sheet} .config-connection input`);
     const name = element(`${sheet} .config-service-field-one input`);
@@ -778,7 +778,9 @@ async function verifyModelProviders(roleId) {
     await until(() => ev(`${select}?.value==='mimo'`));
     await click(element(`${sheet} button[aria-label="关闭"]`));
     await until(() => ev(`!${element(sheet)}`));
+    await click(element('.config-detail-back'));
     await click(button('生图', '.config-kind-tabs'));
+    await click(element(`.config-service-list-row[data-resource-id="${image.serviceId}"] .config-service-row-main`));
     await openSheet(element('.config-prose:not([hidden]) [data-service-group="默认模型"] .config-sum-edit'));
     await click(button('管理可选型号', sheet));
     const directory = '.model-directory-dialog';

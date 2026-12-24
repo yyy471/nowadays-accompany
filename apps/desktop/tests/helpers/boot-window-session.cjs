@@ -8,6 +8,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { testResultsDir } = require('./paths.cjs');
 const { until, startupWindow } = require('./live-desktop.cjs');
+const tokenDoc = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../docs/design/character-studio/tokens.json'), 'utf8'));
+function readDeskHex(value, label) {
+  assert.match(String(value ?? ''), /^#[0-9a-fA-F]{6}$/, `${label} 必须是 6 位 HEX`);
+  return value.slice(1).toUpperCase();
+}
+const deskHex = {
+  daylight: readDeskHex(tokenDoc.primitive?.color?.desk, 'primitive.color.desk'),
+  nightwave: readDeskHex(tokenDoc.presets?.nightwave?.primitive?.color?.desk, 'presets.nightwave.primitive.color.desk'),
+};
 process.on('uncaughtException', error => { console.error(error.stack); app.exit(1); });
 const mode = process.env.STAGE4_MODE;
 const out = path.join(testResultsDir, 'frontend-refinement-stage4');
@@ -104,7 +113,7 @@ async function run() {
   const preset = mode === 'daylight' ? mode : 'nightwave';
   assert.equal(await ev("document.querySelector('.boot-gate')?.dataset.uiPreset"), preset);
   assert.equal(nativeTheme.themeSource, preset === 'daylight' ? 'light' : 'dark');
-  assert.equal(win.getBackgroundColor().slice(-6).toUpperCase(), preset === 'daylight' ? 'F5F0E8' : '171D29');
+  assert.equal(win.getBackgroundColor().slice(-6).toUpperCase(), preset === 'daylight' ? deskHex.daylight : deskHex.nightwave);
   assert.equal(await ev("!!document.querySelector('.studio-shell,.role-entry')"), false);
   const loading = await ev(`(async () => {
     const cover = document.querySelector('.boot-gate'), mark = cover.querySelector('.boot-mark');
@@ -174,7 +183,7 @@ async function run() {
   assert.equal(await ev('window.nowadaysDesk.isPackaged'), mode === 'clean');
   assert.equal(await ev("!!document.querySelector('.studio-edition')"), mode !== 'clean');
   if (mode === 'daylight') {
-    for (const [choice, source, color] of [['nightwave', 'dark', '171D29'], ['daylight', 'light', 'F5F0E8']]) {
+    for (const [choice, source, color] of [['nightwave', 'dark', deskHex.nightwave], ['daylight', 'light', deskHex.daylight]]) {
       await ev(`document.querySelector('[data-theme-choice="${choice}"]').click()`);
       await until(() => nativeTheme.themeSource === source && win.getBackgroundColor().toUpperCase().endsWith(color), '原生窗口随昼夜切换');
       if (process.platform === 'win32') assert.equal(win.getAccentColor().replace('#', '').toUpperCase(), color);
@@ -190,7 +199,7 @@ async function run() {
     await wait("!!document.querySelector('.config-tabs button[aria-label=本机]')", '设置分区');
     await ev("document.querySelector('.config-tabs button[aria-label=本机]').click()");
     await wait("!!document.querySelector('#config-local-connection')", '本机配置');
-    await wait("document.querySelector('#config-local-network select:not(:disabled)')?.value === 'off' && !!document.querySelector('#config-local-memory-embedding [role=switch]:not(:disabled)')", '本机代理和检索配置已读取');
+    await wait("document.querySelector('#config-local-network select:not(:disabled)')?.value === 'off' && !!document.querySelector('#config-local-memory-embedding input[type=checkbox]:not(:disabled)')", '本机代理和检索配置已读取');
     assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('开发版')"), false);
     assert.equal(await ev("document.querySelector('#config-local-connection .config-local-values b').textContent"), require('../../package.json').version);
     assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('打开日志目录')"), false);

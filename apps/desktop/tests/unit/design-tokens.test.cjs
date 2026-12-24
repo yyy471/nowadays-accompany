@@ -70,3 +70,111 @@ test('豁免：块级需要原因，文件级需要数量上限并只减不增',
   assert.deepEqual(checkFile('x.css', sizeFile(1)).errors, []);
   assert.deepEqual(rulesOf(checkFile('x.css', sizeFile(0))), ['ds/exempt']);
 });
+
+const tokenSourcePath = path.resolve(__dirname, '../../../../docs/design/character-studio/tokens.json');
+const hexToRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const srgbToLinear = channel => {
+  const s = channel / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+};
+const luminance = rgb => 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
+const contrastRatio = (a, b) => {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+const blendRgb = (fg, bg, alpha) => fg.map((v, i) => Math.round(v * alpha + bg[i] * (1 - alpha)));
+
+function resolveToken(doc, key) {
+  const parts = key.split('.');
+  let node = doc;
+  for (const part of parts) {
+    assert.ok(node && typeof node === 'object' && Object.hasOwn(node, part), `缺少令牌 ${key}`);
+    node = node[part];
+  }
+  if (typeof node === 'string' && node.startsWith('@')) return resolveToken(doc, node.slice(1));
+  return node;
+}
+
+function mergePreset(base, patch) {
+  const out = structuredClone(base);
+  const walk = (target, src) => {
+    for (const [key, value] of Object.entries(src)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) walk(target[key], value);
+      else target[key] = value;
+    }
+  };
+  walk(out, patch);
+  return out;
+}
+
+test('昼夜 semantic.color.canvas 为不透明 6 位 HEX 且新色板满足 WCAG 2.2 对比度', () => {
+  const raw = JSON.parse(fs.readFileSync(tokenSourcePath, 'utf8'));
+  const modes = [
+    ['daylight', raw],
+    ['nightwave', mergePreset(raw, raw.presets.nightwave)],
+  ];
+  for (const [mode, doc] of modes) {
+    const canvas = resolveToken(doc, 'semantic.color.canvas');
+    assert.match(canvas, /^#[0-9a-fA-F]{6}$/, `${mode} semantic.color.canvas 必须是 6 位不透明 HEX`);
+
+    const grainOpacity = Number(resolveToken(doc, 'semantic.texture.paperOpacity'));
+    assert.ok(Number.isFinite(grainOpacity) && grainOpacity > 0 && grainOpacity <= 0.03, `${mode} paperOpacity 应在 (0, 0.03]`);
+    const grainWorst = 0.03; // 按 3% 纸纹极值验算
+
+    const surfaces = {
+      desk: resolveToken(doc, 'semantic.color.canvas'),
+      rail: resolveToken(doc, 'semantic.color.surfaceRail'),
+      paper: resolveToken(doc, 'semantic.color.surface'),
+      lifted: resolveToken(doc, 'semantic.color.surfaceRaised'),
+    };
+    const readableTokens = {
+      ink: 'semantic.color.text',
+      muted: 'semantic.color.textMuted',
+      faint: 'semantic.color.textFaint',
+      entry: 'semantic.color.entry',
+      commit: 'semantic.color.commit',
+      brass: 'semantic.color.accentBinding',
+      green: 'semantic.color.success',
+      disabledText: 'semantic.color.disabledText',
+    };
+    for (const [name, key] of Object.entries(readableTokens)) {
+      const fg = hexToRgb(resolveToken(doc, key));
+      for (const [surfaceName, surfaceHex] of Object.entries(surfaces)) {
+        const bg = hexToRgb(surfaceHex);
+        for (const [grainLabel, grainBg] of [
+          ['plain', bg],
+          ['black3%', blendRgb([0, 0, 0], bg, grainWorst)],
+          ['white3%', blendRgb([255, 255, 255], bg, grainWorst)],
+        ]) {
+          const r = contrastRatio(fg, grainBg);
+          assert.ok(r >= 4.5, `${mode} ${name} on ${surfaceName}(${grainLabel}) 对比度 ${r.toFixed(2)} < 4.5`);
+        }
+      }
+    }
+
+    const onSolid = hexToRgb(resolveToken(doc, 'semantic.color.onSolid'));
+    for (const solidKey of ['semantic.color.commit', 'semantic.color.entry']) {
+      const r = contrastRatio(onSolid, hexToRgb(resolveToken(doc, solidKey)));
+      assert.ok(r >= 4.5, `${mode} onSolid on ${solidKey} 对比度 ${r.toFixed(2)} < 4.5`);
+    }
+    const disabledOnSurface = contrastRatio(
+      hexToRgb(resolveToken(doc, 'semantic.color.disabledText')),
+      hexToRgb(resolveToken(doc, 'semantic.color.disabledSurface')),
+    );
+    assert.ok(disabledOnSurface >= 4.5, `${mode} disabledText on disabledSurface 对比度 ${disabledOnSurface.toFixed(2)} < 4.5`);
+
+    const lineControl = hexToRgb(resolveToken(doc, 'semantic.color.lineControl'));
+    for (const surfaceName of ['paper', 'lifted']) {
+      const bg = hexToRgb(surfaces[surfaceName]);
+      for (const [grainLabel, grainBg] of [
+        ['plain', bg],
+        ['black3%', blendRgb([0, 0, 0], bg, grainWorst)],
+        ['white3%', blendRgb([255, 255, 255], bg, grainWorst)],
+      ]) {
+        const r = contrastRatio(lineControl, grainBg);
+        assert.ok(r >= 3.0, `${mode} lineControl on ${surfaceName}(${grainLabel}) 对比度 ${r.toFixed(2)} < 3.0`);
+      }
+    }
+  }
+});

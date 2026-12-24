@@ -132,7 +132,8 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
   font-weight:var(--nd-semantic-type-emphasis);
 }
 .home-letter .home-letter-primary:not(:disabled) {
-  background-image:linear-gradient(110deg,transparent 58%,var(--home-letter-edge));
+  background-image:linear-gradient(110deg,transparent 56%,var(--home-letter-edge));
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--nd-semantic-color-on-solid) 14%,transparent);
 }
 .home-letter-primary:not(:disabled)::before {
   position:absolute;
@@ -143,6 +144,7 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
   clip-path:polygon(0 0,100% 0,100% 100%,39% 100%);
   content:"";
   pointer-events:none;
+  transition:filter var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
 .home-letter-primary:not(:disabled)::after {
   position:absolute;
@@ -151,6 +153,22 @@ html[data-motion="reduced"] .home-scene-art img { transform:none; transition:non
   border-radius:var(--nd-semantic-radius-action);
   content:"";
   pointer-events:none;
+  transition:inset var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),
+    border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+@media (hover:hover) {
+  .home-letter .home-letter-primary:hover:not(:disabled,[aria-disabled="true"],[aria-busy="true"])::after {
+    inset:3px;
+    border-color:color-mix(in srgb,var(--nd-semantic-color-on-solid) 38%,transparent);
+  }
+}
+.home-letter .home-letter-primary:focus-visible::after {
+  inset:3px;
+  border-color:color-mix(in srgb,var(--nd-semantic-color-on-solid) 42%,transparent);
+}
+.home-letter .home-letter-primary:is(:active,[data-preview-state="pressed"]):not(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
+  transform:translateY(var(--nd-semantic-motion-detail-press-offset));
+  box-shadow:inset 0 2px 0 color-mix(in srgb,var(--nd-semantic-color-entry-depth) 35%,transparent);
 }
 .home-letter .home-letter-primary .ui-button-leading {
   width:32px;

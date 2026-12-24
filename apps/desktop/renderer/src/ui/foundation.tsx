@@ -46,6 +46,8 @@ export function Tag({ children, tone = 'idle' }: { children: ReactNode; tone?: s
 
 export type ButtonProps = ControlButtonProps & {
   variant?: 'default' | 'primary' | 'danger' | 'ghost' | 'entry';
+  /** 精装装帧外观，正交于 variant；同一视口仅用于唯一关键主入口。 */
+  finish?: 'default' | 'framed';
   size?: 'sm' | 'md';
   icon?: IconName;
   feedback?: 'error' | 'success';
@@ -69,6 +71,7 @@ export function scheduleBusySpinner(show: () => void) {
 
 export function Button({
   variant = 'default',
+  finish = 'default',
   size = 'md',
   busy = false,
   icon,
@@ -108,6 +111,7 @@ export function Button({
       aria-disabled={disabled || rest['aria-disabled']}
       aria-invalid={rest['aria-invalid'] ?? (feedback === 'error' || undefined)}
       data-feedback={feedback}
+      data-finish={finish === 'framed' ? 'framed' : undefined}
       onClick={onClick}
       className={`btn btn-${variant} btn-${size}${className ? ` ${className}` : ''}`}
     >

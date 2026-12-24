@@ -1009,7 +1009,7 @@ async function run() {
     assert.ok(toolbar.right <= pane.right + tolerance && toolbar.top >= pane.top - tolerance &&
       toolbar.bottom <= messages.top + tolerance && messages.bottom <= zone.top + tolerance && zone.bottom <= pane.bottom + tolerance, JSON.stringify(boxes));
     const shellHeights = await ev("[...document.querySelectorAll('.studio-header,.studio-footer,.ui-page-dock')].map(el => el.getBoundingClientRect().height)");
-    assert.deepEqual(shellHeights, width === 720 ? [44, 54, 48] : [58, 68, 60]);
+    assert.deepEqual(shellHeights, width === 720 ? [44, 54, 48] : [44, 60, 50]);
     if (width === 720) {
       assert.ok(stage.width < page.width * 0.35 && messages.height > 160, '窄窗舞台应为消息留出阅读空间');
     }
@@ -1124,7 +1124,7 @@ async function run() {
   assert.equal(await ev(`${dockLabel}.control?.matches('input[type=checkbox].ui-input-checkbox')`), true, '导航复选框由可点击标签关联');
   await ev(`${dockLabel}.click()`);
   await until(() => ev("!document.querySelector('.ui-page-dock')"));
-  assert.ok(await ev(`document.querySelector('.dialogue-pane').getBoundingClientRect().bottom >= ${layouts.get(1280).pane.bottom} + 68`), '隐藏导航后没有释放对话空间');
+  assert.ok(await ev(`document.querySelector('.dialogue-pane').getBoundingClientRect().bottom >= ${layouts.get(1280).pane.bottom} + 60`), '隐藏导航后没有释放对话空间');
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()"); await delay(300);
   const compactHidden = await layoutAt(720, 540);
   assert.ok(compactHidden.messages.height >= layouts.get(720).messages.height + 54, '窄窗隐藏导航后没有扩展消息区');

@@ -74,7 +74,7 @@ async function run() {
   await until(() => ev(`${element(`${editor} [data-edit="model:chat"]`)}?.innerText.includes('saved-model')`));
   await openSettings();
   await tab('MCP');
-  await click(element(`.config-index-item[data-resource-id="${mcp.resourceId}"]`));
+  await click(element(`.config-service-list-row[data-resource-id="${mcp.resourceId}"] .config-service-row-main`));
   const original = await request(bindingPath);
   const external = await request(bindingPath, put({
     expectedRevision: original.revision,
@@ -140,7 +140,7 @@ async function run() {
   await until(() => ev(`!${element(sheet)}`));
   await openSettings();
   await tab('MCP');
-  await until(() => ev(`!!${element(`.config-index-item[data-resource-id="${localMcp.resourceId}"]`)}`));
+  await until(() => ev(`!!${element(`.config-service-list-row[data-resource-id="${localMcp.resourceId}"]`)}`));
   await click(element('.config-return-link'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"));
   await tab('工具与技能');

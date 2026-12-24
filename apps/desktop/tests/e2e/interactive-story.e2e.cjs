@@ -164,28 +164,29 @@ async function run() {
       }
       await layouts('creation-day', '.story-options');
 
-      // 跳去「管理模型服务」验证目录、主题切换与新增 offline-visual
+      // 跳去「管理模型服务」验证清单、主题切换与新增 offline-visual
       await click('管理模型服务');
-      await wait(`!!(${button('编辑模型')})`, '返回基础服务目录');
+      await wait("!!document.querySelector('.config-catalog-page [role=group][aria-label=\"模型分类\"]')", '返回基础服务清单');
       const services = await ev(`(() => {
         const categories = document.querySelector('[role=group][aria-label="模型分类"]');
-        const directory = categories.closest('aside');
+        const page = categories.closest('.config-catalog-page');
         return {
-          heading: directory.innerText.includes('服务目录'),
+          heading: page.innerText.includes('模型服务'),
           current: categories.querySelector('[aria-pressed=true]')?.innerText,
           options: [...categories.querySelectorAll('button')].map(b=>b.innerText),
-          selected: !!directory.querySelector('button[aria-current=true]')?.getClientRects().length,
+          selected: !!page.querySelector('.config-service-list-row')?.getClientRects().length,
           add: !!(${button('添加模型服务')}),
           modal: [...document.querySelectorAll('[role=dialog]')].some(${visible}),
         };
       })()`);
       assert.deepEqual(new Set(services.options), new Set(['对话与通用', '语音', '生图']));
       assert.ok(services.heading && services.selected && services.add && !services.modal && services.current==='对话与通用',
-        '返回基础服务目录，可选择现有服务或添加服务 ' + JSON.stringify(services));
-      await layouts('pool-day', '.config-index');
+        '返回基础服务清单，可选择现有服务或添加服务 ' + JSON.stringify(services));
+      await layouts('pool-day', '.config-catalog-page');
       await theme('晚风电台', 'nightwave');
-      await layouts('pool-night', '.config-index');
+      await layouts('pool-night', '.config-catalog-page');
       await theme('白昼来信', 'daylight');
+      await click('offline-chat', "document.querySelector('.config-service-row-main')");
       await click('编辑模型');
       await click('管理可选型号');
       await wait("document.querySelector('.model-directory-dialog')?.innerText.includes('offline-chat')", '当前服务已保存的型号');

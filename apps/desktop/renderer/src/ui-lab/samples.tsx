@@ -160,6 +160,12 @@ export function FeedbackSample() {
         <Button variant="primary" busy={busy} feedback={result?.outcome} feedbackKey={result?.key} onClick={run}>提交样例</Button>
         <span role="status">{busy ? '提交中…' : result?.outcome === 'success' ? '提交成功。' : result?.outcome === 'error' ? '提交失败，可重试。' : ''}</span>
       </div>
+      <div className="lab-actions">
+        <Button finish="framed">精装默认</Button>
+        <Button variant="primary" finish="framed">精装主色</Button>
+        <Button finish="framed" disabled>精装禁用</Button>
+        <Button variant="primary" finish="framed" busy>精装忙碌</Button>
+      </div>
       <Switch label="同步示例" checked={checked} busy={switchBusy} onCheckedChange={next => {
         setSwitchBusy(true);
         queueSwitch(() => { setChecked(next); setSwitchBusy(false); });

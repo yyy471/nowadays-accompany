@@ -45,7 +45,18 @@ export type OpenSettingsOptions = {
 export type Draft = { name: string; definition: string; revision: number; payload: Record<string, unknown>; isBuiltin: boolean; bio: string };
 export const roleSections: Array<[RoleSection, string, string]> = [['profile', '设定', '关于这个人'], ['look', '外观', '立绘与服饰'], ['models', '模型', '对话与演出'], ['worldbooks', '世界书', '角色知道的设定'], ['presets', '预设', '对话方式与条目'], ['ext', '工具与技能', '工具与知识'], ['quota', '自主额度', '属于自己的时间'], ['done', '配置检查', '配置检查']];
 export const settingSections: Array<[SettingsSection, string, string]> = [['model', '模型服务', '模型服务'], ['mcp', 'MCP', '工具服务'], ['skill', '技能', '技能（Skill）'], ['roles', '角色管理', '角色管理'], ['user-profile', '我的资料', '默认称呼与设定'], ['usage', '用量', 'Token 消耗'], ['local', '本机', '此设备的偏好'], ['engineering', '工程', '工程模型与调度']];
-export const wideSection = (id: string) => id === 'roles' || id === 'usage' || id === 'engineering' || id === 'user-profile';
+export const settingsShortLabels: Record<SettingsSection, string> = {
+  model: '模型', mcp: 'MCP', skill: '技能', roles: '角色',
+  'user-profile': '资料', usage: '用量', local: '本机', engineering: '工程',
+};
+export const LOCAL_ANCHORS: ReadonlyArray<{ id: string; label: string; shortLabel: string }> = [
+  { id: 'appearance', label: '外观与动效', shortLabel: '外观' },
+  { id: 'notifications', label: '来信通知', shortLabel: '通知' },
+  { id: 'browser', label: '浏览器与登录', shortLabel: '浏览器' },
+  { id: 'network', label: '网络代理', shortLabel: '代理' },
+  { id: 'memory-embedding', label: '记忆搜索', shortLabel: '记忆搜索' },
+  { id: 'connection', label: '版本与连接', shortLabel: '版本' },
+];
 export const modelBaseUrlPlaceholder = (adapter: string) => defaultModelBaseUrl(adapter) || 'https://…/v1';
 export const modelAdapterLabel = (adapter: string) => MODEL_ADAPTER_OPTIONS.find(option => option.value === adapter)?.label ?? adapter;
 export type RoleDirty = { look?: boolean; profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; ext: boolean; quota: boolean };

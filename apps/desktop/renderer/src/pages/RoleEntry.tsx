@@ -253,7 +253,7 @@ export function RoleEntry({
           <p className="nd-visually-hidden" role="status">正在读取角色…</p>
         </div> : cards.length === 0 ? <div className="role-entry-empty" role="status">
           <p>还没有角色</p>
-          <Button variant="entry" onClick={onCreate}>创建角色</Button>
+          <Button variant="entry" finish="framed" onClick={onCreate}>创建角色</Button>
         </div> : <>
           {inlineError && <div className="role-entry-note" role="alert">
             <p>{errorTitle}{errorReason && <small>{errorReason}</small>}</p>
@@ -307,7 +307,7 @@ export function RoleEntry({
                     </div>
                     {on && <div className="role-entry-tag role-entry-actions">
                       <span className="role-entry-string" aria-hidden="true"/>
-                      <Button variant="entry" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>进入桌面</Button>
+                      <Button variant="entry" finish="framed" className="role-entry-tag-btn" onClick={() => leaveAnd(() => onEnter(role.roleId))}>进入桌面</Button>
                     </div>}
                   </div>;
                 })}

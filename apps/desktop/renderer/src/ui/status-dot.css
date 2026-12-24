@@ -40,11 +40,15 @@
   font-size: 0;
   gap: 0;
 }
-/* 正常态淡色点（≥3:1）；off 空心圈不淡化。 */
+/* 弱化辅助文字改用满足 4.5:1 的 text-faint 语义色，不用整段降透明度；off 空心圈不淡化。 */
 .ui-dot.dot.faint {
-  opacity: 0.8;
+  color: var(--nd-semantic-color-text-faint);
+  opacity: 1;
 }
-.ui-dot.dot.faint[data-s="off"] {
+.ui-dot.dot.faint:before {
+  opacity: 0.85;
+}
+.ui-dot.dot.faint[data-s="off"]:before {
   opacity: 1;
 }
 /* 高对比模式：圆点不允许消失（forced-color-adjust:none + 系统色描边）。 */

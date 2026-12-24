@@ -1,25 +1,37 @@
-/* 设置页的目录、服务摘要与本机界面。纸笺和摘要行的基础几何由配置书共用。 */
-.config-workspace .config-index {
-  gap: 10px;
-  overflow: hidden;
-  padding: 16px 14px 12px 16px;
-  background: none;
-}
-.config-index-list {
+/* 设置页的清单/详情视图、服务摘要、本机吸顶导航与表单。纸笺和摘要行的基础几何由配置书共用。 */
+.config-catalog-page {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-height: 0;
-  overflow: auto;
-  margin: 0 -6px;
-  padding: 2px 6px 4px;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--nd-semantic-color-line-control) 65%, transparent) transparent;
+  gap: var(--nd-primitive-space-3);
+}
+.config-catalog-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nd-primitive-space-2) var(--nd-primitive-space-3);
+  padding: 6px 0 4px;
+}
+.config-catalog-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--nd-primitive-space-2);
+  min-width: 0;
+}
+.config-catalog-title h2 { margin: 0; }
+.config-catalog-count {
+  color: var(--cfg-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+.config-catalog-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-primitive-space-2);
+  flex-wrap: wrap;
 }
 .config-workspace .config-kind-tabs {
   position: relative;
   display: flex;
-  width: 100%;
+  width: min(100%, 360px);
   padding: 3px;
   margin-bottom: 0;
   gap: 0;
@@ -33,7 +45,7 @@
   inset: 3px auto 3px 3px;
   width: calc((100% - 6px) / 4);
   border-radius: var(--nd-semantic-radius-round);
-  background-color: var(--cfg-paper);
+  background-color: var(--nd-semantic-color-surface-raised);
   box-shadow: var(--nd-semantic-shadow-rest);
   transition: transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out);
 }
@@ -46,82 +58,272 @@
   position: relative;
   min-width: 0;
   min-height: 28px;
-  padding: 2px 0;
+  padding: 2px 6px;
   border: 0;
   border-radius: var(--nd-semantic-radius-round);
   background: transparent;
   color: var(--cfg-muted);
+  white-space: nowrap;
 }
 .config-workspace .config-kind-tabs > button[aria-pressed="true"]:not(.ui-button) {
   color: var(--cfg-ink);
   background: transparent;
   font-weight: 600;
 }
-.config-workspace .config-index-item:not(.ui-button) {
-  flex: none;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
-  grid-template-areas: "no name st" "no sub sub";
-  gap: 1px 8px;
+.config-catalog-notice {
+  display: flex;
   align-items: center;
-  width: 100%;
-  padding: 9px 12px 9px 10px;
-  border: 1px solid transparent;
+  justify-content: space-between;
+  gap: var(--nd-primitive-space-3);
+  padding: var(--nd-primitive-space-2) var(--nd-primitive-space-3);
+  border: 1px solid color-mix(in srgb, var(--nd-semantic-color-warning) 35%, var(--cfg-line));
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-warning-surface);
+}
+.config-catalog-filter {
+  max-width: 420px;
+}
+.config-catalog-filter .ui-search {
+  min-height: var(--nd-semantic-size-compact);
+  height: var(--nd-semantic-size-compact);
+  box-sizing: border-box;
+}
+.config-service-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--cfg-rule);
+}
+.config-service-list-row {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-primitive-space-3);
+  border-bottom: 1px solid var(--cfg-rule);
+  min-width: 0;
+  transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
+}
+.config-service-list-row:hover {
+  background: color-mix(in srgb, var(--cfg-selection) 32%, transparent);
+}
+.config-service-list-row[data-disabled="true"] .config-service-row-copy strong {
+  color: var(--cfg-muted);
+}
+.config-workspace button.config-service-row-main:not(.ui-button) {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-primitive-space-3);
+  padding: var(--nd-primitive-space-3) var(--nd-primitive-space-2);
+  border: 0;
   border-radius: var(--nd-semantic-radius-action);
   background: transparent;
+  text-align: left;
   box-shadow: none;
-  overflow: hidden;
-  transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out), border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out), box-shadow var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
-.config-workspace .config-index-item:not(.ui-button):hover {
-  background: color-mix(in srgb, var(--cfg-selection) 30%, transparent);
-}
-.config-workspace .config-index-item > small:first-child {
-  align-self: start;
-  padding-top: 3px;
-  font: var(--nd-semantic-type-caption-size)/14px var(--nd-semantic-font-code);
-}
-.config-workspace .config-index-item > strong {
-  color: var(--cfg-muted);
-  font-weight: 600;
-  line-height: 20px;
-}
-.config-index-item > .ui-dot { grid-area: st; }
-.config-index-sub {
-  grid-area: sub;
+.config-service-row-copy {
+  flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.config-service-row-copy strong {
+  font-size: var(--nd-semantic-type-body-size);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--cfg-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--nd-semantic-type-caption-size);
-  line-height: 16px;
-  color: var(--cfg-muted);
-  opacity: .85;
 }
-.config-workspace .config-index-item[aria-current]:not(.ui-button) {
-  transform: none;
-  border-color: var(--cfg-line);
+.config-service-row-sub {
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: 1.4;
+  color: var(--cfg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.config-service-row-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nd-primitive-space-2);
+  color: var(--cfg-muted);
+}
+.config-service-row-switch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding-inline-end: var(--nd-primitive-space-2);
+}
+.config-service-row-switch .config-service-switch-control {
+  width: auto;
+  padding: 0;
+}
+.config-service-row-switch .config-service-switch-control :is(.ui-switch-label, .ui-switch-value) {
+  display: none;
+}
+.config-service-list-row.config-skel {
+  display: grid;
+  gap: 6px;
+  padding: var(--nd-primitive-space-3) var(--nd-primitive-space-2);
+}
+.config-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-primitive-space-2);
+  padding: 4px 0 6px;
+}
+.config-workspace .config-detail-back:not(.ui-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 4px;
+  border: 0;
+  border-radius: var(--nd-semantic-radius-action);
+  background: transparent;
+  color: var(--cfg-muted);
+  font-size: var(--nd-semantic-type-control-size);
+}
+.config-workspace .config-detail-back:not(.ui-button):hover {
+  color: var(--cfg-ink);
+  background: color-mix(in srgb, var(--cfg-selection) 45%, transparent);
+}
+.config-detail-switcher {
+  position: relative;
+  flex: none;
+}
+.config-workspace .config-detail-switch-trigger:not(.ui-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--cfg-line);
+  border-radius: var(--nd-semantic-radius-action);
+  background: var(--nd-semantic-color-surface-raised);
+  color: var(--cfg-ink);
+  font-size: var(--nd-semantic-type-caption-size);
+}
+.config-detail-switch-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 5;
+  width: min(300px, calc(100vw - 120px));
+  display: flex;
+  flex-direction: column;
+  gap: var(--nd-primitive-space-2);
+  padding: var(--nd-primitive-space-2);
+  border: 1px solid var(--cfg-line);
+  border-radius: var(--nd-semantic-radius-field);
+  background: var(--nd-semantic-color-surface-raised);
+  box-shadow: var(--nd-semantic-shadow-overlay);
+}
+.config-detail-switch-menu .ui-search {
+  min-height: var(--nd-semantic-size-compact);
+  height: var(--nd-semantic-size-compact);
+  box-sizing: border-box;
+}
+.config-detail-switch-options {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.config-workspace button.config-detail-switch-option:not(.ui-button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nd-primitive-space-2);
+  padding: 8px;
+  border: 0;
+  border-radius: var(--nd-semantic-radius-action);
+  background: transparent;
+  text-align: left;
+  box-shadow: none;
+}
+.config-workspace button.config-detail-switch-option:not(.ui-button):hover,
+.config-workspace button.config-detail-switch-option[aria-current="true"]:not(.ui-button) {
+  background: color-mix(in srgb, var(--cfg-selection) 65%, transparent);
+}
+.config-detail-switch-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.config-detail-switch-copy strong,
+.config-detail-switch-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.config-detail-switch-copy strong { font-size: var(--nd-semantic-type-control-size); color: var(--cfg-ink); }
+.config-detail-switch-copy small { font-size: var(--nd-semantic-type-caption-size); color: var(--cfg-muted); }
+.config-detail-switch-empty {
+  margin: 0;
+  padding: 12px 8px;
+  text-align: center;
+  color: var(--cfg-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+}
+/* 本机设置顶部单行吸顶锚点条。 */
+.config-local-nav {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--nd-primitive-space-1);
+  margin: 0 -4px var(--nd-primitive-space-2);
+  padding: 6px 4px;
   background: var(--cfg-paper);
+  border-bottom: 1px solid var(--cfg-rule);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.config-local-nav::-webkit-scrollbar { display: none; }
+.config-workspace button.config-local-anchor:not(.ui-button) {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--nd-semantic-radius-round);
+  background: transparent;
+  color: var(--cfg-muted);
+  font-size: var(--nd-semantic-type-control-size);
+  white-space: nowrap;
+  box-shadow: none;
+}
+.config-workspace button.config-local-anchor:not(.ui-button):hover {
+  background: color-mix(in srgb, var(--cfg-selection) 42%, transparent);
+  color: var(--cfg-ink);
+}
+.config-workspace button.config-local-anchor[aria-current="true"]:not(.ui-button) {
+  background: var(--nd-semantic-color-surface-raised);
+  border-color: var(--cfg-rule);
+  color: var(--cfg-ink);
+  font-weight: 600;
   box-shadow: var(--nd-semantic-shadow-rest);
 }
-.config-workspace .config-index-item[aria-current] > strong { color: var(--cfg-ink); font-weight: 600; }
-.config-workspace .config-index-item[aria-current]::before {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  left: -1px;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 0 var(--nd-semantic-radius-tick) var(--nd-semantic-radius-tick) 0;
-  background: var(--cfg-accent);
-}
-.config-workspace .config-index-item.config-local-anchor:not(.ui-button) {
-  grid-template-areas: "no name name";
-}
-.config-workspace .config-index-item.config-skel:not(.ui-button) {
-  display: block;
-  height: 57px;
-  background: color-mix(in srgb, var(--cfg-paper) 70%, transparent);
+.config-local-label-short { display: none; }
+.config-local-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nd-semantic-radius-round);
+  background: var(--nd-semantic-color-warning);
+  flex: none;
 }
 .config-catalog-empty {
   display: flex;
@@ -154,11 +356,9 @@
 }
 .config-catalog-start p { font: 400 var(--nd-semantic-type-section-size)/1.4 var(--nd-semantic-font-title); color: var(--cfg-ink); }
 .config-catalog-start small { text-wrap: pretty; font-size: var(--nd-semantic-type-control-size); line-height: 1.65; }
-.config-local-page > .config-ledger { scroll-margin-block-start: var(--nd-primitive-space-3); }
 .config-catalog-empty .ui-dot-label { overflow-wrap: anywhere; }
 
 .studio-shell[data-page="settings"] .config-leaf-body { padding-top: 6px; }
-.config-book[data-layout="catalog"] .config-paper-left::before { display: none; }
 .config-service-head {
   position: relative;
   overflow: hidden;
@@ -307,21 +507,24 @@
 .config-local-values b { font: 600 var(--nd-semantic-type-caption-size) var(--nd-semantic-font-code); }
 
 @media (max-width: 1100px) {
-  .config-book[data-layout="catalog"] { --cfg-lw: clamp(200px, 22%, 240px); }
   .config-status-wall { grid-template-columns: repeat(auto-fill, minmax(160px, 196px)); gap: 16px; }
 }
 @media (max-width: 900px) {
-  .config-book[data-layout="catalog"] { --cfg-lw: clamp(150px, 22%, 176px); }
   .studio-shell[data-page="settings"] .config-leaf-body { padding-top: 2px; }
-  .studio-shell[data-page="settings"] .config-sec-head { padding-top: 4px; padding-bottom: 14px; }
-  .config-workspace .config-index { padding: 10px 8px 8px 10px; gap: 8px; }
-  .config-workspace .config-index-item:not(.ui-button) { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name st"; padding: 8px 8px 8px 10px; min-height: 38px; }
-  .config-workspace .config-index-item.config-local-anchor:not(.ui-button) { grid-template-areas: "name name"; }
-  .config-workspace .config-index-item > small { display: none; }
-  .config-workspace .config-index-item strong { font-size: 12.5px; }
-  .config-workspace .config-index-item.config-skel:not(.ui-button) { height: 38px; }
-  .config-index-sub { display: none; }
-  .config-workspace .config-kind-tabs > button:not(.ui-button) { padding-inline: 0; font-size: var(--nd-semantic-type-caption-size); }
+  .studio-shell[data-page="settings"] .config-sec-head { padding-top: 4px; padding-bottom: 10px; }
+  .config-local-label-full { display: none; }
+  .config-local-label-short { display: inline; }
+  .config-workspace button.config-local-anchor:not(.ui-button) {
+    height: 28px;
+    padding: 0 8px;
+    font-size: var(--nd-semantic-type-caption-size);
+  }
+  .config-workspace .config-kind-tabs > button:not(.ui-button) { padding-inline: 2px; font-size: var(--nd-semantic-type-caption-size); }
+  .config-workspace button.config-service-row-main:not(.ui-button) {
+    padding-block: var(--nd-primitive-space-2);
+    gap: var(--nd-primitive-space-2);
+  }
+  .config-service-row-meta .ui-dot-label { display: none; }
   .config-service-line {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;

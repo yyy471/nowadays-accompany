@@ -1,7 +1,7 @@
 'use strict';
 /** 底栏角色切换（3a4ac9a 起改为原生 select）：按显示名选中并派发 change。 */
 async function pickRole(name) {
-  const ok = await ev(`(()=>{const s=document.querySelector('.config-role-switch');if(!s)return false;const o=[...s.options].find(o=>o.textContent.includes(${JSON.stringify(name)}));if(!o)return false;Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,o.value);s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
+  const ok = await ev(`(()=>{const s=document.querySelector('.config-role-switch');if(!s)return false;const o=[...s.options].find(o=>o.value===${JSON.stringify(name)}||o.textContent.includes(${JSON.stringify(name)}));if(!o)return false;Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,o.value);s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
   if (!ok) throw Error('no role option: ' + name);
 }
 
@@ -498,7 +498,8 @@ async function run() {
   const saveButton = (pause = false) => `[...document.querySelectorAll('${actions} button')].find(button=>new RegExp(${JSON.stringify(pause ? '^暂停并保存(?: *[0-9]+)?$' : '^保存(?: *[0-9]+)?$')}).test(button.textContent.trim()))`;
   const field = selector => element(`${sheet} ${selector}`);
   const selectService = async name => {
-    await clickWhen(`[...document.querySelectorAll('.config-index-item')].find(item=>item.querySelector('strong')?.textContent===${JSON.stringify(name)})`);
+    if (await ev("!!document.querySelector('.config-detail-back')")) await clickWhen(element('.config-detail-back'));
+    await clickWhen(`[...document.querySelectorAll('.config-service-list-row')].find(item=>item.querySelector('strong')?.textContent===${JSON.stringify(name)})?.querySelector('.config-service-row-main')`);
     await waitService(name);
   };
   const waitService = name => until(() => ev(`!document.querySelector('.config-sheet') && document.querySelector('.config-leaf-body > .config-prose:not([hidden]) h2')?.textContent===${JSON.stringify(name)}`), 'service ' + name);
@@ -516,7 +517,10 @@ async function run() {
       return false;
     })()`), 'return-role');
   };
-  const addService = title => openSheet(element('.config-index button.config-index-new'), title);
+  const addService = async title => {
+    if (await ev("!!document.querySelector('.config-detail-back')")) await clickWhen(element('.config-detail-back'));
+    await openSheet(element('.config-catalog-add'), title);
+  };
   const navigateModel = () => clickWhen(sheetButton('在设置中查看模型 →'));
   const resumePaused = () => clickWhen(button('继续活动', '.config-leaf-foot'));
   const editService = () => openSheet(element('.config-prose:not([hidden]) .config-service-edit'));
@@ -554,7 +558,7 @@ async function run() {
   await until(() => ev("!document.querySelector('.config-sheet')"), 'close chat editor');
   await openSettings();
   await tab('MCP');
-  assert.equal(await ev("document.querySelector('.config-index')?.innerText.includes('内置 Pi 工程助手')"), false);
+  assert.equal(await ev("document.querySelector('.config-catalog-page')?.innerText.includes('内置 Pi 工程助手')"), false);
   await addService('添加 MCP');
   await returnRole(true);
   await tab('工具与技能');
@@ -595,16 +599,16 @@ async function run() {
   assert.equal(await ev("document.visibilityState === 'visible' && !document.hidden"), true, '工程读取前测试页应处于前台可见状态');
   await until(() => ev("!!document.querySelector('.engineering-empty')"), '工程初始为空池');
   assert.equal(await ev("!!document.querySelector('.engineering-column [value=priority]')"), false, '空池隐藏调度模式');
-  assert.equal(await ev("document.querySelector('.config-book').dataset.layout"), 'wide');
+  assert.equal(await ev("document.querySelector('.config-book').dataset.layout"), 'workbench');
   await openSheet(button('添加工程模型', '.engineering-settings'), '添加工程模型');
   await setSelect(field('select'), m2.resourceId);
   await setInput(field('input'), 'fake-engineering');
   // 让下一次分区轮询带回不同摘要，确认纸笺不会丢失用户已填的型号。
   const priorEngineering = await request(engineering);
   await request(engineering, { ...jsonReq({ mode: 'round_robin', expectedRevision: priorEngineering.revision }), method: 'PUT' });
-  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('采用最新名单')"), '纸笺打开期间同步调度变更');
+  await until(() => ev("document.querySelector('.config-sheet')?.innerText.includes('刷新最新配置')"), '纸笺打开期间同步调度变更');
   assert.equal(await ev(`${field('input')}.value`), 'fake-engineering');
-  await clickWhen(sheetButton('采用最新名单'));
+  await clickWhen(sheetButton('刷新最新配置'));
   assert.equal((await request(engineering)).members.length, 0, '核对新版本不会自动提交草稿');
   assert.equal(await ev(`${field('input')}.value`), 'fake-engineering');
   await clickWhen(sheetButton('添加'));
@@ -620,8 +624,10 @@ async function run() {
   await setSelect(schedule, 'priority');
   await until(async () => (await request(engineering)).mode === 'priority', '优先级降级已保存');
   await clickWhen(element('.engineering-settings [aria-label="移除 主对话模型 · fake-engineering-backup"]'));
+  await clickWhen(button('移除', '.ui-modal-panel'));
   await until(async () => (await request(engineering)).members.length === 1, '移除备用模型');
   await clickWhen(element('.engineering-settings [aria-label="移除 次模型 · fake-engineering"]'));
+  await clickWhen(button('移除', '.ui-modal-panel'));
   await until(async () => (await request(engineering)).members.length === 0, '工程成员移除');
 
   await returnRole();
@@ -719,11 +725,13 @@ async function run() {
   await clickWhen(sheetButton('在设置中管理 →'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
   await selectService('文件工具');
-  await until(() => ev(`${occupancy}?.innerText.includes('甲角色')`), 'ext-ref-shown');
+  const extUsage = element('.config-prose:not([hidden]) .config-extension-usage');
+  await until(() => ev(`!!${extUsage}`), 'ext-ref-shown');
   const deleteMcp = button('删除 MCP…');
   assert.equal(await ev(`${deleteMcp}?.disabled`), true, '被启用角色绑定的扩展禁止删除');
-  await clickWhen(element('.config-prose:not([hidden]) .config-occupancy-details summary'));
-  assert.equal(await ev("document.querySelector('.config-occupancy-details[open]').innerText.includes('关闭全部启用绑定')"), false, '单角色占用时只显示该角色的解绑按钮');
+  await clickWhen(element('.config-prose:not([hidden]) .config-extension-usage .ui-disclosure-trigger'));
+  await until(() => ev(`${extUsage}?.innerText.includes('甲角色')`), 'ext-ref-role-visible');
+  assert.equal(await ev(`${extUsage}.innerText.includes('关闭全部启用绑定')`), false, '单角色占用时只显示该角色的解绑按钮');
   await clickWhen(button('关闭该角色绑定'));
   await until(async () => (await request(`/v1/roles/${roleA.roleId}/bindings`)).items.some(item => item.resourceId === extension.resourceId && !item.enabled), 'ext-unbound');
   await until(async () => (await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state === 'active', '关闭绑定后甲角色应自动恢复活动');
@@ -990,7 +998,7 @@ async function run() {
   await waitService('备用生图');
   await clickWhen(image2Switch, 'img2-enable-btn');
   await until(async () => (await request('/v1/image-services')).items.find(service => service.serviceId === img2.serviceId)?.enabled === true, 'img2-reenabled');
-  await until(() => ev(`${image2Switch}?.checked && !${image2Switch}?.disabled`), 'image enable request finished in renderer');
+  await until(() => ev(`${image2Switch}?.getAttribute('aria-checked') === 'true' && !${image2Switch}?.disabled`), 'image enable request finished in renderer');
   assert.equal(await bothActive(), true, '重新启用无需暂停');
   await returnRole();
   await openImage();
