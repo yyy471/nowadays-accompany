@@ -70,7 +70,7 @@ function receivedReply(text: string): boolean {
 export function classifyDialogueFact(source: StatementSource, responding: boolean): Status {
   const s = source.quote.trim();
   // 传达了明确答复和只听到传闻，二者都不等于亲历；前者仍能回答“对方怎么说”。
-  const question = /[?？]|(?:吗|么|呢)[。！!]?$/u.test(s);
+  const question = /[?？]|(?:吗|么|呢|干嘛|在哪儿?|去哪儿?|怎么样|怎么了)[。！!]?$/u.test(s);
   if (!question && !hearsay.test(s) && receivedReply(s)) return { ...unknown, statement: "relayed" };
   if (hypothetical.test(s)) return { ...unknown, statement: "hypothesis" };
   if (hearsay.test(s)) {

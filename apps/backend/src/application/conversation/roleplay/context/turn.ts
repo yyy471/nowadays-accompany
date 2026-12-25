@@ -46,11 +46,15 @@ export const stateAndClock: ContextProvider = ({ input, policy, localClock, prev
       `当前状态（版本 ${input.roleContext.stateVersion}）：${JSON.stringify(visibleState)}`,
     );
   }
-  if (sceneClockIsStory) {
+  if (input.playerTime && !phoneReply) {
+    turnRequiredLines.push("本幕时间：" + input.playerTime);
+  } else if (sceneClockIsStory) {
     turnRequiredLines.push("当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准。");
   } else {
     turnRequiredLines.push(`当前时间：${localClock.label}`);
-    if (previousClock) {
+    if (phoneReply && input.playerTime) {
+      turnRequiredLines.push("上一幕时间：" + input.playerTime);
+    } else if (previousClock) {
       if (previousClock.localDate !== localClock.localDate) {
         turnRequiredLines.push(`用户上一次发言的实际发送时间为 ${previousClock.label}。区分发送时间与讲述的事发时间，按已知间隔接续。`);
       } else if (phoneReply && !startsLaterScene(input.pendingMessages) && input.sceneLedger?.state.timeAndScene.clockMode !== "story") {

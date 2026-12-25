@@ -10,6 +10,7 @@ import { errorText } from '../lib/error-text';
 import { StoryPanel } from './StoryPanel';
 import { advance, nextTurn, pageEnd, takeOver, type Book, type Shelf } from './story';
 import { Passage, ReaderPanel, type Panel } from './ReaderPanel';
+import { PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
 
 const resourcePanels: readonly Panel[] = ['人物', '世界书', '脉络', '卷册'];
 const letters = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
@@ -84,6 +85,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const [asking, setAsking] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
   const input = useRef<HTMLTextAreaElement>(null);
+  const player = usePlayerComposer('story:' + book.id, book.draft, draft => patch({ draft }), 32000);
   const novel = useRef<HTMLDivElement>(null);
   const reduced = useMotionPolicy().reduced || !shelf.motion;
   const { probe, end } = usePage(book);
@@ -150,7 +152,16 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     complete();
     write(true);
     suggest(false);
-    if (initial) patch({ draft: book.draft + initial });
+    if (initial) {
+      if (player.enabled) {
+        const lines = player.lines.filter(p => p.text);
+        const text = initial.trim();
+        const idea = text.startsWith('（') && text.endsWith('）') ? text.slice(1, -1) : text;
+        player.edit([...lines, { id: Math.max(-1, ...lines.map(p => p.id)) + 1,
+          kind: initial.length === 1 ? 'speech' : 'action', text: idea }]);
+        requestAnimationFrame(() => input.current?.closest('.player-lines')?.querySelectorAll('textarea')[lines.length]?.focus());
+      } else player.free(book.draft + initial);
+    }
     input.current?.focus();
   }
 
@@ -159,7 +170,13 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }, [writing]);
 
   function send() {
-    if (!book.draft.trim() || asking || session?.saving) return;
+    if (asking || session?.saving || player.over) return;
+    if (player.privateOnly) {
+      if (player.remember()) player.clear();
+      return;
+    }
+    if (!book.draft.trim() || !player.remember()) return;
+    player.clear();
     play(false);
     if (session) void session.turn('speak', anchor(book, end), jumpMinutes || undefined);
     else patch(takeOver(book, end));
@@ -217,7 +234,8 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         else if (auto) play(false);
         return;
       }
-      if (opening || hidden || event.target === input.current) return;
+      if (opening || hidden || event.target === input.current ||
+          (event.target instanceof Element && event.target.closest('.player-segments, .player-toggle'))) return;
       if (event.key === ' ' || event.key === 'Enter') {
         if (event.repeat) { event.preventDefault(); return; }
         if (event.target instanceof HTMLButtonElement) return;
@@ -333,16 +351,20 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               </div>}
               <ControlButton className="story-link" title="行动灵感" aria-label="行动灵感" aria-expanded={ideas}
                 disabled={busy} onClick={inspiration}><Icon name="bolt" /></ControlButton>
+              <PlayerToggle editor={player} />
+              {player.enabled ? <PlayerSegments first={input} editor={player} send={send} /> :
               <Textarea variant="inline" maxLength={32000} rows={1} ref={input}
                 aria-label="接管主角" placeholder={session?.story.awaitingChoice ? '说出你的决定，也可以追问、拒绝或另提办法…' : '说点什么，或描述你的行动…'} value={book.draft}
-                onChange={e => patch({ draft: e.target.value })}
+                onChange={e => player.free(e.target.value)}
                 onFocus={() => { play(false); write(true); }}
                 onKeyDown={e => {
                   if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                   e.preventDefault();
                   if (!e.repeat) send();
-                }} />
-              <Button size="sm" icon="send" disabled={!book.draft.trim() || asking || session?.saving} onClick={send}>发送</Button>
+                }} />}
+              {player.error && <span role="alert">{player.error}</span>}
+              <Button size="sm" icon="send" disabled={player.over || (!book.draft.trim() && !player.privateOnly) || asking || session?.saving}
+                onClick={send}>{player.privateOnly ? '仅记下' : '发送'}</Button>
             </div>
             {compose && (busy ? <Button onClick={() => session?.interrupt()}><Elapsed since={pending?.since} label="停止书写" /></Button>
               : <Button onClick={() => { write(false); dismissIdeas(); }}>收起</Button>)}

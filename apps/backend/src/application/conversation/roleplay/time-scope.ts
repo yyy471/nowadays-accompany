@@ -1,6 +1,7 @@
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { classifyDialogueFact } from "../../../domain/dialogue-fact-classifier.js";
 import { correctionSignal } from "../recall-history-retrieval.js";
+import { calendarArrival, statedSceneTime } from "../../../domain/player-input.js";
 
 export interface DialogueTimeScope {
   readonly kind: "scene" | "clock";
@@ -43,14 +44,16 @@ function sceneDateCue(lead: string) {
 
 /** 只判断句首是否带时间标记。日期后也可能是在商量未来。 */
 export function startsWithSceneDate(text: string): boolean {
-  return !!sceneDateCue(text.trimStart());
+  return !!calendarArrival(text) || !!sceneDateCue(text.trimStart().replace(/^【场景[：:]\s*/u, "【"));
 }
 
 /** 只有独立场记或已经到来的场面才能结束旧站位。“过了两天”后的问句可以问这两天的事。 */
 export function isLaterScene(text: string, previousText?: string): boolean {
-  const lead = text.trim();
+  if (previousText && introducesExample(previousText)) return false;
+  if (calendarArrival(text)) return true;
+  const lead = text.trim().replace(/^【场景[：:]\s*/u, "【");
   const cue = sceneDateCue(lead);
-  if (!cue?.groups || (previousText && introducesExample(previousText))) return false;
+  if (!cue?.groups) return false;
   const { open, shift, elapsed, relative, now } = cue.groups;
   const rest = lead.slice(cue[0].length).trimStart();
   if (!rest) return !open;
@@ -80,6 +83,20 @@ export function isLaterScene(text: string, previousText?: string): boolean {
 export function introducesExample(text: string): boolean {
   const tail = text.trimEnd().split(/[。？！!?\n]/u).at(-1) ?? "";
   return /[：:“「『"‘]$/u.test(tail) || hypothetical.test(tail) || metatext.test(tail);
+}
+
+/** 跨渠道时只核对紧邻现场，不用更早的场景给当前消息定时。 */
+export function nearbySceneTime(lines: readonly Pick<ConversationMessageView, "sender" | "channel" | "content">[]) {
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 8); --i) {
+    const line = lines[i]!;
+    if (line.channel === "phone") break;
+    if (line.sender !== "user") continue;
+    const previous = lines[i - 1];
+    if (previous?.sender === "user" && introducesExample(previous.content)) break;
+    const time = statedSceneTime(line.content);
+    if (time) return time;
+    if (isLaterScene(line.content) || correctionSignal(line.content)) break;
+  }
 }
 
 const period = new RegExp([

@@ -59,6 +59,8 @@ test("追溯时才翻玩家旧输入，查对不唤起无关授权，不扩大�
     seeksPastInput(s) ? [{ seq: 2, action: secret }, { seq: 3, action: "我卖掉了耳环。" }] : []).user);
   assert.deepEqual(ask("我回想当初竹笛上刻了什么。").旧事依据.当时玩家输入, [["第2段", secret]]);
   assert.equal(ask("我举起竹笛。").旧事依据, undefined);
+  assert.equal(ask("周末来到码头。").本幕时间, "周末");
+  assert.equal(ask("“周末去码头吗？”").本幕时间, undefined);
   assert.equal(ask("回想上回收到什么消息。").旧事依据, undefined);
   assert.equal(ask("我想起了从未说过的事。").旧事依据, undefined);
   assert.ok(!aidPrompt(latest, [], [], "director", "回忆竹笛").user.includes(secret));

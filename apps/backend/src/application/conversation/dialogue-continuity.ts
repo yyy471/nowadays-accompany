@@ -6,6 +6,7 @@ import { describeGoalStep } from "../../domain/goal-evidence.js";
 import { segmentMessage } from "../../domain/message-segments.js";
 import { proposalLines } from "./role-decision.js";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
+import { calendarArrival } from "../../domain/player-input.js";
 import { correctionSignal } from "./recall-history-retrieval.js";
 
 // 借前文只为找回短指代的所指，独立新话题不能被旧台词淹没。
@@ -257,7 +258,8 @@ const laterSceneCue = new RegExp([
 /** 只采信玩家明确写出的新一场。关掉应用过了一夜，或台词里安排明天，都不表示剧情跳时。 */
 export function startsLaterScene(pending: readonly Pick<ClaimedMessage, "content">[]): boolean {
   return pending.some(({ content }) => {
-    const lead = content.trim();
+    if (calendarArrival(content)) return true;
+    const lead = content.trim().replace(/^【场景[：:]\s*/u, "【");
     const cue = laterSceneCue.exec(lead);
     if (!cue) return false;
     const rest = lead.slice(cue[0].length).trimStart();

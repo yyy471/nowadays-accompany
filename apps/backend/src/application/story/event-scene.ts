@@ -23,11 +23,22 @@ const rules = [
 ].join("\n");
 type Judge = (prompt: { system: string; user: string }) => Promise<string>;
 
+// 记录转述、检查剧透和判断呼名共用成对引号，缺少右引号时不推断发言。
+const quoted = /“([^“”「」『』"\n]+)”|「([^“”「」『』"\n]+)」|『([^“”「」『』"\n]+)』|"([^“”「」『』"\n]+)"/gu;
+const insideQuote = (match: RegExpMatchArray) => match[0].slice(1, -1);
+
 // 只索引明确向在场者说出的短引语。不能把玩家的猜测、转述或部分告知扩展成对方也亲历了整件事。
 function directReport(scene: EventScene) {
-  const m = /^我(?:只|当面|特意)?(?:对|向|跟)([^“「，。！？\n]{1,40}?)(?:说|讲|提到)(?:了)?[：:,，]?[“「]([^”」\n]{1,160})[”」][。！]?$/.exec(scene.action.trim());
+  const action = scene.action.trim();
+  const [spoken] = action.matchAll(quoted);
+  if (!spoken || !/^\s*[。！]?$/u.test(action.slice(spoken.index + spoken[0].length))) return;
+  const quote = insideQuote(spoken);
+  if (!quote.trim() || quote.length > 160) return;
+  const lead = action.slice(0, spoken.index).trim();
+  const prefix = lead.startsWith("（") && lead.endsWith("）") ? lead.slice(1,-1).trim() : lead;
+  const m = /^我(?:只|当面|特意)?(?:对|向|跟)([^“”「」『』"，。！？\n]{1,40}?)(?:说|讲|提到)(?:了)?\s*[：:,，]?\s*$/u.exec(prefix);
   if (!m || !scene.people.includes(m[1]!)) return;
-  return { listener: m[1]!, quote: m[2]! };
+  return { listener: m[1]!, quote };
 }
 
 export async function prepareScene(original: Original, manuscript: Manuscript, recent: StoryTurn[], action: string, jump: number | undefined, judge: Judge) {
@@ -200,7 +211,7 @@ export function settleTraces(prepared: PreparedScene, frames: readonly StoryFram
 
 // 玩家明确点名称呼某人，只允许沿用这一个称呼。未出口的独白或设想不构成公开称呼。
 function calledByName(action: string, name: string) {
-  const unquoted = action.replace(/[“「『"][^”」』"]*[”」』"]/gu, " ");
+  const unquoted = action.replace(quoted, " ");
   return unquoted.split(/[。！？\n]/u).some(line => {
     const pos = line.indexOf(name);
     if (pos < 0) return false;
@@ -215,11 +226,11 @@ function calledByName(action: string, name: string) {
 export function checkVisible(prepared: PreparedScene, frames: StoryFrame[], patch: StoryPatch) {
   const { backstage: _private, ...visible } = patch;
   const action = prepared.scene.action;
-  const spoken = [...action.matchAll(/[“「『"]([^”」』"]+)[”」』"]/gu)].flatMap(m => {
+  const spoken = [...action.matchAll(quoted)].flatMap(m => {
     const context = action.slice(Math.max(0, m.index - 24), m.index).split(/[。！？\n]/u).at(-1) ?? "";
     if (/心里|心中|默念|暗想|心想|想到|想起|没说|不说|无声|私下猜|脑海|猜测|写在|假如|如果/u.test(context) ||
         /^(?:，|。)?(?:但|并|却)?(?:没|未|不)(?:有)?说出/u.test(action.slice(m.index + m[0].length))) return [];
-    return [m[1]!];
+    return [insideQuote(m)];
   });
   const content = JSON.stringify([frames, visible]);
   const omitted = prepared.traces.flatMap(t => t.terms).filter(term => !frames.some(f => f.text.includes(term)));

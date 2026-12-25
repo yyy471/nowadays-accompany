@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { readNumber } from "./novel.js";
 import { AppError } from "./errors.js";
+import { scanPlayerInput } from "./player-input.js";
 
 const short = (n: number) => z.string().trim().min(1).max(n);
 const words = z.array(short(60)).max(16).default([]);
@@ -89,6 +90,17 @@ function currentOrigin(scene: EventScene, elapsed: number) {
 }
 
 export function explicitMinutes(action: string, startMinute: number | null, elapsed: number): number | null {
+  // 场景中的明确跨度交给同一条时间线逐节点结算。周末等模糊日期没有锚点，不换算成天数。
+  const first = scanPlayerInput(action)[0];
+  if (first && (first.marked ? first.kind === "scene" || first.kind === "action" :
+      /后[，, ]*(?:我|我们)?(?:已经|按约|如约)?(?:来到了?|走进|抵达|返回|回到)/u.test(first.text))) {
+    const later = /^([零〇两一二三四五六七八九十百千万\d]+)(天|日|周|小时|分钟)(?:之|以)?后(?:$|[，,。 ]|我(?:又|已|来|走|回|到))/u.exec(first.text);
+    if (later && !/[?？]|假如|如果|打算|计划|要不要|[吗呢吧]|是否|想要|约好/u.test(first.text)) {
+      const scale = { 天: 1440, 日: 1440, 周: 10080, 小时: 60, 分钟: 1 };
+      const amount = numberOf(later[1]!);
+      if (amount) return Math.min(5256000, amount * scale[later[2] as keyof typeof scale]);
+    }
+  }
   // 对话中提及的约会、假设与否定句不能执行跳时。
   for (const line of unquoted(action).split(/[。！？\n；]/u)) {
     if (/假如|如果|要是|打算|(?<!按)计划|约好|别等|不等|不要|不用|并未|没有(?:等|睡|休息|推进)|是否|能不能|想问|不想|不愿|不必|不打算|不能|未曾|问他|会不会/u.test(line)) continue;
@@ -285,9 +297,17 @@ function hasActionEvidence(action: string, decision?: Ruling) {
   const quote = decision?.actionQuote;
   if (!quote || quote.length < 2 || !decision || !["occur", "learn"].includes(decision.decision)) return false;
   const negated = /^(?:我(?:们)?)?\s*(?:暂时|现在|这次|还是|并|先|还|暂|就|也)*\s*(?:没|未|不(?!假思索|顾|由|禁)|拒绝|放弃|打算|如果|假如|要是|是否|要不要)/u;
-  for (let start = action.indexOf(quote); start >= 0; start = action.indexOf(quote, start + 1)) {
-    const prefix = action.slice(0, start).split(/[，,、。！!？?；;\n]/u).at(-1) ?? "";
-    if (!negated.test((prefix + quote).trim())) return true;
+  for (const part of scanPlayerInput(action)) {
+    if (part.kind === "scene" || part.kind === "thought") continue;
+    // 分段前的前提仍约束括号内的动作，例如“如果（我去汇报）”。先检查紧邻的引导语。
+    const needle = part.marked && quote === action.slice(part.from - 1, part.to + 1) ? part.text : quote;
+    if (!part.text.includes(needle)) continue;
+    const lead = action.slice(0, part.from).split(/[，,、。！!？?；;\n）)】”」』]/u).at(-1) ?? "";
+    if (part.marked && negated.test(lead.trim())) continue;
+    for (let start = part.text.indexOf(needle); start >= 0; start = part.text.indexOf(needle, start + 1)) {
+      const prefix = part.text.slice(0, start).split(/[，,、。！!？?；;\n]/u).at(-1) ?? "";
+      if (!negated.test((prefix + needle).trim())) return true;
+    }
   }
   return false;
 }

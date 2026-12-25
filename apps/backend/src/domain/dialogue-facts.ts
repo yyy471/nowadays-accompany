@@ -1,4 +1,5 @@
 import type { ConversationMessageView } from "./conversation.js";
+import { performedSpeech } from "./player-input.js";
 import { containsReportedSpeech, segmentMessage } from "./message-segments.js";
 import { classifyDialogueFact, shortYes, type DialogueFact, type FactSource } from "./dialogue-fact-classifier.js";
 
@@ -18,7 +19,10 @@ function sourceOf(m: ConversationMessageView): FactSource | undefined {
   const { messageId, sequence, sender: speaker, content } = m;
   const channel = m.channel ?? "scene";
   const origin = { messageId, sequence, speaker, channel, ...(m.sourcePlatform && { sourcePlatform: m.sourcePlatform }) };
-  if (speaker === "user") return { ...origin, quote: content, form: "input" };
+  if (speaker === "user") {
+    const speech = channel === "scene" ? performedSpeech(content)?.filter(p => p.kind === "speech") : undefined;
+    return { ...origin, quote: speech?.length === 1 ? speech[0]!.text : content, form: "input" };
+  }
   if (content.length > 160 || containsReportedSpeech(content)) return;
   const quote = content.trim();
   if (channel === "phone") return { ...origin, quote, form: "speech" };

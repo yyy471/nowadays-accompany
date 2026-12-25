@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { nearbySceneTime } from "./roleplay/time-scope.js";
 import type { ClaimedMessage } from "../../domain/conversation.js";
 import type { ExecutionRecord, MessageChannel } from "../../domain/conversation-records.js";
 import type { DialogueMode, SceneLedgerPatch, WindowSceneState } from "../../domain/scene-ledger.js";
@@ -174,9 +175,14 @@ export function commitTurnScene(input: SceneTurn & {
     const grounded = resetScene || invalidScenePatch ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
     const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);
     const hasPlace = lastArrival !== undefined || placement.patches.some(patch => patch.timeAndScene?.location !== undefined);
+    // 时间直接来自玩家，不依赖辅助场记是否交出有效补丁。其余字段仍保留原来的校验和失败标记。
+    const statedTime = resolvedPreset.enabledBuiltinGroups.has("time_and_scene")
+      ? nearbySceneTime(pendingMessages.map(m => ({ ...m, sender: "user" as const }))) : undefined;
     const patches = [
       ...(interruptedPlace && !hasPlace ? [interruptedPlace] : []),
       ...placement.patches,
+      ...(statedTime && !placement.patches.some(p => p.timeAndScene?.storyTime?.includes(statedTime))
+        ? [{ timeAndScene: { storyTime: statedTime } }] : []),
     ];
     const updated = sceneLedgerStore.commitTurnSceneState({
       outfitId: inlineOutfitId ?? (typeof stateOutfitId === "string" ? stateOutfitId : initialOutfitBrief?.current?.outfitId),

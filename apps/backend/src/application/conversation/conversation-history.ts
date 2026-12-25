@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ClaimedMessage, ConversationMessageView, ConversationTool } from "../../domain/conversation.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
-import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
+import { memoryQueryTokens, recallTopics } from "../../domain/memory-query-tokens.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
 import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/memory/evidence.js";
@@ -190,7 +190,8 @@ export function earlierExchange(
   recent: readonly ConversationMessageView[], project?: (projection: HistoryQuoteProjection) => void,
 ): string | undefined {
   if (through <= 0) return;
-  const terms = memoryQueryTokens(query.slice(-500), "auto")
+  const { tokens, extra } = recallTopics(query.slice(-500));
+  const terms = [...tokens, ...extra]
     .filter(t => t.length >= 2 && t.length <= 16 && !/^(?:能不能|一下子|我们|你说|你们|你想|到底|还是|刚才|现在|自己|要不要|可以|这个|那个|东西|愿意|一起|是不是|今天|晚上|上午|下午|然后|时候|怎么|事情)$/u.test(t));
   // 追问“我到底答应了什么”往往没有两个实词。允许用连续老消息找一处可消歧的提议及回应。
   const checkAgreement = mentionsAgreement(query) || /提议|陪我|你来|要不要/u.test(query);
@@ -207,7 +208,8 @@ export function earlierExchange(
     if (cue) return cue;
   }
   // 明确问约定时，找不到一组可核实的连续问答就不退回孤立摘录。最近一次改口可能在压缩线另一侧。
-  if (mentionsAgreement(query) || recent.some(m =>
+  const asksBack = /还记得|记不记得|怎么(?:答复|说|回)|当时|原话|上回|上次|那次|之前|先前|以前|说过|提过|聊过|问过|有没有过|回忆|后来呢|remember|last time/iu.test(query);
+  if (!asksBack || mentionsAgreement(query) || recent.some(m =>
     correctionSignal(m.content) || possibleRevision(m.content) || m.references?.length)) return;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index]!;
@@ -538,6 +540,7 @@ export function findAgentEvidence(
   existing: readonly ModelMessage[],
   seedTaskHistory: boolean,
   webProjection?: WebToolProjection,
+  allowFuzzyMessages = true,
 ): ModelMessage[] {
   const terms = contextTerms(query);
   const identifiers = new Set(query.match(/[a-z0-9][a-z0-9:_-]{7,511}/gi) ?? []);
@@ -561,6 +564,8 @@ export function findAgentEvidence(
       const mayDeliver = isContinuation && raw.background === 1 && raw.status === "success";
       const row = mayDeliver ? raw : projectRow(db, scope.roleId, raw, webProjection);
       const exact = identifiers.has(row.id) || (row.evidenceId !== null && identifiers.has(row.evidenceId));
+      // 直聊由有出处的引文核对旧话，不将历史提问作为当前用户消息重放。保留按 ID 的取证和工具回执。
+      if (!exact && !allowFuzzyMessages && row.kind === "message") continue;
       if (!exact && row.kind === "evidence") continue;
       // 当前经历由记忆索引召回。旧工具回执只在续原任务或明确回查时使用，避免已纠正的快照再次混入日常对话。
       if (!isSeed && !exact && row.kind === "internal" && row.memoryReads?.length) continue;

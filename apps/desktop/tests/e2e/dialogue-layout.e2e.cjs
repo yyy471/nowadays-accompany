@@ -471,6 +471,25 @@ async function verifyOfflineRecovery() {
   assert.equal(await ev("document.querySelector('.home-scene-empty button')?.textContent.trim()"), '配置外观');
 }
 async function verifyResumeActivity() {
+  const inputLine = (selector, text) => ev('(() => { const elem = document.querySelector(' + JSON.stringify(selector) +
+    '); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(elem,' + JSON.stringify(text) +
+    '); elem.dispatchEvent(new Event("input",{bubbles:true})); })()');
+  await inputLine('#dialogue-draft', '（我走了上去问道）你在干嘛');
+  await ev("document.querySelector('.player-toggle').click()");
+  await until(() => ev("document.querySelectorAll('.player-line').length === 2"));
+  assert.deepEqual(await ev("[...document.querySelectorAll('.player-line textarea')].map(v=>v.value)"), ['我走了上去问道','你在干嘛']);
+  await ev("document.querySelector('.player-add [data-kind=thought]').click()");
+  await until(() => ev("!!document.querySelector('.player-line[data-kind=thought]')"));
+  await inputLine('.player-line[data-kind=thought] textarea', '只写在心里的暗号');
+  await ev("document.querySelector('.player-line:nth-child(2) .player-up').click()");
+  await ev("document.querySelector('.player-add [aria-expanded]').click()");
+  await until(() => ev("!!document.querySelector('.player-preview')"));
+  assert.equal(await ev("document.querySelector('.player-preview p').textContent"), '“你在干嘛”（我走了上去问道）');
+  await ev("document.querySelector('.player-preview button:nth-child(2)').click()");
+  await until(() => ev("document.querySelector('.player-preview p').textContent.includes('只写在心里的暗号')"));
+  await ev("document.querySelector('.player-line[data-kind=thought] [aria-label^=移除]').click()");
+  await ev("document.querySelector('.player-toggle').click()");
+  await until(() => ev("document.querySelector('#dialogue-draft')?.value==='“你在干嘛”（我走了上去问道）'"));
   closingState = 'stopping';
   failStatusOnce = true;
   await ev(`(() => {
@@ -1212,7 +1231,7 @@ async function run() {
   const imageSetup = "[...document.querySelectorAll('.dialogue-message .photo-development button')].find(el => el.innerText === '去生图设置')";
   await until(() => ev("!!" + imageSetup));
   await ev(imageSetup + ".click()");
-  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && !!document.querySelector('.config-kind-tabs[data-active=image]')"))
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && (!!document.querySelector('.config-kind-tabs[data-active=image]') || (!!document.querySelector('.config-detail-back') && document.body.innerText.includes('删除生图服务')))"))
     .catch(async error => { console.error('生图服务入口', errors, requests.slice(-10), await ev("document.body.innerText.slice(0,420)")); throw error; });
   await until(() => ev("document.body.innerText.includes('离线绘图')"));
   await ev("[...document.querySelectorAll('.config-return-link')].find(el => el.innerText.includes('返回对话')).click()");

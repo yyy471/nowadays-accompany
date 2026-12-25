@@ -309,6 +309,47 @@ test("主动联系遵循相处状态，旧账本与明确分开走短信，面�
   }
 });
 
+test("用户明确写出的时段优先于现场输入时间，随后的短信保留真实时钟但不拿发送时间为现场定时", async () => {
+  const requests: ModelRequest[] = [];
+  const f = createFixtureWithModel({ async *stream(request) {
+    requests.push(request);
+    yield* reply("好。");
+  } });
+  try {
+    for (const [content, channel] of [["【场景：门廊，午后】（我敲了敲门。）“在吗？”", "scene"],
+      ["（我递过盒子。）你猜猜。", "scene"], ["我回家了，刚才什么时候见的面？", "phone"],
+      ["下周末要不要见？", "phone"]] as const) {
+      f.app.conversation.submitMessage(f.roleId, f.windowId, { content, channel, submissionId: randomUUID(), sourcePlatform:"nowadays" });
+      await f.app.conversation.waitForIdle(f.roleId);
+    }
+    assert.match(requests[0]!.turnContext!, /本幕时间：午后/u);
+    assert.match(requests[2]!.turnContext!, /当前时间：.*\n上一幕时间：午后/u);
+    assert.doesNotMatch(requests[2]!.turnContext!, /上一条用户发言也在今天/u);
+    assert.doesNotMatch(requests[3]!.turnContext!, /上一幕时间：/u);
+  } finally { await f.close(); }
+});
+
+test("直聊跨压缩后不凭口头语或场景里的同名短词把旧消息重放为本轮提问", async () => {
+  const requests: ModelRequest[] = [];
+  const f = createFixtureWithModel({ async *stream(request) {
+    if (request.system.includes("输出纯文本中文滚动摘要")) yield* reply("之前的事告一段落。");
+    else { requests.push(request); yield* reply("知道了。"); }
+  } }, { windowCycle: {baseMessages:2,triggerNewMessages:4} });
+  try {
+    for (const content of ["我把车票给你看，晚星代表留门。", "取消刚才的约定。", "我回来了。", "黄昏了。",
+      "我把衣袖挽到手肘。你看，第一朵花开了。", "星图上有颗晚星。"]) {
+      f.app.conversation.submitMessage(f.roleId, f.windowId, {content,channel:requests.length<2?"phone":"scene",
+        submissionId:randomUUID(),sourcePlatform:"nowadays"});
+      await f.app.conversation.waitForIdle(f.roleId);
+      await f.app.conversation.waitForWindowCompactions(f.roleId);
+    }
+    assert.equal(requests.length, 6);
+    for (const request of requests.slice(-2)) {
+      assert.doesNotMatch(JSON.stringify([request.messages, request.turnContext]), /我把车票给你看|晚星代表留门/u);
+    }
+  } finally { await f.close(); }
+});
+
 test("未配置账本或长期记忆的普通卡，隔天仍能核对压缩前的实际答复，只在相关话题引入", async () => {
   const turns: ModelRequest[] = [];
   const answers = ["“周日排练室用来录制新歌，行吗？”", "这次先不录。", "好。", "知道了。", "你拒绝了。"];

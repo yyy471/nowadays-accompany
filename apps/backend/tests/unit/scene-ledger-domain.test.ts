@@ -111,6 +111,14 @@ test("泛泛的相处描述只保留一份既有约定，改口、清除或拒�
   const update = (previous: typeof state, relationshipDynamics: string) =>
     mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics } })).state;
   const familiar = update(state, "多年同事，配合默契");
+  for (const agreement of ["两人说好只在碰面时使用暗号，手机照常聊天。", "双方约定正式展览先问本人，内部互看打样不用问。",
+    "商定收发室的信件由本人签收。"]) {
+    const next = update(update(update(state, agreement), "相处融洽"), "更熟络");
+    assert.equal(next.relationshipAndTone.relationshipDynamics, "更熟络\n" + agreement);
+    const changed = update(next, "双方约好只在值班室交接。");
+    assert.equal(update(changed, "配合默契").relationshipAndTone.relationshipDynamics, "配合默契\n双方约好只在值班室交接。");
+    assert.equal(update(update(changed, "取消之前的约定"), "相处融洽").relationshipAndTone.relationshipDynamics, "相处融洽");
+  }
   const closer = update(familiar, "彼此熟悉，能随意开玩笑");
   assert.equal(closer.relationshipAndTone.relationshipDynamics, "彼此熟悉，能随意开玩笑\n" + old);
   for (const line of ["", "关系亲近了，但对方拒绝再收样品", "双方说好改为本人上门领取",

@@ -37,6 +37,13 @@ test("报时只接受真实推进，不把预约、假设、否定或私聊中�
   assert.equal(explicitMinutes("休息了一个半小时", null, 0), 90);
   assert.equal(explicitMinutes("等半个时辰", null, 0), 60);
   assert.equal(explicitMinutes("一直等到八点整", null, 0), null);
+  assert.equal(explicitMinutes("【场景：三天后】（我走进剧院）", null, 0), 4320);
+  assert.equal(explicitMinutes("（三天后我来到门口。）“在吗？”", null, 0), 4320);
+  assert.equal(explicitMinutes("三天后，我如约来到门口。", null, 0), 4320);
+  assert.equal(explicitMinutes("三天后我来到门口可以吗？", null, 0), null);
+  assert.equal(explicitMinutes("（三天后我要不要去？）", null, 0), null);
+  assert.equal(explicitMinutes("“三天后到吧。”", null, 0), null);
+  assert.equal(explicitMinutes("（周末来到剧院）", null, 0), null);
 });
 
 test("开头无钟点时以明确报时对齐，7:59 不提前，跨过 8:00 才能揭示", () => {
@@ -119,6 +126,10 @@ test("接通、玩家主动汇报、下达命令分步结算，跳时和没有�
   assert.deepEqual(Object.keys(advance("我没有汇报现场情况，只是等着。", "汇报现场情况")), ["connected"]);
   assert.deepEqual(Object.keys(advance("我暂时不汇报现场情况。", "我暂时不汇报现场情况")), ["connected"]);
   assert.deepEqual(Object.keys(advance("如果我汇报现场情况，会怎么样？", "我汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("（我没有汇报现场情况。）", "汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("如果（我汇报现场情况），会怎么样？", "汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("【场景：我汇报现场情况】", "我汇报现场情况")), ["connected"]);
+  assert.deepEqual(Object.keys(advance("（我汇报现场情况。）", "汇报现场情况")), ["connected", "report", "order"]);
   assert.deepEqual(Object.keys(advance("我没有离开，我汇报没有援军。", "我汇报没有援军")), ["connected", "report", "order"]);
   assert.deepEqual(Object.keys(advance("我汇报现场情况。", "我汇报现场情况")), ["connected", "report", "order"]);
 });
@@ -259,12 +270,19 @@ test("回访远期见闻时，只向明确在场的听者保留转述原话，�
   manuscript.continuity.timeline = state;
   const visit = (action: string) => prepareScene(original, manuscript, [], action, undefined, async () => '{"decisions":[]}');
   const talk = "我对阿兰说：“信物0可能是假的。”";
+  for (const [open, close] of [['"', '"'], ["『", "』"], ["「", "」"], ["“", "”"]]) {
+    const report = await visit("我对阿兰说： " + open + "信物0可能是假的。" + close);
+    assert.deepEqual(report.currentReport, { listener: "阿兰", quote: "信物0可能是假的。" });
+    assert.deepEqual(report.result.timeline.resolved.site0!.learned[0]!.told, [report.currentReport]);
+  }
+  assert.equal((await visit("我对阿兰说：「信物0可能是假的。”")).currentReport, undefined);
   for (const action of ["我想象" + talk, talk + "但没说出口。", talk.replace("阿兰", "小潘")]) {
     const test = await visit(action);
     assert.equal(test.result.timeline.resolved.site0!.learned[0]!.told, undefined);
     assert.equal(test.currentReport, undefined);
   }
   const told = await visit(talk);
+  assert.deepEqual((await visit("（我对阿兰说）“信物0可能是假的。”")).currentReport, told.currentReport);
   assert.equal(state.resolved.site0!.learned[0]!.told, undefined);
   const heard = [["阿兰", "信物0可能是假的。"]];
   assert.deepEqual(told.currentReport, { listener: "阿兰", quote: "信物0可能是假的。" });

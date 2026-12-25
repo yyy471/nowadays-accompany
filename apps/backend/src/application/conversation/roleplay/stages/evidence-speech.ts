@@ -1,5 +1,6 @@
 import { firstPersonPlan, makesPromise } from "./evidence-expression.js";
 import { QUOTE_PAIRS } from "../../../../domain/dialogue-markup.js";
+import { performedSpeech } from "../../../../domain/player-input.js";
 import { segmentMessage } from "../../../../domain/message-segments.js";
 import {
   conditionalRevision, directStance, indirectRevision, namesObject, sentenceBoundary, stageRevision, topicalRevision, type Revision,
@@ -60,7 +61,13 @@ function directLead(text: string) {
 
 // 独立台词以成对引号收尾，换行只分句，不改变发布者。未能完整解析时保留所有限定语。
 // 所有定位直接取原消息的 UTF-16 区间，不拼接表演动作、署名和正文。
-function playerParts(content: string): SourcePart[] {
+function playerParts(content: string, scene: boolean): SourcePart[] {
+  // 括号动作与口语共存时，直接按原文坐标切开。保留引号归属与引用保护。
+  const mixed = scene && /[（(]/u.test(content) ? performedSpeech(content) : undefined;
+  if (mixed?.some(p => p.kind === "action") &&
+      mixed.every(p => p.kind === "action" || !/转述|引用|原话|(?:^|\n)(?:她|他|角色|玩家)(?:说|问)|[：:]\s*$/u.test(p.text))) {
+    return mixed.map(p => playerInput(content, p.from, p.to, p.kind === "action" ? "accompanying" : "direct"));
+  }
   const parts: SourcePart[] = [];
   const opening = /(?:(?:我(?:说|问|回答|答道)|I (?:say|ask|reply))[ \t]*[：:，,][ \t]*)?([“「『"])/iyu;
   const action = /\*(?:我|I\b)[^*\r\n]+\*/iyu;
@@ -158,7 +165,7 @@ function attributedElsewhere(narration: string, side: "before" | "after", roleNa
 
 function sourceParts(turn: StageEvidenceMessage, roleName?: string): SourcePart[] {
   const { content } = turn;
-  if (turn.sender === "user") return playerParts(content);
+  if (turn.sender === "user") return playerParts(content, turn.channel === "scene");
   // 等宽替换成对英文引号、引号前的署名冒号，避免连续署名被当作整段配置文本。
   // 引文和坐标仍使用未处理的发布正文。
   const display = content.replace(/"([^"\r\n]+)"/gu, "“$1”")

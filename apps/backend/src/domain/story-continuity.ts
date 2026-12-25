@@ -1,6 +1,7 @@
 import { pastChoices, trackStamp, trackTurn } from "./story-tracks.js";
 import { AppError } from "./errors.js";
 import { writingGuide } from "./writing-style.js";
+import { statedSceneTime } from "./player-input.js";
 import { character, revisedArticle, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
 import { currentVolume, type Manuscript, type StoryTrack } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
@@ -207,7 +208,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     玩家亲选方向: manuscript.head.world.direction || undefined,
     本轮现场: scene,
     核对: c.timeline ? "以最近原文里最后发生的事为准。未完的事分清谁能自行决定、哪一步还得等人点头。只认取得的证据，保留先后、否定和分寸。把授权的步骤写完，不替玩家多走一步。" : undefined,
-    本次输入原文: action || undefined,
+    本次输入原文: action || undefined, 本幕时间: statedSceneTime(action),
     本轮控制权: action
       ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
       : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。能推进就自由推进，不刻意设置关卡或索要确认。若唯一的下一步必须承担玩家尚未选择的重大代价，写到决定之前就停下，场记用 invite=true。",

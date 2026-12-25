@@ -95,6 +95,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   /** 近期用户明确更改过安排或提出过限制，避免把指代含混的追问当作撤销。 */
   recentBoundary?: boolean;
   previousUserAt?: string;
+  playerTime?: string;
   laterScene?: boolean;
   /** 切回现场时，手机聊天前的最后一幕仅作上次记录，不据此重置存档。 */
   returningFromPhone?: boolean;

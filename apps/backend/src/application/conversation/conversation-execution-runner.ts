@@ -1,4 +1,5 @@
 import { rebuildStoryProgress } from "./story-progress.js";
+import { nearbySceneTime } from "./roleplay/time-scope.js";
 import { BehaviorContextFactory } from "../memory/behavior-context-factory.js";
 import { isReflectionWakeId } from "./autonomy-reflection.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
@@ -551,6 +552,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 跨午夜排队不能改变两次用户发言之间的时间。处理中使用的当地日期仍供工具和当前时钟使用。
       const firstDate = previousDate && pendingMessages.length ? localDate(pendingMessages[0]!.createdAt) : undefined;
       const pendingLines = pendingMessages.map(m => m.content);
+      const sceneHistory = previousDate && previousDate === firstDate ? recent : [];
+      const playerTime = dialogueRecallEnabled && pendingMessages.length
+        ? nearbySceneTime(replyChannel === "scene" ? [...sceneHistory, ...pendingMessages.map(m => ({ ...m, sender: "user" as const }))] : sceneHistory)
+        : undefined;
       const { adjacent, laterScene, checkProgress, context: experience, priorExchange } = prepareDialogueExperience({
         recent, pending: pendingMessages, channel: replyChannel, direct: directDialogue, checkFacts: !!checkFacts,
         dateChanged: !!previousDate && !!firstDate && previousDate < firstDate, ...(!storyClock && { localDate }),
@@ -696,6 +701,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           laterScene: !!laterScene,
           returningFromPhone: directDialogue && adjacent && replyChannel === "scene" && recent.at(-1)?.channel === "phone",
           ...(previousUserAt ? { previousUserAt } : {}),
+          ...(playerTime ? { playerTime } : {}),
           dialogueRecallEnabled,
           taskBrief: this.ctx.prompt.buildTaskBrief(storage, roleId, taskId,
             purpose === "user_chat" && !input.resume && continuationTask === null && replyToolSource === null
@@ -841,6 +847,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             context.messages,
             context.initialRound && (continuationTask !== null || replyToolTask !== null),
             readWebHistoryProjection,
+            !directDialogue || continuationTask !== null || replyToolSource !== null || context.taskId !== null,
           ),
           signal: running.controller.signal,
           checkRunning,

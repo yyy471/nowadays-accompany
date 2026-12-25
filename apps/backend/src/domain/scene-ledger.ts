@@ -858,8 +858,9 @@ function describesOnlyRapport(text: string): boolean {
 
 function retainStandingAgreement(previous: string, current: string): string {
   if (!previous || !current || previous === current || !describesOnlyRapport(current)) return current;
+  // 场合、地点、渠道同样可以限定约定。只沿用当前记录中的已定事项，不回溯被改写的旧值。
   if (!/说好|说定|定下|约好|约定|商定/u.test(previous) ||
-      !/今后|以后|往后|每次|下次|只要|一旦|仅限|除非|时才|时就/u.test(previous)) return current;
+      /(?:还没|尚未|未曾|没有|并未|暂未|想要|打算|如果|假如|提议|希望|拒绝|取消|撤回)(?:双方|重新|再次|之前的|原来的)?(?:说好|说定|定下|约好|约定|商定)|(?:约定|约好)(?:已|已经|被)?(?:取消|撤销|作废|失效)|待确认|尚未答应|还没同意/u.test(previous)) return current;
   // 只换掉上次的气氛前缀。保留同一条记录里的其他约定、限定和修订，不能按行挑选或截断。
   const lines = previous.split("\n");
   const first = lines.findIndex(line => !describesOnlyRapport(line));

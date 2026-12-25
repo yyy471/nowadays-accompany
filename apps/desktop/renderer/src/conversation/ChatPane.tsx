@@ -1,4 +1,5 @@
 import { clipboardFiles, sendOnEnter } from './composer-keys';
+import { PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Button, Disclosure, Field, Icon, IconButton, Select, Textarea, useConfirm, useMotionPolicy } from '../ui';
 import type { StageCardGreeting, StageCardItem } from '../types';
@@ -166,6 +167,11 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   const placedLocation = useRef<DialogueLocation | null>(null);
   const locationScroll = useRef<number | null>(null);
   const [draftValue, setDraftValue] = useState(initialDraft);
+  const player = usePlayerComposer('window:' + snapshot.roleId + ':' + snapshot.windowId, draftValue, value => {
+    setDraftValue(value);
+    onDraftChange(value);
+    if (value) onTyping();
+  }, 2000);
   const [inputOpen, setInputOpen] = useState(false);
   function openInput() {
     setInputOpen(true);
@@ -620,14 +626,19 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   const send = () => {
     const value = draftValue.trim();
     const ready = attachments.filter(item => item.status === 'ready');
-    if (composing.current || advancing) return;
+    if (composing.current || advancing || player.over) return;
+    if (player.privateOnly) {
+      if (player.remember()) player.clear();
+      return;
+    }
     if (!value && ready.length === 0) return;
     // 上传中或失败的附件不能悄悄丢掉；先重试或移除再发送。
     if (attachments.some(item => item.status !== 'ready')) return;
     const payloadRefs: MessageReferenceInput[] = draftReferences.map(
       ({ localId: _id, fileName: _fn, kind: _k, ...rest }) => rest,
     );
-    if (!onSend(value, ready.map(item => item.attachmentId!), payloadRefs)) return;
+    if (!player.remember() || !onSend(value, ready.map(item => item.attachmentId!), payloadRefs)) return;
+    player.clear();
     setDraftValue('');
     onDraftChange('');
     setInputOpen(false);
@@ -638,11 +649,12 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    beforeFirstTurn(send);
+    if (player.privateOnly) send();
+    else beforeFirstTurn(send);
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    sendOnEnter(event, composing.current, () => beforeFirstTurn(send));
+    sendOnEnter(event, composing.current, () => player.privateOnly ? send() : beforeFirstTurn(send));
   };
 
   /** 编辑最后一轮用户消息：定位到消息末端并聚焦输入框。 */
@@ -754,7 +766,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   const storyContinueAvailable = canOfferStoryContinue({
     dialogueMode: snapshot.dialogueMode,
     storyAutoContinue: snapshot.storyAutoContinue,
-    draft: draftValue,
+    draft: player.hasThought ? '…' : draftValue,
     hasAttachments: attachments.length > 0,
     busy: advancing || waitReason !== null || snapshot.roleRejected || replyingToTask || snapshot.storyRetry !== null
   });
@@ -1153,10 +1165,16 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
               </ul> : null}
               <ComposerAttachments roleId={snapshot.roleId} items={attachments}
                 onRemove={removeAttachment} onRetry={retryAttachment} onMove={moveAttachment} />
+              {player.enabled ? <PlayerSegments editor={player} first={draft}
+                send={() => player.privateOnly ? send() : beforeFirstTurn(send)}
+                onPaste={event => {
+                  const files = clipboardFiles(event.clipboardData);
+                  if (files.length) { event.preventDefault(); addFiles(files); }
+                }} /> : <>
               <label className="sr-only" htmlFor="dialogue-draft">输入消息</label>
               <Textarea variant="inline" ref={draft} id="dialogue-draft" rows={theater ? 1 : 2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : attachments.length > 0 ? '为附件补充一句说明…' : '想说什么，就慢慢说。'}
                 aria-describedby="dialogue-composer-hint"
-                spellCheck={false} value={draftValue} onChange={event => { setDraftValue(event.target.value); onDraftChange(event.target.value); resizeDraft(event.target); onTyping(); }}
+                spellCheck={false} value={draftValue} onChange={event => { player.free(event.target.value); resizeDraft(event.target); }}
                 onPaste={(event: ReactClipboardEvent<HTMLTextAreaElement>) => {
                   const files = clipboardFiles(event.clipboardData);
                   if (files.length === 0) return;
@@ -1166,7 +1184,8 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                 onInput={event => resizeDraft(event.currentTarget)}
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={event => { composing.current = false; resizeDraft(event.currentTarget); }}
-                onKeyDown={onKeyDown} />
+                onKeyDown={onKeyDown} /></>}
+              {player.error && <span role="alert">{player.error}</span>}
               <div className="dialogue-composer-row">
                 <span className={theater && !attachmentError ? 'sr-only' : 'dialogue-composer-hint'} id="dialogue-composer-hint">{storyContinueAvailable
                   ? '输入为空时可点「推进故事」继续情节'
@@ -1174,6 +1193,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                     ? attachmentError
                     : 'Enter 发送 · Shift + Enter 换行'}</span>
                 <span className="dialogue-composer-actions">
+                  <PlayerToggle editor={player} />
                   <input ref={filePicker} type="file" multiple hidden
                     onChange={event => {
                       const files = [...(event.currentTarget.files ?? [])];
@@ -1185,8 +1205,8 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                   {storyContinueAvailable ? <Button variant="primary" size="sm" icon="play" className="dialogue-send dialogue-story-continue" onClick={() => beforeFirstTurn(onStoryContinue)}>
                     推进故事
                   </Button> : <Button variant="primary" size="sm" icon="send" type="submit" className="dialogue-send"
-                    disabled={attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)}>
-                    发送
+                    disabled={player.over || (!player.privateOnly && (attachments.some(item => item.status !== 'ready') || (!draftValue.trim() && attachments.length === 0)))}>
+                    {player.privateOnly ? '仅记下' : '发送'}
                   </Button>}
                 </span>
               </div>

@@ -521,6 +521,15 @@ async function run() {
 
       await click('接管');
       await wait("!!document.querySelector('.story-compose[data-open=true]')", '展开接管后输入');
+      await click('分段输入', "document.querySelector('.story-entry .player-toggle')");
+      await wait("!!document.querySelector('.player-line textarea')", '故事可按段接管');
+      await click('心理', "document.querySelector('.player-add [data-kind=thought]')");
+      await wait("!!document.querySelector('.player-line[data-kind=thought]')", '私人心理');
+      await ev("(()=>{const t=document.querySelector('.player-line textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'只记在本机');t.dispatchEvent(new Event('input',{bubbles:true}));})()");
+      await click('仅记下');
+      await wait("document.querySelector('.player-preview')?.textContent.includes('只记在本机')", '纯心理保存在本机且没有推进');
+      await click('自由输入', "document.querySelector('.story-entry .player-toggle')");
+      await wait("document.querySelector('[aria-label=接管主角]')?.value===''", '自由输入不带入心理');
       await click('行动灵感');
       await click('翻开时刻表。');
       const draft = "document.querySelector('[aria-label=接管主角]')";

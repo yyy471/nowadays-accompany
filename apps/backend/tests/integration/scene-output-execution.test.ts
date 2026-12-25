@@ -60,6 +60,18 @@ function gatedExtraction() {
   return { auxiliary, started: started.promise, finish: () => finish.resolve() };
 }
 
+test("辅助提取全拒绝时仍保留玩家明示的时段，不采纳虚构字段", async t => {
+  const auxiliary = new ScriptedChatModel([reply(JSON.stringify({changes: [
+    {field: "storyTime", value: "凌晨", source: "U1", quote: "不存在的凌晨"},
+  ]}))]);
+  const f = await startTurn(t, { auxiliary });
+  f.submit("【场景：车站，午后】（我把车票摊开。）“还早吗？”");
+  await f.idle();
+  assert.equal(auxiliary.requests.length, 1);
+  assert.equal(f.ledger().state.timeAndScene.storyTime, "午后");
+  assert.equal(f.ledger().lastScenePatchInvalid, true);
+});
+
 test("辅助账本跨工具续轮只提取一次净正文，场景与完成事件同次提交", { timeout: 10_000 }, async t => {
   const primary = new ScriptedChatModel([[
     { type: "text_delta", text: "“稍等。”" + hidden },
