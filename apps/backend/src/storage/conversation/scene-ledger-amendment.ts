@@ -41,10 +41,18 @@ interface Frame {
   changeFlags: SceneChangeFlags;
 }
 
-/** 已交付的地点标记和演出由前台负责。辅助模型不能反向切换服饰、阶段或覆盖整组。 */
+/** 已交付的地点标记和演出由前台负责。辅助模型不能反向切换预设服饰（baseOutfitId）、阶段或覆盖整组，仅允许提交经核验的 roleAttire 穿着状态。 */
 function amendmentPatch(patch: SceneLedgerPatch, protectPlace: boolean): SceneLedgerPatch {
-  const { upsertPresent, spatialRelations, characterProfiles, upsertGoals, relationshipAndTone, appendNotes } = patch;
-  const result: SceneLedgerPatch = { upsertPresent, spatialRelations, characterProfiles, upsertGoals, relationshipAndTone, appendNotes };
+  const { roleAttire, upsertPresent, spatialRelations, characterProfiles, upsertGoals, relationshipAndTone, appendNotes } = patch;
+  const safeAttire = roleAttire && (roleAttire.state === "intact" || (roleAttire.state === "modified" && roleAttire.effectiveClothing))
+    ? (roleAttire.state === "intact"
+        ? { state: "intact" as const }
+        : { state: "modified" as const, effectiveClothing: roleAttire.effectiveClothing })
+    : undefined;
+  const result: SceneLedgerPatch = {
+    ...(safeAttire ? { roleAttire: safeAttire } : {}),
+    upsertPresent, spatialRelations, characterProfiles, upsertGoals, relationshipAndTone, appendNotes,
+  };
   if (patch.timeAndScene) {
     const { clockMode: _clock, backgroundCategory: _category, ...time } = patch.timeAndScene;
     if (protectPlace) {

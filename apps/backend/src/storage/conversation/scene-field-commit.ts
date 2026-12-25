@@ -42,7 +42,14 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput, protect
       time.lightingAndEnv !== undefined ? ["place"] : []);
   }
   if (allowed.has("present_and_spatial")) {
-    for (const { name, kind, position, holding, action } of patch.upsertPresent ?? []) {
+    if (patch.roleAttire !== undefined &&
+        (patch.roleAttire.state === "intact" || (patch.roleAttire.state === "modified" && patch.roleAttire.effectiveClothing))) {
+      const safeAttire = patch.roleAttire.state === "intact"
+        ? { state: "intact" as const }
+        : { state: "modified" as const, effectiveClothing: patch.roleAttire.effectiveClothing };
+      add("attire", p => { p.roleAttire = safeAttire; }, [], safeAttire.state === "intact");
+    }
+    for (const { name, kind, position, holding, action, actionOngoing } of patch.upsertPresent ?? []) {
       if (!kind) continue;
       const id = personId(state, { name, kind });
       for (const [part, value] of [["position", position], ["holding", holding], ["action", action]] as const) {
@@ -52,8 +59,12 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput, protect
         add(id ? part + ":" + id : "present", p => {
           const list = p.upsertPresent ??= [];
           const entry = list.find(e => e.name === name);
-          if (entry) entry[part] = value;
-          else list.push({ name, kind, [part]: value });
+          if (entry) {
+            entry[part] = value;
+            if (part === "action" && actionOngoing !== undefined) entry.actionOngoing = actionOngoing;
+          } else {
+            list.push({ name, kind, [part]: value, ...(part === "action" && actionOngoing !== undefined ? { actionOngoing } : {}) });
+          }
         }, depends, value === "");
       }
     }

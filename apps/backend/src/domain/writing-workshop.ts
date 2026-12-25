@@ -35,7 +35,16 @@ export const writingTrial = z.object({
 }).strict();
 export type WritingTrial = z.infer<typeof writingTrial>;
 export type WritingStep = { label: string; current: number; total: number; reused: boolean };
-export type Extraction = { cards: WritingStyle[]; story?: { plan: StoryPlan; ref: ImportReference } };
+export type StyleExtractionQualitySummary = {
+  cardId: string;
+  grade: "good" | "partial" | "minimal";
+  warnings: string[];
+};
+export type Extraction = {
+  cards: WritingStyle[];
+  quality?: StyleExtractionQualitySummary[];
+  story?: { plan: StoryPlan; ref: ImportReference };
+};
 export type TrialResult = { texts: string[] };
 export type Metered<T> = T & { costs: StoryCosts };
 export function trialParts(input: Pick<WritingTrial, "length" | "mode">) {

@@ -235,13 +235,15 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
   const { seat, turn } = input;
   const history = witnessedHistory(input);
   const actor = speakerName(turn, seat.roleId) ?? seat.name;
-  const review = async (system: string, data: object) => {
+  const review = async (system: string, data: object): Promise<{ text: string; contextExceeded: boolean }> => {
     try {
-      return await model(system, JSON.stringify(data));
-    } catch {
+      return { text: await model(system, JSON.stringify(data)), contextExceeded: false };
+    } catch (error) {
       input.signal.throwIfAborted();
-      // 辅助请求失败时保留原阶段和摘要进度，本棒仍可正常发言。
-      return "";
+      const code = error instanceof Error && "code" in error ? String(error.code) : error instanceof Error ? error.name : "MODEL_ERROR";
+      // 辅助请求失败时记录清晰诊断并保留原阶段和摘要进度，本棒仍可正常发言。
+      console.warn("ROOM_ENRICH_REVIEW_FAILED", seat.roleId, code);
+      return { text: "", contextExceeded: code === "ROOM_MODEL_CONTEXT_EXCEEDED" };
     }
   };
   const role = access.withStore(seat.roleId, s => s.business.getRole(seat.roleId));
@@ -298,15 +300,31 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
   const summaryCutoff = isRoomSummaryHiddenByWitness(seat, turn) ? 0 : (seat.summarizedThrough ?? 0);
   const unsummarized = history.filter(t => t.seq > summaryCutoff);
   if (unsummarized.length >= 80) {
-    const older = unsummarized.slice(0, 60);
-    const summary = await review(
-      "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、自己的意图和改主意的缘由、关系变化和未决事项。分清谁提议、谁实际同意了哪些条件、哪些已兑现或撤回。区分转述与亲见，勿猜测他人心意。",
-      { actor, previous: permittedSummary(seat, turn) ?? "", turns: older.map(t => describeTurn(t, 300).excerpt) },
-    );
-    if (summary.trim()) {
-      seat.summaryWitnessIds = turn.witnesses.filter(id => older.every(t => t.witnesses.includes(id)));
-      seat.summary = summary;
-      seat.summarizedThrough = older.at(-1)!.seq;
+    // 遇到小上下文模型触发 ROOM_MODEL_CONTEXT_EXCEEDED 时自适应缩批重试，确保摘要游标可稳步推进。
+    const summarySystem = "更新 actor 亲历的简短摘要。保留谁对谁说过什么、时间顺序、自己的意图和改主意的缘由、关系变化和未决事项。分清谁提议、谁实际同意了哪些条件、哪些已兑现或撤回。区分转述与亲见，勿猜测他人心意。";
+    const previous = permittedSummary(seat, turn) ?? "";
+    const candidate = unsummarized.slice(0, 60);
+    for (const [maxBatchChars, excerptRadius] of [[12_000, 240], [5_000, 160], [2_400, 100]] as const) {
+      const older: RoomTurn[] = [];
+      const olderExcerpts: Array<ReturnType<typeof describeTurn>["excerpt"]> = [];
+      let batchChars = 0;
+      for (const item of candidate) {
+        const ex = describeTurn(item, excerptRadius).excerpt;
+        const cost = JSON.stringify(ex).length + 2;
+        if (older.length >= 4 && batchChars + cost > maxBatchChars) break;
+        older.push(item);
+        olderExcerpts.push(ex);
+        batchChars += cost;
+      }
+      if (!older.length) break;
+      const outcome = await review(summarySystem, { actor, previous, turns: olderExcerpts });
+      if (outcome.text.trim()) {
+        seat.summaryWitnessIds = turn.witnesses.filter(id => older.every(t => t.witnesses.includes(id)));
+        seat.summary = outcome.text;
+        seat.summarizedThrough = older.at(-1)!.seq;
+        break;
+      }
+      if (!outcome.contextExceeded) break;
     }
   }
 }

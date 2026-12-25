@@ -7,7 +7,11 @@ import { seeksPastInput } from "../../src/domain/story-tracks.js";
 import { activeLore, aidPrompt, evolve, groundStoryNotes, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
 import { derivedBalanceQuantities } from "../../src/domain/summary-evidence.js";
 import { estimateTextTokens } from "../../src/application/conversation/context-budget.js";
-import { StoryModels } from "../../src/application/story/model-runner.js";
+import { StoryModels, resolveStoryReasoningEffort } from "../../src/application/story/model-runner.js";
+import { parseExtractedStyleWithQuality } from "../../src/application/story/style-extraction.js";
+import { openingPrompt } from "../../src/domain/story-blueprint.js";
+import { reviewPrompt } from "../../src/domain/story-review.js";
+import { excerptInterruptedFrames } from "../../src/domain/story-progress.js";
 import { builtinWritingStyles } from "../../src/domain/writing-style.js";
 import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
@@ -942,4 +946,179 @@ test("把关回归：P0-02 方向防绕过、P1-01 零编年史裁剪、P1-02 �
   for (const condText of ["如果阿宁付了30元，那就不划算了。", "要是阿宁付了30元，就够了。"]) {
     assert.equal(groundStoryNotes(baseWorld, [], [{ speaker: "", text: condText }], record({ party: "阿宁还剩70元。" })).party, undefined, condText);
   }
+});
+
+test("P2 回归：故事稳定系统块缓存、任务分组推理强度、长卷分层编年史、开篇/审读统一预算与文风质量分级", async () => {
+  const draft = demoProject();
+  const { edition, turn } = firstEdition("book", "turn", "now", draft.plan!, draft.options);
+  const book = edition.manuscript;
+
+  // P2-1：turnPrompt 拆分稳定规则块（ephemeral 缓存）与动态轮次块，相邻不同输入保持首块逐字节稳定
+  const p1 = turnPrompt(book, [turn], [], "我先坐下喝口茶。", "");
+  const p2 = turnPrompt(book, [turn], [], "", "");
+  assert.ok(p1.systemBlocks.length >= 2);
+  assert.equal(p1.systemBlocks[0]!.cacheControl, "ephemeral");
+  assert.equal(p1.systemBlocks[0]!.text, p2.systemBlocks[0]!.text);
+
+  // P2-1 & P2-2：StoryModels 透传 systemBlocks/promptCaching，并按任务分组解析推理强度
+  assert.equal(resolveStoryReasoningEffort("write", { writeReasoningEffort: "low", analysisReasoningEffort: "high" }), "low");
+  assert.equal(resolveStoryReasoningEffort("world", { writeReasoningEffort: "low", analysisReasoningEffort: "high" }), "high");
+  assert.equal(resolveStoryReasoningEffort("fact-check", { analysisReasoningEffort: "medium" }), "medium");
+  assert.equal(resolveStoryReasoningEffort("write"), "low");
+
+  let capturedReq: { promptCaching?: boolean | undefined; systemBlocks?: readonly unknown[] | undefined; sampling?: { reasoningEffort?: string | undefined } | undefined } | undefined;
+  const calls = { start() {}, settle() {} } as never;
+  const claim = () => ({ admitted: true, release() {} });
+  const runner = new StoryModels(calls, claim, () => ({
+    protocol: "anthropic-messages",
+    adapter: {
+      async *stream(req) {
+        capturedReq = req;
+        yield { type: "text_delta", text: "ok" };
+        yield { type: "completed", stopReason: "stop" };
+      },
+    },
+  }), () => new Date());
+  await runner.text({
+    owner: "p", volume: 1, purpose: "write",
+    model: { resourceId: "r", modelName: "claude-sonnet-4-5" },
+    system: p1.system, systemBlocks: p1.systemBlocks, reasoningEffort: "medium",
+    user: "继续", signal: new AbortController().signal,
+  });
+  assert.equal(capturedReq?.promptCaching, true);
+  assert.equal(capturedReq?.systemBlocks?.length, p1.systemBlocks.length);
+  assert.equal(capturedReq?.sampling?.reasoningEffort, "medium");
+
+  // P2-3：超长卷编年史按前/中/后分层覆盖，不再只截到前段而漏掉结局
+  const longHeaders = Array.from({ length: 40 }, (_, i) => ({
+    id: "h" + i, volume: 1, sequence: i + 1, clock: "夜", place: "滨海站", focus: "核对渡轮", people: ["阿宁"], created: "2026-12-25T09:00:00Z",
+    summary: `第${i + 1}幕经历：` + "众人沿海岸线核对渡轮班次与潮汐表，记录下每一处的细节。".repeat(16),
+  }));
+  const budget8k = {
+    maxInputTokens: 6080,
+    estimateTokens: (text: string) => estimateTextTokens(text, "openai-chat", "gpt-4o"),
+  };
+  const chron = aidPrompt(book, [turn], longHeaders, "chronicle", "", undefined, budget8k);
+  assert.ok(budget8k.estimateTokens(chron.system + "\n" + chron.user) <= 6080, "40 幕编年史必须严格压进 6080 Token 预算");
+  const keptChron = (chron.payload.本卷经历 as string[]) ?? [];
+  assert.ok(keptChron.some(s => s.startsWith("第1幕经历：")), "应保留卷首");
+  assert.ok(keptChron.some(s => s.startsWith("第40幕经历：")), "应保留卷尾");
+  assert.ok(keptChron.some(s => /第(?:1[5-9]|2[0-6])幕经历：/.test(s)), "应包含中段采样");
+
+  // P2-3：openingPrompt 与 reviewPrompt 接入统一故事预算，完整保留锁定条目并压进 8K 预算（含 50 条世界书 / 30 人物）
+  const heavyLore = Array.from({ length: 50 }, (_, i) => ({
+    title: "规则" + i, category: "制度", text: `第${i}条锁定核验正文：`.concat("这是一条非常详尽的长篇背景规则。".repeat(25)), locked: i === 0,
+  }));
+  const heavyPeople = Array.from({ length: 30 }, (_, i) => ({
+    name: "人物" + i, identity: `人物${i}完整身份：`.concat("详细的身世背景。".repeat(20)), appearance: "外貌。".repeat(15),
+    nature: "性格。".repeat(15), condition: "近况。", bond: "牵绊。", evidence: "关键关系证据", present: i === 0, locked: i === 0,
+  }));
+  const seed = {
+    title: draft.plan!.title, genre: draft.plan!.genre, premise: draft.plan!.premise,
+    motif: draft.plan!.motif, protagonist: draft.plan!.protagonist,
+    volume: draft.plan!.volume, outline: draft.plan!.outline, scope: "serial" as const,
+    initialFacts: [{ subject: "铁律", detail: "北桥已塌。" }], topics: [], cast: [],
+  };
+  const composeTight8k = {
+    maxInputTokens: 4880,
+    estimateTokens: (text: string) => estimateTextTokens(text, "openai-chat", "gpt-4o"),
+  };
+  const openTight = openingPrompt(draft, seed, heavyPeople, heavyLore, composeTight8k);
+  assert.ok(composeTight8k.estimateTokens(openTight.system + "\n" + openTight.user) <= 4880);
+  assert.ok(openTight.user.includes("关键关系证据"), "开篇必须完整保留锁定人物的全部字段");
+  assert.ok(openTight.user.includes("第0条锁定核验正文"), "开篇必须完整保留锁定世界书全文");
+  assert.ok(openTight.user.includes("北桥已塌"));
+  const revTight = reviewPrompt(
+    { title: seed.title, genre: seed.genre, premise: seed.premise, motif: seed.motif, protagonist: seed.protagonist },
+    { ...book.head.world, lore: heavyLore, people: heavyPeople },
+    "长篇构想。".repeat(400),
+    "核对规则0",
+    false,
+    budget8k,
+  );
+  assert.ok(budget8k.estimateTokens(revTight.system + "\n" + revTight.user) <= 6080);
+  assert.ok(revTight.user.includes("第0条锁定核验正文"), "审读必须完整保留锁定世界书全文");
+  assert.ok(revTight.user.includes("关键关系证据"), "审读必须完整保留锁定人物全文");
+
+  // 多项锁定（各锁定 2 项开篇 / 各锁定 4 项审读）在 4880 Token 预留预算内严格达标且绝不截断锁定项与 facts
+  const multiLockedLore = heavyLore.map((a, i) => ({ ...a, locked: i < 4 }));
+  const multiLockedPeople = heavyPeople.map((p, i) => ({ ...p, locked: i < 4 }));
+  const openTwoLocked = openingPrompt(
+    draft, seed,
+    heavyPeople.map((p, i) => ({ ...p, locked: i < 2 })),
+    heavyLore.map((a, i) => ({ ...a, locked: i < 2 })),
+    composeTight8k,
+  );
+  assert.ok(composeTight8k.estimateTokens(openTwoLocked.system + "\n" + openTwoLocked.user) <= 4880, "各锁定 2 项时开篇须严格压进 4880 预留预算");
+  assert.ok(openTwoLocked.user.includes("第0条锁定核验正文") && openTwoLocked.user.includes("第1条锁定核验正文"));
+  assert.ok(openTwoLocked.user.includes("人物0完整身份") && openTwoLocked.user.includes("人物1完整身份"));
+  const revFourLocked = reviewPrompt(
+    { title: seed.title, genre: seed.genre, premise: seed.premise, motif: seed.motif, protagonist: seed.protagonist },
+    { ...book.head.world, facts: [{ subject: "铁律", detail: "北桥已塌。" }], lore: multiLockedLore, people: multiLockedPeople },
+    "长篇构想。".repeat(400),
+    "核对四项锁定设定",
+    false,
+    composeTight8k,
+  );
+  assert.ok(composeTight8k.estimateTokens(revFourLocked.system + "\n" + revFourLocked.user) <= 4880, "各锁定 4 项时审读须严格压进 4880 预留预算");
+  for (let i = 0; i < 4; i++) {
+    assert.ok(revFourLocked.user.includes(`第${i}条锁定核验正文`), `审读应保留锁定世界书 ${i}`);
+    assert.ok(revFourLocked.user.includes(`人物${i}完整身份`), `审读应保留锁定人物 ${i}`);
+  }
+  assert.ok(revFourLocked.user.includes("北桥已塌"));
+
+  // P2-5：四镜以上中断时，首镜的明确拒绝/否定表态不得被 frames.slice(-3)、伪立场词“别处”、二句拒绝或超长单句宾语丢弃
+  const fourFrameExcerpt = excerptInterruptedFrames([
+    { text: "我不同意这笔交易，绝不交出钥匙。" },
+    { text: "他望向别处。" },
+    { text: "屋里静了一瞬，灯火微微摇晃。" },
+    { text: "他点头。" },
+  ]);
+  assert.ok(fourFrameExcerpt.includes("我不同意这笔交易"), "四镜中断必须保留首镜拒绝立场，不被“别处”误覆盖");
+  assert.ok(fourFrameExcerpt.includes("他点头。"), "四镜中断应保留末镜动作");
+
+  const secondSentenceRefusal = excerptInterruptedFrames([
+    { text: "窗外下着细雨，走廊尽头的旧油灯微微晃动，空气里浮着潮湿木头的气味。".repeat(3) + "我拒绝交出钥匙。" + "随后风吹过窗棂。".repeat(25) },
+    { text: "屋里静了。" },
+    { text: "他点头。" },
+  ]);
+  assert.ok(secondSentenceRefusal.includes("我拒绝交出钥匙"), "超长分镜第二句的明确拒绝不得丢失");
+  assert.ok(secondSentenceRefusal.length <= 280);
+
+  const ultraLongObjectRefusal = excerptInterruptedFrames([
+    { text: "我拒绝交出" + "那把从北塔钟楼底层旧木箱里翻出来的铜钥匙与附带的泛黄封缄信件".repeat(10) + "。屋里静了下来。" },
+    { text: "他点头。" },
+  ]);
+  assert.ok(ultraLongObjectRefusal.includes("我拒绝交出"), "超长无逗号拒绝宾语分镜不得退回仅剩尾句");
+  assert.ok(ultraLongObjectRefusal.includes("他点头。"));
+  assert.ok(ultraLongObjectRefusal.length <= 280);
+
+  // P2-6：文风卡提取质量分级提示（旧版 dialogue/narrative 作用域兼容 + 稀疏/示例被剥离告警）
+  const legacyGoodStyle = JSON.stringify({
+    name: "港城白描", core: "克制取景，留白推进", dialogue: "短句往来，各怀心事",
+    short: "三两句点题", shortExample: "行，我先去码头等你。",
+    scene: "动作与台词互证", sceneExample: "*他拎起旧提灯。*\n\n“风大了，别走海堤。”",
+    narrative: "因果自然落地", storyExample: "暮色压低时，渡口铁链发出沉闷轻响。",
+    avoid: "避免空泛议论",
+    techniques: Array.from({ length: 6 }, (_, i) => ({
+      when: `情境${i}`, scope: i % 2 === 0 ? "dialogue" : "narrative", cues: [`词${i}`], how: `写法${i}`, sample: `例句${i}`,
+    })),
+  });
+  assert.equal(parseExtractedStyleWithQuality(legacyGoodStyle, "无关样本内容。").quality.grade, "good");
+
+  const rawStyle = JSON.stringify({
+    name: "海港白描", core: "克制取景，留白推进", dialogue: "短句往来，各怀心事",
+    short: "三两句点题", shortExample: "行，我先去码头等你。",
+    scene: "动作与台词互证", sceneExample: "*他拎起旧提灯。*\n\n“风大了，别走海堤。”",
+    narrative: "因果自然落地", storyExample: "傍晚潮水退去，石阶上只剩半截断绳。",
+    avoid: "避免空泛议论",
+    techniques: [
+      { when: "面对面交谈", scope: "scene", cues: ["坐下"], how: "借手里动作收住尾音", sample: "他放下茶杯。" },
+    ],
+  });
+  const assessed = parseExtractedStyleWithQuality(rawStyle, "傍晚潮水退去，石阶上只剩半截断绳。");
+  assert.equal(assessed.quality.grade, "minimal");
+  assert.ok(assessed.quality.strippedExamples.includes("storyExample"));
+  assert.ok(assessed.quality.warnings.some(w => w.includes("可用手法偏少")));
+  assert.ok(assessed.quality.warnings.some(w => w.includes("缺少故事叙述方向")));
 });

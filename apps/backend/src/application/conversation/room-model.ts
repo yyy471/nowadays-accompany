@@ -4,6 +4,7 @@ import { AppError } from "../../domain/errors.js";
 import type { ModelUsage } from "../../domain/model.js";
 import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 import { geminiSamplingFields } from "../../model/sampling-compat.js";
+import { estimateTextTokens } from "./context-budget.js";
 import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -28,7 +29,7 @@ export function createRoomModel(deps: {
       const model = deps.model(binding);
       const modelCallId = roleId === null ? randomUUID() : withStore(roleId, store => store.startModelCall({ executionId: null, resourceId: binding.resourceId,
         modelName: binding.modelName, protocol: binding.config.protocol, purpose: "user_chat", counted: false, now: new Date().toISOString() }));
-      let complete = false, usage: ModelUsage | null = null;
+      let complete = false, usage: ModelUsage | null = null, failureCode: string | null = null;
       const incomplete = () => new AppError(502, "ROOM_MODEL_INCOMPLETE", "发言未生成完整");
       try {
         // Gemini 的推理与可见正文共用上限。给短 JSON 留足空间，演员正文仍遵从角色自己的预设。
@@ -36,11 +37,27 @@ export function createRoomModel(deps: {
         const sampling = { reasoningEffort: "low" } as const;
         const geminiThinking = config.protocol === "google-gemini" &&
           "thinkingConfig" in geminiSamplingFields(binding.modelName, sampling);
-        const maxOutputTokens = Math.min(
+        const maxOutputTokens = Math.max(1, Math.min(
           (purpose === "director" ? 256 : 512) + (geminiThinking ? 1536 : 0),
           config.maxOutputTokens ?? Infinity,
           config.maxOutputChars === undefined ? Infinity : Math.floor(config.maxOutputChars / 4),
-        );
+        ));
+        // 发往群聊辅助模型前按真实模型上限做本地容量预检，超限时立即给出可诊断错误码而非盲发超限请求。
+        const inputText = system + "\n" + content;
+        const maxChars = config.maxInputChars;
+        const windowTokens = config.contextWindowTokens === undefined
+          ? Infinity
+          : Math.max(0, config.contextWindowTokens - maxOutputTokens - 64);
+        const explicitTokens = config.maxInputTokens === undefined
+          ? Infinity
+          : Math.max(0, config.maxInputTokens - 64);
+        const tokenCap = Math.min(windowTokens, explicitTokens);
+        if ((maxChars !== undefined && inputText.length > maxChars) ||
+            (Number.isFinite(tokenCap) &&
+              estimateTextTokens(inputText, config.protocol, binding.modelName, config.provider) > tokenCap)) {
+          failureCode = "ROOM_MODEL_CONTEXT_EXCEEDED";
+          throw new AppError(422, "ROOM_MODEL_CONTEXT_EXCEEDED", "群聊辅助调用上下文超限");
+        }
         const output = await collectModelText(model, { modelName: binding.modelName, resourceId: binding.resourceId, system,
           messages: [{ role: "user", content }], tools: [], maxOutputTokens,
           ...(geminiThinking ? { sampling } : {}),
@@ -48,12 +65,15 @@ export function createRoomModel(deps: {
           { incomplete, cancelled: incomplete, onUsage: value => { usage = value; } });
         complete = true;
         return output;
+      } catch (error) {
+        failureCode ??= error instanceof AppError ? error.code : "ROOM_MODEL_INCOMPLETE";
+        throw error;
       }
       finally {
         const status = complete ? "succeeded" : "failed";
         const occurredAt = new Date().toISOString();
         try {
-          if (roleId !== null) withStore(roleId, store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? "ROOM_MODEL_INCOMPLETE" : null, usage, now: occurredAt }));
+          if (roleId !== null) withStore(roleId, store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? (failureCode ?? "ROOM_MODEL_INCOMPLETE") : null, usage, now: occurredAt }));
         } finally {
           deps.record({ sourceCallId: roleId === null ? `director:${modelCallId}` : `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
             protocol: binding.config.protocol, modelName: binding.modelName, category: "dialogue", status, occurredAt, usage });

@@ -11,7 +11,7 @@ import { readNovelFile } from "../../infra/novel-reader.js";
 import type { WritingStore } from "../../storage/story/writing-store.js";
 import type { StoryModels } from "./model-runner.js";
 import { extractStory, readingPlan, type Analyze } from "./novel-extraction.js";
-import { parseExtractedStyle, styleAnalysis } from "./style-extraction.js";
+import { parseExtractedStyleWithQuality, styleAnalysis } from "./style-extraction.js";
 
 export type BookFile = Parameters<typeof readNovelFile>[0];
 type Progress = (step: WritingStep) => void;
@@ -89,7 +89,13 @@ export async function extractBooks(models: StoryModels, store: WritingStore, fil
     for (const [i, group] of groups.entries()) {
       const prompt = styleAnalysis(group);
       const raw = await analyze("style" + i, group.length > 1 ? "融合各本写法" : "提炼文风 · " + group[0]!.book.title, prompt);
-      result.cards.push(parseExtractedStyle(raw, prompt.user));
+      const extracted = parseExtractedStyleWithQuality(raw, prompt.user);
+      result.cards.push(extracted.card);
+      (result.quality ??= []).push({
+        cardId: extracted.card.id,
+        grade: extracted.quality.grade,
+        warnings: extracted.quality.warnings,
+      });
     }
   }
   if (entry) {

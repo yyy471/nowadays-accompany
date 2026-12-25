@@ -293,13 +293,18 @@ export class SegmentAnnotationService {
         : {}),
     });
     const maxVisibleChars = binding.config.maxOutputChars;
+    const configuredMaxOut = binding.config.maxOutputTokens;
     const modelRequest: ModelRequest = {
       modelName: binding.modelName,
       system: prompt.system,
       messages: [{ role: "user", content: prompt.user }],
       tools: [],
-      // 字符声明只保守收紧请求；可见文本的字符上限由接收端另按实际长度校验。
-      maxOutputTokens: Math.min(MAX_ANNOTATION_TOKENS, maxVisibleChars ?? MAX_ANNOTATION_TOKENS),
+      // 同步尊重模型服务自身的 maxOutputTokens 与字符保守上限，避免小输出上限服务直接拒收。
+      maxOutputTokens: Math.min(
+        MAX_ANNOTATION_TOKENS,
+        configuredMaxOut ?? MAX_ANNOTATION_TOKENS,
+        maxVisibleChars ?? MAX_ANNOTATION_TOKENS,
+      ),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     };
     let output = "";
@@ -378,6 +383,10 @@ export class SegmentAnnotationService {
         : {}),
     });
     if (picks.length === 0) {
+      if (output.trim()) {
+        try { JSON.parse(output.trim()); }
+        catch { console.warn("SEGMENT_ANNOTATION_INVALID_OUTPUT", input.roleId, input.messageId); }
+      }
       return 0;
     }
     const now = this.now().toISOString();

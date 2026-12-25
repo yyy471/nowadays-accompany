@@ -817,4 +817,100 @@ test("排雷回归：跨消息转述/假设/排练阻断约定写入、取消约
     field: "action", value: "握住你的手", quote: "她握住你的手", source: "R1", ongoing: true,
   });
   assert.equal(keptHolding.patch?.upsertPresent?.[0]?.actionOngoing, true);
+
+  // P2-4：辅助场记支持明确角色着装变更（roleAttire）与已知配角进出场（npcArrive / npcLeave）
+  const attireChanged = parse(input("*她脱下湿透的风衣，换上浅灰毛衣。*"), {
+    field: "attire", value: "浅灰毛衣", quote: "换上浅灰毛衣", source: "R1",
+  });
+  assert.deepEqual(attireChanged.patch?.roleAttire, { state: "modified", effectiveClothing: "浅灰毛衣" });
+
+  const attireRestored = parse(input("*进屋烤干后，她换回了原本的衣服。*"), {
+    field: "attire", value: "原本的衣服", quote: "她换回了原本的衣服", source: "R1",
+  });
+  assert.deepEqual(attireRestored.patch?.roleAttire, { state: "intact" });
+
+  // 手拿衣物与用户自身换衣不得写入角色 roleAttire
+  assert.equal(parse(input("*她手里拿着浅灰毛衣。*"), {
+    field: "attire", value: "浅灰毛衣", quote: "她手里拿着浅灰毛衣", source: "R1",
+  }).patch, null);
+  assert.equal(parse(input("*她点头。*", ["我换上浅灰毛衣。"]), {
+    field: "attire", value: "浅灰毛衣", quote: "我换上浅灰毛衣", source: "U1",
+  }).patch, null);
+
+  const npcScene = normalizeWindowSceneState({
+    characterProfiles: [{ name: "阿南", status: "offscreen" }],
+  });
+  const npcArrived = parse({ ...input("*阿南推门走了进来，抖掉肩头的雨水。*"), scene: npcScene }, {
+    field: "npcArrive", name: "阿南", value: "走了进来", quote: "阿南推门走了进来", source: "R1",
+  });
+  assert.deepEqual(npcArrived.patch?.characterProfiles, [{ name: "阿南", status: "present" }]);
+
+  const npcDeparted = parse({ ...input("*阿南推门进来放下药包，片刻后又转身离开了书房。*"), scene: npcScene },
+    { field: "npcArrive", name: "阿南", value: "推门进来", quote: "阿南推门进来", source: "R1" },
+    { field: "npcLeave", name: "阿南", value: "转身离开了书房", quote: "片刻后又转身离开了书房，阿南", source: "R1" },
+  );
+  // 同句中只含一次名字时按真实连续原文提取
+  const npcBoth = parse({ ...input("*阿南推门进来，稍坐片刻后阿南转身离开了书房。*"), scene: npcScene },
+    { field: "npcArrive", name: "阿南", value: "推门进来", quote: "阿南推门进来", source: "R1" },
+    { field: "npcLeave", name: "阿南", value: "转身离开了书房", quote: "阿南转身离开了书房", source: "R1" },
+  );
+  assert.deepEqual(npcBoth.patch?.characterProfiles, [{ name: "阿南", status: "offscreen" }]);
+  // 若文本明确写了先来后走，而模型仅报了有效的 npcArrive（漏报或错报 npcLeave），末态守卫须拒绝过期到场。
+  assert.equal(npcDeparted.patch, null);
+
+  // 未登记陌生人不得通过 npcArrive 注入档案
+  assert.equal(parse({ ...input("*陌生访客推门走了进来。*"), scene: npcScene }, {
+    field: "npcArrive", name: "陌生访客", value: "走了进来", quote: "陌生访客推门走了进来", source: "R1",
+  }).patch, null);
+
+  // 同句主语承接（Helium 实测样例）应通过；后分句切换为角色主语（含“随后”连接词）必须拒绝
+  const npcCarry = parse({ ...input("*阿南放下药包，便推门转身离开了店铺。*"), scene: npcScene }, {
+    field: "npcLeave", name: "阿南", value: "离开了店铺", quote: "阿南放下药包，便推门转身离开了店铺。", source: "R1",
+  });
+  assert.deepEqual(npcCarry.patch?.characterProfiles, [{ name: "阿南", status: "offscreen" }]);
+  for (const [text, field, name, value] of [
+    ["*阿南放下药包，小舟转身离开了店铺。*", "npcLeave", "阿南", "离开了店铺"],
+    ["*阿南放下东西，随后小舟离开了。*", "npcLeave", "阿南", "离开了"],
+    ["*一个也叫阿南的陌生人离开了。*", "npcLeave", "阿南", "离开了"],
+    ["*阿南看着小舟离开了。*", "npcLeave", "阿南", "离开了"],
+    ["*阿南走了进来。*", "npcLeave", "阿南", "走了"],
+    ["*阿南拿走了雨伞。*", "npcLeave", "阿南", "走了"],
+    ["*阿南看到了我。*", "npcArrive", "阿南", "到了"],
+    ["*阿南推门进来，随后转身离开了。*", "npcArrive", "阿南", "推门进来"],
+  ] as const) {
+    assert.equal(parse({ ...input(text), scene: npcScene }, {
+      field, name, value, quote: text.slice(1, -1), source: "R1",
+    }).patch, null, `${field}:${text}`);
+  }
+
+  // Codex P2-4 着装对抗反例：单纯脱衣、非衣物目标、未知主语/在场配角下的歧义代词、换上后又脱了均拒绝；“重新穿上借来的毛衣”不得恢复 intact
+  const presentNpcScene = normalizeWindowSceneState({
+    characterProfiles: [{ name: "老周", status: "present" }],
+  });
+  for (const [text, value, sceneOverride] of [
+    ["*她脱下湿透的外套，只剩内衣。*", "外套", undefined],
+    ["*她脱下湿透的外套，没穿衣服。*", "外套", undefined],
+    ["*路人换上毛衣。*", "毛衣", undefined],
+    ["*他换上毛衣。*", "毛衣", presentNpcScene],
+    ["*她换上毛衣后又脱了。*", "毛衣", undefined],
+    ["*她换上毛衣后又脱了。*", "毛衣后又脱了", undefined],
+    ["*她换上毛衣，后来又脱了。*", "毛衣", undefined],
+    ["*她穿上毛衣走向车站。*", "车站", undefined],
+    ["*她穿上毛衣走向车站。*", "毛衣走向车站", undefined],
+  ] as const) {
+    const turn = sceneOverride ? { ...input(text), scene: sceneOverride } : input(text);
+    assert.equal(parse(turn, { field: "attire", value, quote: text.slice(1, -1), source: "R1" }).patch, null, text);
+  }
+  const borrowedSweater = parse(input("*她重新穿上借来的毛衣。*"), {
+    field: "attire", value: "借来的毛衣", quote: "她重新穿上借来的毛衣。", source: "R1",
+  });
+  assert.deepEqual(borrowedSweater.patch?.roleAttire, { state: "modified", effectiveClothing: "借来的毛衣" });
+  // 独处时省略主语的 R1 着装描述应归属角色；有在场配角时无主语仍保守拦截
+  const omittedBorrowed = parse(input("*重新穿上借来的毛衣。*"), {
+    field: "attire", value: "借来的毛衣", quote: "重新穿上借来的毛衣。", source: "R1",
+  });
+  assert.deepEqual(omittedBorrowed.patch?.roleAttire, { state: "modified", effectiveClothing: "借来的毛衣" });
+  assert.equal(parse({ ...input("*重新穿上借来的毛衣。*"), scene: presentNpcScene }, {
+    field: "attire", value: "借来的毛衣", quote: "重新穿上借来的毛衣。", source: "R1",
+  }).patch, null);
 });

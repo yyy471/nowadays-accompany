@@ -111,8 +111,9 @@ export class SceneFieldStore {
         source_message_id=excluded.source_message_id, status=excluded.status, updated_at=excluded.updated_at`);
     const changed = new Set(keys);
     for (const key of changed) {
+      // 仅 userLocked 保持永久 locked；attire 已开放给延迟提取安全更新（仍受 baseOutfitId 保护与 manualRevision/sourceSequence 冲突校验）。
       save.run({ ...source, roleId: this.roleId, key, manual: manual ? source.version : 0,
-        status: key === "userLocked" || key === "attire" ? "locked" : "confirmed" });
+        status: key === "userLocked" ? "locked" : "confirmed" });
     }
     if (!manual || !changed.size) return;
     // 用户锁定区决定整份证据的使用边界。普通更正只终结本字段和依赖它的待办。

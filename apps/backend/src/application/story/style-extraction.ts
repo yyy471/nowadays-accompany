@@ -33,8 +33,22 @@ function compact(value: string) {
   return value.replace(/[\p{P}\p{Z}\s]/gu, "");
 }
 
-/** 检测长串复用。宁可丢弃不合格示例也不把原书送入执笔上下文。 */
-export function parseExtractedStyle(raw: string, samples: string): WritingStyle {
+export interface StyleQualityReport {
+  grade: "good" | "partial" | "minimal";
+  techniqueCount: number;
+  coveredScopes: { short: boolean; scene: boolean; story: boolean };
+  strippedExamples: Array<"shortExample" | "sceneExample" | "storyExample">;
+  emptyCueTechniques: number;
+  warnings: string[];
+}
+
+export interface ExtractedStyleWithQuality {
+  card: WritingStyle;
+  quality: StyleQualityReport;
+}
+
+/** 检测长串复用并输出可解释的文风质量分级；宁可丢弃不合格示例也不把原书送入执笔上下文。 */
+export function parseExtractedStyleWithQuality(raw: string, samples: string): ExtractedStyleWithQuality {
   const result = writingStyle.safeParse({ ...(jsonObject(raw) as object), id: randomUUID() });
   if (!result.success || !result.data.dialogue || !result.data.narrative || !result.data.techniques.length ||
       !result.data.short || !result.data.scene || !result.data.shortExample || !result.data.sceneExample || !result.data.storyExample) {
@@ -50,9 +64,13 @@ export function parseExtractedStyle(raw: string, samples: string): WritingStyle 
     return false;
   }
   const card = result.data;
+  const strippedExamples: Array<"shortExample" | "sceneExample" | "storyExample"> = [];
   for (const key of ["shortExample", "sceneExample", "storyExample"] as const) {
     const example = card[key];
-    if (example && copied(example)) delete card[key];
+    if (example && copied(example)) {
+      delete card[key];
+      strippedExamples.push(key);
+    }
   }
   if ([card.name, card.core, card.narrative, card.dialogue, card.short ?? "", card.scene ?? "", card.avoid].some(copied)) {
     throw new AppError(502, "STORY_STYLE_COPY", "文风中出现与原作连续重合的内容，本次未采用。");
@@ -61,5 +79,42 @@ export function parseExtractedStyle(raw: string, samples: string): WritingStyle 
     ...t, cues: t.cues.filter(cue => !copied(cue)), sample: copied(t.sample) ? "" : t.sample,
   }));
   if (!card.techniques.length) throw new AppError(502, "STORY_STYLE_COPY", "未提取到能独立使用的手法，请更换参考范围。");
-  return card;
+
+  // 兼容旧版 dialogue / narrative 作用域分类，避免把合法旧作用域误评为 minimal。
+  const coveredScopes = {
+    short: card.techniques.some(t => t.scope === "short"),
+    scene: card.techniques.some(t => t.scope === "scene" || t.scope === "dialogue" || t.scope === "both"),
+    story: card.techniques.some(t => t.scope === "story" || t.scope === "narrative" || t.scope === "both"),
+  };
+  const emptyCueTechniques = card.techniques.filter(t => t.cues.length === 0).length;
+  const warnings: string[] = [];
+  if (card.techniques.length < 4) warnings.push(`可用手法偏少（仅 ${card.techniques.length} 条，建议 6～10 条）。`);
+  if (!coveredScopes.scene) warnings.push("缺少情景对话方向的适用手法。");
+  if (!coveredScopes.story) warnings.push("缺少故事叙述方向的适用手法。");
+  if (strippedExamples.length) warnings.push(`部分示例因与参考文本重合已移除（${strippedExamples.join("、")}）。`);
+  if (emptyCueTechniques > 0) warnings.push(`有 ${emptyCueTechniques} 条手法缺少有效检索触发词。`);
+
+  const grade: StyleQualityReport["grade"] =
+    warnings.length === 0 && card.techniques.length >= 6
+      ? "good"
+      : card.techniques.length >= 2 && (coveredScopes.scene || coveredScopes.story)
+        ? "partial"
+        : "minimal";
+
+  return {
+    card,
+    quality: {
+      grade,
+      techniqueCount: card.techniques.length,
+      coveredScopes,
+      strippedExamples,
+      emptyCueTechniques,
+      warnings,
+    },
+  };
+}
+
+/** 检测长串复用。宁可丢弃不合格示例也不把原书送入执笔上下文。 */
+export function parseExtractedStyle(raw: string, samples: string): WritingStyle {
+  return parseExtractedStyleWithQuality(raw, samples).card;
 }

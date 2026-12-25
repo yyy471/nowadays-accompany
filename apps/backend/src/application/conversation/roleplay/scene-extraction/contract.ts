@@ -27,7 +27,9 @@ export const fieldGroups = {
   fixedAppearance: "time_and_scene", weather: "time_and_scene", lightingAndEnv: "time_and_scene",
   position: "present_and_spatial", action: "present_and_spatial",
   holding: "present_and_spatial", release: "present_and_spatial", spatialRelations: "present_and_spatial",
+  attire: "present_and_spatial",
   appearance: "character_profiles", clothing: "character_profiles",
+  npcArrive: "character_profiles", npcLeave: "character_profiles",
   tone: "relationship_and_tone", note: "notes",
 } as const satisfies Record<string, BuiltinSceneGroupKey>;
 
@@ -62,7 +64,7 @@ export const changeSchema = z.strictObject({
   value: shortText,
   name: shortText.max(80).optional(),
   ongoing: z.boolean().optional(),
-}).refine(c => (c.field === "appearance" || c.field === "clothing") === !!c.name)
+}).refine(c => (c.field === "appearance" || c.field === "clothing" || c.field === "npcArrive" || c.field === "npcLeave") === !!c.name)
   .refine(c => c.ongoing === undefined || c.field === "action");
 export type SceneChange = z.infer<typeof changeSchema>;
 
@@ -77,13 +79,19 @@ const person = z.strictObject({
 }).refine(p => p.action || p.position || p.holding !== undefined);
 const profile = z.strictObject({
   name: shortText.max(80), appearance: shortText.optional(), clothing: shortText.optional(),
-}).refine(p => p.appearance || p.clothing);
+  status: z.enum(["present", "offscreen"]).optional(),
+}).refine(p => p.appearance || p.clothing || p.status);
+const roleAttirePatch = z.strictObject({
+  state: z.enum(["intact", "modified"]),
+  effectiveClothing: shortText.optional(),
+}).refine(a => a.state === "intact" || !!a.effectiveClothing);
 const goal = z.strictObject({
   title, progress: shortText, basis: shortText.min(2),
   status: z.enum(["active", "completed"]), step,
 }).refine(g => g.progress === g.basis && g.basis.includes(g.title) && (g.status === "completed") === (g.step === "done"));
 
 export const extractedPatch = z.strictObject({
+  roleAttire: roleAttirePatch.optional(),
   timeAndScene: time.refine(t => Object.keys(t).length && Object.values(t).every(v => shortText.safeParse(v).success)).optional(),
   upsertPresent: z.array(person).min(1).max(2).optional(),
   spatialRelations: shortText.optional(),

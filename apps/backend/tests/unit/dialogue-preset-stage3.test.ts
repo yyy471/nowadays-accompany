@@ -352,4 +352,22 @@ test("采样兼容报告与真实出站序列化严格一致，显式披露省�
     baseReq("gemini-3-pro", { reasoningEffort: "medium" }),
   );
   assert.ok(g3p.adjusted.some(a => a.field === "reasoningEffort" && a.to === "LOW"));
+
+  // P2-2：仅支持开关的厂商（如 deepseek-chat / mimo）将 medium 折叠为 enabled 时须显式披露，但原生档位模型（deepseek-v4-pro low/high）不得误报折叠
+  const dsToggle = inspectSamplingCompatibility(
+    "openai-chat",
+    baseReq("deepseek-chat", { temperature: 0.7, reasoningEffort: "medium" }),
+    "deepseek",
+  );
+  assert.deepEqual(dsToggle.applied.thinking, { type: "enabled" });
+  assert.ok(dsToggle.adjusted.some(a => a.field === "reasoningEffort" && a.from === "medium" && a.to === "enabled" && a.reason === "PROVIDER_EFFORT_COLLAPSED_TO_TOGGLE"));
+  for (const nativeEffort of ["low", "high"] as const) {
+    const dsNative = inspectSamplingCompatibility(
+      "openai-chat",
+      baseReq("deepseek-v4-pro", { reasoningEffort: nativeEffort }),
+      "deepseek",
+    );
+    assert.equal(dsNative.applied.reasoning_effort, nativeEffort);
+    assert.ok(!dsNative.adjusted.some(a => a.reason === "PROVIDER_EFFORT_COLLAPSED_TO_TOGGLE"), nativeEffort);
+  }
 });

@@ -26,6 +26,14 @@ export const styleTrial = z.object({
   description: z.string().trim().min(1).max(1200),
 }).strict().refine(input => input.artStyle.preset !== "custom" || !!input.artStyle.detail, "请先填写自定义画风。");
 export type StyleTrial = z.infer<typeof styleTrial>;
+export const storyReasoningEffort = z.enum(["default", "off", "low", "medium", "high"]);
+export type StoryReasoningEffort = z.infer<typeof storyReasoningEffort>;
+/** 故事提示词统一输入预算（由 StoryModels.inputBudgetFor 注入，避免领域层循环依赖）。 */
+export interface StoryBudget {
+  maxInputTokens?: number;
+  maxInputChars?: number;
+  estimateTokens?: (text: string) => number;
+}
 export const storyOptions = z.object({
   writing: writingSelection.optional(),
   checkNovelFacts: z.boolean().optional(),
@@ -41,6 +49,9 @@ export const storyOptions = z.object({
   pace: z.enum(["linger", "balanced", "brisk"]).default("balanced"),
   background: z.enum(["pause", "natural", "active"]).default("natural"),
   perspective: z.enum(["first", "second", "third"]).default("first"),
+  /** P2-2：按任务分组开放有限的推理强度覆写；未配置时兼容默认 low。 */
+  writeReasoningEffort: storyReasoningEffort.optional(),
+  analysisReasoningEffort: storyReasoningEffort.optional(),
   style: detail,
   artStyle: artStyle.optional(),
   artReference: z.object({ asset: storyId, painter: model }).strict().optional(),

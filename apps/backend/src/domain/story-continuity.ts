@@ -1,8 +1,10 @@
 import { pastChoices, trackStamp, trackTurn } from "./story-tracks.js";
 import { AppError } from "./errors.js";
+import type { ModelSystemBlock } from "./model.js";
 import { writingGuide } from "./writing-style.js";
 import { statedSceneTime } from "./player-input.js";
-import { character, revisedArticle, storyWorld, type Article, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
+import { character, revisedArticle, storyWorld, type Article, type StoryBudget, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
+export type { StoryBudget } from "./story.js";
 import { currentVolume, type Manuscript, type StoryTrack } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
 import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
@@ -85,12 +87,6 @@ function retainedInput(turn: Pick<StoryTurn, "frames" | "action"> | undefined) {
 
 const recentTextLimit = 13000;
 
-export interface StoryBudget {
-  maxInputChars?: number;
-  maxInputTokens?: number;
-  estimateTokens?: (text: string) => number;
-}
-
 interface RecordBudgets {
   recentTextLimit: number;
   loreBudget: number;
@@ -99,6 +95,7 @@ interface RecordBudgets {
   rememberedBudget: number;
   earlierEventsBudget: number;
   chronicleLimit: number;
+  chronicleSummaryBudget: number;
   onlyPresentOrLockedCast: boolean;
 }
 
@@ -110,6 +107,7 @@ const DEFAULT_RECORD_BUDGETS: RecordBudgets = {
   rememberedBudget: 1500,
   earlierEventsBudget: 2400,
   chronicleLimit: Infinity,
+  chronicleSummaryBudget: 24000,
   onlyPresentOrLockedCast: false,
 };
 
@@ -272,12 +270,12 @@ function outwardQuestion(input: string) {
 // 按从低到高的重要性阶梯自适应裁剪辅助材料，绝不静默丢弃玩家原话、控制权、原作裁决与锁定设定。
 const ADAPTIVE_TIERS: readonly Partial<RecordBudgets & { compactStyle?: boolean; dropOutline?: boolean }>[] = [
   {},
-  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 1200, chronicleLimit: 2 },
-  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 800, loreBudget: 2500 },
-  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 800, onlyPresentOrLockedCast: true, recentTextLimit: 6000 },
-  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 3000 },
-  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 1200 },
-  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 600 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 1200, chronicleLimit: 2, chronicleSummaryBudget: 10000 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 800, loreBudget: 2500, chronicleSummaryBudget: 5000 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 800, onlyPresentOrLockedCast: true, recentTextLimit: 6000, chronicleSummaryBudget: 2600 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 3000, chronicleSummaryBudget: 1400 },
+  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 1200, chronicleSummaryBudget: 700 },
+  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 600, chronicleSummaryBudget: 350 },
 ];
 
 export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], playerInput: string,
@@ -290,7 +288,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
   const pace = { linger: "细品人物和现场", balanced: "自然追读", brisk: "减少重复过渡，紧凑推进" }[options.pace];
   const background = { pause: "原有远方主线暂停，只写当前活动直接带来的影响",
     natural: "世界按故事内经过的时间自然运转，消息必须有来源", active: "各方会主动行动，但只在因果触及时浮出水面" }[options.background];
-  const system = [
+  const stableSystem = [
     narrativeStyle(options),
     c.timeline ? "这是可改写的原作分支。严格限知。不凭你记得的小说补出姓名、内幕或下一幕。已知者根据动机决定是否开口。盘问要有回应，猜中仅是推测，别人只听见明确说出口的话。当前可见材料以本轮现场为界，远方变化不向玩家播报。场记另给 minutes 为本段实际经过的非负整分钟，不足一分钟填0，禁止跨越指定停笔点。" : "",
     "延续上次最后一个动作。通常讲完一个有变化的片段，按剧情自己把握详略、停顿和时间跨度。日常与大事件可互相穿插，别把长篇草草收场。",
@@ -304,16 +302,24 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     "重要事件先在密档留真实因果，伏笔可被提前发现、错过或失效。不要提前固定处理方法与结局。",
     "时间过去，旁人能自行办事。商议的事若办成了，来路和代价要说得通。条件不够，他们会另想办法。别替玩家动用未获准的钱物。",
     background + "。节奏偏好为" + pace + "。",
-    dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
-    c.awaiting ? "玩家正在回应重大抉择。可另提方案、追问或拒绝。只承接已表明的决定，不准把试探当成同意。" : "",
-    action ? "只要玩家表达想停留、聊天或放下任务的意愿，这一轮立刻尊重。有人被直接询问时应有针对性地回应。已有时限可交接、改约或自然承担后果，不随意加压把玩家拽回任务。" : "",
-    action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
     writerProtocol,
     c.timeline ? '本作场记必须另含 "minutes":0 一项，写实际经过分钟数。严格对齐本轮现场给出的钟表。不要用模糊时长跳过关键时刻。' : "",
     options.painter ? '场记可另给 cuts 数组，只有新画面已出现才记。每项如 {"line":3,"place":"抵达地点","people":["当时在场者"],"environment":true}。line 从本次你写的第 1 行起算。只填发生变化的字段。每次实际抵达写 place，人员进出写当时全体在场者（主角除外），同地可见昼夜、天气、环境显著变化写 environment=true。起身、分开等使旧姿态不再成立时只填 line。闲聊、提及地点或打算出门不切场。初抵即有重要动作时优先将 keyframe 定在能同时表现两者的行。' : "",
     options.drawing === "cinema" && options.painter
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
+  // 将每轮波动的驻留/抉择/输入模式提示拆入第二系统块，使稳定长规则块可在支持前缀缓存的协议上直接复用。
+  const dynamicSystem = [
+    dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
+    c.awaiting ? "玩家正在回应重大抉择。可另提方案、追问或拒绝。只承接已表明的决定，不准把试探当成同意。" : "",
+    action ? "只要玩家表达想停留、聊天或放下任务的意愿，这一轮立刻尊重。有人被直接询问时应有针对性地回应。已有时限可交接、改约或自然承担后果，不随意加压把玩家拽回任务。" : "",
+    action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
+  ].filter(Boolean).join("\n");
+  const systemBlocks: ModelSystemBlock[] = [
+    { text: stableSystem, cacheControl: "ephemeral" },
+    ...(dynamicSystem ? [{ text: dynamicSystem }] : []),
+  ];
+  const system = systemBlocks.map(b => b.text).join("\n");
   const lookup = action === playerInput ? action : action.slice(action.search(/[“「]/u));
   const styleContext = action
     ? {
@@ -359,7 +365,55 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     }
     if (fitsStoryBudget(system, chosenUser, budget)) break;
   }
-  return { system, user: chosenUser, payload: chosenPayload };
+  return { system, systemBlocks, user: chosenUser, payload: chosenPayload };
+}
+
+/** 长卷编年史按前、中、后分层覆盖，适配实际剩余预算并裁剪超长单条，避免小预算下漏掉卷中/卷尾或超限。 */
+function stratifiedChronicleSummaries(headers: readonly TurnHeader[], charLimit: number): string[] {
+  const all = headers.map(t => t.summary).filter(Boolean);
+  if (!all.length || charLimit <= 0) return [];
+  if (all.reduce((n, s) => n + s.length + 4, 0) <= charLimit) return all;
+  const maxItemChars = Math.max(48, Math.min(280, Math.floor(charLimit / 3)));
+  const trimSummary = (s: string, cap: number) =>
+    s.length <= cap ? s : s.slice(0, Math.max(16, cap - 1)).replace(/[\uD800-\uDBFF]$/u, "") + "…";
+  if (all.length <= 3) {
+    const per = Math.max(40, Math.floor(charLimit / all.length) - 4);
+    return all.map(s => trimSummary(s, per));
+  }
+  const headCount = Math.max(1, Math.min(8, Math.floor(all.length * 0.2)));
+  const tailCount = Math.max(1, Math.min(12, Math.floor(all.length * 0.35)));
+  const middleStart = headCount;
+  const middleEnd = Math.max(headCount, all.length - tailCount);
+  const headIndices = Array.from({ length: headCount }, (_, i) => i);
+  const tailIndices = Array.from({ length: all.length - middleEnd }, (_, i) => all.length - 1 - i);
+  const middleSlots = Math.max(1, Math.min(12, middleEnd - middleStart));
+  const rawMiddle: number[] = [];
+  for (let k = 0; k < middleSlots && middleEnd > middleStart; k++) {
+    const idx = middleStart + Math.floor(((k + 0.5) * (middleEnd - middleStart)) / middleSlots);
+    if (!rawMiddle.includes(idx)) rawMiddle.push(idx);
+  }
+  const middleCenter = (middleStart + middleEnd - 1) / 2;
+  const middleIndices = rawMiddle.slice().sort((a, b) => Math.abs(a - middleCenter) - Math.abs(b - middleCenter));
+  const selected = new Map<number, string>();
+  let used = 0;
+  const tryAdd = (idx: number | undefined, mustFitCap?: number) => {
+    if (idx === undefined || selected.has(idx)) return false;
+    const raw = all[idx]!;
+    const itemCap = mustFitCap ?? maxItemChars;
+    const text = trimSummary(raw, Math.min(itemCap, Math.max(32, charLimit - used - 4)));
+    const cost = text.length + 4;
+    if (used + cost > charLimit) return false;
+    selected.set(idx, text);
+    used += cost;
+    return true;
+  };
+  const maxRounds = Math.max(headIndices.length, middleIndices.length, tailIndices.length);
+  for (let r = 0; r < maxRounds; r++) {
+    tryAdd(tailIndices[r]);
+    tryAdd(headIndices[r]);
+    tryAdd(middleIndices[r]);
+  }
+  return [...selected.entries()].sort(([a], [b]) => a - b).map(([, text]) => text);
 }
 
 export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], purpose: "ideas" | "chronicle" | "director",
@@ -384,7 +438,7 @@ export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: 
         本轮现场裁决边界: sceneBrief, 输入: effectiveAction };
     }
     if (purpose === "ideas") return record;
-    return { ...record, 本卷经历: within(headers.map(t => t.summary), limits.recentTextLimit < 4000 ? 6000 : 24000) };
+    return { ...record, 本卷经历: stratifiedChronicleSummaries(headers, limits.chronicleSummaryBudget) };
   };
   const tiers = budget ? ADAPTIVE_TIERS : [ADAPTIVE_TIERS[0]!];
   let payload: Record<string, unknown> = buildPayload(tiers[0]!);

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { writingGuide } from "./writing-style.js";
 import { findCitation } from "./story-research.js";
 import { AppError } from "./errors.js";
-import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryProject } from "./story.js";
+import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryBudget, type StoryProject } from "./story.js";
 import { authorFrame, jsonObject, modelFields, narrativeStyle, partyGuidance } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
@@ -142,7 +142,7 @@ export function readEntries(text: string, kind: "world" | "cast", seed: Blueprin
   return people;
 }
 
-export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Character[], lore: Article[]) {
+export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Character[], lore: Article[], budget?: StoryBudget) {
   const system = [narrativeStyle(draft.options), convention,
     "本步写首卷开篇。沿用已确定的作品、世界书和人物原文，只返回开场现场和正文。不要再次输出目录或档案。",
     "从正在发生的小事切入，有具体的人物行动、语气和可回应的变化，不集中介绍全体人物。首卷远景和未在场角色不能当成已有经历。与具体规则保持一致，主角只有带引号的口头对白才用 speaker 我，动作、环境与心声的 speaker 均为空字符串。配角台词使用名单中的姓名。",
@@ -151,9 +151,78 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
     '格式 {"world":{"clock":"","place":"","visual":"","focus":"","party":"","background":"","summary":""},"present":["姓名"],"opening":[{"speaker":"","text":"叙述或动作"},{"speaker":"姓名","text":"“对白”"}]}',
   ].join("\n");
   const page = { ...titlePage.parse(seed), volume: seed.volume, outline: seed.outline };
-  return { system, user: JSON.stringify({ 已确认构想: draft.idea, 已发生的永久变化: seed.initialFacts, 作品: page, 人物: people, 世界书: lore,
-    文风: writingGuide(draft.options.writing, "story", draft.idea + seed.outline),
-    创作约定: draft.options.style || (!draft.plan ? seed.suggestedStyle : undefined) }) };
+  const fits = (user: string): boolean => {
+    if (!budget) return true;
+    const combined = system + "\n" + user;
+    if (budget.maxInputChars !== undefined && combined.length > budget.maxInputChars) return false;
+    if (budget.maxInputTokens !== undefined && budget.estimateTokens && budget.estimateTokens(combined) > budget.maxInputTokens) return false;
+    return true;
+  };
+  const buildUser = (compact: number) => {
+    // 锁定人物与锁定世界书始终完整保留，仅逐级压缩或折叠非锁定辅助条目以适配小上下文模型。
+    const lockedPeople = people.filter(p => p.locked);
+    const unlockedPeople = people.filter(p => !p.locked);
+    const lockedLore = lore.filter(a => a.locked);
+    const unlockedLore = lore.filter(a => !a.locked);
+    const compactPeople = compact === 0
+      ? people
+      : compact >= 4
+        ? [
+            ...lockedPeople,
+            ...(compact === 4 && unlockedPeople.length
+              ? [`其余 ${unlockedPeople.length} 位非锁定人物未展开，可用 read_dossier 按名查阅`]
+              : []),
+          ]
+        : people.map(p => p.locked
+            ? p
+            : compact === 1
+              ? { name: p.name, identity: p.identity.slice(0, 140), appearance: p.appearance.slice(0, 90), nature: p.nature.slice(0, 90), bond: p.bond.slice(0, 60) }
+              : compact === 2
+                ? { name: p.name, identity: p.identity.slice(0, 60), bond: p.bond.slice(0, 40) }
+                : [p.name, p.identity.slice(0, 36)]);
+    const compactLore = compact === 0
+      ? lore
+      : compact >= 4
+        ? [
+            ...lockedLore,
+            ...(compact === 4 && unlockedLore.length
+              ? [`其余 ${unlockedLore.length} 条非锁定世界书未展开，可用 read_dossier 按名查阅`]
+              : []),
+          ]
+        : lore.map(a => a.locked
+            ? a
+            : compact === 1
+              ? { title: a.title, category: a.category, text: a.text.slice(0, 200) }
+              : compact === 2
+                ? { title: a.title, category: a.category, text: a.text.slice(0, 70) }
+                : [a.title, a.category]);
+    const pageView = compact >= 5
+      ? { ...page, premise: page.premise.slice(0, 120), outline: page.outline.slice(0, 140) }
+      : compact === 4
+        ? { ...page, premise: page.premise.slice(0, 240), outline: page.outline.slice(0, 260) }
+        : compact === 3
+          ? { ...page, premise: page.premise.slice(0, 400), outline: page.outline.slice(0, 500) }
+          : page;
+    return JSON.stringify({
+      已确认构想: compact >= 5 ? draft.idea.slice(0, 120) : compact === 4 ? draft.idea.slice(0, 260) : compact === 3 ? draft.idea.slice(0, 600) : compact === 2 ? draft.idea.slice(0, 1200) : draft.idea,
+      已发生的永久变化: seed.initialFacts,
+      作品: pageView,
+      人物: compactPeople,
+      世界书: compactLore,
+      文风: compact >= 4
+        ? undefined
+        : compact === 3
+          ? (draft.options.writing?.extra || undefined)
+          : writingGuide(draft.options.writing, "story", draft.idea + seed.outline,
+              compact >= 1 ? { includeSceneExample: false, includeTechniqueSample: false } : undefined),
+      创作约定: compact >= 5 ? undefined : (draft.options.style || (!draft.plan ? seed.suggestedStyle : undefined)),
+    });
+  };
+  let user = buildUser(0);
+  for (let level = 1; level <= 5 && !fits(user); level++) {
+    user = buildUser(level);
+  }
+  return { system, user };
 }
 
 export function assemblePlan(text: string, seed: Blueprint, people: Character[], lore: Article[]) {

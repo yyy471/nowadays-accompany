@@ -5,7 +5,7 @@ import { alignDraft, enrichWorld, parseReview, reviewPrompt } from "../../domain
 import { parsePlan, planPrompt, previewPlan } from "../../domain/story-writing.js";
 import { storyWorld, titlePage, type Character, type Article, type StoryProject, type ProjectProgress, type StoryModel, type WorldReview } from "../../domain/story.js";
 import { compose, type Workspace } from "./creative-partner.js";
-import type { StoryModels } from "./model-runner.js";
+import { resolveStoryReasoningEffort, type StoryModels } from "./model-runner.js";
 
 type Batch = { kind: "world" | "cast"; names: string[] };
 function batches(seed: Blueprint, lore: Map<string, Article>, people: Map<string, Character>) {
@@ -32,16 +32,28 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     state = { ...state, ...value };
     progress?.(state);
   }
+  const composeBudget = (purpose: "plan" | "world") => {
+    const base = models.inputBudgetFor(context.model, purpose);
+    if (!base) return undefined;
+    // compose() 会附加研究上下文与只读工具定义，预先扣除工具开销避免进入发送阶段触发 STORY_CONTEXT_FULL。
+    return {
+      ...base,
+      ...(base.maxInputTokens === undefined ? {} : { maxInputTokens: Math.max(512, base.maxInputTokens - 1200) }),
+      ...(base.maxInputChars === undefined ? {} : { maxInputChars: Math.max(1200, base.maxInputChars - 3600) }),
+    };
+  };
   if (draft.plan && instruction.trim()) {
     preview({ stage: "正在修订企划" });
-    const text = await compose(models, { ...context, purpose: "plan", ...planPrompt(draft, instruction),
+    const text = await compose(models, { ...context, purpose: "plan",
+      reasoningEffort: resolveStoryReasoningEffort("plan", draft.options), ...planPrompt(draft, instruction),
       onText: previewPlan(preview) }, workspace, draft, { review: true });
     return parsePlan(text, draft);
   }
 
   const outline = async (repair: boolean) => {
     preview({ stage: repair ? "正在补足目录" : "正在构思世界与群像" });
-    return parseBlueprint(await compose(models, { ...context, purpose: "plan", ...blueprintPrompt(draft, repair),
+    return parseBlueprint(await compose(models, { ...context, purpose: "plan",
+      reasoningEffort: resolveStoryReasoningEffort("plan", draft.options), ...blueprintPrompt(draft, repair),
       onText: previewPlan(preview) }, workspace, draft), draft.idea);
   };
   const saved = projectCheckpoint.safeParse(workspace.resume()).data;
@@ -92,7 +104,9 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     for (const repair of [false, true]) {
       const missing = names.filter(name => !entries.has(name));
       if (!missing.length) return;
-      const text = await compose(models, { ...context, purpose: kind, ...expansionPrompt(draft, seed, kind, missing, repair) },
+      const text = await compose(models, { ...context, purpose: kind,
+        reasoningEffort: resolveStoryReasoningEffort(kind, draft.options),
+        ...expansionPrompt(draft, seed, kind, missing, repair) },
         workspace, draft, { drafts });
       for (const item of readEntries(text, kind, seed, draft.research?.sources)) {
         if ("name" in item) {
@@ -129,8 +143,10 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   if (!review && (seed.scope !== "small" || align)) {
     preview({ stage: "正在核对世界规则与人物关系" });
     const audit = reviewPrompt(titlePage.parse(seed), records, draft.idea + "\n" + seed.outline,
-      seed.scope === "small" ? "只校对永久变化，勿扩充小规模作品的设定和人物。" : "", align);
-    const result = await compose(models, { ...context, purpose: "world", ...audit }, workspace, draft, { drafts });
+      seed.scope === "small" ? "只校对永久变化，勿扩充小规模作品的设定和人物。" : "", align,
+      composeBudget("world"));
+    const result = await compose(models, { ...context, purpose: "world",
+      reasoningEffort: resolveStoryReasoningEffort("world", draft.options), ...audit }, workspace, draft, { drafts });
     try {
       review = parseReview(result, records);
       if (seed.scope === "small") review = { findings: review.findings, people: [], lore: [] };
@@ -151,7 +167,9 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   }
   const full = review ? enrichWorld(records, review, true) : records;
   preview({ stage: "正在写开篇", samples: samples(full.lore, full.people), articles: full.lore.length, characters: full.people.length });
-  const opening = await compose(models, { ...context, purpose: "plan", ...openingPrompt(draft, seed, full.people, full.lore) },
+  const opening = await compose(models, { ...context, purpose: "plan",
+    reasoningEffort: resolveStoryReasoningEffort("plan", draft.options),
+    ...openingPrompt(draft, seed, full.people, full.lore, composeBudget("plan")) },
     workspace, draft, { drafts });
   const plan = assemblePlan(opening, seed, full.people, full.lore);
   if (review) plan.review = review.findings;

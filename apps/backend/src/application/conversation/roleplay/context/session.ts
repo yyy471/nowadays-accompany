@@ -210,7 +210,7 @@ export const performance: ContextProvider = ({ policy }, draft) => {
   draft.add("sessionStable", "performance.tags", "当前可用的演出标记", sessionLines);
 };
 
-export const directSession: ContextProvider = ({ policy }, draft) => {
+export const directSession: ContextProvider = ({ input, policy }, draft) => {
   const { phoneReply } = policy;
   if (policy.roleplay && policy.antiOmniscience) {
     draft.add("sessionStable", "dialogue.causality", "发言、行动和时间省略的界限", [
@@ -218,12 +218,17 @@ export const directSession: ContextProvider = ({ policy }, draft) => {
       "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。",
     ], 0, { sourceKey: "rule:causality" });
   }
-  draft.add("sessionStable", "channel.direct", "查证和查阅后的对话衔接", [
+  const hasTools = input.tools.length > 0;
+  draft.add("sessionStable", "channel.direct", hasTools ? "查证和查阅后的对话衔接" : "日常对话衔接", [
     "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
-    "本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。只有真实成功的回执才能支持写已做完，失败、未知或只查到资料时照实回应。",
-    phoneReply
-      ? "查到资料后仍用自己的短信口吻接话，接上已发的话。自然带出事实，省去工具口吻、清单和内部字段。"
-      : "查完回到眼前的人和情绪，接上已说的台词，沿用角色的口吻、视角和表达方式。自然带出事实，省去工具口吻、清单和内部字段。",
+    ...(hasTools
+      ? [
+          "本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。只有真实成功的回执才能支持写已做完，失败、未知或只查到资料时照实回应。",
+          phoneReply
+            ? "查到资料后仍用自己的短信口吻接话，接上已发的话。自然带出事实，省去工具口吻、清单和内部字段。"
+            : "查完回到眼前的人和情绪，接上已说的台词，沿用角色的口吻、视角和表达方式。自然带出事实，省去工具口吻、清单和内部字段。",
+        ]
+      : ["本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。未实际做完的事不要写成已完成。"]),
   ]);
 };
 

@@ -226,6 +226,18 @@ function resolveNonGeminiSampling(
         to: (thinking.reasoning as { effort?: unknown }).effort,
         reason: "PROVIDER_EFFORT_REMAPPED",
       });
+    } else if (!("reasoning_effort" in thinking) && !("reasoning" in thinking) &&
+      "thinking" in thinking && typeof thinking.thinking === "object" && thinking.thinking !== null &&
+      "type" in thinking.thinking) {
+      const toggle = (thinking.thinking as { type?: unknown }).type;
+      if (toggle === "enabled" && (effort === "low" || effort === "medium" || effort === "high")) {
+        base.adjusted.push({
+          field: "reasoningEffort",
+          from: effort,
+          to: "enabled",
+          reason: "PROVIDER_EFFORT_COLLAPSED_TO_TOGGLE",
+        });
+      }
     }
   }
   return base;

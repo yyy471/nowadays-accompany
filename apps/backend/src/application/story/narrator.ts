@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { stageCuts } from "../../domain/story-stage.js";
 import { aidPrompt, evolve, groundStoryNotes, restoreBefore, turnPrompt } from "../../domain/story-continuity.js";
+import { excerptInterruptedFrames } from "../../domain/story-progress.js";
 import { currentVolume, type Manuscript } from "../../domain/story-state.js";
 import { seeksPastInput } from "../../domain/story-tracks.js";
 import { reviewPrompt, parseReview } from "../../domain/story-review.js";
@@ -14,7 +15,7 @@ import { compose } from "./creative-partner.js";
 import { developProject } from "./project.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryStore } from "../../storage/story/story-store.js";
-import { StoryModels, storyFailure } from "./model-runner.js";
+import { StoryModels, resolveStoryReasoningEffort, storyFailure } from "./model-runner.js";
 import { checkNovelFacts, checkVisible, prepareScene, settleTraces, type PreparedScene } from "./event-scene.js";
 import { finishTimeline, hiddenTerms, timeLabel } from "../../domain/novel-events.js";
 import { extractBooks, trialWriting, type BookFile } from "./writing-workshop.js";
@@ -50,34 +51,7 @@ function trimFrames(frames: StoryFrame[], anchor: Anchor): StoryFrame[] {
   return [...frames.slice(0, anchor.frame), { ...target, text: target.text.slice(0, anchor.offset) }];
 }
 function excerpt(frames: StoryFrame[]) {
-  const limit = 280;
-  const tail = frames.slice(-3).map(f => f.text.trim()).filter(Boolean);
-  const kept: string[] = [];
-  let used = 0;
-  for (let i = tail.length - 1; i >= 0; i--) {
-    const text = tail[i]!;
-    const sep = kept.length ? 1 : 0;
-    if (used + text.length + sep <= limit) {
-      kept.unshift(text);
-      used += text.length + sep;
-      continue;
-    }
-    if (!kept.length) {
-      // 单条分镜超限时按完整句保留；单句超限时保句首防截掉否定词。
-      const sentences = text.split(/(?<=[。！？!?\n])/u).filter(Boolean);
-      const picked: string[] = [];
-      let rem = limit;
-      for (let j = sentences.length - 1; j >= 0; j--) {
-        if (sentences[j]!.length <= rem) {
-          picked.unshift(sentences[j]!);
-          rem -= sentences[j]!.length;
-        } else break;
-      }
-      kept.unshift(picked.length ? picked.join("") : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, "") + "…");
-    }
-    break;
-  }
-  return kept.join(" ") || "本段中断见原文";
+  return excerptInterruptedFrames(frames, 280);
 }
 
 /** 在旧版上做可丢弃的预演。只有新稿完整且版本仍匹配时，才会改动旧轮。 */
@@ -168,6 +142,7 @@ export class StoryNarrator {
       const research = await consult(this.sources, draft, op.controller.signal);
       workspace.check();
       const text = await compose(this.models, { owner: "project", volume: 0, purpose: "discuss", model: writer(draft.options),
+        reasoningEffort: resolveStoryReasoningEffort("discuss", draft.options),
         signal: op.controller.signal, ...prompt, ...(preview ? { onText: discussionPreview(preview) } : {}) },
         workspace, research ? { ...draft, research } : draft);
       return { ...parseDiscussion(text, draft.idea, draft.options.artStyle), ...(research && { research }) };
@@ -206,9 +181,17 @@ export class StoryNarrator {
       };
       const { draft, plan, volume } = current();
       const check = () => { token.throwIfAborted(); current(); };
-      const prompt = reviewPrompt(titlePage.parse(plan), plan.world, draft.idea + "\n" + plan.outline, request);
+      const reviewModel = writer(draft.options);
+      const rawReviewBudget = this.models.inputBudgetFor(reviewModel, "world");
+      const reviewBudget = rawReviewBudget ? {
+        ...rawReviewBudget,
+        ...(rawReviewBudget.maxInputTokens === undefined ? {} : { maxInputTokens: Math.max(512, rawReviewBudget.maxInputTokens - 1200) }),
+        ...(rawReviewBudget.maxInputChars === undefined ? {} : { maxInputChars: Math.max(1200, rawReviewBudget.maxInputChars - 3600) }),
+      } : undefined;
+      const prompt = reviewPrompt(titlePage.parse(plan), plan.world, draft.idea + "\n" + plan.outline, request, false, reviewBudget);
       const result = await compose(this.models, { ...prompt, owner, volume, signal: token, purpose: "world",
-        model: writer(draft.options) }, { check, resume: () => null, save: () => {} }, draft, { review: true });
+        model: reviewModel, reasoningEffort: resolveStoryReasoningEffort("world", draft.options) },
+        { check, resume: () => null, save: () => {} }, draft, { review: true });
       check();
       return parseReview(result, plan.world);
     });
@@ -224,6 +207,7 @@ export class StoryNarrator {
       const headers = store.headers().filter(h => h.volume === volume);
       const assistModel = writer(manuscript.head.options);
       const data = jsonObject(await this.models.text({ owner: id, volume, purpose, model: assistModel,
+        reasoningEffort: resolveStoryReasoningEffort(purpose, manuscript.head.options),
         signal: op.controller.signal, ...aidPrompt(manuscript, recent, headers, purpose, "", undefined, this.models.inputBudgetFor(assistModel, purpose)) }));
       const valid = (purpose === "ideas" ? ideaFormat : volumeFormat).safeParse(data);
       if (!valid.success) throw new AppError(502, "STORY_FORMAT", "辅助内容不完整，请重试。");
@@ -271,17 +255,20 @@ export class StoryNarrator {
           const original = store.original();
           const jump = source.rewrite ? source.before.advanceMinutes : request.advanceMinutes;
           source.prepared = await prepareScene(original, source.book, source.recent, source.action, jump,
-            prompt => this.models.text({ ...task, model, purpose: "event", ...prompt }));
+            prompt => this.models.text({ ...task, model, purpose: "event",
+              reasoningEffort: resolveStoryReasoningEffort("event", options), ...prompt }));
         }
         if (options.director) {
           try {
             direction = await this.models.text({ ...task, purpose: "director", model: options.director,
+              reasoningEffort: resolveStoryReasoningEffort("director", options),
               ...aidPrompt(source.book, source.recent, headers, "director", source.action, source.prepared?.directorGuide,
                 this.models.inputBudgetFor(options.director, "director")) });
             if (!direction.trim()) throw new AppError(502, "STORY_FORMAT", "未收到导演意见。");
           } catch (error) {
             const code = storyFailure(error).code;
-            if (!options.fallback || !["STORY_TIMEOUT", "STORY_INCOMPLETE", "STORY_FORMAT", "STORY_RATE_LIMIT", "STORY_MODEL_FAILED"].includes(code)) throw error;
+            // 允许独立导演回退时，导演小上下文超限（STORY_CONTEXT_FULL）同样回退由执笔统筹，避免阻断正常续写。
+            if (!options.fallback || !["STORY_TIMEOUT", "STORY_INCOMPLETE", "STORY_FORMAT", "STORY_RATE_LIMIT", "STORY_MODEL_FAILED", "STORY_CONTEXT_FULL"].includes(code)) throw error;
             emit({ type: "notice", message: "独立导演暂时无法回应，这次由执笔模型统筹。" });
           }
         }
@@ -318,7 +305,15 @@ export class StoryNarrator {
             ? buildWritePrompt(extraReserveTokens, extraReserveChars)
             : prompt;
           const user = issues ? JSON.stringify({ ...activePrompt.payload, 初稿需避免的问题: issues }) : activePrompt.user;
-          await this.models.text({ ...task, model, purpose: "write", user, system: activePrompt.system + correction, onText: chunk => decoder.push(chunk) });
+          const systemBlocks = correction
+            ? [...activePrompt.systemBlocks, { text: correction.trim() }]
+            : activePrompt.systemBlocks;
+          await this.models.text({
+            ...task, model, purpose: "write",
+            reasoningEffort: resolveStoryReasoningEffort("write", options),
+            user, system: activePrompt.system + correction, systemBlocks,
+            onText: chunk => decoder.push(chunk),
+          });
           const patch = decoder.finish();
           if (source.prepared) checkVisible(source.prepared, held, patch);
           return patch;
@@ -337,7 +332,8 @@ export class StoryNarrator {
           if (options.checkNovelFacts) {
             emit({ type: "notice", message: "正在核对本轮事实与人物见闻。" });
             const issues = await checkNovelFacts(prompt.payload, held, patch,
-              prompt => this.models.text({ ...task, model, purpose: "fact-check", ...prompt }), source.prepared.currentReport);
+              prompt => this.models.text({ ...task, model, purpose: "fact-check",
+                reasoningEffort: resolveStoryReasoningEffort("fact-check", options), ...prompt }), source.prepared.currentReport);
             if (issues.length) {
               if (retried) throw new AppError(409, "STORY_CHECK_FAILED", "重写后仍有事实冲突，已保留原进度。");
               emit({ type: "notice", message: "发现事实冲突，正在根据可见材料重写一次。" });

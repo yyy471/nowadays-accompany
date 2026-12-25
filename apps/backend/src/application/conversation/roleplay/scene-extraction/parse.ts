@@ -15,13 +15,15 @@ const response = z.strictObject({ changes: z.unknown().optional(), goals: z.unkn
   .refine(r => r.changes !== undefined || r.goals !== undefined || r.agreement !== undefined);
 const changes = z.array(z.unknown()).max(12).default([]);
 const goals = z.array(z.unknown()).max(4).default([]);
-const orderedFields = new Set<SceneChange["field"]>(["action", "position", "spatialRelations", "location", "subLocation"]);
+const orderedFields = new Set<SceneChange["field"]>(["action", "position", "spatialRelations", "location", "subLocation", "attire", "npcArrive", "npcLeave"]);
 
 /** 交出和持有更新同一个位置。人物之间、同一人物不同字段之间可以独立采信。 */
 function changeKey({ field, source, name, value }: SceneChange): string {
   switch (field) {
     case "position": case "action": case "holding": case "release":
       return (source === "R1" ? "role:" : "protagonist:") + (field === "release" ? "holding" : field);
+    case "attire": return "role:attire";
+    case "npcArrive": case "npcLeave": return "npcStatus:" + name;
     case "appearance": case "clothing": return field + ":" + name;
     case "note": return field + ":" + value;
     default: return field;
@@ -56,6 +58,24 @@ function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: Scene
         else if (ongoing !== undefined || (wasOngoing && endedOrInstantAction.test(value))) entry.actionOngoing = false;
       } else entry[field] = value;
       if (!person) present.push(entry);
+      return true;
+    }
+    case "attire": {
+      // 只有明确写明换回/穿回原装或原本衣服时才恢复 intact，排除“重新穿上借来的毛衣”等非原装衣物。
+      if (/(?:换回|穿回)(?:了)?(?:原装|原本的|原来的|自己原来的|先前那套|原先那套)/u.test(change.quote)) {
+        patch.roleAttire = { state: "intact" };
+      } else {
+        patch.roleAttire = { state: "modified", effectiveClothing: value };
+      }
+      return true;
+    }
+    case "npcArrive": case "npcLeave": {
+      if (!name) return false;
+      const status = field === "npcArrive" ? "present" : "offscreen";
+      const profiles = patch.characterProfiles ??= [];
+      const profile = profiles.find(p => p.name === name);
+      if (!profile) profiles.push({ name, status });
+      else profile.status = status;
       return true;
     }
     case "appearance": case "clothing": {

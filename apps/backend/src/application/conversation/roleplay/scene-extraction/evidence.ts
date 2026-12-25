@@ -266,6 +266,76 @@ const appearanceFeature = /头发|长发|短发|黑发|白发|金发|红发|银�
 const fixedEnvNoun = /墙|窗|门|桌|椅|柜|床|架|灯|台|梁|柱|地|屋|房|厅|院|园|廊|桥|路|树|花|草|河|湖|海|山|碑|牌|招牌|陈设|布置|布局|装修|木|石|砖|铁|玻璃|纸|毯|钟|堤|棚|栏杆|亭|梯|镜|画|图|帘|屏风/u;
 const personalAction = /(?:捡起|拾起|拿起|放下|递给|递来|掏出|伸手|点头|摇头|转身|抬头|低头|眨眼|皱眉|微笑|叹气|走近|离开|拿起|拿过|抓起|举起|推开|合上)/u;
 
+const nonRoleSubjectNoun = /(?:路人|陌生人|访客|男子|女子|男人|女人|男孩|女孩|老人|小孩|孩子|店员|服务员|老板|客人|同伴|朋友|同事|手下|亲戚|家人|有人|别人|旁人|众人|大家|对方|你|您|用户)/u;
+const leadingConnectors = /^(?:随后|随即|然后|接着|片刻后|不久后|一会儿后|紧接着|此时|这时|于是|便|就|又|也|却|但|不过|只见|顺手|刚刚|刚|已经|重新|直接|慢慢|轻轻|快步|转身|进屋|起身|先|再|才)[，,\s]*/u;
+const putOnAttireVerb = /(?:换上|换回|穿回|重新穿上|穿上|披上|套上|系上|穿着|身着)/u;
+const laterAttireRemoved = /(?:脱下|脱掉|脱了|褪下|解下|换下|扯下)/gu;
+const attireValueForbidden = /[，,；;。！？!?]|只剩|没穿|脱下|脱掉|脱了|褪下|解下|换下|扯下|走向|走进|走出|前往|离开|推门|起身|坐下|站起|拿起|放下|递给|回头|转身|跑向|赶往|去往/u;
+const attireTailAllowed = /^[服装束物裳子儿套身件条双顶副只。！!）)》”」』\s]*$/u;
+const garmentNounGlobal = new RegExp(garmentNoun.source, "gu");
+const npcArriveVerb = /(?:走进|进来|走了进来|推门而入|推门进来|来到|步入|迈入|走过来|过来|赶来|出现在|回到|进门|抵达|到达)/u;
+const npcLeaveVerb = /(?:离开|离开了|走出|走了出去|出门|转身离开|转身离去|离去|退下|退了出去|告辞|回去了|(?<![拿带搬抱取买借抢偷收撤端提拎拖拉牵送领赶撵推])走了(?![进过来近上到]))/u;
+const npcObserverVerb = /(?:看着|望着|盯着|目送|看见|看到|见到|听见|听到|注视着|瞅着)/u;
+const npcImposterBefore = /(?:叫|名叫|同名|像|似|扮成|冒充|自称)\s*$/u;
+const npcImposterAfter = /^的?(?:陌生人|路人|朋友|亲戚|弟弟|哥哥|妹妹|姐姐|父亲|母亲|儿子|女儿|同事|手下|徒弟|师父|家人|同伴|客人|访客)/u;
+
+function stripLeadingConnectors(text: string): string {
+  let out = text.trim();
+  for (;;) {
+    const next = out.replace(leadingConnectors, "");
+    if (next === out) return out;
+    out = next;
+  }
+}
+
+function hasUnnegatedMatch(tail: string, pattern: RegExp): boolean {
+  for (const m of tail.matchAll(pattern)) {
+    const prefix = tail.slice(Math.max(0, m.index - 6), m.index).trim();
+    if (/(?:没有|没|未|并未|并没|不曾|不会|别|不要|不肯|不愿|不)$/u.test(prefix)) continue;
+    return true;
+  }
+  return false;
+}
+
+function isConfirmedRoleAttireActor(
+  input: SceneExtractionInput,
+  sentence: string,
+  previous: string,
+  verbIndexInClause: number,
+): boolean {
+  const clausePrefix = stripLeadingConnectors(sentence.slice(0, Math.max(0, verbIndexInClause)));
+  const fullPrefix = (previous + clausePrefix).trim();
+  if (nonRoleSubjectNoun.test(clausePrefix)) return false;
+  if (input.scene.characterProfiles.some(p => clausePrefix.includes(p.name))) return false;
+  // 若本分句开头出现非角色名的未知人物词（如“路人换上毛衣”），必须拒绝，绝不回落为 true。
+  const bareSubject = clausePrefix
+    .replace(/(?:在[^，,；;]{1,12}|把[^，,；;]{1,12}|将[^，,；;]{1,12}|从[^，,；;]{1,12}|(?:进屋|回屋|回房|起身|转身|擦干|洗漱|淋雨)后)/gu, "")
+    .trim();
+  if (bareSubject) {
+    const knownRole = bareSubject === "我" || bareSubject === "她" || bareSubject === "他" ||
+      bareSubject.startsWith(input.roleName) || bareSubject.endsWith(input.roleName);
+    if (!knownRole && /^[\p{Script=Han}]{1,4}$/u.test(bareSubject)) return false;
+  }
+  const hasPresentNpc = input.scene.characterProfiles.some(p => p.status === "present") ||
+    input.scene.present.some(p => p.kind === "npc");
+  // 若分句仅用第三人称代词（如“他换上毛衣”）且现场有其他在场配角又无本角色名/第一人称锚定，视为身份不明而拒绝。
+  const anchoredByRole = fullPrefix.includes(input.roleName) || /(?:^|[，,；;\s])我(?!们)/u.test(fullPrefix);
+  if (!anchoredByRole && hasPresentNpc && /(?:^|[，,；;\s])[他她](?!们)/u.test(clausePrefix || fullPrefix)) {
+    return false;
+  }
+  // 沿同句向前寻找明确主语；若全句省略主语且现场无其他在场配角、分句前亦无陌生人物词，按 R1 角色省略主语放行。
+  for (const part of (previous + sentence).split(/[，,；;]/u).reverse()) {
+    const lead = stripLeadingConnectors(part);
+    if (!lead) continue;
+    if (nonRoleSubjectNoun.test(lead)) return false;
+    if (lead.startsWith(input.roleName) || /^我(?!们)/u.test(lead)) return true;
+    if (/^[他她](?!们)/u.test(lead)) return !hasPresentNpc;
+    if (input.scene.present.some(p => p.kind !== "role" && lead.startsWith(p.name)) ||
+        input.scene.characterProfiles.some(p => lead.startsWith(p.name))) return false;
+  }
+  return !bareSubject && !hasPresentNpc;
+}
+
 function observedValue({ field, quote, value, source, name }: SceneChange, input: SceneExtractionInput,
   sentence: string, previous: string, tail: string) {
   const before = quote.slice(0, quote.indexOf(value));
@@ -286,6 +356,71 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
     return !/^(?:他|她|我|你|众人)?(?:轻轻|慢慢|缓缓)?(?:点|摇|转|抬|低|垂|笑|叹|眨|皱|伸|收|走|跑|坐|站|捡|拾|拿|握|拎|提|递|放|掏)/u.test(value) &&
       !personalAction.test(value) &&
       fixedEnvNoun.test(value);
+  }
+  if (field === "attire") {
+    if (source !== "R1") return false;
+    if (handCarryVerb.test(before)) return false;
+    // value 自身必须明确是衣物短语，排除吞入后续脱衣/移动/动作子句（如“毛衣后又脱了”“毛衣走向车站”）。
+    if (attireValueForbidden.test(value)) return false;
+    const garmentMatches = [...value.matchAll(garmentNounGlobal)];
+    const lastGarment = garmentMatches.at(-1);
+    if (!lastGarment) return false;
+    const afterLastGarment = value.slice(lastGarment.index + lastGarment[0].length);
+    if (!attireTailAllowed.test(afterLastGarment)) return false;
+    const verbMatch = putOnAttireVerb.exec(before) ?? putOnAttireVerb.exec(value);
+    if (!verbMatch) return false;
+    const verbOffset = putOnAttireVerb.test(before)
+      ? sentence.indexOf(before) + verbMatch.index
+      : sentence.indexOf(value) + verbMatch.index;
+    if (!isConfirmedRoleAttireActor(input, sentence, previous, Math.max(0, verbOffset))) return false;
+    // 同轮后文（含被 value 尾段吞入的动作）若把刚换上的衣物又脱掉/换下，则轮末不再穿着该衣物。
+    if (hasUnnegatedMatch(value + tail, laterAttireRemoved)) return false;
+    return true;
+  }
+  if (field === "npcArrive" || field === "npcLeave") {
+    // 与 prompt.ts 保持完全一致的可见档案集合（仅前 12 个已登记配角）。
+    const visibleProfiles = input.scene.characterProfiles.slice(0, 12);
+    if (!name || !visibleProfiles.some(p => p.name === name)) return false;
+    const fullSentence = previous + sentence;
+    const nameAt = fullSentence.lastIndexOf(name);
+    if (nameAt < 0) return false;
+    // 拦截“一个也叫老周的陌生人”“老周的弟弟”等非本人指称。
+    const beforeName = fullSentence.slice(Math.max(0, nameAt - 8), nameAt);
+    const afterName = fullSentence.slice(nameAt + name.length);
+    if (npcImposterBefore.test(beforeName) || npcImposterAfter.test(afterName)) return false;
+    const between = afterName;
+    const valuePos = between.indexOf(value);
+    if (valuePos < 0) return false;
+    const gapBeforeValue = between.slice(0, valuePos);
+    // 拦截“老周看着沈砚离开了”等旁观他人动作，以及“老周放下东西，随后沈砚离开了”等带连接词的主语切换。
+    if (npcObserverVerb.test(gapBeforeValue)) return false;
+    const clauseLead = stripLeadingConnectors(sentence);
+    const otherActorInGap =
+      gapBeforeValue.includes(input.roleName) ||
+      nonRoleSubjectNoun.test(gapBeforeValue) ||
+      visibleProfiles.some(p => p.name !== name && gapBeforeValue.includes(p.name));
+    const switchedToOther =
+      otherActorInGap || (
+        !clauseLead.startsWith(name) && (
+          nonRoleSubjectNoun.test(clauseLead.slice(0, 4)) ||
+          clauseLead.startsWith(input.roleName) ||
+          input.scene.present.some(p => p.name !== name && clauseLead.startsWith(p.name)) ||
+          visibleProfiles.some(p => p.name !== name && clauseLead.startsWith(p.name))
+        )
+      );
+    if (switchedToOther) return false;
+    const clauseText = before + value;
+    if (field === "npcArrive") {
+      if (!npcArriveVerb.test(clauseText)) return false;
+      // 若同一配角在同轮后文明确离场（如“老周推门进来，转身离开了”），仅报到场无效。
+      if (tail && hasUnnegatedMatch(tail, new RegExp(npcLeaveVerb.source, "gu"))) return false;
+      return true;
+    }
+    // 防止从“老周走了进来”中截出“走了”误判为离场，且必须连同 before 一起核对以拦截“拿走了/带走了”。
+    if (/走进|进来|走了进来|步入|迈入/u.test(sentence) && /^走了/u.test(value)) return false;
+    if (!npcLeaveVerb.test(clauseText)) return false;
+    if (tail && hasUnnegatedMatch(tail, new RegExp(npcArriveVerb.source, "gu"))) return false;
+    return true;
   }
   if (field === "appearance" || field === "clothing") {
     if (!name || !quote.includes(name) || !input.scene.characterProfiles.some(p => p.status === "present" && p.name === name)) return false;
@@ -357,8 +492,9 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   const rest = direct.slice(left.length + value.length + after.length);
   if (negative.test(rest) && (source !== "R1" || /其实|并非|根本|实际上/u.test(rest))) return false;
   const proof = text.slice(Math.max(start, at - before.length), Math.min(end, until + after.length));
-  const tail = field === "holding" || field === "location" || field === "subLocation"
-    ? followingEvents(evidence, source, until, field === "holding") : "";
+  const tail = field === "holding" || field === "location" || field === "subLocation" ||
+      field === "attire" || field === "npcArrive" || field === "npcLeave"
+    ? followingEvents(evidence, source, until, field === "holding" || field === "attire") : "";
   if (field === "holding") return heldBySource({
     roleName: source === "R1" ? input.roleName : undefined, value, quote: proof, sentence: clause,
     previous, earlier: text.slice(0, at - left.length), tail,

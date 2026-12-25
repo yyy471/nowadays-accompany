@@ -353,3 +353,24 @@ test("撤回已补写的末轮时从上一条有效快照恢复字段来源和�
   assert.deepEqual(f.current().state.userLocked, initial().userLocked);
   assert.equal(f.fields.anchors(f.windowId).find(a => a.key === "place")?.sourceMessageId, first.messageId);
 });
+
+test("延迟着装提取支持连续两轮合法更新且始终保留前台 baseOutfitId", t => {
+  const f = setup(t);
+  f.edit({
+    roleAttire: {
+      baseOutfitId: "outfit-coat", state: "intact", effectiveClothing: "", occlusionNote: "", hairAndBodyDelta: "",
+    },
+  });
+  const first = f.deliver("*她换上深蓝针织衫。*");
+  const res1 = f.commit(first, { roleAttire: { state: "modified", effectiveClothing: "深蓝针织衫" } });
+  assert.equal(res1.status, "applied");
+  assert.equal(f.current().state.roleAttire?.baseOutfitId, "outfit-coat");
+  assert.equal(f.current().state.roleAttire?.state, "modified");
+  assert.equal(f.current().state.roleAttire?.effectiveClothing, "深蓝针织衫");
+  const second = f.deliver("*她又换上干爽灰毛衣。*");
+  const res2 = f.commit(second, { roleAttire: { state: "modified", effectiveClothing: "干爽灰毛衣" } });
+  assert.equal(res2.status, "applied");
+  assert.equal(f.current().state.roleAttire?.baseOutfitId, "outfit-coat");
+  assert.equal(f.current().state.roleAttire?.state, "modified");
+  assert.equal(f.current().state.roleAttire?.effectiveClothing, "干爽灰毛衣");
+});
