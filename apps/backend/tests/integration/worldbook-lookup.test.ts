@@ -71,7 +71,8 @@ test("真实执行成功才结算世界书，失败重试和工具续轮不推�
     assert.ok(states().every(r => r.scope==="direct:"+fixture.windowId && r.n===1 && r.t===1));
     send(fixture,"那里呢");
     await app.conversation.waitForIdle(roleId);
-    assert.ok(states().every(r => r.n===2 && r.t===2));
+    // 启用 worldbook_lookup 时自动命中（含粘性续命）最多占用 5 条，为显式查阅保留 1 条余量。
+    assert.equal(states().filter(r => r.n===2 && r.t===2).length,5);
     send(fixture,"然后呢");
     await app.conversation.waitForIdle(roleId);
     const requests = (fixture.model as import("../fixtures/conversation-fixture.js").ScriptedChatModel).requests;
@@ -337,6 +338,39 @@ test("worldbook_lookup 仅在模型实际消费时计入已投递，即使 HTTP 
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     assert.equal(worldbookResults(secondCall!).get("not-delivered")?.result.entries[0]?.entryId, "not-delivered");
     assert.deepEqual(worldbookUsage(fixture), []);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Gate 6 (P1-04)：首轮自动命中多条且中间触发 history_lookup 关联召回时，显式 worldbook_lookup 预留配额仍不被抢占", async () => {
+  const fixture = createFixture([
+    answer("记下了老渡口。"),
+    () => [useTool("history_lookup", "hist-1", { kind: "message", scope: "user_quote", query: "老渡口" }),
+      { type: "completed", stopReason: "tool_calls" }],
+    () => [lookup("ticket-check", "车票"), { type: "completed", stopReason: "tool_calls" }],
+    (request) => {
+      const result = worldbookResults(request).get("ticket-check")?.result;
+      assert.equal(result?.entries.length, 1);
+      assert.equal(result?.entries[0]?.entryId, "ticket-rule");
+      assert.notEqual(result?.budgetLimited, true);
+      return answer("站台夜车凭淡蓝车票剪口上车。");
+    },
+  ]);
+  try {
+    const { app, roleId } = fixture;
+    send(fixture, "上次去过老渡口。");
+    await app.conversation.waitForIdle(roleId);
+    app.services.roles.putWorldbooks(roleId, 0, [book([
+      ...Array.from({ length: 6 }, (_, i) => entry(`bg-${i}`, ["雾港"], `雾港常规背景规则${i}。`)),
+      entry("ferry-rule", ["老渡口"], "老渡口只在逢双日开船。"),
+      entry("ticket-rule", ["车票"], "夜班车票须在检票口剪角后上车。", { title: "夜班车票规程" }),
+    ])]);
+    send(fixture, "雾港今晚风很大，我先问问站台情况。");
+    await app.conversation.waitForIdle(roleId);
+    const included = worldbookUsage(fixture).filter((item) => (item as { status: string }).status === "included");
+    assert.equal(included.length, 6);
+    assert.ok(included.some((item) => (item as { entryId: string }).entryId === "ticket-rule"));
   } finally {
     await fixture.close();
   }

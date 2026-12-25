@@ -80,12 +80,13 @@ export class SceneOutputDraft {
   handlers(channel: MessageChannel, preset: ResolvedDialoguePreset | null, staged: boolean,
     outfit: OutfitBrief | null): Pick<TurnPresentation, "inlineSceneTags" | "inlineCaptureTags"> {
     const hooks: Pick<TurnPresentation, "inlineSceneTags" | "inlineCaptureTags"> = {};
-    if (channel === "phone" || (preset && (preset.hasAnyWritableSceneOutput || staged))) {
+    // 始终剥离场景频道与手机频道中可能残留的 [[nd:scene]] 协议标签，无写权限时仅剥离不落账，防止旧习惯模型漏出原始 JSON。
+    if (channel === "phone" || channel === "scene") {
       hooks.inlineSceneTags = {
         onPatches: patches => {
           if (channel !== "scene" || !preset) return;
           for (const patch of patches) {
-            if (patch.stageProposal) this.proposal = patch.stageProposal;
+            if (staged && patch.stageProposal) this.proposal = patch.stageProposal;
             if (this.external || !preset.hasAnyWritableSceneOutput) continue;
             const base = patch.roleAttire?.baseOutfitId;
             if (base && !outfit?.items.some(item => item.outfitId === base)) {
@@ -94,7 +95,9 @@ export class SceneOutputDraft {
             } else this.patches.push(patch);
           }
         },
-        onInvalidPatch: () => { if (channel === "scene" && !this.external) this.invalid = true; },
+        onInvalidPatch: () => {
+          if (channel === "scene" && !this.external && preset?.hasAnyWritableSceneOutput) this.invalid = true;
+        },
       };
     }
     if (preset?.captureSpecs.length) {

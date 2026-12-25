@@ -373,10 +373,10 @@ export function decideEvents(original: Original, review: EventReview, scene: Eve
       }
       if (!later && clue.kind === "site" && item.kind !== "secret" && result.at < prior) continue;
       const by = personal ? [] : present.filter(name => scene.people.includes(name) && name !== original.entry.role);
-      // 仅认可本条线索能支撑的复合称呼。未出现的人名、别的线索才揭开的关键字继续保护。
+      // 仅认可本条线索能完整支撑的复合称呼。未出现的人名、别的线索才揭开的关键字继续保护。
       const aliases = decision.aliases?.filter(term => term.length >= 4 && item.guard.includes(term) &&
         !item.clues.some(other => other !== clue && other.text.includes(term)) &&
-        Array.from({ length: term.length - 1 }, (_, i) => term.slice(i, i + 2)).some(pair => clue.text.includes(pair)));
+        aliasGroundedInClue(term, clue.text));
       result.learned.push({ clue: via, by, learnedAt: now(), ...(aliases?.length && { aliases }) });
       disclosures.push({ event: item.id, via, from: later && clue.kind === "site" ? "事后查证" : clue.source,
         text: evidenceAt(item, via), by, at: result.at, approximate: !!result.approximate });
@@ -390,8 +390,63 @@ export function decideEvents(original: Original, review: EventReview, scene: Eve
     origin: original.startMinute ?? timeline.origin ?? null };
 }
 
+/** 仅当别名所有字符都可由本条已获线索中长度>=2的连续片段覆盖时，才视作有据合称（防止共享两字解锁未知秘密）。 */
+export function aliasGroundedInClue(term: string, clueText: string): boolean {
+  const covered = new Array<boolean>(term.length).fill(false);
+  for (let i = 0; i < term.length; i++) {
+    for (let j = i + 2; j <= term.length; j++) {
+      if (clueText.includes(term.slice(i, j))) {
+        for (let k = i; k < j; k++) covered[k] = true;
+      }
+    }
+  }
+  return covered.every(Boolean);
+}
+
+const localDenialOrQuestion = /[?？]|没听说|没听过|没听见过|不知道|不清楚|不知|并非|不是|不对|否认|摇头|没见过|毫无头绪|无从|未曾|哪来的|什么叫/u;
+const playerGuessAttribution = /(?:玩家|你|来客|主角)[^，,；;。！？!?\n]{0,16}(?:试探|问起|提到|说出|报出|猜测|猜(?!(?:对|中)))/u;
+const playerSubjectSentence = /^[“「『"\s]*(?:玩家|你|来客|主角)/u;
+const tentativePlayerUtterance = /(?:试探(?:着|地)?(?:问|报出|说出|提起|提到)|(?:低声|小声)?报出[“「『"]|问起[“「『"])/u;
+const directSecretAssertion = /(?:就是|正是|暗号是|真相是|答案是|没错|确实|的确|猜对了|答对了|说中了)/u;
+
+/** 判定受保护词在某一局部分句中是否仅属于疑问、否认或转述玩家试探（而非被公开揭示）。 */
+export function clauseIsUnrevealedEcho(clause: string, sentencePrefix = ""): boolean {
+  // 同一分句若直接做出肯定陈述（如“守卫摇头道：‘暗号是白石。’”或“你猜对了”），除非整句为反问，否则绝不因旁白中的“摇头”等词豁免。
+  if (directSecretAssertion.test(clause) && !/[?？]/u.test(clause)) return false;
+  if (localDenialOrQuestion.test(clause)) {
+    // 若同一分句先否认别物再肯定目标，仍不得算作安全复述。
+    if (/不是[^，,；;。！？!?\n]{1,10}(?:而是|才是)/u.test(clause)) return false;
+    return true;
+  }
+  if (playerGuessAttribution.test(clause)) return true;
+  // 若整句主语明确是玩家且前文未切到他者，后一分句叙述“试探地报出‘某词’”同样属于转述玩家试探。
+  if (
+    sentencePrefix &&
+    playerSubjectSentence.test(sentencePrefix) &&
+    !/[：:“「『"]|守卫|对方|他|她/u.test(sentencePrefix) &&
+    tentativePlayerUtterance.test(clause)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 仅当词语在非疑问、非局部分句否认/试探转述的陈述分句中出现时，才视作公开文本已揭示该词。 */
+export function termRevealedInText(text: string, term: string): boolean {
+  if (!text.includes(term)) return false;
+  for (const sentence of text.split(/(?<=[。！？!?\n])/u)) {
+    if (!sentence.includes(term)) continue;
+    let prefix = "";
+    for (const clause of sentence.split(/(?<=[，,；;])/u)) {
+      if (clause.includes(term) && !clauseIsUnrevealedEcho(clause, prefix)) return true;
+      prefix += clause;
+    }
+  }
+  return false;
+}
+
 /** 已亲见的“灯塔位于南港”可写作“南港灯塔”。仅认完整地点陈述，不从来源名称或零散词猜测。 */
-function learnedSiteName(item: OriginalEvent, index: number): string | undefined {
+export function learnedSiteName(item: OriginalEvent, index: number): string | undefined {
   const clue = item.clues[index];
   if (clue?.kind !== "site" || clue.privateTo) return;
   const match = /^(\p{Script=Han}{2,})(?:位于|在)(\p{Script=Han}{2,})(?:[。；\n]|$)/u.exec(clue.text);
@@ -403,7 +458,7 @@ function learnedSiteName(item: OriginalEvent, index: number): string | undefined
 
 export function hiddenTerms(original: Original, timeline: Timeline, visible: string) {
   const aliases = new Set<string>();
-  const evidence = [visible];
+  const evidence: string[] = [];
   for (const item of original.events) {
     for (const row of timeline.resolved[item.id]?.learned ?? []) {
       evidence.push(evidenceAt(item, row.clue));
@@ -412,8 +467,9 @@ export function hiddenTerms(original: Original, timeline: Timeline, visible: str
       if (name) aliases.add(name);
     }
   }
-  const known = evidence.join("\n");
-  return [...new Set(original.events.flatMap(e => e.guard.filter(token => token.length >= 2 && !known.includes(token) && !aliases.has(token))))];
+  const learnedKnown = evidence.join("\n");
+  return [...new Set(original.events.flatMap(e => e.guard.filter(token =>
+    token.length >= 2 && !learnedKnown.includes(token) && !aliases.has(token) && !termRevealedInText(visible, token))))];
 }
 
 export function timeLabel(result: EventResult, at = result.timeline.elapsed) {

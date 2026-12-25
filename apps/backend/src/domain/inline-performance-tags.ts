@@ -116,6 +116,11 @@ export class InlinePerformanceTagParser {
 
       const closeIndex = this.buffer.indexOf(TAG_CLOSE, TAG_OPEN.length);
       if (closeIndex >= 0) {
+        if (closeIndex - TAG_OPEN.length > this.maxTagLength) {
+          // 无论整块还是跨分片到达，超长标签一律仅剥离开头以保证分片等价性。
+          this.buffer = this.buffer.slice(TAG_OPEN.length);
+          continue;
+        }
         const raw = this.buffer.slice(TAG_OPEN.length, closeIndex);
         this.buffer = this.buffer.slice(closeIndex + TAG_CLOSE.length);
         const fields = this.parseTag(raw);
@@ -125,15 +130,16 @@ export class InlinePerformanceTagParser {
         continue;
       }
 
+      const trailingCloseCarry = !final && this.buffer.endsWith("]") ? 1 : 0;
+      if (this.buffer.length > TAG_OPEN.length + this.maxTagLength + trailingCloseCarry) {
+        // 仅当末尾恰好是半个闭合符 "]" 且正文未超长时再等下一分片，保证正好 maxTagLength 字符且闭合符被拆开时与整块等价。
+        this.buffer = this.buffer.slice(TAG_OPEN.length);
+        continue;
+      }
       if (final) {
         // 断流时未闭合的标签前缀属于无效标记，整段丢弃。
         this.buffer = "";
         break;
-      }
-      if (this.buffer.length > TAG_OPEN.length + this.maxTagLength) {
-        // 超长仍无闭合符，判定为错误标记：只去掉开头，保留后续真实正文。
-        this.buffer = this.buffer.slice(TAG_OPEN.length);
-        continue;
       }
       // 等待下一个分片补全标签或闭合符。
       break;

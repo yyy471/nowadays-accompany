@@ -53,19 +53,29 @@ export interface RoleSceneExtraction {
   extract(executionId: string, input: SceneExtractionInput, signal: AbortSignal): Promise<SceneExtractionResult>;
 }
 
-const rejected = (code: string): SceneExtractionResult => ({ patch: null, rejected: [code] });
+const rejected = (code: string, diagnosticReason?: string): SceneExtractionResult => ({
+  patch: null,
+  rejected: [code],
+  ...(diagnosticReason && diagnosticReason !== code ? { diagnosticReason } : {}),
+});
 
-/** 超预算时保留未知，不裁剪原话，以免截掉否定、假设或证据位置。 */
+/** 超预算时保留未知，不裁剪原话，以免截掉否定、假设或证据位置；返回明确原因便于诊断。 */
 function requestFor(
   { config, modelName, resourceId }: SceneExtractionBinding,
   input: SceneExtractionInput,
   signal: AbortSignal,
-): ModelRequest | null {
+): { request: ModelRequest; reason?: undefined } | { request: null; reason: string } {
   const prompt = buildSceneExtractionPrompt(input);
-  if (!prompt) return null;
+  if (!prompt) {
+    const totalChars = input.userLines.reduce((n, text) => n + text.length, input.reply.length);
+    const reason = input.userLines.length > 32 || totalChars > 8192
+      ? "SCENE_EXTRACTION_INPUT_TOO_LONG"
+      : "SCENE_EXTRACTION_INPUT_UNAVAILABLE";
+    return { request: null, reason };
+  }
   const maxOutputTokens = Math.min(1024, config.maxOutputTokens ?? Infinity,
     Math.floor((config.maxOutputChars ?? Infinity) / 4));
-  if (maxOutputTokens < 64) return null;
+  if (maxOutputTokens < 64) return { request: null, reason: "SCENE_EXTRACTION_BUDGET_EXCEEDED" };
   const request: ModelRequest = {
     modelName, resourceId, system: prompt.system, tools: [], signal, maxOutputTokens,
     messages: [{ role: "user", content: prompt.user }],
@@ -76,8 +86,10 @@ function requestFor(
   const tokens = estimateWireRequestTokens(wire, config.protocol, modelName, config.provider);
   if (wire.length > Math.min(64_000, (config.maxInputChars ?? Infinity) - maxOutputTokens * 4) ||
       tokens * (1 + maxErrorRatio) > Math.min(16_000, config.maxInputTokens ?? Infinity,
-        (config.contextWindowTokens ?? Infinity) - maxOutputTokens)) return null;
-  return request;
+        (config.contextWindowTokens ?? Infinity) - maxOutputTokens)) {
+    return { request: null, reason: "SCENE_EXTRACTION_BUDGET_EXCEEDED" };
+  }
+  return { request };
 }
 
 async function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -187,8 +199,9 @@ export class SceneExtractionService {
     try {
       const binding = this.resolve(roleId, true);
       if (!binding || binding.bindingKey !== bindingKey) return rejected("SCENE_EXTRACTION_UNAVAILABLE");
-      const request = requestFor(binding, input, signal);
-      if (!request) return rejected("SCENE_EXTRACTION_INPUT_UNAVAILABLE");
+      const prepared = requestFor(binding, input, signal);
+      if (!prepared.request) return rejected("SCENE_EXTRACTION_INPUT_UNAVAILABLE", prepared.reason);
+      const request = prepared.request;
       const work = withModelClaim(
         this.deps.claimModelCall(roleId, binding.resourceId),
         () => new Error("SCENE_EXTRACTION_UNAVAILABLE"),

@@ -889,3 +889,223 @@ test("§8.2 #4 B-11 流式分片思考标签剥离先于场景与演出标签，
     await fixture.close();
   }
 });
+
+
+test("排雷回归：冷启动窗口超过基础阈值时不跳过前段历史，首次压缩覆盖完整前缀", async () => {
+  const fixture = createCustomFixture(new ScriptedChatModel([]));
+  try {
+    const now = "2026-12-25T10:00:00.000Z";
+    withStorage(fixture, ({ business }) => {
+      const store = new ConversationStore(business.db, fixture.roleId, "Asia/Shanghai");
+      const exec = business.createExecution({ roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "user_message" });
+      business.db.prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?").run(exec.executionId);
+      for (let i = 1; i <= 10; i++) {
+        business.submitMessage(fixture.roleId, fixture.windowId, {
+          content: `用户消息 ${i}`, submissionId: randomUUID(), sourcePlatform: "nowadays",
+        });
+        store.insertAssistantMessage({
+          windowId: fixture.windowId, content: `助手回复 ${i}`, status: "completed", executionId: exec.executionId, now,
+        });
+      }
+      const cycle = selectCycleHistory(business.db, fixture.roleId, fixture.windowId, new Set(), now, {
+        baseMessages: 6, triggerNewMessages: 4,
+      });
+      assert.equal(cycle.state.historyLeftSequence, 1);
+      assert.equal(cycle.shouldCompact, true);
+      assert.ok(cycle.compaction !== null);
+      assert.equal(cycle.compaction.evictedMessages[0]?.sequence, 1);
+      assert.equal(cycle.compaction.targetCoveredUntilSequence, cycle.compaction.proposedLeftSequence - 1);
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("排雷对抗回归：超长冷启动历史按模型真实输入预算分批整理，不触发永久超限失败循环", async () => {
+  const compactionRequests: ModelRequest[] = [];
+  const chatModel = new ScriptedChatModel([
+    [{ type: "text_delta", text: "第一轮回复。" }, { type: "completed", stopReason: "stop" }],
+    [{ type: "text_delta", text: "第二轮回复。" }, { type: "completed", stopReason: "stop" }],
+  ]);
+  const fixture = createCustomFixture(chatModel, {
+    windowCycle: { baseMessages: 6, triggerNewMessages: 4 },
+    modelPortFactory: () => ({
+      async *stream(request) {
+        if (request.system.includes("输出纯文本中文滚动摘要")) {
+          compactionRequests.push(request);
+          const userMsg = request.messages[0]?.role === "user" && typeof request.messages[0].content === "string"
+            ? request.messages[0].content : "";
+          const tokens = estimateTextTokens(request.system + "\n" + userMsg, "openai-chat", "gpt-4o");
+          // 模拟 8192 上下文模型：单次输入超 6144 tokens 直接拒收
+          if (tokens > 6144) throw new Error("CONTEXT_LENGTH_EXCEEDED");
+          yield { type: "text_delta", text: "早期已整理摘要：双方持续交流长段近况。" };
+          yield { type: "completed", stopReason: "stop" };
+          return;
+        }
+        if (request.system.includes("立绘标注器") || request.system.includes("segmentId")) {
+          yield { type: "text_delta", text: '{"annotations":[]}' };
+          yield { type: "completed", stopReason: "stop" };
+          return;
+        }
+        yield* chatModel.stream(request);
+      },
+    }),
+  });
+  try {
+    // 将默认模型容量设为 8192 总窗口，复现超长冷启动积压
+    const resource = fixture.app.services.resources.list().find((item) => item.kind === "model");
+    assert.ok(resource);
+    fixture.app.services.resources.update(resource.resourceId, {
+      config: {
+        ...resource.config,
+        contextWindowTokens: 8192,
+        maxInputTokens: 8192,
+        maxOutputTokens: 2048,
+      },
+    });
+    const now = "2026-12-25T10:00:00.000Z";
+    const longBody = "今天我们在老街茶馆聊了很多琐碎的日常和书店的安排。".repeat(8);
+    withStorage(fixture, ({ business }) => {
+      const store = new ConversationStore(business.db, fixture.roleId, "Asia/Shanghai");
+      const exec = business.createExecution({ roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "user_message" });
+      business.db.prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?").run(exec.executionId);
+      // 写入 80 条长历史（约 24,000+ tokens，远超 8192 总窗口）
+      for (let i = 1; i <= 40; i++) {
+        business.submitMessage(fixture.roleId, fixture.windowId, {
+          content: `第${i}轮用户长段：${longBody}`, submissionId: randomUUID(), sourcePlatform: "nowadays",
+        });
+        store.insertAssistantMessage({
+          windowId: fixture.windowId, content: `第${i}轮角色长段：${longBody}`, status: "completed", executionId: exec.executionId, now,
+        });
+      }
+      // 将历史预置用户消息标为已处理，模拟真实的超长冷启动已提交窗口历史。
+      business.db.prepare("UPDATE messages SET processed_by_execution_id = ? WHERE window_id = ? AND sender = 'user'")
+        .run(exec.executionId, fixture.windowId);
+    });
+
+    submitMessage(fixture, fixture.windowId, "新的第41轮对话。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    await fixture.app.conversation.waitForWindowCompactions(fixture.roleId);
+    assert.equal(compactionRequests.length, 1);
+    const state1 = withStorage(fixture, ({ business }) => getWindowContextState(business.db, fixture.windowId));
+    assert.ok(state1);
+    assert.equal(state1.summaryVersion, 1);
+    assert.ok(state1.coveredUntilSequence > 0 && state1.coveredUntilSequence < 74);
+    assert.equal(state1.historyLeftSequence, state1.coveredUntilSequence + 1);
+
+    // 下一轮继续平滑推进下一批，不卡死在超限循环中
+    submitMessage(fixture, fixture.windowId, "新的第42轮对话。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    await fixture.app.conversation.waitForWindowCompactions(fixture.roleId);
+    assert.equal(compactionRequests.length, 2);
+    const state2 = withStorage(fixture, ({ business }) => getWindowContextState(business.db, fixture.windowId));
+    assert.ok(state2);
+    assert.equal(state2.summaryVersion, 2);
+    assert.ok(state2.coveredUntilSequence > state1.coveredUntilSequence);
+    assert.equal(state2.historyLeftSequence, state2.coveredUntilSequence + 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("Gate 9 (P1-07)：超长单条消息压缩基于完整原文核验否定与金额，且失败时可确定性留档推进", async () => {
+  const compactionOutputs = [
+    // 第一轮模型错误总结“用户同意去钟楼”（无“已”字），但原文中段写着“我未同意去钟楼，也没有同意转账，金额是837元。” -> 必须拦截并降级为确定性留档推进
+    "用户同意去钟楼。",
+    // 第二轮模型提取中段数字“金额是837元。” -> 基于完整原文放行
+    "金额是837元。",
+  ];
+  let compactCallIndex = 0;
+  const chatModel = new ScriptedChatModel([
+    [{ type: "text_delta", text: "第一轮收到。" }, { type: "completed", stopReason: "stop" }],
+    [{ type: "text_delta", text: "第二轮收到。" }, { type: "completed", stopReason: "stop" }],
+  ]);
+  const fixture = createCustomFixture(chatModel, {
+    windowCycle: { baseMessages: 2, triggerNewMessages: 2 },
+    modelPortFactory: () => ({
+      async *stream(request) {
+        if (request.system.includes("输出纯文本中文滚动摘要")) {
+          const out = compactionOutputs[compactCallIndex++] ?? "常规记录。";
+          yield { type: "text_delta", text: out };
+          yield { type: "completed", stopReason: "stop" };
+          return;
+        }
+        if (request.system.includes("立绘标注器") || request.system.includes("segmentId")) {
+          yield { type: "text_delta", text: '{"annotations":[]}' };
+          yield { type: "completed", stopReason: "stop" };
+          return;
+        }
+        yield* chatModel.stream(request);
+      },
+    }),
+  });
+  try {
+    const resource = fixture.app.services.resources.list().find((item) => item.kind === "model");
+    assert.ok(resource);
+    fixture.app.services.resources.update(resource.resourceId, {
+      config: {
+        ...resource.config,
+        contextWindowTokens: 8192,
+        maxInputTokens: 8192,
+        maxOutputTokens: 2048,
+      },
+    });
+    const now = "2026-12-25T10:00:00.000Z";
+    const filler = "今天在旧街口散步买了面包顺便整理了书架。".repeat(220);
+    const hugeMessage = `${filler}我未同意去钟楼，也没有同意转账，金额是837元。${filler}`;
+    withStorage(fixture, ({ business }) => {
+      const store = new ConversationStore(business.db, fixture.roleId, "Asia/Shanghai");
+      const exec = business.createExecution({ roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "user_message" });
+      business.db.prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?").run(exec.executionId);
+      business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: hugeMessage, submissionId: randomUUID(), sourcePlatform: "nowadays",
+      });
+      store.insertAssistantMessage({
+        windowId: fixture.windowId, content: "我记下了你的意思。", status: "completed", executionId: exec.executionId, now,
+      });
+      business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: "先聊到这里。", submissionId: randomUUID(), sourcePlatform: "nowadays",
+      });
+      store.insertAssistantMessage({
+        windowId: fixture.windowId, content: "好的。", status: "completed", executionId: exec.executionId, now,
+      });
+      business.db.prepare("UPDATE messages SET processed_by_execution_id = ? WHERE window_id = ? AND sender = 'user'")
+        .run(exec.executionId, fixture.windowId);
+    });
+
+    // 第一轮触发压缩：模型错误回答“用户已同意转账。”必须被完整原文拦截，绝不落盘错误事实，同时以留档占位安全推进覆盖线
+    submitMessage(fixture, fixture.windowId, "新的消息一。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    await fixture.app.conversation.waitForWindowCompactions(fixture.roleId);
+    const state1 = withStorage(fixture, ({ business }) => getWindowContextState(business.db, fixture.windowId));
+    assert.ok(state1);
+    assert.equal(state1.summaryVersion, 1);
+    assert.ok(state1.coveredUntilSequence >= 1);
+    assert.doesNotMatch(state1.summaryText, /同意去钟楼|已同意转账/);
+    assert.match(state1.summaryText, /history_lookup/);
+
+    // 再压入一条同样超长且含 837 元的消息，第二轮模型回答“金额是837元。”必须基于完整原文核验通过
+    withStorage(fixture, ({ business }) => {
+      const store = new ConversationStore(business.db, fixture.roleId, "Asia/Shanghai");
+      const exec = business.createExecution({ roleId: fixture.roleId, windowId: fixture.windowId, triggerType: "user_message" });
+      business.db.prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?").run(exec.executionId);
+      business.submitMessage(fixture.roleId, fixture.windowId, {
+        content: hugeMessage, submissionId: randomUUID(), sourcePlatform: "nowadays",
+      });
+      store.insertAssistantMessage({
+        windowId: fixture.windowId, content: "明白。", status: "completed", executionId: exec.executionId, now,
+      });
+      business.db.prepare("UPDATE messages SET processed_by_execution_id = ? WHERE window_id = ? AND sender = 'user'")
+        .run(exec.executionId, fixture.windowId);
+    });
+    submitMessage(fixture, fixture.windowId, "新的消息二。");
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    await fixture.app.conversation.waitForWindowCompactions(fixture.roleId);
+    const state2 = withStorage(fixture, ({ business }) => getWindowContextState(business.db, fixture.windowId));
+    assert.ok(state2);
+    assert.equal(state2.summaryVersion, 2);
+    assert.match(state2.summaryText, /837元/);
+  } finally {
+    await fixture.close();
+  }
+});

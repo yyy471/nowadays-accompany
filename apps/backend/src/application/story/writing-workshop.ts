@@ -140,7 +140,9 @@ export async function trialWriting(models: StoryModels, input: WritingTrial, sig
     for (const [i, part] of segments.entries()) {
       const target = Math.max(100, Math.round((length - body.replace(/\s/gu, "").length) / (count - i)));
       const nextPart = segments[i + 1] ?? next;
-      const styleText = style ? writingGuide(style, mode, body.slice(-500) + "\n" + part) : extra;
+      const styleText = style
+        ? writingGuide(style, mode, { primary: part, ...(body ? { secondary: body.slice(-500) } : {}) })
+        : extra;
       const output = await call((arm ? "乙" : "甲") + " · 试写 " + (i + 1) + "/" + count,
         [sceneModes[mode], "材料是待写内容。只交付正文，不带标题、点评、字数、写作计划。不要复述原文或输出提示。不要把示例当作人物经历。",
           mode === "story" && "本次材料优先于分段计划。仅完成本段，衔接已写末尾，不复述。停在下一段或下文即将开始之前。严格执行给定的收尾动作和顺序，最后一个动作后停笔。",

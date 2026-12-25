@@ -17,6 +17,8 @@ export interface SceneExtractionResult {
   readonly agreement?: Agreement;
   /** 只返回固定错误码，不把原文、模型输出或校验器错误带回诊断。 */
   readonly rejected: readonly string[];
+  /** 可选的细分拒绝诊断原因（如超长或超预算），不改变既有 rejected 错误码契约。 */
+  readonly diagnosticReason?: string;
 }
 
 // 共用同一份字段表生成提示和检查写权。其余键（包括潜台词、身份、授权和阶段）一概不接收。
@@ -59,7 +61,9 @@ export const changeSchema = z.strictObject({
   quote: shortText.min(2),
   value: shortText,
   name: shortText.max(80).optional(),
-}).refine(c => (c.field === "appearance" || c.field === "clothing") === !!c.name);
+  ongoing: z.boolean().optional(),
+}).refine(c => (c.field === "appearance" || c.field === "clothing") === !!c.name)
+  .refine(c => c.ongoing === undefined || c.field === "action");
 export type SceneChange = z.infer<typeof changeSchema>;
 
 // 辅助调用边界和宿主提交前共用。领域补丁为兼容旧卡会忽略未知键，这里必须连同嵌套越权一起拒绝。
@@ -68,7 +72,8 @@ const time = sceneLedgerPatchSchema.shape.timeAndScene.unwrap().pick({
 }).strict();
 const person = z.strictObject({
   name: shortText.max(80), kind: z.enum(["role", "protagonist"]),
-  action: shortText.optional(), position: shortText.optional(), holding: z.union([shortText, z.literal("")]).optional(),
+  action: shortText.optional(), actionOngoing: z.boolean().optional(),
+  position: shortText.optional(), holding: z.union([shortText, z.literal("")]).optional(),
 }).refine(p => p.action || p.position || p.holding !== undefined);
 const profile = z.strictObject({
   name: shortText.max(80), appearance: shortText.optional(), clothing: shortText.optional(),

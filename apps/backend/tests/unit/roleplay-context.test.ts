@@ -220,3 +220,40 @@ test("自主回顾只在必要上下文放不下时压缩原话，并按实际�
     assert.ok(prompt.turnRequired?.includes(full));
   }
 });
+
+
+test("排雷回归：minimumOnly 缩减项排在前面时不得阻塞文风示例让出预算，优先保留近期真实回复", () => {
+  const schema = "场景协议".repeat(80);
+  const fullWriting = "文风总则\n" + "示例段落".repeat(120);
+  const briefWriting = "文风总则";
+  const prompt = assembler.assemble([
+    block("stablePrefix", "core", "核心设定"),
+    { ...block("sessionStable", "scene.schema", schema), reductionPolicy: "bounded" },
+    { ...block("requiredFooter", "dialogue.writing", fullWriting), reductionPolicy: "bounded" },
+  ]);
+  prompt.sessionReductions = [
+    { layer: "sessionStable", full: schema, compact: "简写协议", minimumOnly: true },
+    { layer: "requiredFooter", full: fullWriting, compact: briefWriting },
+  ];
+  const replyText = "我不同意把这封信交给外人，今天先到此为止。".repeat(6);
+  const baseRequest = {
+    system: "", modelName: "offline", tools: [],
+    messages: [
+      { role: "user" as const, content: "先把信交出来吧。" },
+      { role: "assistant" as const, content: replyText },
+      { role: "user" as const, content: "早安。", source: { currentUserRequest: true } },
+    ],
+  };
+  const withFull = selectAgentContext({
+    prompt, protocol: "openai-chat", baseUrl, maxInputChars: 48_000, maxOutputChars: reserve,
+    resuming: false, evidenceQuery: "", request: baseRequest,
+  });
+  const limit = withFull.budgetUsed + reserve - (fullWriting.length - briefWriting.length) + 40;
+  const tight = selectAgentContext({
+    prompt, protocol: "openai-chat", baseUrl, maxInputChars: limit, maxOutputChars: reserve,
+    resuming: false, evidenceQuery: "", request: baseRequest,
+  });
+  assert.ok(tight.messages.some(m => m.content === replyText));
+  assert.ok(!tight.turnContext?.includes("示例段落"));
+  assert.ok(tight.system.includes(schema));
+});

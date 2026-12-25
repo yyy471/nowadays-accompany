@@ -5,6 +5,10 @@ import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { seeksPastInput } from "../../src/domain/story-tracks.js";
 import { activeLore, aidPrompt, evolve, groundStoryNotes, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
+import { derivedBalanceQuantities } from "../../src/domain/summary-evidence.js";
+import { estimateTextTokens } from "../../src/application/conversation/context-budget.js";
+import { StoryModels } from "../../src/application/story/model-runner.js";
+import { builtinWritingStyles } from "../../src/domain/writing-style.js";
 import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
@@ -602,4 +606,340 @@ test("同名规则扩展不丢制度和检索词，重复回包不增加条目�
   assert.equal(replay.continuity.updateLog!.length, 1);
   const changed = evolve(first, record({ lore: [{ title: "寄件收费", text: "申请退款。\n\n逾期有额外条件。" }] }), [], "", 4);
   assert.match(changed.head.world.lore.at(-2)!.text, /。\n申请退款。\n\n逾期有额外条件。$/u);
+});
+
+
+test("排雷回归：余额心算允许合法更新，否定词不被硬截断或劫持方向，导演与执笔对齐且解码器兼容特殊符号", () => {
+  const { edition, turn } = start();
+  const baseWorld = { ...edition.manuscript.head.world, party: "阿宁有100元，持铜钥匙。" };
+  const spent = groundStoryNotes(baseWorld, [], [{ speaker: "", text: "阿宁花了30元。" }],
+    record({ party: "阿宁余70元，持铜钥匙。" }));
+  assert.equal(spent.party, "阿宁余70元，持铜钥匙。");
+  const tentative = groundStoryNotes(baseWorld, [], [{ speaker: "", text: "阿宁打算花30元。" }],
+    record({ party: "阿宁余70元，持铜钥匙。" }));
+  assert.equal(tentative.party, undefined);
+
+  const rejectedDir = evolve(edition.manuscript,
+    record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我绝不去钟楼。", 2);
+  assert.notEqual(rejectedDir.head.world.direction, "去钟楼");
+
+  const longNeg = { ...turn, sequence: 2, frames: [
+    { speaker: "阿梨", text: "不同意。" + "详细说明。".repeat(2900) },
+  ] };
+  const rec = JSON.parse(turnPrompt(edition.manuscript, [longNeg], [], "继续", "").user);
+  assert.ok(!rec.最近原文.startsWith("同意。"));
+
+  const dirPrompt = aidPrompt(edition.manuscript, [], [], "director",
+    "我忽然想到那枚银书签，冲老余笑笑。“还记得那回吗？”", { 本轮新见闻: "无额外线索", 时间: "最多10分钟" });
+  const dirUser = JSON.parse(dirPrompt.user);
+  assert.equal(dirUser.输入, "冲老余笑笑。“还记得那回吗？”");
+  assert.ok(!dirPrompt.user.includes("银书签"));
+  assert.deepEqual(dirUser.本轮现场裁决边界, { 本轮新见闻: "无额外线索", 时间: "最多10分钟" });
+
+  const frames: Array<{ speaker: string; text: string }> = [];
+  const decoder = new StageDecoder(f => frames.push(f));
+  decoder.push('【旁白】他输入 {Enter}，顺手写下 @@ 。\n12:40 钟声响起。\n@@\n{"beat":"继续前行","shots":["bad"]}');
+  const parsed = decoder.finish();
+  assert.equal(parsed.beat, "继续前行");
+  assert.deepEqual(parsed.shots, []);
+  assert.deepEqual(frames, [
+    { speaker: "", text: "他输入 {Enter}，顺手写下 @@ 。" },
+    { speaker: "", text: "12:40 钟声响起。" },
+  ]);
+});
+
+test("排雷对抗回归：余额仅放行同主体确定终值、方向不误杀特别/告别且拦截条件句、StageDecoder 不丢正文不泄JSON、预算取交集", async () => {
+  const { plan, options } = demoProject();
+  const { edition } = firstEdition("book", "turn", "now", plan!, options);
+  const world = { ...edition.manuscript.head.world, party: "阿宁有100元。" };
+
+  // P1-01：多笔交易只放行终值 50，拒绝中间值 70
+  const twoSpend = [{ speaker: "", text: "阿宁花了30元。又花了20元。" }];
+  assert.equal(groundStoryNotes(world, [], twoSpend, record({ party: "阿宁余70元。" })).party, undefined);
+  assert.equal(groundStoryNotes(world, [], twoSpend, record({ party: "阿宁余50元。" })).party, "阿宁余50元。");
+
+  // P1-01：他人花钱不影响阿宁
+  assert.equal(groundStoryNotes(world, [], [{ speaker: "", text: "小李花了30元。" }], record({ party: "阿宁余70元。" })).party, undefined);
+
+  // P1-01：阿宁退给小李属于支出（70），不是收入（130）
+  const refundOut = [{ speaker: "", text: "阿宁退给小李30元。" }];
+  assert.equal(groundStoryNotes(world, [], refundOut, record({ party: "阿宁余130元。" })).party, undefined);
+  assert.equal(groundStoryNotes(world, [], refundOut, record({ party: "阿宁余70元。" })).party, "阿宁余70元。");
+
+  // P1-01：句中“余额70元”/“报价100元”不能被当成第二笔支出，只推导正确终值
+  const withRestated = [{ speaker: "", text: "阿宁付了30元，余额70元。又收到10元。" }];
+  assert.deepEqual([...derivedBalanceQuantities("阿宁有100元。", withRestated[0]!.text)], ["80元"]);
+  assert.equal(groundStoryNotes(world, [], withRestated, record({ party: "阿宁余80元。" })).party, "阿宁余80元。");
+  const withQuotePrice = [{ speaker: "", text: "阿宁付了30元，报价100元。又收到10元。" }];
+  const world200 = { ...world, party: "阿宁有200元。" };
+  assert.equal(groundStoryNotes(world200, [], withQuotePrice, record({ party: "阿宁余80元。" })).party, undefined);
+  assert.equal(groundStoryNotes(world200, [], withQuotePrice, record({ party: "阿宁余180元。" })).party, "阿宁余180元。");
+
+  // P1-01：旧快照同币种多人各持100元时存在歧义，保守不推导
+  const multiHolder = { ...world, party: "阿宁有100元，小李有100元。" };
+  assert.equal(groundStoryNotes(multiHolder, [], [{ speaker: "", text: "阿宁花了30元。" }], record({ party: "阿宁余70元，小李有100元。" })).party, undefined);
+
+  // P2-03：特别/告别不被“别”误杀；逗号前的“如果”仍拦截条件方向
+  const specialDir = evolve(edition.manuscript,
+    record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我特别想去钟楼。", 2);
+  assert.equal(specialDir.head.world.direction, "去钟楼");
+  const farewellDir = evolve(edition.manuscript,
+    record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我告别她后去钟楼。", 2);
+  assert.equal(farewellDir.head.world.direction, "去钟楼");
+  const condDir = evolve(edition.manuscript,
+    record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "如果天晴，我就去钟楼。", 2);
+  assert.notEqual(condDir.head.world.direction, "去钟楼");
+
+  // P1-06：行尾 @@ 后接正文不吞第二段；同行双 @@ 正确切分；多行 JSON 片段绝不发布给读者
+  const framesA: Array<{ speaker: string; text: string }> = [];
+  const decA = new StageDecoder(f => framesA.push(f));
+  for (const ch of '【旁白】她写下 @@\n【旁白】她关了灯。\n@@\n{"beat":"她关了灯。"}') decA.push(ch);
+  assert.equal(decA.finish().beat, "她关了灯。");
+  assert.deepEqual(framesA, [{ speaker: "", text: "她写下 @@" }, { speaker: "", text: "她关了灯。" }]);
+
+  const framesB: Array<{ speaker: string; text: string }> = [];
+  const decB = new StageDecoder(f => framesB.push(f));
+  for (const ch of '【旁白】她写下 @@ 。@@{"beat":"她关了灯。"}') decB.push(ch);
+  assert.equal(decB.finish().beat, "她关了灯。");
+  assert.deepEqual(framesB, [{ speaker: "", text: "她写下 @@ 。" }]);
+
+  const framesC: Array<{ speaker: string; text: string }> = [];
+  const decC = new StageDecoder(f => framesC.push(f));
+  for (const ch of '【旁白】她写下 @@ 。@@{"summary":"尚未公开的资料",\n"beat":"她关了灯。"}') decC.push(ch);
+  const patchC = decC.finish();
+  assert.equal(patchC.beat, "她关了灯。");
+  assert.deepEqual(framesC, [{ speaker: "", text: "她写下 @@ 。" }]);
+
+  // P1-07：故事模型容量预算对 maxInputTokens 与 contextWindowTokens - maxOutput 取交集，且未配 maxOutput 时自动封顶输出预留
+  let seenMaxOutput = 0;
+  const calls = { start() {}, settle() {} } as never;
+  const claim = () => ({ admitted: true, release() {} });
+  const runner = (writerConfig: { contextWindowTokens?: number; maxInputTokens?: number; maxOutput?: number }) =>
+    new StoryModels(calls, claim, () => ({
+      ...writerConfig,
+      protocol: "openai-chat",
+      adapter: {
+        async *stream(req) {
+          seenMaxOutput = req.maxOutputTokens ?? 0;
+          yield { type: "text_delta", text: "ok" };
+          yield { type: "completed", stopReason: "stop" };
+        },
+      },
+    }), () => new Date());
+  const baseTask = {
+    owner: "p", volume: 1, purpose: "write" as const,
+    model: { resourceId: "r", modelName: "gpt-4o" },
+    system: "规则",
+    signal: new AbortController().signal,
+  };
+  await assert.rejects(
+    () => runner({ contextWindowTokens: 8192, maxInputTokens: 8192, maxOutput: 4096 })
+      .text({ ...baseTask, user: "字".repeat(3600) }),
+    { code: "STORY_CONTEXT_FULL" },
+  );
+  await assert.rejects(
+    () => runner({ contextWindowTokens: 8192, maxOutput: 8192 })
+      .text({ ...baseTask, user: "简短输入" }),
+    { code: "STORY_CONTEXT_FULL" },
+  );
+  const ok = await runner({ contextWindowTokens: 8192 }).text({ ...baseTask, user: "简短输入" });
+  assert.equal(ok, "ok");
+  assert.ok(seenMaxOutput > 0 && seenMaxOutput <= 4096);
+});
+
+test("第二阶段 P0/P1 回归：故事思考剥离、严控方向写入、最后一轮工具预算、文风主次信号、keyframe容错与8K自适应预算", async () => {
+  const { plan, options } = demoProject();
+  const { edition, turn } = firstEdition("book", "turn", "now", plan!, options);
+
+  // P0-2：未答应/没同意/从没答应/延后条件均不得改写长期方向
+  for (const inputText of [
+    "我没有答应去钟楼。",
+    "我没同意去钟楼。",
+    "我从没答应去钟楼。",
+    "等雨停了再去钟楼。",
+  ]) {
+    const next = evolve(
+      edition.manuscript,
+      record({ intent: "choose", direction: "现在前往钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+      [], inputText, 2,
+    );
+    assert.notEqual(next.head.world.direction, "现在前往钟楼", inputText);
+  }
+
+  // P1-8：可选 keyframe 容错不导致已写正文整体失败
+  assert.equal(parsePatch('{"beat":"继续","keyframe":"错误"}').keyframe, 0);
+
+  // P1-4：独立故事文风手法使用主次信号，上轮旧正文不再单独触发无关手法
+  const chronicleStyle = builtinWritingStyles.find(s => s.name === "世界纪事") ?? builtinWritingStyles[0]!;
+  const styledBook = {
+    ...edition.manuscript,
+    head: { ...edition.manuscript.head, options: { ...edition.manuscript.head.options, writing: { card: chronicleStyle, extra: "" } } },
+  };
+  const prevTurn = { ...turn, frames: [{ speaker: "", text: "远处陆续传来了来信和通报。" }] };
+  const prompt = turnPrompt(styledBook, [prevTurn], [], "今天只想聊早餐。", "");
+  assert.doesNotMatch(String(prompt.payload.文风 ?? ""), /消息辗转传到各处/u);
+
+  // P0-1b & P1-2：故事流式输出自动剥离思考块，且空 tools 末轮仍核算完整工具回执历史预算
+  const calls = { start() {}, settle() {} } as never;
+  const claim = () => ({ admitted: true, release() {} });
+  const streamedChunks: string[] = [];
+  const models = new StoryModels(calls, claim, () => ({
+    contextWindowTokens: 8192, maxOutput: 2048, protocol: "openai-chat",
+    adapter: {
+      async *stream() {
+        yield { type: "text_delta", text: "<think>内部草稿" };
+        yield { type: "text_delta", text: "</think>【旁白】门开了。" };
+        yield { type: "completed", stopReason: "stop" };
+      },
+    },
+  }), () => new Date());
+  const clean = await models.text({
+    owner: "p", volume: 1, purpose: "write", model: { resourceId: "r", modelName: "gpt-4o" },
+    system: "规则", user: "继续", signal: new AbortController().signal,
+    onText: c => streamedChunks.push(c),
+  });
+  assert.equal(clean, "【旁白】门开了。");
+  assert.equal(streamedChunks.join(""), "【旁白】门开了。");
+
+  const tightModels = new StoryModels(calls, claim, () => ({
+    maxInputTokens: 1000, maxOutput: 256, protocol: "openai-chat",
+    adapter: {
+      async *stream() {
+        yield { type: "text_delta", text: "不应到达" };
+        yield { type: "completed", stopReason: "stop" };
+      },
+    },
+  }), () => new Date());
+  await assert.rejects(() => tightModels.step(
+    { owner: "p", volume: 0, purpose: "discuss", model: { resourceId: "r", modelName: "gpt-4o" },
+      system: "规则", user: "简短提问", signal: new AbortController().signal },
+    [
+      { role: "user", content: "简短提问" },
+      { role: "assistant", content: "", toolCalls: [{ callId: "c1", name: "read", arguments: {} }] },
+      { role: "tool", toolCallId: "c1", toolName: "read", content: "资料".repeat(1500) },
+    ],
+    [],
+  ), { code: "STORY_CONTEXT_FULL" });
+
+  // P1-13：8K 模型自适应预算裁剪次要索引/远期正文，同时保住玩家原话与锁定事实
+  const heavyLore = Array.from({ length: 12 }, (_, i) => ({
+    title: "条目" + i, category: "设定", text: "这是一段详细的背景规则说明。".repeat(25), locked: i === 0,
+  }));
+  const heavyBook = {
+    ...styledBook,
+    head: {
+      ...styledBook.head,
+      world: {
+        ...styledBook.head.world,
+        lore: heavyLore,
+        facts: [{ subject: "铁律", detail: "北桥已永久坍塌。" }],
+      },
+    },
+  };
+  const longTurns = Array.from({ length: 6 }, (_, i) => ({
+    ...turn, id: "t" + i, sequence: i + 1,
+    frames: [{ speaker: "", text: `第${i + 1}段较长的过往叙述内容。`.repeat(30) }],
+  }));
+  const budget8k = {
+    maxInputTokens: 6000,
+    estimateTokens: (text: string) => estimateTextTokens(text, "openai-chat", "gpt-4o"),
+  };
+  const fitted = turnPrompt(heavyBook, longTurns, [], "我要检查北桥的断口。", "", undefined, [], undefined, budget8k);
+  assert.ok(budget8k.estimateTokens(fitted.system + "\n" + fitted.user) <= 6000);
+  assert.equal(fitted.payload.本次输入原文, "我要检查北桥的断口。");
+  assert.ok(fitted.user.includes("北桥已永久坍塌"));
+  assert.ok(fitted.user.includes("条目0"));
+});
+
+test("把关回归：P0-02 方向防绕过、P1-01 零编年史裁剪、P1-02 持有人与口语块余额核验", () => {
+  const { plan, options } = demoProject();
+  const { edition, turn } = firstEdition("book", "turn", "now", plan!, options);
+
+  // Gate 2 (P0-02)：未答应、跨逗号延后条件、他人转述（含整句作 intentQuote）、后置否定均不得改写 direction，也不得借空 focus 绕过；玩家本人“我说：…”不受误杀
+  const emptyFocusBook = {
+    ...edition.manuscript,
+    head: { ...edition.manuscript.head, world: { ...edition.manuscript.head.world, focus: "", direction: "" } },
+  };
+  for (const [inputText, quoteText] of [
+    ["我未答应去钟楼。", "去钟楼"],
+    ["我未同意去钟楼。", "去钟楼"],
+    ["等雨停了，再去钟楼。", "去钟楼"],
+    ["阿宁说：“去钟楼。”", "去钟楼"],
+    ["阿宁说：“去钟楼。”", "阿宁说：“去钟楼。”"],
+    ["去钟楼这件事我不同意。", "去钟楼"],
+    ["去钟楼就算了。", "去钟楼"],
+  ] as const) {
+    const next = evolve(
+      emptyFocusBook,
+      record({ intent: "choose", direction: "前往钟楼", intentQuote: quoteText, focus: "去钟楼" }),
+      [], inputText, 2,
+    );
+    assert.notEqual(next.head.world.direction, "前往钟楼", inputText + "|" + quoteText);
+    assert.notEqual(next.head.world.focus, "去钟楼", inputText + "|" + quoteText);
+  }
+  const ownSpeech = evolve(
+    emptyFocusBook,
+    record({ intent: "choose", direction: "前往钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我说：“去钟楼。”", 2,
+  );
+  assert.equal(ownSpeech.head.world.direction, "前往钟楼");
+
+  // Gate 3 (P1-01)：9 卷历卷编年史（head.volumes）在 8K 预算下 chronicleLimit=0 必须彻底清空旧卷（消除 slice(-0) 全量回流），aidPrompt 同样生效
+  const oldVolumes = Array.from({ length: 9 }, (_, i) => ({
+    number: i + 1,
+    title: `第${i + 1}卷`,
+    outline: "",
+    chronicle: `第${i + 1}卷详细旧史回溯记录。`.repeat(45),
+    cover: null,
+  }));
+  const multiVolBook = {
+    ...edition.manuscript,
+    head: {
+      ...edition.manuscript.head,
+      volumes: [...oldVolumes, ...edition.manuscript.head.volumes.map(v => ({ ...v, number: 10 }))],
+      world: { ...edition.manuscript.head.world, outline: "长卷大纲说明。".repeat(80) },
+    },
+  };
+  const recentTurns = Array.from({ length: 6 }, (_, i) => ({
+    ...turn, id: "v" + i, sequence: i + 1,
+    frames: [{ speaker: "", text: `近期分镜第${i + 1}段内容。`.repeat(28) }],
+  }));
+  const budget8k = {
+    maxInputTokens: 6080,
+    estimateTokens: (text: string) => estimateTextTokens(text, "openai-chat", "gpt-4o"),
+  };
+  const fittedTurn = turnPrompt(multiVolBook, recentTurns, [], "继续赶路。", "", undefined, [], undefined, budget8k);
+  assert.ok(budget8k.estimateTokens(fittedTurn.system + "\n" + fittedTurn.user) <= 6080);
+  const fittedChronicles = (fittedTurn.payload.历卷编年史 as unknown[] | undefined) ?? [];
+  assert.ok(fittedChronicles.length < 9);
+
+  const fittedAid = aidPrompt(multiVolBook, recentTurns, [], "director", "继续赶路。", undefined, budget8k);
+  assert.ok(budget8k.estimateTokens(fittedAid.system + "\n" + fittedAid.user) <= 6080);
+
+  // Gate 4 (P1-02)：推导余额绑定持有人与余额陈述，拒绝换持有人/虚构交易/无持有人归属他人/要是条件句，支持安全的口语“块”余额
+  const baseWorld = { ...edition.manuscript.head.world, party: "阿宁有100元。" };
+  const payFrames = [{ speaker: "", text: "阿宁付了30元。" }];
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "阿宁还剩70元。" })).party, "阿宁还剩70元。");
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "阿宁还剩七十块。" })).party, "阿宁还剩七十块。");
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "秦青剩70元。" })).party, undefined);
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "秦青收到了70元。" })).party, undefined);
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "秦青收到了七十块。" })).party, undefined);
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "阿宁又付了70元。" })).party, undefined);
+  assert.equal(groundStoryNotes(baseWorld, [], payFrames, record({ party: "阿宁还剩九十块。" })).party, undefined);
+  const unownedWorld = { ...edition.manuscript.head.world, party: "余额100元。" };
+  assert.equal(groundStoryNotes(unownedWorld, [], payFrames, record({ party: "余额70元。" })).party, "余额70元。");
+  assert.equal(groundStoryNotes(unownedWorld, [], payFrames, record({ party: "秦青剩70元。" })).party, undefined);
+  // 非金额量词“块石头”不得被误判为货币收支，不能推导出 70 元余额
+  assert.equal(
+    groundStoryNotes(baseWorld, [], [{ speaker: "", text: "阿宁付给小孩三十块石头。" }], record({ party: "阿宁还剩70元。" })).party,
+    undefined,
+  );
+  // 条件句（含“如果”“要是”）不得被误当实付扣款
+  for (const condText of ["如果阿宁付了30元，那就不划算了。", "要是阿宁付了30元，就够了。"]) {
+    assert.equal(groundStoryNotes(baseWorld, [], [{ speaker: "", text: condText }], record({ party: "阿宁还剩70元。" })).party, undefined, condText);
+  }
 });

@@ -77,10 +77,39 @@ export async function compose(models: StoryModels, task: TextTask, workspace: Wo
       if (!tool) throw new AppError(403, "STORY_TOOL_UNAVAILABLE", "当前创作阶段不能访问这份资料。");
       const value = await tool.read(args);
       check();
-      return JSON.stringify(value ?? []).slice(0, 12000);
+      return formatToolReceipt(value ?? [], 12000);
     },
   });
   check();
   if (!answer) throw new AppError(502, "STORY_INCOMPLETE", "搭档没有完成回复，已保留原稿。");
   return answer;
+}
+
+/** 按最终编码后的完整 JSON 长度裁剪工具回执，避免二次转义超限或截断对象/字符串。 */
+function formatToolReceipt(value: unknown, limit: number): string {
+  const full = JSON.stringify(value);
+  if (full.length <= limit) return full;
+  if (Array.isArray(value)) {
+    const items: unknown[] = [];
+    for (const entry of value) {
+      items.push(entry);
+      const candidate = JSON.stringify({ truncated: true, total: value.length, shown: items.length, items });
+      if (candidate.length > limit) {
+        items.pop();
+        break;
+      }
+    }
+    return JSON.stringify({ truncated: true, total: value.length, shown: items.length, items });
+  }
+  const source = typeof value === "string" ? value : full;
+  const field = typeof value === "string" ? "text" : "preview";
+  let low = 0;
+  let high = source.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const encoded = JSON.stringify({ truncated: true, [field]: source.slice(0, mid) + "…" });
+    if (encoded.length <= limit) low = mid;
+    else high = mid - 1;
+  }
+  return JSON.stringify({ truncated: true, [field]: source.slice(0, low).replace(/[\uD800-\uDBFF]$/u, "") + "…" });
 }

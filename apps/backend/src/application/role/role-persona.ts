@@ -54,12 +54,18 @@ export function personaSlot(raw: string | undefined) {
 }
 
 const physicalLimit = /(?:禁[止用]|严禁|杜绝|不许|不得|禁止使用|避免|不要|不准|必须).{0,18}(?:模糊|含糊|隐晦|笼统|抽象|概括|具体|清晰|虚化|代替|替.{0,8}(?:动作|抢戏|说话|决定)|代写|抢戏)/u;
+const formatDirective = /(?:每轮|单轮|每次回复|每句|动作.{0,6}台词|台词.{0,6}动作|一对一|[1１]\s*[:：]\s*[1１]|几段|三段|五段|字数|押韵|抒情|比喻|单星号|双引号|中文引号|\[\[nd:|输出格式|排版|台词|旁白|输出|引号|格式|示例|[<>])/u;
+const voiceCue = /(?:称呼|称谓|自称|敬称|敬语|昵称|口头禅|方言|礼貌|人际边界|声线|音色|嗓音|语速|停顿|断句|口吻|语气|语调|措辞|说话(?:习惯|方式|风格|总是?|偏向?|喜欢|会)|回答.{0,8}(?:慢|快|短|简短|直接|含蓄|克制)|\b(?:tone|voice|speech|cadence|dialect|mannerisms?)\b)/iu;
 
 export function personaRules(style: string | undefined, phone: boolean) {
   return (style ?? "").split("\n").flatMap(line => {
-    if (/日常口语|日常用语|说话习惯|口语边界/u.test(line)) return [line.trim().replace(/。$/u, "")];
-    return line.split(/[。；]/u).map(part => part.trim()).filter(part =>
-      /称呼|称谓|自称|敬称|敬语|昵称|口头禅|方言|礼貌|人际边界/u.test(part) || !phone && physicalLimit.test(part));
+    const labeledVoice = /日常口语|日常用语|说话习惯|口语边界/u.test(line);
+    // 所有入口统一走分句过滤，防止同一行内混写的排版、1:1 或押韵指令绕过过滤。
+    return line.split(/[。；]/u).map(part => part.trim()).filter(part => {
+      if (!part) return false;
+      if (!phone && physicalLimit.test(part)) return true;
+      return (labeledVoice || voiceCue.test(part)) && !formatDirective.test(part);
+    });
   }).join("。").slice(0, 900);
 }
 
@@ -68,15 +74,14 @@ export function stageVoice(stage: StageCardItem) {
   const lines = [stage.behavior, stage.boundary, stage.style, stage.profile].filter(Boolean).join("\n").split("\n");
   const slots = new Map<string, string>();
   for (const raw of lines) {
-    const match = /^\s*(?:[-*]\s*)?\**(?:【)?(日常分寸|日常口语|日常用语|说话习惯|称呼规则|称谓规则)(?:】)?\**[：:]\s*(.+)$/u.exec(raw);
+    const match = /^\s*(?:[-*]\s*)?\**(?:【)?(日常分寸|日常口语|日常用语|说话习惯|说话方式|语言习惯|表达习惯|语气习惯|口吻习惯|称呼规则|称谓规则|Voice|Tone|Speech)(?:】)?\**[：:]\s*(.+)$/iu.exec(raw);
     if (!match) continue;
     const [, label = "", value = ""] = match;
     const slot = /分寸/u.test(label) ? "relation" : /称/u.test(label) ? "address" : "speech";
     if (slot === "address" && !/私下|独处|当众|人前|旁人|外人/u.test(value)) continue;
     if (slots.has(slot)) continue;
     const phrase = slot === "address" ? value.split(/，(?=单轮|每轮)/u)[0]! : value;
-    const sentences = phrase.split(/(?<=[。；！？])/u).filter(s => s.trim() &&
-      !/每轮|台词|旁白|输出|引号|格式|示例|[<>]|单轮|\[\[nd:/u.test(s));
+    const sentences = phrase.split(/(?<=[。；！？])/u).filter(s => s.trim() && !formatDirective.test(s));
     const brief = sentences.slice(0, slot === "address" ? 1 : 4).join("").trim();
     if (brief && brief.length <= 120) slots.set(slot, brief);
   }

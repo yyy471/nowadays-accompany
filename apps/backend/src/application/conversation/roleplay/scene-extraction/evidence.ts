@@ -259,6 +259,13 @@ function hasSpatialReference(value: string): boolean {
 
 const seated = /(?:在|挨着|靠着|从)[^，,。；;！？]{1,20}(?:身[旁侧边]|怀[里中]|旁边|侧边|对面|[椅凳床榻]上)(?:稍稍|慢慢|缓缓|轻轻|重新)?坐(?:下|直)(?:了身子)?[。！!]?$/u;
 
+const handCarryVerb = /(?:拿着|握着|拎着|提着|举着|端着|捧着|夹着|捡起|拾起|拿起|放下|搁下|递给|递来|掏出)[^，,。；;！？]{0,4}$/u;
+const wearVerbBefore = /(?:穿|身着|披|戴|系|套|换上|脱下|解下|褪下)(?:着|了|上)?(?:一[件条双顶身副只])?[^，,。；;！？]{0,6}$/u;
+const garmentNoun = /衣|衫|裙|裤|袍|袄|褂|袖|领|帽|鞋|靴|袜|围巾|斗篷|大衣|外套|马甲|西装|制服|礼服|睡衣|长袍|旗袍|夹克|毛衣|衬衫|风衣|披肩|背心|手套|领带|发带|耳环|项链|戒指|眼镜|墨镜/u;
+const appearanceFeature = /头发|长发|短发|黑发|白发|金发|红发|银发|卷发|直发|马尾|刘海|发丝|发梢|发尾|鬓发|眼眸|眼睛|眼神|眉眼|眉毛|面容|脸庞|脸颊|脸色|面色|唇色|嘴唇|肤色|皮肤|泪痣|伤疤|疤痕|胡须|胡茬|耳垂|鼻梁|身材|身形|个子|高挑|瘦削|清瘦|模样|长相|面貌|容貌|轮廓|气色|苍白|黝黑|消瘦|精瘦|圆脸|瓜子脸|丹凤眼|桃花眼|雀斑|皱纹/u;
+const fixedEnvNoun = /墙|窗|门|桌|椅|柜|床|架|灯|台|梁|柱|地|屋|房|厅|院|园|廊|桥|路|树|花|草|河|湖|海|山|碑|牌|招牌|陈设|布置|布局|装修|木|石|砖|铁|玻璃|纸|毯|钟|堤|棚|栏杆|亭|梯|镜|画|图|帘|屏风/u;
+const personalAction = /(?:捡起|拾起|拿起|放下|递给|递来|掏出|伸手|点头|摇头|转身|抬头|低头|眨眼|皱眉|微笑|叹气|走近|离开|拿起|拿过|抓起|举起|推开|合上)/u;
+
 function observedValue({ field, quote, value, source, name }: SceneChange, input: SceneExtractionInput,
   sentence: string, previous: string, tail: string) {
   const before = quote.slice(0, quote.indexOf(value));
@@ -274,8 +281,18 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
   }
   if (field === "weather") return /雨|雪|风|晴|阴|云|雷|雾|霜|冰雹|天色|阳光|天气/u.test(value);
   if (field === "tone") return /气氛|氛围|语气|口气|声调|语调|声线|声音|语速/u.test(quote);
+  if (field === "fixedAppearance") {
+    // 固定陈设必须校验目标值自身属于环境/构造特征，排除“在门口捡起红伞”这类瞬时人物动作。
+    return !/^(?:他|她|我|你|众人)?(?:轻轻|慢慢|缓缓)?(?:点|摇|转|抬|低|垂|笑|叹|眨|皱|伸|收|走|跑|坐|站|捡|拾|拿|握|拎|提|递|放|掏)/u.test(value) &&
+      !personalAction.test(value) &&
+      fixedEnvNoun.test(value);
+  }
   if (field === "appearance" || field === "clothing") {
-    return !!name && quote.includes(name) && input.scene.characterProfiles.some(p => p.status === "present" && p.name === name);
+    if (!name || !quote.includes(name) || !input.scene.characterProfiles.some(p => p.status === "present" && p.name === name)) return false;
+    if (handCarryVerb.test(before)) return false;
+    return field === "clothing"
+      ? garmentNoun.test(value) || wearVerbBefore.test(before)
+      : appearanceFeature.test(value) || appearanceFeature.test(before.slice(-8) + value);
   }
   // release 已按原持有者、精确物名和整段末态单独核实。
   if (field === "position" || field === "action") {
@@ -352,24 +369,47 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   return observedValue({ ...change, quote: proof }, input, context, previous, tail);
 }
 
+const laterActionEnding = /(?:松手|松开了?|放手|放开了?|抽出了?手|抽回了?手|收回了?手|收手|移开了?手|收起了?(?:雨?伞|书|东西|手)?|合上了?(?:雨?伞|书)|放下了?(?:雨?伞|东西|杯子)?|停了下来|停下|转身离开)/gu;
+const negatedEndingBefore = /(?:没有|没|未|并未|并没|不曾|不会|别|不要|不肯|不愿|舍不得|不)$/u;
+
+function hasConfirmedLaterEnding(tailText: string): boolean {
+  for (const match of tailText.matchAll(laterActionEnding)) {
+    const prefix = tailText.slice(Math.max(0, match.index - 6), match.index).trim();
+    if (negatedEndingBefore.test(prefix)) continue;
+    return true;
+  }
+  return false;
+}
+
 export function finalContactAction(input: SceneExtractionInput, change: SceneChange, evidence: Evidence): SceneChange {
-  if (change.field !== "action" || !/按|抵|握|牵|抓|拉住|扣住|搭在|扶住|搂住|抱住/u.test(change.value)) return change;
+  if (change.field !== "action") return change;
   const { source } = change;
   const text = evidence.sources.get(source)!;
   const end = text.indexOf(change.quote) + change.quote.indexOf(change.value) + change.value.length;
-  const release = /(?:[把将](?:你的?|自己的?)?手(?:指|掌)?从[^，,。！？；;\n]{1,16}移开)|(?:从[你您]?的?(?:手腕|腕间|手背|掌心|胸前|怀中|手心)[上里处]?(?:自然|轻轻|缓缓|慢慢)?|手指|指尖|双手|手掌|手)?(?:[收抽]了?回[来去]?(?:背在身后)?|松开了?(?:你的?)?(?:手腕|手指|手)?|移开了?(?:手指|手))/gu;
-  let last = change;
-  for (const match of text.slice(end).matchAll(release)) {
-    const value = match[0];
-    const until = end + match.index + value.length;
-    const clause = text.slice(0, until).split(/[，,。！？；;\n]/u).at(-1)!;
-    const explicitHand = /手|指|腕|臂|掌|胸前|怀中/u.test(clause);
-    if (!explicitHand && (!/手|掌|腕|胸前/u.test(change.quote) || !/^(?:[，,。！？；;*\s]|$)/u.test(text.slice(until)))) continue;
-    if (/^(?:了)?(?:视线|目光|话|衣|领|绳|门|杯)/u.test(text.slice(until))) continue;
-    const candidate = { ...change, value, quote: value };
-    if (validEvidence(input, candidate, evidence)) last = candidate;
+  const tailText = text.slice(end);
+  if (/按|抵|握|牵|抓|拉住|扣住|搭在|扶住|搂住|抱住/u.test(change.value)) {
+    const release = /(?:[把将](?:你的?|自己的?)?手(?:指|掌)?从[^，,。！？；;\n]{1,16}移开)|(?:从[你您]?的?(?:手腕|腕间|手背|掌心|胸前|怀中|手心)[上里处]?(?:自然|轻轻|缓缓|慢慢)?|手指|指尖|双手|手掌|手)?(?:[收抽]了?回[来去]?(?:背在身后)?|抽出了?手|松手|松开了?(?:你的?)?(?:手腕|手指|手)?|放手|放开了?(?:你的?)?(?:手腕|手指|手)?|移开了?(?:手指|手))/gu;
+    let last = change;
+    for (const match of tailText.matchAll(release)) {
+      const value = match[0];
+      const prefix = tailText.slice(Math.max(0, match.index - 6), match.index).trim();
+      if (negatedEndingBefore.test(prefix)) continue;
+      const until = end + match.index + value.length;
+      const clause = text.slice(0, until).split(/[，,。！？；;\n]/u).at(-1)!;
+      const explicitHand = /手|指|腕|臂|掌|胸前|怀中/u.test(clause);
+      if (!explicitHand && (!/手|掌|腕|胸前/u.test(change.quote) || !/^(?:[，,。！？；;*\s]|$)/u.test(text.slice(until)))) continue;
+      if (/^(?:了)?(?:视线|目光|话|衣|领|绳|门|杯)/u.test(text.slice(until))) continue;
+      const candidate = { ...change, value, quote: value, ...(change.ongoing !== undefined ? { ongoing: false } : {}) };
+      if (validEvidence(input, candidate, evidence)) last = candidate;
+    }
+    if (last !== change) return last;
   }
-  return last;
+  // 持续动作若在同源后文已被同一主体明确结束（如“替你撑着黑伞，随后收起了伞”），不得继续标为 ongoing:true；
+  // 若后文是“没有松手/不肯松手”等否定终止表达，则保留持续状态。
+  if (change.ongoing === true && hasConfirmedLaterEnding(tailText)) {
+    return { ...change, ongoing: false };
+  }
+  return change;
 }
 
 export function confirmedReleases(input: SceneExtractionInput, evidence: Evidence) {

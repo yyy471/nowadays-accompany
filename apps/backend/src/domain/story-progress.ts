@@ -17,6 +17,39 @@ export interface StoryLine {
   status: string;
 }
 
+const stanceCue = /不同意|不答应|不愿意|不行|拒绝|取消|撤回|作废|别|不要|没答应|没同意/u;
+
+/** 按完整句截取原话；超限时保住开头否定/表态与末尾新进展，避免 `.slice(-limit)` 把“我不同意……”截成“同意……”。 */
+function safeProgressExcerpt(content: string, limit: number): { text: string; truncated: boolean } {
+  if (content.length <= limit) return { text: content, truncated: false };
+  const sentences = content.split(/(?<=[。！？!?\n])/u).filter(Boolean);
+  const first = sentences[0] ?? "";
+  if (sentences.length > 1 && stanceCue.test(first) && first.length + 2 <= limit) {
+    const tail: string[] = [];
+    let rem = limit - first.length - 1;
+    for (let i = sentences.length - 1; i >= 1; i--) {
+      const s = sentences[i]!;
+      if (s.length <= rem) {
+        tail.unshift(s);
+        rem -= s.length;
+      } else break;
+    }
+    return { text: tail.length ? `${first}…${tail.join("")}` : `${first}…`, truncated: true };
+  }
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = sentences.length - 1; i >= 0; i--) {
+    const s = sentences[i]!;
+    if (used + s.length <= limit) {
+      kept.unshift(s);
+      used += s.length;
+    } else break;
+  }
+  if (kept.length) return { text: kept.join(""), truncated: true };
+  // 单句本身超过上限时保留句首（包含主语和否定词）而非截尾，绝不颠倒原意。
+  return { text: content.slice(0, Math.max(1, limit - 1)).replace(/[\uD800-\uDBFF]$/u, "") + "…", truncated: true };
+}
+
 // 只引用原话。问句和叙述开头是续写提示，不推断行动结果、承诺或卡片阶段。
 export function projectStoryProgress(windowId: string, lines: StoryLine[], sceneGeneration: number,
   changes: readonly { text: string; at: string }[], activeThreadIds: readonly string[]): StoryProgressProjection {
@@ -32,7 +65,11 @@ export function projectStoryProgress(windowId: string, lines: StoryLine[], scene
       for (const question of content.match(/[^。！？!?\n]{1,100}[？?]/gu) ?? [])
         if (/你|您|愿意|选|要不要|是否|可以吗|好吗/u.test(question)) choices.push(question);
     }
-    recent.push((line.sender === "user" ? "玩家原话 " : "已发表 " ) + content.slice(-150));
+    const excerpt = safeProgressExcerpt(content, 150);
+    const label = line.sender === "user"
+      ? (excerpt.truncated ? "玩家节选 " : "玩家原话 ")
+      : (excerpt.truncated ? "已发表节选 " : "已发表 ");
+    recent.push(label + excerpt.text);
     if (!last || last < line.createdAt) last = line.createdAt;
   }
   return {

@@ -15,6 +15,8 @@ import {
   lookupRecallWorldbooks,
   lookupWorldbooks,
   WORLDBOOK_CONTEXT_HEADING,
+  WORLDBOOK_LOOKUP_RESERVE_CHARS,
+  WORLDBOOK_LOOKUP_RESERVE_ENTRIES,
   WORLDBOOK_LOOKUP_TOOL,
   WORLDBOOK_TURN_CHAR_LIMIT,
   WORLDBOOK_TURN_ENTRY_LIMIT,
@@ -106,19 +108,25 @@ function selectForWire(
   const reduceSession = (minimumExceeded: boolean): WireSelection | undefined => {
     const { sessionReductions } = input.prompt;
     if (!layered || !sessionReductions?.length) return;
-    // 先合并末尾重复提醒。只有编译器显式提供的可缩减段才能替换。
-    const footer = minimumExceeded ? sessionReductions.findIndex(item => item.layer === "requiredFooter") : -1;
-    const index = footer < 0 ? 0 : footer;
+    // 先从尾部可降级项（如完整文风示例、重复提醒）释放预算，避免靠前的 minimumOnly 项阻塞后续候选。
+    const eligible = (item: NonNullable<AgentSystemPrompt["sessionReductions"]>[number]): boolean => {
+      if (item.minimumOnly && !minimumExceeded) return false;
+      const layer = item.layer ?? "sessionStable";
+      const text = input.prompt[layer];
+      if (!text?.includes(item.full)) return false;
+      const start = text.indexOf(item.full);
+      return !input.prompt.contextBlocks?.some(block => {
+        if (block.layer !== layer || (!block.protectedExamples && block.reductionPolicy !== "never")) return false;
+        const pos = text.indexOf(block.content);
+        return pos >= 0 && start < pos + block.content.length && start + item.full.length > pos;
+      });
+    };
+    let index = sessionReductions.findIndex(item => item.layer === "requiredFooter" && eligible(item));
+    if (index < 0) index = sessionReductions.findIndex(eligible);
+    if (index < 0) return;
     const next = sessionReductions[index]!;
     const layer = next.layer ?? "sessionStable";
-    const text = input.prompt[layer];
-    if ((next.minimumOnly && !minimumExceeded) || !text?.includes(next.full)) return;
-    const start = text.indexOf(next.full);
-    if (input.prompt.contextBlocks?.some(block => {
-      if (block.layer !== layer || (!block.protectedExamples && block.reductionPolicy !== "never")) return false;
-      const pos = text.indexOf(block.content);
-      return pos >= 0 && start < pos + block.content.length && start + next.full.length > pos;
-    })) return;
+    const text = input.prompt[layer]!;
     return selectForWire({ ...input, prompt: {
       ...input.prompt, [layer]: text.replace(next.full, () => next.compact),
       sessionReductions: sessionReductions.filter((_, i) => i !== index),
@@ -534,13 +542,26 @@ function selectForWire(
   }
 
   // 设定按整条取舍，同一次调用同时受设定上限和真实协议请求上限约束。
+  // 当本轮暴露 worldbook_lookup 工具时，在单次执行总额度内为显式查阅预留至少 1 条及对应字符额度，避免首轮自动命中耗尽配额。
+  const hasWorldbookLookupTool = Boolean(worldbookAccess) &&
+    input.request.tools.some((tool) => tool.name === WORLDBOOK_LOOKUP_TOOL);
+  const autoEntryLimit = hasWorldbookLookupTool
+    ? Math.max(1, WORLDBOOK_TURN_ENTRY_LIMIT - WORLDBOOK_LOOKUP_RESERVE_ENTRIES)
+    : WORLDBOOK_TURN_ENTRY_LIMIT;
+  const autoCharLimit = hasWorldbookLookupTool
+    ? Math.max(500, WORLDBOOK_TURN_CHAR_LIMIT - WORLDBOOK_LOOKUP_RESERVE_CHARS)
+    : WORLDBOOK_TURN_CHAR_LIMIT;
   const worldbookSelection = new Map<string, WorldbookSelection>();
   const delivered = new Set(worldbookAccess?.deliveredKeys);
   const projected = new Set<string>();
   let worldbookChars = WORLDBOOK_CONTEXT_HEADING.length + 1 + (worldbookAccess?.deliveredChars ?? 0);
-  const mayFitWorldbook = (match: WorldbookMatch, key: string): boolean =>
-    delivered.has(key) || (delivered.size < WORLDBOOK_TURN_ENTRY_LIMIT &&
-      worldbookChars + worldbookEntryCost(match) <= WORLDBOOK_TURN_CHAR_LIMIT);
+  const mayFitWorldbook = (match: WorldbookMatch, key: string, mode: "auto" | "recall" | "lookup" = "auto"): boolean => {
+    if (delivered.has(key)) return true;
+    // 显式 worldbook_lookup 独享预留的最后 1 条额度；自动命中与关联记忆召回均不得抢占该预留槽位。
+    const entryLimit = mode === "lookup" ? WORLDBOOK_TURN_ENTRY_LIMIT : autoEntryLimit;
+    const charLimit = mode === "auto" ? autoCharLimit : WORLDBOOK_TURN_CHAR_LIMIT;
+    return delivered.size < entryLimit && worldbookChars + worldbookEntryCost(match) <= charLimit;
+  };
   const selectWorldbook = (match: WorldbookMatch, included: boolean): void => {
     const key = worldbookEntryKey(match);
     const existing = worldbookSelection.get(key);
@@ -558,14 +579,15 @@ function selectForWire(
   };
   const automaticWorldbooks = configuredWorldbookAccess && !worldbookAccess ? [] : input.prompt.worldbook ?? [];
   const missedWorldbooks = new Set<string>();
-  for (const match of automaticWorldbooks) {
+  let emittedAutomaticHeading = false;
+  const admitAutomaticWorldbook = (match: WorldbookMatch) => {
     const key = worldbookEntryKey(match);
     if (projected.has(key)) {
       sources.duplicates.add("worldbook:" + key);
       automaticAdmissions.push({ chars: worldbookEntryCost(match), included: false });
-      continue;
+      return;
     }
-    const heading = projected.size === 0 ? WORLDBOOK_CONTEXT_HEADING : "";
+    const heading = !emittedAutomaticHeading ? WORLDBOOK_CONTEXT_HEADING : "";
     const entryLine = JSON.stringify({ 条目: match.title, 设定: match.content });
     const line = heading ? `${heading}\n${entryLine}` : entryLine;
     let included = false;
@@ -584,17 +606,14 @@ function selectForWire(
         if (!included) legacySystemExtra = previous;
       }
     }
+    if (included) emittedAutomaticHeading = true;
     automaticAdmissions.push({ chars: line.length, included });
     selectWorldbook(match, included);
-  }
+  };
 
-  // 兼容显式允许按历史压力缩减的旧格式说明。当前阶段的作者示例不注册此类候选。
-  if (missedRecent.length || missedWorldbooks.size) {
-    const smaller = reduceSession(false);
-    if (smaller && (
-      missedRecent.some(group => smaller.completeRecent.includes(group.index)) ||
-      smaller.request.worldbookSelection.some(item => item.status === "included" && missedWorldbooks.has(worldbookEntryKey(item)))
-    )) return smaller;
+  // 先保住前轮已送达的自动世界书（维持前缀稳定），再按工具先后满足本轮查阅与记忆关联世界书，最后用剩余额度填充新增自动命中。
+  for (const match of automaticWorldbooks) {
+    if (delivered.has(worldbookEntryKey(match))) admitAutomaticWorldbook(match);
   }
   const combined = new Set<ModelMessage>();
   for (const group of groups) {
@@ -619,7 +638,7 @@ function selectForWire(
           sources,
           snapshot: revision === worldbookAccess?.snapshot.revision ? worldbookAccess.snapshot : undefined,
           alreadyProjected: projected,
-          mayFitWorldbook,
+          mayFitWorldbook: (match, key) => mayFitWorldbook(match, key, "recall"),
           selectWorldbook,
           replace: (replacement) => {
             const messages = [...(selected.get(group.index) ?? group.messages)];
@@ -649,7 +668,7 @@ function selectForWire(
           alreadyAvailable = true;
           continue;
         }
-        if (mayFitWorldbook(match, key)) {
+        if (mayFitWorldbook(match, key, "lookup")) {
           entries.push(worldbookResultEntry(match));
           if (replace()) {
             selectWorldbook(match, true);
@@ -662,6 +681,18 @@ function selectForWire(
       }
       replace();
     });
+  }
+  for (const match of automaticWorldbooks) {
+    if (!projected.has(worldbookEntryKey(match))) admitAutomaticWorldbook(match);
+  }
+
+  // 兼容显式允许按历史压力缩减的旧格式说明。当前阶段的作者示例不注册此类候选。
+  if (missedRecent.length || missedWorldbooks.size) {
+    const smaller = reduceSession(false);
+    if (smaller && (
+      missedRecent.some(group => smaller.completeRecent.includes(group.index)) ||
+      smaller.request.worldbookSelection.some(item => item.status === "included" && missedWorldbooks.has(worldbookEntryKey(item)))
+    )) return smaller;
   }
 
   let reminderChars = 0;

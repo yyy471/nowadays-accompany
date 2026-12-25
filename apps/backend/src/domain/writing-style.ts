@@ -57,27 +57,38 @@ export function writingDirection(card: WritingStyle, mode: WritingMode) {
     : { guide: card.narrative, example: card.storyExample };
 }
 
-/** 只根据可见场景选择手法。禁止拿原书的全文相似度做剧情召回。 */
-export function matchTechniques(style: WritingStyle, mode: WritingMode, context: string) {
-  const source = context.slice(-1800).toLowerCase();
+export type TechniqueMatchContext = string | { primary: string; secondary?: string };
+
+/** 只根据可见场景选择手法。禁止拿原书的全文相似度做剧情召回；提供分层上下文时，助手旧回复不能单独激活新手法。 */
+export function matchTechniques(style: WritingStyle, mode: WritingMode, context: TechniqueMatchContext) {
+  const structured = typeof context !== "string";
+  const primary = (structured ? context.primary : context).slice(-1800).toLowerCase();
+  const secondary = structured ? (context.secondary ?? "").slice(-1200).toLowerCase() : "";
   const result: Array<{ score: number; method: Technique }> = [];
   for (const method of style.techniques) {
     if (mode === "short" && method.scope !== "short") continue;
     if (method.scope !== "both" && method.scope !== "dialogue" && method.scope !== mode &&
       !(method.scope === "narrative" && mode !== "short")) continue;
     const keys = new Set([method.when, ...method.cues].map(key => key.toLowerCase()));
-    let score = 0;
+    let primaryScore = 0;
+    let secondaryScore = 0;
     for (const key of keys) {
-      const pos = source.lastIndexOf(key);
-      if (pos >= 0) score += Math.min(5, key.length) * (pos > source.length - 250 ? 3 : 1);
+      const pos = primary.lastIndexOf(key);
+      if (pos >= 0) primaryScore += Math.min(5, key.length) * (pos > primary.length - 250 ? 3 : 1);
+      if (secondary) {
+        const prevPos = secondary.lastIndexOf(key);
+        if (prevPos >= 0) secondaryScore += Math.min(5, key.length);
+      }
     }
-    if (score > 0) result.push({ method, score });
+    if (primaryScore > 0) result.push({ method, score: primaryScore + Math.min(primaryScore, Math.floor(secondaryScore * 0.5)) });
   }
   return result.sort((a, b) => b.score - a.score).slice(0, mode === "story" ? 2 : 1).map(r => r.method);
 }
 
-export function writingGuide(selection: WritingSelection | undefined, mode: WritingMode, context: string,
-  { includeSceneExample = true, includeSceneHint = true }: { includeSceneExample?: boolean; includeSceneHint?: boolean } = {}) {
+export function writingGuide(selection: WritingSelection | undefined, mode: WritingMode, context: TechniqueMatchContext,
+  { includeSceneExample = true, includeSceneHint = true, includeTechniqueSample = true }: {
+    includeSceneExample?: boolean; includeSceneHint?: boolean; includeTechniqueSample?: boolean;
+  } = {}) {
   if (!selection) return undefined;
   const { card, extra } = selection;
   const priority = extra && "额外要求优先于文风和范例｜" + extra;
@@ -103,7 +114,7 @@ export function writingGuide(selection: WritingSelection | undefined, mode: Writ
     card.dialogue && "对白写法｜" + card.dialogue,
     direction.guide && (scene ? "情景写法｜" : "故事写法｜") + direction.guide,
     card.avoid && "避免｜" + card.avoid,
-    ...methods.map(t => t.when + "时，" + t.how + (!example && t.scope !== mode && t.sample ? " 另一个情境的示例「" + t.sample + "」" : "")),
+    ...methods.map(t => t.when + "时，" + t.how + (includeTechniqueSample && !example && t.scope !== mode && t.sample ? " 另一个情境的示例「" + t.sample + "」" : "")),
     example && (scene ? "【现场示例 · 虚构的另一场对话】" : "【故事示例 · 无关的另一篇小说】"),
     example,
     example && "【回到本轮】只取上述写法，换用当前已有的处境。人称、篇幅和格式按本轮设置。",

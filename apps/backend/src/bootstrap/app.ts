@@ -764,8 +764,16 @@ function assembleBackendApp(
   const storyModels = new StoryModels(storyCalls, id => resourceService.claimModelCall(null, id), model => {
     modelDirectory.require("text", model);
     const binding = bindings.resolveDirector(model.resourceId, model.modelName);
-    const { maxInputTokens, maxInputChars, maxOutputTokens } = binding.config;
-    return { adapter: modelPortFactory(binding), maxInput: maxInputTokens ?? maxInputChars, maxOutput: maxOutputTokens };
+    const { contextWindowTokens, maxInputTokens, maxInputChars, maxOutputTokens, protocol, provider } = binding.config;
+    return {
+      adapter: modelPortFactory(binding),
+      protocol,
+      ...(provider === undefined ? {} : { provider }),
+      ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+      ...(maxInputTokens === undefined ? {} : { maxInputTokens }),
+      ...(maxInputChars === undefined ? {} : { maxInputChars }),
+      maxOutput: maxOutputTokens,
+    };
   }, now);
   const sources = options.storySources ?? new StorySourceLibrary(appStore, outboundNetwork,
     id => resourceService.claimModelCall(null, id));

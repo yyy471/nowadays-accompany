@@ -1,7 +1,30 @@
-import type { ModelRequest } from "../domain/model.js";
+import type { ModelProtocol, ModelRequest } from "../domain/model.js";
 import type { ModelProvider } from "../domain/model-providers.js";
 
 type Effort = NonNullable<NonNullable<ModelRequest["sampling"]>["reasoningEffort"]>;
+
+export interface SamplingAdjustment {
+  field: string;
+  from: unknown;
+  to: unknown;
+  reason: string;
+}
+
+export interface SamplingOmission {
+  field: string;
+  requested: unknown;
+  reason: string;
+}
+
+export interface SamplingResolutionReport {
+  protocol: ModelProtocol;
+  modelName: string;
+  provider?: ModelProvider;
+  requested: Partial<NonNullable<ModelRequest["sampling"]>>;
+  applied: Record<string, unknown>;
+  omitted: SamplingOmission[];
+  adjusted: SamplingAdjustment[];
+}
 
 function isOpenAiReasoningModel(model: string): boolean {
   return /^(?:gpt-(?:[5-9]|[1-9]\d+)(?:[.-]|$)|o[1-9](?:-|$))/u.test(model) && !model.includes("chat-latest");
@@ -35,33 +58,82 @@ function chatThinking(
   return mapped === undefined ? {} : { reasoning_effort: mapped };
 }
 
-export function samplingFields(
+function resolveNonGeminiSampling(
   protocol: "openai-chat" | "openai-responses" | "anthropic-messages",
   request: ModelRequest,
   provider?: ModelProvider,
-): Record<string, unknown> {
+): SamplingResolutionReport {
   const sampling = request.sampling;
-  if (!sampling) return {};
+  const base: SamplingResolutionReport = {
+    protocol,
+    modelName: request.modelName,
+    ...(provider === undefined ? {} : { provider }),
+    requested: sampling ? { ...sampling } : {},
+    applied: {},
+    omitted: [],
+    adjusted: [],
+  };
+  if (!sampling) return base;
   const model = request.modelName.toLowerCase().split("/").at(-1) ?? "";
   const effort = sampling.reasoningEffort ?? "default";
   const activeEffort = effort === "low" || effort === "medium" || effort === "high";
   const { temperature, topP, frequencyPenalty, presencePenalty } = sampling;
+  const omitIfDefined = (field: string, requested: unknown, reason: string) => {
+    if (requested !== undefined) base.omitted.push({ field, requested, reason });
+  };
 
   if (protocol === "anthropic-messages") {
     const manualThinking = /^claude-(?:3-7-sonnet|(?:sonnet|opus|haiku)-4(?:-(?:[0-6]|20\d{6})|$))/u.test(model);
     const adaptiveThinking = /^claude-(?:(?:sonnet|opus)-4-[78]|(?:sonnet|opus)-5)(?:-|$)/u.test(model);
     if (adaptiveThinking) {
-      return activeEffort ? { thinking: { type: "adaptive" }, output_config: { effort } } : {};
+      if (activeEffort) {
+        base.applied = { thinking: { type: "adaptive" }, output_config: { effort } };
+      } else if (effort === "off") {
+        base.omitted.push({ field: "reasoningEffort", requested: effort, reason: "ADAPTIVE_THINKING_NO_OFF_SWITCH" });
+      }
+      const reason = activeEffort ? "THINKING_ACTIVE_DISABLES_SAMPLING" : "ADAPTIVE_THINKING_FIXED_SAMPLING";
+      omitIfDefined("temperature", temperature, reason);
+      omitIfDefined("topP", topP, reason);
+      omitIfDefined("frequencyPenalty", frequencyPenalty, "ANTHROPIC_UNSUPPORTED_FIELD");
+      omitIfDefined("presencePenalty", presencePenalty, "ANTHROPIC_UNSUPPORTED_FIELD");
+      return base;
     }
     const available = (request.maxOutputTokens ?? 4096) - 1024;
     if (manualThinking && activeEffort && available >= 1024) {
       const desired = { low: 1024, medium: 4096, high: 8192 }[effort];
-      return { thinking: { type: "enabled", budget_tokens: Math.min(desired, available) } };
+      const budget = Math.min(desired, available);
+      if (budget < desired) {
+        base.adjusted.push({ field: "thinking.budget_tokens", from: desired, to: budget, reason: "OUTPUT_RESERVE_CLAMPED" });
+      }
+      base.applied = { thinking: { type: "enabled", budget_tokens: budget } };
+      omitIfDefined("temperature", temperature, "THINKING_ACTIVE_DISABLES_SAMPLING");
+      omitIfDefined("topP", topP, "THINKING_ACTIVE_DISABLES_SAMPLING");
+      omitIfDefined("frequencyPenalty", frequencyPenalty, "ANTHROPIC_UNSUPPORTED_FIELD");
+      omitIfDefined("presencePenalty", presencePenalty, "ANTHROPIC_UNSUPPORTED_FIELD");
+      return base;
     }
-    return {
-      ...(temperature === undefined ? {} : { temperature: Math.min(1, temperature) }),
-      ...(temperature !== undefined || topP === undefined ? {} : { top_p: topP }),
-    };
+    if (activeEffort) {
+      base.omitted.push({
+        field: "reasoningEffort",
+        requested: effort,
+        reason: manualThinking ? "OUTPUT_BUDGET_TOO_SMALL_FOR_THINKING" : "MODEL_UNSUPPORTED_THINKING",
+      });
+    } else if (effort === "off") {
+      base.omitted.push({ field: "reasoningEffort", requested: effort, reason: "ANTHROPIC_DEFAULT_OFF" });
+    }
+    if (temperature !== undefined) {
+      const clamped = Math.min(1, temperature);
+      if (clamped !== temperature) {
+        base.adjusted.push({ field: "temperature", from: temperature, to: clamped, reason: "ANTHROPIC_MAX_TEMPERATURE_1" });
+      }
+      base.applied.temperature = clamped;
+      omitIfDefined("topP", topP, "ANTHROPIC_TEMPERATURE_SUPERSEDES_TOP_P");
+    } else if (topP !== undefined) {
+      base.applied.top_p = topP;
+    }
+    omitIfDefined("frequencyPenalty", frequencyPenalty, "ANTHROPIC_UNSUPPORTED_FIELD");
+    omitIfDefined("presencePenalty", presencePenalty, "ANTHROPIC_UNSUPPORTED_FIELD");
+    return base;
   }
 
   const openAiReasoning = isOpenAiReasoningModel(model);
@@ -80,12 +152,28 @@ export function samplingFields(
         : openAiEffort(model, effort);
     const grokReasoning = /^grok-4(?:[.-]|$)/u.test(model) || (/^grok-3-mini(?:-|$)/u.test(model) && activeEffort);
     const permitSampling = (!openAiReasoning || mapped === "none") && !deepSeekReasoning && !grokReasoning;
-    return {
-      ...(permitSampling && temperature !== undefined ? { temperature } : {}),
-      ...(permitSampling && topP !== undefined ? { top_p: topP } : {}),
-      ...(mapped === undefined ? {} : { reasoning: { effort: mapped } }),
-    };
+    if (permitSampling) {
+      if (temperature !== undefined) base.applied.temperature = temperature;
+      if (topP !== undefined) base.applied.top_p = topP;
+    } else {
+      const reason = openAiReasoning ? "OPENAI_REASONING_FIXED_SAMPLING"
+        : deepSeekReasoning ? "DEEPSEEK_REASONING_FIXED_SAMPLING" : "XAI_REASONING_FIXED_SAMPLING";
+      omitIfDefined("temperature", temperature, reason);
+      omitIfDefined("topP", topP, reason);
+    }
+    omitIfDefined("frequencyPenalty", frequencyPenalty, "RESPONSES_UNSUPPORTED_FIELD");
+    omitIfDefined("presencePenalty", presencePenalty, "RESPONSES_UNSUPPORTED_FIELD");
+    if (mapped !== undefined) {
+      base.applied.reasoning = { effort: mapped };
+      if (effort !== mapped) {
+        base.adjusted.push({ field: "reasoningEffort", from: effort, to: mapped, reason: "PROVIDER_EFFORT_REMAPPED" });
+      }
+    } else if (effort !== "default") {
+      base.omitted.push({ field: "reasoningEffort", requested: effort, reason: "MODEL_UNSUPPORTED_REASONING_EFFORT" });
+    }
+    return base;
   }
+
   const thinking = chatThinking(model, provider, effort);
   const nativeToggle = provider === "deepseek" || provider === "mimo" || provider === "zai";
   const defaultThinking = effort === "default" &&
@@ -94,20 +182,78 @@ export function samplingFields(
     !defaultThinking && !(provider === "openrouter" && activeEffort);
   const clampedTemperature = temperature === undefined ? undefined : provider === "zai"
     ? Math.min(1, Math.max(0.01, temperature)) : provider === "mimo" ? Math.min(1.5, temperature) : temperature;
-  return {
-    ...(permitSampling && clampedTemperature !== undefined ? { temperature: clampedTemperature } : {}),
-    ...(permitSampling && topP !== undefined ? { top_p: topP } : {}),
-    ...(permitSampling && provider !== "zai" && frequencyPenalty !== undefined ? { frequency_penalty: frequencyPenalty } : {}),
-    ...(permitSampling && provider !== "zai" && presencePenalty !== undefined ? { presence_penalty: presencePenalty } : {}),
-    ...thinking,
-  };
+  if (permitSampling) {
+    if (clampedTemperature !== undefined) {
+      if (clampedTemperature !== temperature) {
+        base.adjusted.push({ field: "temperature", from: temperature, to: clampedTemperature, reason: "PROVIDER_TEMPERATURE_CLAMPED" });
+      }
+      base.applied.temperature = clampedTemperature;
+    }
+    if (topP !== undefined) base.applied.top_p = topP;
+    if (provider === "zai") {
+      omitIfDefined("frequencyPenalty", frequencyPenalty, "ZAI_UNSUPPORTED_PENALTY");
+      omitIfDefined("presencePenalty", presencePenalty, "ZAI_UNSUPPORTED_PENALTY");
+    } else {
+      if (frequencyPenalty !== undefined) base.applied.frequency_penalty = frequencyPenalty;
+      if (presencePenalty !== undefined) base.applied.presence_penalty = presencePenalty;
+    }
+  } else {
+    const reason = openAiReasoning ? "OPENAI_CHAT_REASONING_FIXED_SAMPLING"
+      : deepSeekReasoning ? "DEEPSEEK_REASONING_FIXED_SAMPLING"
+      : defaultThinking ? "PROVIDER_DEFAULT_THINKING_FIXED_SAMPLING"
+      : "THINKING_ACTIVE_DISABLES_SAMPLING";
+    omitIfDefined("temperature", temperature, reason);
+    omitIfDefined("topP", topP, reason);
+    omitIfDefined("frequencyPenalty", frequencyPenalty, reason);
+    omitIfDefined("presencePenalty", presencePenalty, reason);
+  }
+  Object.assign(base.applied, thinking);
+  if (effort !== "default") {
+    if (Object.keys(thinking).length === 0) {
+      base.omitted.push({ field: "reasoningEffort", requested: effort, reason: "MODEL_OR_PROVIDER_UNSUPPORTED_EFFORT" });
+    } else if ("reasoning_effort" in thinking && thinking.reasoning_effort !== effort) {
+      base.adjusted.push({
+        field: "reasoningEffort",
+        from: effort,
+        to: thinking.reasoning_effort,
+        reason: "PROVIDER_EFFORT_REMAPPED",
+      });
+    } else if ("reasoning" in thinking && typeof thinking.reasoning === "object" && thinking.reasoning !== null &&
+      "effort" in thinking.reasoning && (thinking.reasoning as { effort?: unknown }).effort !== effort) {
+      base.adjusted.push({
+        field: "reasoningEffort",
+        from: effort,
+        to: (thinking.reasoning as { effort?: unknown }).effort,
+        reason: "PROVIDER_EFFORT_REMAPPED",
+      });
+    }
+  }
+  return base;
 }
 
-export function geminiSamplingFields(
+export function samplingFields(
+  protocol: "openai-chat" | "openai-responses" | "anthropic-messages",
+  request: ModelRequest,
+  provider?: ModelProvider,
+): Record<string, unknown> {
+  return resolveNonGeminiSampling(protocol, request, provider).applied;
+}
+
+function resolveGeminiSampling(
   modelName: string,
   sampling: ModelRequest["sampling"],
-): Record<string, unknown> {
-  if (!sampling) return {};
+  provider?: ModelProvider,
+): SamplingResolutionReport {
+  const base: SamplingResolutionReport = {
+    protocol: "google-gemini",
+    modelName,
+    ...(provider === undefined ? {} : { provider }),
+    requested: sampling ? { ...sampling } : {},
+    applied: {},
+    omitted: [],
+    adjusted: [],
+  };
+  if (!sampling) return base;
   const effort = sampling.reasoningEffort ?? "default";
   const model = modelName.toLowerCase().split("/").at(-1) ?? "";
   let thinkingConfig: Record<string, unknown> | undefined;
@@ -127,14 +273,53 @@ export function geminiSamplingFields(
   const fixedSampling = helium || gemini4 || gemini3LateFlash || /^gemini-3\.6-flash(?:-|$)/u.test(model);
   if (effort === "off" && (helium || gemini3Minimal)) {
     thinkingConfig = { thinkingLevel: "MINIMAL" };
+    base.adjusted.push({ field: "reasoningEffort", from: "off", to: "MINIMAL", reason: "GEMINI_OFF_MAPPED_TO_MINIMAL" });
   } else if (effort !== "default" && effort !== "off" && (helium || gemini4 || gemini3Minimal || gemini3Pro || gemini3MoreLevels)) {
-    thinkingConfig = { thinkingLevel: gemini3Pro && effort === "medium" ? "LOW" : effort.toUpperCase() };
+    const level = gemini3Pro && effort === "medium" ? "LOW" : effort.toUpperCase();
+    thinkingConfig = { thinkingLevel: level };
+    if (gemini3Pro && effort === "medium") {
+      base.adjusted.push({ field: "reasoningEffort", from: "medium", to: "LOW", reason: "GEMINI_3_PRO_MEDIUM_MAPPED_TO_LOW" });
+    }
+  } else if (effort !== "default" && thinkingConfig === undefined) {
+    base.omitted.push({ field: "reasoningEffort", requested: effort, reason: "GEMINI_MODEL_UNSUPPORTED_EFFORT" });
   }
-  return {
-    ...(!fixedSampling && sampling.temperature !== undefined ? { temperature: sampling.temperature } : {}),
-    ...(!fixedSampling && sampling.topP !== undefined ? { topP: sampling.topP } : {}),
-    ...(thinkingConfig === undefined ? {} : { thinkingConfig }),
-  };
+  if (!fixedSampling) {
+    if (sampling.temperature !== undefined) base.applied.temperature = sampling.temperature;
+    if (sampling.topP !== undefined) base.applied.topP = sampling.topP;
+  } else {
+    if (sampling.temperature !== undefined) {
+      base.omitted.push({ field: "temperature", requested: sampling.temperature, reason: "GEMINI_FIXED_SAMPLING_MODEL" });
+    }
+    if (sampling.topP !== undefined) {
+      base.omitted.push({ field: "topP", requested: sampling.topP, reason: "GEMINI_FIXED_SAMPLING_MODEL" });
+    }
+  }
+  if (sampling.frequencyPenalty !== undefined) {
+    base.omitted.push({ field: "frequencyPenalty", requested: sampling.frequencyPenalty, reason: "GEMINI_UNSUPPORTED_FIELD" });
+  }
+  if (sampling.presencePenalty !== undefined) {
+    base.omitted.push({ field: "presencePenalty", requested: sampling.presencePenalty, reason: "GEMINI_UNSUPPORTED_FIELD" });
+  }
+  if (thinkingConfig !== undefined) base.applied.thinkingConfig = thinkingConfig;
+  return base;
+}
+
+export function geminiSamplingFields(
+  modelName: string,
+  sampling: ModelRequest["sampling"],
+): Record<string, unknown> {
+  return resolveGeminiSampling(modelName, sampling).applied;
+}
+
+/** 统一返回用户采样特调在指定协议/厂商/型号下的实际生效、改写与省略报告，与真实出站序列化共用同一映射。 */
+export function inspectSamplingCompatibility(
+  protocol: ModelProtocol,
+  request: ModelRequest,
+  provider?: ModelProvider,
+): SamplingResolutionReport {
+  return protocol === "google-gemini"
+    ? resolveGeminiSampling(request.modelName, request.sampling, provider)
+    : resolveNonGeminiSampling(protocol, request, provider);
 }
 
 export function geminiDialogueSampling(modelName: string, preset?: ModelRequest["sampling"], verifier = false) {

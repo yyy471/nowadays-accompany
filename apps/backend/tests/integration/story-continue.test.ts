@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { rebuildStoryProgress } from "../../src/application/conversation/story-progress.js";
+import { projectStoryProgress } from "../../src/domain/story-progress.js";
+import { sceneFields } from "../../src/domain/scene-field-overlay.js";
 import { STORY_CONTINUE_INPUT } from "../../src/application/conversation/conversation-prompt-builder.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
@@ -878,4 +880,83 @@ test("消息快照恢复失败续写意图：整页重载一致，新用户消�
   } finally {
     await fixture.close();
   }
+});
+
+
+test("排雷回归：故事续写复用正式场景投影，隐藏过期动作、待核地点旧站位与配角私密潜台词", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const { roleId, windowId } = fixture;
+  withStorage(fixture, ({ business }) => {
+    const { db } = business;
+    const now = new Date().toISOString();
+    const ledger = new SceneLedgerStore(db, roleId);
+    const state = ledger.getWindowState(windowId, "story").state;
+    state.timeAndScene.location = "旧站台";
+    state.spatialRelations = "并肩站在站台边";
+    state.present = [{
+      name: "守门人", kind: "npc", position: "旧站台", action: "点了一下头",
+      holding: "", appearanceDelta: "", mood: "紧张", subtext: "未说出口的私密潜台词",
+    }];
+    ledger.saveWindowState({ windowId, state, now });
+    for (const [key, status] of [
+      ["place", "uncertain"],
+      ["spatial", "confirmed"],
+      ["present:npc:guard", "confirmed"],
+    ] as const) {
+      db.prepare(`INSERT OR REPLACE INTO scene_field_versions
+        (window_id,field_key,role_id,revision,manual_revision,source_sequence,status,updated_at)
+        VALUES (?,?,?,1,0,0,?,?)`).run(windowId, key, roleId, status, now);
+    }
+    for (const key of sceneFields(state).keys()) {
+      if (key.startsWith("present:") || key.startsWith("position:") || key.startsWith("action:")) {
+        db.prepare(`INSERT OR REPLACE INTO scene_field_versions
+          (window_id,field_key,role_id,revision,manual_revision,source_sequence,status,updated_at)
+          VALUES (?,?,?,1,0,0,'confirmed',?)`).run(windowId, key, roleId, now);
+      }
+    }
+    const progress = rebuildStoryProgress(db, roleId, windowId, now, new Set(["time_and_scene", "present_and_spatial"]), ["place"]);
+    const dump = JSON.stringify(progress.recentChanges);
+    assert.doesNotMatch(dump, /点了一下头|旧站台|并肩站在站台边|未说出口的私密潜台词/u);
+
+    // P2-05：较早消息(#2)的地点仍待核，但较新消息(#4)已确认新地点时，续写投影与直聊一致保留新地点与站位
+    state.timeAndScene.location = "新茶馆";
+    state.present = [{
+      name: "角色", kind: "role", position: "靠窗座位", action: "倒茶",
+      actionOngoing: true, holding: "", appearanceDelta: "", mood: "平静", subtext: "",
+    }];
+    ledger.saveWindowState({ windowId, state, now });
+    const exec = business.createExecution({ roleId, windowId, triggerType: "user_message" });
+    db.prepare("UPDATE executions SET status = 'completed' WHERE execution_id = ?").run(exec.executionId);
+    const convStore = new ConversationStore(db, roleId, "Asia/Shanghai");
+    const m2 = convStore.insertAssistantMessage({
+      windowId, content: "她走向老站台。", status: "completed", executionId: exec.executionId, now,
+    });
+    db.prepare(`INSERT OR REPLACE INTO scene_extraction_jobs
+      (message_id,execution_id,role_id,window_id,sequence,dialogue_mode,binding_key,source_key,reply_key,
+       stage_entry_id,definition_revision,preset_version,version,expected_version,reset_scene,protect_place,status,created_at,updated_at)
+      VALUES (?,?,?,?,?,'story','00000000000000000000000000000000',
+              '0000000000000000000000000000000000000000000000000000000000000000',
+              '0000000000000000000000000000000000000000000000000000000000000000',
+              '',1,1,1,1,0,0,'pending',?,?)`).run(m2.messageId, exec.executionId, roleId, windowId, m2.sequence, now, now);
+    db.prepare(`INSERT OR REPLACE INTO pending_scene_fields
+      (message_id,field_key,role_id,window_id,sequence,stage_entry_id,definition_revision,preset_version,base_revision,base_manual_revision,operation,status,created_at,updated_at)
+      VALUES (?,'place',?,?,?,'',1,1,1,0,'replace','pending',?,?)`).run(m2.messageId, roleId, windowId, m2.sequence, now, now);
+    for (const key of ["place", "position:role"]) {
+      db.prepare(`INSERT OR REPLACE INTO scene_field_versions
+        (window_id,field_key,role_id,revision,manual_revision,source_sequence,status,updated_at)
+        VALUES (?,?,?,2,0,?,'confirmed',?)`).run(windowId, key, roleId, m2.sequence + 2, now);
+    }
+    const fresh = rebuildStoryProgress(db, roleId, windowId, now, new Set(["time_and_scene", "present_and_spatial"]), []);
+    const freshDump = JSON.stringify(fresh.recentChanges);
+    assert.match(freshDump, /新茶馆/u);
+    assert.match(freshDump, /靠窗座位/u);
+
+    // P1-3：超长否定单句不被 slice(-150) 截成肯定句
+    const longNeg = "我不同意这个方案，" + "因为细节尚需进一步核对确认。".repeat(20);
+    const projected = projectStoryProgress(windowId, [
+      { sender: "user", sequence: 10, content: longNeg, createdAt: now, status: "received" },
+    ], 1, [], []);
+    assert.ok(projected.recentChanges[0]?.startsWith("玩家节选 我不同意"));
+  });
 });

@@ -12,7 +12,12 @@ import { segmentMessage } from "../../domain/message-segments.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
 import { assertPublishedEnd } from "../../domain/execution-output.js";
 import { roomSegment } from "./room-publication.js";
-import { ROOM_STAGE_HISTORY_LIMIT, type RoomActorInput, type RoomActorResult } from "./room-actor.js";
+import {
+  isRoomSummaryHiddenByWitness,
+  ROOM_STAGE_HISTORY_LIMIT,
+  type RoomActorInput,
+  type RoomActorResult,
+} from "./room-actor.js";
 import { playerAddress } from "./room-address.js";
 import { sharedWith } from "../../domain/experience-visibility.js";
 import { localDecision, rankSpeakers, type SpeakerCandidate } from "../../domain/room-speaker.js";
@@ -993,7 +998,16 @@ export class GroupRooms {
       let result: RoomActorResult | undefined;
       this.publish(id);
       try {
-        const history = room.actorHistory(seat.roleId, turn.seq, seat.summarizedThrough, ROOM_STAGE_HISTORY_LIMIT);
+        const requiredWitnesses = isRoomSummaryHiddenByWitness(seat, turn)
+          ? [seat.roleId, ...turn.witnesses]
+          : undefined;
+        const history = room.actorHistory(
+          seat.roleId,
+          turn.seq,
+          seat.summarizedThrough,
+          ROOM_STAGE_HISTORY_LIMIT,
+          requiredWitnesses,
+        );
         // 摘要前的接续原话单独读取，绝不扩大历史或阶段证据窗口。
         const replySource = turn.replyToTurnId && !history.some(t => t.turnId === turn.replyToTurnId)
           ? room.find(turn.replyToTurnId) : undefined;

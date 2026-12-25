@@ -172,3 +172,26 @@ test("没有标签时净正文与输入完全一致", () => {
   assert.equal(result.text, input);
   assert.deepEqual(result.directives, []);
 });
+
+test("超长演出标签在整块与跨分片输入下产出完全一致的正文", () => {
+  const payload = "[[nd:voice=" + "长".repeat(260) + "]]你好";
+  const single = parseInlinePerformanceTags(payload);
+  const splitParser = new InlinePerformanceTagParser();
+  const splitAt = payload.length - 4; // 在 "]]你好" 之前分片
+  const splitText = splitParser.push(payload.slice(0, splitAt)).text +
+    splitParser.push(payload.slice(splitAt)).text +
+    splitParser.flush().text;
+  assert.equal(splitText, single.text);
+  assert.deepEqual(single.directives, []);
+
+  // P2 边界：恰好 256 字符标签在两个 "]" 之间切分时与整块完全等价
+  const exact256 = "[[nd:voice=" + "柔".repeat(256 - "voice=".length) + "]]你好";
+  const exactSingle = parseInlinePerformanceTags(exact256);
+  const splitBetweenBrackets = new InlinePerformanceTagParser();
+  const cut = exact256.indexOf("]]") + 1;
+  const part1 = splitBetweenBrackets.push(exact256.slice(0, cut));
+  const part2 = splitBetweenBrackets.push(exact256.slice(cut));
+  const part3 = splitBetweenBrackets.flush();
+  assert.equal(part1.text + part2.text + part3.text, exactSingle.text);
+  assert.deepEqual([...part1.directives, ...part2.directives, ...part3.directives], exactSingle.directives);
+});

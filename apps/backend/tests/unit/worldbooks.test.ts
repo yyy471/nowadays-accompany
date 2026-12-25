@@ -183,8 +183,9 @@ test("正式消息接口只登记模型收到的条目；记忆关联按证据�
     assert.doesNotMatch(model.requests[0]!.turnContext ?? "", /朱砂印|旧船|递归触发|英文词边界|未启用/);
     const usage = app.services.roles.getWorldbookUsage(roleId, executionId);
     assert.deepEqual((await (await fetch(base + "/worldbooks/usage?executionId=" + executionId)).json() as { items: unknown }).items, usage);
-    assert.equal(usage.filter(row => row.status === "included").length, 6);
-    assert.equal(usage.filter(row => row.status === "budget_omitted").length, 2);
+    // 启用 worldbook_lookup 工具时在 6 条总上限内为显式查阅预留 1 条，故自动命中最多计入 5 条、其余 3 条预算省略。
+    assert.equal(usage.filter(row => row.status === "included").length, 5);
+    assert.equal(usage.filter(row => row.status === "budget_omitted").length, 3);
     const second = await submit("今晚吃面。");
     assert.equal(app.services.roles.getWorldbookUsage(roleId, second).length, 0);
     assert.doesNotMatch(model.requests[1]!.turnContext ?? "", /摆渡凭青陶牌|已知世界设定/);
@@ -436,4 +437,17 @@ test("DL-227 取消单本 64 条上限并支持按角色隔离的独立世界书
     const readB = await (await fetch(`http://127.0.0.1:${port}/v1/roles/${other.roleId}/worldbooks`)).json() as { books: Worldbook[] };
     assert.deepEqual(readB.books, []);
   } finally { await fixture.close(); }
+});
+
+test("P1-6 世界书按来源相关性排序：当前玩家短关键词优先于场景背景长关键词", () => {
+  const entries = [
+    ...Array.from({ length: 6 }, (_, i) => entry(`背景条目${i}`, `非常长的场景背景关键词${i}`, `背景说明 ${i}`)),
+    entry("车票规则", "车票", "去南港的末班车票只在售票窗现金发售。"),
+  ];
+  const snapshot = { revision: 1, books: [{ id: "b1", name: "测试", enabled: true, entries }] };
+  const matches = matchWorldbooks(snapshot, [
+    { id: "m1", text: "车票怎么买？", priority: 40 },
+    { text: entries.slice(0, 6).map(e => e.keywords[0]).join(" "), priority: 10 },
+  ]);
+  assert.equal(matches[0]?.title, "车票规则");
 });

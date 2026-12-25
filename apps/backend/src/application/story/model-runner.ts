@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
-import { isIncompleteCompletion, type ModelPort, type ModelMessage, type ModelToolCall, type ModelToolSpec, type ModelUsage } from "../../domain/model.js";
+import { InlineThinkTagParser } from "../../domain/inline-think-tags.js";
+import { isIncompleteCompletion, type ModelPort, type ModelMessage, type ModelProtocol, type ModelToolCall, type ModelToolSpec, type ModelUsage } from "../../domain/model.js";
+import type { ModelProvider } from "../../domain/model-providers.js";
+import { estimateTextTokens } from "../conversation/context-budget.js";
+import type { StoryBudget } from "../../domain/story-continuity.js";
 import type { StoryModel, StoryPurpose } from "../../domain/story.js";
 import { mergeModelUsage } from "../../domain/token-usage.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
@@ -21,6 +25,12 @@ export interface TextTask extends CallContext {
 }
 interface Writer {
   adapter: ModelPort;
+  protocol?: ModelProtocol | undefined;
+  provider?: ModelProvider | undefined;
+  contextWindowTokens?: number | undefined;
+  maxInputTokens?: number | undefined;
+  maxInputChars?: number | undefined;
+  /** 兼容旧测试与无协议元数据的调用方（按字符上限处理）。 */
   maxInput?: number | undefined;
   maxOutput?: number | undefined;
 }
@@ -87,6 +97,38 @@ export class StoryModels {
     } finally { lease.release(); }
   }
 
+  /** 按与真实发送一致的容量规则，向故事提示词构造器提供自适应输入预算。 */
+  inputBudgetFor(model: StoryModel, purpose: StoryPurpose): StoryBudget | undefined {
+    let writer: Writer;
+    try { writer = this.resolve(model); }
+    catch { return undefined; }
+    const direct = purpose === "director" || purpose === "visual-plan";
+    const desiredOutput = direct || purpose === "ideas" ? 2048 : purpose === "discuss" ? 4096 : 12288;
+    const defaultOutputCap = writer.maxOutput === undefined && writer.contextWindowTokens !== undefined
+      ? Math.max(1, Math.floor(writer.contextWindowTokens / 2))
+      : Infinity;
+    const maxOutputTokens = Math.min(writer.maxOutput ?? Infinity, desiredOutput, defaultOutputCap);
+    const charLimit = writer.maxInputChars ?? (writer.maxInputTokens === undefined && writer.contextWindowTokens === undefined ? writer.maxInput : undefined);
+    const protocolOverheadTokens = 64;
+    const windowInputLimit = writer.contextWindowTokens === undefined
+      ? Infinity
+      : Math.max(0, writer.contextWindowTokens - maxOutputTokens - protocolOverheadTokens);
+    const explicitInputLimit = writer.maxInputTokens === undefined
+      ? Infinity
+      : Math.max(0, writer.maxInputTokens - protocolOverheadTokens);
+    const mergedTokenLimit = Math.min(explicitInputLimit, windowInputLimit);
+    const tokenLimit = Number.isFinite(mergedTokenLimit) ? mergedTokenLimit : undefined;
+    if (charLimit === undefined && tokenLimit === undefined) return undefined;
+    return {
+      ...(charLimit === undefined ? {} : { maxInputChars: charLimit }),
+      ...(tokenLimit === undefined ? {} : {
+        maxInputTokens: tokenLimit,
+        estimateTokens: (text: string) =>
+          estimateTextTokens(text, writer.protocol ?? "openai-chat", model.modelName, writer.provider),
+      }),
+    };
+  }
+
   async text(task: TextTask): Promise<string> {
     return (await this.step(task, [{ role: "user", content: task.user }], [])).content;
   }
@@ -96,39 +138,73 @@ export class StoryModels {
     let writer: Writer;
     try { writer = this.resolve(task.model); }
     catch (error) { throw storyFailure(error); }
-    if (writer.maxInput && task.system.length + (tools.length ? JSON.stringify([messages, tools]).length : task.user.length) > writer.maxInput) {
-      throw new AppError(409, "STORY_CONTEXT_FULL", "核心设定与近期经历超出当前模型容量，请精简设定或更换长上下文模型。");
-    }
     const direct = task.purpose === "director" || task.purpose === "visual-plan";
     const analysis = task.purpose === "extract" || task.purpose === "style";
+    const desiredOutput = direct || task.purpose === "ideas" ? 2048 : task.purpose === "discuss" ? 4096 : 12288;
+    // 未显式配置 maxOutput 时，不让默认输出上限超过模型总窗口的一半；显式配置则按总窗口扣除输出严格拦截。
+    const defaultOutputCap = writer.maxOutput === undefined && writer.contextWindowTokens !== undefined
+      ? Math.max(1, Math.floor(writer.contextWindowTokens / 2))
+      : Infinity;
+    const maxOutputTokens = Math.min(writer.maxOutput ?? Infinity, desiredOutput, defaultOutputCap);
+    // 始终按实际发送的 messages 与 tools 核算容量，避免最后一轮空 tools 漏算累积工具回执。
+    const payloadText = task.system + "\n" + (messages.length > 1 || tools.length
+      ? JSON.stringify([messages, tools])
+      : typeof messages[0]?.content === "string" ? messages[0].content : task.user);
+    const charLimit = writer.maxInputChars ?? (writer.maxInputTokens === undefined && writer.contextWindowTokens === undefined ? writer.maxInput : undefined);
+    // 多重容量约束必须取交集，同时为协议封装预留余量，且不强行抬高 1024 下限。
+    const protocolOverheadTokens = 64;
+    const windowInputLimit = writer.contextWindowTokens === undefined
+      ? Infinity
+      : Math.max(0, writer.contextWindowTokens - maxOutputTokens - protocolOverheadTokens);
+    const explicitInputLimit = writer.maxInputTokens === undefined
+      ? Infinity
+      : Math.max(0, writer.maxInputTokens - protocolOverheadTokens);
+    const mergedTokenLimit = Math.min(explicitInputLimit, windowInputLimit);
+    const tokenLimit = Number.isFinite(mergedTokenLimit) ? mergedTokenLimit : undefined;
+    const exceedsChars = charLimit !== undefined && payloadText.length > charLimit;
+    const exceedsTokens = tokenLimit !== undefined &&
+      estimateTextTokens(payloadText, writer.protocol ?? "openai-chat", task.model.modelName, writer.provider) > tokenLimit;
+    if (exceedsChars || exceedsTokens) {
+      throw new AppError(409, "STORY_CONTEXT_FULL", "核心设定与近期经历超出当前模型容量，请精简设定或更换长上下文模型。");
+    }
     const signal = AbortSignal.any([task.signal, AbortSignal.timeout(direct ? 30000 : analysis ? 300000 : 155000)]);
     return this.run(task, async report => {
       let text = "";
       let finished = false;
       const calls: ModelToolCall[] = [];
       const answer: Extract<ModelMessage, {role: "assistant"}> = { role: "assistant", content: "" };
+      // 独立故事、试写与预览共用一致的流式思考剥离，防止 <think>/<thinking>/<thought> 草稿泄漏进正文或破坏分镜解析。
+      const thinkParser = new InlineThinkTagParser({ enabled: true });
       try {
         for await (const event of writer.adapter.stream({
           modelName: task.model.modelName, resourceId: task.model.resourceId, sessionId: "story:" + task.owner,
           system: task.system, messages, tools,
           sampling: { reasoningEffort: "low" },
           // 预算约束为协议安全阈值，与叙事长短无关。
-          maxOutputTokens: Math.min(writer.maxOutput ?? Infinity, direct || task.purpose === "ideas" ? 2048 :
-            task.purpose === "discuss" ? 4096 : 12288),
+          maxOutputTokens,
           signal,
         })) {
           if (event.type === "usage") { report.usage(event); continue; }
           signal.throwIfAborted();
           if (event.type === "text_delta" && event.text) {
-            report.first();
-            text += event.text;
-            task.onText?.(event.text);
+            const clean = thinkParser.push(event.text).text;
+            if (clean) {
+              report.first();
+              text += clean;
+              task.onText?.(clean);
+            }
           }
           if (event.type === "tool_call" && tools.length) {
             report.first();
             calls.push({ callId: event.callId, name: event.name, arguments: event.arguments });
           }
           if (event.type === "completed") {
+            const flushed = thinkParser.flush().text;
+            if (flushed) {
+              report.first();
+              text += flushed;
+              task.onText?.(flushed);
+            }
             finished = !isIncompleteCompletion(event);
             if (event.continuation) answer.continuation = event.continuation;
           }

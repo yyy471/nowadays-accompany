@@ -8,6 +8,16 @@ const period = "(分钟|小时|天|日|晚|周|月|年|次|趟|公里|千米|公
 const rateAfter = new RegExp(String.raw`^[ \t]*(?:每|一|\/)[ \t]*${period}(?=$|[\s,、。!?;)”」])`, "u");
 const rateBefore = new RegExp(String.raw`(?:每|一)${period}[ \t]*$`, "u");
 const currency = /(?:元|英镑|法郎)(?:\/\S+)?$/u;
+const kuaiMoneyBefore = /(?:还?剩(?:下|余)?|只剩|余下?|还有|共有|带了?|身上有?|手头有?|钱包里?有?|付给?了?|花了?|给了?|收下?了?|收到了?|收取了?|找回了?|退给?了?|退还了?|转给?了?|赚了?|赔给?了?|值|要价|标价|价钱|费用|余额|总共|合计|一共)\s*$/u;
+const kuaiNonMoneyAfter = /^[ \t]*(?:石头|砖|木|肉|糖|饼|糕|表|布|铁|石|板|地|田|玉|金|银|冰|煤|皂|干|骨|皮|豆腐|蛋糕|面包|肥皂|手表|手帕|抹布|玻璃|瓦|牌|碑|纸|肉干|方糖)/u;
+
+function isColloquialKuaiMoney(raw: string, matchIndex: number, tail: string): boolean {
+  if (kuaiNonMoneyAfter.test(tail)) return false;
+  if (!/^(?:$|[\s,、。！？!?;；)”」])/u.test(tail)) return false;
+  const before = raw.slice(Math.max(0, matchIndex - 12), matchIndex);
+  return kuaiMoneyBefore.test(before);
+}
+
 function quantities(text: string) {
   const values = new Set<string>();
   const raw = text.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "");
@@ -18,7 +28,8 @@ function quantities(text: string) {
     const suffix = currency.test(normalized) ? rateAfter.exec(tail)?.[1] : undefined;
     const per = suffix ?? (currency.test(normalized)
       ? rateBefore.exec(raw.slice(Math.max(0, match.index - 16), match.index))?.[1] : undefined);
-    if (unit === "块" && (!per || (!suffix && !/^(?:$|[\s,、。!?;)”」])/u.test(tail)))) continue;
+    if (unit === "块" && !per && !isColloquialKuaiMoney(raw, match.index, tail)) continue;
+    if (unit === "块" && per && !suffix && !/^(?:$|[\s,、。!?;)”」])/u.test(tail)) continue;
     const n = amount!.includes(".") ? Number(amount) : readNumber(amount!);
     if (Number.isFinite(n) && n > 0) values.add(n + normalized + (per ? "/" + (units[per] ?? per) : ""));
   }
@@ -27,7 +38,7 @@ function quantities(text: string) {
 
 // 只核对能明确分辨方向的收支。先按原话、再按分句取证，不能把甲的姓名、乙的动作与另一次的金额拼在一起。
 const payment = /退还|退回|退给|退款|退了|收下|收到|收取|收了|收款|付款|付给|付清|付了|支付|垫付|转账|转给|交给|交了|(?<=[没未已])(?:付|收|退|交)/u;
-const uncertain = /[？?]|假如|如果|打算|准备|考虑|计划|要不要|可能|尚未|不曾|未曾|并未|没有|[没未][付交收退转支]|拒绝|据说|误传|否认|以为|不确定|别替|不要/u;
+const uncertain = /[？?]|假如|如果|要是|打算|准备|考虑|计划|要不要|可能|尚未|不曾|未曾|并未|没有|[没未][付交收退转支]|拒绝|据说|误传|否认|以为|不确定|别替|不要/u;
 function payments(text: string) {
   const rows: { value: string; flow: string; actor: string | undefined; recipient: string | undefined; tentative: boolean }[] = [];
   for (let line of text.split("\n")) {
@@ -85,27 +96,301 @@ function onlyDenied(source: string, action: string) {
   let denied = false;
   for (let i = source.indexOf(action); i >= 0; i = source.indexOf(action, i + action.length)) {
     const prefix = source.slice(Math.max(0, i - 3), i);
-    if (/(?:没人|无人|未曾|没有|没|未)$/u.test(prefix)) denied = true;
+    if (/(?:没人|无人|未曾|没有|并未|并没|绝不|决不|并不|没|未|不)$/u.test(prefix)) denied = true;
     else if (!/(?:别|不要|禁止)$/u.test(prefix)) return false;
   }
   // 单独一句“别做”并不能证明没有发生。
   return denied;
 }
 
+const balanceAction = /花了|花掉|用掉|支出|付给|付了|支付|付清|垫付|转账|转给|交给|交了|扣了|扣除|赔给|赔了|买.{0,12}花|退给|退还给|退还|退回|退款|退了|收下|收到|收取|收了|收款|赚了|收入|找回|拿到|获得|领到|领了/u;
+const balanceOutflow = /花了|花掉|用掉|支出|付给|付了|支付|付清|垫付|转账|转给|交给|交了|扣了|扣除|赔给|赔了|退给|退还给|买.{0,12}花/u;
+const balanceInflow = /收下|收到|收取|收了|收款|赚了|收入|找回|拿到|获得|领到|领了/u;
+const balanceRefund = /退还|退回|退款|退了/u;
+const nonDeltaBefore = /(?:余额|余下|余款|还剩|剩余|剩下|共计|合计|总计|总额|总价|共|报价|单价|原价|标价|售价|定价|要价|价值|值|满|凑|限|顶多|最多|至少|超过|预算|原有|原本|本来|之前有|还差|差|折合|约合)\s*$/u;
+const nonDeltaAfter = /^[ \t]*(?:的?(?:余额|余款|报价|单价|标价|原价|预算)|以上|以下|左右|上下)/u;
+const genericHolder = /(?:钱|费用|金|款|费|元|他|她|它|我|你|自己|身上|手里|手头|余额|剩余|共有|资金|旅费|现金|钱包|账户|队伍|目前|当前|总共|合计|还剩|现有|昨天|今天|刚才|后来|另|大家|众人|合计|一共)$/u;
+
+interface CurrencyHit {
+  amount: number;
+  unit: string;
+  index: number;
+  end: number;
+}
+
+export interface DerivedBalance {
+  value: string;
+  owner?: string;
+}
+
+function currencyHits(text: string): CurrencyHit[] {
+  const hits: CurrencyHit[] = [];
+  const raw = text.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "");
+  for (const match of raw.matchAll(quantity)) {
+    const [, amount, unit] = match;
+    const normalized = units[unit!] ?? unit!;
+    if (!currency.test(normalized)) continue;
+    const end = match.index + match[0].length;
+    const tail = raw.slice(end);
+    const suffix = rateAfter.exec(tail)?.[1];
+    const per = suffix ?? rateBefore.exec(raw.slice(Math.max(0, match.index - 16), match.index))?.[1];
+    // 单价（如 30元/天）与非金额语境的“块”不参与余额推算。
+    if (per) continue;
+    if (unit === "块" && !isColloquialKuaiMoney(raw, match.index, tail)) continue;
+    const n = amount!.includes(".") ? Number(amount) : readNumber(amount!);
+    if (Number.isFinite(n) && n > 0) hits.push({ amount: n, unit: normalized, index: match.index, end });
+  }
+  return hits;
+}
+
+function extractOwner(prefix: string): string | undefined {
+  const cleaned = prefix
+    .split(/[，,；;。！？!?\n]/u)
+    .at(-1)
+    ?.replace(/(?:目前|当前|现在|身上|手里|手头|账户|钱包|总共|一共|共有|还?有|还?剩(?:下|余)?|只剩|剩余?|余下?|余额|余|持有|带着|约有|尚有)+$/gu, "")
+    .trim() ?? "";
+  const m = /(?:^|[：:“「\s])([\p{Script=Han}]{1,4})$/u.exec(cleaned);
+  const name = m?.[1];
+  return name && !genericHolder.test(name) ? name : undefined;
+}
+
+function extractClauseActor(clause: string, opIndex: number, speaker: string | undefined): string | undefined {
+  const prefix = clause.slice(0, opIndex).replace(/(?:已经|已|刚刚|亲手|当面|实际|刚|又|也|随后|接着|顺手|再次|再)+$/gu, "");
+  const subject = prefix.match(/(?:^|[，,：“「\s])([\p{Script=Han}]{1,4})$/u)?.[1];
+  if (subject === "我") return speaker;
+  if (subject && !genericHolder.test(subject)) return subject;
+  return undefined;
+}
+
+function extractClauseRecipient(clause: string, opIndex: number): string | undefined {
+  const name = clause
+    .slice(opIndex)
+    .match(/^(?:支付给|付给|交给|退还给|退给|转给|赔给|退回给?|退还)([\p{Script=Han}]{1,4}?)(?=[，。；！\d零一二两三四五六七八九十百]|$)/u)?.[1];
+  return name && !name.includes("的") && !genericHolder.test(name) ? name : undefined;
+}
+
+/**
+ * 仅在旧快照存在唯一明确币种余额，且本轮原文对同一持有人有确定、无歧义的已发生收支时，
+ * 推导出带持有人归属的最终合法剩余金额；多主体、条件/假设句、中间余额或方向不明时一律保守不推导。
+ */
+export function derivedBalances(previousParty: string, turnText: string): DerivedBalance[] {
+  const derived: DerivedBalance[] = [];
+  if (!previousParty.trim() || !turnText.trim()) return derived;
+  const rawPrev = previousParty.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "");
+  const baseByUnit = new Map<string, { amount: number; owner: string | undefined }[]>();
+  for (const hit of currencyHits(rawPrev)) {
+    const list = baseByUnit.get(hit.unit) ?? [];
+    list.push({ amount: hit.amount, owner: extractOwner(rawPrev.slice(0, hit.index)) });
+    baseByUnit.set(hit.unit, list);
+  }
+  const singleBase = new Map<string, { amount: number; owner: string | undefined }>();
+  for (const [unit, entries] of baseByUnit) {
+    // 同一币种出现多次（即使数值相同，如两人各有 100 元）直接视作有歧义，不推导。
+    if (entries.length === 1) singleBase.set(unit, entries[0]!);
+  }
+  if (!singleBase.size) return derived;
+
+  const deltas = new Map<string, number[]>();
+  const ambiguous = new Set<string>();
+  const observedActors = new Map<string, Set<string>>();
+
+  for (const rawLine of turnText.split("\n")) {
+    const speakerMatch = rawLine.match(/^(?:#\d+ \[发送时间 [^\]]+\] )?\[([^\]·]{1,16})(?:·[^\]]+)?\]:\s*/u);
+    const speaker = speakerMatch?.[1];
+    const line = speakerMatch ? rawLine.slice(speakerMatch[0].length) : rawLine;
+    let lastActor: string | undefined = speaker;
+
+    for (const sentence of line.split(/(?<=[。！？!?；;])/u)) {
+      // 整句带条件、假设、疑问或否定时先整句跳过，不拆分后半句当成真实交易。
+      if (uncertain.test(sentence)) continue;
+      const parts = sentence.split(/，|(?<!\d),|,(?!\d)/u);
+      for (const clause of parts) {
+        const op = balanceAction.exec(clause);
+        if (!op) {
+          // 非交易分句若引入了新人物主语，清空前句省略主语的继承，避免跨主体误绑。
+          const plainActor = extractClauseActor(clause, clause.length, speaker);
+          if (plainActor) lastActor = plainActor;
+          continue;
+        }
+        const rawClause = clause.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "");
+        const allHits = currencyHits(rawClause).filter(hit => singleBase.has(hit.unit));
+        // 排除分句内的余额复述、单价、报价、预算等非交易金额。
+        const txHits = allHits.filter(hit => {
+          const before = rawClause.slice(Math.max(0, hit.index - 10), hit.index);
+          const after = rawClause.slice(hit.end, hit.end + 10);
+          return !nonDeltaBefore.test(before) && !nonDeltaAfter.test(after);
+        });
+        if (!txHits.length) continue;
+        const explicitActor = extractClauseActor(clause, op.index, speaker);
+        const actor = explicitActor ?? (/^(?:又|再|接着|随后|然后|顺便|并|并且)/u.test(clause.trim()) ? lastActor : undefined);
+        if (explicitActor) lastActor = explicitActor;
+        const recipient = extractClauseRecipient(clause, op.index);
+
+        const byUnit = new Map<string, CurrencyHit[]>();
+        for (const hit of txHits) {
+          const list = byUnit.get(hit.unit) ?? [];
+          list.push(hit);
+          byUnit.set(hit.unit, list);
+        }
+
+        for (const [unit, hits] of byUnit) {
+          if (ambiguous.has(unit)) continue;
+          const base = singleBase.get(unit)!;
+          // 同一分句同币种出现多笔交易金额，无法唯一确定，保守放弃该币种推导。
+          if (hits.length !== 1) {
+            ambiguous.add(unit);
+            continue;
+          }
+
+          const isOut = balanceOutflow.test(op[0]);
+          const isIn = balanceInflow.test(op[0]);
+          const isRefundOnly = !isOut && !isIn && balanceRefund.test(op[0]);
+          let sign: 1 | -1 | 0 = 0;
+
+          if (base.owner) {
+            const actorIsOwner = actor !== undefined && !different(actor, base.owner);
+            const actorIsOther = actor !== undefined && different(actor, base.owner);
+            const recipientIsOwner = recipient !== undefined && !different(recipient, base.owner);
+            const recipientIsOther = recipient !== undefined && different(recipient, base.owner);
+
+            if (isOut) {
+              if (actorIsOwner && !recipientIsOwner) sign = -1;
+              else if (actorIsOther && recipientIsOwner) sign = 1;
+              else if (actorIsOther) continue; // 他人自己的支出，不影响当前余额持有人。
+              else if (!actor && recipientIsOwner) sign = 1;
+              else {
+                ambiguous.add(unit);
+                continue;
+              }
+            } else if (isIn) {
+              if (actorIsOwner) sign = 1;
+              else if (actorIsOther) continue; // 他人自己的收入，不影响当前余额持有人。
+              else {
+                ambiguous.add(unit);
+                continue;
+              }
+            } else if (isRefundOnly) {
+              if (actorIsOwner && recipientIsOther) sign = -1;
+              else if (recipientIsOwner && !actorIsOwner) sign = 1;
+              else if (actorIsOther && recipientIsOther) continue;
+              else {
+                // 未明确指向“退给谁/谁收到退款”的孤立“退了/退款”方向不明，保守放弃。
+                ambiguous.add(unit);
+                continue;
+              }
+            }
+          } else {
+            if (actor) {
+              const seen = observedActors.get(unit) ?? new Set<string>();
+              seen.add(actor);
+              observedActors.set(unit, seen);
+              if (seen.size > 1) {
+                ambiguous.add(unit);
+                continue;
+              }
+            }
+            if (isOut && !isIn) sign = -1;
+            else if (isIn && !isOut) sign = 1;
+            else {
+              ambiguous.add(unit);
+              continue;
+            }
+          }
+
+          if (sign === 0) continue;
+          const list = deltas.get(unit) ?? [];
+          list.push(sign * hits[0]!.amount);
+          deltas.set(unit, list);
+        }
+      }
+    }
+  }
+
+  for (const [unit, changes] of deltas) {
+    if (ambiguous.has(unit) || !changes.length) continue;
+    const base = singleBase.get(unit)!;
+    let running = base.amount;
+    for (const delta of changes) running = Math.round((running + delta) * 100) / 100;
+    // 只放行本轮全部确定收支结算后的最终余额，并绑定原持有人归属。
+    if (running > 0) derived.push({ value: running + unit, ...(base.owner ? { owner: base.owner } : {}) });
+  }
+  return derived;
+}
+
+export function derivedBalanceQuantities(previousParty: string, turnText: string): Set<string> {
+  return new Set(derivedBalances(previousParty, turnText).map(item => item.value));
+}
+
+const balanceStateCue = /(?:还?剩|余下?|余额|手头有?|身上有?|钱包里?有?|共有|持有|带着|有)\s*$/u;
+
+/** 推导余额只允许被同持有人的余额陈述消费，绝不授权虚构新交易（如“又付了70元”）或更换持有人（如“秦青剩70元”）。 */
+function derivedBalanceJustifies(text: string, value: string, derived: readonly DerivedBalance[]): boolean {
+  const entry = derived.find(item => item.value === value);
+  if (!entry) return false;
+  const raw = text.normalize("NFKC").replace(/(?<=\d),(?=\d{3}\b)/gu, "");
+  let matchedAny = false;
+  for (const sentence of raw.split(/(?<=[。！？!?；;\n])/u)) {
+    const sentenceHits = currencyHits(sentence).filter(hit => hit.amount + hit.unit === value);
+    if (!sentenceHits.length) continue;
+    let sentenceOwner: string | undefined;
+    for (const clause of sentence.split(/，|(?<!\d),|,(?!\d)/u)) {
+      const clauseOwner = extractOwner(clause);
+      if (clauseOwner) sentenceOwner = clauseOwner;
+      const hits = currencyHits(clause).filter(hit => hit.amount + hit.unit === value);
+      if (!hits.length) continue;
+      for (const hit of hits) {
+        matchedAny = true;
+        const before = clause.slice(0, hit.index);
+        // 若该数值直接由收支交易动词支配（如“又付了70元”“收到了70元”），禁止使用推导余额作证。
+        if (balanceAction.test(before) && !balanceStateCue.test(before)) return false;
+        if (!balanceStateCue.test(before)) return false;
+        const localOwner = extractOwner(before) ?? sentenceOwner;
+        if (entry.owner) {
+          // 必须属于同一持有人；显式写给他人或完全无归属主语的他人句子一律拦截。
+          if (!localOwner || different(localOwner, entry.owner)) return false;
+        } else if (localOwner) {
+          // 原余额未绑定具体持有人（如“余额100元”）时，不允许凭空挂到具名人物头上（如“秦青剩70元”）。
+          return false;
+        }
+      }
+    }
+  }
+  return matchedAny;
+}
+
 /** 只拦明确冲突。缺乏同词证据时无法判断转述真伪，不能以相似度强行否决。 */
-export function summarySupported(text: string, source: () => string, unchanged = false): boolean {
+export function summarySupported(
+  text: string,
+  source: () => string,
+  unchanged = false,
+  allowedDerived?: ReadonlySet<string> | readonly DerivedBalance[],
+): boolean {
   const values = unchanged ? new Set<string>() : quantities(text);
   if (values.size) {
     const evidence = source();
     const original = quantities(evidence);
-    for (const value of values) if (!original.has(value)) return false;
+    for (const value of values) {
+      if (original.has(value)) continue;
+      const allowed = Array.isArray(allowedDerived)
+        ? derivedBalanceJustifies(text, value, allowedDerived)
+        : (allowedDerived as ReadonlySet<string> | undefined)?.has(value) === true;
+      if (!allowed) return false;
+    }
     if (payment.test(text) && contradictsPayments(text, evidence)) return false;
   }
-  if (!text.includes("已")) return true;
+  const checkExplicitVerbs = /(?:同意|答应|接受|批准|允诺|应允)/u.test(text);
+  if (!text.includes("已") && !checkExplicitVerbs) return true;
   for (const sentence of text.split(/[。！；\n]/u)) {
-    if (/[?？]|是否|并非|不确定|不能确认|假如|如果|声称|据说|以为|误传|否认/u.test(sentence)) continue;
+    if (/[?？]|是否|并非|不确定|不能确认|假如|如果|要是|声称|据说|以为|误传|否认/u.test(sentence)) continue;
     for (const match of sentence.matchAll(/已(?:经|(?!经))([\p{Script=Han}]{2})/gu)) {
       if (onlyDenied(source(), match[1]!)) return false;
+    }
+    if (checkExplicitVerbs) {
+      for (const match of sentence.matchAll(/(同意|答应|接受|批准|允诺|应允)/gu)) {
+        const beforeVerb = sentence.slice(Math.max(0, match.index - 4), match.index);
+        if (/(?:没|未|不|无意|拒绝|否认|难以|尚未|并非|别)$/u.test(beforeVerb)) continue;
+        if (onlyDenied(source(), match[1]!)) return false;
+      }
     }
   }
   return true;

@@ -11,6 +11,8 @@ export const WORLDBOOK_KEYWORD_MAX = 64;
 export const WORLDBOOK_CONTENT_MAX = 1800;
 export const WORLDBOOK_TURN_ENTRY_LIMIT = 6;
 export const WORLDBOOK_TURN_CHAR_LIMIT = 4000;
+export const WORLDBOOK_LOOKUP_RESERVE_ENTRIES = 1;
+export const WORLDBOOK_LOOKUP_RESERVE_CHARS = 300;
 export const WORLDBOOK_LOOKUP_QUERY_LIMIT = 240;
 export const WORLDBOOK_LOOKUP_TOOL = "worldbook_lookup";
 export const WORLDBOOK_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
@@ -552,7 +554,7 @@ function matcher(raw: string) {
   };
 }
 
-export type WorldbookSource = {id?: string; text:string; historical?:boolean};
+export type WorldbookSource = {id?: string; text:string; historical?:boolean; priority?: number};
 export interface WorldbookActivationState {
   lastMatchedTurn: number | null;
   lastInjectedTurn: number | null;
@@ -721,15 +723,22 @@ function findWorldbookMatches<T extends WorldbookSource>(
   onMatch?: (entry: WorldbookMatch, source: T) => void,
 ): WorldbookMatch[] {
   const inputs = sources.filter(source => source.text).map(source => ({ source, text: normalize(source.text), test:matcher(source.text) }));
-  const matches: { match: WorldbookMatch; specificity: number }[] = [];
+  const matches: { match: WorldbookMatch; sourcePriority: number; specificity: number }[] = [];
   for (const { keywords, activation, ...entry } of matchableWorldbookEntries(snapshot)) {
     let specificity = 0;
+    let sourcePriority = -Infinity;
     const messageIds = new Set<string>();
     const title = includeTitle ? normalize(entry.title) : "";
     for (const keyword of new Set((title ? [...keywords, title] : keywords).map(normalize))) {
       for (const { source, test } of inputs) {
         if (activation && source.historical || !test(keyword,activation?.matchMode)) continue;
-        specificity = Math.max(specificity, keyword.length);
+        const prio = source.priority ?? 0;
+        if (prio > sourcePriority) {
+          sourcePriority = prio;
+          specificity = keyword.length;
+        } else if (prio === sourcePriority) {
+          specificity = Math.max(specificity, keyword.length);
+        }
         if (source.id !== undefined) messageIds.add(source.id);
         onMatch?.(entry, source);
       }
@@ -738,12 +747,15 @@ function findWorldbookMatches<T extends WorldbookSource>(
       const first = inputs[0];
       const query = first?.text ?? "";
       if (first && query.length >= (/\p{Script=Han}/u.test(query) ? 2 : 3) && containsKeyword(title, query)) {
+        sourcePriority = first.source.priority ?? 0;
         specificity = query.length;
         if (first.source.id !== undefined) messageIds.add(first.source.id);
         onMatch?.(entry, first.source);
       }
     }
-    if (specificity > 0) matches.push({ specificity, match: { ...entry, messageIds: [...messageIds] } });
+    if (specificity > 0) matches.push({ sourcePriority, specificity, match: { ...entry, messageIds: [...messageIds] } });
   }
-  return matches.sort((a, b) => b.specificity - a.specificity).map(item => item.match);
+  return matches
+    .sort((a, b) => (b.sourcePriority - a.sourcePriority) || (b.specificity - a.specificity))
+    .map(item => item.match);
 }

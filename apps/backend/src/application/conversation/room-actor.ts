@@ -161,11 +161,21 @@ function boundedQuote(t: RoomTurn) {
   return chars.length <= 600 ? chars.join("") : chars.slice(0, 296).join("") + "［中段省略］" + chars.slice(-296).join("");
 }
 
+export function isRoomSummaryHiddenByWitness(seat: Pick<RoomSeat, "summary" | "summaryWitnessIds">, turn: Pick<RoomTurn, "witnesses">): boolean {
+  return Boolean(
+    seat.summary &&
+    seat.summaryWitnessIds?.length &&
+    !sharedWith(seat.summaryWitnessIds, turn.witnesses),
+  );
+}
+
 /** 先核实见证与版本。已提交正文只依赖发言快照，本棒变化只进入来源标记和尾部。 */
 export function projectRoomHistory(input: RoomActorInput, limit: number): RoomHistoryProjection {
   const { seat, turn } = input;
   const target = replyTarget(input);
-  const visible = witnessedHistory(input).filter(t => t.seq > (seat.summarizedThrough ?? 0));
+  // 仅当存在摘要且记录了见证范围、因成员重入场导致当前在场者无权查看该摘要时，才取消 summarizedThrough 截断以回填共同见证的合法原文。
+  const cutoff = isRoomSummaryHiddenByWitness(seat, turn) ? 0 : (seat.summarizedThrough ?? 0);
+  const visible = witnessedHistory(input).filter(t => t.seq > cutoff);
   const recent = visible.slice(Math.max(0, visible.length - Math.max(0, limit)));
   const latest = recent.at(-1);
   // 最新玩家请求的归属独立于导演选中的目标，改接早先发言时也不移动协议断点。
@@ -284,7 +294,9 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
       }
     }
   }
-  const unsummarized = history.filter(t => t.seq > (seat.summarizedThrough ?? 0));
+  // 与投影层保持一致的可见性口径：摘要因见证范围隐藏时从共同历史起点重算，避免丢弃早期共同记忆。
+  const summaryCutoff = isRoomSummaryHiddenByWitness(seat, turn) ? 0 : (seat.summarizedThrough ?? 0);
+  const unsummarized = history.filter(t => t.seq > summaryCutoff);
   if (unsummarized.length >= 80) {
     const older = unsummarized.slice(0, 60);
     const summary = await review(
@@ -378,8 +390,11 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const books = readWorldbookRuntime(db, roleId);
     const clues = history.slice(-6);
     if (target && !clues.includes(target)) clues.unshift(target);
-    // 旧书保留原有近况检索。带轮次策略的条目只从本棒原话和明确接续的目标重新激活。
-    const sources = clues.map(t => ({text:t.content,historical:t!==history.at(-1) && t!==target}));
+    // 旧书保留原有近况检索。带轮次策略的条目只从本棒原话和明确接续的目标重新激活；当棒与目标词优先于历史背景。
+    const sources = clues.map(t => {
+      const historical = t !== history.at(-1) && t !== target;
+      return { text: t.content, historical, priority: historical ? 10 : 40 };
+    });
     const preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getVersionConfig(null));
     // 私聊中形成的自由文本状态不能随换场进入公开发言模型。
     const roleState = { outfitId: seat.outfitId ?? null };

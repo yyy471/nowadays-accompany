@@ -6,7 +6,7 @@ import { character, revisedArticle, storyWorld, type Article, type StoryFrame, t
 import { currentVolume, type Manuscript, type StoryTrack } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
 import { narrativeStyle, writerProtocol, type StoryPatch } from "./story-writing.js";
-import { summarySupported, supportedSentences } from "./summary-evidence.js";
+import { derivedBalances, summarySupported, supportedSentences, type DerivedBalance } from "./summary-evidence.js";
 
 export function replace<T>(values: T[], key: (v: T) => string, next: T) {
   const i = values.findIndex(value => key(value) === key(next));
@@ -85,22 +85,100 @@ function retainedInput(turn: Pick<StoryTurn, "frames" | "action"> | undefined) {
 
 const recentTextLimit = 13000;
 
+export interface StoryBudget {
+  maxInputChars?: number;
+  maxInputTokens?: number;
+  estimateTokens?: (text: string) => number;
+}
+
+interface RecordBudgets {
+  recentTextLimit: number;
+  loreBudget: number;
+  elsewhereBudget: number;
+  rulesBudget: number;
+  rememberedBudget: number;
+  earlierEventsBudget: number;
+  chronicleLimit: number;
+  onlyPresentOrLockedCast: boolean;
+}
+
+const DEFAULT_RECORD_BUDGETS: RecordBudgets = {
+  recentTextLimit,
+  loreBudget: 6500,
+  elsewhereBudget: 2400,
+  rulesBudget: 3000,
+  rememberedBudget: 1500,
+  earlierEventsBudget: 2400,
+  chronicleLimit: Infinity,
+  onlyPresentOrLockedCast: false,
+};
+
+function fitsStoryBudget(system: string, user: string, budget?: StoryBudget): boolean {
+  if (!budget) return true;
+  const total = system + "\n" + user;
+  if (budget.maxInputChars !== undefined && total.length > budget.maxInputChars) return false;
+  if (budget.maxInputTokens !== undefined && budget.estimateTokens) {
+    if (budget.estimateTokens(total) > budget.maxInputTokens) return false;
+  }
+  return true;
+}
+
+/**
+ * 按完整分镜/完整句尾向保留原文，避免 `.slice(-limit)` 截断说话人标签或否定词（例如把「阿梨：不同意」切成「同意」）。
+ */
+function tailWithinFrames(lines: readonly string[], limit: number): string {
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    const sep = kept.length ? 1 : 0;
+    if (used + line.length + sep <= limit) {
+      kept.unshift(line);
+      used += line.length + sep;
+      continue;
+    }
+    if (!kept.length) {
+      const colon = line.indexOf("：");
+      const prefix = colon >= 0 && colon <= 24 ? line.slice(0, colon + 1) : "";
+      const body = prefix ? line.slice(prefix.length) : line;
+      const sentences = body.split(/(?<=[。！？!?\n])/u).filter(Boolean);
+      const tail: string[] = [];
+      let rem = limit - prefix.length;
+      for (let j = sentences.length - 1; j >= 0; j--) {
+        const s = sentences[j]!;
+        if (s.length <= rem) {
+          tail.unshift(s);
+          rem -= s.length;
+        } else break;
+      }
+      if (tail.length) kept.unshift(prefix + tail.join(""));
+    }
+    break;
+  }
+  return kept.join("\n");
+}
+
 function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[],
-  writerInputs?: readonly StoryTrack[], readTurn?: (id: string) => StoryTurn | null, lookup = action) {
+  writerInputs?: readonly StoryTrack[], readTurn?: (id: string) => StoryTurn | null, lookup = action,
+  limits: RecordBudgets = DEFAULT_RECORD_BUDGETS) {
   const { head, continuity } = manuscript;
   const { lore, people, ...permanent } = head.world;
   const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
   const query = [action, permanent.direction, permanent.focus, permanent.place, permanent.party, raw].join("\n");
-  const cast = people.filter(p => p.locked || p.present || query.includes(p.name));
+  const cast = limits.onlyPresentOrLockedCast
+    ? people.filter(p => p.locked || p.present)
+    : people.filter(p => p.locked || p.present || query.includes(p.name));
   const elsewhere = people.filter(p => !cast.includes(p));
-  const articles = activeLore(lore, query + "\n" + cast.map(p => p.name).join("、"), 6500, action);
+  const articles = activeLore(lore, query + "\n" + cast.map(p => p.name).join("、"), limits.loreBudget, action);
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
   const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
-  const rules = lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"]);
+  const rules = limits.rulesBudget > 0
+    ? lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"])
+    : [];
   // 原话与当时的回应一起读。按段号核对，避免把同一句话在不同日期的两次出现当成一次。
   const tracks = new Map((writerInputs ? continuity.tracks : undefined)?.map(t => [t.seq, t]));
   const covered = new Set<number>();
-  const history = recent.map(turn => {
+  const turnLines = recent.map(turn => {
     const input = retainedInput(turn);
     const track = tracks.get(turn.sequence);
     // 编辑后的段落不再允许从旧索引补回原句。
@@ -109,16 +187,26 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     return turn.frames.map((f, i) => {
       const label = i === 0 && input ? stamp + "玩家接管原文" : f.speaker || "旁白";
       return label + "：" + f.text;
-    }).join("\n");
+    });
   });
-  // 只去掉完整留在窗口里的重复引用，开头被预算裁掉的原话仍可按需召回。
-  let budget = recentTextLimit;
+  const history = turnLines.map(lines => lines.join("\n"));
+  // 按完整段或完整分镜向后组装最近原文，绝不在字符中间截断说话人或否定词。
+  const keptTurns: string[] = [];
+  let budget = limits.recentTextLimit;
   for (let i = history.length - 1; i >= 0; i--) {
-    budget -= history[i]!.length;
-    if (budget < 0) break;
-    covered.add(recent[i]!.sequence);
-    budget -= 2;
+    const text = history[i]!;
+    const sep = keptTurns.length ? 2 : 0;
+    if (text.length + sep <= budget) {
+      keptTurns.unshift(text);
+      covered.add(recent[i]!.sequence);
+      budget -= text.length + sep;
+    } else {
+      const partial = tailWithinFrames(turnLines[i]!, budget - sep);
+      if (partial) keptTurns.unshift(partial);
+      break;
+    }
   }
+  const recentText = keptTurns.join("\n\n");
   // 取过的段落未必装得进原文区。截掉的部分要能查到同一段的回应，不能只剩玩家的提议。
   const past = writerInputs ? pastChoices(continuity, lookup, permanent.focus, covered, writerInputs) : undefined;
   const matches = new Set(past?.selected.map(t => t.seq));
@@ -130,30 +218,42 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   const best = readTurn && past?.selected[0];
   const priority = (seq: number) => seq === best?.seq ? 2 : Number(matches.has(seq));
   const paired = echoes.reverse().sort((a, b) => priority(b.sequence) - priority(a.sequence));
-  const remembered = within(paired.map(t => {
+  const remembered = limits.rememberedBudget > 0 ? within(paired.map(t => {
     // 明确回问才按当前卷的段落 ID 补读最相关的一条。用原话校验编辑与重写，不给导演或事件裁决扩充见闻。
     const exact = best?.seq === t.sequence;
     const turn = matches.has(t.sequence) && (recentById.get(t.id) ?? (exact && readTurn?.(t.id)));
     if (turn && exact && retainedInput(turn) !== best.action) return [t.sequence, t.summary] as const;
     const reply = turn && retainedInput(turn) && turn.frames.slice(1).map(f => (f.speaker || "旁白") + "：" + f.text).join("\n");
     return [t.sequence, reply && reply.length <= (exact ? 900 : 300) ? reply : t.summary] as const;
-  }), 1500).sort(([a], [b]) => a - b);
+  }), limits.rememberedBudget).sort(([a], [b]) => a - b) : [];
   const mentioned = new Set(remembered.map(([seq]) => seq));
   const opening = currentVolume(head);
   // 大段输入沿用最近原文的预算，不截取片段反复强调，避免丢掉前提或否定词。
   const last = action ? undefined : retainedInput(recent.slice().reverse().find(t => !!t.action));
+  const allChronicles = head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]);
+  // 显式处理 chronicleLimit <= 0，避免 JS Array.prototype.slice(-0) 等价于 slice(0) 返回全部旧卷。
+  const chronicles = limits.chronicleLimit <= 0
+    ? []
+    : Number.isFinite(limits.chronicleLimit)
+      ? allChronicles.slice(-limits.chronicleLimit)
+      : allChronicles;
   return {
     书名与主角: head.page, 卷次: opening.number, 卷名: opening.title, 可变规划: opening.outline,
-    历卷编年史: head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]),
+    历卷编年史: chronicles,
     现在: permanent, 当前在场配角: cast.filter(p => p.present).map(p => p.name), 核心及相关人物: cast,
-    其他人物索引: within(elsewhere.map(p => [p.name, intro(p.identity) || p.identity.slice(0, 60), p.bond.slice(0, 55)]), 2400),
-    世界书: articles.map(({ citation: _source, ...record }) => record), 其他世界规则摘要: within(rules, 3000),
+    其他人物索引: limits.elsewhereBudget > 0
+      ? within(elsewhere.map(p => [p.name, intro(p.identity) || p.identity.slice(0, 60), p.bond.slice(0, 55)]), limits.elsewhereBudget)
+      : [],
+    世界书: articles.map(({ citation: _source, ...record }) => record),
+    其他世界规则摘要: limits.rulesBudget > 0 ? within(rules, limits.rulesBudget) : [],
     有关旧事: remembered,
-    同卷较早事件: within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), 2400).reverse(),
+    同卷较早事件: limits.earlierEventsBudget > 0
+      ? within(notes.filter(t => !mentioned.has(t.sequence)).reverse().map(t => [t.sequence, t.summary]), limits.earlierEventsBudget).reverse()
+      : [],
     // 旧资料放在近景之前，避免最后读到的过往原话变成当下对白或下一段的起点。
     旧事依据: past?.record,
     旧约与记忆: continuity.memory, 上轮留在中途待核对的现场: continuity.unsettled || undefined,
-    最近原文: history.join("\n\n").slice(-recentTextLimit),
+    最近原文: recentText,
     最近一次玩家接管原话: last && last.length <= 1200 ? last : undefined,
   };
 }
@@ -169,8 +269,20 @@ function outwardQuestion(input: string) {
   return rest;
 }
 
+// 按从低到高的重要性阶梯自适应裁剪辅助材料，绝不静默丢弃玩家原话、控制权、原作裁决与锁定设定。
+const ADAPTIVE_TIERS: readonly Partial<RecordBudgets & { compactStyle?: boolean; dropOutline?: boolean }>[] = [
+  {},
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 1200, chronicleLimit: 2 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 800, loreBudget: 2500 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 800, onlyPresentOrLockedCast: true, recentTextLimit: 6000 },
+  { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 3000 },
+  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 1200 },
+  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 600 },
+];
+
 export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], playerInput: string,
-  direction: string, scene?: object, earlier: readonly StoryTrack[] = [], readTurn?: (id: string) => StoryTurn | null) {
+  direction: string, scene?: object, earlier: readonly StoryTrack[] = [], readTurn?: (id: string) => StoryTurn | null,
+  budget?: StoryBudget) {
   const action = outwardQuestion(playerInput);
   const { continuity: c, head: { options } } = manuscript;
   const threshold = { linger: 1, balanced: 2, brisk: 4 }[options.pace];
@@ -203,39 +315,88 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
       ? "场记中增加 shots 数组，列出每次显著动作、人物表情、视角或场景改变的分镜行号，从 1 开始。相邻同景对白无需重复。" : "",
   ].filter(Boolean).join("\n");
   const lookup = action === playerInput ? action : action.slice(action.search(/[“「]/u));
-  const user = JSON.stringify({ ...publicRecord(manuscript, recent, action, headers, earlier, readTurn, lookup),
-    仅作者可见: c.timeline ? undefined : c.backstage, 独立导演建议: direction || undefined,
-    玩家亲选方向: manuscript.head.world.direction || undefined,
-    本轮现场: scene,
-    核对: c.timeline ? "以最近原文里最后发生的事为准。未完的事分清谁能自行决定、哪一步还得等人点头。只认取得的证据，保留先后、否定和分寸。把授权的步骤写完，不替玩家多走一步。" : undefined,
-    本次输入原文: action || undefined, 本幕时间: statedSceneTime(action),
-    本轮控制权: action
-      ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
-      : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。能推进就自由推进，不刻意设置关卡或索要确认。若唯一的下一步必须承担玩家尚未选择的重大代价，写到决定之前就停下，场记用 invite=true。",
-    文风: writingGuide(options.writing, "story", [manuscript.head.world.focus,
-      ...(recent.at(-1)?.frames.slice(-5).map(f => f.text) ?? []), action].join("\n")),
-    创作约定: options.style || undefined,
-    推进提醒: options.style ? "动笔前核对约定中要回避的体验，不能借同伴催促、环境规则或结尾悬念变相引入。保留已成立的客观限制，必要时让人物自然找到合乎规则的替代办法。" : undefined,
-    落笔: "从人物此刻最在意的事写起。让一句话、一个动作改变眼下的局面，读者已经明白的地方就收住。时间进度留给场记，结尾不用例行交代环境或旁人的状态。",
-  });
-  return { system, user };
+  const styleContext = action
+    ? {
+        primary: [action, manuscript.head.world.focus].filter(Boolean).join("\n"),
+        secondary: recent.at(-1)?.frames.slice(-5).map(f => f.text).join("\n") ?? "",
+      }
+    : [manuscript.head.world.focus, ...(recent.at(-1)?.frames.slice(-5).map(f => f.text) ?? [])].filter(Boolean).join("\n");
+  const buildPayload = (tier: Partial<RecordBudgets & { compactStyle?: boolean; dropOutline?: boolean }>) => {
+    const limits: RecordBudgets = { ...DEFAULT_RECORD_BUDGETS, ...tier };
+    const record = publicRecord(manuscript, recent, action, headers, earlier, readTurn, lookup, limits);
+    const payload: Record<string, unknown> = {
+      ...record,
+      ...(tier.dropOutline ? { 可变规划: undefined } : {}),
+      仅作者可见: c.timeline ? undefined : c.backstage, 独立导演建议: direction || undefined,
+      玩家亲选方向: manuscript.head.world.direction || undefined,
+      本轮现场: scene,
+      核对: c.timeline ? "以最近原文里最后发生的事为准。未完的事分清谁能自行决定、哪一步还得等人点头。只认取得的证据，保留先后、否定和分寸。把授权的步骤写完，不替玩家多走一步。" : undefined,
+      本次输入原文: action || undefined, 本幕时间: statedSceneTime(action),
+      本轮控制权: action
+        ? "本轮主角由玩家亲自扮演。输入就是主角这次所说所做的全部，除非明确要求代演，不要再写【我】的台词、替主角决定或追加主动行为。只写环境、他人的真实反应和输入直接带来的结果，停在玩家可自然接话处。他人听不到心声。玩家只提问、倾听或驻留时专注这一刻，绝不替玩家改换目标、承诺、动身或透露秘密。"
+        : "交回导演。主角可自主说话、调查、行动并推进一段完整剧情，沿玩家亲选方向自然发展；新线索只提供可能，不等于同意改向。不得替玩家撤销其决定。能推进就自由推进，不刻意设置关卡或索要确认。若唯一的下一步必须承担玩家尚未选择的重大代价，写到决定之前就停下，场记用 invite=true。",
+      文风: tier.dropOutline
+        ? (options.writing?.extra || undefined)
+        : writingGuide(
+            options.writing,
+            "story",
+            styleContext,
+            tier.compactStyle ? { includeSceneExample: false, includeTechniqueSample: false } : undefined,
+          ),
+      创作约定: options.style || undefined,
+      推进提醒: options.style ? "动笔前核对约定中要回避的体验，不能借同伴催促、环境规则或结尾悬念变相引入。保留已成立的客观限制，必要时让人物自然找到合乎规则的替代办法。" : undefined,
+      落笔: "从人物此刻最在意的事写起。让一句话、一个动作改变眼下的局面，读者已经明白的地方就收住。时间进度留给场记，结尾不用例行交代环境或旁人的状态。",
+    };
+    return payload;
+  };
+  const tiers = budget ? ADAPTIVE_TIERS : [ADAPTIVE_TIERS[0]!];
+  let chosenPayload = buildPayload(tiers[0]!);
+  let chosenUser = JSON.stringify(chosenPayload);
+  for (let i = 0; i < tiers.length; i++) {
+    if (i > 0) {
+      chosenPayload = buildPayload(tiers[i]!);
+      chosenUser = JSON.stringify(chosenPayload);
+    }
+    if (fitsStoryBudget(system, chosenUser, budget)) break;
+  }
+  return { system, user: chosenUser, payload: chosenPayload };
 }
 
-export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], purpose: "ideas" | "chronicle" | "director", action = "") {
-  const record = { ...publicRecord(manuscript, recent, action, headers),
-    创作约定: manuscript.head.options.style || undefined };
-  if (purpose === "director") return {
-    system: "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。玩家选定目的不等于选定手段，不要让代演接受未经同意的重大代价。遵守创作约定中的节奏与禁区，避免借他人或环境施加同类压力。",
-    user: JSON.stringify({ ...record, 密档: manuscript.continuity.timeline ? undefined : manuscript.continuity.backstage, 输入: action }),
+export function aidPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], purpose: "ideas" | "chronicle" | "director",
+  action = "", sceneBrief?: object, budget?: StoryBudget) {
+  const effectiveAction = purpose === "director" ? outwardQuestion(action) : action;
+  const system = purpose === "director"
+    ? [
+        "你只负责本次小说控拍。按当前兴趣和原文给执笔者一份简洁的内部备忘，包含现场意图、人物立场、可承接的旧事、信息差与自然停顿。尊重原地深聊和主动改向。不得代选重大决定、写正文或把计划当成事实。玩家选定目的不等于选定手段，不要让代演接受未经同意的重大代价。遵守创作约定中的节奏与禁区，避免借他人或环境施加同类压力。",
+        sceneBrief ? "若提供了本轮现场裁决边界，控拍须服从其中的时间上限、停笔点、可见新见闻与查验受阻结论，不得越过边界编造线索或提前揭秘。" : "",
+      ].filter(Boolean).join("\n")
+    : purpose === "ideas"
+      ? '给互动小说读者三种真正不同、贴合当前所知且遵守创作约定的可选行动或插话，用第一人称。不要写结果、揭秘或替人承诺。只输出 {"ideas":["...","...","..."]}。'
+      : '你是卷末编年史编辑。仅根据本卷已发生的公开正文和结果，用第三人称写 300～500 字编年史。聚焦转折、新识人物、不可逆变化、阵营资源、羁绊与未尽约定，不补造结局。另拟下卷标题与不剧透的可变方向。标题不要附卷号或“第几卷”字样。只输出 {"chronicle":"...","title":"...","outline":"..."}。';
+
+  const buildPayload = (tier: Partial<RecordBudgets & { dropOutline?: boolean }>) => {
+    const limits: RecordBudgets = { ...DEFAULT_RECORD_BUDGETS, ...tier };
+    const record = { ...publicRecord(manuscript, recent, effectiveAction, headers, undefined, undefined, effectiveAction, limits),
+      ...(tier.dropOutline ? { 可变规划: undefined } : {}),
+      创作约定: manuscript.head.options.style || undefined };
+    if (purpose === "director") {
+      return { ...record, 密档: manuscript.continuity.timeline ? undefined : manuscript.continuity.backstage,
+        本轮现场裁决边界: sceneBrief, 输入: effectiveAction };
+    }
+    if (purpose === "ideas") return record;
+    return { ...record, 本卷经历: within(headers.map(t => t.summary), limits.recentTextLimit < 4000 ? 6000 : 24000) };
   };
-  if (purpose === "ideas") return {
-    system: '给互动小说读者三种真正不同、贴合当前所知且遵守创作约定的可选行动或插话，用第一人称。不要写结果、揭秘或替人承诺。只输出 {"ideas":["...","...","..."]}。',
-    user: JSON.stringify(record),
-  };
-  return {
-    system: '你是卷末编年史编辑。仅根据本卷已发生的公开正文和结果，用第三人称写 300～500 字编年史。聚焦转折、新识人物、不可逆变化、阵营资源、羁绊与未尽约定，不补造结局。另拟下卷标题与不剧透的可变方向。标题不要附卷号或“第几卷”字样。只输出 {"chronicle":"...","title":"...","outline":"..."}。',
-    user: JSON.stringify({ ...record, 本卷经历: within(headers.map(t => t.summary), 24000) }),
-  };
+  const tiers = budget ? ADAPTIVE_TIERS : [ADAPTIVE_TIERS[0]!];
+  let payload: Record<string, unknown> = buildPayload(tiers[0]!);
+  let user = JSON.stringify(payload);
+  for (let i = 0; i < tiers.length; i++) {
+    if (i > 0) {
+      payload = buildPayload(tiers[i]!);
+      user = JSON.stringify(payload);
+    }
+    if (fitsStoryBudget(system, user, budget)) break;
+  }
+  return { system, user, payload };
 }
 
 // 自动场记只能补足原有档案。去掉逐句重复，容量用完时仍保留已确认的原文。
@@ -319,7 +480,8 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
     clock: patch.clock || world.clock, visual: patch.visual || world.visual, party: patch.party || world.party,
     place: patch.arrival === 0 && world.place ? world.place : patch.place || world.place,
     summary: patch.summary || world.summary, background: patch.background || world.background,
-    focus: world.focus || patch.focus || "",
+    // choose/interest 须经 statedDirection 核验后才在 evolve 中更新焦点，禁止经由空 focus 旁路绕过方向校验。
+    focus: world.focus || ((patch.intent === "choose" || patch.intent === "interest") ? "" : patch.focus || ""),
   });
   if (!result.success) throw new AppError(409, "STORY_WORLD_LIMIT", "本轮状态超出设定容量，原稿未变。");
   return result.data;
@@ -332,21 +494,26 @@ export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[]
   let evidence: string | undefined;
   const line = (f: StoryFrame) => f.speaker && f.speaker !== "旁白" ? `[${f.speaker}]: ${f.text}` : f.text;
   const source = () => evidence ??= [
-    recent.flatMap(t => t.frames.map(line)).join("\n").slice(-recentTextLimit),
+    tailWithinFrames(recent.flatMap(t => t.frames.map(line)), recentTextLimit),
     ...frames.map(line), world.party, ...world.facts.map(f => f.detail),
   ].join("\n");
-  if (!summarySupported(next.beat, source)) {
+  const turnText = frames.map(line).join("\n");
+  const derived = derivedBalances(world.party, turnText);
+  if (!summarySupported(next.beat, source, false, derived)) {
     // 保留一条完整原文与说话人，不能把独白改成旁白事实，也不从句中截掉否定词。
     const frame = frames.find(f => f.speaker !== "我" && f.text.trim() && f.text.length <= 280);
     next.beat = frame ? (frame.speaker ? frame.speaker + "：" : "") + frame.text : "本段经过见原文";
   }
   // 现状不能静默退回上一轮。长时记忆则要保留旧约，不能拿一条现场片段整份替换。
   // 仅原字段中逐句未变的记录可沿用既有计量。金额相同但换了人或行为仍须查原件。
-  const checked = (value: string, previous: string) => summarySupported(value, source) ? value :
-    supportedSentences(value, (part, unchanged) => summarySupported(part, source, unchanged), previous);
-  if (next.summary) next.summary = checked(next.summary, world.summary) || next.beat;
-  // 队伍与余额是完整快照，不能删掉错误分句后把残缺内容当成新快照。
-  if (next.party && next.party !== world.party && !summarySupported(next.party, source)) delete next.party;
+  const checked = (value: string, previous: string, allowDerived?: readonly DerivedBalance[]) =>
+    summarySupported(value, source, false, allowDerived) ? value :
+      supportedSentences(value, (part, unchanged) => summarySupported(part, source, unchanged, allowDerived), previous);
+  if (next.summary) next.summary = checked(next.summary, world.summary, derived) || next.beat;
+  // 队伍与余额是完整快照，允许经确定性算术核验的合理余量（如 100 - 30 = 70），仍拦截无据数字与矛盾收支。
+  if (next.party && next.party !== world.party) {
+    if (!summarySupported(next.party, source, false, derived)) delete next.party;
+  }
   if (next.memory) {
     const memory = checked(next.memory, previousMemory);
     if (memory) next.memory = memory;
@@ -363,11 +530,36 @@ export function groundStoryNotes(world: StoryWorld, recent: readonly StoryTurn[]
   return next;
 }
 
-// 场记可能只摘出征询中的后半句，略去问号。查的是这段原话所在的句子，不把同一轮的另一个提问算进去。
-function statedDirection(action: string, quote: string) {
+const directionNegation = /(?:绝不|决不|才不|再也不|从没|从未|并不|并非|并?不(?:会|要|想|愿|能|打算|准备|去|来|做|接受|答应|同意)|无意|拒绝|反对|否认|勿|未(?:曾|答应|同意|决定|打算|准备)|没(?:有|答应|同意|决定|打算|准备|想过|说要|说会)|(?:^|[，,；;。！？!?\s你我他她请就都再也]|千万|一定|绝对|最好|还是)别(?![的致墅扭人处样]))/u;
+const directionPostNegation = /(?:绝不|决不|并不|并非|从没|从未|未(?:曾|答应|同意|决定|打算|准备)|没(?:有|答应|同意|决定|打算|准备|想)|并?不(?:会|要|想|愿|能|打算|准备|答应|同意|去|来|做|接受)|反对|拒绝|否认|算了|再说|不行|不可以|不可能)/u;
+const directionConditional = /(?:如果|假如|要是|假设|万一|除非|据说|听说|等[^。！？!?\n；;]{1,24}(?:再|才|以后|之后|后)|待[^。！？!?\n；;]{1,18}(?:再|才)|先[^。！？!?\n；;]{1,16}再|看(?:情况|天气|结果)[^。！？!?\n；;]{0,8}再)/u;
+const reportedSpeechBefore = /(?:^|[，,；;。！？!?\n\s])(?!我(?:说|道|问|提议|建议))[\p{Script=Han}]{1,6}(?:说|道|问|让|叫|要|提议|建议|催|劝)[：:，,]?\s*[“「『"]/u;
+const otherPersonSaid = /(?:^|[，,；;。！？!?\n\s])(?:[他她旁人别人]|(?!我)[\p{Script=Han}]{2,4})说[，,：:]?/u;
+const immediateAim = /现在|立刻|马上|立即|立刻出发|马上去|现在去/u;
+const deferredClause = /以后|改天|明天|稍后|回头|等[^。！？!?\n；;]{1,24}(?:再|才|以后|之后|后)|待[^。！？!?\n；;]{1,18}(?:再|才)/u;
+
+// 场记可能只摘出征询、假设、延后条件、他人转述或前后置否定中的片段。必须按引文所在完整句核对方向授权，防止误劫持长期方向。
+function statedDirection(action: string, quote: string, aim = "") {
   if (/[?？]/u.test(quote)) return false;
   for (let i = action.indexOf(quote); i !== -1; i = action.indexOf(quote, i + quote.length)) {
-    if (!/^[^。！？!?\n]*[?？]/u.test(action.slice(i))) return true;
+    const tail = action.slice(i);
+    if (/^[^。！？!?\n]*[?？]/u.test(tail)) continue;
+    const beforeAll = action.slice(0, i);
+    const sentenceBefore = beforeAll.split(/[。！？!?\n；;]/u).at(-1) ?? "";
+    const sentenceRest = tail.split(/[。！？!?\n；;]/u)[0] ?? quote;
+    const sentenceAfter = sentenceRest.slice(quote.length);
+    const fullSentence = sentenceBefore + sentenceRest;
+    const speechContext = sentenceBefore + quote;
+    if (directionConditional.test(speechContext)) continue;
+    if (immediateAim.test(aim) && deferredClause.test(fullSentence)) continue;
+    // 任意他人（含具体人名或代词）转述/引号中的语句不能升级为玩家本人的长期选择，即使整句作为 intentQuote 也不放行；玩家本人“我说：…”不受误杀。
+    if (reportedSpeechBefore.test(speechContext)) continue;
+    if (otherPersonSaid.test(speechContext)) continue;
+    // 同时核对引文前的局部否定与引文后的后置否定（如“去钟楼这件事我不同意”）。
+    const clauseBefore = beforeAll.split(/[，,；;。！？!?\n]/u).at(-1) ?? "";
+    if (directionNegation.test(clauseBefore + quote)) continue;
+    if (directionPostNegation.test(sentenceAfter)) continue;
+    return true;
   }
   return false;
 }
@@ -380,7 +572,7 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
   // 区分玩家选择的方向和现场下一步。场景变了，也不能抹掉玩家的长期意愿。
   const aim = patch.direction || patch.focus;
   const quote = patch.intentQuote?.trim();
-  if (action && quote && aim && (patch.intent === "interest" || patch.intent === "choose") && statedDirection(action, quote)) {
+  if (action && quote && aim && (patch.intent === "interest" || patch.intent === "choose") && statedDirection(action, quote, aim)) {
     drift.push(aim);
     if (patch.intent === "choose" || drift.slice(-5).filter(v => v === aim).length >= 3) {
       world.direction = aim;

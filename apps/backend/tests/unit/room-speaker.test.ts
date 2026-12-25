@@ -3,6 +3,7 @@ import test from "node:test";
 import { roomInteractionSignals } from "../../src/application/conversation/room-interactions.js";
 import { fastDecision, speakerEligibility } from "../../src/application/conversation/room-speaker-funnel.js";
 import { speakerActivity, type OpenInteraction } from "../../src/domain/room-interaction.js";
+import { projectRoomHistory } from "../../src/application/conversation/room-actor.js";
 import { localDecision, rankSpeakers } from "../../src/domain/room-speaker.js";
 import type { RoomSeat, RoomState, RoomTurn } from "../../src/domain/room-turn.js";
 
@@ -89,4 +90,34 @@ test("同话题的公开往来可影响排序，不能抢走点名、打破沉�
     assert.ok(rank(first).every(seat => !seat.topicLink));
   }
   assert.ok(rank(prior, turn(4, "“现在几点了？”", "0")).every(seat => !seat.topicLink));
+});
+
+test("P1-5 群聊成员重入场导致摘要隐藏时，回填全体共同见证的合法历史而非清空", () => {
+  const mkTurn = (seq: number, witnesses: string[], content: string): RoomTurn => ({
+    ...turn(seq, content, seq % 2 === 1 ? undefined : "A"),
+    witnesses,
+    before: { background: null, present: witnesses, cast: witnesses.map(id => ({ roleId: id, name: id })) },
+  });
+  const history = [
+    ...Array.from({ length: 5 }, (_, i) => mkTurn(i + 1, ["A", "B", "C"], `共同经历${i + 1}`)),
+    ...Array.from({ length: 5 }, (_, i) => mkTurn(i + 6, ["A", "B"], `私密经历${i + 6}`)),
+  ];
+  const currentTurn: RoomTurn = {
+    ...mkTurn(11, ["A", "B", "C"], ""),
+    kind: "role", speakerRoleId: "A", status: "generating",
+  };
+  const projected = projectRoomHistory({
+    roomId: "r1", name: "测试房",
+    seat: {
+      roleId: "A", name: "甲", present: true, assetId: null,
+      summary: "仅A和B在场时的摘要", summarizedThrough: 8, summaryWitnessIds: ["A", "B"],
+    },
+    turn: currentTurn, history, signal: new AbortController().signal,
+    publication: { onDelta() {}, onSegment() {}, onDirective() {} } as never,
+    releaseSlot() {}, async reclaimSlot() {},
+  }, 20);
+  // 摘要对 C 不可见时，应回填 A/B/C 共同见证的 1..5 棒，同时依然隔离 6..10 棒私密历史。
+  assert.equal(projected.committed.length, 5);
+  assert.ok(projected.committed.every(m => typeof m.content === "string" && m.content.includes("共同经历")));
+  assert.ok(projected.committed.every(m => typeof m.content === "string" && !m.content.includes("私密经历")));
 });

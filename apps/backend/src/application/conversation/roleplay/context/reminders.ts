@@ -98,9 +98,17 @@ export const reminders: ContextProvider = (frame, draft) => {
           : !frame.guidedScene && "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
       ].filter(Boolean).join("\n");
     }
-    const context = [...(input.recentReplies ?? []).slice(-2), input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
-    const guide = writingGuide(resolvedPreset.writing, mode, context,
-      { includeSceneExample: frame.allowWritingExample, includeSceneHint: !frame.guidedScene });
+    const playerContext = [input.room?.peerLine, input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
+    const recentContext = frame.stage?.entering ? "" : (input.recentReplies ?? []).slice(-2).join("\n");
+    // 玩家本轮输入作为主信号，避免角色自己上一轮的措辞循环触发无关手法；空输入故事续写时沿用近期上下文。
+    const context = playerContext
+      ? { primary: playerContext, ...(recentContext ? { secondary: recentContext } : {}) }
+      : recentContext;
+    const guide = writingGuide(resolvedPreset.writing, mode, context, {
+      includeSceneExample: frame.allowWritingExample,
+      includeSceneHint: !frame.guidedScene,
+      includeTechniqueSample: frame.allowWritingExample,
+    });
     if (guide) {
       const { card, extra } = resolvedPreset.writing;
       const rhythm = writingDirection(card, mode).guide || card.core;
@@ -108,7 +116,11 @@ export const reminders: ContextProvider = (frame, draft) => {
       // 先让出完整示例的预算，仍装不下时再收短写法。两步都保留本角色的额外要求。
       let full = guide;
       if (frame.allowWritingExample) {
-        const brief = writingGuide(resolvedPreset.writing, mode, context, { includeSceneExample: false, includeSceneHint: !frame.guidedScene })!;
+        const brief = writingGuide(resolvedPreset.writing, mode, context, {
+          includeSceneExample: false,
+          includeSceneHint: !frame.guidedScene,
+          includeTechniqueSample: false,
+        })!;
         if (brief.length < full.length) {
           draft.reductions.push({ layer: "requiredFooter", full, compact: brief });
           full = brief;

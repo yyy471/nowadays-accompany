@@ -1,9 +1,22 @@
 import type Database from "better-sqlite3";
 import type { StoryLine, StoryProgressProjection } from "../../domain/story-progress.js";
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
-import { sceneFields } from "../../domain/scene-field-overlay.js";
+import { projectSceneForPrompt, sceneFields, type SceneFieldAnchor } from "../../domain/scene-field-overlay.js";
 import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
+import { SceneFieldStore } from "./scene-field-store.js";
 import { SceneLedgerStore } from "./scene-ledger-store.js";
+
+function sanitizePresentValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizePresentValue);
+  if (!value || typeof value !== "object") return value;
+  const entry = value as Record<string, unknown>;
+  // 故事续写只看角色可见投影，不暴露 NPC 或用户的私有潜台词。
+  if (entry.kind !== "role" && "subtext" in entry) {
+    const { subtext: _private, ...visible } = entry;
+    return visible;
+  }
+  return entry;
+}
 
 export class StoryProgressStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) {}
@@ -17,22 +30,37 @@ export class StoryProgressStore {
       WHERE w.role_id=? AND m.window_id=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
       ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId) as StoryLine[];
     const scene = new SceneLedgerStore(this.db,this.roleId).getWindowState(windowId,"story");
-    const fields = sceneFields(scene.state);
-    const hidden = new Set(uncertain);
-    const anchors = this.db.prepare(`SELECT a.field_key AS key,a.updated_at AS at FROM scene_field_versions a
+    const fieldStore = new SceneFieldStore(this.db, this.roleId);
+    const rawAnchors = fieldStore.anchors(windowId);
+    const pendingOverlays = fieldStore.pending(windowId, scene.lastMessageId);
+    // 复用 SceneFieldStore 的待办筛选与修订号时序判断，与直聊共用同一套正式场景投影。
+    const uncertainSet = new Set(uncertain);
+    const anchors: SceneFieldAnchor[] = [
+      ...rawAnchors.map(anchor => uncertainSet.has(anchor.key) ? { ...anchor, status: "uncertain" as const } : anchor),
+      ...[...uncertainSet]
+        .filter(key => !rawAnchors.some(anchor => anchor.key === key))
+        .map(key => ({ key, revision: 0, sourceSequence: 0, manualRevision: 0, status: "uncertain" as const })),
+    ];
+    const projected = projectSceneForPrompt(scene.state, anchors, pendingOverlays);
+    const fields = sceneFields(projected.state);
+    const hidden = new Set([...uncertain, ...projected.uncertainKeys]);
+    const confirmedAnchors = this.db.prepare(`SELECT a.field_key AS key,a.updated_at AS at FROM scene_field_versions a
       WHERE a.role_id=? AND a.window_id=? AND a.status='confirmed'
         AND (a.source_message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.message_id=a.source_message_id
           AND m.window_id=a.window_id AND ${VISIBLE_HISTORY_MESSAGE_SQL}))
-        AND NOT EXISTS (SELECT 1 FROM pending_scene_fields p WHERE p.window_id=a.window_id
-          AND p.field_key=a.field_key AND p.status='pending')
       ORDER BY a.revision DESC,a.field_key LIMIT 24`).all(this.roleId,windowId) as {key:string; at:string}[];
-    const changes = anchors.flatMap(({key,at}) => {
+    const changes = confirmedAnchors.flatMap(({key,at}) => {
       const value = fields.get(key);
       if (hidden.has(key) || value == null) return [];
+      if (hidden.has("place") && (key === "spatial" || key.startsWith("position:"))) return [];
       if (key === "place" || key === "time") {
         if (!groups.has("time_and_scene")) return [];
       } else if (!groups.has("present_and_spatial") || !/^(spatial|present|position|holding|action)(:|$)/u.test(key)) return [];
-      return [{at, text: "已确认 " + key + " " + JSON.stringify(value).slice(0,150)}];
+      const sanitized = key === "present" || key.startsWith("present:") ? sanitizePresentValue(value) : value;
+      // 投影后被清空的一次性动作或地点不确定时的旧空间关系不再冒充已确认变化。
+      if (typeof sanitized === "string" && !sanitized.trim()) return [];
+      if (key === "spatial" && Array.isArray(sanitized) && !sanitized[0] && (!sanitized[1] || sanitized[1] === "unknown")) return [];
+      return [{at, text: "已确认 " + key + " " + JSON.stringify(sanitized).slice(0,150)}];
     });
     return { lines: lines.reverse(), generation: scene.version, changes };
   }

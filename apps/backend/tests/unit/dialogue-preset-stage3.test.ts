@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { geminiDialogueSampling } from "../../src/model/sampling-compat.js";
+import { geminiDialogueSampling, inspectSamplingCompatibility } from "../../src/model/sampling-compat.js";
 import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { buildManualDialoguePreset, createDefaultRoleDialoguePresetConfig, importDialoguePreset, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
@@ -294,4 +294,62 @@ test("未知的既有事实与现场即兴分开，角色心理与动作节拍�
   for (const channel of ["scene", "phone"] as const) {
     assert.doesNotMatch(JSON.stringify(build(channel)), /场景一致性约束|反全知|鲜活表达|可核实|自然发问或核实|谁亲眼见到|事实归属|留着问本人|日常问答和小决定/u);
   }
+});
+
+test("采样兼容报告与真实出站序列化严格一致，显式披露省略、限幅与档位重映射", () => {
+  const baseReq = (modelName: string, sampling: NonNullable<ModelRequest["sampling"]>): ModelRequest => ({
+    modelName,
+    resourceId: "res",
+    system: "sys",
+    messages: [{ role: "user", content: "hi" }],
+    tools: [],
+    sampling,
+    maxOutputTokens: 4096,
+  });
+
+  // Claude Opus 4.7 adaptiveThinking: off/default 固定采样并明确报告省略原因
+  const claudeOff = inspectSamplingCompatibility(
+    "anthropic-messages",
+    baseReq("claude-opus-4-7", { temperature: 0.7, topP: 0.8, reasoningEffort: "off" }),
+  );
+  assert.deepEqual(claudeOff.applied, {});
+  assert.ok(claudeOff.omitted.some(o => o.field === "temperature" && o.reason === "ADAPTIVE_THINKING_FIXED_SAMPLING"));
+  assert.ok(claudeOff.omitted.some(o => o.field === "reasoningEffort" && o.reason === "ADAPTIVE_THINKING_NO_OFF_SWITCH"));
+
+  // DeepSeek V4 Pro medium 重映射到 high 并省略采样
+  const ds = inspectSamplingCompatibility(
+    "openai-chat",
+    baseReq("deepseek-v4-pro", { temperature: 0.7, reasoningEffort: "medium" }),
+    "deepseek",
+  );
+  assert.equal(ds.applied.reasoning_effort, "high");
+  assert.ok(ds.adjusted.some(a => a.field === "reasoningEffort" && a.from === "medium" && a.to === "high"));
+  assert.ok(ds.omitted.some(o => o.field === "temperature"));
+
+  // GPT-5.2 off 在 Responses 放行采样、在 Chat 省略采样，报告均准确匹配
+  const gptResp = inspectSamplingCompatibility(
+    "openai-responses",
+    baseReq("gpt-5.2", { temperature: 0.7, topP: 0.8, reasoningEffort: "off" }),
+  );
+  assert.equal(gptResp.applied.temperature, 0.7);
+  assert.deepEqual(gptResp.applied.reasoning, { effort: "none" });
+  const gptChat = inspectSamplingCompatibility(
+    "openai-chat",
+    baseReq("gpt-5.2", { temperature: 0.7, reasoningEffort: "off" }),
+  );
+  assert.equal(gptChat.applied.temperature, undefined);
+  assert.ok(gptChat.omitted.some(o => o.field === "temperature"));
+
+  // Gemini 3.8 Flash 固定采样、Gemini 3 Pro medium -> LOW
+  const g38 = inspectSamplingCompatibility(
+    "google-gemini",
+    baseReq("gemini-3.8-flash", { temperature: 0.7, reasoningEffort: "low" }),
+  );
+  assert.deepEqual(g38.applied, { thinkingConfig: { thinkingLevel: "LOW" } });
+  assert.ok(g38.omitted.some(o => o.field === "temperature" && o.reason === "GEMINI_FIXED_SAMPLING_MODEL"));
+  const g3p = inspectSamplingCompatibility(
+    "google-gemini",
+    baseReq("gemini-3-pro", { reasoningEffort: "medium" }),
+  );
+  assert.ok(g3p.adjusted.some(a => a.field === "reasoningEffort" && a.to === "LOW"));
 });

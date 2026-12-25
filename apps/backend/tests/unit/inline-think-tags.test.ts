@@ -75,3 +75,46 @@ test("continuity_disabled_thinking_still_strips_record", () => {
   const result = parseInlineThinkTags(literal + open + "🐾" + close + "答", { ...options, enabled: false, maxContinuityLength: 1 });
   assert.equal(result.text, literal + "答");
 });
+
+test("think_overlong_and_nested_never_leak_across_chunks", () => {
+  // P0-1：超长思考块在跨分片超过上限后绝不复位泄漏草稿，闭合后正常放行可见回答。
+  const overlong = new InlineThinkTagParser({ enabled: true, maxBlockLength: 64 });
+  assert.equal(overlong.push("<think>" + "草".repeat(120)).text, "");
+  assert.equal(overlong.push("草稿余段</think>可见回答").text, "可见回答");
+  assert.equal(overlong.flush().text, "");
+  assert.equal(overlong.truncatedCount, 1);
+
+  // 未闭合超长思考块到流结束也不外泄任何字符。
+  const unclosed = new InlineThinkTagParser({ enabled: true, maxBlockLength: 64 });
+  assert.equal(unclosed.push("<think>" + "秘".repeat(120)).text, "");
+  assert.equal(unclosed.push("后续秘密").text, "");
+  assert.equal(unclosed.flush().text, "");
+
+  // 嵌套思考标签在任意切分点下均不外泄外层草稿余段。
+  const nested = "<think>外<think>内</think>外余</think>答";
+  assert.equal(parseInlineThinkTags(nested).text, "答");
+  for (let i = 0; i <= nested.length; i++) {
+    const parser = new InlineThinkTagParser();
+    const out = parser.push(nested.slice(0, i)).text + parser.push(nested.slice(i)).text + parser.flush().text;
+    assert.equal(out, "答", "split@" + i);
+  }
+
+  // Gate 1 (P0-01)：<thought>/<thinking> 任意切分与超长属性（含 >2048 字符）及嵌套长属性标签零泄漏
+  for (const sample of [
+    "<thought>私有草稿</thought>正文",
+    "<thinking>私有草稿</thinking>正文",
+    `<think attr="${"a".repeat(300)}">隐藏草稿</think>正文`,
+    `<think attr="${"x".repeat(2050)}">SECRET</think>正文`,
+    `<thought attr="${"x".repeat(2050)}">SECRET</thought>正文`,
+    `<thinking attr="${"x".repeat(2050)}">SECRET</thinking>正文`,
+    `<think attr="${"x".repeat(2050)}">外<think attr="${"y".repeat(2050)}">内</think>外余</think>正文`,
+  ]) {
+    assert.equal(parseInlineThinkTags(sample).text, "正文", sample.slice(0, 24));
+    for (const cut of [1, 2, 3, 4, 5, 10, 40, sample.indexOf(">"), Math.floor(sample.length / 2), sample.length - 4]) {
+      if (cut < 0 || cut > sample.length) continue;
+      const parser = new InlineThinkTagParser();
+      const out = parser.push(sample.slice(0, cut)).text + parser.push(sample.slice(cut)).text + parser.flush().text;
+      assert.equal(out, "正文", `sample@${cut}`);
+    }
+  }
+});

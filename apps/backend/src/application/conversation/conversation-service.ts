@@ -99,9 +99,11 @@ import {
   AutonomyReflectionCoordinator,
   type AutonomyReflectionOptions,
 } from "./autonomy-reflection.js";
-import { StaticTokenCountCache } from "./context-budget.js";
+import { estimateTextTokens, StaticTokenCountCache } from "./context-budget.js";
 import {
   adjustWindowContextAfterMutation,
+  getWindowContextState,
+  listStoryContinuationMessageIds,
   readCompactablePrefix,
   tryCommitWindowSummary,
   type CycleMessage,
@@ -1674,11 +1676,195 @@ export class ConversationService {
     });
   }
 
+  private formatWindowCompactionEntry(
+    msg: CycleMessage,
+    maxBodyChars?: number,
+  ): { line: string; truncated: boolean } {
+    const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
+    const speaker = msg.sender === "user" ? "用户" : "角色";
+    const channel = msg.autonomous ? "自主记录" : originName(messageOrigin(msg));
+    const trailer = msg.status === "interrupted" ? "[以上回复中断，未完成]" : null;
+    const rawBody = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
+    let body = rawBody;
+    let truncated = false;
+    // 单条极端超长消息超过单批安全上限时按句界保留首尾与中段关键表态/金额句，防止误丢否定或陷入零推进。
+    if (maxBodyChars !== undefined && maxBodyChars >= 120 && rawBody.length > maxBodyChars) {
+      truncated = true;
+      const marker = "\n[超长原话中段省略，如需核对请用 history_lookup 回查]\n";
+      const room = Math.max(60, maxBodyChars - marker.length);
+      const snapHead = (target: number): number => {
+        const hi = Math.min(rawBody.length, target + 24);
+        const lo = Math.max(24, target - 48);
+        const slice = rawBody.slice(lo, hi);
+        const boundary = [...slice.matchAll(/[。！？!?\n；;]/gu)].at(-1);
+        if (boundary?.index !== undefined) return lo + boundary.index + 1;
+        const clause = [...slice.matchAll(/[，,、]/gu)].at(-1);
+        if (clause?.index !== undefined) return lo + clause.index + 1;
+        return target;
+      };
+      const snapTail = (target: number): number => {
+        const lo = Math.max(0, target - 24);
+        const hi = Math.min(rawBody.length - 24, target + 48);
+        if (hi <= lo) return target;
+        const slice = rawBody.slice(lo, hi);
+        const boundary = /[。！？!?\n；;]/u.exec(slice);
+        if (boundary?.index !== undefined) return lo + boundary.index + 1;
+        const clause = /[，,、]/u.exec(slice);
+        if (clause?.index !== undefined) return lo + clause.index + 1;
+        return target;
+      };
+      const baseHeadLen = Math.floor(room * 0.48);
+      const baseTailLen = Math.floor(room * 0.36);
+      const headEnd = Math.min(Math.floor(rawBody.length * 0.6), snapHead(baseHeadLen));
+      const tailStart = Math.max(headEnd, snapTail(rawBody.length - baseTailLen));
+      const middle = rawBody.slice(headEnd, tailStart);
+      const keyMiddleBudget = Math.max(0, room - headEnd - (rawBody.length - tailStart) - marker.length);
+      const keyFactCue = /(?:不同意|没同意|没有同意|未同意|不答应|没答应|没有答应|未答应|拒绝|反对|取消|撤回|改口|不再|不要|金额|转账|付款|收款|退款|约定|说定|\d+\s*(?:元|块|万|千|百))/u;
+      const keySentences: string[] = [];
+      let keyChars = 0;
+      if (keyMiddleBudget >= 30 && middle.length > 0) {
+        for (const sent of middle.split(/(?<=[。！？!?\n；;])/u)) {
+          const trimmed = sent.trim();
+          if (!trimmed || !keyFactCue.test(trimmed)) continue;
+          let piece = trimmed;
+          if (piece.length > keyMiddleBudget) {
+            // 超长关键句保留句首与关键否定/金额所在的局部窗口，避免切掉句末表态或数字。
+            const hit = keyFactCue.exec(piece);
+            const focusCenter = hit ? hit.index + Math.floor(hit[0].length / 2) : Math.floor(piece.length / 2);
+            const windowStart = Math.max(0, Math.min(piece.length - keyMiddleBudget, focusCenter - Math.floor(keyMiddleBudget / 2)));
+            piece = piece.slice(windowStart, windowStart + keyMiddleBudget)
+              .replace(/^[\uDC00-\uDFFF]/u, "")
+              .replace(/[\uD800-\uDBFF]$/u, "");
+          }
+          if (keyChars + piece.length + (keySentences.length ? 1 : 0) > keyMiddleBudget) break;
+          keySentences.push(piece);
+          keyChars += piece.length + (keySentences.length > 1 ? 1 : 0);
+        }
+      }
+      const headPart = rawBody.slice(0, headEnd).replace(/[\uD800-\uDBFF]$/u, "");
+      const tailPart = rawBody.slice(tailStart).replace(/^[\uDC00-\uDFFF]/u, "");
+      body = keySentences.length
+        ? `${headPart}${marker}[中段关键原文摘录] ${keySentences.join(" ")}${marker}${tailPart}`
+        : `${headPart}${marker}${tailPart}`;
+    }
+    return {
+      line: `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`,
+      truncated,
+    };
+  }
+
+  private formatWindowCompactionLine(msg: CycleMessage, maxBodyChars?: number): string {
+    return this.formatWindowCompactionEntry(msg, maxBodyChars).line;
+  }
+
+  private formatWindowCompactionArchiveLine(msg: CycleMessage): string {
+    const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
+    const speaker = msg.sender === "user" ? "用户" : "角色";
+    const channel = msg.autonomous ? "自主记录" : originName(messageOrigin(msg));
+    return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: [超长原话留档未展开，核对具体表态/条件/数字请用 history_lookup 回查原件]`;
+  }
+
+  private singleMessageCharCap(maxTokens: number, maxChars: number): number {
+    // 单条消息最多占单批预算的 50%，保证即使粘贴超长文本也能完整进批推进。
+    return Math.max(240, Math.min(Math.floor(maxTokens * 0.5), Math.floor(maxChars * 0.5)));
+  }
+
+  private compactionTranscriptBudget(binding: ReturnType<ModelBindingResolver["resolveChat"]>): {
+    maxTokens: number;
+    maxChars: number;
+  } {
+    const effectiveOut = Math.min(2_048, binding.config.maxOutputTokens ?? 2_048);
+    const windowInput = binding.config.contextWindowTokens !== undefined
+      ? Math.max(0, binding.config.contextWindowTokens - effectiveOut)
+      : Infinity;
+    const tokenLimit = Math.min(binding.config.maxInputTokens ?? Infinity, windowInput);
+    const maxTokens = Number.isFinite(tokenLimit)
+      ? Math.max(512, Math.floor(tokenLimit * 0.65) - 600)
+      : 4_500;
+    const maxChars = binding.config.maxInputChars !== undefined
+      ? Math.max(1_000, Math.floor(binding.config.maxInputChars * 0.65) - 1_200)
+      : Infinity;
+    return { maxTokens, maxChars };
+  }
+
+  private sliceCompactionPlanToBudget(plan: ProposedWindowCompaction): ProposedWindowCompaction {
+    const binding =
+      this.bindings.resolveMemory(plan.roleId) ??
+      this.bindings.resolveChat(plan.roleId);
+    const { maxTokens, maxChars } = this.compactionTranscriptBudget(binding);
+    const msgCap = this.singleMessageCharCap(maxTokens, maxChars);
+    const lines = plan.evictedMessages.map(msg => this.formatWindowCompactionLine(msg, msgCap));
+    const totalChars = lines.reduce((sum, line, i) => sum + line.length + (i > 0 ? 1 : 0), 0);
+    const totalTokens = estimateTextTokens(
+      lines.join("\n"),
+      binding.config.protocol,
+      binding.modelName,
+      binding.config.provider,
+    );
+    if (totalTokens <= maxTokens && totalChars <= maxChars) return plan;
+
+    const { historyLeftSequence, continuationIds } = this.roleAccess.withStore(plan.roleId, storage => ({
+      historyLeftSequence: getWindowContextState(storage.business.db, plan.windowId)?.historyLeftSequence ?? 1,
+      continuationIds: listStoryContinuationMessageIds(storage.business.db, plan.windowId),
+    }));
+    const isTurnStart = (msg: CycleMessage) =>
+      msg.sender === "user" || continuationIds.has(msg.messageId);
+
+    let usedTokens = 0;
+    let usedChars = 0;
+    let bestCut = -1;
+    let earliestCommitCut = -1;
+    for (let i = 0; i < plan.evictedMessages.length; i++) {
+      const line = lines[i]!;
+      const lineTokens = estimateTextTokens(
+        line,
+        binding.config.protocol,
+        binding.modelName,
+        binding.config.provider,
+      ) + 1;
+      const lineChars = line.length + (i > 0 ? 1 : 0);
+      const nextMsg = plan.evictedMessages[i + 1];
+      const canCutAfter =
+        nextMsg !== undefined &&
+        nextMsg.sequence > historyLeftSequence &&
+        isTurnStart(nextMsg);
+
+      if (usedTokens + lineTokens <= maxTokens && usedChars + lineChars <= maxChars) {
+        usedTokens += lineTokens;
+        usedChars += lineChars;
+        if (canCutAfter) bestCut = i + 1;
+      } else {
+        if (bestCut > 0) break;
+        if (canCutAfter && earliestCommitCut < 0) {
+          earliestCommitCut = i + 1;
+          break;
+        }
+      }
+    }
+    const cut = bestCut > 0 ? bestCut : earliestCommitCut;
+    if (cut > 0 && cut < plan.evictedMessages.length) {
+      const batch = plan.evictedMessages.slice(0, cut);
+      const proposedLeftSequence = plan.evictedMessages[cut]!.sequence;
+      return {
+        ...plan,
+        evictedMessages: batch,
+        targetCoveredUntilSequence: batch.at(-1)!.sequence,
+        proposedLeftSequence,
+        // 分批冷启动推进时仅把周期起点推进到新左边界，后续轮次可继续平滑消化剩余积压。
+        latestCommittedSequence: proposedLeftSequence,
+      };
+    }
+    return plan;
+  }
+
   private async runWindowCompaction(
     plan: ProposedWindowCompaction,
     signal: AbortSignal,
   ): Promise<void> {
     if (this.state.closed || signal.aborted) return;
+    const effectivePlan = this.context.windowSummaryCompactor
+      ? plan
+      : this.sliceCompactionPlanToBudget(plan);
     const compactor: WindowSummaryCompactor =
       this.context.windowSummaryCompactor ??
       ((input) => this.defaultWindowSummaryCompactor(input));
@@ -1695,26 +1881,26 @@ export class ConversationService {
     });
     const result = await Promise.race([
       compactor({
-        roleId: plan.roleId,
-        windowId: plan.windowId,
-        previousSummary: plan.previousSummaryText,
-        previousCoveredUntilSequence: plan.previousCoveredUntilSequence,
-        evictedMessages: plan.evictedMessages,
-        targetCoveredUntilSequence: plan.targetCoveredUntilSequence,
+        roleId: effectivePlan.roleId,
+        windowId: effectivePlan.windowId,
+        previousSummary: effectivePlan.previousSummaryText,
+        previousCoveredUntilSequence: effectivePlan.previousCoveredUntilSequence,
+        evictedMessages: effectivePlan.evictedMessages,
+        targetCoveredUntilSequence: effectivePlan.targetCoveredUntilSequence,
         signal,
       }),
       aborted,
     ]);
     if (this.state.closed || signal.aborted) return;
-    this.roleAccess.withStore(plan.roleId, (storage) => {
+    this.roleAccess.withStore(effectivePlan.roleId, (storage) => {
       tryCommitWindowSummary(storage.business.db, {
-        windowId: plan.windowId,
-        roleId: plan.roleId,
-        expectedSummaryVersion: plan.previousSummaryVersion,
+        windowId: effectivePlan.windowId,
+        roleId: effectivePlan.roleId,
+        expectedSummaryVersion: effectivePlan.previousSummaryVersion,
         summaryText: result.summaryText,
         coveredUntilSequence: result.coveredUntilSequence,
-        proposedLeftSequence: plan.proposedLeftSequence,
-        latestCommittedSequence: plan.latestCommittedSequence,
+        proposedLeftSequence: effectivePlan.proposedLeftSequence,
+        latestCommittedSequence: effectivePlan.latestCommittedSequence,
         now: this.now().toISOString(),
       });
     });
@@ -1729,34 +1915,118 @@ export class ConversationService {
     if (this.context.isResourceUnderMaintenance?.(binding.resourceId) === true) {
       throw new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE");
     }
-    const format = (msg: CycleMessage) => {
-      const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
-      const speaker = msg.sender === "user" ? "用户" : "角色";
-      const channel = msg.autonomous ? "自主记录" : originName(messageOrigin(msg));
-      const trailer = msg.status === "interrupted" ? "[以上回复中断，未完成]" : null;
-      const body = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
-      return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`;
-    };
-    const transcript = input.evictedMessages.map(format).join("\n");
+    const { maxTokens, maxChars } = this.compactionTranscriptBudget(binding);
+    const msgCap = this.singleMessageCharCap(maxTokens, maxChars);
+    const format = (msg: CycleMessage) => this.formatWindowCompactionLine(msg, msgCap);
+    const countTokens = (text: string) =>
+      estimateTextTokens(text, binding.config.protocol, binding.modelName, binding.config.provider);
+
+    // 若单批仍超限（如兼容旧行补齐超长未覆盖前缀），按完整交互边界分批滚动压缩，绝不直接截尾。
+    const allLines = input.evictedMessages.map(format);
+    const totalTokens = countTokens(allLines.join("\n"));
+    const totalChars = allLines.reduce((sum, l, i) => sum + l.length + (i > 0 ? 1 : 0), 0);
+    if (input.evictedMessages.length > 1 && (totalTokens > maxTokens || totalChars > maxChars)) {
+      const continuationIds = this.roleAccess.withStore(input.roleId, storage =>
+        listStoryContinuationMessageIds(storage.business.db, input.windowId),
+      );
+      const isTurnStart = (msg: CycleMessage) =>
+        msg.sender === "user" || continuationIds.has(msg.messageId);
+      let cursor = 0;
+      let rollingSummary = input.previousSummary;
+      let rollingCovered = input.previousCoveredUntilSequence;
+      const maxInternalRolls = 6;
+      for (let roll = 0; roll < maxInternalRolls && cursor < input.evictedMessages.length; roll++) {
+        let usedT = 0;
+        let usedC = 0;
+        let end = cursor;
+        let lastTurnBoundary = cursor;
+        for (let i = cursor; i < input.evictedMessages.length; i++) {
+          const lt = countTokens(allLines[i]!) + 1;
+          const lc = allLines[i]!.length + (i > cursor ? 1 : 0);
+          if (i > cursor && (usedT + lt > maxTokens || usedC + lc > maxChars)) break;
+          usedT += lt;
+          usedC += lc;
+          end = i + 1;
+          const nextMsg = input.evictedMessages[end];
+          if (!nextMsg || isTurnStart(nextMsg)) lastTurnBoundary = end;
+        }
+        const chunkEnd = lastTurnBoundary > cursor ? lastTurnBoundary : end;
+        if (chunkEnd <= cursor) break;
+        const chunk = input.evictedMessages.slice(cursor, chunkEnd);
+        const stepResult = await this.compactSingleWindowBatch(binding, {
+          ...input,
+          previousSummary: rollingSummary,
+          previousCoveredUntilSequence: rollingCovered,
+          evictedMessages: chunk,
+          targetCoveredUntilSequence: chunk.at(-1)!.sequence,
+        }, maxTokens, maxChars);
+        rollingSummary = stepResult.summaryText;
+        rollingCovered = stepResult.coveredUntilSequence;
+        cursor = chunkEnd;
+      }
+      if (cursor >= input.evictedMessages.length) {
+        return { summaryText: rollingSummary, coveredUntilSequence: rollingCovered };
+      }
+      throw new Error("WINDOW_COMPACTION_BATCH_LIMIT");
+    }
+
+    return this.compactSingleWindowBatch(binding, input, maxTokens, maxChars);
+  }
+
+  private async compactSingleWindowBatch(
+    binding: ReturnType<ModelBindingResolver["resolveChat"]>,
+    input: Parameters<WindowSummaryCompactor>[0],
+    maxTokens: number,
+    maxChars: number,
+  ): Promise<{ summaryText: string; coveredUntilSequence: number }> {
+    const msgCap = this.singleMessageCharCap(maxTokens, maxChars);
+    const formatEntry = (msg: CycleMessage) => this.formatWindowCompactionEntry(msg, msgCap);
+    const countTokens = (text: string) =>
+      estimateTextTokens(text, binding.config.protocol, binding.modelName, binding.config.provider);
+    const evictedEntries = input.evictedMessages.map(formatEntry);
+    const transcript = evictedEntries.map(e => e.line).join("\n");
+    const transcriptTokens = countTokens(transcript);
     // 优先用完整原件替代旧摘要。长窗口只带得下部分原件时，保留旧摘要，附上能放下的最近完整问答。
-    const { maxInputTokens, contextWindowTokens } = binding.config;
-    const budget = Math.min(6000, Math.floor((maxInputTokens ?? contextWindowTokens ?? 8192) / 3));
-    const prior = input.previousSummary && transcript.length < budget ? this.roleAccess.withStore(input.roleId, storage =>
-      readCompactablePrefix(storage.business.db, input)) : [];
-    const lines: string[] = [];
-    let remaining = budget - transcript.length;
+    const prefixTokenBudget = Math.min(3_500, maxTokens);
+    const prefixCharBudget = Math.min(6_000, maxChars);
+    const { prior, continuationIds } = input.previousSummary &&
+      transcriptTokens < prefixTokenBudget &&
+      transcript.length < prefixCharBudget
+      ? this.roleAccess.withStore(input.roleId, storage => ({
+          prior: readCompactablePrefix(storage.business.db, input),
+          continuationIds: listStoryContinuationMessageIds(storage.business.db, input.windowId),
+        }))
+      : { prior: [], continuationIds: new Set<string>() };
+    const priorEntries: Array<{ msg: CycleMessage; line: string; truncated: boolean }> = [];
+    let remainingTokens = prefixTokenBudget - transcriptTokens;
+    let remainingChars = prefixCharBudget - transcript.length;
     for (let i = prior.length - 1; i >= 0; i--) {
-      const line = format(prior[i]!);
-      remaining -= line.length + 1;
-      if (remaining < 0) break;
-      lines.unshift(line);
+      const entry = formatEntry(prior[i]!);
+      const lineTokens = countTokens(entry.line) + 1;
+      remainingTokens -= lineTokens;
+      remainingChars -= entry.line.length + 1;
+      if (remainingTokens < 0 || remainingChars < 0) break;
+      priorEntries.unshift({ msg: prior[i]!, ...entry });
     }
-    const rebuild = prior[0]?.sequence === 1 && lines.length === prior.length;
+    const anyTruncated =
+      evictedEntries.some(e => e.truncated) || priorEntries.some(e => e.truncated);
+    // 任意消息正文被截断时严禁重建覆盖旧摘要，防止丢失早先完整事实。
+    const rebuild = !anyTruncated && prior[0]?.sequence === 1 && priorEntries.length === prior.length;
     if (!rebuild) {
-      while (lines.length && prior[prior.length - lines.length]?.sender !== "user") lines.shift();
+      while (priorEntries.length) {
+        const head = priorEntries[0]!.msg;
+        if (head.sender === "user" || continuationIds.has(head.messageId)) break;
+        priorEntries.shift();
+      }
     }
+    const lines = priorEntries.map(e => e.line);
     const material = [...lines, transcript].join("\n");
     const previous = rebuild ? "" : input.previousSummary.trim();
+    // 事实核验始终基于未裁剪的完整原件，防止中段否定或金额被省略后放行错误摘要或误杀正确数字。
+    const fullMaterial = [
+      ...priorEntries.map(e => this.formatWindowCompactionLine(e.msg)),
+      ...input.evictedMessages.map(msg => this.formatWindowCompactionLine(msg)),
+    ].join("\n");
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请将对话压缩成 800 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
       "按序号理清谁说了什么、做了什么。发送时间只用于核对先后，剧情时间以原文为准。保留各条原话的渠道，区分亲历和转述。",
@@ -1775,6 +2045,24 @@ export class ConversationService {
     const ceiling = binding.config.maxOutputTokens ?? Infinity;
     const firstLimit = Math.min(2_048, ceiling);
     const truncated = new Error("WINDOW_COMPACTION_TRUNCATED");
+    const buildArchiveFallback = (): string => {
+      const archiveLines = input.evictedMessages.map((msg, idx) =>
+        evictedEntries[idx]!.truncated
+          ? this.formatWindowCompactionArchiveLine(msg)
+          : this.formatWindowCompactionLine(msg),
+      );
+      const candidate = previous
+        ? `${previous}\n${archiveLines.join("\n")}`
+        : archiveLines.join("\n");
+      if (candidate.length <= Math.min(1200, prefixCharBudget) &&
+          summarySupported(candidate, () => previous + "\n" + fullMaterial)) {
+        return candidate;
+      }
+      const compactArchive = input.evictedMessages
+        .map(msg => this.formatWindowCompactionArchiveLine(msg))
+        .join("\n");
+      return previous ? `${previous}\n${compactArchive}` : compactArchive;
+    };
     const attempt = (maxOutputTokens: number) => withModelClaim(
       this.claimModelCall(input.roleId, binding.resourceId),
       () => new Error("WINDOW_COMPACTION_RESOURCE_MAINTENANCE"),
@@ -1797,11 +2085,15 @@ export class ConversationService {
               ? truncated : new Error("WINDOW_COMPACTION_INCOMPLETE"),
             onUsage: value => { usage = value; },
           });
-          // 小段可原样保留来源和顺序。不能完整放下就不推进覆盖线，等下次压缩，绝不截断否定或条件。
-          if (!summarySupported(summaryText, () => previous + "\n" + material)) {
-            const exact = previous ? previous + "\n" + transcript : material;
-            if (exact.length > Math.min(1200, budget)) throw new Error("WINDOW_COMPACTION_UNSUPPORTED");
-            summaryText = exact;
+          // 事实核验基于完整原件；小段未裁剪原件可原样保留。若单条超长消息经裁剪后仍无法安全生成摘要，使用确定性的可回查留档占位推进，避免永久零推进。
+          if (!summarySupported(summaryText, () => previous + "\n" + fullMaterial)) {
+            if (!anyTruncated) {
+              const exact = previous ? previous + "\n" + transcript : material;
+              if (exact.length > Math.min(1200, prefixCharBudget)) throw new Error("WINDOW_COMPACTION_UNSUPPORTED");
+              summaryText = exact;
+            } else {
+              summaryText = buildArchiveFallback();
+            }
           }
           succeeded = true;
           return { summaryText, coveredUntilSequence: input.targetCoveredUntilSequence };
@@ -1823,9 +2115,16 @@ export class ConversationService {
           this.context.activity?.canStart(input.roleId) === false ||
           this.context.isResourceUnderMaintenance?.(binding.resourceId)) throw error;
       // 仅在上下文有余量时增加恢复请求的输出额度。按字节保守预留输入和消息封装。
-      // 独立领取和结算，再失败时由下次正常调度接续上一版覆盖线。
-      const room = (contextWindowTokens ?? Infinity) - Buffer.byteLength(content) - 256;
-      return attempt(Math.max(firstLimit, Math.min(3_072, ceiling, room)));
+      // 独立领取和结算，再失败时若含超长裁剪原话则走确定性留档兜底推进，避免永久卡死。
+      const room = (binding.config.contextWindowTokens ?? Infinity) - Buffer.byteLength(content) - 256;
+      try {
+        return await attempt(Math.max(firstLimit, Math.min(3_072, ceiling, room)));
+      } catch (retryError) {
+        if (retryError === truncated && anyTruncated) {
+          return { summaryText: buildArchiveFallback(), coveredUntilSequence: input.targetCoveredUntilSequence };
+        }
+        throw retryError;
+      }
     }
   }
 

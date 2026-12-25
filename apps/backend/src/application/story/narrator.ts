@@ -50,7 +50,34 @@ function trimFrames(frames: StoryFrame[], anchor: Anchor): StoryFrame[] {
   return [...frames.slice(0, anchor.frame), { ...target, text: target.text.slice(0, anchor.offset) }];
 }
 function excerpt(frames: StoryFrame[]) {
-  return frames.slice(-3).map(f => f.text).join(" ").slice(-280);
+  const limit = 280;
+  const tail = frames.slice(-3).map(f => f.text.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const text = tail[i]!;
+    const sep = kept.length ? 1 : 0;
+    if (used + text.length + sep <= limit) {
+      kept.unshift(text);
+      used += text.length + sep;
+      continue;
+    }
+    if (!kept.length) {
+      // 单条分镜超限时按完整句保留；单句超限时保句首防截掉否定词。
+      const sentences = text.split(/(?<=[。！？!?\n])/u).filter(Boolean);
+      const picked: string[] = [];
+      let rem = limit;
+      for (let j = sentences.length - 1; j >= 0; j--) {
+        if (sentences[j]!.length <= rem) {
+          picked.unshift(sentences[j]!);
+          rem -= sentences[j]!.length;
+        } else break;
+      }
+      kept.unshift(picked.length ? picked.join("") : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, "") + "…");
+    }
+    break;
+  }
+  return kept.join(" ") || "本段中断见原文";
 }
 
 /** 在旧版上做可丢弃的预演。只有新稿完整且版本仍匹配时，才会改动旧轮。 */
@@ -195,8 +222,9 @@ export class StoryNarrator {
       const volume = currentVolume(manuscript.head).number;
       const recent = store.turns(volume, 16);
       const headers = store.headers().filter(h => h.volume === volume);
-      const data = jsonObject(await this.models.text({ owner: id, volume, purpose, model: writer(manuscript.head.options),
-        signal: op.controller.signal, ...aidPrompt(manuscript, recent, headers, purpose) }));
+      const assistModel = writer(manuscript.head.options);
+      const data = jsonObject(await this.models.text({ owner: id, volume, purpose, model: assistModel,
+        signal: op.controller.signal, ...aidPrompt(manuscript, recent, headers, purpose, "", undefined, this.models.inputBudgetFor(assistModel, purpose)) }));
       const valid = (purpose === "ideas" ? ideaFormat : volumeFormat).safeParse(data);
       if (!valid.success) throw new AppError(502, "STORY_FORMAT", "辅助内容不完整，请重试。");
       if (manuscript.continuity.timeline) {
@@ -248,7 +276,8 @@ export class StoryNarrator {
         if (options.director) {
           try {
             direction = await this.models.text({ ...task, purpose: "director", model: options.director,
-              ...aidPrompt(source.book, source.recent, headers, "director", source.action) });
+              ...aidPrompt(source.book, source.recent, headers, "director", source.action, source.prepared?.directorGuide,
+                this.models.inputBudgetFor(options.director, "director")) });
             if (!direction.trim()) throw new AppError(502, "STORY_FORMAT", "未收到导演意见。");
           } catch (error) {
             const code = storyFailure(error).code;
@@ -261,8 +290,17 @@ export class StoryNarrator {
         const recall = seeksPastInput(source.action);
         const earlier = recall && headers.some(h => h.sequence < before)
           ? store.priorInputs(volume, before) : [];
-        const prompt = turnPrompt(source.book, source.recent, headers, source.action, direction, source.prepared?.guide, earlier,
-          recall ? id => store.turn(id) : undefined);
+        const writeBudget = this.models.inputBudgetFor(model, "write");
+        const buildWritePrompt = (reserveTokens = 0, reserveChars = 0) => turnPrompt(
+          source.book, source.recent, headers, source.action, direction, source.prepared?.guide, earlier,
+          recall ? id => store.turn(id) : undefined,
+          writeBudget === undefined ? undefined : {
+            ...writeBudget,
+            ...(writeBudget.maxInputTokens === undefined ? {} : { maxInputTokens: Math.max(512, writeBudget.maxInputTokens - reserveTokens) }),
+            ...(writeBudget.maxInputChars === undefined ? {} : { maxInputChars: Math.max(1024, writeBudget.maxInputChars - reserveChars) }),
+          },
+        );
+        const prompt = buildWritePrompt();
         const held: StoryFrame[] = [];
         const render = async (correction = "", issues?: string[]) => {
           held.length = 0;
@@ -272,8 +310,15 @@ export class StoryNarrator {
             if (source.prepared) held.push(frame);
             else publish(frame);
           });
-          const user = issues ? JSON.stringify({ ...JSON.parse(prompt.user), 初稿需避免的问题: issues }) : prompt.user;
-          await this.models.text({ ...task, model, purpose: "write", user, system: prompt.system + correction, onText: chunk => decoder.push(chunk) });
+          // 重写追加纠错指令或校对意见时预留对应预算，避免在已选预算边界上二次超限。
+          const extraText = correction + (issues ? JSON.stringify({ 初稿需避免的问题: issues }) : "");
+          const extraReserveTokens = extraText ? Math.ceil(extraText.length * 1.2) + 64 : 0;
+          const extraReserveChars = extraText ? extraText.length + 128 : 0;
+          const activePrompt = extraText && writeBudget !== undefined
+            ? buildWritePrompt(extraReserveTokens, extraReserveChars)
+            : prompt;
+          const user = issues ? JSON.stringify({ ...activePrompt.payload, 初稿需避免的问题: issues }) : activePrompt.user;
+          await this.models.text({ ...task, model, purpose: "write", user, system: activePrompt.system + correction, onText: chunk => decoder.push(chunk) });
           const patch = decoder.finish();
           if (source.prepared) checkVisible(source.prepared, held, patch);
           return patch;
@@ -291,7 +336,7 @@ export class StoryNarrator {
         if (source.prepared) {
           if (options.checkNovelFacts) {
             emit({ type: "notice", message: "正在核对本轮事实与人物见闻。" });
-            const issues = await checkNovelFacts(prompt.user, held, patch,
+            const issues = await checkNovelFacts(prompt.payload, held, patch,
               prompt => this.models.text({ ...task, model, purpose: "fact-check", ...prompt }), source.prepared.currentReport);
             if (issues.length) {
               if (retried) throw new AppError(409, "STORY_CHECK_FAILED", "重写后仍有事实冲突，已保留原进度。");
@@ -309,7 +354,12 @@ export class StoryNarrator {
           }
           if (result.stop) patch.invite = true;
           controller.signal.throwIfAborted();
-          for (const line of held) publish(line);
+          const finalFrames = [...frames, ...held];
+          if (finalFrames.length <= Number(!!source.action)) throw new AppError(502, "STORY_EMPTY", "没有新的剧情，已保留原文。");
+          // 原作模式先完成状态与版本提交，再对外发布分镜，避免提交失败时已向读者泄露未落库段落。
+          const publication = this.commit(store, request, source, finalFrames, patch);
+          for (const line of held) emit({ type: "frame", frame: line, turnId: requestId });
+          return publication;
         }
         if (frames.length <= Number(!!source.action)) throw new AppError(502, "STORY_EMPTY", "没有新的剧情，已保留原文。");
         controller.signal.throwIfAborted();

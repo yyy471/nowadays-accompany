@@ -746,3 +746,75 @@ test("持物先验各自引文再判冲突，候选乱序、虚假交出和问�
   assert.deepEqual(parse(conflict, second, actual), ambiguous);
   assert.deepEqual(parse(conflict, actual, second), ambiguous);
 });
+
+
+test("排雷回归：跨消息转述/假设/排练阻断约定写入、取消约定不误删仅共享星期词的旧约，且衣着/外貌/陈设具备局部语义守卫", () => {
+  const quote = "今后借书先问我。";
+  for (const prefix of [
+    "这只是排练，下面是台词，不算答应。",
+    "这是她让我转述的原话。",
+    "如果我这么说呢？",
+  ]) {
+    const blocked = input("“好。”", [prefix, quote]);
+    const res = parseSceneExtraction(blocked, JSON.stringify({
+      agreement: { source: "U2", quote, reply: "好。" },
+    }));
+    assert.equal(res.patch, null, prefix);
+  }
+
+  // P1-04：旧约定是周五借书，取消周五跑步不能误删借书约定
+  const cancelOther = input("“好。”", ["取消周五跑步的约定。"]);
+  cancelOther.scene.relationshipAndTone.relationshipDynamics =
+    "双方说定（用户提议「以后周五借书先登记。」，角色应允「好。」）";
+  const cancelRes = parseSceneExtraction(cancelOther, JSON.stringify({
+    agreement: { source: "U1", quote: "取消周五跑步的约定。", reply: "好。" },
+  }));
+  assert.equal(cancelRes.patch, null);
+
+  // P2-04：拿着/发票/在门口捡起等局部动作不得冒充衣着、外貌或固定陈设
+  const scene = normalizeWindowSceneState({
+    characterProfiles: [{ name: "阿南", status: "present" }],
+  });
+  const semantic = { ...input("*阿南拿着红伞，拿起发票，又在门口捡起红伞。她点了一下头。*"), scene };
+  assert.equal(parse(semantic, { field: "clothing", name: "阿南", value: "红伞", quote: "阿南拿着红伞", source: "R1" }).patch, null);
+  assert.equal(parse(semantic, { field: "appearance", name: "阿南", value: "发票", quote: "阿南拿起发票", source: "R1" }).patch, null);
+  assert.equal(parse(semantic, { field: "fixedAppearance", value: "捡起红伞", quote: "阿南在门口捡起红伞", source: "R1" }).patch, null);
+  assert.equal(parse(semantic, { field: "fixedAppearance", value: "点了一下头", quote: "她点了一下头", source: "R1" }).patch, null);
+
+  // P1-12：辅助场记支持持续动作 actionOngoing，一次性/结束动作与后期抽手均不得标为持续
+  const ongoingTurn = input("*她一直替你撑着黑伞，站在屋檐下。*");
+  const ongoingRes = parse(ongoingTurn, {
+    field: "action", value: "替你撑着黑伞", quote: "她一直替你撑着黑伞", source: "R1", ongoing: true,
+  });
+  assert.equal(ongoingRes.patch?.upsertPresent?.[0]?.action, "替你撑着黑伞");
+  assert.equal(ongoingRes.patch?.upsertPresent?.[0]?.actionOngoing, true);
+
+  const instantRes = parse(input("*她点了一下头。*"), {
+    field: "action", value: "点了一下头", quote: "她点了一下头", source: "R1", ongoing: true,
+  });
+  assert.equal(instantRes.patch?.upsertPresent?.[0]?.actionOngoing, false);
+
+  const withdrawnTurn = input("*她按住你的手腕，片刻后又轻轻松开了手。*");
+  const withdrawnRes = parse(withdrawnTurn, {
+    field: "action", value: "按住你的手腕", quote: "她按住你的手腕", source: "R1", ongoing: true,
+  });
+  assert.equal(withdrawnRes.patch?.upsertPresent?.[0]?.actionOngoing, false);
+
+  // Gate 7 (P1-05)：短瞬时动作与后文收伞/松手/抽手均稳定降级为 actionOngoing: false（多次重复调用无状态污染），否定结束（没有松手）保持 true
+  for (const [text, value, quote] of [
+    ["*她点头。*", "点头", "她点头"],
+    ["*她抽出了手。*", "抽出了手", "她抽出了手"],
+    ["*她握住你的手，随即松手。*", "握住你的手", "她握住你的手"],
+    ["*她握住你的手，随即抽出手。*", "握住你的手", "她握住你的手"],
+    ["*她替你撑着黑伞，随后收起了伞。*", "替你撑着黑伞", "她替你撑着黑伞"],
+  ] as const) {
+    for (let repeat = 0; repeat < 3; repeat++) {
+      const res = parse(input(text), { field: "action", value, quote, source: "R1", ongoing: true });
+      assert.equal(res.patch?.upsertPresent?.[0]?.actionOngoing, false, `${text}#${repeat}`);
+    }
+  }
+  const keptHolding = parse(input("*她握住你的手，没有松手。*"), {
+    field: "action", value: "握住你的手", quote: "她握住你的手", source: "R1", ongoing: true,
+  });
+  assert.equal(keptHolding.patch?.upsertPresent?.[0]?.actionOngoing, true);
+});

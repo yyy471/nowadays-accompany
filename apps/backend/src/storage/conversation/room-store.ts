@@ -297,7 +297,13 @@ export class RoomStore {
       ORDER BY seq DESC LIMIT ?`).all(before, ROOM_INTERACTION_WINDOW) as Row[];
     return rows.reverse().map(parseTurn);
   }
-  actorHistory(roleId: string, before: number, summarizedThrough = 0, minimumWitnessed = 12) {
+  actorHistory(
+    roleId: string,
+    before: number,
+    summarizedThrough = 0,
+    minimumWitnessed = 12,
+    requiredWitnesses?: readonly string[],
+  ) {
     // 摘要需要完整的未总结区间。复核另取最近若干条亲历，离场期间的发言不占名额。
     const query = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<?
       AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
@@ -306,7 +312,28 @@ export class RoomStore {
     const rows = query.all(summarizedThrough, before, roleId, -1) as Row[];
     if (rows.length < minimumWitnessed && summarizedThrough > 0)
       rows.push(...query.all(0, Math.min(before, summarizedThrough + 1), roleId, minimumWitnessed - rows.length) as Row[]);
-    return rows.reverse().map(parseTurn);
+    const turns = rows.reverse().map(parseTurn);
+    // 摘要因成员重入场按见证范围不可见时，直接按当前全体见证人在存储层补读共同历史，防止私密对话在进入投影前挤掉早期共同记忆。
+    const witnesses = requiredWitnesses?.length ? [...new Set(requiredWitnesses)] : [];
+    if (witnesses.length > 0 && minimumWitnessed > 0) {
+      const sharedExists = witnesses
+        .map(() => "EXISTS (SELECT 1 FROM json_each(data,'$.witnesses') WHERE value=?)")
+        .join(" AND ");
+      const sharedRows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<?
+        AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+        AND ${sharedExists}
+        ORDER BY seq DESC LIMIT ?`).all(before, ...witnesses, minimumWitnessed) as Row[];
+      if (sharedRows.length > 0) {
+        const bySeq = new Map<number, RoomTurn>();
+        for (const turn of turns) bySeq.set(turn.seq, turn);
+        for (const row of sharedRows) {
+          const turn = parseTurn(row);
+          if (!bySeq.has(turn.seq)) bySeq.set(turn.seq, turn);
+        }
+        return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+      }
+    }
+    return turns;
   }
   find(turnId: string) {
     const row = this.db.prepare("SELECT data FROM group_turns WHERE turnId=?").get(turnId) as Row | undefined;

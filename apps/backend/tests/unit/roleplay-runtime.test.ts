@@ -495,3 +495,40 @@ test("现场的明确对白范围由卡片、节奏和近端提醒共用，普�
     assert.match(unstructured.sessionStable!, /允许旁白时/);
   }
 });
+
+
+test("排雷回归：角色上一轮措辞不单独激活新手法，简洁与默认群聊不泄露手法例句，且文风池保留声线语速同时滤净混写格式指令", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const style = [
+    "说话习惯：语气温柔，回答总是慢半拍。每轮五段，动作和台词1:1，句尾押韵。",
+    "声线沙哑低沉。",
+    "Voice: 语速很慢。排版三段，1:1。",
+  ].join("\n");
+  const dialoguePreset = {
+    ...resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig()),
+    writing: { card: builtinWritingStyles[0]!, extra: "" },
+  };
+  const greet = runtime.create({
+    ...input(structured(true, style), "早安。"),
+    dialoguePreset,
+    recentReplies: ["“没必要。”"],
+  });
+  assert.match(greet.stablePrefix!, /语气温柔.*回答总是慢半拍/u);
+  assert.match(greet.stablePrefix!, /声线沙哑低沉/u);
+  assert.match(greet.stablePrefix!, /语速很慢/u);
+  assert.doesNotMatch(greet.stablePrefix!, /五段|排版三段|1:1|押韵/u);
+  assert.doesNotMatch(greet.requiredFooter!, /各有打算时/u);
+
+  const concise = runtime.create({
+    ...input(structured(true, style), "我不同意。"),
+    dialoguePreset: { ...dialoguePreset, replyPacing: "concise" },
+  });
+  assert.doesNotMatch(concise.requiredFooter!, /店可以晚两天开张/u);
+  const group = runtime.create({
+    ...input(structured(true, style), "我不同意。"),
+    dialoguePreset,
+    groupChat: true,
+    room: { cast: ["本人在场"], replyHint: "" },
+  });
+  assert.doesNotMatch(group.requiredFooter!, /店可以晚两天开张/u);
+});

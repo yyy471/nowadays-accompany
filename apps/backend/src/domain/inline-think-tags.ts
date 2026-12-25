@@ -37,13 +37,14 @@ export type InlineThinkParseResult = InlineThinkChunk;
 
 const DEFAULT_MAX_THINK_BLOCK_LENGTH = 65_536;
 const OPEN_THINK_PATTERN = /<(thinking|thought|think)(?:\s[^>\n]*)?>/iu;
+const THINK_OPEN_PREFIXES = ["<think", "<thinking", "<thought"] as const;
+const MAX_PENDING_OPEN_LITERAL = 2048;
 const OPEN_CONTINUITY_PATTERN = /<nd-continuity(?:>|\s(?:[^<>\n]{0,32}>|[^<>\n]{33}|[^<>\n]{0,32}[<\n]))/iu;
 const NESTED_OPEN = new RegExp("^" + OPEN_CONTINUITY_PATTERN.source, "iu");
 const CLOSE_CONTINUITY = /^<\/nd-continuity\s*>/iu;
 const CLOSE_PREFIX = "</nd-continuity";
 const PARTIAL_CLOSE = /^<\/nd-continuity\s*$/iu;
 const PARTIAL_RECORD = /^<nd-continuity\s[^<>\n]{0,32}$/iu;
-const TRAILING_OPEN_PREFIX = /^<(?:(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?|o(?:u(?:g(?:h(?:t)?)?)?)?)?)?)?)?(?:\s[^>\n]*)?)?$/iu;
 
 function closingTagPattern(tagName: string): RegExp {
   return new RegExp(`</${tagName}\\s*>`, "iu");
@@ -53,13 +54,43 @@ function partialRecordOpen(value: string): boolean {
   return (value.length <= 14 && "<nd-continuity".startsWith(value.toLowerCase())) || PARTIAL_RECORD.test(value);
 }
 
-function trailingPrefixLength(buffer: string, continuity: boolean): number {
+function isPartialThinkOpen(tail: string): boolean {
+  if (!tail.startsWith("<") || tail.includes("\n") || tail.includes(">")) {
+    return false;
+  }
+  const lower = tail.toLowerCase();
+  if (THINK_OPEN_PREFIXES.some(name => name.startsWith(lower))) return true;
+  return /^<(?:thinking|thought|think)(?:\s[^>\n]*)?$/iu.test(lower);
+}
+
+function matchPendingThinkOpenStart(tail: string): string | null {
+  if (!tail.startsWith("<") || tail.includes("\n") || tail.includes(">")) return null;
+  const m = /^<(thinking|thought|think)\s/iu.exec(tail);
+  return m ? m[1]!.toLowerCase() : null;
+}
+
+function trailingPrefixLength(buffer: string, continuity: boolean, thinking: boolean): number {
   const ltIndex = buffer.lastIndexOf("<");
   if (ltIndex < 0) return 0;
   const tail = buffer.slice(ltIndex);
   if (continuity && partialRecordOpen(tail)) return tail.length;
-  if (tail.length > 48) return 0;
-  return TRAILING_OPEN_PREFIX.test(tail) ? tail.length : 0;
+  if (thinking && isPartialThinkOpen(tail)) return tail.length;
+  return 0;
+}
+
+/** 块内丢弃时，若尾部存在可能被分片截断的同标签嵌套开标签或闭标签前缀，则完整保留该前缀。 */
+function innerKeepTailLength(buffer: string, tagName: string): number {
+  const minKeep = Math.min(buffer.length, 32);
+  const ltIndex = buffer.lastIndexOf("<");
+  if (ltIndex < 0) return minKeep;
+  const tail = buffer.slice(ltIndex);
+  if (tail.includes("\n") || tail.includes(">")) return minKeep;
+  const lower = tail.toLowerCase();
+  const openTag = `<${tagName}`;
+  const closeTag = `</${tagName}`;
+  const maybeOpen = openTag.startsWith(lower) || new RegExp(`^<${tagName}(?:\\s[^>\\n]*)?$`, "iu").test(lower);
+  const maybeClose = closeTag.startsWith(lower) || new RegExp(`^</${tagName}\\s*$`, "iu").test(lower);
+  return maybeOpen || maybeClose ? Math.max(minKeep, tail.length) : minKeep;
 }
 
 export class InlineThinkTagParser {
@@ -69,6 +100,13 @@ export class InlineThinkTagParser {
   private readonly maxBlockLength: number;
   private buffer = "";
   private activeTag: string | null = null;
+  private thinkDepth = 0;
+  private thinkOverflowed = false;
+  /** 超长属性的未闭合思考开标签状态（O(1) 内存吸收属性直到 `>` 或 `\n`，防止任意长度属性跨片泄漏）。 */
+  private pendingOpenTag: string | null = null;
+  private pendingOpenLiteral = "";
+  private pendingOpenOverflowed = false;
+  private pendingNestedOpen = false;
   private readonly maxContinuityLength: number;
   private readonly maxContinuityDepth: number;
   private continuityDepth = 0;
@@ -196,27 +234,159 @@ export class InlineThinkTagParser {
         this.trimLeadingNewline = true;
         continue;
       }
-      if (this.activeTag !== null) {
-        const closeMatch = closingTagPattern(this.activeTag).exec(this.buffer);
-        if (closeMatch !== null) {
-          this.buffer = this.buffer.slice(closeMatch.index + closeMatch[0].length);
-          this.activeTag = null;
+      if (this.pendingOpenTag !== null) {
+        const gt = this.buffer.indexOf(">");
+        const nl = this.buffer.indexOf("\n");
+        if (gt >= 0 && (nl < 0 || gt < nl)) {
+          this.activeTag = this.pendingOpenTag;
+          this.thinkDepth = 1;
+          this.thinkOverflowed = false;
           this.droppedBlockLength = 0;
-          strippedCount += 1;
-          this.strippedCount += 1;
-          this.trimLeadingNewline = true;
+          this.pendingOpenTag = null;
+          this.pendingOpenLiteral = "";
+          this.pendingOpenOverflowed = false;
+          this.buffer = this.buffer.slice(gt + 1);
           continue;
         }
-        if (final || this.droppedBlockLength + this.buffer.length > this.maxBlockLength) {
+        if (nl >= 0) {
+          // 遇到换行仍未闭合，说明并非合法单行思考开标签，恢复普通文本流。
+          if (!this.pendingOpenOverflowed) {
+            text += this.pendingOpenLiteral + this.buffer.slice(0, nl + 1);
+          } else {
+            text += this.buffer.slice(nl + 1, nl + 1);
+          }
+          this.pendingOpenTag = null;
+          this.pendingOpenLiteral = "";
+          this.pendingOpenOverflowed = false;
+          this.buffer = this.buffer.slice(nl + 1);
+          continue;
+        }
+        if (final) {
+          if (!this.pendingOpenOverflowed) {
+            text += this.pendingOpenLiteral + this.buffer;
+          }
+          this.pendingOpenTag = null;
+          this.pendingOpenLiteral = "";
+          this.pendingOpenOverflowed = false;
           this.buffer = "";
-          this.activeTag = null;
-          this.droppedBlockLength = 0;
-          truncatedCount += 1;
-          this.truncatedCount += 1;
           break;
         }
-        // 保留尾部可能被分片截断的闭标签前缀（如 "</think"），丢弃更早的无用推理文本以节省内存，同时累计总块长。
-        const keepTail = Math.min(this.buffer.length, 32);
+        if (!this.pendingOpenOverflowed) {
+          if (this.pendingOpenLiteral.length + this.buffer.length <= MAX_PENDING_OPEN_LITERAL) {
+            this.pendingOpenLiteral += this.buffer;
+          } else {
+            this.pendingOpenLiteral = "";
+            this.pendingOpenOverflowed = true;
+          }
+        }
+        this.buffer = "";
+        break;
+      }
+
+      if (this.activeTag !== null) {
+        if (this.pendingNestedOpen) {
+          const gt = this.buffer.indexOf(">");
+          const nl = this.buffer.indexOf("\n");
+          if (gt >= 0 && (nl < 0 || gt < nl)) {
+            this.droppedBlockLength += gt + 1;
+            this.buffer = this.buffer.slice(gt + 1);
+            this.thinkDepth += 1;
+            this.pendingNestedOpen = false;
+            if (!this.thinkOverflowed && this.droppedBlockLength > this.maxBlockLength) {
+              this.thinkOverflowed = true;
+              truncatedCount += 1;
+              this.truncatedCount += 1;
+            }
+            continue;
+          }
+          if (nl >= 0) {
+            this.droppedBlockLength += nl + 1;
+            this.buffer = this.buffer.slice(nl + 1);
+            this.pendingNestedOpen = false;
+            continue;
+          }
+          if (final) {
+            this.buffer = "";
+            this.pendingNestedOpen = false;
+            this.activeTag = null;
+            this.thinkDepth = 0;
+            if (!this.thinkOverflowed) {
+              truncatedCount += 1;
+              this.truncatedCount += 1;
+            }
+            this.thinkOverflowed = false;
+            this.droppedBlockLength = 0;
+            break;
+          }
+          this.droppedBlockLength += this.buffer.length;
+          this.buffer = "";
+          break;
+        }
+        const closePattern = closingTagPattern(this.activeTag);
+        const nestedOpenPattern = new RegExp(`<${this.activeTag}(?:\\s[^>\\n]*)?>`, "iu");
+        const closeMatch = closePattern.exec(this.buffer);
+        const openNested = nestedOpenPattern.exec(this.buffer);
+        if (openNested !== null && (closeMatch === null || openNested.index < closeMatch.index)) {
+          this.droppedBlockLength += openNested.index + openNested[0].length;
+          this.buffer = this.buffer.slice(openNested.index + openNested[0].length);
+          this.thinkDepth += 1;
+          if (!this.thinkOverflowed && this.droppedBlockLength > this.maxBlockLength) {
+            this.thinkOverflowed = true;
+            truncatedCount += 1;
+            this.truncatedCount += 1;
+          }
+          continue;
+        }
+        if (closeMatch !== null) {
+          this.droppedBlockLength += closeMatch.index + closeMatch[0].length;
+          this.buffer = this.buffer.slice(closeMatch.index + closeMatch[0].length);
+          this.thinkDepth = Math.max(0, this.thinkDepth - 1);
+          if (this.thinkDepth === 0) {
+            this.activeTag = null;
+            this.thinkOverflowed = false;
+            this.droppedBlockLength = 0;
+            strippedCount += 1;
+            this.strippedCount += 1;
+            this.trimLeadingNewline = true;
+          }
+          continue;
+        }
+        if (final) {
+          this.buffer = "";
+          this.activeTag = null;
+          this.thinkDepth = 0;
+          this.pendingNestedOpen = false;
+          if (!this.thinkOverflowed) {
+            truncatedCount += 1;
+            this.truncatedCount += 1;
+          }
+          this.thinkOverflowed = false;
+          this.droppedBlockLength = 0;
+          break;
+        }
+        const nestedPartialIndex = this.buffer.lastIndexOf("<");
+        if (nestedPartialIndex >= 0) {
+          const tail = this.buffer.slice(nestedPartialIndex);
+          if (
+            tail.length > MAX_PENDING_OPEN_LITERAL &&
+            !tail.includes("\n") &&
+            !tail.includes(">") &&
+            new RegExp(`^<${this.activeTag}\\s`, "iu").test(tail)
+          ) {
+            this.droppedBlockLength += this.buffer.length;
+            this.buffer = "";
+            this.pendingNestedOpen = true;
+            break;
+          }
+        }
+        if (!this.thinkOverflowed && this.droppedBlockLength + this.buffer.length > this.maxBlockLength) {
+          // 超长未闭合时绝不重置 activeTag，继续保持丢弃态直到遇到匹配闭标签或流结束，防止草稿泄漏。
+          this.thinkOverflowed = true;
+          truncatedCount += 1;
+          this.truncatedCount += 1;
+        }
+        // 保留尾部可能被分片截断的闭标签/嵌套开标签（含长属性）前缀，丢弃更早的无用推理文本以节省内存。
+        const keepTail = innerKeepTailLength(this.buffer, this.activeTag);
         if (this.buffer.length > keepTail) {
           this.droppedBlockLength += this.buffer.length - keepTail;
           this.buffer = this.buffer.slice(this.buffer.length - keepTail);
@@ -229,7 +399,7 @@ export class InlineThinkTagParser {
       const openMatch = record && (!think || record.index < think.index) ? record : think;
       if (openMatch === null) {
         if (final) {
-          const hold = this.continuity ? trailingPrefixLength(this.buffer, true) : 0;
+          const hold = this.continuity ? trailingPrefixLength(this.buffer, true, false) : 0;
           const partial = hold > 0 && /^<nd-/iu.test(this.buffer.slice(-hold));
           text += partial ? this.buffer.slice(0, -hold) : this.buffer;
           if (partial) {
@@ -239,11 +409,20 @@ export class InlineThinkTagParser {
           }
           this.buffer = "";
         } else {
-          const hold = trailingPrefixLength(this.buffer, this.continuity);
+          const hold = trailingPrefixLength(this.buffer, this.continuity, this.thinking);
           const safeLength = this.buffer.length - hold;
           if (safeLength > 0) {
             text += this.buffer.slice(0, safeLength);
             this.buffer = this.buffer.slice(safeLength);
+          }
+          if (this.thinking && this.buffer.length > MAX_PENDING_OPEN_LITERAL) {
+            const pendingTag = matchPendingThinkOpenStart(this.buffer);
+            if (pendingTag !== null) {
+              this.pendingOpenTag = pendingTag;
+              this.pendingOpenLiteral = "";
+              this.pendingOpenOverflowed = true;
+              this.buffer = "";
+            }
           }
         }
         break;
@@ -267,6 +446,8 @@ export class InlineThinkTagParser {
         this.continuityLength = 0;
       } else {
         this.activeTag = openMatch[1]!.toLowerCase();
+        this.thinkDepth = 1;
+        this.thinkOverflowed = false;
         this.droppedBlockLength = 0;
       }
     }

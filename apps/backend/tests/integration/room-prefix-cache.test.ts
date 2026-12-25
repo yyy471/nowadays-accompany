@@ -5,7 +5,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { compareWirePrefixes } from "../../src/application/conversation/context-budget.js";
-import { projectRoomHistory, roomReplyHint, type RoomActorInput } from "../../src/application/conversation/room-actor.js";
+import {
+  isRoomSummaryHiddenByWitness,
+  projectRoomHistory,
+  ROOM_STAGE_HISTORY_LIMIT,
+  roomReplyHint,
+  type RoomActorInput,
+} from "../../src/application/conversation/room-actor.js";
+import { RoomStore } from "../../src/storage/conversation/room-store.js";
 import type { RoomTurn } from "../../src/domain/room-turn.js";
 import type { ModelProtocol, ModelRequest } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
@@ -280,5 +287,65 @@ test("room_tail_does_not_duplicate_latest_user_turn", () => {
       assert.equal(body.split("还需要我等吗？").length, 2);
       assert.ok(body.indexOf("还需要我等吗？") > body.indexOf("本轮提示"));
     }
+  }
+});
+
+test("Gate 8 (P1-06)：成员离场超 80 轮私聊后重入场，存储层按共同见证补读并零泄漏私密历史", () => {
+  const trioCast = [{ roleId: "a", name: "阿澄" }, { roleId: "b", name: "晓枫" }, { roleId: "c", name: "陆清" }];
+  const store = new RoomStore(
+    ":memory:",
+    {
+      roomId: "r-reentry", name: "码头候船室", createdAt: "2026-12-01T08:00:00Z",
+      directorResourceId: null, directorModelName: null, metadataRevision: 1,
+    },
+    {
+      version: 1, ready: true, pending: null, waitReason: null, used: 0, mediaVersion: 0, presented: null,
+      seats: trioCast.map(item => ({ ...item, present: true, assetId: null })),
+      background: null,
+    },
+  );
+  try {
+    // 第 1 棒：A、B、C 共同见证北码头船期
+    store.insert({
+      ...line(1, null, "北码头末班渡轮八点半发船。"),
+      before: { cast: trioCast, background: null, present: ["a", "b", "c"] },
+      witnesses: ["a", "b", "c"],
+    });
+    // 第 2..86 棒：C 离场后 A、B 产生 85 轮私密对话（超过 ROOM_STAGE_HISTORY_LIMIT = 80）
+    for (let seq = 2; seq <= 86; seq++) {
+      store.insert({
+        ...line(seq, seq % 2 === 0 ? "a" : "b", `私密暗语第${seq}句`),
+        before: { cast: trioCast, background: null, present: ["a", "b"] },
+        witnesses: ["a", "b"],
+      });
+    }
+    const seatA = {
+      roleId: "a", name: "阿澄", present: true, assetId: null,
+      summary: "阿澄与晓枫的私密摘要", summaryWitnessIds: ["a", "b"], summarizedThrough: 80,
+    };
+    const nextTurn: RoomTurn = {
+      ...line(87, "a", ""),
+      status: "generating",
+      before: { cast: trioCast, background: null, present: ["a", "b", "c"] },
+      witnesses: ["a", "b", "c"],
+    };
+    assert.equal(isRoomSummaryHiddenByWitness(seatA, nextTurn), true);
+    const history = store.actorHistory(
+      seatA.roleId,
+      nextTurn.seq,
+      seatA.summarizedThrough,
+      ROOM_STAGE_HISTORY_LIMIT,
+      [seatA.roleId, ...nextTurn.witnesses],
+    );
+    const projected = projectRoomHistory({
+      roomId: "r-reentry", name: "码头候船室", history, turn: nextTurn, seat: seatA,
+      publication: { async publish() { throw new Error("UNEXPECTED"); } },
+      signal: new AbortController().signal, releaseSlot() {}, async reclaimSlot() {},
+    }, 80);
+    const joined = projected.committed.map(m => m.content).join("\n");
+    assert.match(joined, /北码头末班渡轮八点半发船/);
+    assert.doesNotMatch(joined, /私密暗语/);
+  } finally {
+    store.db.close();
   }
 });

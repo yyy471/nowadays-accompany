@@ -610,10 +610,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const receipts = taskId ? engineering.receipts(taskId, execution.executionId) : [];
       let activeRecall = recall;
       const worldbookSources = [
-        ...pendingMessages.map(message => ({ id: message.messageId, text: message.content })),
-        { text: continuationTask?.goal ?? "" },
-        { text: autonomy?.intent ?? "" },
-        { text: storyQuery },
+        // 按来源相关性分级：当前玩家原话 > 续接任务/自主意图 > 故事推进焦点 > 场景背景线索，避免长背景词挤掉玩家当前提问。
+        ...pendingMessages.map(message => ({ id: message.messageId, text: message.content, priority: 40 })),
+        { text: continuationTask?.goal ?? "", priority: 30 },
+        { text: autonomy?.intent ?? "", priority: 30 },
+        { text: storyQuery, priority: 20 },
         // DL-210：仅从已启用系统分组的场景账本提取世界书线索；未启用分组不触发世界书。
         ...(replyChannel === "phone" || promptSceneState === null ||
         resolvedPreset === null ||
@@ -624,6 +625,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               resolvedPreset.enabledBuiltinGroups,
             ).map((text) => ({
               text,
+              priority: 10,
             }))),
       ];
       const booksForTurn = turnWorldbook(storage.business.db, roleId, execution.executionId, worldbookSnapshot, input.resume, {

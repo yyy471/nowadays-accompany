@@ -442,3 +442,123 @@ test("一次行动的公开观察和本人提示分别记录，重复或无资�
   const record = { ...scene, situation: "行人本人的意识视野", action: "翻看当时记录" };
   assert.equal(apply({ ...book, events: [item] }, late.timeline, record, [rule("a", "recount", 3)]).disclosures.length, 0);
 });
+
+
+test("排雷回归：别名须全覆盖、未兑现的现场见闻回滚知情、玩家猜词不得直接证实未获秘密", async () => {
+  const { plan, options } = demoProject();
+  const { manuscript } = firstEdition("book", "turn", "now", plan!, options).edition;
+  const item = {
+    ...event("stone", null),
+    guard: ["白石", "白石密令"],
+    clues: [
+      { kind: "site" as const, source: "北门", cues: ["查看"], delay: 0, text: "白石嵌在门上。" },
+    ],
+  };
+  const original = { ...book, events: [item] };
+  const aliasRes = apply(original, initialTimeline(), scene, [{ ...rule("stone", "learn", 0), aliases: ["白石密令"] }]);
+  assert.deepEqual(aliasRes.forbidden, ["白石密令"]);
+
+  manuscript.continuity.timeline = initialTimeline();
+  const prepared = await prepareScene(original, manuscript, [], "我走向北门查看。", 5,
+    async () => JSON.stringify({ decisions: [rule("stone", "learn", 0)] }));
+  const silentFrames = [{ speaker: "", text: "我静静等了十分钟。" }];
+  assert.throws(() => checkVisible(prepared, silentFrames, parsePatch('{"beat":"我看见白石嵌在门上。"}')), { code: "STORY_EVENT_SPOILER" });
+  settleTraces(prepared, silentFrames);
+  assert.deepEqual(prepared.result.timeline.resolved.stone!.learned, []);
+
+  manuscript.continuity.timeline = initialTimeline();
+  const guessing = await prepareScene(original, manuscript, [], "我问他：“暗号是不是白石？”", 5,
+    async () => JSON.stringify({ decisions: [rule("stone", "wait", null)] }));
+  assert.doesNotThrow(() => checkVisible(guessing, [{ speaker: "守卫", text: "“白石？没听说过。”" }], parsePatch('{"beat":"守卫表示没听说过。"}')));
+  assert.throws(
+    () => checkVisible(guessing, [{ speaker: "守卫", text: "他点头，“暗号正是白石。”" }], parsePatch('{"beat":"守卫确认暗号。"}')),
+    { code: "STORY_EVENT_SPOILER" },
+  );
+
+  // P1-02 对抗反例：跨句证实、纯回答“是的”、结构化 facts 渗漏均阻断；纯反问/否认放行且跨轮不自动解锁
+  assert.throws(
+    () => checkVisible(guessing, [{ speaker: "守卫", text: "“没错。暗号是白石。”" }], parsePatch('{"beat":"守卫点头。"}')),
+    { code: "STORY_EVENT_SPOILER" },
+  );
+  assert.throws(
+    () => checkVisible(guessing, [{ speaker: "守卫", text: "“是的。”" }], parsePatch('{"beat":"守卫点头。"}')),
+    { code: "STORY_EVENT_SPOILER" },
+  );
+  assert.throws(
+    () => checkVisible(guessing, [{ speaker: "守卫", text: "“白石？没听说过。”" }], parsePatch('{"beat":"守卫表示没听说过。","facts":[{"subject":"暗号","detail":"暗号就是白石。"}]}')),
+    { code: "STORY_EVENT_SPOILER" },
+  );
+  assert.doesNotThrow(
+    () => checkVisible(guessing, [{ speaker: "守卫", text: "“暗号就是白石吗？”" }], parsePatch('{"beat":"守卫反问。"}')),
+  );
+  assert.doesNotThrow(
+    () => checkVisible(guessing, [{ speaker: "守卫", text: "“你说得不对，白石不对。”" }], parsePatch('{"beat":"守卫否认。"}')),
+  );
+  const baseTurn = firstEdition("book", "turn", "now", plan!, options).turn;
+  const deniedTurn = {
+    ...baseTurn,
+    id: "t1",
+    sequence: 1,
+    summary: "守卫表示没听说过。",
+    frames: [
+      { speaker: "我", text: "“暗号是不是白石？”" },
+      { speaker: "守卫", text: "“白石？没听说过。”" },
+    ],
+  };
+  const nextTurn = await prepareScene(original, manuscript, [deniedTurn], "我换个问题继续试探。", 5,
+    async () => JSON.stringify({ decisions: [rule("stone", "wait", null)] }));
+  assert.ok(nextTurn.result.forbidden.includes("白石"));
+
+  // P1-03 对抗反例：别名解锁的见闻未写入正文须回滚；直出守卫词仅被否定时也须回滚
+  const lighthouse = {
+    ...event("lighthouse", null),
+    guard: ["南港灯塔"],
+    clues: [{ kind: "site" as const, source: "南港灯塔", cues: ["远望"], delay: 0, text: "灯塔位于南港。" }],
+  };
+  const lhOriginal = { ...book, events: [lighthouse] };
+  manuscript.continuity.timeline = initialTimeline();
+  const lhPrepared = await prepareScene(lhOriginal, manuscript, [], "我向南远望。", 5,
+    async () => JSON.stringify({ decisions: [{ ...rule("lighthouse", "learn", 0), aliases: ["南港灯塔"] }] }));
+  assert.throws(
+    () => checkVisible(lhPrepared, [{ speaker: "", text: "他笑了。" }], parsePatch('{"beat":"记下南港灯塔。"}')),
+    { code: "STORY_EVENT_SPOILER" },
+  );
+  settleTraces(lhPrepared, [{ speaker: "", text: "他笑了。" }]);
+  assert.deepEqual(lhPrepared.result.timeline.resolved.lighthouse!.learned, []);
+  const lhDelivered = await prepareScene(lhOriginal, manuscript, [], "我向南远望。", 5,
+    async () => JSON.stringify({ decisions: [{ ...rule("lighthouse", "learn", 0), aliases: ["南港灯塔"] }] }));
+  settleTraces(lhDelivered, [{ speaker: "", text: "灯塔位于南港。" }]);
+  assert.equal(lhDelivered.result.timeline.resolved.lighthouse!.learned.length, 1);
+
+  manuscript.continuity.timeline = initialTimeline();
+  const deniedDisclose = await prepareScene(original, manuscript, [], "我查看北门。", 5,
+    async () => JSON.stringify({ decisions: [rule("stone", "learn", 0)] }));
+  settleTraces(deniedDisclose, [{ speaker: "守卫", text: "“白石？没听说过。”" }]);
+  assert.deepEqual(deniedDisclose.result.timeline.resolved.stone!.learned, []);
+
+  // Gate 5 (P1-03)：猜词豁免收紧到分句级否认/反问，默认封锁全部结构化字段与 speaker，并阻断复合确认句
+  manuscript.continuity.timeline = initialTimeline();
+  const strictGuess = await prepareScene(original, manuscript, [], "我问他：“暗号是不是白石？”", 5,
+    async () => JSON.stringify({ decisions: [rule("stone", "wait", null)] }));
+  assert.doesNotThrow(() => checkVisible(
+    strictGuess,
+    [{ speaker: "守卫", text: "“我没听过什么白石。”" }],
+    parsePatch('{"beat":"守卫否认听说过，玩家试探地报出“白石”二字。"}'),
+  ));
+  for (const [label, frames, patchJson] of [
+    ["试探后直接证实", [{ speaker: "守卫", text: "“别再试探了，暗号是白石。”" }], '{"beat":"守卫开口。"}'],
+    ["先否他词再证实", [{ speaker: "守卫", text: "“不是黑石，暗号就是白石。”" }], '{"beat":"守卫纠正。"}'],
+    ["复合短句证实", [{ speaker: "守卫", text: "“没错，你猜对了，进去吧。”" }], '{"beat":"守卫放行。"}'],
+    ["直接肯定猜对了", [{ speaker: "守卫", text: "“你猜对了，进去吧。”" }], '{"beat":"守卫放行。"}'],
+    ["摇头掩护泄密", [{ speaker: "守卫", text: "守卫摇头道：“暗号是白石。”" }], '{"beat":"守卫开口。"}'],
+    ["speaker 渗漏", [{ speaker: "白石", text: "“我没听过。”" }], '{"beat":"对方否认。"}'],
+    ["present 渗漏", [{ speaker: "守卫", text: "“没听说过。”" }], '{"beat":"守卫否认。","present":["白石"]}'],
+    ["clock 渗漏", [{ speaker: "守卫", text: "“没听说过。”" }], '{"beat":"守卫否认。","clock":"白石"}'],
+  ] as const) {
+    assert.throws(
+      () => checkVisible(strictGuess, [...frames], parsePatch(patchJson)),
+      { code: "STORY_EVENT_SPOILER" },
+      label,
+    );
+  }
+});

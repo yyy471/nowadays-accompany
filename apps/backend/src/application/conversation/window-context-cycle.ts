@@ -253,7 +253,7 @@ export function readCompactablePrefix(db: Database.Database, input: WindowSummar
  * 读取本窗口由 V35 故事自动续写（`story_continue_intents` 领取执行）产出的助手消息。
  * 这些消息是没有用户轮的真实续写起点，可安全作为历史左边界。
  */
-function listStoryContinuationMessageIds(
+export function listStoryContinuationMessageIds(
   db: Database.Database,
   windowId: string,
 ): ReadonlySet<string> {
@@ -329,17 +329,9 @@ export function selectCycleHistory(
   let state = getWindowContextState(db, windowId);
   if (state === null) {
     const allCommitted = listCommittedPublicMessages(db, roleId, windowId, 1, pendingIds);
-    const keepIndex = alignKeepStartIndex(
-      allCommitted,
-      baseMessages,
-      continuationMessageIds,
-    );
-    const leftSequence = allCommitted[keepIndex]?.sequence ?? 1;
-    const latestSeq = allCommitted.at(-1)?.sequence ?? 0;
-    // 若首次建态时历史已超过 baseMessages，以当前对齐位置作为本周期起点；
-    // 否则从 0 起算，让窗口自然成长到 baseMessages + triggerNewMessages 再首次整理。
-    const cycleStartSequence =
-      allCommitted.length >= baseMessages ? latestSeq : 0;
+    // 首次建态或摘要重置后，必须从最早未覆盖的已提交消息起算，禁止跳过未摘要前缀造成覆盖区间缺口。
+    const leftSequence = allCommitted[0]?.sequence ?? 1;
+    const cycleStartSequence = 0;
     db.prepare(
       `INSERT OR IGNORE INTO window_context_states
        (window_id, role_id, summary_version, summary_text, covered_until_sequence,
@@ -389,7 +381,12 @@ export function selectCycleHistory(
       continuationMessageIds,
     );
     if (keepIndex > 0) {
-      const evicted = messages.slice(0, keepIndex);
+      // 兼容旧状态行（历史左边界已前移但 coveredUntilSequence 仍为 0）：把未覆盖的前缀一并纳入本次摘要。
+      const uncoveredPrefix =
+        state.coveredUntilSequence === 0 && state.historyLeftSequence > 1
+          ? listCommittedPublicMessages(db, roleId, windowId, 1, pendingIds, state.historyLeftSequence - 1)
+          : [];
+      const evicted = [...uncoveredPrefix, ...messages.slice(0, keepIndex)];
       const proposedLeft = messages[keepIndex]!.sequence;
       const targetCoveredUntil = evicted.at(-1)!.sequence;
       if (

@@ -138,7 +138,7 @@ export function pendingSceneSignals(state: WindowSceneState, groups: ReadonlySet
     if (!goals.length) mark("goalCandidate");
     for (const goal of goals) mark(goalField(state, goal));
   }
-  if (groups.has("relationship_and_tone") && /语气|口气|关系|态度|和好|决裂|分手|冷淡|亲密|疏远/u.test(text)) mark("relationship");
+  if (groups.has("relationship_and_tone") && /语气|口气|关系|态度|和好|决裂|分手|冷淡|亲密|疏远|约定|说定|说好|约好|规矩|取消|撤销|撤回|作废|改成|改为/u.test(text)) mark("relationship");
   if (groups.has("notes") && /便签|记下|线索|秘密|伏笔|别忘了/u.test(text)) {
     const notes = state.notes.filter(n => text.includes(n));
     if (!notes.length) mark("noteCandidate");

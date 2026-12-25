@@ -196,8 +196,8 @@ const storyPatch = z.object({
     people: z.array(z.string().trim().min(1).max(160)).max(100).optional(),
     environment: z.boolean().optional(),
   })).max(60).catch([]).optional(),
-  shots: z.array(z.number().int().min(1)).max(40).default([]),
-  keyframe: z.number().int().min(0).default(0),
+  shots: z.array(z.number().int().min(1)).max(40).catch([]).default([]),
+  keyframe: z.number().int().min(0).catch(0).default(0),
   major: z.boolean().default(false),
   invite: z.boolean().default(false),
   intent: z.enum(["same", "choose", "interest", "resolved"]).optional(),
@@ -214,6 +214,7 @@ export class StageDecoder {
   readonly frames: StoryFrame[] = [];
   private buffer = "";
   private pendingLabel: string | undefined;
+  private pendingTrailingSeparator: { raw: string; left: string } | null = null;
   private recording = false;
   private record = "";
   constructor(private readonly publish: (line: StoryFrame) => void) {}
@@ -225,28 +226,77 @@ export class StageDecoder {
       this.buffer = this.buffer.slice(pos + 1);
     }
   }
+  private flushTrailingAsProse() {
+    if (!this.pendingTrailingSeparator) return;
+    const held = this.pendingTrailingSeparator;
+    this.pendingTrailingSeparator = null;
+    this.emitProseLine(held.raw);
+  }
   private line(raw: string) {
     const line = raw.trim();
-    if (!line || line.startsWith("```")) return;
-    if (this.recording) { this.record += line + "\n"; return; }
-    const separator = line.search(/@@|＠＠/u);
-    if (separator >= 0) {
-      // 有的模型把分隔符紧贴末句。先发布左侧的整句，右侧永远只交给结构化解析。
-      if (separator > 0) this.line(line.slice(0, separator));
-      this.recording = true;
-      this.record = line.slice(separator + 2);
-      return;
+    if (!line) return;
+    if (this.pendingTrailingSeparator) {
+      const held = this.pendingTrailingSeparator;
+      this.pendingTrailingSeparator = null;
+      if (line.startsWith("{") || line.startsWith("```")) {
+        // 下一行确实进入 JSON 或代码块，确认前一行尾部的 @@ 为场记分隔符。
+        if (held.left.trim()) this.emitProseLine(held.left);
+        this.recording = true;
+        if (!line.startsWith("```")) this.record += line + "\n";
+        return;
+      }
+      // 下一行仍是正文或真正的独立 @@，前一行尾部的 @@ 属于正文原字，绝不静默吞掉后续正文。
+      this.emitProseLine(held.raw);
     }
+    if (line.startsWith("```")) return;
+    if (this.recording) { this.record += line + "\n"; return; }
+    // 扫描整行所有 @@ / ＠＠ 候选：优先识别其后紧跟 JSON 起始或代码块的真正场记分隔符。
+    const separators = [...line.matchAll(/@@|＠＠/gu)];
+    if (separators.length) {
+      for (const match of separators) {
+        const index = match.index;
+        const left = line.slice(0, index);
+        const right = line.slice(index + 2).trim();
+        if (right.startsWith("{") || right.startsWith("```")) {
+          if (left.trim()) this.emitProseLine(left);
+          this.recording = true;
+          this.record = right.startsWith("```") ? "" : right + "\n";
+          return;
+        }
+      }
+      const last = separators.at(-1)!;
+      const left = line.slice(0, last.index);
+      const right = line.slice(last.index + 2).trim();
+      if (!right) {
+        if (!left.trim()) {
+          // 独立成行的 @@ 直接切入场记模式。
+          this.recording = true;
+          this.record = "";
+          return;
+        }
+        // 行尾紧贴正文的 @@ 可能是正文原字，暂存一行等待下一行确认。
+        this.pendingTrailingSeparator = { raw: line, left };
+        return;
+      }
+    }
+    this.emitProseLine(line);
+  }
+  private emitProseLine(raw: string) {
+    const line = raw.trim();
+    if (!line || line.startsWith("```")) return;
     // 容忍方括号、标题与正文间的换行、独立的续段。没有明确边界的结构化数据绝不流给读者。
     const match = /^(?:\*{2})?[【［\[]([^】］\]]*)[】］\]](?:\*{2})?\s*[:：]?\s*(.*)$/u.exec(line);
     const label = match?.[1]?.trim() ?? this.pendingLabel ?? "";
     const body = match?.[2] ?? line;
-    if (/^(?:场记|作者|密档|后台|导演|系统指令|JSON)$/iu.test(label) || /[{}]|"(?:backstage|memory|beat)"\s*:/u.test(line)) {
+    const looksLikeJsonPatch =
+      /"(?:backstage|memory|beat|summary|present|intent|focus|facts|lore|people)"\s*:/u.test(line) ||
+      (/^\s*\{/u.test(body) && /"[\w\u4e00-\u9fa5]+"\s*:/u.test(body));
+    if (/^(?:场记|作者|密档|后台|导演|系统指令|JSON)$/iu.test(label) || looksLikeJsonPatch) {
       throw new AppError(502, "STORY_LINE_INVALID", "分镜包含非正文内容。");
     }
     if (match && !body) { this.pendingLabel = label; return; }
     if (!match && this.pendingLabel === undefined &&
-      (!this.frames.length || !/^[\p{Script=Han}“‘「『（…—]/u.test(body) || /^(?:场记|导演|后台|密档|以下是|作者|注[:：])/u.test(body))) {
+      (!this.frames.length || !/^[\p{Script=Han}\p{L}\p{N}“‘「『（…—]/u.test(body) || /^(?:场记|导演|后台|密档|以下是|作者|注[:：])/u.test(body))) {
       throw new AppError(502, "STORY_LINE_FORMAT", "分镜格式无法识别，已保留原稿。");
     }
     this.pendingLabel = undefined;
@@ -257,6 +307,7 @@ export class StageDecoder {
   }
   finish() {
     this.line(this.buffer);
+    this.flushTrailingAsProse();
     if (!this.frames.length || !this.recording) throw new AppError(502, "STORY_FORMAT", "本轮未完整生成，原故事未变。");
     return parsePatch(this.record);
   }

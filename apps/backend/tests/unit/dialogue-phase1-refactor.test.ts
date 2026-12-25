@@ -765,10 +765,11 @@ test("§8.2 #4 unit + P1R-04 流式超限思考块按累计总长截断，P1R-03
   assert.equal(parser.truncatedCount, 1);
   assert.equal(parser.push("安全恢复输出").text + parser.flush().text, "安全恢复输出");
 
-  // 思考块超限恢复不适用于场记。两种协议分别使用独立上限。
+  // 思考块超限未闭合前绝不泄漏草稿，闭合后恢复正文；场记超限则不可恢复，两种协议各自独立。
   const mixed = new InlineThinkTagParser({ continuity: true, maxBlockLength: 4, maxContinuityLength: 6 });
   assert.equal(mixed.push("<think>12345").truncatedCount, 1);
-  assert.equal(mixed.push("正文<nd-continuity>123456").text, "正文");
+  assert.equal(mixed.push("草稿余段").text, "");
+  assert.equal(mixed.push("</think>正文<nd-continuity>123456").text, "正文");
   assert.equal(mixed.push("7</nd-continuity>").fault, "CONTINUITY_BLOCK_TOO_LONG");
   assert.equal(mixed.push("不可恢复").text, "");
 
