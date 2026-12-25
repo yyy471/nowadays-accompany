@@ -9,6 +9,7 @@
 | --- | --- | --- | --- |
 | **测试与验收** | 改动后跑哪些测试，怎样复跑、核对覆盖和交付 | [测试与验收规范](./specs/testing.md) | 选测、分层、门禁、报告及清理 |
 | **互动故事** | 追更、分叉、跨卷、绘影与选书 | [开发与验收](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md) · [桌面接入与实测](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#正式接入与自验) · [离线试阅说明](./archive/05-model-settings-and-dialogue/interactive-story-mode-backend-design.md#独立试阅与正式接入) · [早期视觉提案](./design/digital-life/story-cinema/visual-design.md) · [早期样片](./design/digital-life/story-cinema/index.html) | 从「更多 → 扩展」进入。[首版决策记录](./digital-life-direction-decisions.md#互动故事前端首版)含早期交付方案 DL-316 |
+| **陪伴与故事输入** | 自由输入、分段、心理可见性和辅助模型开关放在哪里 | [输入交互设计](./design/digital-life/player-input-interaction.md) | 设计提案，含计费提示与验收条件 |
 | **后端开发** | 新能力写在哪一层，如何保护原任务、回执和存储 | [后端开发规范](./specs/backend-development.md) | 开发、复核和回归入口 |
 | **用户与 Agent 手册** | 换设备如何迁移、怎样制作仅设定角色包 | [手册目录](./handbook/README.md) · [角色导入与导出](./handbook/role-import-export.md) · [角色设定材料制作](./handbook/role-materials.md) | 标准目录、实际操作和可运行样包 |
 | **开发接入** | 如何登记导出模块、预览目录与确认写出 | [角色文件接入说明](./specs/role-materials.md) | 桌面及后端 |
