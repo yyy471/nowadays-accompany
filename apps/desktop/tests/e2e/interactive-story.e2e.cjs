@@ -447,11 +447,12 @@ async function run() {
       await click('返回企划');
       await wait("document.querySelector('.story-commit')?.innerText.includes('不再重复绘制')", '采用试画作为封面');
       await wait("document.querySelector('.story-cover-preview img')?.alt.includes('已选为封面')", '明确采用试画后预览跟随选择');
+      await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
       await click('开始故事');
       await wait(`!!${stage}`, '剧场出现');
 
       // 阅读器与统一右侧抽屉
-      await end();
+      await wait(`!!(${button('下一段')})`, '开篇旁白显示完毕');
       await click('资料');
       await click('世界书标签', drawerTab('世界书'));
       await wait("document.querySelector('.story-record-image img[alt=车票当前参考], .visual-record img')?.naturalWidth === 640", '开演后车票条目显示本机当前图片');
@@ -505,21 +506,78 @@ async function run() {
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '关闭阅读设置并返回正文');
 
-      await click('继续故事');
-      await wait("document.querySelector('.story-caption')?.innerText.includes('车票')", '续写第一段');
+      // 同一场内翻页不收走手动画面。再画只作用于当前段，删除后能看到原图。
       const art = "document.querySelector('.story-reader .story-art')";
-      await wait(`${art}?.naturalWidth===640 && ${art}.src.includes('/images/')`, '读取首帧后异步显示对应的动作图');
+      const drawn = `${art}?.naturalWidth===640 && ${art}.src.includes('/images/') && !document.querySelector('.story-reader > img[hidden]') && !!(${button('重画')})`;
+      await click('绘制本幕');
+      await wait(drawn, '开篇手动绘制完成');
+      const firstScene = await ev(`${art}.src`);
+      await click('下一段');
+      await wait(`!!(${button('继续故事')})`, '开篇对白显示完毕');
+      assert.equal(await ev(`${art}.src`), firstScene, '下一句继续显示同一场画面');
+      await click('绘制本幕');
+      await wait(`${drawn} && ${art}.src!==${JSON.stringify(firstScene)}`, '绘制下一段');
+      await click('删除');
+      await click('删除画面');
+      await wait(`${art}.src===${JSON.stringify(firstScene)} && !!(${button('绘制本幕')})`, '上一段的原图未被覆盖');
+      await click('删除');
+      await click('删除画面');
+      await wait(`${art}.src!==${JSON.stringify(firstScene)} && ${art}.naturalWidth>0 && getComputedStyle(${art}).opacity==='1'`, '删除后不再沿用已删除的原图');
+      assert.doesNotMatch(await ev(`${art}.src`), /quiet[.-]/, '空档不回到蓝色默认海报');
+      const bounds = selector => ev(`(() => {
+        const {x,y,width,height} = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return {x,y,width,height};
+      })()`);
+      const bodyBox = () => bounds('.story-caption .story-body');
+      const origin = await bodyBox();
+
+      // 离线模型一次给出完整的单句旁白，观察实际可见部分，不把隐藏的占位文字算进去。
+      await ev(`(() => {
+        window.storyPrefixes = [];
+        window.storyPositions = new Set();
+        const observer = new MutationObserver(() => {
+          const body = document.querySelector('.story-caption .story-body');
+          const text = body?.innerText;
+          if (!text || !text.startsWith('风') || window.storyPrefixes.at(-1) === text) return;
+          const range = document.createRange();
+          const first = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode();
+          range.setStart(first, 0);
+          range.setEnd(first, 1);
+          const {x,y} = range.getBoundingClientRect();
+          const row = document.querySelector('.story-controls .story-row').getBoundingClientRect();
+          window.storyPositions.add([x,y,row.x].join('/'));
+          window.storyPrefixes.push(text);
+          if (text.endsWith('。')) observer.disconnect();
+        });
+        observer.observe(document.querySelector('.story-reader'), { subtree: true, childList: true, characterData: true });
+      })()`);
+      await click('继续故事');
+      await wait("document.querySelector('.story-caption')?.innerText.includes('风把我的车票吹进了轨道。')", '续写第一段');
+      assert.deepEqual(await ev('window.storyPrefixes.slice(0,3)'), ['风', '风把', '风把我'], '旁白逐字显示');
+      assert.equal(await ev('window.storyPositions.size'), 1, '首字和接管按钮在逐字显示期间不移动');
+      assert.deepEqual(await bodyBox(), origin, '续写和配图不改变正文位置');
+      await wait(drawn, '读取首帧后异步显示对应的动作图');
       const original = await ev(`${art}.src`);
       const captionWithArt = await ev("(() => { const r = document.querySelector('.story-caption').getBoundingClientRect(); return { left: r.left, width: r.width, bottom: r.bottom }; })()");
       await click('查看大图');
       await wait("document.querySelector('.story-style-large img')?.naturalWidth===640", '舞台查看大图');
       await press('Escape', 27);
       await wait("!document.querySelector('.story-style-large')", '关闭舞台大图');
+      await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await wait("document.querySelector('.story-app')?.dataset.motion==='reduced'", '跟随系统减少动效');
+      await click('下一段');
+      await wait("!!document.querySelector('.story-speaker')", '进入秦青的对白');
+      assert.deepEqual(await bodyBox(), origin, '旁白和对白共用同一正文起点');
+      assert.equal(await ev("document.querySelector('.story-caption .story-body').innerText"), '“还有一班车。”', '减少动效时直接显示全文');
+      await cmd('Emulation.setEmulatedMedia', { features: [] });
       await end();
-      await wait(`document.querySelector('.story-reader')?.dataset.rest==='true' && ${art}.naturalWidth>0`, '已经离开动作，恢复阅读背景');
+      assert.equal(await ev(`${art}.src`), original, '动作结束后继续显示上一张原图');
+      assert.equal(await ev(`getComputedStyle(${art}).filter`), 'none', '沿用原图不做虚化');
+      assert.equal(await ev(`${art}.getAnimations().length`), 0, '前后两段不插入切换动效');
+      assert.equal(await ev(`!!(${button('重画')})`), false, '绘制下一段不能覆盖沿用的原图');
       const captionAtRest = await ev("(() => { const r = document.querySelector('.story-caption').getBoundingClientRect(); return { left: r.left, width: r.width, bottom: r.bottom }; })()");
       assert.ok(Math.abs(captionWithArt.left - captionAtRest.left) <= 1 && Math.abs(captionWithArt.width - captionAtRest.width) <= 1 && Math.abs(captionWithArt.bottom - captionAtRest.bottom) <= 1,
-        '有图与无图时字幕坐标零位移: ' + JSON.stringify({ captionWithArt, captionAtRest }));
+        '切换对白并沿用插图时字幕坐标零位移: ' + JSON.stringify({ captionWithArt, captionAtRest }));
       assert.equal(await ev("[...document.querySelector('.story-reader').childNodes].some(n=>n.nodeType===3 && n.textContent.trim())"), false);
       if (await ev("!!document.querySelector('.story-tools[data-visible=false]')")) {
         await press('Escape', 27);
@@ -529,8 +587,8 @@ async function run() {
       await click('更多阅读操作');
       await click('画册');
       await wait("!!document.querySelector('.story-gallery')", '打开画册');
-      await wait(`[...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '已退场的原图可回看');
-      await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '当前无图时画册先显示最近已读插画');
+      await wait(`[...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '原图可回看');
+      await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '画册选中沿用的原图');
       await click('设为画风参考');
       await wait("!!document.querySelector('[role=alertdialog]') && !!document.querySelector('.story-strip')?.closest('[inert]')", '授权对话框独占键盘');
       await press('ArrowLeft', 37);
@@ -541,7 +599,7 @@ async function run() {
       await press('ArrowLeft', 37);
       await wait(`!!(${button('重绘当前卷封面')})`, '试画封面可回看');
       await press('ArrowLeft', 37);
-      await wait(`document.querySelector('.story-picture')?.src!==${JSON.stringify(original)} && !!(${button('绘制当前分镜')})`, '保留当前分镜的绘制入口');
+      await wait(`!!(${button('绘制当前分镜')})`, '保留当前分镜的绘制入口');
       await click('下一张');
       await wait(`!!(${button('重绘当前卷封面')})`, '切回封面');
       await click('下一张');
@@ -555,12 +613,21 @@ async function run() {
       await click('删除此图');
       await wait(`!document.querySelector('[role=alertdialog]') && ![...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '确认删除后画册移除该图');
       await press('Escape', 27);
-      await wait("!document.querySelector('[role=dialog]') && !!document.querySelector('.story-reader[data-rest=true]')", '关闭画册不改变进度');
+      await wait(`!document.querySelector('[role=dialog]') && ${art}.src!==${JSON.stringify(original)}`, '关闭画册不再显示已删除的图');
 
       await click('接管');
       await wait("!!document.querySelector('.story-compose[data-open=true]')", '展开接管后输入');
+      assert.deepEqual(await bodyBox(), origin, '打开输入不抬升正文');
+      const freeBox = await bounds('.story-entry textarea');
+      await cmd('Input.insertText', { text: '第一行\n第二行' });
+      await wait("document.querySelector('.story-entry textarea').value.includes('第二行')", '接管输入两行');
+      assert.deepEqual(await bounds('.story-entry textarea'), freeBox, '输入换行时首行不动');
+      assert.deepEqual(await bodyBox(), origin, '输入换行不挤压正文');
+      await ev("(()=>{const t=document.querySelector('.story-entry textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'');t.dispatchEvent(new Event('input',{bubbles:true}));})()");
       await click('分段输入', "document.querySelector('.story-entry .player-toggle')");
       await wait("!!document.querySelector('.player-line textarea')", '故事可按段接管');
+      const segmented = await bodyBox();
+      assert.ok(segmented.y + segmented.height <= (await bounds('.story-entry')).y, '分段输入不遮挡正文');
       await click('心理', "document.querySelector('.player-add [data-kind=thought]')");
       await wait("!!document.querySelector('.player-line[data-kind=thought]')", '私人心理');
       await ev("(()=>{const t=document.querySelector('.player-line textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'只记在本机');t.dispatchEvent(new Event('input',{bubbles:true}));})()");

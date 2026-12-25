@@ -2,7 +2,7 @@ import { storyReferences } from "./references.js";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import type { Artwork, PaintInput, ProofPreview, StoryHead, StoryModel, StoryTurn, StyleTrial } from "../../domain/story.js";
-import { storyBrush } from "../../domain/illustration-style.js";
+import { sameBrush, storyBrush } from "../../domain/illustration-style.js";
 import { parseShots, shotPrompt, type ShotPlan } from "../../domain/story-shots.js";
 import { stageTimeline } from "../../domain/story-stage.js";
 import { currentVolume, firstEdition } from "../../domain/story-state.js";
@@ -33,6 +33,7 @@ interface Batch {
   frames: number[];
   original: StoryTurn;
   places: boolean;
+  backfill?: boolean;
   event: boolean;
   plans?: Map<number, ShotPlan>;
 }
@@ -155,23 +156,46 @@ export class StoryPainter {
           turn.cuts?.some(c => c.environment || c.place || c.people);
         if (obsolete) job.controller.abort();
       }
-      const prior = store.artwork().reverse().find(a => a.volume === turn.volume && a.kind === "scene");
-      const published = prior && store.turn(prior.turnId)?.sequence;
-      // 电影档也跳过纯对白的近似镜头。复用与阅读端相同的可见性检查，动作已结束时仍可补景。
-      if (head.options.drawing === "cinema" && !firstVisit && !patch.major && !patch.keyframe &&
-        !patch.shots.length && turn.arrival === undefined && !turn.cuts?.length &&
-        prior?.display && prior.display.kind !== "moment" && !head.retired?.includes(prior.id) &&
-        published !== undefined && published >= head.validFrom) {
-        const span = store.turns(turn.volume, turn.sequence - published + 1);
-        if (stageTimeline(span).valid(prior, span.at(-1)!, turn.frames.length - 1)) return;
+      const { drawing } = head.options;
+      const quiet = !firstVisit && !patch.major && !patch.keyframe && !patch.shots.length &&
+        turn.arrival === undefined && !turn.cuts?.length;
+      let latest = 0;
+      let covered = false;
+      if (drawing === "keyframes" || (drawing === "cinema" && quiet)) {
+        // 按正文先后计算间隔，迟到的回画、已退役的图和旧画法都不能阻挡新镜头。
+        const turns = store.headers().filter(t => t.volume === turn.volume);
+        const timeline = stageTimeline(turns);
+        const eligible = new Map(turns.filter(t => t.sequence >= head.validFrom && sameBrush(t.artStyle, turn.artStyle))
+          .map(t => [t.id, t.sequence]));
+        const consider = (art: Pick<Artwork, "turnId" | "frame" | "display">) => {
+          const seq = eligible.get(art.turnId);
+          if (!seq) return;
+          latest = Math.max(latest, seq);
+          covered ||= timeline.valid(art, turn, turn.frames.length - 1);
+        };
+        for (const art of store.artwork().reverse()) {
+          if (art.volume === turn.volume && art.kind === "scene" && !head.retired?.includes(art.id)) consider(art);
+        }
+        for (const job of this.jobs.get(id) ?? []) {
+          if (job.volume === turn.volume && job.input.kind === "scene" && !job.controller.signal.aborted) {
+            consider({ turnId: job.input.turnId, frame: job.input.frame,
+              display: job.batch?.backfill || job.batch?.places ? { kind: "environment" } :
+                job.batch?.plans?.get(job.input.frame)?.display ?? { kind: "tableau" } });
+          }
+        }
+        if (drawing === "cinema" && covered) return;
       }
-      const last = (this.jobs.get(id) ?? []).reduce((latest, job) => {
-        if (job.volume !== turn.volume || job.input.kind !== "scene" || job.controller.signal.aborted) return latest;
-        return Math.max(latest, job.turn.sequence);
-      }, published ?? 0) || undefined;
-      const batch: Batch = { original: turn, places: head.options.drawing === "places", frames: [],
-        event: patch.keyframe > 0 || patch.major };
-      for (const frame of automaticShots(head, turn, patch, firstVisit, last)) {
+      const shots = automaticShots(head, turn, patch, firstVisit, latest || undefined);
+      // 仅在新正文落库时补一个可久留的空镜。不与正常分镜叠加，不在翻页或绘影失败后反复请求。
+      const backfill = drawing === "keyframes" && !shots.length && !covered && !this.errors.has(id);
+      if (backfill) {
+        const cut = turn.cuts?.filter(c => c.place || c.environment).at(-1);
+        const start = Math.max(Number(!!turn.action), turn.arrival ?? 0, cut?.frame ?? 0);
+        if (start < turn.frames.length) shots.push(start);
+      }
+      const batch: Batch = { original: turn, places: drawing === "places", frames: [], backfill,
+        event: !backfill && (patch.keyframe > 0 || patch.major) };
+      for (const frame of shots) {
         this.enqueue(id, { revision: head.revision, requestId: randomUUID(), kind: "scene",
           turnId: turn.id, frame, name: "", direction: "" }, true, batch,
           patch.major || head.options.drawing === "cinema" || batch.places);
@@ -291,10 +315,12 @@ export class StoryPainter {
   private async plan(job: Job, signal: AbortSignal): Promise<ShotPlan | undefined> {
     const { book, batch, input, volume } = job;
     if (input.kind !== "scene") return;
-    const fallback: ShotPlan = { display: batch?.places
-      ? { kind: "environment" } : batch && !batch.event && book.options.drawing === "keyframes"
+    // 手动「绘制本幕」沿用到切场或画中人离开。只有自动分镜会规划瞬间动作的结束行。
+    if (!batch) return { display: { kind: "tableau" }, composition: "" };
+    if (batch.backfill) return { display: { kind: "environment" }, composition: "" };
+    const fallback: ShotPlan = { display: batch.places
+      ? { kind: "environment" } : !batch.event && book.options.drawing === "keyframes"
         ? { kind: "tableau" } : { kind: "moment", through: input.frame }, composition: "" };
-    if (!batch) return fallback;
     if (!batch.plans && book.options.writer) {
       const { visualDirector, useVisualDirector, writer } = book.options;
       // 只有未改选过的旧作品沿用原指定模型。本部型号失效时直接回到本部执笔。

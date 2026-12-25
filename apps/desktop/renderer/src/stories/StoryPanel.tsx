@@ -72,7 +72,7 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
           <option value="0.7">慢速</option><option value="1">标准</option><option value="1.5">快速</option>
         </Select>
       </Field>
-      <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
+      <Switch label="旁白和对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
       <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
       <Switch label="翻书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
     </section>
@@ -111,9 +111,9 @@ function Gallery({ session, shelf, open, models }: Props) {
     const n = positions.get(a.turnId) ?? -1;
     return n < current || (n === current && a.frame <= progress.frame);
   });
-  // 当前帧只有阅读底色时，打开画册先看最近已读的本卷插画。迟到的图不能夺走手选位置。
+  // 沿用前面的画面时，画册直接选中原图，让当前分镜保留独立的绘制入口。
   const [selection, view] = useState(() => {
-    if (book.picture) return '';
+    if (book.picture) return list.find(a => a.kind === 'scene' && artPath(story.id, a.id) === book.picture)?.id ?? '';
     const recent = list.filter(a => a.kind === 'scene' && a.volume === book.volumeNumber && positions.has(a.turnId));
     recent.sort((a, b) => positions.get(b.turnId)! - positions.get(a.turnId)! || b.frame - a.frame);
     return recent[0]?.id ?? '';

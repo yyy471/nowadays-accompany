@@ -40,12 +40,17 @@ export function DrawerTabs({ active, onSelect }: { active: Panel; onSelect: (pan
   </div>;
 }
 
-interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; }
+interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; visibleEnd?: number; }
 
-function paragraph(value: string, known: string[], onPerson: PassageProps['onPerson']) {
+export function usePassageNames({ people, person, terms }: Book) {
+  return useMemo(() => [...new Set([...(people ?? [person]), ...(terms ?? [])])]
+    .filter(Boolean).sort((a, b) => b.length - a.length), [people, person, terms]);
+}
+
+// 测量与阅读都按整页定位名称，避免名字刚写全时整词跳行或挤出最后一行。
+export function passageParts(value: string, known: string[]) {
   const hits = known.filter(name => value.includes(name));
-  if (!hits.length) return value;
-  const parts = [];
+  const parts: { start: number; end: number; name?: string }[] = [];
   let from = 0;
   while (from < value.length) {
     let pos = value.length;
@@ -54,13 +59,22 @@ function paragraph(value: string, known: string[], onPerson: PassageProps['onPer
       const next = value.indexOf(key, from);
       if (next >= 0 && next < pos) { pos = next; word = key; }
     }
-    parts.push(value.slice(from, pos));
+    if (pos > from) parts.push({ start: from, end: pos });
     if (!word) break;
-    const name = word;
-    parts.push(<ControlButton key={pos} className="story-name" onClick={() => onPerson(name)}>{name}</ControlButton>);
     from = pos + word.length;
+    parts.push({ start: pos, end: from, name: word });
   }
   return parts;
+}
+
+function paragraph(value: string, known: string[], onPerson: PassageProps['onPerson'], visibleEnd = value.length) {
+  return passageParts(value, known).map(({ start, end, name }) => {
+    const split = Math.max(start, visibleEnd);
+    const text = end <= visibleEnd ? value.slice(start, end) :
+      <span key={start}>{value.slice(start, split)}<span className="story-unread" aria-hidden="true">{value.slice(split, end)}</span></span>;
+    return name ? <ControlButton key={start} className="story-name" disabled={end > visibleEnd}
+      aria-hidden={start >= visibleEnd || undefined} onClick={() => onPerson(name)}>{text}</ControlButton> : text;
+  });
 }
 
 const Line = memo(function Line({ text, speaker, known, onPerson }: {
@@ -73,14 +87,13 @@ const Line = memo(function Line({ text, speaker, known, onPerson }: {
 });
 
 /** 只取已打开的公开片段。输入草稿时复用已排好的正文，翻页只重排可见范围变化的行。 */
-export function Passage({ book, end, onPerson, inline }: PassageProps) {
-  const { people, person, terms, frames, index } = book;
-  const known = useMemo(() => [...new Set([...(people ?? [person]), ...(terms ?? [])])]
-    .filter(Boolean).sort((a, b) => b.length - a.length), [people, person, terms]);
-  const content = useMemo(() => inline !== undefined ? paragraph(inline, known, onPerson) :
+export function Passage({ book, end, onPerson, inline, visibleEnd }: PassageProps) {
+  const { frames, index } = book;
+  const known = usePassageNames(book);
+  const content = useMemo(() => inline !== undefined ? paragraph(inline, known, onPerson, visibleEnd) :
     frames.slice(0, index + 1).map((frame, i) => <Line key={i} speaker={frame.speaker} known={known}
       onPerson={onPerson} text={i === index ? frame.text.slice(0, end) : frame.text} />),
-  [inline, known, onPerson, frames, index, end]);
+  [inline, visibleEnd, known, onPerson, frames, index, end]);
   if (inline !== undefined) return content;
   return <ReadingArea className="story-passage">
     <small><span title={book.title}>{book.title}</span>　／　{book.volume}</small>
@@ -171,7 +184,7 @@ export function ReaderPanel({ panel, shelf, change, patch, end, open, close }: P
               <option value="0.7">慢速</option><option value="1">标准</option><option value="1.5">快速</option>
             </Select>
           </Field>
-          <Switch label="旁白逐句淡入，对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
+          <Switch label="旁白和对白逐字显示" checked={book.reveal} onCheckedChange={reveal => patch({ reveal })} />
           <Switch label="界面动效" checked={shelf.motion} onCheckedChange={motion => change({ motion })} />
           <Switch label="翻书音效" checked={shelf.sound} onCheckedChange={sound => change({ sound })} />
         </section>

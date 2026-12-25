@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as tick } from "node:timers/promises";
 import { createFixtureWithModel, deferred, ScriptedChatModel } from "../fixtures/story-models.js";
 import { demoProject } from "../fixtures/story-fixture.js";
+import { stageTimeline } from "../../src/domain/story-stage.js";
 import type { PaintTask } from "../../src/application/story/painter.js";
 import type { PaintInput, StoryOptions } from "../../src/domain/story.js";
 
@@ -73,6 +74,23 @@ test("开篇封面与电影分镜不阻塞正文，自动限额覆盖排队、�
   paint({ frame: 1 });
   assert.equal((await done()).costs.images, 3);
   assert.equal(detail().costs.automatic, 2);
+});
+
+test("手动绘制的本幕在下一段仍然可见，另画下一段保留原图，到达新场景时退场", async t => {
+  const { paint, advance, done, images } = setup(t);
+  await advance();
+  const first = paint({ frame: 0 });
+  const story = await done();
+  const turn = story.turns.at(-1)!;
+  const timeline = stageTimeline(story.turns);
+  const scene = story.artwork.find(a => a.id === first.requestId)!;
+  assert.equal(timeline.valid(scene, turn, 1), true);
+  assert.equal(timeline.valid(scene, turn, 2), false);
+  const next = paint({ frame: 1 });
+  const updated = await done();
+  assert.deepEqual(updated.artwork.map(a => a.id), [first.requestId, next.requestId]);
+  assert.equal(images.length, 2);
+  assert.equal(updated.costs.automatic, 0);
 });
 
 test("重画不影响手选封面，同一请求不二次收费，失败不吞旧图", async t => {
@@ -303,6 +321,66 @@ test("同轮经两地，未填抵达行也按实际位置分别取景，终点�
   assert.doesNotMatch(images[2]!.prompt, /大钟|花店/);
   assert.match(images[3]!.prompt, /花店/);
   assert.doesNotMatch(images[3]!.prompt, /渡口|跳上船/);
+});
+
+const talking = '【秦青】“再等一会吧。”\n【旁白】风轻轻吹过。\n@@\n{"beat":"交谈"}';
+
+test("手绘后换画风，同场续写无关键帧也补一个新画法空镜，后续闲谈复用", async t => {
+  const writer = new ScriptedChatModel([[...answer(talking)], [...answer(talking)], [...answer(talking)]]);
+  const { id, stories, paint, done, advance, images } = setup(t, { drawing: "keyframes" }, undefined, writer);
+  await done();
+  paint();
+  const before = await done();
+  stories.edit(id, before.revision, { kind: "settings", options: { ...before.options,
+    artStyle: { preset: "custom", detail: "雨后澄澈的动画场景" } } });
+  await advance();
+  const next = await done();
+  const art = next.artwork.at(-1)!;
+  assert.equal(art.turnId, next.turns.at(-1)!.id);
+  assert.equal(art.frame, 0);
+  assert.equal(art.display?.kind, "environment");
+  assert.match(images.at(-1)!.prompt, /雨后澄澈的动画场景/);
+  await advance();
+  await done();
+  await advance();
+  const story = await done();
+  assert.equal(images.length, 3, "封面、手绘、补景各一张");
+  assert.equal(story.costs.automatic, 2);
+  assert.equal(writer.requests.length, 3, "补空镜不额外请求文字规划");
+});
+
+test("关键帧动作过期后补景，排队期间和补景完成后都不重复请求", async t => {
+  const gate = deferred<void>();
+  const writer = new ScriptedChatModel([[...answer(handoff)], [...answer(composition)],
+    [...answer(talking)], [...answer(talking)], [...answer(talking)]]);
+  const { done, advance, images, detail } = setup(t, { drawing: "keyframes" },
+    async task => { if (task.prompt.includes("无人环境空镜")) await gate.promise; }, writer);
+  await done();
+  await advance();
+  assert.equal((await done()).artwork.at(-1)!.display?.kind, "moment");
+  await advance();
+  await tick();
+  assert.equal(detail().painting, 1);
+  await advance();
+  assert.equal(detail().painting, 1);
+  gate.resolve();
+  assert.equal((await done()).artwork.at(-1)!.display?.kind, "environment");
+  await advance();
+  assert.equal((await done()).costs.automatic, 3);
+  assert.equal(images.length, 3);
+});
+
+test("同场无图时全手动、仅新地点和封面已用完额度的关键帧档均不补图", async t => {
+  for (const drawing of ["manual", "places", "keyframes"] as const) {
+    const writer = new ScriptedChatModel([[...answer(talking)]]);
+    const { done, advance, images } = setup(t, { drawing, imageLimit: 1 }, undefined, writer);
+    await done();
+    await advance();
+    const story = await done();
+    assert.equal(story.artwork.some(art => art.kind === "scene"), false);
+    assert.equal(images.length, drawing === "keyframes" ? 1 : 0);
+    assert.equal(writer.requests.length, 1);
+  }
 });
 
 test("电影档同地对白沿用仍有效的场面，不为下一句重复规划付费", async t => {

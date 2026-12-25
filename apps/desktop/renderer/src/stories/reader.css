@@ -4,8 +4,11 @@
   --wash: color-mix(in srgb, var(--ink) 74%, transparent);
   --type: clamp(18px, min(1.57vw, 3vh), 28px);
   --measure: min(58vw, var(--type) * 38);
-  --bottom: clamp(54px, 7.6vh, 92px);
   --actions: clamp(18px, 3vh, 42px);
+  --entry-space: 70px;
+  --segments-height: clamp(106px, 23vh, 224px);
+  --bottom: calc(var(--actions) + var(--entry-space));
+  --caption-lines: 3;
   --gold: var(--theater-brass);
   font-family: var(--nd-semantic-storybook-print);
 }
@@ -20,25 +23,9 @@
     linear-gradient(180deg, transparent 38%, color-mix(in srgb, var(--ink) 34%, transparent) 60%, color-mix(in srgb, var(--ink) 76%, transparent) 82%, color-mix(in srgb, var(--ink) 96%, transparent) 100%);
   pointer-events: none;
 }
-/* 未绘影分镜：夜澜靛蓝径向氛围幕，低透明背景图仍保留完整尺寸与 naturalWidth。 */
-.story-reader::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background:
-    radial-gradient(ellipse 78% 68% at 50% 40%, color-mix(in srgb, var(--nd-semantic-storybook-backdrop) 62%, transparent), color-mix(in srgb, var(--ink) 94%, transparent) 84%);
-  opacity: 0;
-  pointer-events: none;
-}
-.story-reader[data-rest="true"]::after { opacity: 1; }
 .story-reader .story-art { z-index: -2; object-position: center; }
-.story-reader[data-rest="true"] .story-art { opacity: .24; filter: saturate(.72) brightness(.72); }
-.story-reader[data-hidden="true"] .story-art { object-fit: contain; opacity: 1; filter: none; }
-.story-reader[data-hidden="true"]::before,
-.story-reader[data-hidden="true"]::after { opacity: 0; }
-.story-reader[data-novel="true"]::after { display: none; }
-
+.story-reader[data-hidden="true"] .story-art { object-fit: contain; }
+.story-reader[data-hidden="true"]::before { opacity: 0; }
 .story-app .story-opening {
   display: grid;
   place-content: center;
@@ -58,6 +45,8 @@
 .story-opening span { -webkit-line-clamp: 2; }
 
 .story-tools {
+  /* 更多菜单展开后须盖住右上角的画面操作。 */
+  z-index: 4;
   min-height: var(--topline);
   justify-content: flex-end;
   padding: clamp(5px, .6vh, 10px) var(--margin) 2.2em;
@@ -161,7 +150,7 @@
   pointer-events: none;
 }
 
-/* 字幕容器无边框、固定底距与栏宽；仅在展开输入或等待书写时统一抬升。 */
+/* 正文、翻页和两行自由输入各自预留空间，接管与等待回复不改变正文起点。 */
 .story-caption, .story-probe {
   position: absolute;
   left: var(--gutter);
@@ -173,13 +162,21 @@
   pointer-events: none;
   text-shadow: 0 1px 4px var(--ink), 0 2px 16px var(--ink);
 }
-.story-reader:is([data-compose="true"],[data-busy="true"]) { --bottom: clamp(104px, 15vh, 178px); }
+.story-reader:has(.story-compose[data-open="true"] .player-segments) {
+  --bottom: calc(var(--actions) + var(--entry-space) + var(--segments-height));
+}
+.story-reader:has(.story-compose[data-open="true"] .player-segments)::before {
+  top: calc(-1 * var(--segments-height));
+  bottom: var(--segments-height);
+  box-shadow: 0 var(--segments-height) var(--ink);
+}
 
 /* 对白：半透明靛蓝铭牌 + 朱砂竖条 + 向右渐隐的黄铜细线。 */
-.story-speaker {
+.story-speaker, .story-narration-mark {
   display: flex;
   align-items: center;
   gap: 12px;
+  height: calc(1.35em + 6px);
   margin-bottom: .52em;
   font: 600 calc(var(--type) * .78)/1.35 var(--nd-semantic-font-body);
   color: var(--paper);
@@ -207,14 +204,9 @@
   background: linear-gradient(90deg, color-mix(in srgb, var(--theater-brass) 72%, transparent), transparent);
 }
 
-/* 旁白：居中细线菱形饰纹 + 居中宋体散文。 */
-.story-caption[data-speaker="false"] { text-align: center; }
+/* 旁白沿用对白的铭牌高度和左边线，仅以菱形区分。 */
 .story-narration-mark {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   gap: 10px;
-  margin: 0 auto .5em;
   width: min(140px, 46%);
   opacity: .72;
 }
@@ -237,6 +229,7 @@
 }
 
 .story-caption .story-name { pointer-events: auto; text-shadow: inherit; }
+.story-reader .story-body .story-name { display: inline-block; max-width: 100%; }
 .story-reader :is(.story-passage,.story-body) .story-name {
   white-space: inherit;
   overflow-wrap: anywhere;
@@ -248,19 +241,20 @@
   text-decoration: underline solid currentColor;
   text-underline-offset: .22em;
 }
+.story-reader .story-body .story-name:disabled { text-decoration: none; pointer-events: none; opacity: 1; }
 .story-reader[data-novel="false"] .story-name:is(:hover, :focus-visible) { color: var(--gold); }
 .story-reader[data-novel="true"] .story-name:is(:hover, :focus-visible) { color: var(--novel-accent); }
 
 .story-body {
   font: 400 var(--type)/1.76 var(--nd-semantic-storybook-print);
+  height: calc(var(--caption-lines) * 1lh);
+  text-align: left;
   letter-spacing: .045em;
   color: var(--paper);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.story-probe { top: 0; height: 32%; overflow: hidden; visibility: hidden; pointer-events: none; }
-.story-probe[data-speaker="true"] { height: calc(32% - var(--type) * 1.72); text-align: left; }
-.story-probe[data-speaker="false"] { height: calc(32% - 22px); text-align: center; }
+.story-probe { top: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .story-unread { visibility: hidden; }
 
 .story-controls {
@@ -283,6 +277,8 @@
   text-shadow: 0 1px 4px var(--ink);
   pointer-events: none;
 }
+/* 容纳最长的“轮到你决定”，逐字显示结束时不挤动接管按钮。 */
+.story-app .story-reader .story-cta { min-width: 9.75em; }
 /* 剧场主行动：与书架一致的 4px 双线框暖象牙剧院按钮。 */
 .story-app .story-reader[data-novel="false"] .story-cta {
   border: 1px solid color-mix(in srgb, var(--theater-ivory) 82%, var(--theater-brass));
@@ -317,6 +313,13 @@
   box-shadow: var(--nd-semantic-shadow-rest);
 }
 .story-entry { padding: 6px 10px; gap: 4px; flex: 1; min-width: 0; }
+.story-reader .story-entry > textarea.ui-textarea-inline {
+  field-sizing: fixed;
+  height: 2lh;
+  scrollbar-gutter: stable;
+}
+.story-reader .story-entry .player-segments { height: var(--segments-height); max-height: none; }
+.story-reader .player-lines { scrollbar-gutter: stable; }
 .story-reader .story-entry .story-link { font-size: 16px; }
 .story-advance { width: 96px; flex: none; }
 .story-advance select { font-size: 12px; }
@@ -390,7 +393,6 @@
 
 /* —— 精装小说模式：独立暖宣纸 / 夜澜墨纸 color-scheme 隔离 —— */
 .story-reader[data-novel="true"] {
-  --bottom: 70px;
   --novel-desk: color-mix(in srgb, var(--nd-semantic-theater-text) 82%, var(--nd-semantic-theater-backdrop));
   --novel-sheet: var(--nd-semantic-theater-text);
   --novel-ink: color-mix(in srgb, var(--nd-semantic-storybook-backdrop) 88%, var(--nd-semantic-theater-backdrop));
@@ -412,7 +414,6 @@
   --novel-grain-blend: screen;
   color-scheme: dark;
 }
-.story-reader[data-novel="true"][data-compose="true"] { --bottom: 102px; }
 .story-reader[data-novel="true"] :is(.story-art,.story-stage-action),
 .story-reader[data-novel="true"]::before { display: none; }
 .story-reader[data-novel="true"] :is(.story-tools,.story-tools .story-link,.story-controls .story-row,.story-end) {
@@ -561,7 +562,7 @@
 }
 @media (max-width: 960px) {
   .story-tools nav .story-link span { display: none; }
-  .story-reader { --measure: 92vw; --bottom: 86px; --actions: 16px; --type: clamp(18px, 3.4vh, 24px); }
+  .story-reader { --measure: 92vw; --actions: 16px; --type: clamp(18px, 3.4vh, 24px); }
   .story-controls { flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; }
   .story-reader[data-busy="true"] .story-position { display: none; }
   .story-tools { gap: 10px; font-size: 16px; padding-inline: 2.4vw; }
@@ -583,10 +584,12 @@
   .story-volume img { max-height: 23vh; }
   .story-compose { flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
   .story-entry { flex-basis: 100%; }
-  .story-reader[data-compose="true"], .story-reader[data-novel="true"][data-compose="true"] { --bottom: 144px; }
+  .story-reader { --entry-space: 122px; }
   .story-controls .story-position { display: none; }
+}
+@media (max-height: 640px) {
+  .story-reader { --caption-lines: 2; }
 }
 @media (max-height: 480px) {
   .story-reader { --actions: 6px; --type: 16px; }
-  .story-reader[data-compose="true"] { --bottom: 82px; }
 }

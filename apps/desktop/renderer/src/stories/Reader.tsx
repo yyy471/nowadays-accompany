@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, ControlButton, DropdownMenu, Icon, Modal, Select, Textarea, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
-import { artCover, fallbackArt, imageOf, readingFallback } from './art';
+import { artCover, fallbackArt, imageOf, localArt } from './art';
 import { anchor, volumeCaption } from './playback';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
-import { artPath, type LibraryData } from './story-api';
+import { artPath, type LibraryData, type StoryDetail } from './story-api';
 import { stories } from './story-api';
 import { errorText } from '../lib/error-text';
 import { StoryPanel } from './StoryPanel';
 import { advance, nextTurn, pageEnd, takeOver, type Book, type Shelf } from './story';
-import { Passage, ReaderPanel, type Panel } from './ReaderPanel';
+import { Passage, passageParts, ReaderPanel, usePassageNames, type Panel } from './ReaderPanel';
 import { PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
 
 const resourcePanels: readonly Panel[] = ['人物', '世界书', '脉络', '卷册'];
@@ -23,12 +23,12 @@ function readNovelPaper(fallbackNight: boolean): NovelPaper {
   return fallbackNight ? 'night' : 'xuan';
 }
 const letters = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
-const sentences = new Intl.Segmenter('zh-CN', { granularity: 'sentence' });
 
 /** 小说和剧场沿用同一个原文进度，按剧场实际排版测量本页末尾。 */
 function usePage(book: Book) {
   const probe = useRef<HTMLDivElement>(null);
-  const { text, speaker } = book.frames[book.index];
+  const known = usePassageNames(book);
+  const { text } = book.frames[book.index];
   const [end, setEnd] = useState(0);
   useLayoutEffect(() => {
     const node = probe.current;
@@ -36,7 +36,13 @@ function usePage(book: Book) {
     const measure = () => {
       const limit = node.clientHeight;
       setEnd(pageEnd(text, book.offset, slice => {
-        node.textContent = slice;
+        node.replaceChildren(...passageParts(slice, known).map(({ start, end, name }) => {
+          if (!name) return slice.slice(start, end);
+          const label = document.createElement('span');
+          label.className = 'story-name';
+          label.textContent = name;
+          return label;
+        }));
         return node.scrollHeight <= limit;
       }));
     };
@@ -45,7 +51,7 @@ function usePage(book: Book) {
     observer.observe(node);
     document.fonts.addEventListener('loadingdone', measure);
     return () => { observer.disconnect(); document.fonts.removeEventListener('loadingdone', measure); };
-  }, [text, book.offset, speaker]);
+  }, [text, book.offset, known]);
   return { probe, end: Math.min(text.length, end) };
 }
 
@@ -59,16 +65,21 @@ interface ReaderProps {
   models?: LibraryData['models'];
 }
 
-function Backdrop({ src, book }: { src: string; book: Book }) {
-  const recover = (image: HTMLImageElement) => fallbackArt(image, readingFallback(book));
-  const [shown, setShown] = useState(src);
+function drawingHint({ options, costs, painting, imageError }: StoryDetail) {
+  if (painting) return '绘影进行中';
+  if (options.drawing === 'manual') return '当前为全手动绘影';
+  if (options.imageLimit !== null && costs.automatic >= options.imageLimit) return '本卷自动绘影已达上限';
+  if (imageError) return imageError;
+  if (options.drawing === 'places') return '仅在首次抵达新地点时自动绘制';
+  return '续写完成后自动安排绘影，翻页不会发起新请求';
+}
+
+function Backdrop({ src, fallback }: { src: string; fallback: string }) {
+  const [shown, show] = useState(src);
+  // 新图加载成功才直接换上。翻页取消的预载随节点卸载，加载失败则保留原图。
   return <>
-    <img className="story-art" src={shown} alt="" onError={e => recover(e.currentTarget)} />
-    {shown !== src && <img className="story-art story-crossfade" key={src} src={src} alt="" onError={e => recover(e.currentTarget)}
-      onLoad={e => {
-        const image = e.currentTarget;
-        if (!image.getAnimations().length) setShown(src);
-      }} onAnimationEnd={() => setShown(src)} />}
+    <img key={shown} className="story-art" src={shown} alt="" onError={e => fallbackArt(e.currentTarget, fallback)} />
+    {shown !== src && <img key={src} hidden src={src} alt="" onLoad={() => show(src)} />}
   </>;
 }
 
@@ -104,14 +115,11 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const currentFrame = book.frames[book.index];
   const { text, speaker } = currentFrame;
   const activeSceneArt = useMemo(() => {
-    if (!session || book.novel || opening) return undefined;
-    return session.story.artwork.find(a =>
-      a.kind === 'scene' &&
-      !session.story.retired?.includes(a.id) &&
-      (book.picture
-        ? artPath(session.story.id, a.id) === book.picture
-        : a.turnId === currentFrame.turnId && a.frame === currentFrame.frame));
-  }, [session, book.novel, book.picture, opening, currentFrame.turnId, currentFrame.frame]);
+    if (!session || book.novel || opening || !book.picture) return;
+    return session.story.artwork.find(a => a.kind === 'scene' && artPath(session.story.id, a.id) === book.picture);
+  }, [session, book.novel, book.picture, opening]);
+  // 沿用的背景仍能放大和删除，绘制则只落在当前段，不能重画覆盖上一段。
+  const ownSceneArt = activeSceneArt && activeSceneArt.turnId === currentFrame.turnId && activeSceneArt.frame === currentFrame.frame;
   function toggleNovelPaper() {
     const next: NovelPaper = novelPaper === 'xuan' ? 'night' : 'xuan';
     setNovelPaper(next);
@@ -128,7 +136,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     if (!session || !activeSceneArt || busy || session.story.painting > 0 || artBusy) return;
     if (!await confirm({
       title: '删除这张画面？',
-      description: '删除后本幕将恢复阅读底色，不会影响正文。',
+      description: '这张画面会从画册和使用它的段落中移除，不会影响正文。',
       tone: 'danger',
       confirmLabel: '删除画面',
     })) return;
@@ -136,15 +144,19 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     await runArtAction(() => session.edit({ kind: 'delete-artwork', asset: activeSceneArt.id }));
   }
   const page = text.slice(book.offset, end);
-  const parts = useMemo(() => Array.from((speaker ? letters : sentences).segment(page), p => p.segment), [speaker, page]);
-  const key = [book.frames[book.index].turnId, book.index, book.offset].join('/');
+  // 一帧可能是整段旁白。按字素推进可见边界，未显示的文字仍参与排版。
+  const starts = useMemo(() => Array.from(letters.segment(page), p => p.index), [page]);
+  const key = [currentFrame.turnId, book.index, book.offset].join('/');
   const [progress, reveal] = useState({ key: '', count: 0 });
-  const done = reduced || book.novel || !book.reveal || (progress.key === key && progress.count >= parts.length);
-  const count = done ? parts.length : progress.key === key ? progress.count : 0;
+  const count = progress.key === key ? progress.count : 0;
+  const done = reduced || book.novel || !book.reveal || count >= starts.length;
+  const visibleEnd = done ? page.length : starts[count];
   const last = book.index === book.end && end === text.length;
   const hasMore = session ? !finished : book.end < book.frames.length - 1;
   const compose = !finished && writing;
-  const art = opening ? artCover(book, shelf) : imageOf(book, shelf);
+  const rest = !!session && !opening && !book.picture;
+  const motif = localArt(book.motif);
+  const art = opening ? artCover(book, shelf) : rest ? motif : imageOf(book, shelf);
   const complete = () => reveal({ key, count: Infinity });
   const openPanel = useCallback((value: Panel, name = '') => {
     play(false);
@@ -239,9 +251,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
 
   useEffect(() => {
     if (opening || panel || hidden || done || !page) return;
-    const timer = window.setTimeout(() => reveal({ key, count: count + 1 }), speaker ? 42 : count ? 760 : 0);
+    const timer = window.setTimeout(() => reveal({ key, count: count + 1 }), 42);
     return () => window.clearTimeout(timer);
-  }, [opening, panel, hidden, done, key, page, count, speaker]);
+  }, [opening, panel, hidden, done, key, page, count]);
 
   useEffect(() => {
     if (!auto || panel || hidden || opening) return;
@@ -316,9 +328,10 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
 
   return <main className="story-stage story-reader" data-novel={book.novel && !hidden}
     data-novel-paper={book.novel ? novelPaper : undefined}
-    data-hidden={hidden} data-compose={compose} data-busy={busy} data-rest={!!session && !opening && !book.picture} aria-label={book.title}>
-    <Backdrop src={art} book={book} key={session && !opening && !book.picture ? 'rest' : session?.story.validFrom} />
-    <div ref={probe} className="story-body story-probe" data-speaker={!!speaker} aria-hidden="true" />
+    data-hidden={hidden} data-compose={compose} data-busy={busy} data-rest={rest} aria-label={book.title}>
+    <Backdrop key={[book.id, book.volumeNumber, session?.story.validFrom, session?.story.retired?.length].join('/')}
+      src={art} fallback={motif} />
+    <div ref={probe} className="story-body story-probe" aria-hidden="true" />
     {opening ? <ControlButton className="story-opening" onClick={begin} aria-label="进入正文">
       <strong title={book.title}>{book.title}</strong><span>{volumeCaption(book.volume, book.scene)}</span>
     </ControlButton> : <>
@@ -344,28 +357,23 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
         {session && !book.novel && (activeSceneArt || (session.story.options.painter && !finished) || session.story.painting > 0) && (
           <div className="story-picture-tools" role="group" aria-label="本幕画面操作">
             {session.story.painting > 0 && <span className="story-painting" role="status"><Icon name="palette" size={14} />绘制中</span>}
-            {activeSceneArt ? <>
-              <ControlButton className="story-picture-action" aria-label="查看大图" title="查看大图"
-                onClick={() => { play(false); setZoomed(true); }}>
-                <Icon name="expand" size={14} /><span>查看大图</span>
-              </ControlButton>
-              {session.story.options.painter && <ControlButton className="story-picture-action" aria-label="重画" title="重画本幕"
-                disabled={busy || session.story.painting > 0 || artBusy}
-                onClick={() => { void runArtAction(() => session.paint({ kind: 'scene', frame: activeSceneArt.frame, turnId: activeSceneArt.turnId })); }}>
-                <Icon name="refresh" size={14} /><span>重画</span>
-              </ControlButton>}
-              <ControlButton className="story-picture-action story-picture-danger" aria-label="删除" title="删除本幕画面"
-                disabled={busy || session.story.painting > 0 || artBusy}
-                onClick={() => { void deleteSceneArt(); }}>
-                <Icon name="trash" size={14} /><span>删除</span>
-              </ControlButton>
-            </> : session.story.options.painter && !finished ? (
-              <ControlButton className="story-picture-action" aria-label="绘制本幕" title="绘制本幕"
+            {activeSceneArt && <ControlButton className="story-picture-action" aria-label="查看大图" title="查看大图"
+              onClick={() => { play(false); setZoomed(true); }}>
+              <Icon name="expand" size={14} /><span>查看大图</span>
+            </ControlButton>}
+            {session.story.options.painter && (ownSceneArt || !finished) && (
+              <ControlButton className="story-picture-action" aria-label={ownSceneArt ? '重画' : '绘制本幕'}
+                title={ownSceneArt ? '重画本幕' : rest ? '绘制本幕 · ' + drawingHint(session.story) : '绘制本幕'}
                 disabled={busy || session.story.painting > 0 || artBusy}
                 onClick={() => { void runArtAction(() => session.paint({ kind: 'scene' })); }}>
-                <Icon name="image" size={14} /><span>绘制本幕</span>
+                <Icon name={ownSceneArt ? 'refresh' : 'image'} size={14} /><span>{ownSceneArt ? '重画' : '绘制本幕'}</span>
               </ControlButton>
-            ) : null}
+            )}
+            {activeSceneArt && <ControlButton className="story-picture-action story-picture-danger" aria-label="删除" title="删除本幕画面"
+              disabled={busy || session.story.painting > 0 || artBusy}
+              onClick={() => { void deleteSceneArt(); }}>
+              <Icon name="trash" size={14} /><span>删除</span>
+            </ControlButton>}
           </div>
         )}
         {book.novel ? <div className="story-novel" ref={novel}>
@@ -380,11 +388,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
             : <span title={speaker}>{speaker}</span>}</div>
             : <div className="story-narration-mark" aria-hidden="true"><span /></div>}
           <div className="story-body">
-            {speaker ? <Passage inline={parts.slice(0, count).join('')} book={book} end={end} onPerson={lookup} /> : parts.slice(0, count).map((part, i) =>
-              <span key={i} className={book.reveal && progress.count !== Infinity ? 'story-fade' : undefined}>
-                <Passage inline={part} book={book} end={end} onPerson={lookup} />
-              </span>)}
-            <span aria-hidden="true" className="story-unread">{parts.slice(count).join('')}</span>
+            <Passage inline={page} visibleEnd={visibleEnd} book={book} end={end} onPerson={lookup} />
           </div>
         </div>}
         {session?.notice && <div className="story-warning story-toast" role="status">{session.notice}

@@ -1,5 +1,5 @@
 import { sameBrush } from "./illustration-style.js";
-import type { Artwork, StageCut, StoryTurn } from "./story.js";
+import type { Artwork, StageCut, StoryTurn, TurnHeader } from "./story.js";
 import type { StoryPatch } from "./story-writing.js";
 
 /** 演出行号只转换一次。玩家原文也占一行，场记从第一行新正文开始计数。 */
@@ -28,11 +28,12 @@ interface Stage {
   backdrop: number;
   pose: number;
 }
+type SceneImage = Pick<Artwork, "turnId" | "frame" | "display">;
 
 /** 只处理读到的转换。重访可以用空镜，但不让曾经离场的角色随旧合影重新出现。 */
-export function stageTimeline(turns: StoryTurn[]) {
+export function stageTimeline(turns: TurnHeader[]) {
   const marks = new Map<string, { frame: number; stage: Stage }[]>();
-  const states = new Map<string, StoryTurn>();
+  const states = new Map<string, TurnHeader>();
   let stage: Stage = { place: "", people: [], clock: "", backdrop: 0, pose: 0 };
   let daylight = "";
   for (const turn of turns) {
@@ -70,24 +71,25 @@ export function stageTimeline(turns: StoryTurn[]) {
     }
     return;
   }
-  function valid(art: Pick<Artwork, "turnId" | "frame" | "display">, target: StoryTurn, frame: number) {
+  // 只判断后台是否需要新图。前台可在等待绘制时继续显示上一张原图。
+  function valid(art: SceneImage, target: TurnHeader, frame: number) {
     const from = states.get(art.turnId);
-    if (!from || !sameBrush(from.artStyle, target.artStyle) || from.sequence > target.sequence || (from === target && art.frame > frame)) return false;
+    if (!from || !sameBrush(from.artStyle, target.artStyle) || from.sequence > target.sequence ||
+      (from.id === target.id && art.frame > frame)) return false;
     const there = at(from.id, art.frame);
     const here = at(target.id, frame);
     if (!there || !here || there.place !== here.place || there.backdrop !== here.backdrop) return false;
     const view = art.display;
     if (view?.kind === "environment") return true;
     if (there.pose !== here.pose) return false;
-    if (view?.kind === "moment" && (from !== target || frame > (view.through ?? art.frame))) return false;
+    if (view?.kind === "moment" && (from.id !== target.id || frame > (view.through ?? art.frame))) return false;
     const cast = view?.subjects ?? there.people;
-    if (!cast.length) return true;
     // 不能只比较起终点。离开又回来的同伴不能让旧的同框姿势重新生效。
-    for (let i = from.sequence; i <= target.sequence; i++) {
+    for (let i = from.sequence; cast.length && i <= target.sequence; i++) {
       const t = turns[i - turns[0]!.sequence];
       if (!t) return false;
       for (const entry of marks.get(t.id)!) {
-        if (entry.frame < 0 || (t === from && entry.frame <= art.frame) || (t === target && entry.frame > frame)) continue;
+        if (entry.frame < 0 || (t.id === from.id && entry.frame <= art.frame) || (t.id === target.id && entry.frame > frame)) continue;
         if (cast.some(name => !entry.stage.people.includes(name))) return false;
       }
     }

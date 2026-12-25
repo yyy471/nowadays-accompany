@@ -17,7 +17,7 @@ interface Props {
 const drawingNotes: Record<StoryOptions['drawing'], string> = {
   manual: '仅在手动点击时出图。',
   places: '首次抵达新地点时后台绘制，手动绘影另计。',
-  keyframes: '后台自动绘制封面与关键场景，手动绘影另计。',
+  keyframes: '自动绘制封面与关键场景。续写后无可用画面时补一张环境图，计入本卷上限。手动绘影另计。',
   cinema: '后台绘制封面与多分镜高精图，消耗较高。',
 };
 

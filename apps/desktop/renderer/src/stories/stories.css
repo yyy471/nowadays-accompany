@@ -198,7 +198,7 @@
 .story-app[data-motion="full"] :is(.story-cta,.story-cta svg,.story-tools,.story-spine-item,.story-spine-notch,.story-shelf-ghost,.story-secondary-cta) {
   transition: opacity var(--fade) var(--ease), transform var(--fade) var(--ease), background var(--nd-semantic-motion-micro) var(--ease), border-color var(--nd-semantic-motion-micro) var(--ease), color var(--nd-semantic-motion-micro) var(--ease), box-shadow var(--fade) var(--ease);
 }
-.story-app[data-motion="full"] :is(.story-title-block,.story-fade,.story-reader,.story-sheet,.story-poster) {
+.story-app[data-motion="full"] :is(.story-title-block,.story-reader,.story-sheet,.story-poster) {
   transition: opacity var(--nd-semantic-motion-page) var(--ease);
   @starting-style { opacity: 0; }
 }

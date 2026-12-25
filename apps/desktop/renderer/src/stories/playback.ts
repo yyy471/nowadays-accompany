@@ -1,4 +1,3 @@
-import { stageTimeline } from '../../../../backend/src/domain/story-stage';
 import { artPath, type Artwork, type Bookmark, type StoryCard, type StoryDetail, type StoryFrame, type TurnInput } from './story-api';
 import type { Book, Frame, Shelf } from './story';
 
@@ -50,7 +49,6 @@ export function anchor(book: Book, end: number): Anchor {
 /** 整卷正文和词条只随正式内容更新。预览接管时只改副本，失败后仍能恢复原文。 */
 export function readingCopy(turns: StoryDetail['turns'], world: StoryDetail['world']) {
   return {
-    timeline: stageTimeline(turns),
     frames: turns.flatMap(t => t.frames.map((f, frame) => ({ ...f, turnId: t.id, frame }))),
     people: world.people.map(p => p.name),
     terms: [world.place, ...world.lore.map(entry => entry.title)].filter(Boolean),
@@ -82,39 +80,40 @@ export function currentVisual(story: StoryDetail, target: 'person' | 'hero' | 'l
     v.since >= story.validFrom && v.since <= cursor.sequence && v.volume <= cursor.volume && v.epoch === (story.visualEpoch ?? 0));
 }
 
-export function visibleArt(story: StoryDetail, turnId: string, frame: number,
-  timeline = stageTimeline(story.turns), pending?: Pending): Artwork | undefined {
+/** 阅读时固定显示已读范围内最近的原画。分镜是否过期只影响后台是否需要绘制新图。 */
+export function visibleArt(story: StoryDetail, turnId: string, frame: number, pending?: Pending): Artwork | undefined {
   const { turns, artwork, retired } = story;
-  const last = turns.at(-1);
-  if (!last) return;
   const current = turns.find(t => t.id === turnId);
-  // 流式正文尚无新场记。改写或中途接管只从保留的原文取景，已过的动作不跟随直播。
-  const cut = !current && pending?.input.anchor;
-  const target = current ?? (pending?.input.kind === 'rewrite' ? turns.at(-2) : last);
+  const cut = !current ? pending?.input.anchor : undefined;
+  const target = current ?? (cut ? turns.find(t => t.id === cut.turnId) :
+    turns.at(pending?.input.kind === 'rewrite' ? -2 : -1));
   if (!target) return;
-  const line = current ? frame : cut ? cut.frame : target.frames.length - 1;
-  const floor = !current || current === last ? story.validFrom : current.imageFrom ?? 1;
+  const line = current ? frame : cut?.frame ?? target.frames.length - 1;
+  const floor = !current || current === turns.at(-1) ? story.validFrom : current.imageFrom ?? 1;
   const volume = story.volumes.at(-1)!;
   const order = new Map(turns.map(t => [t.id, t.sequence]));
-  const sequence = (art: Artwork) => order.get(art.turnId) ?? art.sequence ?? -1;
-  const eligible = (art: Artwork) =>
-    art.volume === volume.number && !retired?.includes(art.id) && sequence(art) >= floor;
-  const candidates = artwork.filter(a => a.kind === 'scene' && eligible(a) &&
-    (current || a.display?.kind !== 'moment') && !(cut && a.turnId === cut.turnId && a.frame === line &&
-      cut.offset < target.frames[line].text.length));
-  candidates.sort((a, b) => sequence(b) - sequence(a) || b.frame - a.frame);
-  let environment: Artwork | undefined;
-  for (const art of candidates) {
-    if (!timeline.valid(art, target, line)) continue;
-    if (art.display?.kind !== 'environment' || (art.turnId === target.id && art.frame === line)) return art;
-    environment ??= art;
+  let recent: Artwork | undefined;
+  let position = -1;
+  let cover: Artwork | undefined;
+  for (const art of artwork) {
+    if (art.volume !== volume.number || retired?.includes(art.id)) continue;
+    const sequence = order.get(art.turnId);
+    if (sequence === undefined) {
+      if (art.kind === 'cover' && art.id === volume.cover && art.sequence !== undefined &&
+          art.sequence >= floor && art.sequence < target.sequence) cover = art;
+      continue;
+    }
+    if (sequence < floor || sequence > target.sequence) continue;
+    if (sequence === target.sequence && (art.frame > line ||
+        (cut && art.frame === line && cut.offset < target.frames[line].text.length))) continue;
+    if (art.kind === 'cover' && art.id === volume.cover && art.turnId === turns[0].id && art.frame === 0) cover = art;
+    // 按故事位置选择。较早分镜的图即使更晚返回，也不覆盖新的画面。
+    if (art.kind === 'scene' && (!recent || sequence > position || (sequence === position && art.frame >= recent.frame))) {
+      recent = art;
+      position = sequence;
+    }
   }
-  if (environment || !current) return environment;
-  // 开卷首帧及新卷尚未抵达时的过渡。封面不能在正文或空镜退场后反复出现。
-  if (frame !== 0) return;
-  return artwork.find(a => a.kind === 'cover' && a.id === volume.cover && eligible(a) &&
-    ((current === turns[0] && a.turnId === current.id && a.frame === 0) ||
-      (!order.has(a.turnId) && sequence(a) < current.sequence && frame < (current.arrival ?? 0))));
+  return recent ?? cover;
 }
 
 export function playback(story: StoryDetail, progress: Bookmark, pending?: Pending,
@@ -125,13 +124,13 @@ export function playback(story: StoryDetail, progress: Bookmark, pending?: Pendi
   const current = frames[index];
   const volume = story.volumes.at(-1)!;
   const { world } = story;
-  const art = visibleArt(story, current.turnId!, current.frame!, saved.timeline, pending);
+  const picture = visibleArt(story, current.turnId!, current.frame!, pending);
   const { people, terms } = saved;
   const person = world.people.find(p => p.present);
   return {
     ...story.page, id: story.id, volumeNumber: volume.number, artOnly: true, frames, people,
     coverUrl: volume.cover ? artPath(story.id, volume.cover) : undefined,
-    picture: art && artPath(story.id, art.id), terms,
+    picture: picture && artPath(story.id, picture.id), terms,
     volume: '第 ' + volume.number + ' 卷', scene: volume.title, person: person?.name ?? '', place: world.place,
     fact: world.background, goal: world.focus, bond: person?.bond ?? '', opening: frames[0].text, locked: false,
     index, end: frames.length - 1, draft: progress.draft, offset: progress.offset < current.text.length ? progress.offset : 0,

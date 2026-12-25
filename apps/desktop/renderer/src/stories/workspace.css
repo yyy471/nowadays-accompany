@@ -239,7 +239,6 @@
 .story-timeline h3 { margin-block: 10px; }
 .story-timeline p { color: var(--nd-semantic-color-text); margin-bottom: 8px; }
 [data-ui-theme] .story-records[role="dialog"] { width: min(1090px, 94vw); }
-.story-app[data-motion="full"] .story-crossfade { animation: nd-check-in var(--nd-semantic-motion-scene) var(--ease) both; }
 .story-reader .story-name { display: inline; }
 .story-commit small { word-break: break-word; }
 @media (max-width: 860px) {
