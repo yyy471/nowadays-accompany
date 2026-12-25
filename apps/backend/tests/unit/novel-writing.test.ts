@@ -126,6 +126,24 @@ test("人物线索区分取舍与台词，按条件保留人物设定，不把�
   assert.match(pooled.coreXml, /陌生人.*登记/);
   assert.doesNotMatch(pooled.coreXml, /一红一白|改天我单独|舍不得|蓝色的信|先写笑容/);
   assert.equal(pooled.stageVoice, "会留一点余地。");
+  assert.match(pooled.voiceSamples ?? "", /你先挑，我要剩下的/);
+
+  // 叠用文风池时，同标题但口吻迥异的角色卡通过 voiceSamples 保留原声辨识度，不再被压成同一抽象标签；台词口吻规则也不被误杀。
+  const classicSet = parseMarkdownUnits([{ fileName: "stage1.md", text: "# 墨渊 —— 阶段一：初见\n## 身份设定\n古风剑客。\n## 双轨输出格式\n- **说话风格**：台词偏古风文雅，语速缓慢。" }], false).stageCardSet;
+  classicSet.stages[0]!.examples = [{ title: "被邀请", category: "交往", user: "一起去吗？", assistant: "*收剑入鞘。*“承蒙阁下抬爱，容在下斟酌。”" }];
+  const casualSet = parseMarkdownUnits([{ fileName: "stage1.md", text: "# 小七 —— 阶段一：初见\n## 身份设定\n邻家少年。" }], false).stageCardSet;
+  casualSet.stages[0]!.examples = [{ title: "被邀请", category: "交往", user: "一起去吗？", assistant: "*摆摆手。*“嘿，给我两分钟呗。”" }];
+  const classicCompiled = compileStageCardForChannel({ cardSet: classicSet, activeStage: classicSet.stages[0]!, displayName: "墨渊", channel: "scene", personaOnly: true });
+  const casualCompiled = compileStageCardForChannel({ cardSet: casualSet, activeStage: casualSet.stages[0]!, displayName: "小七", channel: "scene", personaOnly: true });
+  assert.match(classicCompiled.coreXml, /台词偏古风文雅/);
+  assert.match(classicCompiled.voiceSamples ?? "", /承蒙阁下抬爱，容在下斟酌/);
+  assert.match(casualCompiled.voiceSamples ?? "", /嘿，给我两分钟呗/);
+  assert.notEqual(classicCompiled.voiceSamples, casualCompiled.voiceSamples);
+  // 告示/牌子上的书面引文（含冒号）不得被误收为角色原声
+  classicSet.stages[0]!.examples = [{ title: "看告示", category: "日常", user: "写了什么？", assistant: "*她读到告示上写着：“桥北封路三日”。*“改道吧。”" }];
+  const noticeCompiled = compileStageCardForChannel({ cardSet: classicSet, activeStage: classicSet.stages[0]!, displayName: "墨渊", channel: "scene", personaOnly: true });
+  assert.doesNotMatch(noticeCompiled.voiceSamples ?? "", /桥北封路/);
+  assert.match(noticeCompiled.voiceSamples ?? "", /改道吧/);
 });
 
 test("提炼反应只发示例，按编号合并。错位、重复及注入标记都不动原卡", () => {

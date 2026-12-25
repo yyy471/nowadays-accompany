@@ -8,7 +8,7 @@ import {
   type StageCardItem,
   type StageExampleItem,
 } from "../../domain/stage-card.js";
-import { personaRules, personaSlot, reactionClues, stageVoice } from "./role-persona.js";
+import { personaRules, personaSlot, reactionClues, stageVoice, voiceSamples } from "./role-persona.js";
 export { personaRules } from "./role-persona.js";
 import { requestedSections, roleCardForDialogue, splitLegacyWriting } from "./role-card-dialogue.js";
 
@@ -81,6 +81,8 @@ export interface CompiledStageCardResult {
   performanceScope?: string;
   /** 文风生效时，用于让较长的写法示例之后仍能听出当前人物。 */
   stageVoice?: string;
+  /** 文风生效时，从示例台词提取的精简原声语感样本（不含旁白情节），保住角色辨识度。 */
+  voiceSamples?: string;
   /** Block 0（coreStable / BP1）渠道中立卡核 XML，不含示例对话与未来阶段正文。 */
   coreXml: string;
   /** Block 1（sessionStable / BP2）现场演出层 XML；非 scene 渠道或空时为 null。 */
@@ -349,9 +351,11 @@ function compileActiveStage(
 
   const scope = boundary || profile;
   const voice = input.personaOnly && input.channel === "scene" ? prepareSlotText(stageVoice(stage), macros) : "";
+  const samples = input.personaOnly && input.channel === "scene" ? prepareSlotText(voiceSamples(stage), macros) : "";
   return {
     coreXml,
     ...(voice && { stageVoice: voice }),
+    ...(samples && { voiceSamples: samples }),
     ...(clockBlocks.length && { clockCore: clockBlocks.join("\n") }),
     ...(input.splitClock && sceneXml && (hasPromptClock(stage.style ?? "") || stage.examples.some(ex =>
       (ex.turns?.map(t => t.content) ?? [ex.user, ex.assistant]).some(hasPromptClock))) && { clockScene: true }),

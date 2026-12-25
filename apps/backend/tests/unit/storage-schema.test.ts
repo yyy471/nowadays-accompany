@@ -35,7 +35,7 @@ test("真实 V61 逐版升级 V71，保留旧日记，重复打开并按角色�
   for (let pass = 0; pass < 2; pass++) {
     const { db } = openBusinessDatabase(file, { create: false });
     try {
-      assert.equal(db.pragma("user_version", { simple: true }), 71);
+      assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
       assert.equal(db.prepare("SELECT content FROM diaries").pluck().get(), "旧日记");
       assert.equal(db.prepare("SELECT count(*) FROM diary_write_journal").pluck().get(), 0);
       if (!pass) continue;
@@ -75,12 +75,12 @@ test("新建 V71 拒绝日志缺表、缺列、错误索引及 V72，V61 损坏�
       WHERE state='prepared'`, /SCHEMA_INDEX_INVALID:idx_diary_write_pending/],
     [`DROP INDEX idx_diary_write_recovery; CREATE INDEX idx_diary_write_recovery ON diary_write_journal(state,role_id,created_at)`,
       /SCHEMA_INDEX_INVALID:idx_diary_write_recovery/],
-    ["PRAGMA user_version=72", /SCHEMA_VERSION_UNSUPPORTED:71:72/],
+    [`PRAGMA user_version=${BUSINESS_SCHEMA_VERSION + 1}`, new RegExp(`SCHEMA_VERSION_UNSUPPORTED:${BUSINESS_SCHEMA_VERSION}:${BUSINESS_SCHEMA_VERSION + 1}`)],
   ] as const) {
     const file = path.join(root, randomUUID());
     const { db } = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version", { simple: true }), 71);
+      assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
       db.exec(sql);
     } finally { db.close(); }
     assert.throws(() => openBusinessDatabase(file), reason);
@@ -128,7 +128,7 @@ test("V63 从真实 V62 镜像保守回填，旧原件与见证不因重启改�
     for (let pass=0; pass<2; pass++) {
       const {db} = openBusinessDatabase(file, {create:false});
       try {
-        assert.equal(db.pragma("user_version", {simple:true}), 71);
+        assert.equal(db.pragma("user_version", {simple:true}), BUSINESS_SCHEMA_VERSION);
         assert.deepEqual(db.prepare("SELECT scope_kind,scope_id,source_revision,length(content_hash) AS len FROM experience_references").all(),
           [{scope_kind:"room",scope_id:"room",source_revision:2,len:64}]);
         assert.deepEqual(db.prepare("SELECT participant_id FROM experience_participants WHERE relation='witness'").pluck().all(), ["r"]);
@@ -161,7 +161,7 @@ test("新建 V71 必须具备六表全列和六个按指定顺序建立的普通
     const file = path.join(root, randomUUID());
     const {db} = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version", {simple:true}), 71);
+      assert.equal(db.pragma("user_version", {simple:true}), BUSINESS_SCHEMA_VERSION);
       for (const table of tables) assert.ok(tableNames(db).includes(table));
       db.exec(sql);
     } finally { db.close(); }
@@ -197,7 +197,7 @@ test("真实 V63 升级 V71 保持原快照，重复打开不回填任务，旧�
     for (let pass = 0; pass < 2; pass++) {
       const { db } = openBusinessDatabase(file);
       try {
-        assert.equal(db.pragma("user_version", { simple: true }), 71);
+        assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
         assert.equal(db.prepare("SELECT json_extract(state_json,'$.timeAndScene.location') FROM window_scene_states").pluck().get(), "咖啡馆");
         for (const name of ["scene_field_versions", "pending_scene_fields", "scene_field_dependencies"]) {
           assert.equal(db.prepare("SELECT count(*) FROM " + name).pluck().get(), 0);
@@ -257,7 +257,7 @@ test("V64 → V67 不从历史镜像产生候选，结构损坏时完整回滚",
     for (let pass = 0; pass < 2; pass++) {
       const { db } = openBusinessDatabase(file, { create: false });
       try {
-        assert.equal(db.pragma("user_version", { simple: true }), 71);
+        assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
         assert.equal(db.prepare("SELECT content FROM group_turn_mirrors").pluck().get(), "旧话");
         for (const table of ["main_stage_evidence_candidates","main_stage_candidate_sources","stage_evidence_consumptions"])
           assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
@@ -319,7 +319,7 @@ test("V65 → V66 → V67 保留旧记录，V66 损坏不能跳过，失败时�
     for (let i=0;i<2;i++) {
       const {db} = openBusinessDatabase(file);
       try {
-        assert.equal(db.pragma("user_version", {simple:true}), 71);
+        assert.equal(db.pragma("user_version", {simple:true}), BUSINESS_SCHEMA_VERSION);
         assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "原稿");
         assert.equal(db.prepare("SELECT revision FROM character_threads").pluck().get(), version === 66 ? 3 : undefined);
         assert.equal(db.prepare("SELECT count(*) FROM learned_preferences").pluck().get(), 0);
@@ -369,7 +369,7 @@ test("V60 至 V69 各真实旧结构逐版升级 V71，重开、日终唯一约�
     for (let pass = 0; pass < 2; pass++) {
       const {db} = openBusinessDatabase(file);
       try {
-        assert.equal(db.pragma("user_version", {simple:true}), 71);
+        assert.equal(db.pragma("user_version", {simple:true}), BUSINESS_SCHEMA_VERSION);
         assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "原稿");
         assert.equal(db.prepare("SELECT count(*) FROM reflection_opportunities").pluck().get(), pass);
         const insert = db.prepare(`INSERT INTO reflection_opportunities VALUES (?, 'r','evening','2026-12-17','x',NULL,1,?,'claimed','x','x')`);
@@ -407,7 +407,7 @@ test("新建 V71 拒绝 V68/V69 缺表、缺列、缺索引、非唯一及错误
     const file = path.join(root,randomUUID());
     const {db} = openBusinessDatabase(file);
     try {
-      assert.equal(db.pragma("user_version",{simple:true}),71);
+      assert.equal(db.pragma("user_version",{simple:true}),BUSINESS_SCHEMA_VERSION);
       db.exec(sql);
     } finally { db.close(); }
     assert.throws(() => openBusinessDatabase(file),new RegExp(reason));
@@ -923,4 +923,63 @@ test("V57 角色库升级后默认没有待反思，重复打开保留标记", t
   try {
     assert.deepEqual(again.prepare("SELECT pending_reflection_at, pending_reflection_immediate FROM roles").raw().get(), ["2026-11-01T10:00:00.000Z", 1]);
   } finally { again.close(); }
+});
+
+test("V71 升级 V72 放宽 story 时间域 CHECK 并保留 experience_link_fact 幂等触发器与旧事实", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = rolePaths(root, randomUUID());
+  const roleId = randomUUID();
+  const storage = new RoleStorage(paths);
+  const now = "2026-12-01T00:00:00.000Z";
+  try {
+    storage.business.createRoleRecord({ roleId, displayName: "测试", definitionText: "旧角色", definitionPayload: {}, initialState: {} });
+    // 还原 V71 旧表约束（不含 time_domain = 'story' 豁免）并写入一条旧事实和来源关联
+    storage.business.db.exec(`
+      PRAGMA foreign_keys = OFF;
+      DROP TRIGGER IF EXISTS experience_link_fact;
+      DROP TABLE memory_fact_sources;
+      DROP TABLE memory_fact_versions;
+      CREATE TABLE memory_fact_versions (
+        fact_version_id TEXT PRIMARY KEY NOT NULL,
+        role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+        subject_id TEXT NOT NULL, predicate TEXT NOT NULL, object_id TEXT, value TEXT NOT NULL, scope_key TEXT NOT NULL,
+        cardinality TEXT NOT NULL CHECK(cardinality IN ('single','multiple')),
+        modality TEXT NOT NULL CHECK(modality IN ('fact','plan','transient','speculation','reported','denial')),
+        time_domain TEXT NOT NULL CHECK(time_domain IN ('real_utc','story')),
+        valid_from TEXT NOT NULL, valid_to TEXT, original_valid_to TEXT, recorded_from TEXT NOT NULL, recorded_to TEXT,
+        confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+        status TEXT NOT NULL CHECK(status IN ('candidate','active','superseded','disputed','revoked')),
+        locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
+        authority TEXT NOT NULL CHECK(authority IN ('user','background')), reason TEXT,
+        CHECK(valid_to IS NULL OR valid_to >= valid_from),
+        CHECK(recorded_to IS NULL OR recorded_to >= recorded_from)
+      );
+      CREATE TABLE memory_fact_sources (
+        fact_version_id TEXT NOT NULL REFERENCES memory_fact_versions(fact_version_id) ON DELETE CASCADE,
+        evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+        PRIMARY KEY(fact_version_id, evidence_id)
+      );
+      CREATE TRIGGER experience_link_fact AFTER INSERT ON memory_fact_sources BEGIN
+        INSERT OR IGNORE INTO experience_derivations VALUES(NEW.evidence_id,'fact',NEW.fact_version_id);
+      END;
+      INSERT INTO experience_references(evidence_id, role_id, scope_kind, scope_id, channel, source_id, source_revision, actor_id, occurred_at, story_time, content_hash, status, revoked_reason, created_at, updated_at)
+        VALUES('ev-1', '${roleId}', 'direct', 'w1', 'scene', 'm1', 1, 'player', '${now}', '第2天', 'hash1', 'completed', NULL, '${now}', '${now}');
+      INSERT INTO memory_fact_versions VALUES('fv-1', '${roleId}', 'player', '位置', NULL, '车站', 'direct', 'single', 'fact', 'story', '第2天', NULL, NULL, '${now}', NULL, 0.9, 'active', 0, 'background', NULL);
+      INSERT INTO memory_fact_sources VALUES('fv-1', 'ev-1');
+      PRAGMA user_version = 71;
+      PRAGMA foreign_keys = ON;
+    `);
+  } finally { storage.close(); }
+  const db = openBusinessDatabase(paths.businessDatabasePath, { create: false }).db;
+  try {
+    assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
+    assert.deepEqual(db.pragma("foreign_key_check"), []);
+    // 旧行完整保留，且现在允许插入 story 自由文本区间（雨停后 -> 天黑前）
+    assert.equal(db.prepare("SELECT value FROM memory_fact_versions WHERE fact_version_id='fv-1'").pluck().get(), "车站");
+    db.prepare(`INSERT INTO memory_fact_versions VALUES('fv-2', ?, 'player', '避雨', NULL, '回屋', 'direct', 'single', 'fact', 'story', '雨停后', '天黑前', NULL, ?, NULL, 0.9, 'active', 0, 'background', NULL)`).run(roleId, now);
+    // 重建后的 experience_link_fact 仍带 INSERT OR IGNORE：解除关联后重新关联不报主键冲突
+    db.prepare("DELETE FROM memory_fact_sources WHERE fact_version_id='fv-1' AND evidence_id='ev-1'").run();
+    db.prepare("INSERT INTO memory_fact_sources VALUES('fv-1', 'ev-1')").run();
+  } finally { db.close(); }
 });

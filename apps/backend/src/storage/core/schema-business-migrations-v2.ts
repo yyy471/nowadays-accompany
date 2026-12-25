@@ -1197,7 +1197,7 @@ CREATE TABLE IF NOT EXISTS memory_fact_versions (
   status TEXT NOT NULL CHECK(status IN ('candidate','active','superseded','disputed','revoked')),
   locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
   authority TEXT NOT NULL CHECK(authority IN ('user','background')), reason TEXT,
-  CHECK(valid_to IS NULL OR valid_to >= valid_from),
+  CHECK(valid_to IS NULL OR time_domain = 'story' OR valid_to >= valid_from),
   CHECK(recorded_to IS NULL OR recorded_to >= recorded_from)
 );
 CREATE TABLE IF NOT EXISTS memory_fact_sources (
@@ -1517,6 +1517,50 @@ export const BUSINESS_SCHEMA_V69_SQL = BUSINESS_SCHEMA_V68_SQL + BUSINESS_V69_SQ
 const BUSINESS_V71_SQL = "ALTER TABLE role_scene_image_settings ADD COLUMN use_visual_director INTEGER NOT NULL DEFAULT 0 CHECK (use_visual_director IN (0,1));";
 const BUSINESS_V70_SQL = "ALTER TABLE role_scene_image_settings ADD COLUMN art_style_json TEXT;";
 
+/** V72：放宽 memory_fact_versions 在 story 时间域的字典序 CHECK 约束（保留 real_utc 约束），兼容自由文本剧情时间。 */
+function migrateBusinessV72(db: Database.Database): void {
+  const ddl = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='memory_fact_versions'").pluck().get() as string | undefined;
+  if (!ddl || ddl.includes("time_domain = 'story'")) return;
+  db.exec(`
+    DROP TRIGGER IF EXISTS experience_link_fact;
+    DROP INDEX IF EXISTS idx_memory_fact_lookup;
+    DROP INDEX IF EXISTS idx_memory_fact_recorded;
+    ALTER TABLE memory_fact_sources RENAME TO legacy_memory_fact_sources;
+    ALTER TABLE memory_fact_versions RENAME TO legacy_memory_fact_versions;
+    CREATE TABLE memory_fact_versions (
+      fact_version_id TEXT PRIMARY KEY NOT NULL,
+      role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+      subject_id TEXT NOT NULL, predicate TEXT NOT NULL, object_id TEXT, value TEXT NOT NULL, scope_key TEXT NOT NULL,
+      cardinality TEXT NOT NULL CHECK(cardinality IN ('single','multiple')),
+      modality TEXT NOT NULL CHECK(modality IN ('fact','plan','transient','speculation','reported','denial')),
+      time_domain TEXT NOT NULL CHECK(time_domain IN ('real_utc','story')),
+      valid_from TEXT NOT NULL, valid_to TEXT, original_valid_to TEXT, recorded_from TEXT NOT NULL, recorded_to TEXT,
+      confidence REAL NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+      status TEXT NOT NULL CHECK(status IN ('candidate','active','superseded','disputed','revoked')),
+      locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
+      authority TEXT NOT NULL CHECK(authority IN ('user','background')), reason TEXT,
+      CHECK(valid_to IS NULL OR time_domain = 'story' OR valid_to >= valid_from),
+      CHECK(recorded_to IS NULL OR recorded_to >= recorded_from)
+    );
+    CREATE TABLE memory_fact_sources (
+      fact_version_id TEXT NOT NULL REFERENCES memory_fact_versions(fact_version_id) ON DELETE CASCADE,
+      evidence_id TEXT NOT NULL REFERENCES experience_references(evidence_id) ON DELETE CASCADE,
+      PRIMARY KEY(fact_version_id, evidence_id)
+    );
+    INSERT INTO memory_fact_versions SELECT fact_version_id, role_id, subject_id, predicate, object_id, value, scope_key,
+      cardinality, modality, time_domain, valid_from, valid_to, original_valid_to, recorded_from, recorded_to,
+      confidence, status, locked, authority, reason FROM legacy_memory_fact_versions;
+    INSERT INTO memory_fact_sources SELECT fact_version_id, evidence_id FROM legacy_memory_fact_sources;
+    DROP TABLE legacy_memory_fact_sources;
+    DROP TABLE legacy_memory_fact_versions;
+    CREATE INDEX idx_memory_fact_lookup ON memory_fact_versions(role_id, subject_id, predicate, valid_from);
+    CREATE INDEX idx_memory_fact_recorded ON memory_fact_versions(role_id, recorded_from, recorded_to);
+    CREATE TRIGGER experience_link_fact AFTER INSERT ON memory_fact_sources BEGIN
+      INSERT OR IGNORE INTO experience_derivations VALUES(NEW.evidence_id,'fact',NEW.fact_version_id);
+    END;
+  `);
+}
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1652,6 +1696,7 @@ export function openBusinessDatabase(
           db.exec(BUSINESS_V71_SQL);
         }
       },
+      71: migrateBusinessV72,
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

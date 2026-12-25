@@ -172,12 +172,22 @@ export function createRolePresetDraft(saved: RoleDialoguePresetView): RolePreset
   };
 }
 
+function sameSampling(a?: DialogueSampling, b?: DialogueSampling): boolean {
+  return (
+    a?.temperature === b?.temperature &&
+    a?.topP === b?.topP &&
+    a?.frequencyPenalty === b?.frequencyPenalty &&
+    a?.presencePenalty === b?.presencePenalty &&
+    a?.reasoningEffort === b?.reasoningEffort
+  );
+}
+
 export function countRolePresetChanges(saved: RoleDialoguePresetView | null, draft: RolePresetDraft | null): number {
   if (!saved || !draft) return 0;
   let changes = Number(draft.applyTemplateDefaults === true);
   if (JSON.stringify(saved.writing) !== JSON.stringify(draft.writing)) changes += 1;
   if ((saved.replyPacing ?? "auto") !== (draft.replyPacing ?? "auto")) changes += 1;
-  if (JSON.stringify(saved.sampling) !== JSON.stringify(draft.sampling)) changes += 1;
+  if (!sameSampling(saved.sampling, draft.sampling)) changes += 1;
   if (JSON.stringify(saved.guardrailRules ?? DEFAULT_GUARDRAIL_RULES) !== JSON.stringify(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)) changes += 1;
   if (saved.presetId !== draft.presetId) changes += 1;
   if (saved.dialogueMode !== draft.dialogueMode) changes += 1;

@@ -197,23 +197,62 @@ export class StoryNarrator {
     });
   }
 
-  assist(id: string, purpose: "ideas" | "chronicle", revision: number, signal: AbortSignal) {
+  assist(id: string, purpose: "ideas" | "chronicle", revision: number, signal: AbortSignal, anchor?: Anchor) {
     return this.run(id, signal, async op => {
       const store = this.library.get(id);
       const { manuscript } = store.read();
       if (manuscript.head.revision !== revision) throw revisionConflict();
-      const volume = currentVolume(manuscript.head).number;
-      const recent = store.turns(volume, 16);
-      const headers = store.headers().filter(h => h.volume === volume);
-      const assistModel = writer(manuscript.head.options);
+      let volume = currentVolume(manuscript.head).number;
+      let book = manuscript;
+      let recent = store.turns(volume, 16);
+      let headers = store.headers().filter(h => h.volume === volume);
+      // 行动灵感严格按当前阅读锚点截断未读分镜并还原对应历史原稿（含开篇首轮与 16 轮以前的任意有效锚点），防止提前剧透。
+      if (purpose === "ideas" && anchor) {
+        const target = store.turn(anchor.turnId);
+        if (!target) throw revisionConflict();
+        const frames = trimFrames(target.frames, anchor);
+        const latest = store.latest();
+        const atLatestEnd = target.id === latest.id &&
+          frames.length === target.frames.length &&
+          frames.at(-1)!.text === target.frames.at(-1)!.text;
+        if (!atLatestEnd) {
+          volume = target.volume;
+          const prior = store.previous(target.id);
+          // 开篇首轮没有前像，必须取首轮结束时（即第 2 轮的 previous）的历史原稿，绝不能克隆含未来事实的最新稿件。
+          const base = prior ?? store.manuscriptAtTurn(target.sequence);
+          book = restoreBefore(manuscript, base);
+          // 跨卷回看历史锚点时，同时裁掉未来卷目录与目标卷终结编年史，防止后续卷标题或收尾剧透泄漏。
+          book.head.volumes = base.head.volumes
+            .filter(v => v.number <= target.volume)
+            .map(v => v.number === target.volume ? { ...v, chronicle: "" } : v);
+          book.continuity.unsettled = true;
+          const world = book.head.world;
+          const summary = excerpt(frames);
+          if (!prior) world.summary = summary;
+          const cut: StoryTurn = {
+            ...target,
+            frames,
+            summary,
+            focus: world.focus,
+            place: world.place,
+            clock: world.clock,
+            people: world.people.filter(p => p.present).map(p => p.name),
+          };
+          if (cut.cuts) cut.cuts = cut.cuts.filter(c => c.frame < frames.length);
+          if (cut.arrival !== undefined && cut.arrival >= frames.length) delete cut.arrival;
+          recent = [...store.turnsBefore(target.volume, target.sequence, 15), cut];
+          headers = store.headers().filter(h => h.volume === target.volume && h.sequence < target.sequence);
+        }
+      }
+      const assistModel = writer(book.head.options);
       const data = jsonObject(await this.models.text({ owner: id, volume, purpose, model: assistModel,
-        reasoningEffort: resolveStoryReasoningEffort(purpose, manuscript.head.options),
-        signal: op.controller.signal, ...aidPrompt(manuscript, recent, headers, purpose, "", undefined, this.models.inputBudgetFor(assistModel, purpose)) }));
+        reasoningEffort: resolveStoryReasoningEffort(purpose, book.head.options),
+        signal: op.controller.signal, ...aidPrompt(book, recent, headers, purpose, "", undefined, this.models.inputBudgetFor(assistModel, purpose)) }));
       const valid = (purpose === "ideas" ? ideaFormat : volumeFormat).safeParse(data);
       if (!valid.success) throw new AppError(502, "STORY_FORMAT", "辅助内容不完整，请重试。");
-      if (manuscript.continuity.timeline) {
-        const visible = JSON.stringify([manuscript.head.page, manuscript.head.world, recent.flatMap(t => t.frames.filter(f => f.speaker !== "我"))]);
-        const terms = hiddenTerms(store.original(), manuscript.continuity.timeline, visible);
+      if (book.continuity.timeline) {
+        const visible = JSON.stringify([book.head.page, book.head.world, recent.flatMap(t => t.frames.filter(f => f.speaker !== "我"))]);
+        const terms = hiddenTerms(store.original(), book.continuity.timeline, visible);
         const text = JSON.stringify(valid.data);
         if (terms.some(t => text.includes(t))) throw new AppError(409, "STORY_EVENT_SPOILER", "建议涉及尚未获知的信息，已拦下。");
       }

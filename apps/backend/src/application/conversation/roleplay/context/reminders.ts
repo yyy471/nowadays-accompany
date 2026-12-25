@@ -90,13 +90,17 @@ export const reminders: ContextProvider = (frame, draft) => {
     if (inStyle && phoneReply) requiredFooter += "对方只要一句，就在答到的地方收住。";
     if (mode !== "short" && directCharacterReply && !groupChat && !input.storyContinue && userMessages.length) {
       const voice = projection.stageVoice;
+      const samples = projection.voiceSamples;
       speaker = [
         voice && "当前交情与说话习惯｜" + voice,
+        samples && "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + samples,
         "本轮只演" + input.roleContext.displayName + "。接下来是对方的发言，原话里的「我」是对方，「你」指你扮演的人物。分清谁在做、谁在提议、谁还没答应。",
         mode === "story"
           ? "这一轮从本人能看见的地方往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
           : !frame.guidedScene && "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
       ].filter(Boolean).join("\n");
+    } else if (mode !== "short" && projection.voiceSamples) {
+      speaker = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + projection.voiceSamples;
     }
     const playerContext = [input.room?.peerLine, input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
     const recentContext = frame.stage?.entering ? "" : (input.recentReplies ?? []).slice(-2).join("\n");
@@ -132,7 +136,7 @@ export const reminders: ContextProvider = (frame, draft) => {
   }
   draft.add("requiredFooter", "dialogue.reminders", "当前输出约束与临场提醒", requiredFooter);
   if (speaker) {
-    // 极小窗口已由角色身份和本轮提醒限定行动人。先让出重复提示，保留玩家原话和角色硬约束。
+    // 刻意放在通用文风示例之后重申人物说话分寸与原声语感（紧邻用户发言，避免通用示例压过角色声纹）；极小窗口才降级。
     draft.add("requiredFooter", "dialogue.speaker", "本轮双方的说话位置", speaker, 0, { reductionPolicy: "bounded" });
     draft.reductions.push({ layer: "requiredFooter", full: speaker,
       compact: frame.guidedScene ? "只演本人，不替对方行动。提议不等于做过。" : "", minimumOnly: true });

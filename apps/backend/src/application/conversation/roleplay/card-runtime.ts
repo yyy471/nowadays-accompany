@@ -39,6 +39,7 @@ export interface CardProjection {
   readonly hasAuthorStyle: boolean;
   readonly performanceScope?: string;
   readonly stageVoice?: string;
+  readonly voiceSamples?: string;
 }
 
 export interface CardRuntime {
@@ -85,6 +86,7 @@ function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): 
       style: stage.style, pov,
       hasAuthorStyle: !input.personaOnly && Boolean(stage.style?.trim() || stage.examples.length),
       ...(compiled.stageVoice && { stageVoice: compiled.stageVoice }),
+      ...(compiled.voiceSamples && { voiceSamples: compiled.voiceSamples }),
       ...(compiled.performanceScope ? { performanceScope: compiled.performanceScope } : {}),
     };
   };

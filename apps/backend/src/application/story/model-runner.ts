@@ -21,7 +21,7 @@ export interface TextTask extends CallContext {
   system: string;
   /** 可选分层系统块（用于 Anthropic/OpenAI/Gemini 稳定前缀缓存）；未传时沿用纯 system。 */
   systemBlocks?: readonly ModelSystemBlock[] | undefined;
-  /** 按任务分类或作品配置解析出的推理强度；未传时兼容默认 "low"。 */
+  /** 按任务分类或作品配置解析出的推理强度；未传时默认 "default"（跟随模型默认）。 */
   reasoningEffort?: StoryReasoningEffort | undefined;
   user: string;
   signal: AbortSignal;
@@ -29,16 +29,16 @@ export interface TextTask extends CallContext {
 }
 
 const ANALYSIS_PURPOSES = new Set<StoryPurpose>([
-  "plan", "world", "cast", "discuss", "extract", "style", "chronicle", "event", "fact-check",
+  "plan", "world", "cast", "discuss", "extract", "style", "chronicle", "event", "fact-check", "director",
 ]);
 
-/** 按执笔与分析两类任务分别解析推理强度；未显式覆写时保持 low 作为兼容默认值。 */
+/** 按执笔与分析两类任务分别解析推理强度：执笔默认跟随模型默认，规划/导演/分析默认 low。 */
 export function resolveStoryReasoningEffort(
   purpose: StoryPurpose,
   options?: Pick<StoryOptions, "writeReasoningEffort" | "analysisReasoningEffort">,
 ): StoryReasoningEffort {
   if (ANALYSIS_PURPOSES.has(purpose)) return options?.analysisReasoningEffort ?? "low";
-  return options?.writeReasoningEffort ?? "low";
+  return options?.writeReasoningEffort ?? "default";
 }
 interface Writer {
   adapter: ModelPort;
@@ -194,7 +194,7 @@ export class StoryModels {
       const answer: Extract<ModelMessage, {role: "assistant"}> = { role: "assistant", content: "" };
       // 独立故事、试写与预览共用一致的流式思考剥离，防止 <think>/<thinking>/<thought> 草稿泄漏进正文或破坏分镜解析。
       const thinkParser = new InlineThinkTagParser({ enabled: true });
-      const reasoningEffort = task.reasoningEffort ?? "low";
+      const reasoningEffort = task.reasoningEffort ?? "default";
       const systemBlocks = task.systemBlocks?.length ? [...task.systemBlocks] : undefined;
       try {
         for await (const event of writer.adapter.stream({

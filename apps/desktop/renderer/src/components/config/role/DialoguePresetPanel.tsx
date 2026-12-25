@@ -108,10 +108,11 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-function SamplingFields({ value, disabled, onChange }: {
+function SamplingFields({ value, disabled, onChange, showReasoning = true }: {
   value?: DialogueSampling;
   disabled: boolean;
   onChange: (sampling: DialogueSampling | undefined) => void;
+  showReasoning?: boolean;
 }) {
   const [rawInputs, setRawInputs] = useState<Partial<Record<SamplingNumericKey, string>>>({});
   const [errors, setErrors] = useState<Partial<Record<SamplingNumericKey, string>>>({});
@@ -211,12 +212,16 @@ function SamplingFields({ value, disabled, onChange }: {
         }}
       />
     </Field>)}
-    <Field label="推理深度" hint="部分推理模型支持调整思考强度">
-      <Select value={value?.reasoningEffort ?? ''} disabled={disabled} onChange={event => patchReasoning(event.target.value)}>
-        <option value="">沿用服务</option><option value="default">默认</option><option value="off">关闭</option>
+    {showReasoning && <Field label="思考等级" hint="自动按模型建议处理；仅支持开/关思考的模型选低/中/高时按开启处理">
+      <Select
+        value={value?.reasoningEffort ?? ''}
+        disabled={disabled}
+        onChange={event => patchReasoning(event.target.value)}
+      >
+        <option value="">自动（应用推荐）</option><option value="default">跟随模型默认</option><option value="off">关闭</option>
         <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
       </Select>
-    </Field>
+    </Field>}
   </div>;
 }
 
@@ -1224,6 +1229,29 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                 <option value="balanced">适中</option><option value="rich">丰富</option>
               </Select>
             </Field>
+            <Field label="思考等级" hint="自动按模型建议处理；仅支持开/关思考的模型选低/中/高时按开启处理">
+              <Select
+                value={draft.sampling?.reasoningEffort ?? ''}
+                disabled={!!preview || busy}
+                onChange={event => {
+                  const next = event.target.value;
+                  setDraft(previous => {
+                    if (!previous) return previous;
+                    const nextSampling = { ...previous.sampling };
+                    if (next) nextSampling.reasoningEffort = next as DialogueSampling['reasoningEffort'];
+                    else delete nextSampling.reasoningEffort;
+                    return {
+                      ...previous,
+                      sampling: Object.keys(nextSampling).length ? nextSampling : undefined,
+                      samplingEdited: true,
+                    };
+                  });
+                }}
+              >
+                <option value="">自动（应用推荐）</option><option value="default">跟随模型默认</option><option value="off">关闭</option>
+                <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+              </Select>
+            </Field>
           </div>
         </section>
         <WritingPicker roleId={roleId} value={draft.writing} disabled={!!preview || busy} mode="scene"
@@ -1272,7 +1300,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
         </div>
         <Disclosure title="高级参数（模型采样）">
           <p className="config-sheet-note">留空则沿用所选模型服务的默认设置。</p>
-          <SamplingFields value={draft.sampling} disabled={!!preview || busy}
+          <SamplingFields showReasoning={false} value={draft.sampling} disabled={!!preview || busy}
             onChange={sampling => setDraft(previous => previous ? { ...previous, sampling, samplingEdited: true } : previous)} />
         </Disclosure>
       </div>

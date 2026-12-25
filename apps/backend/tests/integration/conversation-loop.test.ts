@@ -581,10 +581,15 @@ test("state_update patches are merged only in the completion transaction", { tim
     assert.equal(role.stateVersion, 2);
     const model = fixture.model as unknown as {
       requests: Array<{
+        system?: string;
+        turnContext?: string;
         messages: Array<{ role: string; toolCallId?: string; content?: string }>;
       }>;
     };
     assert.equal(model.requests.length, 2);
+    // 同轮工具续行应立即在只读状态投影中看到已接受的 state_update 补丁，避免同轮前后矛盾。
+    const round2Prompt = (model.requests[1]?.system ?? "") + "\n" + (model.requests[1]?.turnContext ?? "");
+    assert.match(round2Prompt, /"mood"\s*:\s*"开心"/);
     assert.deepEqual(
       model.requests[1]?.messages.map((message) => message.role),
       ["user", "assistant", "tool"],

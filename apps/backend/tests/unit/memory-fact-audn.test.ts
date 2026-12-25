@@ -53,6 +53,36 @@ test("剧情坐标与 UTC 各自排序，计划不升级为事实，短时状态
   const original = add({});
   const plot = add({timeDomain:"story",validFrom:"第03天",value:"上海"});
   assert.deepEqual(facts.current({timeDomain:"story",at:"第10天"}),[plot]);
+  // 未补零中文序数与时段坐标按真实先后比较，不受 SQLite TEXT 字典序错判（'第2天' <= '第10天' 为真）
+  const unpadded = add({timeDomain:"story",predicate:"天气",validFrom:"第2天",validTo:"第10天",value:"细雨"});
+  assert.equal(facts.current({timeDomain:"story",at:"第10天",predicate:"天气"}).length, 0);
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第9天",predicate:"天气"}), [unpadded]);
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第2天傍晚",predicate:"天气"}), [unpadded]);
+  assert.equal(facts.current({timeDomain:"story",at:"第1天",predicate:"天气"}).length, 0);
+  const periodSpan = add({timeDomain:"story",predicate:"行程",validFrom:"第2天清晨",validTo:"第2天傍晚",value:"在车站"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第2天下午",predicate:"行程"}), [periodSpan]);
+  assert.equal(facts.current({timeDomain:"story",at:"第2天夜晚",predicate:"行程"}).length, 0);
+  // 混合钟点与中文时段、同日上下午 12 小时制、大序数（9999->10000）及自由文本区间均保持一致排序
+  const mixedA = add({timeDomain:"story",predicate:"值班",validFrom:"第2天清晨",validTo:"第2天 18:00",value:"早班"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第2天 12:00",predicate:"值班"}), [mixedA]);
+  assert.equal(facts.current({timeDomain:"story",at:"第2天 18:00",predicate:"值班"}).length, 0);
+  const mixedB = add({timeDomain:"story",predicate:"会议",validFrom:"第2天 08:00",validTo:"第2天傍晚",value:"开会"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第2天下午3:00",predicate:"会议"}), [mixedB]);
+  const pmSpan = add({timeDomain:"story",predicate:"下午茶",validFrom:"第2天下午3:00",validTo:"第2天下午4:00",value:"喝茶"});
+  assert.equal(facts.current({timeDomain:"story",at:"第2天 03:30",predicate:"下午茶"}).length, 0);
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第2天 15:30",predicate:"下午茶"}), [pmSpan]);
+  const cnClockSpan = add({timeDomain:"story",predicate:"晚课",validFrom:"晚上八点",validTo:"晚上九点",value:"读信"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"晚上八点半",predicate:"晚课"}), [cnClockSpan]);
+  assert.equal(facts.current({timeDomain:"story",at:"晚上九点",predicate:"晚课"}).length, 0);
+  const cnHalfSpan = add({timeDomain:"story",predicate:"午休",validFrom:"下午三点半",validTo:"下午四点",value:"歇脚"});
+  assert.equal(facts.current({timeDomain:"story",at:"下午三点",predicate:"午休"}).length, 0);
+  assert.deepEqual(facts.current({timeDomain:"story",at:"下午三点半",predicate:"午休"}), [cnHalfSpan]);
+  const bigDay = add({timeDomain:"story",predicate:"远行",validFrom:"第9999天",validTo:"第10000天",value:"在路上"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"第9999天傍晚",predicate:"远行"}), [bigDay]);
+  const freeSpan = add({timeDomain:"story",predicate:"避雨",validFrom:"雨停后",validTo:"天黑前",value:"回屋"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"雨停后",predicate:"避雨"}), [freeSpan]);
+  const freeText = add({timeDomain:"story",predicate:"约定地点",validFrom:"傍晚",value:"钟楼下"});
+  assert.deepEqual(facts.current({timeDomain:"story",at:"翌日清晨",predicate:"约定地点"}), [freeText]);
   assert.deepEqual(facts.current(current),[original]);
   assert.throws(() => facts.apply({kind:"update",previousId:plot.factVersionId,candidate},later),/IDENTITY/);
   assert.throws(() => add({validFrom:"第02天"}),/UTC_TIME/);

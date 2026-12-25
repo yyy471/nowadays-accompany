@@ -667,12 +667,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           previousStep = step;
         }
         const currentRoleContext = store.getRoleContext();
-        // 工具节点只合入已接受的状态补丁。先用于本轮演出，穿着仍与正式回复一同提交。
+        // 工具节点只合入已接受的状态补丁，形成同轮只读投影，避免同轮续行仍读到旧状态；持久化仍随正式提交落库。
+        const effectiveRoleContext = Object.keys(statePatch).length > 0
+          ? { ...currentRoleContext, state: { ...currentRoleContext.state, ...statePatch } }
+          : currentRoleContext;
         const inlineTarget = inlinePerformance?.directives.reduce<string | undefined>((id, directive) => directive.outfit ?? id, undefined);
         const outfitPending = purpose === "user_chat" && (typeof statePatch.outfitId === "string" || inlineTarget !== undefined);
         const outfitBrief = outfitPending
           ? this.ctx.prompt.buildOutfitBrief(storage, roleId, {
-              ...currentRoleContext.state, ...statePatch, ...(inlineTarget ? { outfitId: inlineTarget } : {}),
+              ...effectiveRoleContext.state, ...(inlineTarget ? { outfitId: inlineTarget } : {}),
             })
           : initialOutfitBrief;
         const inlineSprites = outfitBrief?.current?.sprites ?? [];
@@ -681,7 +684,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ? { sprites: inlineSprites, voiceEmotion: inlineVoiceEmotion, ttsEngine: inlineVoice.ttsEngine }
           : null;
         const prompt: AgentRoundPrompt = roleplay.assembleRound({
-          roleState: currentRoleContext,
+          roleState: effectiveRoleContext,
           ...behavior.create(activeRecall, this.ctx.now().toISOString(), round),
           // 日记写入在工具轮间已提交，按同一受众重读，失败仍投影原件。
           ...(includeReflection && { reflectionContext:

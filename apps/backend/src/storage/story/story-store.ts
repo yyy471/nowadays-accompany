@@ -122,6 +122,12 @@ export class StoryStore {
     const rows = this.db.prepare(sql).pluck().all(...(volume ? [volume] : []), limit ?? -1) as string[];
     return rows.reverse().map(raw => JSON.parse(raw));
   }
+  turnsBefore(volume: number, beforeSequence: number, limit: number): StoryTurn[] {
+    const rows = this.db.prepare(
+      "SELECT content FROM turns WHERE volume=? AND sequence<? ORDER BY sequence DESC LIMIT ?",
+    ).pluck().all(volume, beforeSequence, limit) as string[];
+    return rows.reverse().map(raw => JSON.parse(raw));
+  }
   headers(): TurnHeader[] {
     return (this.db.prepare("SELECT header FROM turns ORDER BY sequence").pluck().all() as string[]).map(raw => JSON.parse(raw));
   }
@@ -146,11 +152,15 @@ export class StoryStore {
     const raw = this.db.prepare("SELECT previous FROM turns WHERE id=?").pluck().get(id) as string | null;
     return raw ? JSON.parse(raw) : null;
   }
-  /** 下一轮的前像即本轮末尾。回画旧事绝不借用未来人物与设定。 */
-  atTurn(sequence: number): StoryHead {
+  /** 下一轮的前像即本轮末尾完整原稿（含世界、记忆与原作时间线）。 */
+  manuscriptAtTurn(sequence: number): Manuscript {
     const raw = this.db.prepare("SELECT previous FROM turns WHERE sequence>? ORDER BY sequence LIMIT 1")
       .pluck().get(sequence) as string | undefined;
-    return raw ? (JSON.parse(raw) as Manuscript).head : this.read().manuscript.head;
+    return raw ? (JSON.parse(raw) as Manuscript) : this.read().manuscript;
+  }
+  /** 下一轮的前像即本轮末尾。回画旧事绝不借用未来人物与设定。 */
+  atTurn(sequence: number): StoryHead {
+    return this.manuscriptAtTurn(sequence).head;
   }
   removeTurn(id: string): void { this.db.prepare("DELETE FROM turns WHERE id=?").run(id); }
 

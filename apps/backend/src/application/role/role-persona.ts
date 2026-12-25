@@ -54,8 +54,9 @@ export function personaSlot(raw: string | undefined) {
 }
 
 const physicalLimit = /(?:禁[止用]|严禁|杜绝|不许|不得|禁止使用|避免|不要|不准|必须).{0,18}(?:模糊|含糊|隐晦|笼统|抽象|概括|具体|清晰|虚化|代替|替.{0,8}(?:动作|抢戏|说话|决定)|代写|抢戏)/u;
-const formatDirective = /(?:每轮|单轮|每次回复|每句|动作.{0,6}台词|台词.{0,6}动作|一对一|[1１]\s*[:：]\s*[1１]|几段|三段|五段|字数|押韵|抒情|比喻|单星号|双引号|中文引号|\[\[nd:|输出格式|排版|台词|旁白|输出|引号|格式|示例|[<>])/u;
-const voiceCue = /(?:称呼|称谓|自称|敬称|敬语|昵称|口头禅|方言|礼貌|人际边界|声线|音色|嗓音|语速|停顿|断句|口吻|语气|语调|措辞|说话(?:习惯|方式|风格|总是?|偏向?|喜欢|会)|回答.{0,8}(?:慢|快|短|简短|直接|含蓄|克制)|\b(?:tone|voice|speech|cadence|dialect|mannerisms?)\b)/iu;
+// 只剥离排版/字数/段落/标点格式指令，避免误杀“台词偏古风文雅”“台词短促利落”等口吻规则。
+const formatDirective = /(?:每轮|单轮|每次回复|每句|动作.{0,6}台词|台词.{0,6}动作|一对一|[1１]\s*[:：]\s*[1１]|几段|三段|五段|字数|押韵|抒情|比喻|单星号|双引号|中文引号|引号(?:包裹|内外|用于)|\[\[nd:|输出格式|排版|旁白|输出(?:要求|规范|格式)|格式|示例|[<>])/u;
+const voiceCue = /(?:称呼|称谓|自称|敬称|敬语|昵称|口头禅|方言|礼貌|人际边界|声线|音色|嗓音|语速|停顿|断句|口吻|语气|语调|措辞|台词.{0,8}(?:短|简短|利落|文雅|古风|克制|直白|随意|慵懒|冷淡)|说话(?:习惯|方式|风格|总是?|偏向?|喜欢|会)|回答.{0,8}(?:慢|快|短|简短|直接|含蓄|克制)|\b(?:tone|voice|speech|cadence|dialect|mannerisms?)\b)/iu;
 
 export function personaRules(style: string | undefined, phone: boolean) {
   return (style ?? "").split("\n").flatMap(line => {
@@ -86,4 +87,40 @@ export function stageVoice(stage: StageCardItem) {
     if (brief && brief.length <= 120) slots.set(slot, brief);
   }
   return [slots.get("relation"), slots.get("speech"), slots.get("address")].filter(Boolean).join("\n");
+}
+
+const QUOTED_SPEECH = /(?:“([^”\n]{4,42})”|「([^」\n]{4,42})」|『([^』\n]{4,42})』|"([^"\n]{4,42})")/gu;
+const WRITTEN_QUOTE_PREFIX = /(?:告示|招牌|牌子|信上|纸条|纸上|碑上|墙上|书上|标题|写着|印着|刻着|标着|读到|看到|念着|写有)\s*[：:]?\s*$/u;
+
+/**
+ * 叠用文风池时，从当前阶段示例的助手带引号台词中提取 2～3 句精简原声语感样本。
+ * 仅保留带完整句式节奏的口语短句（4～42 字，不含无引号旁白、书面引文与长桥段），避免人物声纹被通用文风范例同化。
+ */
+export function voiceSamples(stage: StageCardItem): string {
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const example of stage.examples) {
+    const rawAssistant = example.turns
+      ? example.turns.filter(t => t.speaker === "assistant").map(t => t.content).join("\n")
+      : example.assistant;
+    if (!rawAssistant) continue;
+    const cleaned = rawAssistant
+      .replace(/\[\[\/?nd:[^\n]*?\]\]/gu, "")
+      .replace(/\*[^*\n]*\*/gu, "");
+    for (const match of cleaned.matchAll(QUOTED_SPEECH)) {
+      const prefix = cleaned.slice(Math.max(0, match.index - 12), match.index);
+      if (WRITTEN_QUOTE_PREFIX.test(prefix)) continue;
+      const inner = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").trim();
+      if (!inner || inner.length < 4 || inner.length > 42 || seen.has(inner)) continue;
+      if (/[<>]/u.test(inner)) continue;
+      const sample = `「${inner}」`;
+      if (picked.length > 0 && total + sample.length + 1 > 140) break;
+      seen.add(inner);
+      picked.push(sample);
+      total += sample.length + (picked.length > 1 ? 1 : 0);
+      if (picked.length >= 3) return picked.join("／");
+    }
+  }
+  return picked.join("／");
 }

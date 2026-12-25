@@ -19,7 +19,11 @@ const project = z.object({ draft: storyProject }).strict();
 const propose = project.extend({ instruction: z.string().trim().max(6000).default("") });
 const stop = z.object({ requestId: storyId, keep: bookmark.pick({ turnId: true, frame: true, offset: true }).optional() }).strict();
 const review = z.object({ revision, request: z.string().trim().max(3000).default("") }).strict();
-const assist = z.object({ revision, purpose: z.enum(["ideas", "chronicle"]) }).strict();
+const assist = z.object({
+  revision,
+  purpose: z.enum(["ideas", "chronicle"]),
+  anchor: bookmark.pick({ turnId: true, frame: true, offset: true }).optional(),
+}).strict();
 
 function lifetime(response: ServerResponse) {
   const abort = new AbortController();
@@ -153,7 +157,7 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
   }
   router.add("POST", "/v1/stories/:id/assist", async ({ request, response, params }) => {
     const data = parseBody(assist, await readJsonBody(request));
-    return { status: 200, body: await stories.narrator.assist(id(params), data.purpose, data.revision, lifetime(response)) };
+    return { status: 200, body: await stories.narrator.assist(id(params), data.purpose, data.revision, lifetime(response), data.anchor) };
   });
   router.add("POST", "/v1/stories/:id/turns", async ({ request, response, params }) => {
     const story = id(params);

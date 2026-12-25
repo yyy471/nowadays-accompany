@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
-import { factTime, memoryDecisionSchema, type FactAuthority, type FactCandidate, type FactQuery,
+import { compareFactTime, factTime, isFactValidAt, memoryDecisionSchema, type FactAuthority, type FactCandidate, type FactQuery,
   type MemoryDecision, type MemoryFactVersion } from "../../domain/memory-fact.js";
 import { outcomeEvidence } from "./memory-outcome-evidence.js";
 import { ExperienceReferenceStore } from "./experience-reference-store.js";
@@ -22,7 +22,15 @@ function version({ sources, locked, objectId, validTo, recordedTo, ...row }: Fac
 }
 
 function overlap(a: FactCandidate, b: FactCandidate): boolean {
-  return (!a.validTo || b.validFrom < a.validTo) && (!b.validTo || a.validFrom < b.validTo);
+  const aEndsAfterB = !a.validTo || (() => {
+    const cmp = compareFactTime(a.timeDomain, b.validFrom, a.validTo);
+    return cmp === null || cmp < 0;
+  })();
+  const bEndsAfterA = !b.validTo || (() => {
+    const cmp = compareFactTime(a.timeDomain, a.validFrom, b.validTo);
+    return cmp === null || cmp < 0;
+  })();
+  return aEndsAfterB && bEndsAfterA;
 }
 
 export class MemoryFactStore {
@@ -73,8 +81,13 @@ export class MemoryFactStore {
   current(query: FactQuery, audience?: ExperienceAudience): MemoryFactVersion[] {
     const at = factTime(query.timeDomain, query.at);
     const recorded = query.recordedAt && factTime("real_utc", query.recordedAt);
-    const params = [this.roleId, query.timeDomain, at];
-    let where = " AND time_domain=? AND valid_from<=?";
+    const isStory = query.timeDomain === "story";
+    const params: string[] = [this.roleId, query.timeDomain];
+    let where = " AND time_domain=?";
+    if (!isStory) {
+      where += " AND valid_from<=?";
+      params.push(at);
+    }
     if (recorded) {
       // 已关闭的认知在当时还不知道未来的改口。删除、来源撤回不走历史回放。
       where += " AND status IN ('active','superseded') AND recorded_from<=? AND (recorded_to IS NULL OR ?<recorded_to)";
@@ -82,14 +95,17 @@ export class MemoryFactStore {
     } else where += " AND status='active' AND recorded_to IS NULL";
     // 纠错会截断 valid_to。按当时的认知回查应使用原先记录的截止时间。
     const end = recorded ? "original_valid_to" : "valid_to";
-    where += ` AND (${end} IS NULL OR ?<${end})`;
-    params.push(at);
+    if (!isStory) {
+      where += ` AND (${end} IS NULL OR ?<${end})`;
+      params.push(at);
+    }
     for (const [field, value] of [["scope_key",query.scopeKey],["subject_id",query.subjectId],["predicate",query.predicate]] as const) {
       if (value !== undefined) { where += " AND " + field + "=?"; params.push(value); }
     }
     const projection = recorded ? selection.replace("f.valid_to validTo", "f.original_valid_to validTo") : selection;
-    const facts = (this.db.prepare(projection + where + " ORDER BY locked DESC, recorded_from DESC, f.rowid DESC")
+    const rawFacts = (this.db.prepare(projection + where + " ORDER BY locked DESC, recorded_from DESC, f.rowid DESC")
       .all(...params) as FactRow[]).map(version);
+    const facts = isStory ? rawFacts.filter(f => isFactValidAt("story", f.validFrom, f.validTo, at)) : rawFacts;
     const links = this.refs.links(this.roleId, facts.map(f => ({ type: "fact", id: f.factVersionId })));
     return facts.flatMap(f => {
       const live = (links.get("fact:" + f.factVersionId) ?? []).filter(ref => ref.status !== "revoked");
@@ -123,7 +139,10 @@ export class MemoryFactStore {
       if (c.locked && authority !== "user") throw Error("MEMORY_FACT_LOCK_FORBIDDEN");
       c.validFrom = factTime(c.timeDomain, c.validFrom);
       if (c.validTo) c.validTo = factTime(c.timeDomain, c.validTo);
-      if (c.validTo && c.validTo <= c.validFrom || c.modality === "transient" && !c.validTo) throw Error("MEMORY_FACT_INTERVAL_INVALID");
+      const intervalCmp = c.validTo ? compareFactTime(c.timeDomain, c.validTo, c.validFrom) : null;
+      if ((c.validTo && intervalCmp !== null && intervalCmp <= 0) || (c.modality === "transient" && !c.validTo)) {
+        throw Error("MEMORY_FACT_INTERVAL_INVALID");
+      }
       const sources = new Set(c.sourceEvidenceIds);
       if (sources.size !== c.sourceEvidenceIds.length) throw Error("MEMORY_FACT_DUPLICATE_SOURCE");
       for (const id of sources) {
@@ -154,16 +173,27 @@ export class MemoryFactStore {
         if (sameValue && !newIds.length && authority !== "user") return item;
         protect(item);
         if (authority !== "user" && !newIds.length) throw Error("MEMORY_FACT_SOURCE_REUSED");
-        if (c.validFrom < item.validFrom && authority !== "user") throw Error("MEMORY_FACT_STALE");
+        const validFromCmp = compareFactTime(c.timeDomain, c.validFrom, item.validFrom);
+        if (validFromCmp !== null && validFromCmp < 0 && authority !== "user") throw Error("MEMORY_FACT_STALE");
         if (sameValue && !explicit && authority !== "user") {
           // 支持同一结论的第二条独立证据只增加依据，不把模型自报的分数叠加。
           this.addSources(item.factVersionId, newIds);
           return this.get(item.factVersionId);
         }
-        const end = item.validTo && item.validTo < c.validFrom ? item.validTo :
-          c.validFrom < item.validFrom ? item.validFrom : c.validFrom;
-        this.db.prepare(`UPDATE memory_fact_versions SET valid_to=?,recorded_to=?,status='superseded' WHERE fact_version_id=?`)
-          .run(end, recorded, item.factVersionId);
+        const itemFrom = c.timeDomain === "story" ? factTime("story", item.validFrom) : item.validFrom;
+        const itemTo = item.validTo && c.timeDomain === "story" ? factTime("story", item.validTo) : item.validTo;
+        const endBeforeNew = itemTo !== undefined && (() => {
+          const cmp = compareFactTime(c.timeDomain, itemTo, c.validFrom);
+          return cmp !== null && cmp < 0;
+        })();
+        const newBeforeOld = (() => {
+          const cmp = compareFactTime(c.timeDomain, c.validFrom, itemFrom);
+          return cmp !== null && cmp < 0;
+        })();
+        const end = endBeforeNew ? itemTo! : newBeforeOld ? itemFrom : c.validFrom;
+        // 同步规范化旧剧情行的 valid_from，避免旧库未补零记录与新规范化 valid_to 在 CHECK 约束下冲突或错误截断。
+        this.db.prepare(`UPDATE memory_fact_versions SET valid_from=?,valid_to=?,recorded_to=?,status='superseded' WHERE fact_version_id=?`)
+          .run(itemFrom, end, recorded, item.factVersionId);
       }
       const id = randomUUID();
       this.db.prepare(`INSERT INTO memory_fact_versions

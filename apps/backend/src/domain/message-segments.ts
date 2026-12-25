@@ -1,6 +1,6 @@
 /** 角色回复的自然句段：文字先独立可读，表情与语音按段关联。 */
 import { replyFormat } from "./reply-format.js";
-import { actionEndAt, ATX_HEADING, inlineLiteralEnd, quoteSpanAt, QUOTE_PAIRS } from "./dialogue-markup.js";
+import { actionEndAt, ATX_HEADING, inlineLiteralEnd, isPhoneStageParenthetical, quoteSpanAt, QUOTE_PAIRS } from "./dialogue-markup.js";
 type DialogueMode = "chat" | "story" | "phone";
 export type MessageSegmentKind = "speech" | "narration";
 
@@ -255,6 +255,12 @@ function inlineSpans(
     const beforeBracket = /[（(【]/u.test(content[index] ?? "") ? content.slice(cursor, index).trimEnd() : "";
     const actionEnd = actionEndAt(content, index, end, !beforeBracket || /[。！？!?…；;：:]$/u.test(beforeBracket));
     if (actionEnd > index + 1) {
+      // 手机模式下，圆括号内若含条件/否定/补充说明而非舞台动作，则保留在口语正文内。
+      if (mode === "phone" && (content[index] === "（" || content[index] === "(") &&
+          !isPhoneStageParenthetical(content.slice(index + 1, actionEnd))) {
+        index = actionEnd + 1;
+        continue;
+      }
       otherSpeaker = undefined;
       pushSpan(spans, content, cursor, index, plainKind);
       pushSpan(spans, content, index + 1, actionEnd, "narration");

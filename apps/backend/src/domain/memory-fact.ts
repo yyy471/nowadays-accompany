@@ -41,12 +41,181 @@ export interface FactQuery {
   scopeKey?: string;
 }
 
-/** 区间统一为左闭右开。剧情坐标只在同一故事内排序，不交给 Date 解释。 */
+const CN_DIGIT: Readonly<Record<string, number>> = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+};
+
+function parseStoryOrdinal(raw: string): number | null {
+  if (/^\d+$/u.test(raw)) return Number.parseInt(raw, 10);
+  if (raw === "十") return 10;
+  let total = 0;
+  let current = 0;
+  let seen = false;
+  for (const ch of raw) {
+    if (ch === "百") {
+      total += (current || 1) * 100;
+      current = 0;
+      seen = true;
+    } else if (ch === "十") {
+      total += (current || 1) * 10;
+      current = 0;
+      seen = true;
+    } else if (ch in CN_DIGIT) {
+      current = CN_DIGIT[ch]!;
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  return seen ? total + current : null;
+}
+
+// 将中文时段统一映射到同日 00:00–23:59 分钟标尺，确保“第2天清晨”与“第2天 18:00”混用时严格单调可比。
+const STORY_PERIOD_SPECS: readonly [RegExp, number, number][] = [
+  [/凌晨/u, 0, 120],
+  [/黎明|破晓/u, 1, 300],
+  [/清晨|清早|早晨|早上|早间/u, 2, 420],
+  [/上午/u, 3, 570],
+  [/中午|晌午|正午/u, 4, 720],
+  [/午后|下午/u, 5, 900],
+  [/傍晚|黄昏|薄暮/u, 6, 1080],
+  [/晚上|夜晚|夜里|夜间|入夜/u, 7, 1230],
+  [/深夜|半夜|午夜/u, 8, 1410],
+];
+
+const RELATIVE_DAY_SHIFT = /翌日|次日|隔天|隔日|明天|明早|明晚|昨天|前一天|昨日|后天|大后天|\d+天[前后]|[一二两三四五六七八九十]+天[前后]/u;
+
+interface ParsedStoryCoord {
+  day: number | null;
+  period: number | null;
+  minutes: number | null;
+  relative: boolean;
+}
+
+function parseStoryCoord(raw: string): ParsedStoryCoord {
+  const text = raw.trim();
+  let day: number | null = null;
+  const cnDay = /第\s*([0-9零〇一二两三四五六七八九十百]+)\s*[天日章幕回]/u.exec(text);
+  if (cnDay) day = parseStoryOrdinal(cnDay[1]!);
+  if (day === null) {
+    const enDay = /\b(?:day|chapter|ep(?:isode)?)\s*0*(\d+)\b/iu.exec(text);
+    if (enDay) day = Number.parseInt(enDay[1]!, 10);
+  }
+  let period: number | null = null;
+  let periodMinutes: number | null = null;
+  for (const [pattern, rank, repMin] of STORY_PERIOD_SPECS) {
+    if (pattern.test(text)) {
+      period = rank;
+      periodMinutes = repMin;
+      break;
+    }
+  }
+  let clockMinutes: number | null = null;
+  const colonClock = /(?:^|[^\d])(\d{1,2})[:：](\d{2})(?!\d)/u.exec(text);
+  if (colonClock) {
+    let hour = Number.parseInt(colonClock[1]!, 10);
+    const min = Number.parseInt(colonClock[2]!, 10);
+    if (period !== null && period >= 5 && hour >= 1 && hour < 12) hour += 12;
+    else if (period === 0 && hour === 12) hour = 0;
+    clockMinutes = hour * 60 + min;
+  } else {
+    const cnClock = /([0-9零〇一二两三四五六七八九十]{1,3})\s*[点时](?:半|([0-9零〇一二两三四五六七八九十]{1,3})\s*分?)?/u.exec(text);
+    if (cnClock) {
+      let hour = parseStoryOrdinal(cnClock[1]!);
+      if (hour !== null && hour >= 0 && hour <= 24) {
+        const parsedMin = cnClock[0].includes("半") ? 30 : cnClock[2] ? parseStoryOrdinal(cnClock[2]) : 0;
+        const min = parsedMin !== null && parsedMin >= 0 && parsedMin < 60 ? parsedMin : 0;
+        if (period !== null && period >= 5 && hour >= 1 && hour < 12) hour += 12;
+        else if (period === 0 && hour === 12) hour = 0;
+        clockMinutes = hour * 60 + min;
+      }
+    }
+  }
+  return {
+    day,
+    period,
+    minutes: clockMinutes ?? periodMinutes,
+    relative: RELATIVE_DAY_SHIFT.test(text),
+  };
+}
+
+function formatClock(minutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, minutes));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
+  const mm = String(clamped % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+/** 区间统一为左闭右开。剧情坐标规范化结构化序数/时段/钟点以便 SQLite 约束与自然排序一致，不交给 Date 解释。 */
 export function factTime(domain: FactCandidate["timeDomain"], value: string): string {
   if (domain === "story") {
-    if (!value.trim()) throw Error("MEMORY_STORY_TIME_REQUIRED");
-    return value;
+    const text = value.trim();
+    if (!text) throw Error("MEMORY_STORY_TIME_REQUIRED");
+    const parsed = parseStoryCoord(text);
+    if (parsed.day !== null) {
+      const dayPart = `第${String(parsed.day).padStart(6, "0")}天`;
+      if (parsed.minutes !== null) {
+        return `${dayPart} ${formatClock(parsed.minutes)}`;
+      }
+      return dayPart;
+    }
+    if (!parsed.relative && parsed.minutes !== null) {
+      return `T${formatClock(parsed.minutes)}`;
+    }
+    return text;
   }
   if (!z.iso.datetime().safeParse(value).success) throw Error("MEMORY_UTC_TIME_INVALID");
   return new Date(value).toISOString();
+}
+
+/**
+ * 比较两个时间坐标：UTC 直接按规范化 ISO 串排序；剧情时间按结构化序数与统一日内分钟标尺比较，
+ * 无法确定先后关系的自由文本返回 null，避免按 UTF-16 字典序错判（如“第2天”>“第10天”）。
+ */
+export function compareFactTime(domain: FactCandidate["timeDomain"], a: string, b: string): number | null {
+  if (domain === "real_utc") {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  const ta = a.trim();
+  const tb = b.trim();
+  if (ta === tb) return 0;
+  const isoA = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/u.test(ta);
+  const isoB = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/u.test(tb);
+  if (isoA && isoB) return ta < tb ? -1 : ta > tb ? 1 : 0;
+  const pa = parseStoryCoord(ta);
+  const pb = parseStoryCoord(tb);
+  if (pa.day !== null && pb.day !== null) {
+    if (pa.day !== pb.day) return pa.day < pb.day ? -1 : 1;
+    if (pa.minutes !== null && pb.minutes !== null && pa.minutes !== pb.minutes) {
+      return pa.minutes < pb.minutes ? -1 : 1;
+    }
+    // 同日内“第2天”视为当天起点，早于“第2天 07:00 / 傍晚”。
+    const specA = pa.minutes !== null ? 1 : 0;
+    const specB = pb.minutes !== null ? 1 : 0;
+    if (specA !== specB) return specA < specB ? -1 : 1;
+    return 0;
+  }
+  if (pa.day === null && pb.day === null && !pa.relative && !pb.relative) {
+    if (pa.minutes !== null && pb.minutes !== null && pa.minutes !== pb.minutes) {
+      return pa.minutes < pb.minutes ? -1 : 1;
+    }
+    if (pa.minutes !== null && pb.minutes !== null) return 0;
+  }
+  return null;
+}
+
+/** 区间统一左闭右开 [validFrom, validTo)；剧情域无法确定先后时保守保留未失效事实。 */
+export function isFactValidAt(
+  domain: FactCandidate["timeDomain"],
+  validFrom: string,
+  validTo: string | undefined,
+  at: string,
+): boolean {
+  const fromCmp = compareFactTime(domain, validFrom, at);
+  if (fromCmp !== null && fromCmp > 0) return false;
+  if (validTo !== undefined) {
+    const toCmp = compareFactTime(domain, at, validTo);
+    if (toCmp !== null && toCmp >= 0) return false;
+  }
+  return true;
 }

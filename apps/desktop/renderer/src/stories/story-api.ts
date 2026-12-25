@@ -106,8 +106,12 @@ export const stories = {
     api<StoryDetail>(path(id) + '/stop', { method: 'POST', body: { requestId, keep } }),
   history: (id: string, volume: number) => api<StoryTurn[]>(path(id) + '/volumes/' + volume),
   thread: (id: string) => api<TurnHeader[]>(path(id) + '/thread'),
-  ideas: (id: string, revision: number, signal: AbortSignal) =>
-    api<{ ideas: string[] }>(path(id) + '/assist', { method: 'POST', body: { revision, purpose: 'ideas' }, signal }),
+  ideas: (id: string, revision: number, signal: AbortSignal, anchor?: TurnInput['anchor']) =>
+    api<{ ideas: string[] }>(path(id) + '/assist', {
+      method: 'POST',
+      body: { revision, purpose: 'ideas', ...(anchor ? { anchor } : {}) },
+      signal,
+    }),
   chronicle: (id: string, revision: number, signal: AbortSignal) =>
     api<ChapterDraft>(path(id) + '/assist', { method: 'POST', body: { revision, purpose: 'chronicle' }, signal }),
   media: (id: string) => api<Media>(path(id) + '/media'),

@@ -94,15 +94,27 @@ test("改写失败保留原稿，改写成功才替换，撤回保留手改与�
 test("分镜中接管只保留已读片段，未读的地点、伏笔和事件不进入后续", async t => {
   const model = new ScriptedChatModel([
     stream(["【旁白】走到河边。阿九点燃木桥。\n【旁白】爆炸声响。\n@@\n" + JSON.stringify(patch)]),
+    stream(['{"ideas":["先观察河岸","轻声喊住前头的人","转身回看车站"]}']),
+    stream(['{"ideas":["先看站台灯牌","询问车长发车时间","站在门口等待"]}']),
     stream(['【旁白】我拦住那人。\n@@\n{"beat":"拦住来人。"}']),
   ]);
   const { f, s, book } = make(model);
   t.after(() => f.close());
+  const opening = book.turns[0]!;
   const request = next(1);
   await s.turn(book.id, request, () => {}, signal());
+  // 中途点开行动灵感时传入当前阅读锚点，未读的“点燃木桥/爆炸声/密令/广场”绝不进入灵感请求
+  const ideas = await s.narrator.assist(book.id, "ideas", 2, signal(), { turnId: request.requestId, frame: 0, offset: 5 });
+  assert.ok("ideas" in ideas && ideas.ideas.length === 3);
+  assert.doesNotMatch(JSON.stringify(model.requests[1]), /点燃木桥|密令|爆炸声|广场/);
+  assert.match(JSON.stringify(model.requests[1]), /走到河边。/);
+  // 回到开篇首轮中段点开行动灵感时，同样必须还原首轮世界状态，绝不泄漏第 2 轮已提交的地点/密令/桥毁事实
+  const openingIdeas = await s.narrator.assist(book.id, "ideas", 2, signal(), { turnId: opening.id, frame: 0, offset: 5 });
+  assert.ok("ideas" in openingIdeas && openingIdeas.ideas.length === 3);
+  assert.doesNotMatch(JSON.stringify(model.requests[2]), /点燃木桥|密令|爆炸声|广场|被烧毁/);
   await s.turn(book.id, { ...next(2), kind: "speak", text: "停下。", anchor: { turnId: request.requestId, frame: 0, offset: 5 } },
     () => {}, signal());
-  assert.doesNotMatch(JSON.stringify(model.requests[1]), /点燃木桥|密令|爆炸声|广场/);
+  assert.doesNotMatch(JSON.stringify(model.requests[3]), /点燃木桥|密令|爆炸声|广场/);
   assert.equal(s.detail(book.id).turns[1]!.frames[0]!.text, "走到河边。");
   assert.deepEqual(s.detail(book.id).world.facts, []);
 });

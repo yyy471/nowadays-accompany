@@ -185,7 +185,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     request.current = controller;
     setChoices([]); setAsking(true);
     try {
-      const data = await stories.ideas(session.story.id, session.story.revision, controller.signal);
+      const data = await stories.ideas(session.story.id, session.story.revision, controller.signal, anchor(book, end));
       if (!controller.signal.aborted) setChoices(data.ideas);
     } catch (error) {
       if (!controller.signal.aborted) { session.noticeText(errorText(error)); suggest(false); }

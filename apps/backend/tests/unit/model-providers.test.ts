@@ -120,6 +120,25 @@ test("Chat 工具续轮保留分片推理、签名与用量，切换服务商后
       const messages = JSON.parse(serializeModelRequest("openai-chat", baseUrl, history, provider)).messages;
       assert.deepEqual(messages[1], { role: "user", content: '[角色先前的回复]\n{"sender":"assistant","text":"历史文本"}' });
       assert.equal(messages[2].reasoning_content, "思考");
+      // 显式关闭思考（reasoningEffort: "off"）时，恢复原生多轮 assistant 历史且不包裹用户 JSON、不附加 reasoning_content。
+      const nonThinking: ModelRequest = {
+        ...history,
+        sampling: { reasoningEffort: "off" },
+        messages: [
+          { role: "user", content: "雨停了吗？", source: { messageId: "m1" } },
+          { role: "assistant", content: "还没停。" },
+          { role: "assistant", content: "上次回答", continuation: end.continuation },
+          { role: "user", content: "那再等会儿。", source: { currentUserRequest: true } },
+        ],
+      };
+      const offBody = JSON.parse(serializeModelRequest("openai-chat", baseUrl, nonThinking, provider));
+      assert.deepEqual(offBody.thinking, { type: "disabled" });
+      assert.deepEqual(offBody.messages.slice(1), [
+        { role: "user", content: "雨停了吗？" },
+        { role: "assistant", content: "还没停。" },
+        { role: "assistant", content: "上次回答" },
+        { role: "user", content: "那再等会儿。" },
+      ]);
     }
     const switched: ModelRequest = { ...next, resourceId: "other-account", messages: [{
       role: "assistant", content: "工具调用", toolCalls: [{ name: "read", callId: "c1", arguments: {} }],

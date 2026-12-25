@@ -960,11 +960,13 @@ test("P2 回归：故事稳定系统块缓存、任务分组推理强度、长�
   assert.equal(p1.systemBlocks[0]!.cacheControl, "ephemeral");
   assert.equal(p1.systemBlocks[0]!.text, p2.systemBlocks[0]!.text);
 
-  // P2-1 & P2-2：StoryModels 透传 systemBlocks/promptCaching，并按任务分组解析推理强度
+  // P2-1 & P2-2：StoryModels 透传 systemBlocks/promptCaching，并按任务分组解析推理强度（执笔默认跟随模型默认，规划/导演/分析默认 low）
   assert.equal(resolveStoryReasoningEffort("write", { writeReasoningEffort: "low", analysisReasoningEffort: "high" }), "low");
   assert.equal(resolveStoryReasoningEffort("world", { writeReasoningEffort: "low", analysisReasoningEffort: "high" }), "high");
   assert.equal(resolveStoryReasoningEffort("fact-check", { analysisReasoningEffort: "medium" }), "medium");
-  assert.equal(resolveStoryReasoningEffort("write"), "low");
+  assert.equal(resolveStoryReasoningEffort("director", { writeReasoningEffort: "off", analysisReasoningEffort: "high" }), "high");
+  assert.equal(resolveStoryReasoningEffort("director"), "low");
+  assert.equal(resolveStoryReasoningEffort("write"), "default");
 
   let capturedReq: { promptCaching?: boolean | undefined; systemBlocks?: readonly unknown[] | undefined; sampling?: { reasoningEffort?: string | undefined } | undefined } | undefined;
   const calls = { start() {}, settle() {} } as never;

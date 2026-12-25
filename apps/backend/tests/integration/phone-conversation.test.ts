@@ -219,7 +219,22 @@ test("未完成的短信可由实际发送的新短信中断，半截舞台标�
 
 test("短信验收保留自然括号与口语间距", () => {
   assert.equal(phoneSpeech("（她低头打字）我刚到车站（东门）。"), "我刚到车站（东门）。");
+  assert.equal(phoneSpeech("（笑）可以呀。"), "可以呀。");
   assert.equal(phoneSpeech("Good. See you at 7 (east entrance)!"), "Good. See you at 7 (east entrance)!");
+  // 带条件、否定、例外或补充说明的括号不得被当作舞台旁白误删；真实动作括号仍正常剥离
+  assert.equal(phoneSpeech("（仅限今天）你可以叫我小七。"), "（仅限今天）你可以叫我小七。");
+  assert.equal(phoneSpeech("（不是现在）等我发消息。"), "（不是现在）等我发消息。");
+  assert.equal(phoneSpeech("（周六除外）我每天都来。"), "（周六除外）我每天都来。");
+  assert.equal(phoneSpeech("好，我陪你去。（但周六除外）"), "好，我陪你去。（但周六除外）");
+  assert.equal(phoneSpeech("（她不来）我就去。"), "（她不来）我就去。");
+  assert.equal(phoneSpeech("（她不同意的话）我就去。"), "（她不同意的话）我就去。");
+  assert.equal(phoneSpeech("（她答应才行）我就去。"), "（她答应才行）我就去。");
+  assert.equal(phoneSpeech("（她八时才下班）我就去。"), "（她八时才下班）我就去。");
+  assert.equal(phoneSpeech("（她点头才可以）我就去。"), "（她点头才可以）我就去。");
+  assert.equal(phoneSpeech("（她点头才生效）你可以签字了。"), "（她点头才生效）你可以签字了。");
+  assert.equal(phoneSpeech("（她站起来之前）先关灯。"), "（她站起来之前）先关灯。");
+  assert.equal(phoneSpeech("（她点了点头）我就去。"), "我就去。");
+  assert.equal(phoneSpeech("（她站起身）我就去。"), "我就去。");
 });
 
 test("短信失败原位补答沿用角色、窗口、原提交和渠道", async () => {

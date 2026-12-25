@@ -21,6 +21,14 @@ const drawingNotes: Record<StoryOptions['drawing'], string> = {
   cinema: '后台绘制封面与多分镜高精图，消耗较高。',
 };
 
+const effortNames: Record<NonNullable<StoryOptions['writeReasoningEffort']>, string> = {
+  default: '跟随模型默认',
+  off: '关闭',
+  low: '低',
+  medium: '中',
+  high: '高',
+};
+
 export function ModelFields({ slot, label, models, options, change, trial }: Props & {
   slot: 'writer' | 'director' | 'painter' | 'visualDirector'; label: string; trial?: boolean;
 }) {
@@ -80,6 +88,27 @@ export function StorySettings(props: Props & { expanded?: boolean; imported?: bo
           <ModelFields {...props} slot="writer" label="执笔" />
           <ModelFields {...props} slot="painter" label="绘影" />
         </div>
+        <div className="story-pair">
+          <Field label="执笔思考等级">
+            <Select
+              value={o.writeReasoningEffort ?? 'default'}
+              onChange={e => patch({ writeReasoningEffort: e.target.value as NonNullable<StoryOptions['writeReasoningEffort']> })}
+            >
+              {Object.entries(effortNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </Select>
+          </Field>
+          <Field label="规划与分析思考等级">
+            <Select
+              value={o.analysisReasoningEffort ?? 'low'}
+              onChange={e => patch({ analysisReasoningEffort: e.target.value as NonNullable<StoryOptions['analysisReasoningEffort']> })}
+            >
+              {Object.entries(effortNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </Select>
+          </Field>
+        </div>
+        <small className="story-settings-note">
+          规划与分析用于构思、审读、导演、原作裁决与事实校对。部分仅支持开/关思考的模型，选择低/中/高时按开启处理。
+        </small>
       </section>
       {o.painter && <section className="story-settings-group" aria-label="自动绘影设置">
         <h3>自动绘影设置</h3>

@@ -49,7 +49,12 @@ export function serializeModelRequest(
   provider?: ModelProvider,
   vertexSafety?: ModelServiceConfig["vertexSafety"],
 ): string {
-  const requiresChatReasoning = request.tools.length > 0 && (provider === "deepseek" || provider === "mimo");
+  const chatThinkingDisabled = request.sampling?.reasoningEffort === "off";
+  // DeepSeek/MiMo 仅在开启思考模式且携带工具时校验历史推理块；显式关闭思考时保留原生 user/assistant 多轮交替。
+  const requiresChatReasoning =
+    !chatThinkingDisabled &&
+    request.tools.length > 0 &&
+    (provider === "deepseek" || provider === "mimo");
   const messages = request.messages.map((original): ModelMessage => {
     const content = modelMessageText(original);
     const message = content === original.content ? original : { ...original, content };
@@ -87,7 +92,7 @@ export function serializeModelRequest(
           wireMessages.push(turnChatMessage);
         }
         wireMessages.push(
-          toOpenAiChatMessage(message, request.modelName, baseUrl, provider, requiresChatReasoning, needsSpeakerLabels),
+          toOpenAiChatMessage(message, request.modelName, baseUrl, provider, requiresChatReasoning, needsSpeakerLabels, chatThinkingDisabled),
         );
       });
       if (turnChatMessage !== null && turnInsertAt >= messages.length) {
@@ -218,7 +223,13 @@ export function serializeModelRequest(
 }
 
 function toOpenAiChatMessage(
-  message: ModelMessage, modelName: string, baseUrl: string, provider: ModelProvider | undefined, requiresReasoning: boolean, needsSpeakerLabels: boolean,
+  message: ModelMessage,
+  modelName: string,
+  baseUrl: string,
+  provider: ModelProvider | undefined,
+  requiresReasoning: boolean,
+  needsSpeakerLabels: boolean,
+  chatThinkingDisabled = false,
 ): unknown {
   if (message.role === "tool") {
     return {
@@ -234,12 +245,15 @@ function toOpenAiChatMessage(
     if (requiresReasoning && saved === undefined && calls.length === 0) {
       return { role: "user", content: `[角色先前的回复]\n${JSON.stringify({ sender: "assistant", text: message.content })}` };
     }
-    const reasoningContent = typeof saved?.reasoning_content === "string" ? saved.reasoning_content
-      : requiresReasoning ? "" : undefined;
+    const reasoningContent = chatThinkingDisabled
+      ? undefined
+      : typeof saved?.reasoning_content === "string"
+        ? saved.reasoning_content
+        : requiresReasoning ? "" : undefined;
     return {
       ...(reasoningContent === undefined ? {} : { reasoning_content: reasoningContent }),
-      ...(Array.isArray(saved?.reasoning_details) ? { reasoning_details: saved.reasoning_details } : {}),
-      ...(typeof saved?.reasoning === "string" ? { reasoning: saved.reasoning } : {}),
+      ...(!chatThinkingDisabled && Array.isArray(saved?.reasoning_details) ? { reasoning_details: saved.reasoning_details } : {}),
+      ...(!chatThinkingDisabled && typeof saved?.reasoning === "string" ? { reasoning: saved.reasoning } : {}),
       role: "assistant",
       content:
         message.content.length > 0

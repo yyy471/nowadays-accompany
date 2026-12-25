@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import Database from "better-sqlite3";
+import { BUSINESS_SCHEMA_VERSION } from "../../src/storage/core/schema-business-base.js";
 import { BUSINESS_SCHEMA_V60_SQL, openBusinessDatabase } from "../../src/storage/core/schema-business-migrations-v2.js";
 
 const tables = ["execution_outputs", "execution_drafts", "published_output_units", "conversation_stream_cursors", "presentation_acks"];
@@ -50,7 +51,7 @@ test("空库与带中断消息、待提取任务和群房镜像的真实 V60 库
     const open = legacy ? v60(t) : database(t);
     for (let pass = 0; pass < 2; pass++) {
       const db = open();
-      assert.equal(db.pragma("user_version", { simple: true }), 71);
+      assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
       for (const table of tables) assert.equal(db.prepare(`SELECT count(*) FROM ${table}`).pluck().get(), 0);
       assert.equal(db.prepare(`SELECT on_delete FROM pragma_foreign_key_list('execution_outputs')
         WHERE "from"='message_id' AND "table"='messages'`).pluck().get(), "SET NULL");
@@ -89,7 +90,7 @@ test("V71 拒绝 V61 发布表缺表、缺列、缺索引、伪造的部分唯�
       ON published_output_units(segment_id) WHERE segment_id IS NOT NULL`, /SCHEMA_INDEX_INVALID:idx_published_unit_segment/],
     [`DROP INDEX idx_published_unit_segment; CREATE UNIQUE INDEX idx_published_unit_segment
       ON published_output_units(segment_id) WHERE segment_id IS NULL`, /SCHEMA_INDEX_INVALID:idx_published_unit_segment/],
-    ["PRAGMA user_version=72", /SCHEMA_VERSION_UNSUPPORTED:71:72/],
+    [`PRAGMA user_version=${BUSINESS_SCHEMA_VERSION + 1}`, new RegExp(`SCHEMA_VERSION_UNSUPPORTED:${BUSINESS_SCHEMA_VERSION}:${BUSINESS_SCHEMA_VERSION + 1}`)],
   ] as const) {
     const open = database(t);
     const db = open();
