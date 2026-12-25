@@ -325,6 +325,17 @@ export class StoryService {
           store.choosePortrait(art);
           break;
         }
+        case "delete-artwork": {
+          const art = store.artwork().find(item => item.id === edit.asset && !head.retired?.includes(item.id));
+          if (!art) {
+            throw new AppError(404, "STORY_IMAGE_MISSING", "这张画面已经不存在或已移除。");
+          }
+          head.retired = [...new Set([...(head.retired ?? []), art.id])];
+          for (const v of head.volumes) {
+            if (v.cover === art.id) v.cover = null;
+          }
+          break;
+        }
         case "volume": case "finish":
           if (store.latest().volume !== volume.number) throw new AppError(409, "STORY_VOLUME_EMPTY", "请先写下本卷的故事。");
           newVolume(edition, edit);

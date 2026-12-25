@@ -3,6 +3,7 @@ const { strict: assert } = require('node:assert');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { backendDir, testResultsDir } = require('../helpers/paths.cjs');
 const { withDesktop } = require('../helpers/live-desktop.cjs');
@@ -13,6 +14,9 @@ async function run() {
     cwd: backendDir, execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true,
   });
   const exited = once(child, 'exit');
+  const sourceTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nd-story-source-'));
+  const localSourceFile = path.join(sourceTempDir, '沿海站志摘录.txt');
+  fs.writeFileSync(localSourceFile, '普通车票两元，沿线有效。候车室的长椅上留有一块铭牌。', 'utf8');
   try {
     const [{ base }] = await Promise.race([once(child, 'message'), exited.then(() => { throw Error('故事后端提前退出'); })]);
     await withDesktop(base, async ({ cmd, ev, wait }) => {
@@ -122,7 +126,7 @@ async function run() {
       const transcript = "document.querySelector('.story-discussion')";
       const notes = "document.querySelector('.story-work-notes .story-notes-body')";
       await wait(`!!${compose}`, '进入共创');
-      await wait("document.querySelector('.story-desk-art')?.naturalWidth > 0", '共创书桌随桌面资源正常加载');
+      await wait("document.querySelector('.story-brand-emblem .ui-brand-mark')?.naturalWidth > 0", '品牌徽标随桌面资源正常加载');
       await wait("window.storyArrivalEvents.includes('story-unfold') && !document.querySelector('.story-arrival')", '纸飞机完整退出');
       assert.ok(await ev("window.storyArrivalEvents.includes('story-peel')"));
       await cmd('Emulation.setEmulatedMedia', { features: [] });
@@ -132,15 +136,20 @@ async function run() {
         return;
       }
 
-      // 共创页：通过输入框左下角 + 资料 托盘读取公开链接并验证资料芯片出现
-      await click('添加创作资料');
-      await wait("!!document.querySelector('.story-source-tray')", '展开资料托盘');
-      await click('网页链接', "document.querySelector('.story-source-tray input[type=url]')");
-      await insert('https://station.invalid/');
-      await click('读取', "[...document.querySelectorAll('.story-source-tray button')].find(b=>b.innerText.trim()==='读取')");
-      await wait("document.querySelector('.story-source-chips')?.innerText.includes('沿海站志')", '网页资料芯片已出现');
-      await click('收起资料面板');
-      await wait("!document.querySelector('.story-source-tray')", '收起资料托盘');
+      // 共创页：输入框左下角 + 资料 直接触发本地文件选择，不再展开内嵌托盘
+      assert.ok(await ev("document.querySelector('.story-work-composer input[type=file]')?.multiple === true"), '+ 资料 绑定支持多选的本地文件上传控件');
+      assert.equal(await ev("document.querySelector('[aria-label=添加创作资料]')?.hasAttribute('aria-expanded')"), false, '+ 资料 直接触发文件选择');
+      const { root } = await cmd('DOM.getDocument');
+      const { nodeId } = await cmd('DOM.querySelector', { nodeId: root.nodeId, selector: '.story-work-composer input[type=file]' });
+      assert.ok(nodeId > 0, '找到本地资料上传输入框');
+      await cmd('DOM.setFileInputFiles', { nodeId, files: [localSourceFile] });
+      await wait("document.querySelector('.story-source-chips')?.innerText.includes('沿海站志摘录.txt')", '本地资料芯片已出现');
+      assert.equal(await ev("!!document.querySelector('.story-source-tray')"), false, '共创页不再渲染资料托盘');
+      // 验证资料摘要弹窗关闭时不会在退场动画中先清空正文
+      await click('沿海站志摘录.txt', "document.querySelector('.story-source-chips .story-source-chip-main')");
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('普通车票两元')", '打开资料摘要弹窗');
+      await click('关闭', "[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText.trim()==='关闭')");
+      await wait("!document.querySelector('[role=dialog]')", '关闭资料摘要弹窗');
 
       // 通过右侧「制作摘要」打开「创作设置」，展开「高级分工」并校验模型字段
       await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
@@ -245,6 +254,8 @@ async function run() {
       assert.doesNotMatch(await ev(`${notes}.innerText`), /守灯人/);
       const look = "document.querySelector('.story-work-notes .story-style-link')";
       await wait(`${look}?.innerText.includes('搭档推荐 · 精致轻厚涂')`, '画风建议独立显示');
+      assert.equal(await ev(`!!document.querySelector('.story-work-notes .story-style-link img')`), false, '共创页作品画风行不再显示缩略图');
+      assert.ok(await ev(`document.querySelector('.story-work-notes .story-style-link')?.classList.contains('is-text-only')`), '共创页作品画风行采用纯文字样式');
       assert.doesNotMatch(await ev(`${notes}.innerText`), /作品画风/);
 
       // 作品画风与试画：顶部双栏切换、视觉卡片栅格、收起的画风提示词 Disclosure、就地自定义画风
@@ -351,6 +362,17 @@ async function run() {
       await press('End', 35);
       await insert('仅存石墩。');
       await size(1280, 800);
+
+      // 在企划「资料与核对」的创作资料弹窗读取公开网页，提供候车室候选图
+      await click('资料与核对');
+      await click('创作资料', "[...document.querySelectorAll('.story-sources-toolbar button')].find(b=>b.innerText.trim().startsWith('创作资料'))");
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('指定网页')", '打开企划创作资料弹窗');
+      await click('指定网页', "document.querySelector('[role=dialog] input[type=url]')");
+      await insert('https://station.invalid/');
+      await click('读取网页');
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('沿海站志')", '企划弹窗读取网页资料');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭创作资料弹窗');
 
       // 在「世界书与场景」内联参考图 InlineVisuals 中关联网页候选图
       await click('世界书与场景');
@@ -488,8 +510,16 @@ async function run() {
       const art = "document.querySelector('.story-reader .story-art')";
       await wait(`${art}?.naturalWidth===640 && ${art}.src.includes('/images/')`, '读取首帧后异步显示对应的动作图');
       const original = await ev(`${art}.src`);
+      const captionWithArt = await ev("(() => { const r = document.querySelector('.story-caption').getBoundingClientRect(); return { left: r.left, width: r.width, bottom: r.bottom }; })()");
+      await click('查看大图');
+      await wait("document.querySelector('.story-style-large img')?.naturalWidth===640", '舞台查看大图');
+      await press('Escape', 27);
+      await wait("!document.querySelector('.story-style-large')", '关闭舞台大图');
       await end();
       await wait(`document.querySelector('.story-reader')?.dataset.rest==='true' && ${art}.naturalWidth>0`, '已经离开动作，恢复阅读背景');
+      const captionAtRest = await ev("(() => { const r = document.querySelector('.story-caption').getBoundingClientRect(); return { left: r.left, width: r.width, bottom: r.bottom }; })()");
+      assert.ok(Math.abs(captionWithArt.left - captionAtRest.left) <= 1 && Math.abs(captionWithArt.width - captionAtRest.width) <= 1 && Math.abs(captionWithArt.bottom - captionAtRest.bottom) <= 1,
+        '有图与无图时字幕坐标零位移: ' + JSON.stringify({ captionWithArt, captionAtRest }));
       assert.equal(await ev("[...document.querySelector('.story-reader').childNodes].some(n=>n.nodeType===3 && n.textContent.trim())"), false);
       if (await ev("!!document.querySelector('.story-tools[data-visible=false]')")) {
         await press('Escape', 27);
@@ -516,6 +546,14 @@ async function run() {
       await wait(`!!(${button('重绘当前卷封面')})`, '切回封面');
       await click('下一张');
       await wait(`document.querySelector('.story-picture')?.src===${JSON.stringify(original)}`, '胶片选择显示正确图片');
+      await click('放大故事插画');
+      await wait("document.querySelector('.story-style-large img')?.naturalWidth===640", '画册放大原图');
+      await press('Escape', 27);
+      await wait("!document.querySelector('.story-style-large') && !!document.querySelector('.story-gallery')", '关闭画册原图后仍留在画册');
+      await click('删除此图');
+      await wait("!!document.querySelector('[role=alertdialog]')", '删除画册图片确认弹窗');
+      await click('删除此图');
+      await wait(`!document.querySelector('[role=alertdialog]') && ![...document.querySelectorAll('.story-film img')].some(el=>el.src===${JSON.stringify(original)})`, '确认删除后画册移除该图');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]') && !!document.querySelector('.story-reader[data-rest=true]')", '关闭画册不改变进度');
 
@@ -540,6 +578,11 @@ async function run() {
       await end();
       await click('切到小说');
       await wait("!!document.querySelector('.story-novel')", '小说阅读');
+      const paperBefore = await ev("document.querySelector('.story-reader')?.dataset.novelPaper");
+      await click(paperBefore === 'xuan' ? '切到夜澜墨纸' : '切到暖宣纸');
+      await wait(`document.querySelector('.story-reader')?.dataset.novelPaper===${JSON.stringify(paperBefore === 'xuan' ? 'night' : 'xuan')}`, '切换小说纸张色调');
+      await click(paperBefore === 'xuan' ? '切到暖宣纸' : '切到夜澜墨纸');
+      await wait(`document.querySelector('.story-reader')?.dataset.novelPaper===${JSON.stringify(paperBefore)}`, '恢复小说纸张色调');
       const text = "document.querySelector('.story-novel').innerText";
       assert.equal((await ev(text)).split('翻开时刻表。').length, 2);
       assert.doesNotMatch(await ev(text), /尚未揭晓的来信|backstage|@@/);
@@ -572,6 +615,7 @@ async function run() {
     });
     console.log('互动故事真实后端与 Electron 离线验收通过');
   } finally {
+    fs.rmSync(sourceTempDir, { recursive: true, force: true });
     if (child.connected) child.send('close');
     await exited;
   }

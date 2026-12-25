@@ -205,3 +205,51 @@ test("全局调回仅文生图，旧授权不再随试画或正式请求外发�
   assert.equal(scene.references.length, 0);
   assert.doesNotMatch(scene.prompt, /画风参考图/);
 });
+
+test("delete-artwork 退役场景图并清除对应卷封面，重复删除或不存在的画面返回 404 STORY_IMAGE_MISSING", async t => {
+  const { service, saved, base, paint } = await setup(t);
+  const manual = service.project(saved.revision, { ...saved.draft!, options: { ...saved.draft!.options, drawing: "manual" } });
+  const story = service.publish(manual.revision);
+  await paint(story.id);
+  const painted = service.detail(story.id);
+  const scene = painted.artwork.find(a => a.kind === "scene")!;
+  assert.ok(scene);
+
+  // 先删除普通场景图
+  const removedScene = await api(base, "PATCH", "/v1/stories/" + story.id, {
+    revision: painted.revision,
+    edit: { kind: "delete-artwork", asset: scene.id },
+  });
+  assert.equal(removedScene.status, 200, removedScene.raw);
+  assert.ok((removedScene.body.retired as string[]).includes(scene.id));
+
+  // 重复删除同一张图应返回 404 STORY_IMAGE_MISSING
+  const deletedAgain = await api(base, "PATCH", "/v1/stories/" + story.id, {
+    revision: Number(removedScene.body.revision),
+    edit: { kind: "delete-artwork", asset: scene.id },
+  });
+  assert.equal(deletedAgain.status, 404);
+  assert.equal(errorCode(deletedAgain), "STORY_IMAGE_MISSING");
+
+  // 删除不存在的 ID 应返回 404 STORY_IMAGE_MISSING
+  const missing = await api(base, "PATCH", "/v1/stories/" + story.id, {
+    revision: Number(removedScene.body.revision),
+    edit: { kind: "delete-artwork", asset: randomUUID() },
+  });
+  assert.equal(missing.status, 404);
+  assert.equal(errorCode(missing), "STORY_IMAGE_MISSING");
+
+  // 再画一张并设为封面，删除封面图应同时清空 volume.cover 和书架封面
+  await paint(story.id);
+  const afterPaint = service.detail(story.id);
+  const nextScene = afterPaint.artwork.find(a => a.kind === "scene" && a.id !== scene.id)!;
+  const withCover = service.edit(story.id, afterPaint.revision, { kind: "cover", asset: nextScene.id });
+  const coverId = withCover.volumes[0]!.cover!;
+  assert.ok(coverId);
+  assert.equal(service.list().books.find(b => b.id === story.id)?.cover, coverId);
+
+  const removedCover = service.edit(story.id, withCover.revision, { kind: "delete-artwork", asset: coverId });
+  assert.ok(removedCover.retired?.includes(coverId));
+  assert.equal(removedCover.volumes[0]!.cover, null);
+  assert.equal(service.list().books.find(b => b.id === story.id)?.cover, null);
+});

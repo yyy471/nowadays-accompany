@@ -73,16 +73,23 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
     setLocalPrefs(value);
     try { localStorage.setItem(preferenceKey, JSON.stringify(value)); } catch { /* 本次偏好继续生效。 */ }
   }
-  async function open(book: Book) {
+  async function open(book: Book, options?: { novel?: boolean }) {
     if (busy) return;
     wait(true);
     try {
       const story = await stories.open(book.id);
-      select({ story, fresh: false });
+      const next = options?.novel && !story.progress.novel
+        ? { ...story, progress: { ...story.progress, novel: true } }
+        : story;
+      if (options?.novel && !story.progress.novel) {
+        void stories.progress(story.id, story.revision, next.progress).catch(() => {});
+      }
+      select({ story: next, fresh: false });
       report('');
     } catch (error) { report(errorText(error)); }
     finally { wait(false); }
   }
+  const paintingIds = new Set(library?.books.filter(b => b.painting).map(b => b.id) ?? []);
   function home() {
     create(false);
     select(undefined);
@@ -102,7 +109,8 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
       : creation ? <StoryStudio library={library} back={home} start={story => select({ story, fresh: true })} />
       : <>
         <Library shelf={{ ...prefs, draft: null, hasProject: !!library.project.draft, books: library.books.map(poster) }}
-          change={settings} onOpen={open} create={() => create(true)} back={exit}
+          paintingIds={paintingIds}
+          change={settings} onOpen={open} onOpenNovel={book => open(book, { novel: true })} create={() => create(true)} back={exit}
           manageStory={{
             async save(id, value) {
               const edit = value.title ? { kind: 'rename' as const, title: value.title } :

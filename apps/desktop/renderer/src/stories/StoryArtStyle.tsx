@@ -31,6 +31,7 @@ interface Props {
   models: LibraryData['models'];
   change: (next: StoryOptions) => void;
   disabled?: boolean;
+  hidePreview?: boolean;
   studio?: ArtStudio;
   live?: { id: string; data: string; upload: (value: string) => void };
 }
@@ -54,7 +55,7 @@ function Pricing({ costs }: Pick<ArtStudio, 'costs'>) {
   return <small className="story-style-pricing">{parts.join(' · ')}（以账单为准）</small>;
 }
 
-export function StoryArtStyle({ options, change, models, disabled, live, studio }: Props) {
+export function StoryArtStyle({ options, change, models, disabled, hidePreview, live, studio }: Props) {
   const [open, show] = useState(false);
   const [tab, setTab] = useState<'preset' | 'trial'>('preset');
   const [issue, report] = useState('');
@@ -175,9 +176,12 @@ export function StoryArtStyle({ options, change, models, disabled, live, studio 
   }
 
   return <>
-    <ControlButton className="story-model-link story-style-link" aria-label={label} disabled={disabled}
+    <ControlButton
+      className={hidePreview ? 'story-model-link story-style-link is-text-only' : 'story-model-link story-style-link'}
+      aria-label={label}
+      disabled={disabled}
       onClick={() => { example(false); setTab('preset'); setCustomOpen(false); report(''); show(true); }}>
-      {sample || proof ? <img src={proof ? studioImage(proof.asset) : sample} alt="" /> : <Icon name="palette" size={24} />}
+      {!hidePreview && (sample || proof ? <img src={proof ? studioImage(proof.asset) : sample} alt="" /> : <Icon name="palette" size={24} />)}
       <span><strong>{label}</strong><small>{subtitle !== '默认' && subtitle + ' · '}{name}</small></span>
       <Icon name="chev-right" />
     </ControlButton>

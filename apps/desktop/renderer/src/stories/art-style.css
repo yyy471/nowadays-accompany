@@ -1,5 +1,11 @@
 /* 画风入口与共创设置并排同级，参考图只作本地预览。 */
 .story-model-link.story-style-link { padding: 9px 14px 9px 10px; gap: 12px; }
+.story-model-link.story-style-link.is-text-only {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 10px 14px;
+  gap: 14px;
+}
+.story-model-link.story-style-link.is-text-only strong { font-weight: inherit; }
 .story-style-link img, .story-style-reference img {
   width: 76px;
   height: 48px;

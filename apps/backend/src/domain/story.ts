@@ -285,6 +285,7 @@ export const storyEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("focus"), focus: z.string().trim().min(1).max(3000) }),
   z.object({ kind: z.literal("cover"), asset: storyId.nullable(), motif: titlePage.shape.motif.optional() }),
   z.object({ kind: z.literal("portrait"), asset: storyId }),
+  z.object({ kind: z.literal("delete-artwork"), asset: storyId }),
   z.object({ kind: z.literal("visual"), edit: visualEdit }),
   z.object({ kind: z.literal("volume"), chronicle: z.string().trim().min(1).max(16000),
     title: name, outline: detail }),

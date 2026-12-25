@@ -1,4 +1,4 @@
-/* 演出固定使用深蓝底和暖色字幕，书架和书页跟随作品昼夜。 */
+/* 互动故事共享令牌：剧场与书架固定夜幕底色，创作桌与资料页跟随桌面昼夜。 */
 .story-app {
   --ink: var(--nd-semantic-storybook-backdrop);
   --story-page: var(--nd-semantic-color-canvas);
@@ -6,19 +6,30 @@
   --story-red: var(--nd-semantic-color-entry);
   --story-stamp: var(--nd-semantic-color-entry);
   --rule: var(--nd-semantic-color-line-decorative);
-  --margin: clamp(16px, 2.6vw, 60px);
-  --topline: clamp(54px, 4.2vw, 68px);
+  --margin: clamp(16px, 2.6vw, 48px);
+  --topline: 48px;
   --paper: var(--nd-semantic-theater-text);
-  --gold: color-mix(in srgb, var(--paper) 70%, var(--nd-semantic-color-warning));
+  --gold: color-mix(in srgb, var(--paper) 64%, var(--nd-semantic-color-warning));
   --wash: color-mix(in srgb, var(--ink) 70%, transparent);
   --shade: color-mix(in srgb, var(--ink) 94%, transparent);
+  /* 夜幕剧院令牌：同源派生自全局语义令牌，不随宿主昼夜跳变 */
+  --theater-bg: color-mix(in srgb, var(--nd-semantic-theater-backdrop) 82%, var(--nd-semantic-storybook-backdrop));
+  --theater-deep: color-mix(in srgb, var(--nd-semantic-theater-backdrop) 92%, var(--nd-semantic-storybook-backdrop));
+  --theater-surface: color-mix(in srgb, var(--nd-semantic-theater-backdrop) 72%, transparent);
+  --theater-ivory: var(--nd-semantic-theater-text);
+  --theater-muted: color-mix(in srgb, var(--nd-semantic-theater-text) 72%, transparent);
+  --theater-faint: color-mix(in srgb, var(--nd-semantic-theater-text) 46%, transparent);
+  --theater-hairline: color-mix(in srgb, var(--nd-semantic-theater-text) 16%, transparent);
+  --theater-hairline-strong: color-mix(in srgb, var(--nd-semantic-theater-text) 32%, transparent);
+  --theater-brass: color-mix(in srgb, var(--nd-semantic-theater-text) 56%, var(--nd-semantic-color-accent-binding));
+  --theater-seal: var(--nd-semantic-storybook-action);
   --ease: var(--nd-semantic-motion-ease-out);
   --fade: var(--nd-semantic-motion-component);
   --gutter: clamp(18px, 4vw, 76px);
   width: 100vw;
   height: 100dvh;
   overflow: hidden;
-  background: var(--ink);
+  background: var(--theater-bg);
   font-family: var(--nd-semantic-font-body);
 }
 .story-stage {
@@ -26,10 +37,10 @@
   isolation: isolate;
   height: 100%;
   overflow: hidden;
-  color: var(--paper);
-  background: var(--ink);
+  color: var(--theater-ivory);
+  background: var(--theater-bg);
 }
-.story-app :is(.story-poster,.story-link,.story-new,.story-stage-action,.story-opening,.story-cta,.story-idea,.story-idea-text),
+.story-app :is(.story-poster,.story-link,.story-new,.story-stage-action,.story-opening,.story-cta,.story-idea,.story-idea-text,.story-spine-item,.story-spine-new,.story-secondary-cta,.story-shelf-ghost),
 .story-stack :is(.story-name,.story-tile), .story-stage .story-name {
   border: none;
   background: none;
@@ -86,7 +97,13 @@
 /* 创作和资料只使用一层内容区。 */
 .story-studio { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .story-studio .story-art { filter: brightness(.52); z-index: -1; }
-.story-studio .story-mast { position: relative; }
+.story-studio .story-mast {
+  position: relative;
+  min-height: var(--topline);
+  background: color-mix(in srgb, var(--story-page) 88%, transparent);
+  border-bottom: 1px solid var(--rule);
+  backdrop-filter: blur(12px);
+}
 .story-canvas { overflow-y: auto; display: flex; padding: 16px 16px 8vh; }
 .story-sheet {
   margin: auto;
@@ -178,10 +195,10 @@
   font-weight: 600;
 }
 
-.story-app[data-motion="full"] :is(.story-cta svg,.story-tools) {
-  transition: opacity var(--fade) var(--ease), transform var(--fade) var(--ease);
+.story-app[data-motion="full"] :is(.story-cta,.story-cta svg,.story-tools,.story-spine-item,.story-spine-notch,.story-shelf-ghost,.story-secondary-cta) {
+  transition: opacity var(--fade) var(--ease), transform var(--fade) var(--ease), background var(--nd-semantic-motion-micro) var(--ease), border-color var(--nd-semantic-motion-micro) var(--ease), color var(--nd-semantic-motion-micro) var(--ease), box-shadow var(--fade) var(--ease);
 }
-.story-app[data-motion="full"] :is(.story-title-block,.story-fade,.story-reader,.story-sheet) {
+.story-app[data-motion="full"] :is(.story-title-block,.story-fade,.story-reader,.story-sheet,.story-poster) {
   transition: opacity var(--nd-semantic-motion-page) var(--ease);
   @starting-style { opacity: 0; }
 }

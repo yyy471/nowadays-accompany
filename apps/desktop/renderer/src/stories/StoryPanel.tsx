@@ -101,6 +101,7 @@ function Gallery({ session, shelf, open, models }: Props) {
   const { story, book, progress } = session;
   const [problem, report] = useState('');
   const [busy, wait] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
   const positions = new Map(story.turns.map(t => [t.id, t.sequence]));
   const current = positions.get(progress.turnId) ?? Infinity;
   const exact = story.artwork.find(a => a.kind === 'scene' && a.turnId === progress.turnId &&
@@ -157,7 +158,12 @@ function Gallery({ session, shelf, open, models }: Props) {
   const canSetRef = !!candidate && !!painter && allowsStyleImage(modelOption(models, 'image', painter));
   const canPaintCover = !item && !exact && !!painter && !story.volumes.at(-1)?.cover;
   return <>
-    <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
+    <ControlButton className="story-picture-trigger" aria-label={item ? '放大故事插画' : '放大本幕画面'} onClick={() => setZoomed(true)}>
+      <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
+    </ControlButton>
+    <Modal open={zoomed} title={item ? '故事插画' : '本幕画面'} className="story-style-large" onClose={() => setZoomed(false)}>
+      <div className="ui-modal-content"><img src={image} alt={item ? '故事插画' : '本幕画面'} /></div>
+    </Modal>
     {list.length > 0 && <div className="story-film story-strip" ref={strip}>
       <ControlButton className="story-tile" aria-pressed={!item} onClick={() => view('')}>
         <img src={imageOf(book, shelf)} alt="" />当前分镜
@@ -186,6 +192,20 @@ function Gallery({ session, shelf, open, models }: Props) {
           }}>{selected === candidate.id ? '已设为参考' : '设为画风参考'}</Button>}
           {canPaintCover && <Button size="sm" busy={busy} disabled={!!session.pending || story.painting > 0}
             onClick={() => request(() => session.paint({ kind: 'cover' }))}>绘制本卷封面</Button>}
+          {candidate && <Button size="sm" icon="trash" variant="ghost" className="story-danger-button"
+            disabled={!!session.pending || story.painting > 0 || busy}
+            onClick={async () => {
+              if (!await confirm({
+                title: '删除这张图片？',
+                description: '删除后无法恢复，但不会影响正文内容。',
+                tone: 'danger',
+                confirmLabel: '删除此图',
+              })) return;
+              await request(async () => {
+                await session.edit({ kind: 'delete-artwork', asset: candidate.id });
+                view('');
+              });
+            }}>删除此图</Button>}
         </div>
         {!story.options.painter ? <Button icon="settings" variant="primary" onClick={() => open('阅读设置')}>选择绘影服务</Button>
           : <Button icon="image" variant="primary" busy={busy} disabled={!!session.pending || story.painting > 0}

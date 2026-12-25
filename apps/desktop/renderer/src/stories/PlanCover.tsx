@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ControlButton } from '../ui';
+import { Button, ControlButton } from '../ui';
 import { StoryImage } from './StoryImage';
 import { localArt } from './art';
 import { studioImage, type StoryPlan, type StoryProject } from './story-api';
@@ -13,10 +13,13 @@ interface Props {
   plan: StoryPlan;
   sample: string | undefined;
   proof: StoryProject['proof'];
+  disabled?: boolean;
+  onTrial?: () => void;
+  onDeleteProof?: () => void;
 }
 
 /** 切换只用于比对画面；采纳与外发仍须从试画弹窗分别确认。 */
-export function PlanCover({ plan, proof, sample }: Props) {
+export function PlanCover({ plan, proof, sample, disabled, onTrial, onDeleteProof }: Props) {
   const local = { id: 'local', label: '艺术封面', name: '本地艺术封面', url: localArt(plan.motif) };
   const trial = proof && {
     id: 'proof',
@@ -30,16 +33,34 @@ export function PlanCover({ plan, proof, sample }: Props) {
   const [manual, select] = useState<{ initial: string; url: string }>();
   const image = choices.find(c => manual?.initial === cover.url && c.url === manual.url) ?? cover;
   return <>
-    <StoryImage key={image.url} src={image.url} alt={image.name} cover />
-    {choices.length > 1 && (
-      <div className="story-cover-switcher" role="group" aria-label="切换预览画面">
-        {choices.map(choice => (
-          <ControlButton key={choice.id} className="story-cover-option" aria-pressed={image.url === choice.url}
-            onClick={() => select({ initial: cover.url, url: choice.url })}>
-            {choice.label}
-          </ControlButton>
-        ))}
-      </div>
-    )}
+    <div className="story-cover-frame">
+      <StoryImage key={image.url} src={image.url} alt={image.name} cover />
+    </div>
+    <div className="story-cover-bar">
+      {choices.length > 1 && (
+        <div className="story-cover-switcher" role="group" aria-label="切换预览画面">
+          {choices.map(choice => (
+            <ControlButton key={choice.id} className="story-cover-option" aria-pressed={image.url === choice.url}
+              onClick={() => select({ initial: cover.url, url: choice.url })}>
+              {choice.label}
+            </ControlButton>
+          ))}
+        </div>
+      )}
+      {(onTrial || (trial && onDeleteProof)) && (
+        <div className="story-cover-actions">
+          {onTrial && (
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={onTrial}>
+              {trial ? '重画封面' : '试画封面'}
+            </Button>
+          )}
+          {trial && onDeleteProof && (
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={onDeleteProof}>
+              删除试画
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
   </>;
 }

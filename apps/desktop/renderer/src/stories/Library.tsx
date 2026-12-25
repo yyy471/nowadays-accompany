@@ -2,13 +2,15 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { Button, ControlButton, DropdownMenu, Field, Icon, Input, Modal, SearchInput, useConfirm } from '../ui';
 import { artCover, covers, fallbackArt, localArt } from './art';
 import { artPath, type Artwork } from './story-api';
-import { slots, type Book, type Shelf } from './story';
+import type { Book, Shelf } from './story';
 import { StoryBrand } from './StoryImprint';
 
 interface LibraryProps {
   shelf: Shelf;
+  paintingIds?: ReadonlySet<string>;
   change: (patch: Partial<Shelf>) => void;
   onOpen: (book: Book) => void;
+  onOpenNovel?: (book: Book) => void;
   create: () => void;
   back?: () => void;
   manageStory?: {
@@ -18,10 +20,17 @@ interface LibraryProps {
   };
 }
 
-export function Library({ shelf, change, onOpen, create, back, manageStory }: LibraryProps) {
+export function Library({ shelf, paintingIds, change, onOpen, onOpenNovel, create, back, manageStory }: LibraryProps) {
   const { books } = shelf;
   const [selectedId, setSelectedId] = useState<string>();
   const index = Math.max(0, books.findIndex(b => b.id === selectedId));
+  const book = books[index];
+  const prevBookRef = useRef<Book | undefined>(undefined);
+  const prevBook = prevBookRef.current;
+  useEffect(() => {
+    prevBookRef.current = book;
+  }, [book?.id]);
+
   const select = (i: number) => setSelectedId(books[i]?.id);
   const hasDraft = !!shelf.draft || !!shelf.hasProject;
   const [gallery, setGallery] = useState<Artwork[]>([]);
@@ -33,18 +42,25 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   const [browseQuery, setBrowseQuery] = useState('');
   const trigger = useRef<HTMLButtonElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
+  const spineList = useRef<HTMLDivElement>(null);
   const drag = useRef<number | null>(null);
   const dragged = useRef(false);
   const wheelTime = useRef(-Infinity);
   const sound = useRef<AudioContext | null>(null);
   const confirm = useConfirm();
-  const book = books[index];
   const count = books.length;
-  const posters = slots(count, index);
   const filteredBooks = books.filter(b => {
     const q = browseQuery.trim().toLocaleLowerCase();
     return !q || b.title.toLocaleLowerCase().includes(q) || (b.genre ?? '').toLocaleLowerCase().includes(q);
   });
+
+  function statusOf(item: Book) {
+    if (item.needsRepair) return '待修复';
+    if (item.finished) return '已完结';
+    if (paintingIds?.has(item.id)) return '封面绘制中';
+    return '连载中';
+  }
+
   useEffect(() => () => { void sound.current?.close(); }, []);
   useEffect(() => {
     let active = true;
@@ -56,6 +72,13 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
     }
     return () => { active = false; };
   }, [edit, book?.id]);
+
+  // 键盘或滚轮切换时，让当前书脊项留在可视范围内
+  useEffect(() => {
+    if (count <= 1) return;
+    const node = spineList.current?.querySelector<HTMLElement>('[aria-current="true"]');
+    node?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [index, count]);
 
   function chime(frequency: number) {
     if (!shelf.sound || !window.AudioContext) return;
@@ -88,15 +111,18 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
   }
 
   function wheel(event: WheelEvent) {
+    const insideSpine = (event.target as Element).closest('.story-spine-list');
+    if (insideSpine && insideSpine.scrollHeight > insideSpine.clientHeight + 2) return;
     const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-    if (event.ctrlKey || edit || !delta || performance.now() - wheelTime.current < 340 || document.querySelector('[role="menu"]')) return;
+    if (event.ctrlKey || edit || browseOpen || !delta || performance.now() - wheelTime.current < 340 || document.querySelector('[role="menu"]')) return;
     wheelTime.current = performance.now();
     move(Math.sign(delta));
   }
 
   function startDrag(event: PointerEvent) {
     dragged.current = false;
-    drag.current = event.button === 0 && !(event.target as Element).closest('[aria-haspopup],[role=menu]') ? event.clientX : null;
+    const target = event.target as Element;
+    drag.current = event.button === 0 && !target.closest('[aria-haspopup],[role=menu],.story-spine-rail,.story-library-top') ? event.clientX : null;
   }
 
   function endDrag(event: PointerEvent) {
@@ -114,11 +140,14 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('[aria-modal="true"],[role="menu"]') || event.defaultPrevented) return;
       if (event.key === 'Escape' && back) { event.preventDefault(); back(); }
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
         event.preventDefault();
-        const focused = document.activeElement?.closest('.story-carousel');
-        move(event.key === 'ArrowLeft' ? -1 : 1);
-        if (focused || document.activeElement?.closest('.story-count')) primary.current?.focus({ preventScroll: true });
+        move(-1);
+        if (document.activeElement?.closest('.story-count')) primary.current?.focus({ preventScroll: true });
+      } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        move(1);
+        if (document.activeElement?.closest('.story-count')) primary.current?.focus({ preventScroll: true });
       } else if (event.key === 'Enter' && document.activeElement === document.body) {
         event.preventDefault();
         primary.current?.click();
@@ -153,74 +182,132 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
     else create();
   }
 
-  return <main className="story-stage story-library" aria-label="互动故事">
-    <header className="story-mast">
-      <StoryBrand title="互动故事" back={back} label="返回扩展" />
-      {count > 1 && <div className="story-count">
-        <ControlButton className="story-link" aria-label="上一部" title="上一部" onClick={() => move(-1)}><Icon name="chev-left" /></ControlButton>
-        <span>{String(index + 1).padStart(2, '0')}<i aria-hidden="true">/</i>{String(count).padStart(2, '0')}</span>
-        <ControlButton className="story-link" aria-label="下一部" title="下一部" onClick={() => move(1)}><Icon name="chev-right" /></ControlButton>
+  return <main className="story-stage story-library" aria-label="互动故事" data-multi={count > 1 ? 'true' : undefined}
+    onWheel={wheel} onPointerDown={startDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag}
+    onContextMenu={e => { if (book && !(e.target as Element).closest('.story-spine-rail')) { e.preventDefault(); manage(index); } }}>
+    <div className="story-library-backdrop" aria-hidden="true">
+      {!book && <img className="story-art" src={covers.sky.graphic} alt="" draggable={false} />}
+      {book && count > 1 && prevBook && prevBook.id !== book.id && (
+        <img className="story-art story-art-under" alt="" draggable={false} src={artCover(prevBook, shelf)}
+          onError={e => fallbackArt(e.currentTarget, localArt(prevBook.motif))} />
+      )}
+      {book && <div className="story-poster" key={book.id}>
+        <img draggable={false} className="story-art" alt="" src={artCover(book, shelf)}
+          onError={e => fallbackArt(e.currentTarget, localArt(book.motif))} />
       </div>}
+    </div>
+    <div className="story-library-scrim" aria-hidden="true" />
+    <div className="story-library-frame" aria-hidden="true" />
+
+    <header className="story-mast story-library-top">
+      <StoryBrand title="互动故事" back={back} label="返回扩展" />
       <div className="story-shelf-actions">
-        {count >= 4 && <ControlButton className="story-link story-all-books" aria-label="全部作品" title="全部作品" onClick={() => { setBrowseQuery(''); setBrowseOpen(true); }}>
-          <Icon name="books" size={18} /><span>全部作品</span>
+        {count > 1 && <ControlButton className="story-shelf-ghost story-all-books" aria-label={`全部故事 (${count})`}
+          title="全部故事" onClick={() => { setBrowseQuery(''); setBrowseOpen(true); }}>
+          <Icon name="books" size={16} /><span>全部故事 ({count})</span>
         </ControlButton>}
-        {!!count && <ControlButton className="story-new" onClick={create}>
-          <Icon name={hasDraft ? 'edit' : 'plus'} />{hasDraft ? '继续创作' : '新建故事'}
+        {!!count && <ControlButton className="story-shelf-ghost" onClick={create}>
+          <Icon name={hasDraft ? 'edit' : 'plus'} size={16} /><span>{hasDraft ? '继续创作' : '新建故事'}</span>
         </ControlButton>}
       </div>
     </header>
-    <nav aria-label="选择故事" aria-roledescription="轮播" className={'story-carousel story-feature' + (!book ? ' story-prologue' : '')}
-      data-size={posters.length} data-active={count === 2 ? index : undefined}
-      onContextMenu={e => { if (book) { e.preventDefault(); manage(index); } }}
-      onWheel={wheel} onPointerDown={startDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag}>
-      {!book && <img className="story-art" src={covers.sky.graphic} alt="" draggable={false} />}
-      {posters.map((i, slot) => {
-        const b = books[i];
-        const side = i === index ? 'center' : slot === 0 ? 'left' : 'right';
-        return <div className="story-poster" key={b.id} data-side={side} data-slot={slot}
-          onContextMenu={e => { e.preventDefault(); e.stopPropagation(); manage(i); }}>
-          <img draggable={false} className="story-art" alt="" src={artCover(b, shelf)}
-            onError={e => fallbackArt(e.currentTarget, localArt(b.motif))} />
-          {i !== index && <ControlButton className="story-neighbor" title={b.title}
-            aria-label={'选择《' + b.title + '》'} aria-keyshortcuts="Shift+F10" onKeyDown={e => contextKey(e, i)}
-            onClick={e => {
-              if (e.detail && dragged.current) return;
-              chime(587);
-              select(i);
-              primary.current?.focus({ preventScroll: true });
-            }}>
-            <Icon name={side === 'left' ? 'chev-left' : 'chev-right'} />
-            <strong>{b.title}</strong>
-          </ControlButton>}
-        </div>;
-      })}
-      <section className="story-heading">
-        <div key={book?.id} className="story-title-block" aria-live="polite" aria-atomic="true">
-          {book && <p className="story-genre" title={book.genre}>{book.genre}</p>}
-          <h1 data-size={!book || book.title.length <= 7 ? 'large' : book.title.length <= 15 ? 'medium' : 'small'}
-            title={book?.title}>{book?.title ?? '序幕'}</h1>
+
+    <div className="story-library-body">
+      <section className={'story-feature' + (!book ? ' story-prologue' : '')} aria-label={book ? '当前故事' : '空书架'}>
+        <div className="story-eyebrow">
+          <span className="story-seal">{book ? `卷 ${book.volumeNumber ?? 1}` : '序'}</span>
+          <span className="story-meta-line">{book ? `${book.genre || '互动故事'} · ${statusOf(book)}` : '故事书架'}</span>
+          <span className="story-eyebrow-rule" aria-hidden="true" />
         </div>
+        <div className="story-heading">
+          <div key={book?.id ?? 'empty'} className="story-title-block" aria-live="polite" aria-atomic="true">
+            <h1 data-size={!book || book.title.length <= 7 ? 'large' : book.title.length <= 15 ? 'medium' : 'small'}
+              title={book?.title}>{book?.title ?? '还没有故事'}</h1>
+          </div>
+        </div>
+        {book?.premise ? <p className="story-premise">{book.premise}</p>
+          : !book && <p className="story-premise">创建第一部互动故事，随时从这里继续阅读。</p>}
         <div className="story-feature-actions">
           <ControlButton className="story-cta" ref={primary}
             aria-label={book ? (book.needsRepair ? '存档需要修复' : '继续阅读') + '《' + book.title + '》' : undefined}
             onKeyDown={e => { if (book) contextKey(e, index); }}
             onClick={e => { if (!e.detail || !dragged.current) enter(); }}>
-            {book ? book.needsRepair ? '存档需要修复' : '继续阅读' : hasDraft ? '继续创作' : '开启第一部故事'}<Icon name="arrow-right" />
+            <span>{book ? book.needsRepair ? '存档需要修复' : '继续阅读' : hasDraft ? '继续创作' : '开启第一部故事'}</span>
+            <Icon name="arrow-right" size={16} />
           </ControlButton>
-          {book && <div className="story-management"><DropdownMenu label="管理故事" triggerLayout="icon" triggerRef={trigger} triggerAriaLabel={'管理《' + book.title + '》'} items={[
-            { id: 'name', icon: 'edit', label: '重命名', onSelect() { setName(book.title); setEdit('name'); } },
-            { id: 'cover', icon: 'image', label: '更换封面', onSelect: () => setEdit('cover') },
-            { id: 'delete', icon: 'trash', label: '删除故事', separatorBefore: true, tone: 'danger', onSelect: remove },
-          ]} /></div>}
+          {book && !book.needsRepair && onOpenNovel && (
+            <ControlButton className="story-secondary-cta" onClick={() => { chime(784); onOpenNovel(book); }}>
+              <Icon name="book" size={16} /><span>小说模式</span>
+            </ControlButton>
+          )}
+          {book && (
+            <div className="story-management" data-ui-theme="xiacheng" data-ui-preset="nightwave">
+              <DropdownMenu label="管理" triggerLayout="icon" triggerRef={trigger} triggerAriaLabel={'管理《' + book.title + '》'} items={[
+                { id: 'name', icon: 'edit', label: '重命名', onSelect() { setName(book.title); setEdit('name'); } },
+                { id: 'cover', icon: 'image', label: '更换封面', onSelect: () => setEdit('cover') },
+                { id: 'delete', icon: 'trash', label: '删除故事', separatorBefore: true, tone: 'danger', onSelect: remove },
+              ]} />
+            </div>
+          )}
         </div>
       </section>
-    </nav>
-    <Modal open={browseOpen} onClose={() => setBrowseOpen(false)} title="全部作品" className="story-browse-dialog"
+
+      {count > 1 && (
+        <aside className="story-spine-rail" aria-label="故事书架">
+          <div className="story-spine-head">
+            <span>故事书架</span>
+            <span className="story-spine-total">{String(count).padStart(2, '0')}</span>
+          </div>
+          <div className="story-spine-list" ref={spineList}>
+            {books.map((item, i) => {
+              const active = i === index;
+              return (
+                <ControlButton key={item.id} className="story-spine-item"
+                  aria-current={active ? 'true' : undefined}
+                  onKeyDown={e => contextKey(e, i)}
+                  onContextMenu={e => { e.preventDefault(); e.stopPropagation(); manage(i); }}
+                  onClick={() => {
+                    chime(587);
+                    select(i);
+                    primary.current?.focus({ preventScroll: true });
+                  }}>
+                  <span className="story-spine-notch" aria-hidden="true" />
+                  <span className="story-spine-num">{String(i + 1).padStart(2, '0')}</span>
+                  <span className="story-spine-copy">
+                    <strong title={item.title}>{item.title}</strong>
+                    <small>{item.genre || '互动故事'} · {statusOf(item)}</small>
+                  </span>
+                </ControlButton>
+              );
+            })}
+          </div>
+          <div className="story-spine-foot">
+            <ControlButton className="story-spine-new" onClick={create}>
+              <Icon name={hasDraft ? 'edit' : 'plus'} size={15} />
+              <span>{hasDraft ? '继续创作' : '新建故事'}</span>
+            </ControlButton>
+          </div>
+        </aside>
+      )}
+    </div>
+
+    {count > 1 && (
+      <div className="story-count" aria-label="当前位置">
+        <ControlButton className="story-link" aria-label="上一部" title="上一部" onClick={() => move(-1)}>
+          <Icon name="chev-left" size={15} />
+        </ControlButton>
+        <span>{String(index + 1).padStart(2, '0')}<i aria-hidden="true">/</i>{String(count).padStart(2, '0')}</span>
+        <ControlButton className="story-link" aria-label="下一部" title="下一部" onClick={() => move(1)}>
+          <Icon name="chev-right" size={15} />
+        </ControlButton>
+      </div>
+    )}
+
+    <Modal open={browseOpen} onClose={() => setBrowseOpen(false)} title="全部故事" className="story-browse-dialog"
       eyebrow={`共 ${count} 部`}>
       <div className="ui-modal-content story-stack">
-        <SearchInput label="检索作品" placeholder="按片名或题材筛选" value={browseQuery}
-          clear={{ label: '清除作品检索', onClear: () => setBrowseQuery('') }}
+        <SearchInput label="检索故事" placeholder="按片名或题材筛选" value={browseQuery}
+          clear={{ label: '清除故事检索', onClear: () => setBrowseQuery('') }}
           onChange={e => setBrowseQuery(e.target.value)} />
         {filteredBooks.length ? <div className="story-browse-grid">
           {filteredBooks.map(item => {
@@ -235,7 +322,7 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
                   onError={e => fallbackArt(e.currentTarget, localArt(item.motif))} />
                 <div className="story-browse-meta">
                   <strong title={item.title}>{item.title}</strong>
-                  <small>{item.genre || '互动故事'}{active ? ' · 当前' : ''}</small>
+                  <small>{item.genre || '互动故事'} · {statusOf(item)}{active ? ' · 当前' : ''}</small>
                 </div>
               </ControlButton>
               <Button size="sm" variant={active ? 'primary' : 'default'} onClick={() => {
@@ -245,7 +332,7 @@ export function Library({ shelf, change, onOpen, create, back, manageStory }: Li
               }}>阅读</Button>
             </div>;
           })}
-        </div> : <p>没有匹配的作品。</p>}
+        </div> : <p>没有匹配的故事。</p>}
       </div>
     </Modal>
     {book && <Modal open={!!edit} onClose={() => setEdit(null)} title={edit === 'name' ? '重命名故事' : '更换封面'}>

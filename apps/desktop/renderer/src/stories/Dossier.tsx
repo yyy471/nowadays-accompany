@@ -145,13 +145,23 @@ export function PlanRecords({ world, save, sources, people, picture }: {
     key: row.i,
     title: <span className="story-file-excerpt" title={row.title}>{row.title}</span>,
     headerActions: <Button size="sm" icon="edit" onClick={() => edit(row.i)}>编辑{label}</Button>,
-    content: <article className="story-stack story-plan-detail">
-      {article?.category && <small>{article.category}</small>}
-      {person && [['身份与来历', person.identity], ['形象与衣着', person.appearance], ['性格与动机', person.nature],
-        ['现状', person.condition], ['关系', person.bond], ['共同经历', person.evidence]].map(([name, value]) =>
-        value && <section key={name}><h3>{name}</h3><p>{value}</p></section>)}
-      {article && <><p>{article.text}</p><ArticleSource entry={article} sources={sources} /></>}
-      {picture(people ? 'person' : 'lore', row.title)}
+    content: <article className="story-plan-detail story-plan-detail-flow">
+      <div className="story-plan-detail-copy">
+        {article?.category && <span className="story-plan-detail-tag">{article.category}</span>}
+        {person && [['身份与来历', person.identity], ['形象与衣着', person.appearance], ['性格与动机', person.nature],
+          ['现状', person.condition], ['关系', person.bond], ['共同经历', person.evidence]].map(([name, value]) =>
+          value && <section className="story-plan-detail-section" key={name}>
+            <h3>{name}</h3>
+            <p>{value}</p>
+          </section>)}
+        {article && <div className="story-plan-detail-section">
+          <p>{article.text}</p>
+          <ArticleSource entry={article} sources={sources} />
+        </div>}
+      </div>
+      <div className="story-plan-detail-media">
+        {picture(people ? 'person' : 'lore', row.title)}
+      </div>
     </article>,
   } : undefined;
 
@@ -169,7 +179,7 @@ export function PlanRecords({ world, save, sources, people, picture }: {
       </div>
     </div>}
     list={open => <div className="story-stack story-plan-index">
-      {!visible.length && <p>没有符合条件的资料。</p>}
+      {!visible.length && <p className="story-plan-empty-list">没有符合条件的资料。</p>}
       {visible.map(r => <ControlButton key={r.i} aria-current={editing === undefined && r.i === row?.i} className="story-index-item"
         onClick={event => { cancel(); select(r.i); open(event.currentTarget); }}>
         <strong>{r.title}{r.locked ? ' · 已保护' : ''}</strong>

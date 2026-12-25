@@ -21,6 +21,7 @@ export function People({ term, session, world, editable, quick, details, onOpenS
   quick: boolean; details: (name: string) => void; onOpenSettings?: () => void;
 }) {
   const { story, edit, paint } = session;
+  const confirm = useConfirm();
   const [selected, choose] = useState(term);
   const [editing, form] = useState<Character>();
   const [portrait, show] = useState<string>();
@@ -128,6 +129,20 @@ export function People({ term, session, world, editable, quick, details, onOpenS
               {portraitFormOpen ? '收起定妆' : current && !historical ? '调整定妆' : '定妆'}
             </Button> : onOpenSettings ? <Button size="sm" variant="ghost" icon="settings" onClick={onOpenSettings}>去设置绘影</Button>
               : <small>可在「设置」中选择绘影服务。</small>}
+            {current && !historical && <Button size="sm" icon="trash" variant="ghost" className="story-danger-button"
+              disabled={!editable || story.painting > 0 || busy}
+              onClick={async () => {
+                if (!await confirm({
+                  title: '删除这版定妆？',
+                  description: '删除后将不再显示这版定妆图，不会影响人物档案。',
+                  tone: 'danger',
+                  confirmLabel: '删除定妆',
+                })) return;
+                await request(async () => {
+                  await edit({ kind: 'delete-artwork', asset: current.id });
+                  show(undefined);
+                });
+              }}>删除定妆</Button>}
           </div>
           {list.length === 1 && official && <small>正在使用此定妆</small>}
           {story.options.painter && portraitFormOpen && <div className="story-portrait-form story-stack">

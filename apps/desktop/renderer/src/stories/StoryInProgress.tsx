@@ -15,7 +15,7 @@ export function StoryInProgress({ progress, idea, stop }: { progress: PublicPrev
   const status = progress.stage || '正在构思';
   const ratio = goal > 0 ? Math.min(100, Math.round((done / goal) * 100)) : undefined;
 
-  return <>
+  return <div className="story-progress-inner">
     <div className="story-stop-project">
       <div className="story-progress-status" role="status" aria-live="polite">
         <StatusDot status="ok" label={status} />
@@ -31,14 +31,14 @@ export function StoryInProgress({ progress, idea, stop }: { progress: PublicPrev
     <article className="story-draft-pages" aria-label="企划预览">
       <section className="story-draft-card story-draft-copy">
         <div className="story-draft-head">
-          <span className="story-draft-eyebrow">{progress.volume || '首卷企划'}</span>
-          <h1>{progress.title || '正在构思片名…'}</h1>
+          <span className="story-draft-eyebrow story-draft-slot-eyebrow">{progress.volume || '首卷企划'}</span>
+          <h1 className="story-draft-slot-title">{progress.title || '正在构思片名…'}</h1>
         </div>
-        <div className="story-draft-section">
+        <div className="story-draft-section story-draft-slot-premise">
           <h2>故事简介</h2>
           <p className={progress.premise ? undefined : 'story-draft-muted'}>{progress.premise || idea || '正在整理故事主线与氛围…'}</p>
         </div>
-        <div className="story-draft-section">
+        <div className="story-draft-section story-draft-slot-protagonist">
           <h2>主角概览</h2>
           {progress.protagonist
             ? <p>{progress.protagonist}</p>
@@ -89,5 +89,5 @@ export function StoryInProgress({ progress, idea, stop }: { progress: PublicPrev
         </div>}
       </section>
     </article>
-  </>;
+  </div>;
 }

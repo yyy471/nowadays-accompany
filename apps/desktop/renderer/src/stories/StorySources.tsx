@@ -76,7 +76,30 @@ function useSourceReader(research: StoryResearch | undefined, change: (next: Sto
       if (request.current === op) { request.current = null; setBusy(false); }
     }
   }
-  return { source, work, link, setLink, problem, setProblem, busy, input, read, abort };
+  async function readFiles(files: File[]) {
+    if (request.current || !files.length) return;
+    const op = request.current = new AbortController();
+    setBusy(true);
+    setProblem('');
+    try {
+      const collected: SourceDocument[] = [];
+      for (const file of files) {
+        const docs = await textDocuments(file, work);
+        if (op.signal.aborted) return;
+        if (source.sources.length + collected.length + docs.length > 12) {
+          throw new Error('一部作品最多收录 12 份资料，请先移除不用的内容。');
+        }
+        collected.push(...docs);
+      }
+      change({ ...source, sources: [...source.sources, ...collected], status: '已收录 ' + collected.length + ' 份资料。' });
+      onAdded?.(collected.length);
+    } catch (e) {
+      if (!op.signal.aborted) setProblem(errorText(e));
+    } finally {
+      if (request.current === op) { request.current = null; setBusy(false); }
+    }
+  }
+  return { source, work, link, setLink, problem, setProblem, busy, input, read, readFiles, abort };
 }
 
 export function StorySources({ research, searches = [], change, disabled, mast }: Props) {
@@ -155,10 +178,17 @@ export function ComposerSourceChips({ controller, disabled }: {
   controller: ReturnType<typeof useComposerSources>;
   disabled: boolean;
 }) {
-  const { source, work, inspecting, setInspecting, removeSource, clearWork, notice, setNotice, setTrayOpen } = controller;
+  const { source, work, busy, problem, inspecting, setInspecting, removeSource, clearWork, notice, setNotice, setTrayOpen } = controller;
+  const [lastInspecting, setLastInspecting] = useState<SourceDocument>();
+  useEffect(() => {
+    if (inspecting) setLastInspecting(inspecting);
+  }, [inspecting]);
+  const activeDoc = inspecting ?? lastInspecting;
   const hasChips = source.sources.length > 0 || !!work.trim();
-  if (!hasChips && !notice) return null;
+  if (!hasChips && !notice && !busy && !problem && !activeDoc) return null;
   return <>
+    {busy && <Elapsed label="读取资料" />}
+    {problem && <p className="story-source-error" role="alert">{problem}</p>}
     {notice && <div className="story-source-notice" role="status">
       <span>{notice}</span>
       <IconButton size={14} icon="close" variant="ghost" label="关闭提示" onClick={() => setNotice('')} />
@@ -178,18 +208,20 @@ export function ComposerSourceChips({ controller, disabled }: {
           onClick={() => removeSource(s.id)} />
       </div>)}
     </div>}
-    <Modal open={!!inspecting} title={inspecting?.title ?? '资料摘要'} onClose={() => setInspecting(undefined)}>
-      {inspecting && <>
+    <Modal open={!!inspecting} title={activeDoc?.title ?? '资料摘要'}
+      onClose={() => setInspecting(undefined)}
+      onExited={() => setLastInspecting(undefined)}>
+      {activeDoc && <>
         <div className="ui-modal-content story-stack">
           <small>
-            {[inspecting.work, inspecting.url ? new URL(inspecting.url).hostname : '导入文档',
-              '收录于 ' + new Date(inspecting.retrieved).toLocaleString()].filter(Boolean).join(' · ')}
+            {[activeDoc.work, activeDoc.url ? new URL(activeDoc.url).hostname : '导入文档',
+              '收录于 ' + new Date(activeDoc.retrieved).toLocaleString()].filter(Boolean).join(' · ')}
           </small>
-          {inspecting.url && <small>{inspecting.url}</small>}
-          <p className="story-source-excerpt">{inspecting.content}</p>
+          {activeDoc.url && <small>{activeDoc.url}</small>}
+          <p className="story-source-excerpt">{activeDoc.content}</p>
         </div>
         <footer className="ui-dialog-actions">
-          <Button variant="ghost" disabled={disabled} onClick={() => removeSource(inspecting.id)}>移除资料</Button>
+          <Button variant="ghost" disabled={disabled} onClick={() => removeSource(activeDoc.id)}>移除资料</Button>
           <Button variant="primary" onClick={() => setInspecting(undefined)}>关闭</Button>
         </footer>
       </>}

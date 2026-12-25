@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Button, Field, Input, Select, useConfirm } from '../../ui';
+import { Button, ControlButton, Field, Input, Modal, Select, useConfirm } from '../../ui';
 import { errorText } from '../../lib/error-text';
 import type { VisualInfo, VisualUse, VisualEdit } from '../../../../../backend/src/domain/visual-library';
 import './visual-editor.css';
@@ -72,6 +72,7 @@ export function VisualEditor({ rows, choices = [], maxMB = uploadMB, onReading, 
   const [selection, choose] = useState('');
   const [category, classify] = useState(kind);
   const [permission, use] = useState<VisualUse>('display');
+  const [zoomed, setZoomed] = useState<{ src: string; alt: string }>();
   const file = useRef<HTMLInputElement>(null);
   const choice = choices[Number(selection) - 1];
   const blocked = busy || disabled;
@@ -97,27 +98,40 @@ export function VisualEditor({ rows, choices = [], maxMB = uploadMB, onReading, 
   }
 
   return <section className="visual-editor" aria-label="关联图片">
-    {rows.map((row, i) => <div className="visual-record" key={row.id}>
-      <img src={row.src} alt={row.version || kinds[row.kind] + '参考图 ' + (i + 1)} loading="lazy" />
-      <div className="visual-details">
-        <strong>{row.version || kinds[row.kind] + ' · ' + (i + 1)}{row.expired ? '　旧版' : row.current ? '　当前' : ''}</strong>
-        <small>{row.origin}</small>
-        <UseField value={row.permission} disabled={blocked} change={permission => run(() =>
-          change({ action: 'permission', id: row.id, permission }))} />
-        <div className="visual-actions">
-          {(!row.current || row.expired) && <Button size="sm" disabled={blocked} onClick={() => run(async () => {
-            if (row.expired && !await confirm({ title: '重新采用这张旧图？', description: '人物或世界已经变化。请确认图片依然符合当前事实。',
-              confirmLabel: '确认仍适用' })) return;
-            await change({ action: 'select', id: row.id });
-          })}>设为当前</Button>}
-          <Button size="sm" variant="ghost" disabled={blocked} onClick={() => run(async () => {
-            if (await confirm({ title: '移除这张关联图？', description: '会移除这份参考，保留原来的画册和其他版本。',
-              tone: 'danger', confirmLabel: '移除' })) await change({ action: 'remove', id: row.id });
-          })}>移除</Button>
-        </div>
-      </div>
-    </div>)}
-    {rows.length < 6 ? <>
+    {!!rows.length && <div className="visual-record-list">
+      {rows.map((row, i) => {
+        const alt = row.version || kinds[row.kind] + '参考图 ' + (i + 1);
+        return <div className="visual-record" key={row.id}>
+          <ControlButton className="visual-record-zoom" aria-label={'放大' + alt}
+            onClick={() => setZoomed({ src: row.src, alt })}>
+            <img src={row.src} alt={alt} loading="lazy" />
+          </ControlButton>
+          <div className="visual-details">
+            <div className="visual-record-head">
+              <strong>{row.version || kinds[row.kind] + ' · ' + (i + 1)}</strong>
+              {(row.expired || row.current) && <span className={row.expired ? 'visual-badge is-expired' : 'visual-badge'}>
+                {row.expired ? '旧版' : '当前'}
+              </span>}
+            </div>
+            <small>{row.origin}</small>
+            <UseField value={row.permission} disabled={blocked} change={permission => run(() =>
+              change({ action: 'permission', id: row.id, permission }))} />
+            <div className="visual-actions">
+              {(!row.current || row.expired) && <Button size="sm" disabled={blocked} onClick={() => run(async () => {
+                if (row.expired && !await confirm({ title: '重新采用这张旧图？', description: '人物或世界已经变化。请确认图片依然符合当前事实。',
+                  confirmLabel: '确认仍适用' })) return;
+                await change({ action: 'select', id: row.id });
+              })}>设为当前</Button>}
+              <Button size="sm" variant="ghost" disabled={blocked} onClick={() => run(async () => {
+                if (await confirm({ title: '移除这张关联图？', description: '会移除这份参考，保留原来的画册和其他版本。',
+                  tone: 'danger', confirmLabel: '移除' })) await change({ action: 'remove', id: row.id });
+              })}>移除</Button>
+            </div>
+          </div>
+        </div>;
+      })}
+    </div>}
+    {rows.length < 6 ? <div className="visual-add-panel">
       {maxMB < uploadMB && <small>可选 {uploadMB} MiB 以内的静态图。超过 {maxMB} MiB 时在本机生成压缩副本，原文件保留。</small>}
       <div className="visual-fields">
         {!fixed && <Field label="画面对象"><Select value={category} disabled={blocked}
@@ -141,7 +155,10 @@ export function VisualEditor({ rows, choices = [], maxMB = uploadMB, onReading, 
         </Button>
         <small>{rows.length} / 6　只有当前版本可以参与绘影。</small>
       </div>
-    </> : <small>已关联六张图片。移除旧图后可添加其他版本。</small>}
+    </div> : <small>已关联六张图片。移除旧图后可添加其他版本。</small>}
     {message && <p role="alert">{message}</p>}
+    <Modal open={!!zoomed} title={zoomed?.alt ?? '参考图'} className="story-style-large" onClose={() => setZoomed(undefined)}>
+      <div className="ui-modal-content">{zoomed && <img src={zoomed.src} alt={zoomed.alt} />}</div>
+    </Modal>
   </section>;
 }
