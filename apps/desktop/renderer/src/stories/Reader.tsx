@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button, ControlButton, DropdownMenu, Icon, Modal, Select, Textarea, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
+import { Button, ControlButton, DropdownMenu, Icon, Modal, Select, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
 import { artCover, fallbackArt, imageOf, localArt } from './art';
 import { anchor, volumeCaption } from './playback';
 import { Elapsed } from './StorySettings';
@@ -10,7 +10,7 @@ import { errorText } from '../lib/error-text';
 import { StoryPanel } from './StoryPanel';
 import { advance, nextTurn, pageEnd, takeOver, type Book, type Shelf } from './story';
 import { Passage, passageParts, ReaderPanel, usePassageNames, type Panel } from './ReaderPanel';
-import { PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
+import { PlayerFree, PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
 
 const resourcePanels: readonly Panel[] = ['人物', '世界书', '脉络', '卷册'];
 const novelPaperKey = 'nowadays.story.novelPaper';
@@ -108,7 +108,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const [artBusy, setArtBusy] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
   const input = useRef<HTMLTextAreaElement>(null);
-  const player = usePlayerComposer('story:' + book.id, book.draft, draft => patch({ draft }), 32000);
+  const player = usePlayerComposer('story:' + book.id, book.draft, draft => patch({ draft }), 32000, input);
   const novel = useRef<HTMLDivElement>(null);
   const reduced = useMotionPolicy().reduced || !shelf.motion;
   const { probe, end } = usePage(book);
@@ -436,10 +436,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               <ControlButton className="story-link" title="行动灵感" aria-label="行动灵感" aria-expanded={ideas}
                 disabled={busy} onClick={inspiration}><Icon name="bolt" /></ControlButton>
               <PlayerToggle editor={player} />
-              {player.enabled ? <PlayerSegments first={input} editor={player} send={send} /> :
-              <Textarea variant="inline" maxLength={32000} rows={1} ref={input}
-                aria-label="接管主角" placeholder={session?.story.awaitingChoice ? '说出你的决定，也可以追问、拒绝或另提办法…' : '说点什么，或描述你的行动…'} value={book.draft}
-                onChange={e => player.free(e.target.value)}
+              {player.enabled ? <PlayerSegments key={player.scope} first={input} editor={player} send={send} /> :
+              <PlayerFree key={player.scope} editor={player} variant="inline" maxLength={32000} rows={1} ref={input}
+                aria-label="接管主角" placeholder={session?.story.awaitingChoice ? '说出你的决定，也可以追问、拒绝或另提办法…' : '说点什么，或描述你的行动…'}
                 onFocus={() => { play(false); write(true); }}
                 onKeyDown={e => {
                   if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;

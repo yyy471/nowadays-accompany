@@ -64,6 +64,7 @@ const GOAL_STATUS_LABEL: Record<SceneGoalEntry['status'], string> = {
 };
 
 export type SceneStateModalProps = {
+  roleId?: string;
   open: boolean;
   onClose: () => void;
   source?: HTMLElement | null;
@@ -538,6 +539,7 @@ function KvFieldEditor({
 }
 
 export function SceneStateModal({
+  roleId,
   open,
   onClose,
   source,
@@ -827,6 +829,8 @@ export function SceneStateModal({
       onClose={() => void leaveEdit(onClose)}
     >
       <div className="dialogue-scene-state">
+        {open && roleId && !showEditMode && <SceneAssistantSettings key={roleId} compact roleId={roleId}
+          applicable={view?.supportsSceneAssistant} />}
         {busyGenerating ? (
           <p className="dialogue-scene-state-banner" role="status">
             正在生成当前回复，场景状态暂时只读，完成后将自动同步本轮变更。
@@ -1588,3 +1592,4 @@ export function SceneStateModal({
     </Modal>
   );
 }
+import { SceneAssistantSettings } from '../components/SceneAssistantSettings';

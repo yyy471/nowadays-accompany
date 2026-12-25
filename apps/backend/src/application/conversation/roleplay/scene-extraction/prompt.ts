@@ -5,7 +5,7 @@ import { parseInlineThinkTags } from "../../../../domain/inline-think-tags.js";
 import { fieldGroups, type SceneExtractionInput } from "./contract.js";
 
 export function canExtractScene(preset: ResolvedDialoguePreset): boolean {
-  return !preset.customSceneItems.length && !preset.tagCaptureItems.length &&
+  return !preset.captureSpecs.length && !preset.customSceneItems.length && !preset.tagCaptureItems.length &&
     (preset.enabledBuiltinGroups.has("goals") ||
       Object.values(fieldGroups).some(group => preset.enabledBuiltinGroups.has(group)));
 }
@@ -70,6 +70,9 @@ export function buildSceneExtractionPrompt(input: SceneExtractionInput): { syste
   }
   if (groups.has("present_and_spatial")) rules.push("position、action、holding 只写来源本人轮末仍有效的姿态站位、动作与持物。按原文顺序，先按住后松开、抽回或移开，只报最后的结束动作，不留短暂接触。坐下、坐直要连同相对位置摘录。换场不沿用旧站位或空间关系。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。");
   if (groups.has("character_profiles")) rules.push("appearance、clothing 另加 name，限 before.profiles 中原句点名的配角，排除角色本人。");
+  if (groups.has("relationship_and_tone")) {
+    rules.push('双方当场说定、修改或取消相处约定时，另填顶层 agreement，形如 {"source":"U1","quote":"用户完整台词","reply":"R1完整应允台词"}。逐字保留条件，不含外层引号。单方提议、拒绝、猜测不填。');
+  }
   if (groups.has("goals")) {
     rules.push(
       'goals 单独提取双方本轮目标事件，最多 4 项。现场未变也要查。before.goals 只表示前态（user 用户、self 角色），同题有新步骤仍要报告。每项如 {"title":"整理相册","source":"R1","quote":"我负责整理相册。","step":"accepted"}。',

@@ -8,7 +8,7 @@ import type { SceneFieldCommitResult } from "../../domain/scene-field-overlay.js
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import {
-  canExtractScene, extractedPatch, type SceneExtractionInput, type SceneExtractionResult,
+  canExtractScene, checkedExtraction, type SceneExtractionInput, type SceneExtractionResult,
 } from "./roleplay/scene-extraction/index.js";
 import { sceneReplyKey, sceneSourceKey } from "./roleplay/scene-source.js";
 import { reconcileHeldItems } from "./roleplay/scene-extraction/handoff.js";
@@ -90,8 +90,8 @@ function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExt
   const { head, chain, ledger, conversation, sources, input, expectedVersion } = current;
   const { messageId, windowId, dialogueMode, stageEntryId, executionId } = head;
   const wasInvalid = chain.length === 1 && ledger.hasInvalidPatch(windowId, messageId);
-  const checked = extractedPatch.safeParse(result.patch);
-  const patch = checked.success && Object.values(checked.data).some(value => value !== undefined) ? checked.data : null;
+  const checked = checkedExtraction(input, result);
+  const patch = checked && Object.values(checked).some(value => value !== undefined) ? checked : null;
   // 先前任务可在本轮发布后改写本轮快照。空结果也复核本人已交出的物品，不借未通过的补丁写入。
   const empty = !result.patch && !result.rejected.length;
   const patches = patch ? [patch] : [];

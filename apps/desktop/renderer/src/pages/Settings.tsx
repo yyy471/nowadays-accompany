@@ -927,10 +927,10 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         let activeRoleIds: string[] = [];
         if (!nextEnabled) {
           if (resource.kind === 'model') {
-            const impact = await api<{ roles: Array<{ roleId: string; state: string; usages: Array<'chat' | 'memory' | 'task'> }> }>(
+            const impact = await api<{ roles: Array<{ roleId: string; state: string; usages: Array<'chat' | 'memory' | 'scene_extraction' | 'task'> }> }>(
               `/v1/resources/${encodeURIComponent(id)}/impact`,
             );
-            activeRoleIds = impact.roles.filter(item => item.state !== 'stopped' && item.usages.some(u => u === 'chat' || u === 'memory')).map(item => item.roleId);
+            activeRoleIds = impact.roles.filter(item => item.state !== 'stopped' && item.usages.some(u => u !== 'task')).map(item => item.roleId);
           } else {
             activeRoleIds = [...new Set(report.references.flatMap(item => item.roleId && item.reason === 'ROLE_BINDING' && item.bindingEnabled && activities.find(act => act.roleId === item.roleId)?.state !== 'stopped' ? [item.roleId] : []))];
           }

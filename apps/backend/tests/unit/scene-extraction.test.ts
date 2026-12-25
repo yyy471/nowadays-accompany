@@ -4,7 +4,7 @@ import { reconcileHeldItems } from "../../src/application/conversation/roleplay/
 import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import { createEmptyWindowSceneState, mergeSceneLedgerPatch, normalizeWindowSceneState } from "../../src/domain/scene-ledger.js";
 import {
-  buildSceneExtractionPrompt, canExtractScene, extractedPatch, parseSceneExtraction, type SceneExtractionInput,
+  buildSceneExtractionPrompt, canExtractScene, checkedExtraction, extractedPatch, parseSceneExtraction, type SceneExtractionInput,
 } from "../../src/application/conversation/roleplay/scene-extraction/index.js";
 
 function input(reply = "*她走进车站。*", userLines: string[] = []): SceneExtractionInput {
@@ -16,6 +16,52 @@ function input(reply = "*她走进车站。*", userLines: string[] = []): SceneE
 }
 
 const location = { field: "location", value: "车站", source: "R1", quote: "走进车站" };
+
+test("辅助场记只写双方当轮直接说定的完整条件，不覆盖其他约定或接受伪造摘要", () => {
+  const quote = "合照只供咱们自己看，别发出去。";
+  const reply = "好，只留着自己看。";
+  const turn = input("*她走进车站。*“" + reply + "”", ["【场景：午后】（我收起照片。）“" + quote + "”"]);
+  const prior = "双方约定借书要先登记。";
+  turn.scene.relationshipAndTone.relationshipDynamics = prior;
+  const raw = JSON.stringify({ changes:[location], agreement:{source:"U1",quote,reply} });
+  const result = parseSceneExtraction(turn, raw);
+  const terms = result.patch?.relationshipAndTone?.relationshipDynamics;
+  assert.ok(terms?.includes(quote) && terms.startsWith(prior));
+  assert.deepEqual(checkedExtraction(turn, result), result.patch);
+  assert.equal(checkedExtraction({ ...turn, reply: "“我没答应。”" }, result), undefined);
+  assert.equal(checkedExtraction(turn, { ...result, patch: { relationshipAndTone: { relationshipDynamics: "双方已订婚" } } }), undefined);
+  assert.ok(!buildSceneExtractionPrompt(turn)?.user.includes(prior));
+  const changed = input("“好。”", ["以后合照改成只在家里看。"]);
+  changed.scene.relationshipAndTone.relationshipDynamics = terms!;
+  const replace = parseSceneExtraction(changed, JSON.stringify({ agreement: { source: "U1", quote: changed.userLines[0], reply: "好。" } }));
+  assert.ok(replace.patch?.relationshipAndTone?.relationshipDynamics?.includes("只在家里看"));
+  assert.ok(!replace.patch!.relationshipAndTone!.relationshipDynamics!.includes(quote));
+  const cancelled = input("“行。”", ["取消合照的约定。"]);
+  cancelled.scene.relationshipAndTone.relationshipDynamics = replace.patch!.relationshipAndTone!.relationshipDynamics!;
+  const end = parseSceneExtraction(cancelled, JSON.stringify({ agreement: { source:"U1", quote:cancelled.userLines[0], reply:"行。" } }));
+  assert.ok(end.patch?.relationshipAndTone?.relationshipDynamics?.includes("取消合照"));
+  assert.ok(end.patch?.relationshipAndTone?.relationshipDynamics?.includes(prior));
+});
+
+test("辅助约定不能取自沉默、转述、截掉的条件、旧回复或他人发言", () => {
+  const quote = "今后借书先问我。";
+  for (const [line, reply, response] of [
+    [quote, "好。", "路人：“好。”"], [quote, "好。", "*她心想，好。*"],
+    [quote, "好。", "“好。” *她抬起头。* “不过我不同意。”"],
+    [quote, "好，但要先问过他。"], [quote, "我不答应。"], [quote, "好。", "“好。” *她说的是玩笑。*"],
+    [quote, "好，我去买咖啡。"], [quote, "好。", "*她敷衍地点头。*“好。”"],
+    ["（我念出剧本）“" + quote + "”", "好。"], ["以后想吃什么？", "好。"],
+    ["如果" + quote, "好。"], ["“" + quote + "”", "我得考虑。"], ["（心想：" + quote + "）", "好。"],
+    ["今后授权你付款。", "好。"], ["你还记得以前的约定吗？", "好。"],
+  ] as const) {
+    const turn = input(response ?? "“" + reply + "”", [line]);
+    const result = parseSceneExtraction(turn, JSON.stringify({ agreement: { source:"U1", quote:line.includes(quote) ? quote : line, reply } }));
+    assert.equal(result.patch, null, line + reply);
+  }
+  const turn = input("*她走进车站。*“好。”", [quote,"我反悔了。"]);
+  const result = parseSceneExtraction(turn, JSON.stringify({ changes:[location], agreement:{source:"U1",quote,reply:"好。"} }));
+  assert.deepEqual(result.patch, { timeAndScene:{ location:"车站" } });
+});
 const holding = { field: "holding", value: "短笛", source: "R1", quote: "她握着短笛" };
 function parse(turn: SceneExtractionInput, ...changes: unknown[]) {
   return parseSceneExtraction(turn, JSON.stringify({ changes }));

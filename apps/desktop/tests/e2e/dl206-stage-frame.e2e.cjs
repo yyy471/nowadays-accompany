@@ -367,6 +367,7 @@ async function main() {
   process.env.NOWADAYS_APP_ROOT = appRoot;
   try {
     await withDesktop(base, async ({ cmd, ev, wait }) => {
+      await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });
       await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
       await cmd("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await wait("!!document.querySelector('.ui-dock-item')", "桌面壳");
@@ -377,10 +378,11 @@ async function main() {
       await wait("document.querySelector('.dialogue-connection')?.dataset.state==='open'", "对话事件流");
       // 等衣柜主页立绘就绪，确保舞台作用域已固定为角色/窗口/服饰组合，解码门不会中途重置。
       await wait(
-        "(document.querySelector('.dialogue-character img.active')?.getAttribute('src') || '').includes('outfit-home')",
+        "(() => {const img=document.querySelector('.dialogue-character img.active'); return img?.src.includes('outfit-home') && img.complete && img.naturalWidth>0;})()",
         "衣柜立绘就绪"
       );
       // 让作用域纠正的 effect 先落定，再注入记录器并开始本轮对话。
+      await ev("document.fonts.ready.then(() => true)");
       await ev("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
       await until(() => chatStream !== null, "服务端事件流");
       await ev(RECORDER);
@@ -411,7 +413,11 @@ async function main() {
       // 首句冷缓存：首张差分响应按住，解码未完成前不得提前出现文字或换图。
       await requireImageRequest("sprite-one", "首句差分请求");
       const early = await ev(`(async () => {
-        for (let index = 0; index < 2; index += 1) await new Promise(resolve => requestAnimationFrame(resolve));
+        // 慢刷新窗口的两帧可能已经超过产品的 200ms 回退时限，解码前采样须先于回退。
+        await Promise.race([
+          new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+          new Promise(resolve => setTimeout(resolve, 32)),
+        ]);
         return {
           visible: ${visibleExpression(SEGMENTS[0].text)},
           image: document.querySelector('.dialogue-character img.active')?.getAttribute('src') || '',
@@ -706,12 +712,31 @@ async function main() {
       await require('../helpers/theater-reply.cjs').verifyTheaterReply({cmd, ev, wait});
       assert.equal(await ev("document.querySelector('.theater-input-toggle').textContent"),"继续草稿");
       await ev("document.querySelector('.theater-input-toggle').click()");
+      await ev("document.querySelector('.theater-writing .player-toggle').click()");
+      await wait("!!document.querySelector('.theater-writing .player-line textarea')", "剧场分段原位展开");
+      await ev("document.querySelector('.player-more').click()");
+      await ev("document.querySelector('.player-options button').click()");
+      await ev("document.querySelector('.player-options [data-kind=action]').click()");
+      await wait("document.activeElement===document.querySelector('.player-line[data-kind=action] textarea')", "在当前段后插入并进入新段");
+      await cmd("Input.insertText", { text: "我抬手挡着斜照进来的阳光，顺着她的目光往街对面望去。".repeat(8) });
       for (const [width,height] of [[1440,840],[1280,800],[720,540]]) {
         await cmd("Emulation.setDeviceMetricsOverride", {width,height,deviceScaleFactor:1,mobile:false});
         await wait(`(() => { const portrait=document.querySelector('.dialogue-theater-portrait').getBoundingClientRect();
           const send=document.querySelector('.dialogue-send').getBoundingClientRect();
           return portrait.height>0 && send.bottom<=innerHeight && send.right<=innerWidth; })()`, "剧场取景与发送按钮");
+        await ev("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
+        const shot = await cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(testResultsDir, "avg-input-" + width + ".png"), Buffer.from(shot.data, "base64"));
+        assert.ok(await ev(`['.dialogue-send','.theater-input-toggle','.player-toggle'].every(s=>{
+          const el=document.querySelector(s), b=el.getBoundingClientRect();
+          return [b.top+4,b.bottom-4].every(y=>el.contains(document.elementFromPoint(b.x+b.width/2,y)));
+        })`), "剧场操作未受外层滚动容器遮挡 " + width);
+        assert.ok(await ev("[...document.querySelectorAll('.theater-writing .player-lines, .theater-writing .dialogue-composer-actions')].every(el=>el.scrollWidth<=el.clientWidth+1)"), "剧场分段长文本无横向滚动");
       }
+      await ev("document.querySelector('[aria-label=第2段更多]').click()");
+      await ev("document.querySelector('[aria-label=移除第2段]').click()");
+      await ev("document.querySelector('.player-toggle').click()");
+      await ev(setInputExpression("#dialogue-draft", "待发送的草稿"));
       await setLayout('split');
       assert.equal(await ev("document.querySelector('#dialogue-draft').value"), "待发送的草稿");
       await setLayout('avg');

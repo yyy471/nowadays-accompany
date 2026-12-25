@@ -26,6 +26,8 @@ export type IconName =
   | 'search'
   | 'clock'
   | 'shield'
+  | 'lock'
+  | 'eye'
   | 'bolt'
   | 'terminal'
   | 'user'
@@ -61,6 +63,8 @@ export type IconName =
   | 'notebook';
 
 const ICONS: Record<IconName, ReactNode> = {
+  lock: <><rect x="4.5" y="10" width="15" height="11" rx="2.5"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14.5v2"/></>,
+  eye: <><path d="M2 12c5-9 15-9 20 0-5 9-15 9-20 0Z"/><circle cx="12" cy="12" r="3"/></>,
   'arrow-left': <path d="M20 12H4m7-7-7 7 7 7" />,
   'arrow-right': <path d="M4 12h16m-7-7 7 7-7 7" />,
   book: <path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14" />,

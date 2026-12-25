@@ -1,4 +1,5 @@
 import { canonicalModel } from "../../domain/model-providers.js";
+import { saveSceneAssistantSchema, type SaveSceneAssistant, type SceneAssistantView } from "../../domain/scene-assistant.js";
 import { isSensitiveMcpParamName } from "../../mcp/tool-catalog.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -112,7 +113,7 @@ const REDACTED_VALUE = "***";
 export interface ResourceImpactRole {
   roleId: string;
   displayName: string;
-  usages: Array<"chat" | "memory" | "task">;
+  usages: Array<"chat" | "memory" | "task" | "scene_extraction">;
   taskIds: string[];
   state: string;
   running: boolean;
@@ -710,9 +711,44 @@ export class ResourceService {
     }
   }
 
-  /** 整表替换绑定。`expectedRevision` 可选：页面并行编辑时带上读取到的
-   * revision，过期就返回 409，避免两个页面互相覆盖其他能力的绑定。
-   */
+  /** 角色的实验场记单独授权，普通模型绑定与角色导入不参与读写。 */
+  sceneAssistant(roleId: string): SceneAssistantView {
+    this.access.requireReady(roleId);
+    const { targetKey: _key, ...record } = this.appStore.sceneAssistant(roleId);
+    if (!record.enabled) return { ...record, status: "off" };
+    try {
+      if (record.resourceId && !this.maintenanceResources.has(record.resourceId) &&
+          this.bindings.roleSceneAssistant(roleId)) return { ...record, status: "enabled" };
+    } catch { /* 停用、变更及凭据不可用均需用户重新确认，不能回传服务细节。 */ }
+    return { ...record, status: "unavailable" };
+  }
+
+  saveSceneAssistant(roleId: string, request: SaveSceneAssistant): SceneAssistantView {
+    const input = saveSceneAssistantSchema.parse(request);
+    return this.appStore.db.transaction(() => {
+      const index = this.access.requireReady(roleId);
+      if (this.isRoleDeleting(roleId) || isAdminSeat(index.builtinKey)) {
+        throw new AppError(409, "SCENE_ASSISTANT_UNAVAILABLE", "当前角色不支持辅助场记。");
+      }
+      const current = this.appStore.sceneAssistant(roleId);
+      if (input.expectedRevision !== current.revision) {
+        throw new AppError(409, "SCENE_ASSISTANT_CONFLICT", "辅助场记设置已更新，请重新读取后核对。");
+      }
+      const next = { ...current, enabled: input.enabled, revision: current.revision + 1 };
+      if (input.enabled) {
+        if (this.maintenanceResources.has(input.resourceId)) throw new ResourceMaintenanceError(input.resourceId, "BINDINGS");
+        const binding = this.bindings.resolveSceneExtraction(input.resourceId, input.modelName, true);
+        this.credentials.resolve(binding.resourceId, binding.config.credentialRef);
+        next.resourceId = binding.resourceId;
+        next.modelName = binding.modelName;
+        next.targetKey = binding.bindingKey;
+      } else next.targetKey = null;
+      this.appStore.setSceneAssistant(roleId, next);
+      return this.sceneAssistant(roleId);
+    })();
+  }
+
+  /** 整表替换绑定。传入 expectedRevision 可避免并行编辑覆盖其他能力。 */
   replaceBindings(
     roleId: string,
     bindings: readonly BindingInput[],
@@ -776,7 +812,11 @@ export class ResourceService {
             .map((task) => task.taskId),
         }),
       );
-      const usages = new Set<"chat" | "memory" | "task">();
+      const usages = new Set<ResourceImpactRole["usages"][number]>();
+      if (resource.kind === "model") {
+        const assistant = this.appStore.sceneAssistant(index.roleId);
+        if (assistant.enabled && assistant.resourceId === resourceId) usages.add("scene_extraction");
+      }
       if (targets.chatResourceId === resourceId) usages.add("chat");
       if (targets.memoryResourceId === resourceId || globalEmbedding) {
         usages.add("memory");
@@ -890,6 +930,12 @@ export class ResourceService {
     for (const index of this.appStore.listRoleIndexes()) {
       if (index.initStatus !== "ready") continue;
       if (isManagedPiResource(resource) && !isAdminSeat(index.builtinKey)) continue;
+      if (resource.kind === "model") {
+        const assistant = this.appStore.sceneAssistant(index.roleId);
+        if (assistant.enabled && assistant.resourceId === resourceId) {
+          references.push({ roleId: index.roleId, capability: "scene_extraction", bindingEnabled: true, reason: "ROLE_BINDING" });
+        }
+      }
       this.access.withStore(index.roleId, (storage) => {
         for (const binding of storage.business.listRoleBindings(index.roleId)) {
           if (binding.resourceId !== resourceId) continue;

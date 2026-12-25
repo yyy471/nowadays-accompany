@@ -32,7 +32,7 @@ async function run() {
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             const el = document.querySelector('${selector}');
             if (!el) return { ok: false, reason: 'missing ' + ${JSON.stringify(selector)} };
-            const overflow = el.scrollWidth > el.clientWidth + 1;
+            const overflow = [el, ...el.querySelectorAll('.player-lines')].some(node => node.scrollWidth > node.clientWidth + 1);
             const clipped = [...el.querySelectorAll('select,button')]
               .filter(b => b.getClientRects().length)
               .filter(b => b.getBoundingClientRect().right > innerWidth + 1)
@@ -55,15 +55,21 @@ async function run() {
           throw error;
         });
         const origin = await ev(`(async () => {
-          const el=${expr};
-          el.scrollIntoView({block:'nearest'});
+          let el=${expr};
+          el.scrollIntoView({block:'nearest',behavior:'instant'});
+          let previous;
           for (let i=0;i<100;i++) {
             await new Promise(r=>requestAnimationFrame(r));
+            el=${expr};
+            if (!el) continue;
             const r=el.getBoundingClientRect();
-            if (el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))) break;
+            const x=r.x+r.width/2, y=r.y+r.height/2;
+            // 等候换页和纸笺展开落位，避免在过渡期间点击上一帧的坐标。
+            if (previous && Math.abs(x-previous.x)<0.5 && Math.abs(y-previous.y)<0.5 &&
+                el.contains(document.elementFromPoint(x,y))) return {x,y};
+            previous={x,y};
           }
-          const b=el.getBoundingClientRect();
-          return {x:b.left+b.width/2,y:b.top+b.height/2};
+          throw Error('控件未稳定或不可点击 ' + ${JSON.stringify(name)});
         })()`);
         await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', ...origin });
         await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', ...origin, button: 'left', clickCount: 1 });
@@ -176,6 +182,7 @@ async function run() {
       // 跳去「管理模型服务」验证清单、主题切换与新增 offline-visual
       await click('管理模型服务');
       await wait("!!document.querySelector('.config-catalog-page [role=group][aria-label=\"模型分类\"]')", '返回基础服务清单');
+      await wait(`!!(${button('添加模型服务')})`, '服务清单加载完成，可添加模型');
       const services = await ev(`(() => {
         const categories = document.querySelector('[role=group][aria-label="模型分类"]');
         const page = categories.closest('.config-catalog-page');
@@ -370,7 +377,8 @@ async function run() {
       await click('指定网页', "document.querySelector('[role=dialog] input[type=url]')");
       await insert('https://station.invalid/');
       await click('读取网页');
-      await wait("document.querySelector('[role=dialog]')?.innerText.includes('沿海站志')", '企划弹窗读取网页资料');
+      // 已有本地文档名也包含「沿海站志」，必须等到网页的候选图片实际到达。
+      await wait("document.querySelector('[role=dialog]')?.innerText.includes('station.invalid') && document.querySelector('[role=dialog]')?.innerText.includes('1 张候选图')", '企划弹窗读取网页资料');
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '关闭创作资料弹窗');
 
@@ -628,11 +636,33 @@ async function run() {
       await wait("!!document.querySelector('.player-line textarea')", '故事可按段接管');
       const segmented = await bodyBox();
       assert.ok(segmented.y + segmented.height <= (await bounds('.story-entry')).y, '分段输入不遮挡正文');
-      await click('心理', "document.querySelector('.player-add [data-kind=thought]')");
+      await click('加一段');
+      await click('心理', "document.querySelector('.player-options [data-kind=thought]')");
       await wait("!!document.querySelector('.player-line[data-kind=thought]')", '私人心理');
       await ev("(()=>{const t=document.querySelector('.player-line textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'只记在本机');t.dispatchEvent(new Event('input',{bubbles:true}));})()");
+      await ev("window.saveItem=Storage.prototype.setItem;Storage.prototype.setItem=function(key,v){if(key.endsWith(':notes'))throw new DOMException('Quota','QuotaExceededError');return window.saveItem.call(this,key,v)}");
+      await click('仅记下');
+      await wait("document.querySelector('.story-entry [role=alert]')?.innerText.includes('保存失败') && document.querySelector('.player-line textarea').value==='只记在本机'", '写入失败不发送且保留心理');
+      await ev("Storage.prototype.setItem=window.saveItem;delete window.saveItem");
       await click('仅记下');
       await wait("document.querySelector('.player-preview')?.textContent.includes('只记在本机')", '纯心理保存在本机且没有推进');
+      await click('收起本机记录');
+      for (const [kind, value] of [['scene','周末上午，候车室'],['action','我把时刻表摊在窗台上。'],['thought','还没想好要不要告诉他。'],['speech','下一班车还停这一站吗？']]) {
+        await click('加一段');
+        await click(kind, "document.querySelector('.player-options [data-kind=" + kind + "]')");
+        await wait("document.activeElement===document.querySelector('.player-line[data-kind=" + kind + "] textarea')", '新段聚焦 ' + kind);
+        await cmd('Input.insertText', { text: value });
+      }
+      assert.deepEqual(await bodyBox(), segmented, '新增多段内容不推动正文');
+      await layouts('ordered-input', '.story-entry');
+      await click('预览', "document.querySelector('.player-add [aria-label=预览]')");
+      await wait("!!document.querySelector('.player-preview p')", '故事预览');
+      assert.equal(await ev("document.querySelector('.player-preview p').textContent"), '【场景：周末上午，候车室】（我把时刻表摊在窗台上。）“下一班车还停这一站吗？”');
+      await click('收起预览');
+      for (const n of [4,3,2,1]) {
+        await click('第' + n + '段更多');
+        await click('移除第' + n + '段');
+      }
       await click('自由输入', "document.querySelector('.story-entry .player-toggle')");
       await wait("document.querySelector('[aria-label=接管主角]')?.value===''", '自由输入不带入心理');
       await click('行动灵感');

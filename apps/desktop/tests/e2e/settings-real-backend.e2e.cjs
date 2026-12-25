@@ -796,6 +796,38 @@ async function verifyModelProviders(roleId) {
     await click(button('角色配置', '.ui-menu-panel:not([inert])'));
     await pickRole(roleId);
     await tab('模型');
+    const assistantPath = '/v1/roles/' + roleId + '/scene-assistant';
+    const assistant = '.scene-assist-modal';
+    const assistantEntry = element(editor + ' [aria-label="编辑辅助场记"]:enabled');
+    const changeAssistant = element(assistant + ' [role=switch]');
+    const readsBefore = reads;
+    await click(assistantEntry);
+    await click(changeAssistant);
+    await ev(setValue(element(assistant + ' select'), saved.resourceId));
+    await until(() => ev(element(assistant + ' input') + "?.value==='mimo-offline-chat'"), '选择辅助服务预填模型');
+    assert.equal((await request(assistantPath)).enabled, false, '编辑开关不会提前启用');
+    await delay(240);
+    const capture = async name => {
+      const frame = await cmd('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(testResultsDir, name + '.png'), Buffer.from(frame.data, 'base64'));
+    };
+    await capture('scene-assistant-settings');
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+    await delay(260);
+    await capture('scene-assistant-settings-720');
+    assert.ok(await ev(element(assistant + ' .scene-assist-actions') + '.getBoundingClientRect().bottom <= innerHeight'), '窄窗保存无需横向或纵向滚动');
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await click(button('保存并开启', assistant));
+    await until(() => ev(element(editor + ' [data-edit="scene-assistant"]') + "?.innerText.includes('mimo-offline-chat')"), '角色模型显示辅助型号');
+    assert.equal((await request(assistantPath)).status, 'enabled');
+    await delay(250);
+    await capture('scene-assistant-row');
+    await click(assistantEntry);
+    await click(changeAssistant);
+    await click(button('保存并关闭', assistant));
+    await until(() => ev('!' + element(assistant)), '关闭后回到角色模型');
+    assert.equal((await request(assistantPath)).enabled, false);
+    assert.equal(reads, readsBefore, '场记配置复用本地型号，不访问外部服务');
     for (const kind of ['chat', 'memory']) {
       await openSheet(element(`${editor} [data-edit="model:${kind}"] .config-sum-edit`));
       await until(() => ev(`[...${select}.options].some(option=>option.value===${JSON.stringify(saved.resourceId)})`));

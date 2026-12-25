@@ -598,6 +598,7 @@ export interface WindowSceneStateView {
   /** 是否存在任意已启用的场景账本分组或 B3 扩展场景条目。 */
   enabled: boolean;
   writableEnabled?: boolean;
+  supportsSceneAssistant?: boolean;
   presetId?: string;
   presetName?: string;
   presetVersion?: number;

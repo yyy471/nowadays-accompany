@@ -1,5 +1,6 @@
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { roleProfileKey } from "../role/user-profile-store.js";
+import { sceneAssistantRecord, type SceneAssistantRecord } from "../../domain/scene-assistant.js";
 import { randomUUID } from "node:crypto";
 import {
   ResourceNotFoundError,
@@ -501,6 +502,7 @@ export class AppStore {
         .prepare("DELETE FROM role_activity WHERE role_id = ?")
         .run(roleId);
       this.db.prepare("DELETE FROM app_meta WHERE key = ?").run(roleProfileKey(roleId));
+      this.db.prepare("DELETE FROM app_meta WHERE key = ?").run("scene-assistant:" + roleId);
       this.db.prepare("DELETE FROM roles WHERE role_id = ?").run(roleId);
     })();
   }
@@ -539,6 +541,20 @@ export class AppStore {
     this.db
       .prepare("DELETE FROM role_deletions WHERE role_id = ?")
       .run(roleId);
+  }
+
+  /** 本机独立配置。未保存或记录损坏时都按单模型处理。 */
+  sceneAssistant(roleId: string): SceneAssistantRecord {
+    const value = this.getMeta("scene-assistant:" + roleId);
+    if (value) {
+      try { return sceneAssistantRecord.parse(JSON.parse(value)); }
+      catch { /* 旧配置不能作为发起计费请求的依据。 */ }
+    }
+    return { enabled: false, revision: 0, resourceId: null, modelName: null, targetKey: null };
+  }
+
+  setSceneAssistant(roleId: string, record: SceneAssistantRecord): void {
+    this.setMeta("scene-assistant:" + roleId, JSON.stringify(sceneAssistantRecord.parse(record)));
   }
 
   /** 全局库的通用键值元数据（如投影回填版本标记）。 */

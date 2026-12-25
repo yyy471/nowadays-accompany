@@ -53,7 +53,7 @@ export class ConversationRecovery {
         let pendingUserRecovery = false;
         let pendingStoryRecovery = false;
         try {
-          if (!this.ctx.sceneExtraction) {
+          if (!this.ctx.sceneExtraction?.hostExperiment) {
             // 新宿主没有显式授权。历史待办作废，不能等到以后恰好配上模型时再转发。
             new SceneExtractionStore(storage.business.db, index.roleId).discardOpen(now);
           }
@@ -150,7 +150,7 @@ export class ConversationRecovery {
         } finally {
           lease.release();
         }
-        this.ctx.sceneExtraction?.recoverRole(index.roleId);
+        if (this.ctx.sceneExtraction?.hostExperiment) this.ctx.sceneExtraction.recoverRole(index.roleId);
         this.ctx.stageVerifier?.recoverRole(index.roleId);
         // 已提交的 continue 由 reconcileCommittedGaps 放回队列，即使没有中断执行也要调度。
         let continuationQueued = this.ctx.state.pendingContinuations.has(index.roleId);

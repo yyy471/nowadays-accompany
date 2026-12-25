@@ -233,6 +233,7 @@ const server = http.createServer((req, res) => {
     return json(res, { items: [] });
   }
   if (p.endsWith('/state')) return json(res, { state: {}, stateVersion: 1, updatedAt: date });
+  if (p.endsWith('/scene-assistant') && req.method === 'GET') return json(res, { revision: 0, enabled: false, status: 'off', modelName: null, resourceId: null });
   if (modelReady && p === '/v1/resources') return json(res, { items: [{ resourceId: 'chat', kind: 'model', name: '离线模型', config: {modelName: 'offline-chat'}, enabled: true }] });
   if (modelReady && p === '/v1/roles/a/bindings') return json(res, { items: [{ resourceId: 'chat', capability: 'chat_model', modelName: 'offline-chat', enabled: true }] });
   if (failStatusOnce && p === '/v1/roles/a/activity') {
@@ -474,20 +475,67 @@ async function verifyResumeActivity() {
   const inputLine = (selector, text) => ev('(() => { const elem = document.querySelector(' + JSON.stringify(selector) +
     '); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(elem,' + JSON.stringify(text) +
     '); elem.dispatchEvent(new Event("input",{bubbles:true})); })()');
-  await inputLine('#dialogue-draft', '（我走了上去问道）你在干嘛');
+  const tap = selector => ev('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const original = '（我走了上去问道）你在干嘛';
+  const startSize = await ev('[innerWidth,innerHeight]');
+  await ev("document.querySelector('#dialogue-draft').focus()");
+  await cmd('Input.imeSetComposition', { text: '你在干嘛', selectionStart: 4, selectionEnd: 4 });
+  await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:229,isComposing:true,bubbles:true,cancelable:true}))");
+  await cmd('Input.insertText', { text: '你在干嘛' });
+  await until(() => ev("document.querySelector('#dialogue-draft').value==='你在干嘛' && !document.querySelector('.player-segments')"));
+  await inputLine('#dialogue-draft', original);
+  await ev("document.querySelector('#dialogue-draft').setSelectionRange(3,5)");
   await ev("document.querySelector('.player-toggle').click()");
   await until(() => ev("document.querySelectorAll('.player-line').length === 2"));
   assert.deepEqual(await ev("[...document.querySelectorAll('.player-line textarea')].map(v=>v.value)"), ['我走了上去问道','你在干嘛']);
-  await ev("document.querySelector('.player-add [data-kind=thought]').click()");
+  await tap('.player-toggle');
+  await until(() => ev("document.activeElement.id==='dialogue-draft' && document.activeElement.selectionStart===3 && document.activeElement.selectionEnd===5"));
+  assert.equal(await ev("document.activeElement.value"), original);
+  await tap('.player-toggle');
+  await tap('.player-add [aria-label=加一段]');
+  await tap('.player-options [data-kind=thought]');
   await until(() => ev("!!document.querySelector('.player-line[data-kind=thought]')"));
   await inputLine('.player-line[data-kind=thought] textarea', '只写在心里的暗号');
-  await ev("document.querySelector('.player-line:nth-child(2) .player-up').click()");
-  await ev("document.querySelector('.player-add [aria-expanded]').click()");
+  await tap('.player-toggle');
+  assert.equal(await ev("document.querySelector('#dialogue-draft').value"), original);
+  assert.match(await ev("document.querySelector('.player-toggle').innerText"), /心理 1/);
+  await tap('.player-toggle');
+  await tap('[aria-label=第3段更多]');
+  await tap('[aria-label=移除第3段]');
+  await tap('.player-options[role=status] button');
+  assert.equal(await ev("document.querySelector('.player-line[data-kind=thought] textarea').value"), '只写在心里的暗号');
+  await tap('.player-line[data-kind=thought] .player-kind');
+  await tap('.player-options [data-kind=speech]');
+  await until(() => ev("!!document.querySelector('[role=alertdialog]')"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('[role=alertdialog]')"));
+  assert.equal(await ev("document.querySelector('.player-line[data-kind=thought] textarea').value"), '只写在心里的暗号');
+  await tap('[aria-label=第2段更多]');
+  await tap('[aria-label=上移第2段]');
+  await until(() => ev("document.activeElement===document.querySelector('.player-line textarea')"));
+  const theme = async (name, preset) => {
+    await ev("[...document.querySelectorAll('.ui-theme-switcher button')].find(b=>b.textContent.includes('" + name + "')).click()");
+    await until(() => ev("document.querySelector('.studio-shell')?.dataset.uiPreset==='" + preset + "' && !document.querySelector('html[data-theme-scene], html[data-switching]')"));
+  };
+  for (const [w,h] of [[1440,840],[720,540]]) {
+    await layoutAt(w,h);
+    await delay(260);
+    await shot('segments-' + w + '.png');
+    await theme('晚风电台', 'nightwave');
+    await shot('segments-night-' + w + '.png');
+    await theme('白昼来信', 'daylight');
+    assert.ok(await ev("['.player-lines','.dialogue-composer-actions','.dialogue-send'].every(s=>{const el=document.querySelector(s),r=el.getBoundingClientRect();return r.width>0 && r.left>=0 && r.right<=innerWidth+1 && r.bottom<=innerHeight+1 && el.scrollWidth<=el.clientWidth+1})"), '分段与发送可用 ' + w);
+  }
+  await tap('.player-add [aria-label=预览]');
   await until(() => ev("!!document.querySelector('.player-preview')"));
   assert.equal(await ev("document.querySelector('.player-preview p').textContent"), '“你在干嘛”（我走了上去问道）');
+  await shot('preview-720.png');
   await ev("document.querySelector('.player-preview button:nth-child(2)').click()");
   await until(() => ev("document.querySelector('.player-preview p').textContent.includes('只写在心里的暗号')"));
-  await ev("document.querySelector('.player-line[data-kind=thought] [aria-label^=移除]').click()");
+  await tap('[aria-label=收起预览]');
+  await layoutAt(...startSize);
+  await tap('[aria-label=第3段更多]');
+  await tap('[aria-label=移除第3段]');
   await ev("document.querySelector('.player-toggle').click()");
   await until(() => ev("document.querySelector('#dialogue-draft')?.value==='“你在干嘛”（我走了上去问道）'"));
   closingState = 'stopping';
@@ -1044,6 +1092,15 @@ async function run() {
   await ev("document.querySelector('[aria-label=场景记录]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-scene-cards')"));
   const sceneCardText = await ev("document.querySelector('.dialogue-scene-cards').innerText");
+  await until(() => ev("document.querySelector('.scene-assist-link')?.textContent.includes('由对话模型记录')"));
+  await delay(210);
+  await shot('assistant-link-720.png');
+  await ev("document.querySelector('.scene-assist-link').click()");
+  await until(() => ev("!!document.querySelector('.scene-assist-modal [role=switch][aria-checked=false]')"));
+  await delay(250);
+  await shot('assistant-off-720.png');
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.scene-assist-modal') && document.activeElement===document.querySelector('.scene-assist-link')"));
   assert.equal(await ev("!!document.querySelector('.dialogue-scene-state-form')"), false, '场景弹窗默认应为只读卡片视图');
   assert.ok(sceneCardText.includes('在场与空间') && sceneCardText.includes('温热咖啡') && sceneCardText.includes('本轮更新'), sceneCardText);
   assert.ok(sceneCardText.includes('体能与随身状态') && sceneCardText.includes('85/100'), sceneCardText);

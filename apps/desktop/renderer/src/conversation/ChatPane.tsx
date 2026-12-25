@@ -1,5 +1,5 @@
 import { clipboardFiles, sendOnEnter } from './composer-keys';
-import { PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
+import { PlayerFree, PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Button, Disclosure, Field, Icon, IconButton, Select, Textarea, useConfirm, useMotionPolicy } from '../ui';
 import type { StageCardGreeting, StageCardItem } from '../types';
@@ -171,7 +171,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
     setDraftValue(value);
     onDraftChange(value);
     if (value) onTyping();
-  }, 2000);
+  }, 2000, draft);
   const [inputOpen, setInputOpen] = useState(false);
   function openInput() {
     setInputOpen(true);
@@ -1114,7 +1114,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
         </span>}
       </div> :
         <TheaterReply theater={theater} open={inputOpen} input={draft} onOpenChange={setInputOpen}
-          hasDraft={!!draftValue || attachments.length > 0 || draftReferences.length > 0}>
+          hasDraft={!!draftValue || player.hasThought || attachments.length > 0 || draftReferences.length > 0}>
           <form className="dialogue-composer" onSubmit={submit}>
             {replyingToTask ? <div className="dialogue-wait-notice" role="status">
               <span>正在回复动态里的提问，发送后会结束这次等待。</span>
@@ -1165,16 +1165,16 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
               </ul> : null}
               <ComposerAttachments roleId={snapshot.roleId} items={attachments}
                 onRemove={removeAttachment} onRetry={retryAttachment} onMove={moveAttachment} />
-              {player.enabled ? <PlayerSegments editor={player} first={draft}
+              {player.enabled ? <PlayerSegments key={player.scope} editor={player} first={draft}
                 send={() => player.privateOnly ? send() : beforeFirstTurn(send)}
                 onPaste={event => {
                   const files = clipboardFiles(event.clipboardData);
                   if (files.length) { event.preventDefault(); addFiles(files); }
                 }} /> : <>
               <label className="sr-only" htmlFor="dialogue-draft">输入消息</label>
-              <Textarea variant="inline" ref={draft} id="dialogue-draft" rows={theater ? 1 : 2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : attachments.length > 0 ? '为附件补充一句说明…' : '想说什么，就慢慢说。'}
+              <PlayerFree key={player.scope} editor={player} variant="inline" ref={draft} id="dialogue-draft" rows={theater ? 1 : 2} maxLength={2000} placeholder={replyingToTask ? '写下对这条提问的答复…' : attachments.length > 0 ? '为附件补充一句说明…' : '想说什么，就慢慢说。'}
                 aria-describedby="dialogue-composer-hint"
-                spellCheck={false} value={draftValue} onChange={event => { player.free(event.target.value); resizeDraft(event.target); }}
+                spellCheck={false}
                 onPaste={(event: ReactClipboardEvent<HTMLTextAreaElement>) => {
                   const files = clipboardFiles(event.clipboardData);
                   if (files.length === 0) return;
@@ -1187,7 +1187,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
                 onKeyDown={onKeyDown} /></>}
               {player.error && <span role="alert">{player.error}</span>}
               <div className="dialogue-composer-row">
-                <span className={theater && !attachmentError ? 'sr-only' : 'dialogue-composer-hint'} id="dialogue-composer-hint">{storyContinueAvailable
+                <span className={(theater || player.enabled) && !attachmentError ? 'sr-only' : 'dialogue-composer-hint'} id="dialogue-composer-hint">{storyContinueAvailable
                   ? '输入为空时可点「推进故事」继续情节'
                   : attachmentError
                     ? attachmentError

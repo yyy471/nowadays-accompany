@@ -1,17 +1,18 @@
 import { z } from "zod";
 import type { SceneLedgerPatch } from "../../../../domain/scene-ledger.js";
 import {
-  changeSchema, extractedPatch, fieldGroups, goalEventSchema, legacyGoalSchema,
+  agreementSchema, changeSchema, extractedPatch, fieldGroups, goalEventSchema, legacyGoalSchema,
   type DiagnosticField, type ExtractionMetrics, type GoalEvent, type SceneChange, type SceneExtractionInput, type SceneExtractionResult,
 } from "./contract.js";
 import { beforeRelocation, confirmedReleases, evidenceSpan, finalContactAction, indexEvidence, validEvidence } from "./evidence.js";
 import { projectGoals } from "./goals.js";
 import { selectHeldItem } from "./handoff.js";
 import { turnSources } from "./prompt.js";
+import { agreementText } from "./agreement.js";
 
 // 最外层拒绝多余键。两个区块单独检查类型与容量，避免一处失误吞掉另一组有效证据。
-const response = z.strictObject({ changes: z.unknown().optional(), goals: z.unknown().optional() })
-  .refine(r => r.changes !== undefined || r.goals !== undefined);
+const response = z.strictObject({ changes: z.unknown().optional(), goals: z.unknown().optional(), agreement: z.unknown().optional() })
+  .refine(r => r.changes !== undefined || r.goals !== undefined || r.agreement !== undefined);
 const changes = z.array(z.unknown()).max(12).default([]);
 const goals = z.array(z.unknown()).max(4).default([]);
 const orderedFields = new Set<SceneChange["field"]>(["action", "position", "spatialRelations", "location", "subLocation"]);
@@ -170,10 +171,21 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
   const goalFailures: string[] = [];
   const upsertGoals = projectGoals(input, sources, goalEvents, goalFailures);
   for (const code of goalFailures) reject(code, "goal");
-  const patch = observations.size ? projectObservations(input, evidence, observations, reject, metrics) : {};
+  const patch: SceneLedgerPatch = observations.size ? projectObservations(input, evidence, observations, reject, metrics) : {};
   if (upsertGoals.length) {
     patch.upsertGoals = upsertGoals;
     for (const _goal of upsertGoals) metrics.appliedFields.push("goal");
+  }
+  if (parsed.data.agreement != null) {
+    metrics.candidateCount++;
+    const agreement = agreementSchema.safeParse(parsed.data.agreement).data;
+    const text = agreement && agreementText(input, sources, agreement);
+    if (agreement && text) {
+      patch.relationshipAndTone = { ...patch.relationshipAndTone, relationshipDynamics: text };
+      metrics.appliedFields.push("relationshipDynamics");
+      return { patch, agreement, rejected };
+    }
+    reject("INVALID_AGREEMENT", "relationshipDynamics");
   }
   return { patch: Object.keys(patch).length ? patch : null, rejected };
 }

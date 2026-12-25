@@ -871,11 +871,39 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar .dialogue-role-button { border-color: transparent; color: var(--theater-ink); background: transparent; }
 .dialogue-layout[data-layout="avg"] .dialogue-role-button:is(:hover, [aria-expanded="true"]) { background: var(--dlg-selection); }
 .dialogue-layout[data-layout="avg"] .theater-panel:has(.dialogue-zone > :is(.dialogue-wait-notice, .dialogue-scene-chip),
-  .theater-editor:not([hidden]) :is(.dialogue-wait-notice, .dialogue-composer-attachments, .dialogue-reply-error)) {
+  .theater-editor:not([hidden]) :is(.dialogue-wait-notice, .dialogue-composer-attachments, .dialogue-reply-error, .player-segments)) {
   height: auto;
   min-height: var(--theater-height);
   max-height: 70%;
   grid-template-rows: minmax(3rem, 1fr) auto;
+}
+/* 展开后在字幕下方分配可用高度。分段正文独立滚动，发送与收起始终在视口中。 */
+.dialogue-layout[data-layout="avg"] .theater-panel:has(.theater-editor:not([hidden]) .player-segments) {
+  max-height: 82%;
+  grid-template-rows: minmax(3rem, max-content) minmax(0, 1fr);
+}
+.dialogue-layout[data-layout="avg"] .dialogue-zone:has(.theater-editor:not([hidden]) .player-segments) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: none;
+}
+.dialogue-layout[data-layout="avg"] .theater-reply[data-open]:has(.player-segments) {
+  align-items: stretch;
+  min-height: 5.75rem;
+}
+.theater-reply[data-open]:has(.player-segments) .theater-input-toggle { align-self: end; }
+.theater-reply[data-open]:has(.player-segments) :is(.theater-editor, .dialogue-composer, .theater-writing) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.theater-reply[data-open] .theater-writing:has(.player-segments) { align-items: stretch; }
+.theater-writing .player-segments { max-height: 22dvh; }
+.theater-writing .dialogue-composer-row { flex-shrink: 0; }
+@media (max-height: 640px) {
+  .theater-writing .player-segments { max-height: 17dvh; }
+  .theater-writing .player-segments .player-line textarea.ui-textarea-inline { max-height: 12dvh; }
 }
 .dialogue-layout[data-layout="avg"] .dialogue-scene-actions { top: calc(var(--theater-top, 3rem) + var(--nd-primitive-space-2)); }
 .dialogue-theater-portrait { position: absolute; inset: max(6%, var(--theater-top, 3rem)) 0 0; overflow: hidden; pointer-events: none; }

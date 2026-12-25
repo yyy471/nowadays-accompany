@@ -401,7 +401,7 @@ type ResourceReference = { capability?: string | null; bindingEnabled: boolean |
   | { roleId: null; reason: 'INFLIGHT_CALL' }
 );
 type ResourceReferences = { references: ResourceReference[]; canUpdate: boolean; canDisable: boolean; canDelete: boolean };
-type ResourceImpact = { directorRooms?: Array<{ roomId: string; name: string }>; roles: Array<{ roleId: string; displayName: string; usages: Array<'chat' | 'memory' | 'task'>; taskIds: string[]; state: string; running: boolean }>; blockingTasks: number };
+type ResourceImpact = { directorRooms?: Array<{ roomId: string; name: string }>; roles: Array<{ roleId: string; displayName: string; usages: Array<'chat' | 'memory' | 'scene_extraction' | 'task'>; taskIds: string[]; state: string; running: boolean }>; blockingTasks: number };
 
 function referenceUsers(entries: ResourceReferences['references'], roles: RoleListItem[], activities: Activity[], useLabel: (entry: ResourceReferences['references'][number]) => string) {
   const byId = new Map<string, string[]>();
@@ -579,9 +579,9 @@ function ModelManagement({ resource, roles, activities, impact, active, canWrite
   }, [active, hasInflight, resource.resourceId]);
   const entries = (report?.references ?? []).filter(item => item.reason !== 'ROLE_BINDING' || item.bindingEnabled);
   const selected = impact ? impact.roles.flatMap(item => {
-    const usages = item.usages.flatMap(usage => usage === 'chat' ? ['对话'] : usage === 'memory' ? ['记忆整理'] : []);
+    const usages = item.usages.flatMap(usage => usage === 'chat' ? ['对话'] : usage === 'memory' ? ['记忆整理'] : usage === 'scene_extraction' ? ['辅助场记'] : []);
     return usages.length ? [{ roleId: item.roleId, state: item.state, name: item.displayName, usages }] : [];
-  }) : referenceUsers(entries, roles, activities, reference => reference.capability === 'memory_model' ? '记忆整理' : '对话');
+  }) : referenceUsers(entries, roles, activities, reference => reference.capability === 'memory_model' ? '记忆整理' : reference.capability === 'scene_extraction' ? '辅助场记' : '对话');
   const activeUsers = selected.filter(item => item.state !== 'stopped');
   const names = selected.map(item => `${item.name} · ${item.usages.join('、')}`);
   for (const item of entries) if (item.reason === 'STORY') names.push('互动故事 · ' + item.storyTitle);

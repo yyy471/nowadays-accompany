@@ -13,6 +13,8 @@ export interface SceneExtractionInput {
 
 export interface SceneExtractionResult {
   readonly patch: SceneLedgerPatch | null;
+  /** 双方原话只在本次执行中核验，不进入诊断。 */
+  readonly agreement?: Agreement;
   /** 只返回固定错误码，不把原文、模型输出或校验器错误带回诊断。 */
   readonly rejected: readonly string[];
 }
@@ -29,7 +31,7 @@ export const fieldGroups = {
 
 export type ExtractionField = keyof typeof fieldGroups;
 
-export type DiagnosticField = ExtractionField | "goal" | "unknown" | "response";
+export type DiagnosticField = ExtractionField | "relationshipDynamics" | "goal" | "unknown" | "response";
 export interface ExtractionMetrics {
   candidateCount: number;
   appliedFields: DiagnosticField[];
@@ -37,6 +39,10 @@ export interface ExtractionMetrics {
 }
 
 const shortText = z.string().trim().min(1).max(96).regex(/^[^\p{C}<>\[\]{}]+$/u);
+export const agreementSchema = z.strictObject({
+  source: z.string().regex(/^U[1-9]\d?$/u), quote: shortText.min(2), reply: shortText,
+});
+export type Agreement = z.infer<typeof agreementSchema>;
 const step = goalStepSchema.extract(["intent", "proposal", "accepted", "started", "done", "changed", "declined"]);
 const source = z.string().regex(/^(?:U[1-9]\d?|R1)$/u);
 const title = shortText.min(2).max(48);

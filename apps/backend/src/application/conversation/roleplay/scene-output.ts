@@ -6,7 +6,7 @@ import type { SceneLedgerPatch, WindowSceneState } from "../../../domain/scene-l
 import type { TurnPresentation } from "../turn-engine.js";
 import type { RoleSceneExtraction } from "../scene-extraction-service.js";
 import type { OutfitBrief } from "./prompt-input.js";
-import { canExtractScene, extractedPatch, type SceneExtractionInput } from "./scene-extraction/index.js";
+import { canExtractScene, checkedExtraction, type SceneExtractionInput } from "./scene-extraction/index.js";
 import { sceneSourceKey } from "./scene-source.js";
 
 export { sceneSourceKey };
@@ -32,7 +32,7 @@ export function planSceneOutput(input: {
   const { execution, preset, scene, pendingMessages, saved } = input;
   // 原内联执行与旧检查点均不带此字段。不能因为重启后启用了辅助模型就转发原对话。
   if ((input.resume && !saved) || !preset || !scene || input.adminSeat || input.replyChannel !== "scene" ||
-      execution.triggerType !== "user_message" || preset.captureSpecs.length || !canExtractScene(preset)) return {};
+      execution.triggerType !== "user_message" || !canExtractScene(preset)) return {};
   let extractor: RoleSceneExtraction | null;
   try {
     extractor = input.resolve();
@@ -130,8 +130,8 @@ export class SceneOutputDraft {
         if (result.rejected.length) this.invalid = true;
         return;
       }
-      const parsed = extractedPatch.safeParse(result.patch);
-      if (parsed.success && Object.values(parsed.data).some(value => value !== undefined)) this.patches.push(parsed.data);
+      const parsed = checkedExtraction(materials, result);
+      if (parsed && Object.values(parsed).some(value => value !== undefined)) this.patches.push(parsed);
       else this.invalid = true;
     } catch {
       // 辅助失败不能触发重新生成已发布的正文。取消归执行宿主处理。

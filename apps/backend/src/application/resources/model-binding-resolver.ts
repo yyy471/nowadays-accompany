@@ -57,6 +57,16 @@ export class ModelBindingResolver {
     return { capability: "scene_extraction", resourceId, modelName, config, bindingKey };
   }
 
+  /** 只向用户保存时确认的目标派发。关后重开即便选中相同服务，也不得接续旧授权。 */
+  roleSceneAssistant(roleId: string): SceneExtractionBinding | null {
+    const { enabled, resourceId, modelName, targetKey, revision } = this.appStore.sceneAssistant(roleId);
+    if (!enabled || !resourceId || !modelName || !targetKey) return null;
+    const binding = this.resolveSceneExtraction(resourceId, modelName, true);
+    if (binding.bindingKey !== targetKey) return null;
+    this.credentials?.resolve(resourceId, binding.config.credentialRef);
+    return { ...binding, bindingKey: fingerprintOf(binding.config, JSON.stringify([roleId, revision, targetKey])) };
+  }
+
   hasChatBinding(roleId: string): boolean {
     try {
       return this.tryResolve(roleId, "chat_model") !== null;

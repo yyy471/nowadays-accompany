@@ -1410,6 +1410,7 @@ function DirectConversation({
     </Modal>
 
     <SceneStateModal
+      roleId={role && !role.isBuiltin ? currentId : undefined}
       open={sceneStateOpen}
       onClose={() => setSceneStateOpen(false)}
       source={sceneStateButton.current}

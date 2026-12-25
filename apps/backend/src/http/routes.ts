@@ -1,3 +1,4 @@
+import { saveSceneAssistantSchema } from "../domain/scene-assistant.js";
 import { updateResourceConnection } from "../application/resources/update-resource-connection.js";
 import type {
   CreateResourceBody,
@@ -1450,6 +1451,15 @@ export function registerApiRoutes(
       };
     },
   );
+
+  const sceneAssistant = "/v1/roles/:roleId/scene-assistant";
+  router.add("GET", sceneAssistant, ({ params }): JsonResponse => ({
+    status: 200, body: services.resources.sceneAssistant(params.roleId ?? ""),
+  }));
+  router.add("PUT", sceneAssistant, async ({ params, request }): Promise<JsonResponse> => ({
+    status: 200, body: services.resources.saveSceneAssistant(params.roleId ?? "",
+      parseBody(saveSceneAssistantSchema, await readJsonBody(request))),
+  }));
 
   const preferencesPath = "/v1/roles/:roleId/learned-preferences";
   const revision = z.object({ expectedRevision: z.number().int().positive() }).strict();

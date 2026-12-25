@@ -125,7 +125,8 @@ export function commitTurnScene(input: SceneTurn & {
     let commitScene = sceneStateRecord.state;
     if (checkpoint) {
       const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
-      if (sceneOutput.stale || !sameSceneVersion(input, latest.version) || checkpoint.stageEntryId !== latest.stageEntryId ||
+      if (sceneOutput.stale || sceneOutput.plan.extractor?.current?.() === false ||
+          !sameSceneVersion(input, latest.version) || checkpoint.stageEntryId !== latest.stageEntryId ||
           checkpoint.definitionRevision !== store.getRoleContext().definitionRevision) {
         // 手改优先。跳过整次场景合入，连换场和瞬时动作清理也不能覆盖新快照。
         sceneLedgerStore.saveMessageSnapshot({

@@ -21,7 +21,7 @@ import type { ChatModelPortFactory } from "./turn-model.js";
 
 export const DEFAULT_SCENE_EXTRACTION_TIMEOUT_MS = 7_000;
 
-/** 只由宿主传入，角色卡、预设、对话和环境变量都不能开启此试验。 */
+/** 显式宿主实验独立于桌面保存的授权，角色卡、预设和对话都不能开启此试验。 */
 export interface SceneExtractionOptions {
   readonly mode: AgentSceneOutputContext["mode"];
   readonly roleIds: readonly string[];
@@ -31,6 +31,7 @@ export interface SceneExtractionOptions {
 }
 
 interface SceneExtractionDeps {
+  savedBinding?(roleId: string): SceneExtractionBinding | null;
   roleAccess: Pick<RoleAccess, "withStore">;
   bindings: Pick<ModelBindingResolver, "resolveSceneExtraction">;
   modelFactory: ChatModelPortFactory;
@@ -46,6 +47,7 @@ interface SceneExtractionDeps {
 }
 
 export interface RoleSceneExtraction {
+  current?(): boolean;
   readonly mode: SceneExtractionOptions["mode"];
   readonly bindingKey: string;
   extract(executionId: string, input: SceneExtractionInput, signal: AbortSignal): Promise<SceneExtractionResult>;
@@ -91,7 +93,9 @@ async function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> 
 
 /** 所有模式共用模型占用、超时和计量。仅后台模式在正文提交后从持久队列取材。 */
 export class SceneExtractionService {
-  private readonly options: SceneExtractionOptions;
+  private readonly options: SceneExtractionOptions | null;
+  get hostExperiment() { return this.options !== null; }
+  private get mode() { return this.options?.mode ?? "assisted"; }
   private readonly shutdown = new AbortController();
   private readonly worker: DeferredSceneExtraction;
   private readonly pending = new Map<string, {
@@ -99,12 +103,12 @@ export class SceneExtractionService {
     work: Promise<SceneExtractionResult>;
   }>();
 
-  constructor(options: SceneExtractionOptions, private readonly deps: SceneExtractionDeps) {
-    this.options = { ...options, roleIds: Array.isArray(options.roleIds) ? [...options.roleIds] : [] };
+  constructor(options: SceneExtractionOptions | null, private readonly deps: SceneExtractionDeps) {
+    this.options = options && { ...options, roleIds: Array.isArray(options.roleIds) ? [...options.roleIds] : [] };
     this.worker = new DeferredSceneExtraction({
       ...deps,
       signal: this.shutdown.signal,
-      enabled: roleId => this.options.mode === "deferred" && this.options.roleIds.includes(roleId),
+      enabled: roleId => this.options?.mode === "deferred" && this.options.roleIds.includes(roleId),
       bindingKey: roleId => this.forRole(roleId)?.bindingKey,
       extract: (job, input) => this.extract(job.roleId, job.executionId, job.bindingKey,
         input, this.shutdown.signal, job),
@@ -126,7 +130,7 @@ export class SceneExtractionService {
 
   cancelRole(roleId: string): void {
     this.pending.get(roleId)?.stop.abort();
-    if (this.options.mode === "deferred") this.worker.cancelRole(roleId);
+    if (this.mode === "deferred") this.worker.cancelRole(roleId);
   }
 
   forRole(roleId: string): RoleSceneExtraction | null {
@@ -135,7 +139,11 @@ export class SceneExtractionService {
       if (!binding) return null;
       const { bindingKey } = binding;
       return {
-        mode: this.options.mode, bindingKey,
+        mode: this.mode, bindingKey,
+        ...(!this.hostExperiment && { current: () => {
+          try { return this.deps.savedBinding?.(roleId)?.bindingKey === bindingKey; }
+          catch { return false; }
+        } }),
         extract: (executionId, input, signal) => this.extract(roleId, executionId, bindingKey, input, signal),
       };
     } catch {
@@ -145,14 +153,21 @@ export class SceneExtractionService {
   }
 
   private resolve(roleId: string, dispatch = false): SceneExtractionBinding | null {
-    const { mode, roleIds, resourceId, modelName } = this.options;
+    const mode = this.mode;
     if (this.shutdown.signal.aborted || (mode !== "shadow" && mode !== "assisted" && mode !== "deferred") ||
-        !roleIds.includes(roleId) || !resourceId.trim() || !modelName.trim() ||
         ((dispatch || mode !== "deferred") &&
           (this.pending.has(roleId) || this.pending.size >= SCENE_EXTRACTION_CONCURRENCY)) ||
-        !this.deps.canStart(roleId) ||
-        this.deps.isUnderMaintenance?.(resourceId)) return null;
-    const binding = this.deps.bindings.resolveSceneExtraction(resourceId, modelName.trim(), mode === "deferred");
+        !this.deps.canStart(roleId)) return null;
+    let binding: SceneExtractionBinding | null;
+    if (this.options) {
+      const { roleIds, resourceId, modelName } = this.options;
+      if (!roleIds.includes(roleId) || !resourceId.trim() || !modelName.trim() ||
+          this.deps.isUnderMaintenance?.(resourceId)) return null;
+      binding = this.deps.bindings.resolveSceneExtraction(resourceId, modelName.trim(), mode === "deferred");
+    } else {
+      binding = this.deps.savedBinding?.(roleId) ?? null;
+      if (!binding || this.deps.isUnderMaintenance?.(binding.resourceId)) return null;
+    }
     this.deps.checkCredential(binding);
     return binding;
   }
@@ -161,11 +176,11 @@ export class SceneExtractionService {
     input: SceneExtractionInput, parent: AbortSignal, job?: SceneExtractionJob): Promise<SceneExtractionResult> {
     if (parent.aborted) return rejected("SCENE_EXTRACTION_CANCELLED");
     // 后台模式允许下一轮在前一轮提取期间继续规划，但公开路由不能用任意正文发起调用。
-    if ((this.options.mode === "deferred") !== !!job) return rejected("SCENE_EXTRACTION_UNAVAILABLE");
+    if ((this.mode === "deferred") !== !!job) return rejected("SCENE_EXTRACTION_UNAVAILABLE");
     const stop = new AbortController();
     const timeout = new AbortController();
     const signal = AbortSignal.any([parent, stop.signal, timeout.signal, this.shutdown.signal]);
-    const ms = this.options.timeoutMs ?? DEFAULT_SCENE_EXTRACTION_TIMEOUT_MS;
+    const ms = this.options?.timeoutMs ?? DEFAULT_SCENE_EXTRACTION_TIMEOUT_MS;
     const timer = setTimeout(() => timeout.abort(),
       Number.isFinite(ms) ? Math.min(30_000, Math.max(1, ms)) : DEFAULT_SCENE_EXTRACTION_TIMEOUT_MS);
     const abortCode = () => timeout.signal.aborted ? "SCENE_EXTRACTION_TIMEOUT" : "SCENE_EXTRACTION_CANCELLED";
@@ -250,7 +265,7 @@ export class SceneExtractionService {
         new ModelCallStore(business.db, roleId).finishModelCall({
           modelCallId, status, errorCode, usage, now: occurredAt,
           // 仅存用途和结果计数。原话、提示词、推理内容和候选都不再复制到用途记录。
-          rawResponse: { purpose: "scene_extraction", mode: this.options.mode, hasPatch: result.patch !== null,
+          rawResponse: { purpose: "scene_extraction", mode: this.mode, hasPatch: result.patch !== null,
             candidateCount: metrics.candidateCount, acceptedCount: metrics.appliedFields.length,
             rejectedCount: result.rejected.length, rejectedByCode, rejectedByField: metrics.rejectedByField,
             appliedFields: [...new Set(metrics.appliedFields)], elapsedMs },

@@ -123,6 +123,7 @@ import {
 } from "../../domain/stage-card.js";
 import { StageProgressionVerifier } from "./stage-progression-verifier.js";
 import { SceneExtractionService, type SceneExtractionOptions } from "./scene-extraction-service.js";
+import { canExtractScene } from "./roleplay/scene-extraction/index.js";
 
 import {runRoomActor} from "./room-actor.js";
 export type { ChatModelPortFactory } from "./turn-model.js";
@@ -262,6 +263,8 @@ export interface WindowSceneStateView {
   enabled: boolean;
   /** 模型是否允许输出 `[[nd:scene]]` 更新账本或自定义字段。 */
   writableEnabled: boolean;
+  /** 当前窗口预设是否适用外部场记，与角色是否授权分别展示。 */
+  supportsSceneAssistant: boolean;
   presetId: string;
   presetName: string;
   presetVersion: number;
@@ -314,6 +317,7 @@ function windowSceneStateView(
       resolved.visibleCustomKeys.size > 0 ||
       resolved.visibleCaptureIds.size > 0,
     writableEnabled: resolved.hasAnyWritableSceneOutput,
+    supportsSceneAssistant: canExtractScene(resolved),
     presetId: resolved.presetId,
     presetName: resolved.presetName,
     presetVersion: resolved.version,
@@ -539,7 +543,8 @@ export class ConversationService {
       onExternalIdle: (roleId) => this.scheduler.notifyExternalIdle(roleId),
     });
     this.stageVerifier = stageVerifier;
-    const sceneExtraction = options.sceneExtraction ? new SceneExtractionService(options.sceneExtraction, {
+    const sceneExtraction = new SceneExtractionService(options.sceneExtraction ?? null, {
+      savedBinding: roleId => bindings.roleSceneAssistant(roleId),
       roleAccess,
       bindings,
       modelFactory,
@@ -558,7 +563,7 @@ export class ConversationService {
           this.context.autoScenes?.dispatchAutomatic(roleId, windowId);
         }
       },
-    }) : null;
+    });
     const promptDeps = {
       now: this.now,
       timeZone: this.timeZone,
@@ -2117,7 +2122,9 @@ export class ConversationService {
     if (this.state.closed || this.context.activity?.canStart(roleId) === false) return;
     // 各种提取模式都可能有已交付但在复核期间被停止的候选。
     this.stageVerifier.recoverRole(roleId);
-    if (this.context.sceneExtraction) this.context.autoScenes?.resumeAutomatic(roleId);
+    if (this.context.sceneExtraction?.hostExperiment || this.context.appStore.sceneAssistant(roleId).enabled) {
+      this.context.autoScenes?.resumeAutomatic(roleId);
+    }
   }
 
   /**
