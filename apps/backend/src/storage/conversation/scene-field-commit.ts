@@ -49,10 +49,10 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput, protect
         : { state: "modified" as const, effectiveClothing: patch.roleAttire.effectiveClothing };
       add("attire", p => { p.roleAttire = safeAttire; }, [], safeAttire.state === "intact");
     }
-    for (const { name, kind, position, holding, action, actionOngoing } of patch.upsertPresent ?? []) {
+    for (const { name, kind, position, holding, action, actionOngoing, mood } of patch.upsertPresent ?? []) {
       if (!kind) continue;
       const id = personId(state, { name, kind });
-      for (const [part, value] of [["position", position], ["holding", holding], ["action", action]] as const) {
+      for (const [part, value] of [["position", position], ["holding", holding], ["action", action], ["mood", mood]] as const) {
         if (value === undefined) continue;
         const depends = id ? ["present:" + id] : [];
         if (part === "position") depends.push("place", "spatial");

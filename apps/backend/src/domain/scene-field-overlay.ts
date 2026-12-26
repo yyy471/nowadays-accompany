@@ -4,6 +4,10 @@ import type { BuiltinSceneGroupKey } from "./dialogue-preset.js";
 import { prepareSceneForNextTurn, type WindowSceneState } from "./scene-ledger.js";
 
 export type SceneFieldStatus = "confirmed" | "pending" | "uncertain" | "locked";
+
+/** 场景提取与延迟遮蔽共用的外显神情/表情载体正则，仅匹配可观察的外在神态，不匹配纯私密心理词。 */
+export const OBSERVABLE_MOOD_CARRIER =
+  /(?:神色|脸色|面色|表情|神情|神态|眉[头眼宇心]|皱[了起着]?眉|舒展(?:眉|开)|眼[神眸眶角]|红了?眼|眼眶发红|含泪|泪光|落泪|哽咽|嘴角|唇角|抿[了着]?唇|咬[了着]?唇|微笑|轻笑|冷笑|苦笑|笑意|笑了笑|叹了?口气|松了?口气|面无表情|面露|耳根发红|脸颊泛红|涨红了?脸)/u;
 export interface SceneFieldAnchor {
   key: string;
   revision: number;
@@ -66,11 +70,12 @@ export function sceneFields(state: WindowSceneState): Map<string, unknown> {
   for (const person of state.present) {
     const id = personId(state, person);
     if (!id) { fields.set("present", state.present); continue; }
-    const { action, actionOngoing, holding, position, ...identityAndMood } = person;
-    fields.set("present:" + id, identityAndMood);
+    const { action, actionOngoing, holding, position, mood, ...identityOnly } = person;
+    fields.set("present:" + id, identityOnly);
     if (position) fields.set("position:" + id, position);
     if (holding) fields.set("holding:" + id, holding);
     if (action) fields.set("action:" + id, [action, actionOngoing]);
+    if (mood) fields.set("mood:" + id, mood);
   }
   for (const entry of state.characterProfiles) fields.set(profileKey(entry.name), entry);
   for (const entry of state.goals) {
@@ -126,6 +131,26 @@ export function pendingSceneSignals(state: WindowSceneState, groups: ReadonlySet
         mark("spatial", ["place", "position:role", "position:protagonist"]);
       }
       if (/松开|[抽收]了?回|移开/u.test(lines) || (!moving && !holding && /\*[^*]+\*|动作|忽然|突然|变了|不一样了|发生了变化/u.test(lines))) mark(field("action"), identity);
+    }
+    // 外显神情按发言来源严格隔离：角色神情只看 R1 非台词旁白；主角神情排除针对“你/您”的发问（如“你为什么皱眉？”），仅在用户自述旁白或以“我”为主语的神情句中标记。
+    const stripQuoted = (s: string) => s.replace(/[“「『"][^”」』"]*[”」』"]/gu, " ");
+    const roleNarration = stripQuoted(reply);
+    const protagonistNarration = userLines
+      .map(stripQuoted)
+      .flatMap(line => line.split(/[。！？!?\n]+/u))
+      .filter(clause => {
+        const s = clause.trim();
+        if (!s || !OBSERVABLE_MOOD_CARRIER.test(s)) return false;
+        // 排除以“你/您”为主语的发问或动作句（如“你为什么皱眉？”“你为什么对我皱眉？”），保留“*我对你微笑。*”“*我对着你微笑。*”等主角面向对方的神情。
+        if (/^[你您]/u.test(s) || /(?<![对朝向给冲看望替帮跟和]着?)(?<![对朝向给冲看望替帮跟和])[你您][^，,；;]{0,12}(?:皱|笑|神色|脸色|表情|神情|眼眶|红了眼|落泪|叹|松了口气|抿唇|咬唇)/u.test(s)) return false;
+        return /\*[^*]+\*/u.test(s) || /(?:^|[，,；;\s（(*])我/u.test(s);
+      })
+      .join("\n");
+    for (const [kind, narration] of [["role", roleNarration], ["protagonist", protagonistNarration]] as const) {
+      if (!OBSERVABLE_MOOD_CARRIER.test(narration)) continue;
+      const person = state.present.find(p => p.kind === kind);
+      const id = person ? personId(state, person) : kind;
+      mark(id ? "mood:" + id : "present", id ? ["present:" + id] : []);
     }
   }
   if (groups.has("character_profiles") && /身穿|穿着|外套|衣服|头发|发色|发型|眼睛|长相|戴着|外貌|模样|打扮/u.test(text)) {
@@ -183,6 +208,7 @@ export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: read
       delete entry.actionOngoing;
     }
     if (dirty.has("holding:" + id)) entry.holding = "";
+    if (dirty.has("mood:" + id)) entry.mood = "";
     return [entry];
   });
   state.characterProfiles = state.characterProfiles.filter(p => !dirty.has(profileKey(p.name)));
@@ -196,7 +222,7 @@ export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: read
 export function describeUncertainFields(keys: readonly string[]): string {
   const labels: Record<string, string> = {
     place: "地点", time: "时间、天气与光照", fixedAppearance: "场景陈设", spatial: "相对位置",
-    position: "站位", action: "动作", present: "在场人物", holding: "手持物", profile: "人物档案", profileCandidate: "人物档案",
+    position: "站位", action: "动作", mood: "神情与情绪", present: "在场人物", holding: "手持物", profile: "人物档案", profileCandidate: "人物档案",
     goal: "目标进展", goals: "目标进展", goalCandidate: "新目标或进展", relationship: "关系与语气",
     note: "便签", noteCandidate: "新线索", custom: "自定义信息",
   };

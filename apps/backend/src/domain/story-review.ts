@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AppError } from "./errors.js";
-import { storyWorld, supplement, worldReview, type StoryBudget, type StoryWorld, type Supplement, type TitlePage, type WorldReview } from "./story.js";
+import { hasCharacterProtection, isCharacterFieldLocked, storyWorld, supplement, worldReview, type StoryBudget, type StoryWorld, type Supplement, type TitlePage, type WorldReview } from "./story.js";
 import { jsonObject, modelFields } from "./story-writing.js";
 
 type Records = Pick<StoryWorld, "lore" | "people">;
@@ -29,8 +29,8 @@ function additions(source: Records, raw: Supplement): Supplement {
     if (!key || seen.has(key) || old?.locked || (old && old.name !== next.name)) continue;
     if (!old && (!next.identity || !next.nature || !next.appearance || source.people.length + result.people.length >= 500)) continue;
     const fresh = (a: string, b: string) => !b || a.includes(b) || (a && b.includes(a)) || join(a, b).length > 3000 ? "" : b;
-    const identity = fresh(old?.identity ?? "", next.identity);
-    const nature = fresh(old?.nature ?? "", next.nature);
+    const identity = old && isCharacterFieldLocked(old, "identity") ? "" : fresh(old?.identity ?? "", next.identity);
+    const nature = old && isCharacterFieldLocked(old, "nature") ? "" : fresh(old?.nature ?? "", next.nature);
     const appearance = old ? "" : next.appearance;
     if (!identity && !nature) continue;
     seen.add(key);
@@ -82,7 +82,7 @@ export function alignDraft(text: string, world: StoryWorld) {
     if (!fix.success) continue;
     const { name, field, before, after } = fix.data;
     if (!world.facts.some(f => f.subject === name) || before === after) continue;
-    const index = people.findIndex(p => p.name === name && !p.locked);
+    const index = people.findIndex(p => p.name === name && !isCharacterFieldLocked(p, field));
     const person = people[index];
     if (!person) continue;
     const source = person[field];
@@ -145,9 +145,9 @@ export function reviewPrompt(page: TitlePage, world: StoryWorld, background: str
             summary: state.summary.slice(0, 120),
           }
         : state;
-    // 优先保证所有锁定项与 facts 完整保留，剩余空间再按相关度分配给非锁定条目；仍超限时逐级压缩外围说明。
-    const lockedPeople = people.filter(p => p.locked);
-    const unlockedPeople = people.filter(p => !p.locked);
+    // 优先保证所有锁定项（含字段级保护）与 facts 完整保留，剩余空间再按相关度分配给非锁定条目；仍超限时逐级压缩外围说明。
+    const lockedPeople = people.filter(p => hasCharacterProtection(p));
+    const unlockedPeople = people.filter(p => !hasCharacterProtection(p));
     const lockedLore = lore.filter(a => a.locked);
     const unlockedLore = lore.filter(a => !a.locked);
     const fixedCost = system.length + trimmedBackground.length + JSON.stringify([pageView, stateView, lockedPeople, lockedLore]).length + 400;

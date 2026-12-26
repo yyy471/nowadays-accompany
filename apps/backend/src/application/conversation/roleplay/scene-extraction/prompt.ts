@@ -74,7 +74,7 @@ export function buildSceneExtractionPrompt(input: SceneExtractionInput): { syste
   if (groups.has("time_and_scene")) {
     rules.push('storyTime 只记当前时点或用户明确说已过去的时间，排除未来约定与事项时长。到达或身处才记地点，想去、提及、离开均不算。单项如 {"field":"location","value":"车站","source":"R1","quote":"她走进车站"}。');
   }
-  if (groups.has("present_and_spatial")) rules.push('position、action、holding 只写来源本人轮末仍有效的姿态站位、动作与持物。action 若在轮末仍在持续（如撑伞、扶人、按住门、盯着看、靠着等），另加 "ongoing":true；一次性动作或已结束（松开、抽回、停下、放下）不加或填 "ongoing":false。按原文顺序，先按住后松开、抽回或移开，只报最后的结束动作，不留短暂接触。坐下、坐直要连同相对位置摘录。换场不沿用旧站位或空间关系。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。角色本人在 R1 明确换衣、穿脱或换回原装时，用 attire 摘实际衣物变化（不写拿在手里的物品）。');
+  if (groups.has("present_and_spatial")) rules.push('position、action、holding 只写来源本人轮末仍有效的姿态站位、动作与持物。action 若在轮末仍在持续（如撑伞、扶人、按住门、盯着看、靠着等），另加 "ongoing":true；一次性动作或已结束（松开、抽回、停下、放下）不加或填 "ongoing":false。按原文顺序，先按住后松开、抽回或移开，只报最后的结束动作，不留短暂接触。坐下、坐直要连同相对位置摘录。换场不沿用旧站位或空间关系。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。角色本人在 R1 明确换衣、穿脱或换回原装时，用 attire 摘实际衣物变化（不写拿在手里的物品）。仅当原文明确描写来源本人轮末可观察的外显神情或情绪变化（如神色缓和、皱眉不悦、眼眶发红、神情紧张）时，可用 mood 摘录外显词，严禁揣测未说出口的心理、好感或潜台词。');
   if (groups.has("character_profiles")) rules.push("appearance、clothing、npcArrive、npcLeave 另加 name，限 before.profiles 中原句点名的已登记配角，排除角色本人。appearance、clothing 仅限在场配角；已知配角明确到场或离场时用 npcArrive / npcLeave，未发生移动不报。");
   if (groups.has("relationship_and_tone")) {
     rules.push('双方当场说定、修改或取消相处约定时，另填顶层 agreement，形如 {"source":"U1","quote":"用户完整台词","reply":"R1完整应允台词"}。逐字保留条件，不含外层引号。单方提议、拒绝、猜测不填。');

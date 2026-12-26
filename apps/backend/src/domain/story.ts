@@ -64,12 +64,64 @@ export const frame = z.object({
   text: z.string().refine(v => !!v.trim(), "正文不能为空"),
 });
 export type StoryFrame = z.infer<typeof frame>;
+export const characterLockedFields = ["identity", "appearance", "nature", "condition", "bond", "evidence"] as const;
+export const characterLockedField = z.enum(characterLockedFields);
+export type CharacterLockedField = z.infer<typeof characterLockedField>;
+
 export const character = z.object({
   name, identity: detail, appearance: detail, nature: detail, condition: detail,
   bond: short, evidence: detail, present: z.boolean().default(true),
   locked: z.boolean().default(false),
+  /** 阶段二 #7：字段级保护。未设置时沿用 locked 全卡锁定语义；非空时仅保护指定字段，其余动态字段继续随剧情演进。 */
+  lockedFields: z.array(characterLockedField).max(characterLockedFields.length).optional(),
 });
 export type Character = z.infer<typeof character>;
+
+export function isCharacterFieldLocked(
+  person: Pick<Character, "locked" | "lockedFields">,
+  field: CharacterLockedField,
+): boolean {
+  return person.locked || (person.lockedFields?.includes(field) ?? false);
+}
+
+export function hasCharacterProtection(person: Pick<Character, "locked" | "lockedFields">): boolean {
+  return person.locked || (person.lockedFields?.length ?? 0) > 0;
+}
+
+export function normalizeLockedFields(
+  fields: readonly CharacterLockedField[] | undefined,
+): CharacterLockedField[] | undefined {
+  if (!fields?.length) return undefined;
+  const unique = [...new Set(fields)];
+  return unique.length ? unique : undefined;
+}
+
+export function changedCharacterFields(
+  before: Pick<Character, CharacterLockedField> | undefined,
+  after: Pick<Character, CharacterLockedField>,
+): CharacterLockedField[] {
+  if (!before) return characterLockedFields.filter(field => !!after[field].trim());
+  return characterLockedFields.filter(field => before[field] !== after[field]);
+}
+
+/** 保护元数据仅属用户所有，模型输出不得自行加锁或覆写受保护字段；企划修订/重构共用此合并规则。 */
+export function mergeProtectedCharacter(old: Character | undefined, incoming: Character): Character {
+  const clean: Character = { ...incoming, locked: false };
+  delete clean.lockedFields;
+  if (!old) return clean;
+  if (old.locked) return old;
+  if (!old.lockedFields?.length) return clean;
+  const merged: Character = { ...clean, locked: false, lockedFields: [...old.lockedFields] };
+  for (const field of old.lockedFields) merged[field] = old[field];
+  return merged;
+}
+
+/** 编辑人物的输入契约：显式区分“未传锁字段（继承旧状态）”与“明确解锁/清空字段保护”。 */
+export const characterEdit = character.omit({ locked: true, lockedFields: true }).extend({
+  locked: z.boolean().optional(),
+  lockedFields: z.array(characterLockedField).max(characterLockedFields.length).optional(),
+});
+export type CharacterEdit = z.infer<typeof characterEdit>;
 export const article = z.object({
   title: name, category: short, text: z.string().trim().min(1).max(8000), locked: z.boolean().default(false),
   keywords: z.array(name).max(16).optional(),
@@ -289,7 +341,7 @@ export interface StoryDetail extends StoryHead {
 export const storyEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("rename"), title: name }),
   z.object({ kind: z.literal("settings"), options: storyOptions, referenceData: z.string().max(12_000_000).optional() }),
-  z.object({ kind: z.literal("person"), person: character }),
+  z.object({ kind: z.literal("person"), person: characterEdit }),
   z.object({ kind: z.literal("supplement"), changes: supplement }),
   z.object({ kind: z.literal("lore"), article }),
   z.object({ kind: z.literal("fact"), subject: name, detail }),

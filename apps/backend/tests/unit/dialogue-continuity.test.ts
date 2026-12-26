@@ -5,8 +5,9 @@ import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { extractDateRange } from "../../src/application/conversation/conversation-prompt-builder.js";
 import {
-  hasRecentBoundary, interactionHint, keepsReturningToTopic, lastReplyProposed, phoneRelationshipHint, recentExpressionHint,
-  recentRhythmHint, recallContextQuery, startsLaterScene, storyContextQuery, voiceDirection,
+  hasRecentBoundary, interactionHint, isWorldbookFollowUp, keepsReturningToTopic, lastReplyProposed, phoneRelationshipHint,
+  recentExpressionHint, recentRhythmHint, recallContextQuery, startsLaterScene, storyContextQuery, voiceDirection,
+  worldbookFollowUpSources,
 } from "../../src/application/conversation/dialogue-continuity.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { formatSceneStateForPrompt, prepareSceneForNextTurn, windowSceneStateSchema } from "../../src/domain/scene-ledger.js";
@@ -322,5 +323,37 @@ test("多阶段作者示例整组必保，容不下时明确报错，不改动�
     assert.match(chosen.turnContext??"",/明确决定一起登台/u);
     assert.equal(prompt.sessionStable,original);
     assert.throws(()=>select(260),{code:"MODEL_CONTEXT_EXCEEDED"});
+  }
+});
+
+test("阶段二 #5（Codex M5-1/M5-2）：世界书回指收紧新话题误召回、支持成对引号、严守渠道缺省与历史连续性", () => {
+  for (const ok of ["那票呢？", "“那票呢？”", "后来呢？", "那边周末开不开？", "那边还在下雨吗", "那边还在下雨吗？"]) {
+    assert.equal(isWorldbookFollowUp([{ content: ok }]), true, ok);
+  }
+  for (const nope of ["那今晚吃什么？", "其实我买了新鞋。", "这周天气如何？", "第二天，那票呢？", "", "她还在睡觉。", "她还在睡觉呢。", "她还在呢。", "她知道怎么回家。", "他还有一双新鞋。", "刚才我还在上班。", "那边还在下雨呢。", "那家正在装修呢。"]) {
+    assert.equal(isWorldbookFollowUp([{ content: nope }]), false, nope);
+  }
+  const sceneHistory = [
+    message(1, "灰塔车站现在开吗？", "user", "received"),
+    message(2, "只在傍晚开。", "assistant", "completed"),
+  ];
+  // 缺省 channel 视为 scene，不得借用到 phone 渠道
+  assert.deepEqual(worldbookFollowUpSources([message(3, "那票呢？", "user", "received")], sceneHistory, "phone"), []);
+  assert.equal(worldbookFollowUpSources([message(3, "那票呢？", "user", "received")], sceneHistory, "scene").length, 2);
+  // 遇到序号断口或未达/已删用户消息停止回扫
+  assert.deepEqual(worldbookFollowUpSources([message(5, "那票呢？", "user", "received")], sceneHistory, "scene"), []);
+  assert.deepEqual(worldbookFollowUpSources(
+    [message(3, "那票呢？", "user", "received")],
+    [message(1, "灰塔车站现在开吗？", "user", "pending"), message(2, "只在傍晚开。", "assistant", "completed")],
+    "scene",
+  ).length, 1);
+  assert.deepEqual(worldbookFollowUpSources(
+    [message(2, "那票呢？", "user", "received")],
+    [message(1, "灰塔车站现在开吗？", "user", "deleted")],
+    "scene",
+  ), []);
+  // Codex M6-1：明确停止与身体边界在近期边界核对中亦生效
+  for (const stopLine of ["别亲我。", "停下，离我远点！", "我拒绝。", "停！", "“停！”", "停一下！", "停！别继续了。", "停手！", "别吻我。", "别搂我。"]) {
+    assert.equal(hasRecentBoundary([message(1, stopLine, "user", "received")]), true, stopLine);
   }
 });

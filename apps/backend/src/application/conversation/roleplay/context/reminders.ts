@@ -1,5 +1,5 @@
 import { filterPresetItemsByChannel, RECENCY_REMINDER_LIMIT, renderDialoguePresetText } from "../../../../domain/dialogue-preset.js";
-import { asksAboutOutcome, pendingProgressHint } from "../../dialogue-continuity.js";
+import { asksAboutOutcome, pendingProgressHint, possibleRevision } from "../../dialogue-continuity.js";
 import { decisionEvidence } from "../../role-decision.js";
 import { groupTurn } from "./group-turn.js";
 import type { ContextProvider } from "./provider.js";
@@ -12,8 +12,26 @@ export const reminders: ContextProvider = (frame, draft) => {
   const inStyle = !!resolvedPreset?.writing && directCharacterReply && roleplay && !!frame.stage;
   let requiredFooter: string;
   const examples = !!projection.sceneExamples;
+  const goals = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("goals") ?? true)
+    ? input.sceneLedger?.state.goals ?? [] : [];
+  const activeGoals = goals.filter(g => g.status === "active");
+  const asking = userMessages.some(asksAboutOutcome);
+  const isFirstTurn = !input.previousUserAt && !(input.recentReplies?.length);
+  const hasBoundaryOrRevision = Boolean(
+    input.laterScene || input.recentBoundary || input.previousProposal || asking || userMessages.some(possibleRevision),
+  );
+  const hasTools = input.tools.length > 0;
+  const hasMemoryCheck = input.tools.some(t => t.name === "memory_query") || input.recallBriefs.length > 0;
+  const hasForensicRisk = Boolean(
+    hasBoundaryOrRevision || frame.gap || input.continuity?.checkingProgress || activeGoals.length > 0 || input.recallBriefs.length > 0 || hasTools,
+  );
+  // 阶段二 #6：普通日常连续对话收敛重复的防御尾注，首轮或存在事实/边界/未决目标/召回/工具风险及手机/群聊场景保留完整核对提醒。
   const knownFactsReminder = antiOmniscience && !examples
-    ? inStyle ? "认清原话里的我是谁。转述只算听说，允许去做也可能还没做。" : "可以即兴写现在。按说话人的视角分清谁做的、谁亲眼见到、谁只提议过。你可以偏心或让步，事实归属仍和原话一致。没看到的结果、别人的私下交流，留着问本人。"
+    ? inStyle
+      ? "认清原话里的我是谁。转述只算听说，允许去做也可能还没做。"
+      : (isFirstTurn || hasForensicRisk || phoneReply || groupChat)
+        ? "可以即兴写现在。按说话人的视角分清谁做的、谁亲眼见到、谁只提议过。你可以偏心或让步，事实归属仍和原话一致。没看到的结果、别人的私下交流，留着问本人。"
+        : "可自然即兴，但事实归属须与原话一致。"
     : "";
   if (phoneReply) {
     requiredFooter = `【本轮提醒】仅用纯口语短消息直接回应，勿带动作描写、旁白或演出标记。${knownFactsReminder}`;
@@ -22,7 +40,13 @@ export const reminders: ContextProvider = (frame, draft) => {
       "【本轮提醒】紧扣眼前情境回应，不代用户发言或描写内心",
     ];
     if (!writableSceneOutput && !examples) {
-      footerParts.push("需引用记忆先查证，勿虚构工具调用与结果");
+      if (hasMemoryCheck && hasTools) {
+        footerParts.push("需引用记忆先查证，勿虚构工具调用与结果");
+      } else if (hasMemoryCheck) {
+        footerParts.push("需引用记忆先查证");
+      } else if (hasTools) {
+        footerParts.push("勿虚构工具调用与结果");
+      }
     }
     if (hasSpriteOrVoiceTag && inlinePerf !== null && !policy.lightweight) {
       const perfTagSample =
@@ -48,22 +72,23 @@ export const reminders: ContextProvider = (frame, draft) => {
   if (roleplay && directCharacterReply && antiOmniscience && input.previousProposal) {
     requiredFooter += "若上次是你在提议或分派事情，先看对方实际回应。只认对方明确接受的部分，转开话题不算答应，也无需追着要答复。";
   }
-  const goals = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("goals") ?? true)
-    ? input.sceneLedger?.state.goals ?? [] : [];
   if (roleplay && directCharacterReply) {
-    if (guardrailsEnabled) requiredFooter += "尊重当事人当前的意愿和限制，沉默不代表同意。";
-    const asking = userMessages.some(asksAboutOutcome);
+    if (guardrailsEnabled && (hasBoundaryOrRevision || frame.gap || isFirstTurn)) {
+      requiredFooter += "尊重当事人当前的意愿和限制，沉默不代表同意。";
+    }
     if (guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
       const recent = frame.stage?.entering || input.continuity ? [] : input.decisionReplies ?? input.recentReplies ?? [];
       const evidence = decisionEvidence(userMessages.join(" "), recent
         .map(text => ({ text, phone: phoneReply })), goals, asking);
       if (evidence) draft.add("optional", "history.stance", "本人近期原话和目标记录", evidence);
-      if (!frame.stage && !examples) requiredFooter += "先想自己在意的事。碰到取舍，按自己的脾性拿主意，让偏爱和代价落在具体言行里。";
-      if (!inStyle && !frame.stage?.entering && (input.previousUserAt || input.recentReplies?.length)) {
-        requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走。条件变了可以改主意。";
+      if (!frame.stage && !examples && (hasBoundaryOrRevision || activeGoals.length > 0 || isFirstTurn)) {
+        requiredFooter += "先想自己在意的事，按自己的脾性拿主意，让偏好和代价落在具体言行里。";
       }
-      if (!authoredVoice) {
-        requiredFooter += "设定留白处可以有眼下的小偏好，别补造往事。措辞和话量符合身份、能力与交情。";
+      if (!inStyle && !frame.stage?.entering && (activeGoals.length > 0 || input.laterScene || asking || input.previousProposal || frame.gap)) {
+        requiredFooter += "如果先前的打算在此刻仍要紧，接着往下走；条件变了可以改主意。";
+      }
+      if (!authoredVoice && (hasBoundaryOrRevision || isFirstTurn)) {
+        requiredFooter += "留白处可以有眼下的小偏好，勿补造往事。措辞与话量符合身份和交情。";
       }
     }
     if (antiOmniscience && (input.laterScene || asking) &&
@@ -73,9 +98,9 @@ export const reminders: ContextProvider = (frame, draft) => {
   }
   if (roleplay && antiOmniscience && sceneReply && !examples) {
     if (!frame.sceneExpression?.speechOnly) {
-      requiredFooter += resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "如有旁白，只写镜头能拍到的事。";
+      requiredFooter += resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头可见之事。";
     }
-    if (!inStyle) requiredFooter += "对方的决定和行动留给对方。照角色的方式表达，不在正文解说性格标签。";
+    if (!inStyle && isFirstTurn) requiredFooter += "照角色的方式表达，不在正文解说性格标签。";
   }
   if (roleplay && groupChat) requiredFooter += groupTurn(frame, draft, goals);
   const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)

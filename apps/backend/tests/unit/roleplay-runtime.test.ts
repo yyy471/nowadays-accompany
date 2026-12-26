@@ -532,3 +532,50 @@ test("排雷回归：角色上一轮措辞不单独激活新手法，简洁与�
   });
   assert.doesNotMatch(group.requiredFooter!, /店可以晚两天开张/u);
 });
+
+test("阶段二 #6：普通日常连续直聊收敛重复尾部防御词，边界/提议/追问/跳时仍按需展开完整核对", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const casual = runtime.create({
+    ...input(textRole, "外面还下雨吗？"),
+    previousUserAt: "2026-12-16T02:55:00Z",
+    recentReplies: ["“雨刚停了一会儿。”"],
+  });
+  const casualFooter = casual.requiredFooter!;
+  assert.ok(casualFooter.length < 200, `普通闲聊尾部应保持轻盈，实际 ${casualFooter.length} 字：${casualFooter}`);
+  assert.doesNotMatch(casualFooter, /勿虚构工具调用|沉默不代表同意|如果先前的打算|设定留白处|不在正文解说性格标签/u);
+  assert.match(casualFooter, /事实归属须与原话一致/u);
+  assert.match(casualFooter, /打算也不等于完成/u);
+
+  const boundary = runtime.create({
+    ...input(textRole, "昨天约好的事办完了吗？"),
+    previousUserAt: "2026-12-16T02:55:00Z",
+    recentBoundary: true,
+    previousProposal: true,
+    laterScene: true,
+  });
+  const boundaryFooter = boundary.requiredFooter!;
+  assert.match(boundaryFooter, /沉默不代表同意/u);
+  assert.match(boundaryFooter, /已切到另一日的场景/u);
+  assert.match(boundaryFooter, /先前的约定或拒绝/u);
+  assert.match(boundaryFooter, /若上次是你在提议或分派事情/u);
+  assert.match(boundaryFooter, /此刻的事实边界/u);
+
+  // Codex M6-1/M6-2 对抗回归：明确拒绝/停止/身体边界单独出现即展开意愿提醒；已完成目标不拖重日常闲聊
+  for (const refusalLine of ["别亲我。", "停下，离我远点！", "我拒绝。", "停！", "“停！”", "停一下！", "停！别继续了。", "停手！", "别吻我。", "别搂我。"]) {
+    const refusalTurn = runtime.create({
+      ...input(textRole, refusalLine),
+      previousUserAt: "2026-12-16T02:55:00Z",
+      recentReplies: ["“雨刚停。”"],
+    });
+    assert.match(refusalTurn.requiredFooter!, /沉默不代表同意/u, refusalLine);
+  }
+  const doneGoalState = createEmptyWindowSceneState("chat");
+  doneGoalState.goals.push({ title: "买伞", progress: "已买好", status: "completed" });
+  const doneGoalCasual = runtime.create({
+    ...input(textRole, "外面还下雨吗？"),
+    previousUserAt: "2026-12-16T02:55:00Z",
+    recentReplies: ["“雨刚停了一会儿。”"],
+    sceneLedger: { enabled: true, state: doneGoalState },
+  });
+  assert.doesNotMatch(doneGoalCasual.requiredFooter!, /如果先前的打算/u);
+});

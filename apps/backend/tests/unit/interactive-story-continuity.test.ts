@@ -10,7 +10,7 @@ import { estimateTextTokens } from "../../src/application/conversation/context-b
 import { StoryModels, resolveStoryReasoningEffort } from "../../src/application/story/model-runner.js";
 import { parseExtractedStyleWithQuality } from "../../src/application/story/style-extraction.js";
 import { openingPrompt } from "../../src/domain/story-blueprint.js";
-import { reviewPrompt } from "../../src/domain/story-review.js";
+import { enrichWorld, reviewPrompt } from "../../src/domain/story-review.js";
 import { excerptInterruptedFrames } from "../../src/domain/story-progress.js";
 import { builtinWritingStyles } from "../../src/domain/writing-style.js";
 import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
@@ -1123,4 +1123,150 @@ test("P2 回归：故事稳定系统块缓存、任务分组推理强度、长�
   assert.ok(assessed.quality.strippedExamples.includes("storyExample"));
   assert.ok(assessed.quality.warnings.some(w => w.includes("可用手法偏少")));
   assert.ok(assessed.quality.warnings.some(w => w.includes("缺少故事叙述方向")));
+});
+
+test("阶段二 #7：故事人物字段级保护允许动态演进，兼容旧全卡锁定，且漏标 learned 时仅追加正文确证新知", () => {
+  const { edition } = start();
+  const base = structuredClone(edition.manuscript);
+  const npc = base.head.world.people[0]!;
+  // 1. 仅保护外貌字段（appearance），不设全卡 locked=true：现状、关系、共同经历应继续演进，外貌保持原值
+  npc.appearance = "银灰短发，左耳戴铜环。";
+  npc.identity = "港口修船工。";
+  npc.nature = "寡言少语。";
+  npc.locked = false;
+  npc.lockedFields = ["appearance"];
+  const frames = [
+    { speaker: npc.name, text: "“我以前在北塔灯塔当过值班员，修信号灯最顺手。”" },
+    { speaker: "", text: `${npc.name}递来备用雨衣，替我挡住码头上的斜风。` },
+  ];
+  const evolved = evolve(base, record({
+    people: [{
+      name: npc.name,
+      appearance: "黑长发，穿红大衣。",
+      // 故意不标 learned=true：测试正文确证追加 vs 无据臆造拦截
+      identity: "港口修船工。曾在北塔灯塔当过值班员，擅长修信号灯。",
+      nature: "其实是流亡多年的北方王室继承人。",
+      condition: "在码头递出备用雨衣",
+      bond: "并肩搭档",
+      evidence: "在码头风里替我挡风并借出雨衣",
+      present: true,
+    }],
+  }), frames, "我接过雨衣向他道谢。", 2);
+  const after = evolved.head.world.people.find(p => p.name === npc.name)!;
+  assert.equal(after.appearance, "银灰短发，左耳戴铜环。", "已保护的 appearance 不应被覆盖");
+  assert.equal(after.condition, "在码头递出备用雨衣", "未保护的 condition 应正常演进");
+  assert.equal(after.bond, "并肩搭档", "未保护的 bond 应正常演进");
+  assert.equal(after.evidence, "在码头风里替我挡风并借出雨衣");
+  assert.match(after.identity, /北塔灯塔当过值班员.*信号灯/u, "本轮正文直接支撑的新身份应追加，不因漏标 learned 静默丢失");
+  assert.equal(after.nature, "寡言少语。", "脱离本轮正文的臆造背景应被拦截");
+
+  // 2. 撤回（restoreBefore）保留手改字段，同时恢复动态字段到上一版
+  const rolledBack = restoreBefore(evolved, base);
+  const restored = rolledBack.head.world.people.find(p => p.name === npc.name)!;
+  assert.equal(restored.appearance, "银灰短发，左耳戴铜环。");
+  assert.deepEqual(restored.lockedFields, ["appearance"]);
+  assert.equal(restored.condition, npc.condition);
+
+  // 3. 旧版全卡 locked=true（无 lockedFields）继续整卡保护，绝不静默解锁
+  const legacyLocked = structuredClone(edition.manuscript);
+  const legacyNpc = legacyLocked.head.world.people[0]!;
+  legacyNpc.locked = true;
+  delete legacyNpc.lockedFields;
+  const legacyCondition = legacyNpc.condition;
+  const legacyAfter = evolve(legacyLocked, record({
+    people: [{ name: legacyNpc.name, condition: "已被改写", bond: "挚友", evidence: "一起出海", present: true }],
+  }), frames, "我向他点头。", 2);
+  assert.equal(legacyAfter.head.world.people.find(p => p.name === legacyNpc.name)!.condition, legacyCondition);
+
+  // 4. Codex B7-2/B7-3/B7-4 对抗回归：模型不得自行加锁、撤回不复活已清锁且不保留撤回轮新增动态、否定/他人/混杂臆造均拦截
+  const draft = demoProject();
+  const planWithInjectedLock = parsePlan(JSON.stringify({
+    ...draft.plan,
+    world: {
+      ...draft.plan!.world,
+      people: draft.plan!.world.people.map(p => ({ ...p, locked: true, lockedFields: ["condition"] })),
+    },
+  }), draft);
+  assert.equal(planWithInjectedLock.world.people[0]!.locked, false);
+  assert.equal(planWithInjectedLock.world.people[0]!.lockedFields, undefined);
+
+  // 审读补充（enrichWorld）不得改写受字段保护的 identity
+  const lockedIdentityWorld = structuredClone(base.head.world);
+  lockedIdentityWorld.people[0]!.locked = false;
+  lockedIdentityWorld.people[0]!.lockedFields = ["identity"];
+  assert.throws(() => enrichWorld(lockedIdentityWorld, {
+    lore: [],
+    people: [{ name: npc.name, identity: "原为王室继承人。", nature: "", appearance: "" }],
+  }), { code: "STORY_REVIEW_CONFLICT" });
+
+  // 撤回：旧全卡锁 -> 当前解除并仅锁外貌 -> 撤回保持当前选择；已清保护不复活；新登场角色不保留撤回轮动态 bond
+  const prevFullLocked = structuredClone(base);
+  prevFullLocked.head.world.people[0]!.locked = true;
+  delete prevFullLocked.head.world.people[0]!.lockedFields;
+  const currPartial = structuredClone(evolved);
+  currPartial.head.world.people[0]!.locked = false;
+  currPartial.head.world.people[0]!.lockedFields = ["appearance"];
+  currPartial.head.world.people.push({
+    name: "新客", identity: "", appearance: "黑风衣", nature: "", condition: "刚下船",
+    bond: "已结盟", evidence: "本轮结盟", present: true, locked: false, lockedFields: ["appearance"],
+  });
+  const undonePartial = restoreBefore(currPartial, prevFullLocked);
+  assert.equal(undonePartial.head.world.people[0]!.locked, false);
+  assert.deepEqual(undonePartial.head.world.people[0]!.lockedFields, ["appearance"]);
+  const undoneNewcomer = undonePartial.head.world.people.find(p => p.name === "新客")!;
+  assert.equal(undoneNewcomer.appearance, "黑风衣");
+  assert.equal(undoneNewcomer.bond, "", "新登场角色撤回时不得把撤回轮产生的动态关系带回前像");
+
+  const currCleared = structuredClone(evolved);
+  currCleared.head.world.people[0]!.locked = false;
+  delete currCleared.head.world.people[0]!.lockedFields;
+  const undoneCleared = restoreBefore(currCleared, base);
+  assert.equal(undoneCleared.head.world.people[0]!.lockedFields, undefined, "用户已清除的字段保护不得在撤回后复活");
+
+  // Codex B7-3：全卡锁人物在本轮离场后撤回，应恢复前像的在场状态 present=true
+  const fullLockedPresent = structuredClone(base);
+  fullLockedPresent.head.world.people[0]!.locked = true;
+  fullLockedPresent.head.world.people[0]!.present = true;
+  const fullLockedLeft = evolve(fullLockedPresent, record({ present: [] }), [], "他离开了。", 2);
+  assert.equal(fullLockedLeft.head.world.people[0]!.present, false);
+  const fullLockedUndone = restoreBefore(fullLockedLeft, fullLockedPresent);
+  assert.equal(fullLockedUndone.head.world.people[0]!.present, true);
+
+  // Codex B7-4：否定句（含普通“没”）、亲属主语（含旁白命名亲属）、认识他人、他人呼语自述、短词/职业偷渡，及 learned:true 撞上原文否定或空字段首次写入，均须拦截
+  for (const [advFrames, badIdentity, explicitLearned] of [
+    [[{ speaker: npc.name, text: "“我从没当过灯塔值班员。”" }], "曾当过灯塔值班员。", false],
+    [[{ speaker: npc.name, text: "“我没当过灯塔值班员。”" }], "曾当过灯塔值班员。", false],
+    [[{ speaker: npc.name, text: "“我哥哥曾当过灯塔值班员。”" }], "曾当过灯塔值班员。", false],
+    [[{ speaker: "", text: `${npc.name}的哥哥曾当过灯塔值班员。` }], "曾当过灯塔值班员。", false],
+    [[{ speaker: npc.name, text: "“我认识一位灯塔值班员。”" }], "曾当过灯塔值班员。", false],
+    [[{ speaker: npc.name, text: "“我曾采访过灯塔值班员。”" }], "曾当过灯塔值班员。", false],
+    [[{ speaker: npc.name, text: "“我哥哥曾当过灯塔值班员。”" }], "曾当过灯塔值班员。", true],
+    [[{ speaker: npc.name, text: "“我认识一位灯塔值班员。”" }], "曾当过灯塔值班员。", true],
+    [[{ speaker: npc.name, text: "“我曾采访过灯塔值班员。”" }], "曾当过灯塔值班员。", true],
+    [[{ speaker: npc.name, text: "“我曾采访过医生。”" }], "曾当过医生。", true],
+    [[{ speaker: npc.name, text: "“我曾采访过医生。”" }], "曾做过医生。", true],
+    [[{ speaker: npc.name, text: "“我曾采访过医生。”" }], "曾担任过医生。", true],
+    [[{ speaker: npc.name, text: "“我曾采访过医生。”" }], "曾干过医生。", true],
+    [[{ speaker: npc.name, text: "“我曾采访过医生。”" }], "曾当过医生。", false],
+    [[{ speaker: "阿南", text: "“我曾当过灯塔值班员。”" }], "曾当过灯塔值班员。", false],
+    [[{ speaker: "阿南", text: `“${npc.name}，我曾当过灯塔值班员。”` }], "曾当过灯塔值班员。", false],
+    [[{ speaker: npc.name, text: "“灯塔值班员正在休息。”" }], "灯塔值班员，北方王室唯一秘密继承人。", false],
+    [[{ speaker: npc.name, text: "“我曾当过灯塔值班员。”" }], "灯塔值班员兼杀手。", false],
+    [[{ speaker: npc.name, text: "“我曾当过灯塔值班员。”" }], "灯塔主管，值班员兼杀手。", false],
+    [[{ speaker: npc.name, text: "“我曾当过灯塔值班员。”" }], "灯塔值班员，是王。", false],
+    [[{ speaker: npc.name, text: "“我从没当过灯塔值班员。”" }], "曾当过灯塔值班员。", true],
+    [[{ speaker: npc.name, text: "“我不是王。”" }], "曾经是王。", true],
+  ] as const) {
+    const attempt = evolve(base, record({
+      people: [{ name: npc.name, identity: badIdentity, present: true, ...(explicitLearned ? { learned: true } : {}) }],
+    }), [...advFrames], "我听着。", 2);
+    assert.equal(attempt.head.world.people.find(p => p.name === npc.name)!.identity, "港口修船工。", `${badIdentity} (learned=${explicitLearned})`);
+  }
+  // 原身份为空时，正文明确否定的身份也不得首次写入
+  const blankIdBase = structuredClone(base);
+  blankIdBase.head.world.people[0]!.identity = "";
+  const blankAttempt = evolve(blankIdBase, record({
+    people: [{ name: npc.name, identity: "曾当过灯塔值班员。", present: true }],
+  }), [{ speaker: npc.name, text: "“我没当过灯塔值班员。”" }], "我听着。", 2);
+  assert.equal(blankAttempt.head.world.people.find(p => p.name === npc.name)!.identity, "");
 });

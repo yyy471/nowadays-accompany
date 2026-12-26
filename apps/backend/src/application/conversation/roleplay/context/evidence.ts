@@ -180,7 +180,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
   if (policy.sceneReply && userMessages.length) {
     facts.push("用户明确叙述的当场动作和可见结果更新上一刻的状态，从结果接下去。分清现场、转述和假设。");
   }
-  if (!guidedScene) facts.push("可以有自己的主意。分清提出、接受和真正动手。");
+  if (!guidedScene) facts.push("分清提出、接受和真正动手。");
   if (input.previousUserAt || gap || input.recentReplies?.length || input.storyContinue) {
     if (!guidedScene) facts.push("打算也不等于完成。");
     if (gap && !input.interval) {
@@ -194,7 +194,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
   draft.add("requiredFooter", "dialogue.grounding", "本轮当事人、行动和进度的依据", facts.join(""));
   if (!guidedScene && defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
     draft.add("requiredFooter", "dialogue.beat", "无作者节拍时按本轮对话需要收束",
-      "按人物一贯的说法接住眼前的话。长短看当下情境和对方的要求，不必复盘事情始末。");
+      "按人物一贯的说法接住眼前的话，长短随当下情境自然收束。");
   }
   // 只有越过空白或重核约定时才单列。承接新身份本身不意味着有空白需要补问。
   if (policy.lightweight || policy.proseOnly || input.interval || !input.allowContinuityRecord || !userMessages.length || input.storyContinue ||

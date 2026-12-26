@@ -99,3 +99,33 @@ test("排雷回归：取消或修改相处约定会标记 relationship 待核对
   const signals = pendingSceneSignals(state, groups, "“行。”", ["取消合照的约定。"], false);
   assert.ok(signals.some(s => s.key === "relationship"));
 });
+
+test("阶段二 #9：外显神情 mood 独立分键，遮蔽旧情绪时不清空人物在场信息", () => {
+  const state = cafe();
+  state.present[0]!.mood = "神色紧绷";
+  const after = structuredClone(state);
+  after.present[0]!.mood = "神色缓和";
+  assert.deepEqual(changedSceneFields(state, after), ["mood:role"]);
+
+  const signals = pendingSceneSignals(state, groups, "*她皱起眉，神色凝重。*", [], false);
+  assert.ok(signals.some(s => s.key === "mood:role"));
+
+  const view = projectSceneForPrompt(state, [], [overlay(2, "mood:role")]);
+  assert.equal(view.state.present.length, 2);
+  assert.equal(view.state.present[0]!.name, "阿澄");
+  assert.equal(view.state.present[0]!.position, "窗边");
+  assert.equal(view.state.present[0]!.mood, "");
+  assert.equal(describeUncertainFields(view.uncertainKeys), "神情与情绪");
+
+  // Codex M9-4：微笑与提取侧共用载体词表，且用户动作“*我皱眉。*‘你呢？’”只标 mood:protagonist，询问“你为什么皱眉？”不误标 mood:protagonist
+  assert.ok(pendingSceneSignals(state, groups, "*她微笑。*", [], false).some(s => s.key === "mood:role"));
+  const userFrown = pendingSceneSignals(state, groups, "“嗯。”", ["*我皱眉。*“你呢？”"], false).map(s => s.key);
+  assert.ok(userFrown.includes("mood:protagonist"));
+  assert.ok(!userFrown.includes("mood:role"));
+  for (const askRole of ["你为什么皱眉？", "你为什么对我皱眉？"]) {
+    const askingRoleFrown = pendingSceneSignals(state, groups, "“没事。”", [askRole], false).map(s => s.key);
+    assert.ok(!askingRoleFrown.includes("mood:protagonist"), askRole);
+  }
+  assert.ok(pendingSceneSignals(state, groups, "“嗯。”", ["*我对你微笑。*"], false).some(s => s.key === "mood:protagonist"));
+  assert.ok(pendingSceneSignals(state, groups, "“嗯。”", ["*我对着你微笑。*"], false).some(s => s.key === "mood:protagonist"));
+});

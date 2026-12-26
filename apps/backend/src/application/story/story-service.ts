@@ -1,4 +1,4 @@
-import { revisedArticle } from "../../domain/story.js";
+import { character, changedCharacterFields, normalizeLockedFields, revisedArticle, type Character } from "../../domain/story.js";
 import { extractionKey, inspectBooks, openBooks, writingOwner, type BookFile } from "./writing-workshop.js";
 import type { ExtractionSettings, ReadingOptions } from "../../domain/writing-workshop.js";
 import type { WritingEdit } from "../../domain/writing-style.js";
@@ -278,8 +278,20 @@ export class StoryService {
         }
         case "person": {
           const old = world.people.find(p => p.name === edit.person.name);
-          const changed = !old || JSON.stringify({ ...old, locked: false }) !== JSON.stringify({ ...edit.person, locked: false });
-          replace(world.people, p => p.name, { ...edit.person, locked: changed || edit.person.locked });
+          const editedFields = changedCharacterFields(old, edit.person);
+          // 显式区分未传锁字段（继承旧全卡锁与旧字段锁）与显式开关/清空（locked: false / lockedFields: []）；
+          // 开启全卡锁时独立保留已有字段锁，避免之后关闭全卡锁时永久丢失原有字段保护。
+          const fullLocked = edit.person.locked !== undefined ? edit.person.locked : (old?.locked ?? false);
+          const baseLockedFields = edit.person.lockedFields !== undefined
+            ? edit.person.lockedFields
+            : (old?.lockedFields ?? []);
+          const lockedFields = normalizeLockedFields([...baseLockedFields, ...editedFields]);
+          const savedPerson: Character = character.parse({
+            ...edit.person,
+            locked: fullLocked,
+            ...(lockedFields ? { lockedFields } : { lockedFields: undefined }),
+          });
+          replace(world.people, p => p.name, savedPerson);
           if (old && (old.appearance !== edit.person.appearance || old.condition !== edit.person.condition)) {
             retire = true;
           }

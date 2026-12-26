@@ -245,3 +245,57 @@ test("连续三十轮对谈后第一轮继续仍驻留，第二轮恢复动态�
   assert.equal(rollback.world.direction, "返校");
   assert.equal(rollback.costs.requests, 32);
 });
+
+test("阶段二 #7：手改人物静态外貌仅触发字段级保护，后续回合现状与关系继续演进", async t => {
+  const model = new ScriptedChatModel([
+    stream(['【秦青】“风大了，先把灯挂好。”\n@@\n' + JSON.stringify({
+      beat: "秦青帮忙挂好防风灯",
+      present: ["秦青"],
+      people: [{
+        name: "秦青",
+        appearance: "试图覆盖的外貌",
+        condition: "站在窗边挂防风灯",
+        bond: "互助同伴",
+        evidence: "一起在风里挂好防风灯",
+        present: true,
+      }],
+    })]),
+  ]);
+  const { f, s, book } = make(model);
+  t.after(() => f.close());
+  const original = s.detail(book.id).world.people[0]!;
+  const edited = s.edit(book.id, 1, {
+    kind: "person",
+    person: { ...original, appearance: "齐耳短发，穿藏青毛衣。" },
+  });
+  const savedPerson = edited.world.people.find(p => p.name === original.name)!;
+  assert.equal(savedPerson.locked, false);
+  assert.deepEqual(savedPerson.lockedFields, ["appearance"]);
+
+  await s.turn(book.id, { ...next(2), kind: "speak", text: "我们先把灯挂起来。" }, () => {}, signal());
+  const after = s.detail(book.id).world.people.find(p => p.name === original.name)!;
+  assert.equal(after.appearance, "齐耳短发，穿藏青毛衣。");
+  assert.equal(after.condition, "站在窗边挂防风灯");
+  assert.equal(after.bond, "互助同伴");
+
+  // Codex B7-1：漏传 locked/lockedFields 编辑时继承旧字段锁，绝不静默解除旧全卡锁或丢失已有字段锁；显式传 lockedFields: [] 才清除
+  const { locked: _omitL, lockedFields: _omitF, ...bare } = after;
+  const secondEdit = s.edit(book.id, 3, { kind: "person", person: { ...bare, identity: "港口守灯人" } });
+  const afterSecond = secondEdit.world.people.find(p => p.name === original.name)!;
+  assert.deepEqual(afterSecond.lockedFields, ["appearance", "identity"]);
+
+  const cleared = s.edit(book.id, 4, { kind: "person", person: { ...afterSecond, locked: false, lockedFields: [] } });
+  assert.equal(cleared.world.people.find(p => p.name === original.name)!.lockedFields, undefined);
+
+  // 全卡锁定后，保留已有字段锁并在漏传时保持全卡锁定；随后解除全卡锁仍保留原有字段锁
+  const fullLocked = s.edit(book.id, 5, { kind: "person", person: { ...afterSecond, locked: true } });
+  const lockedRow = fullLocked.world.people.find(p => p.name === original.name)!;
+  assert.equal(lockedRow.locked, true);
+  assert.deepEqual(lockedRow.lockedFields, ["appearance", "identity"]);
+  const { locked: _omit2, lockedFields: _omitF2, ...bareLocked } = lockedRow;
+  const stillLocked = s.edit(book.id, 6, { kind: "person", person: { ...bareLocked, appearance: "灰毛衣" } });
+  assert.equal(stillLocked.world.people.find(p => p.name === original.name)!.locked, true);
+  const unlockedFull = s.edit(book.id, 7, { kind: "person", person: { ...bareLocked, appearance: "灰毛衣", locked: false } });
+  assert.equal(unlockedFull.world.people.find(p => p.name === original.name)!.locked, false);
+  assert.deepEqual(unlockedFull.world.people.find(p => p.name === original.name)!.lockedFields, ["appearance", "identity"]);
+});

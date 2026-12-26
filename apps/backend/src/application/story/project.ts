@@ -3,7 +3,7 @@ import { assemblePlan, blueprintPrompt, expansionPrompt, openingPrompt, parseBlu
   type Blueprint } from "../../domain/story-blueprint.js";
 import { alignDraft, enrichWorld, parseReview, reviewPrompt } from "../../domain/story-review.js";
 import { parsePlan, planPrompt, previewPlan } from "../../domain/story-writing.js";
-import { storyWorld, titlePage, type Character, type Article, type StoryProject, type ProjectProgress, type StoryModel, type WorldReview } from "../../domain/story.js";
+import { hasCharacterProtection, storyWorld, titlePage, type Character, type Article, type StoryProject, type ProjectProgress, type StoryModel, type WorldReview } from "../../domain/story.js";
 import { compose, type Workspace } from "./creative-partner.js";
 import { resolveStoryReasoningEffort, type StoryModels } from "./model-runner.js";
 
@@ -62,7 +62,7 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     throw error;
   });
   const lore = new Map(draft.plan?.world.lore.filter(a => a.locked).map(a => [a.title, a]));
-  const people = new Map(draft.plan?.world.people.filter(p => p.locked).map(p => [p.name, p]));
+  const people = new Map(draft.plan?.world.people.filter(p => hasCharacterProtection(p)).map(p => [p.name, p]));
   if (saved) {
     for (const item of saved.lore) if (!lore.has(item.title)) lore.set(item.title, item);
     for (const item of saved.people) if (!people.has(item.name)) people.set(item.name, item);

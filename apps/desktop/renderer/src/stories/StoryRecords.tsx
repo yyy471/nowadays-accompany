@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, ControlButton, Disclosure, Field, Icon, Input, SearchInput, Select, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
+import { hasCharacterProtection } from '../../../../backend/src/domain/story';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
 import { StoryImage } from './StoryImage';
@@ -104,7 +105,7 @@ export function People({ term, session, world, editable, quick, details, onOpenS
         <nav className="story-index" aria-label="人物名单">
           {roster.map(row => <ControlButton key={row.name} className="story-index-item" aria-current={row.name === name}
             onClick={() => switchPerson(row.name)}>
-            <strong>{row.name}</strong><small>{row.present ? '在场' : '离场'}{row.locked ? ' · 已保护' : ''}</small>
+            <strong>{row.name}</strong><small>{row.present ? '在场' : '离场'}{hasCharacterProtection(row) ? ' · 已保护' : ''}</small>
           </ControlButton>)}
         </nav>
       </div>

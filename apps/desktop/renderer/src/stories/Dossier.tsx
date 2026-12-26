@@ -1,8 +1,20 @@
 import { useState, type ReactNode } from 'react';
 import { Button, ControlButton, Field, Input, ListDetailLayout, SearchInput, Select, Switch, Textarea } from '../ui';
-import { revisedArticle } from '../../../../backend/src/domain/story';
+import {
+  changedCharacterFields, hasCharacterProtection, normalizeLockedFields, revisedArticle,
+  type CharacterLockedField,
+} from '../../../../backend/src/domain/story';
 import { ArticleSource } from './StorySources';
 import type { Article, Character, SourceDocument, StoryWorld } from './story-api';
+
+const personFieldLabels: Record<CharacterLockedField, string> = {
+  identity: '身份与来历',
+  appearance: '形象与衣着',
+  nature: '性格与动机',
+  condition: '现状',
+  bond: '关系',
+  evidence: '共同经历',
+};
 
 export const emptyPerson = (): Character => ({
   name: '', identity: '', appearance: '', nature: '', bond: '', evidence: '', condition: '', locked: false, present: true,
@@ -26,11 +38,14 @@ function FormActions({ cancel, busy, valid }: { cancel: () => void; busy: boolea
 
 export function PersonForm({ initial, save, cancel, existing, immutable }: Editor<Character>) {
   const [person, setPerson] = useState(initial);
+  const [clearedProtection, setClearedProtection] = useState(false);
   const [busy, wait] = useState(false);
   const [error, report] = useState('');
-  const changed = JSON.stringify({ ...initial, locked: false }) !== JSON.stringify({ ...person, locked: false });
+  const editedFields = changedCharacterFields(initial.name ? initial : undefined, person);
+  const baseLockedFields = clearedProtection ? [] : (person.lockedFields ?? []);
+  const effectiveLockedFields = normalizeLockedFields([...baseLockedFields, ...editedFields]);
   const duplicate = existing?.includes(person.name.trim());
-  function field(key: keyof Omit<Character, 'locked' | 'present'>, label: string, rows?: number) {
+  function field(key: keyof Omit<Character, 'locked' | 'lockedFields' | 'present'>, label: string, rows?: number) {
     const onChange = (value: string) => setPerson({ ...person, [key]: value });
     return <Field label={label} error={key === 'name' && duplicate ? '已有同名人物，请添加区分称呼。' : undefined}>
       {rows ? <Textarea rows={rows} value={person[key]} maxLength={3000} onChange={e => onChange(e.target.value)} />
@@ -42,7 +57,18 @@ export function PersonForm({ initial, save, cancel, existing, immutable }: Edito
     e.preventDefault();
     if (!person.name.trim() || duplicate || busy) return;
     wait(true);
-    try { await save({ ...person, name: person.name.trim(), locked: changed || person.locked }); }
+    try {
+      const next: Character = { ...person, name: person.name.trim(), locked: person.locked };
+      if (effectiveLockedFields?.length) {
+        next.lockedFields = effectiveLockedFields;
+      } else if (clearedProtection) {
+        // 显式传空数组通知服务端清空已有字段保护，与旧客户端漏传区分。
+        next.lockedFields = [];
+      } else {
+        delete next.lockedFields;
+      }
+      await save(next);
+    }
     catch (error) { report(error instanceof Error ? error.message : '保存人物失败。'); }
     finally { wait(false); }
   }}>
@@ -53,8 +79,14 @@ export function PersonForm({ initial, save, cancel, existing, immutable }: Edito
     {field('condition', '现状', 2)}
     {field('evidence', '共同经历', 2)}
     <Switch label="当前在场" checked={person.present} onCheckedChange={present => setPerson({ ...person, present })} />
-    <Switch label={changed ? '手改后自动保护档案' : '保护人物档案'} disabled={changed} checked={changed || person.locked}
+    <Switch label="锁定整张人物档案（停止现状与关系自动演进）" checked={person.locked}
       onCheckedChange={locked => setPerson({ ...person, locked })} />
+    {!person.locked && effectiveLockedFields?.length ? <div className="story-row">
+      <small>已保护字段：{effectiveLockedFields.map(key => personFieldLabels[key]).join('、')}（未保护字段仍随剧情演进）</small>
+      {!editedFields.length && baseLockedFields.length ? (
+        <Button size="sm" variant="ghost" onClick={() => setClearedProtection(true)}>清除字段保护</Button>
+      ) : null}
+    </div> : null}
     {error && <p role="alert">{error}</p>}
     <FormActions busy={busy} valid={!!person.name.trim() && !duplicate} cancel={cancel} />
   </form>;
@@ -108,7 +140,7 @@ export function PlanRecords({ world, save, sources, people, picture }: {
   const matches = (values: string[]) => values.join(' ').toLocaleLowerCase().includes(query);
   // 保留未筛选时的数组索引，避免修改同名的其他分类或第一条结果。
   const rows = people
-    ? world.people.map((p, i) => ({ i, title: p.name, text: p.identity || p.bond, locked: p.locked,
+    ? world.people.map((p, i) => ({ i, title: p.name, text: p.identity || p.bond, locked: hasCharacterProtection(p),
       show: matches([p.name, p.identity, p.bond, p.nature, p.appearance, p.condition, p.evidence]) }))
     : world.lore.map((a, i) => ({ i, title: a.title, text: a.text, locked: a.locked,
       show: (!group || group === (a.category || '其他')) && matches([a.title, a.text, a.category, ...(a.keywords ?? [])]) }));

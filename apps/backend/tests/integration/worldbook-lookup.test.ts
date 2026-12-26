@@ -375,3 +375,44 @@ test("Gate 6 (P1-04)：首轮自动命中多条且中间触发 history_lookup �
     await fixture.close();
   }
 });
+
+test("阶段二 #5：回指短追问低优先级借扫上一轮同渠道原话命中常规世界书，不越过激活策略与新场次", async () => {
+  const fixture = createFixture([
+    answer("灰塔车站最近只发夜班车。"),
+    answer("夜班车票在二号窗买。"),
+    answer("换到明天再说。"),
+    answer("另外那个话题我不清楚。"),
+  ]);
+  try {
+    const { app, roleId } = fixture;
+    app.services.roles.putWorldbooks(roleId, 0, [book([
+      entry("gray-tower", ["灰塔车站"], "灰塔车站只在傍晚后开放二号检票口。"),
+      entry("ticket-booth", ["票"], "夜班车票需出示青铜牌换领。"),
+      entry("delayed-secret", ["灰塔车站"], "带延迟策略的条目不可被历史回指绕过。", {
+        activation: { delayTurns: 2 },
+      }),
+    ])]);
+    send(fixture, "灰塔车站现在开吗？");
+    await app.conversation.waitForIdle(roleId);
+    send(fixture, "那票呢？");
+    await app.conversation.waitForIdle(roleId);
+    send(fixture, "第二天，那票呢？");
+    await app.conversation.waitForIdle(roleId);
+    send(fixture, "今晚吃什么？");
+    await app.conversation.waitForIdle(roleId);
+    const requests = (fixture.model as import("../fixtures/conversation-fixture.js").ScriptedChatModel).requests;
+    // 第 2 轮“那票呢？”同时命中当前原话“票”（优先）与回指上一轮的“灰塔车站”，且不绕过 delayTurns 条目。
+    const followUpTurn = requests[1]?.turnContext ?? "";
+    assert.match(followUpTurn, /夜班车票需出示青铜牌换领/);
+    assert.match(followUpTurn, /灰塔车站只在傍晚后开放二号检票口/);
+    assert.doesNotMatch(followUpTurn, /带延迟策略的条目不可被历史回指绕过/);
+    // 第 3 轮明确换场（“第二天，那票呢？”）不借用旧一天的“灰塔车站”。
+    const laterSceneTurn = requests[2]?.turnContext ?? "";
+    assert.match(laterSceneTurn, /夜班车票需出示青铜牌换领/);
+    assert.doesNotMatch(laterSceneTurn, /灰塔车站只在傍晚后开放二号检票口/);
+    // 第 4 轮新话题不触发回指。
+    assert.doesNotMatch(requests[3]?.turnContext ?? "", /灰塔车站|青铜牌/);
+  } finally {
+    await fixture.close();
+  }
+});

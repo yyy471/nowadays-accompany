@@ -1,6 +1,7 @@
 import { qualifiesObservation, requiresIndependentEvidence } from "../../../../domain/dialogue-fact-classifier.js";
 import { QUOTE_PAIRS } from "../../../../domain/dialogue-markup.js";
 import { segmentMessage } from "../../../../domain/message-segments.js";
+import { OBSERVABLE_MOOD_CARRIER } from "../../../../domain/scene-field-overlay.js";
 import { sceneMovingActor, type SceneMovingActor } from "../../../../domain/scene-ledger.js";
 import { correctionSignal } from "../../recall-history-retrieval.js";
 import { introducesExample, isLaterScene, mentionsInterval, startsWithSceneDate } from "../time-scope.js";
@@ -210,7 +211,8 @@ function followingEvents({ sources, parts }: Evidence, source: string, offset: n
       for (const sentence of tail) {
         for (const clause of beforeQuestion(sentence).split(/[，,；;]/u)) {
           if (indirectObservation(clause)) break;
-          if (clause && !negative.test(clause)) events.push(clause);
+          // 剥离句首连接词（如“不久后”“不过”）再判否定，避免把含“不”字的时间/转折连接词误当作否定句过滤。
+          if (clause && !negative.test(stripLeadingConnectors(clause))) events.push(clause);
         }
       }
     }
@@ -265,9 +267,13 @@ const garmentNoun = /衣|衫|裙|裤|袍|袄|褂|袖|领|帽|鞋|靴|袜|围巾|
 const appearanceFeature = /头发|长发|短发|黑发|白发|金发|红发|银发|卷发|直发|马尾|刘海|发丝|发梢|发尾|鬓发|眼眸|眼睛|眼神|眉眼|眉毛|面容|脸庞|脸颊|脸色|面色|唇色|嘴唇|肤色|皮肤|泪痣|伤疤|疤痕|胡须|胡茬|耳垂|鼻梁|身材|身形|个子|高挑|瘦削|清瘦|模样|长相|面貌|容貌|轮廓|气色|苍白|黝黑|消瘦|精瘦|圆脸|瓜子脸|丹凤眼|桃花眼|雀斑|皱纹/u;
 const fixedEnvNoun = /墙|窗|门|桌|椅|柜|床|架|灯|台|梁|柱|地|屋|房|厅|院|园|廊|桥|路|树|花|草|河|湖|海|山|碑|牌|招牌|陈设|布置|布局|装修|木|石|砖|铁|玻璃|纸|毯|钟|堤|棚|栏杆|亭|梯|镜|画|图|帘|屏风/u;
 const personalAction = /(?:捡起|拾起|拿起|放下|递给|递来|掏出|伸手|点头|摇头|转身|抬头|低头|眨眼|皱眉|微笑|叹气|走近|离开|拿起|拿过|抓起|举起|推开|合上)/u;
+const observableMoodAdj = /(?:缓和|柔和|舒展|紧绷|僵硬|凝重|阴沉|平静|冷淡|严肃|发白|发红|泛红|涨红|微沉|一沉|一滞|一愣|发亮|黯淡|微松|放松|松弛|不悦|泛冷|转暖|略显紧张|有些紧张|微变)/u;
+const privateMentalMood = /(?:暗恋|心动|倾心|动心|爱慕|思念|想念|怀念|嫉妒|羡慕|愧疚|心虚|后悔|憎恨|怨恨|厌恶|憎恶|恐惧|害怕|盘算|谋划|算计|报复|掩盖|隐藏|藏起|压抑|得意|窃喜|暗喜|感到|觉得|心头|心中|心下|内心|心里|心底|心想|心情|暗自|潜台词|好感|喜欢|爱上)/u;
+const moodObserverVerb = /(?:看到|看见|见到|见|发现|望着|看着|盯着|注意到|察觉到|瞥见|听见|听到|瞧见|瞄见|眼见)/u;
+const moodObserverWithTarget = new RegExp(moodObserverVerb.source + "[^，,；;。！？!?\\n]{1,12}$", "u");
 
 const nonRoleSubjectNoun = /(?:路人|陌生人|访客|男子|女子|男人|女人|男孩|女孩|老人|小孩|孩子|店员|服务员|老板|客人|同伴|朋友|同事|手下|亲戚|家人|有人|别人|旁人|众人|大家|对方|你|您|用户)/u;
-const leadingConnectors = /^(?:随后|随即|然后|接着|片刻后|不久后|一会儿后|紧接着|此时|这时|于是|便|就|又|也|却|但|不过|只见|顺手|刚刚|刚|已经|重新|直接|慢慢|轻轻|快步|转身|进屋|起身|先|再|才)[，,\s]*/u;
+const leadingConnectors = /^(?:随后|随即|然后|接着|片刻后|不久后|一会儿后|紧接着|此时|这时|于是|便|就|又|也|却|但|不过|只见|顺手|刚刚|刚|已经|重新|直接|慢慢|轻轻|快步|转身|进屋|起身|先|再|才|立刻|马上|顿时|很快|突然|忽然|渐渐|逐步|转眼)[，,\s]*/u;
 const putOnAttireVerb = /(?:换上|换回|穿回|重新穿上|穿上|披上|套上|系上|穿着|身着)/u;
 const laterAttireRemoved = /(?:脱下|脱掉|脱了|褪下|解下|换下|扯下)/gu;
 const attireValueForbidden = /[，,；;。！？!?]|只剩|没穿|脱下|脱掉|脱了|褪下|解下|换下|扯下|走向|走进|走出|前往|离开|推门|起身|坐下|站起|拿起|放下|递给|回头|转身|跑向|赶往|去往/u;
@@ -337,7 +343,7 @@ function isConfirmedRoleAttireActor(
 }
 
 function observedValue({ field, quote, value, source, name }: SceneChange, input: SceneExtractionInput,
-  sentence: string, previous: string, tail: string) {
+  sentence: string, previous: string, tail: string, sameSentenceAfter = "") {
   const before = quote.slice(0, quote.indexOf(value));
   if (field === "location" || field === "subLocation") {
     return arrival.test(before) && !/^(?:旁的|附近的|门外的|方向|的照片)/u.test(tail) &&
@@ -430,6 +436,58 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
       : appearanceFeature.test(value) || appearanceFeature.test(before.slice(-8) + value);
   }
   // release 已按原持有者、精确物名和整段末态单独核实。
+  if (field === "mood") {
+    const cleanClause = stripLeadingConnectors(sentence);
+    const valIndex = sentence.indexOf(value);
+    // 整条宿主分句（涵盖 hostBefore 与 value 本身）凡含观察动词，一律禁止把被观察对象的神情归属观察者（防截短引文或将整句观察并入 value）。
+    const hostBefore = stripLeadingConnectors(valIndex >= 0 ? sentence.slice(0, valIndex) : before);
+    if (moodObserverVerb.test(sentence) || moodObserverWithTarget.test(hostBefore)) return false;
+    const otherNames = [
+      ...(source === "R1" ? [] : [input.roleName]),
+      ...input.scene.present.filter(p => p.kind !== (source === "R1" ? "role" : "protagonist")).map(p => p.name),
+      ...input.scene.characterProfiles.map(p => p.name),
+    ].filter(name => name && (source !== "R1" || name !== input.roleName));
+    if (otherNames.some(name => cleanClause.startsWith(name) || hostBefore.startsWith(name) || value.includes(name)) ||
+        new RegExp("^" + nonRoleSubjectNoun.source, "u").test(cleanClause)) {
+      return false;
+    }
+    // R1 中若 value 前的裸主语或 value 自身开头是未登记的第三方人名（如“阿南皱起眉头”），同样拒绝归属角色本人。
+    if (source === "R1") {
+      const bareLead = hostBefore.replace(/(?:微微|轻轻|慢慢|缓缓|突然|忽然|立刻|马上|顿时|不禁|不由得?|略显|有些|显得|一时|正|在|也|又|仍|还)+$/gu, "").trim();
+      if (bareLead && !/^(?:我|她|他|本人|自己)/u.test(bareLead) && !bareLead.startsWith(input.roleName) && /^[\p{Script=Han}]{2,4}$/u.test(bareLead)) {
+        return false;
+      }
+      const valBeforeCarrier = value.split(OBSERVABLE_MOOD_CARRIER)[0]?.trim() ?? "";
+      if (valBeforeCarrier && !/^(?:我|她|他|本人|自己|微微|轻轻|慢慢|略显|有些|一时|仍|还|也|又)/u.test(valBeforeCarrier) &&
+          !valBeforeCarrier.startsWith(input.roleName) && /^[\p{Script=Han}]{2,4}$/u.test(valBeforeCarrier)) {
+        return false;
+      }
+    }
+    if (!isActor(input, source, cleanClause, previous)) return false;
+    if (handCarryVerb.test(before) || arrival.test(before)) return false;
+    // 禁止跨分句夹带与心理/谋划/掩盖谓语（如“微笑着盘算如何报复”“神情掩盖了恐惧”）；必须落在同一外显分句且有明确可见载体。
+    if (value.length > 16 || /[，,；;。！？!?\n]/u.test(value) || privateMentalMood.test(value) || privateMentalMood.test(sentence)) return false;
+    const hasCarrier = OBSERVABLE_MOOD_CARRIER.test(value) ||
+      (OBSERVABLE_MOOD_CARRIER.test(before.slice(-6)) && observableMoodAdj.test(value) && value.length <= 12);
+    if (!hasCarrier) return false;
+    // 同源后文若在后续新句或明确转折/时间推进分句中出现同一主体新的外显神情，拒绝落盘过时的早期神情。
+    if (tail) {
+      const tailClauses = tail.split("\n");
+      const sameSentencePrefixCount = sameSentenceAfter
+        ? sameSentenceAfter.split(/[，,；;]/u).filter(s => s.trim()).length
+        : 0;
+      const transitionCue = /(?:^但|听完|之后|转而|却|但是|不过|才)/u;
+      for (const [idx, laterClause] of tailClauses.entries()) {
+        const trimmed = laterClause.trim();
+        if (!trimmed || privateMentalMood.test(trimmed)) continue;
+        const isLaterSentence = idx >= sameSentencePrefixCount;
+        if (!isLaterSentence && !leadingConnectors.test(trimmed) && !transitionCue.test(trimmed)) continue;
+        const cleanLater = stripLeadingConnectors(trimmed);
+        if (OBSERVABLE_MOOD_CARRIER.test(cleanLater) && isActor(input, source, cleanLater, "")) return false;
+      }
+    }
+    return true;
+  }
   if (field === "position" || field === "action") {
     if (!isActor(input, source, sentence, previous)) return false;
     if (field === "position") return !/把|将|放下|搁下|手指|指尖/u.test(sentence) &&
@@ -493,8 +551,8 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   if (negative.test(rest) && (source !== "R1" || /其实|并非|根本|实际上/u.test(rest))) return false;
   const proof = text.slice(Math.max(start, at - before.length), Math.min(end, until + after.length));
   const tail = field === "holding" || field === "location" || field === "subLocation" ||
-      field === "attire" || field === "npcArrive" || field === "npcLeave"
-    ? followingEvents(evidence, source, until, field === "holding" || field === "attire") : "";
+      field === "attire" || field === "npcArrive" || field === "npcLeave" || field === "mood"
+    ? followingEvents(evidence, source, until, field === "holding" || field === "attire" || field === "mood") : "";
   if (field === "holding") return heldBySource({
     roleName: source === "R1" ? input.roleName : undefined, value, quote: proof, sentence: clause,
     previous, earlier: text.slice(0, at - left.length), tail,
@@ -502,7 +560,7 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   });
   // “站在窗边看向门外”只有窗边是站位。检查指向时读到候选末尾，不能借后面的动作，也不能被它抹掉。
   const context = field === "position" || field === "spatialRelations" ? (before + value).trim() : clause;
-  return observedValue({ ...change, quote: proof }, input, context, previous, tail);
+  return observedValue({ ...change, quote: proof }, input, context, previous, tail, right.slice(after.length));
 }
 
 const laterActionEnding = /(?:松手|松开了?|放手|放开了?|抽出了?手|抽回了?手|收回了?手|收手|移开了?手|收起了?(?:雨?伞|书|东西|手)?|合上了?(?:雨?伞|书)|放下了?(?:雨?伞|东西|杯子)?|停了下来|停下|转身离开)/gu;

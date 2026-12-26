@@ -30,9 +30,15 @@ function committed(message: ConversationMessageView): boolean {
 }
 
 const boundaryCue = /(?:改主意|取消|作废|撤回|不算数|改[成为在去到]|以[^，。！？\n]{1,32}为准|说错了|别再|先别|请别|不必|不用|不要|别来|别去|不想|不同意|不愿意|别替我|别碰|别动|别按|别摸|别抱|放开我|松手|到此为止)/u;
+const directRefusalCue = /(?:我拒绝|拒绝[你这那]|(?:^|[，,。！!？?\s“「『"])停(?:一下|一停|下|手|住)?(?=[！!，,。；;\s”」』"]|$)|住手|走开|滚开|离我远点|别(?:亲|吻|搂|抱|靠近|过来|碰|摸|动|按|抓|拉|扯|脱|逼|缠)|不要(?:碰|亲|吻|搂|靠近|过来|摸|抱)|(?:不准|不许)(?:碰|亲|吻|搂|抱|靠近|过来|动|这样)|放开|放手|够了|别这样)/u;
+
+function hasBoundarySignal(text: string): boolean {
+  const s = text.trim();
+  return boundaryCue.test(s) || directRefusalCue.test(s);
+}
 
 export function possibleRevision(text: string): boolean {
-  return boundaryCue.test(text) || changedMind.test(text);
+  return hasBoundarySignal(text) || changedMind.test(text);
 }
 
 export function asksAboutOutcome(line: string): boolean {
@@ -219,7 +225,7 @@ export function agreementHint(recent: readonly ConversationMessageView[], pendin
 
 /** 只提醒检查最后的约定，不重放原文，也不以关键词判定是否发生或撤销。 */
 export function hasRecentBoundary(recent: readonly ConversationMessageView[]): boolean {
-  return recent.filter(m => m.sender === "user").slice(-3).some(m => boundaryCue.test(m.content));
+  return recent.filter(m => m.sender === "user").slice(-3).some(m => hasBoundarySignal(m.content));
 }
 
 /** 当前话轮只给演员语境线索。拒绝的是哪件事、对谁说、是否改口，由模型按原话判断。 */
@@ -235,7 +241,7 @@ export function interactionHint(lines: readonly string[], allowShortReply: boole
     /(?:到底|究竟|说过|告诉过|记不记得|还记得|有没有|是否已经|已经.{0,12}了|(?:是|归|由)谁|谁(?:的|做|说|写|给|拿|去|来|先))/u.test(line))) {
     hints.push("若在追问过去，先按原话分清当事人和先后。只说自己能确认的那一部分。约好做的事、对外的说法，都不能证明后来真的做了。缺的那一段，用自己的口气问回去或保留猜测。");
   }
-  if (lines.some(line => boundaryCue.test(line))) {
+  if (lines.some(line => hasBoundarySignal(line))) {
     hints.push("分清当事人的话和引述。若有人刚拒绝或叫停，尊重他最后明确的意思，相关动作停在这里，另选合乎性格的做法。别把安静当同意。");
   }
   if (checkFacts && lines.some(line => /只(?:能|可|许|准|同意|愿意|允许|负责|答应|管)|仅限|仅允许|限于/u.test(line)) &&
@@ -308,6 +314,80 @@ function referringBack(line: string): boolean {
   const original = text.replace(/之前|当时|那时|最后|后来|上次|刚才|到底|究竟|来着|所以|现在|我们|你们|他们|咱们/gu, "");
   const subjects = original.replace(/怎么|如何|回事|东西|一步|情况|结果|进展|处理|解决|决定|安排|[你我他她它谁这那个件事哪儿里]/gu, "");
   return !subjects.replace(/[到说拿给管想办走做选定归是有在还样过着好了的啊呀吧吗嘛呢，,。？！?!…\s]/gu, "");
+}
+
+// 阶段二 #5：承接短回指追问（如“那票呢？”“那边周末开不开？”“后来呢？”），
+// 仅作为低优先级 historical 来源补扫紧邻上一轮同渠道连续已提交消息，自动绕过带激活策略的世界书条目。
+const worldbookDemonstrativeLead =
+  /^(?:那边|那里|那儿|这边|这里|那家|那个|那件|那种|那班|那趟|那条|那处|那间|那座|那张|那本|那封|那位|它|他|她|刚才|刚刚|前面|上面)/u;
+// 要求明确的疑问或省略追问结构，排除带句号的普通陈述句（如“她还在睡觉呢。”“她知道怎么回家。”）。
+const worldbookInquiryCue =
+  /(?:[？?]$|(?:呢|吗|嘛|么)[？?！!]*$|(?:怎么|如何|几点|多久|多少|在哪|哪儿|哪里|开不开|关没关|行不行|能不能|有没有)[^。]*[？?]?$)/u;
+const worldbookDeclarativeStatement = /。$|(?:还在|正在|一直在|已经|知道|懂得|明白|觉得|认为)/u;
+const worldbookBareNaEllipsis =
+  /^那(?!今[天晚早]|明[天晚早]|昨[天晚早]|晚[上饭]|早[上饭]|中[午饭]|吃什么|算了|好吧|行吧|没事|没关系)[\p{Script=Han}\p{L}\p{N}]{1,8}(?:呢|吗|嘛|怎么(?:样|办|买|去|走)?|几点|多少钱?)[？?！!。]*$/u;
+const worldbookTopicDrop = /(?:换个话题|不说(?:这个|那个|它|了)|不聊(?:这个|那个|它|了)|先不说)/u;
+
+function stripMatchedQuotes(text: string): string {
+  const s = text.trim();
+  const pairs: readonly [string, string][] = [["“", "”"], ["「", "」"], ["『", "』"], ['"', '"']];
+  for (const [open, close] of pairs) {
+    if (s.startsWith(open) && s.endsWith(close) && s.length > 2) return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+export function isWorldbookFollowUp(pending: readonly Pick<ClaimedMessage, "content">[]): boolean {
+  if (pending.length !== 1 || startsLaterScene(pending)) return false;
+  const text = stripMatchedQuotes(pending[0]?.content ?? "");
+  if (!text || text.length > 48 || worldbookTopicDrop.test(text)) return false;
+  // 带句号的陈述句（如“她还在呢。”“那边还在下雨呢。”）不触发历史回扫；显式问号或疑问助词“吗/嘛”结尾（即使省略问号）允许回扫。
+  if (worldbookDeclarativeStatement.test(text) && !/[？?吗嘛]$/u.test(text)) return false;
+  if (referringBack(text)) return true;
+  if (worldbookBareNaEllipsis.test(text)) return true;
+  return worldbookDemonstrativeLead.test(text) && worldbookInquiryCue.test(text);
+}
+
+function isDeliveredHistoryMessage(message: ConversationMessageView): boolean {
+  return (message.sender === "user" && message.status === "received") ||
+    (message.sender === "assistant" && message.status === "completed");
+}
+
+export function worldbookFollowUpSources(
+  pending: readonly ClaimedMessage[],
+  recent: readonly ConversationMessageView[],
+  channel: "scene" | "phone",
+): { text: string; priority: number; historical: true }[] {
+  if (!isWorldbookFollowUp(pending)) return [];
+  const pendingIds = new Set(pending.map(message => message.messageId));
+  const pendingSeq = pending[0]?.sequence;
+  // 按原始历史尾部逆序检查连续性：仅接受已收达的用户消息(received)与已完成回复(completed)，遇渠道切换或序号断口立即停止。
+  const history = recent.filter(message => !pendingIds.has(message.messageId));
+  if (history.length === 0) return [];
+  const selected: ConversationMessageView[] = [];
+  let expectedSeq = pendingSeq !== undefined ? pendingSeq - 1 : history.at(-1)!.sequence;
+  for (let i = history.length - 1; i >= 0 && selected.length < 2; i--) {
+    const message = history[i]!;
+    if (!isDeliveredHistoryMessage(message)) break;
+    if ((message.channel ?? "scene") !== channel) break;
+    if (message.sequence !== expectedSeq) break;
+    // 只取紧邻的上一轮（最多一条角色回复 + 其紧前一条用户原话），不跨轮拼入更早对话。
+    if (selected.length === 1 && selected[0]!.sender === "user") break;
+    if (selected.length === 1 && selected[0]!.sender === "assistant" && message.sender !== "user") break;
+    selected.unshift(message);
+    expectedSeq = message.sequence - 1;
+  }
+  const sources: { text: string; priority: number; historical: true }[] = [];
+  for (const message of selected) {
+    const text = clean(message.content, 240);
+    if (!text) continue;
+    sources.push({
+      text,
+      priority: message.sender === "user" ? 15 : 5,
+      historical: true,
+    });
+  }
+  return sources;
 }
 
 /** 近期几次回答都提到同一件事，又换了话题时弱化惯性。只发节奏提示，避免重复注入旧事本身。 */

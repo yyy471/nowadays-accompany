@@ -3,7 +3,11 @@ import { AppError } from "./errors.js";
 import type { ModelSystemBlock } from "./model.js";
 import { writingGuide } from "./writing-style.js";
 import { statedSceneTime } from "./player-input.js";
-import { character, revisedArticle, storyWorld, type Article, type StoryBudget, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader } from "./story.js";
+import {
+  character, characterLockedFields, hasCharacterProtection, isCharacterFieldLocked,
+  revisedArticle, storyWorld,
+  type Article, type StoryBudget, type StoryFrame, type StoryTurn, type StoryWorld, type TurnHeader,
+} from "./story.js";
 export type { StoryBudget } from "./story.js";
 import { currentVolume, type Manuscript, type StoryTrack } from "./story-state.js";
 import { enrichWorld } from "./story-review.js";
@@ -24,7 +28,38 @@ export function restoreBefore(current: Manuscript, previous: Manuscript): Manusc
   }
   const { head } = current;
   for (const item of head.world.lore.filter(v => v.locked)) replace(world.lore, v => v.title, item);
-  for (const person of head.world.people.filter(v => v.locked)) replace(world.people, p => p.name, person);
+  // 撤回时：剧情字段回退到前像，但保护状态（全卡锁/字段级锁/已解除）始终以用户当前最新选择为准；
+  // 若某人物是本轮新登场且仅做字段级保护，只保留姓名与受保护字段，不把已撤回的本轮动态关系带回前像。
+  const currentPeople = new Map(head.world.people.map(p => [p.name, p]));
+  world.people = world.people.map(prev => {
+    const curr = currentPeople.get(prev.name);
+    if (!curr) return prev;
+    // 撤回恢复前像的在场状态（present），避免把撤回轮里的离场/到场变化残留下来。
+    if (curr.locked) return { ...curr, present: prev.present };
+    if (curr.lockedFields?.length) {
+      const merged = { ...prev, locked: false, lockedFields: [...curr.lockedFields] };
+      for (const field of curr.lockedFields) merged[field] = curr[field];
+      return merged;
+    }
+    const unlocked = { ...prev, locked: false };
+    delete unlocked.lockedFields;
+    return unlocked;
+  });
+  for (const curr of head.world.people) {
+    if (world.people.some(p => p.name === curr.name)) continue;
+    if (curr.locked) {
+      world.people.push({ ...curr, present: false });
+    } else if (curr.lockedFields?.length) {
+      const preserved = character.parse({
+        name: curr.name,
+        present: false,
+        locked: false,
+        lockedFields: [...curr.lockedFields],
+      });
+      for (const field of curr.lockedFields) preserved[field] = curr[field];
+      world.people.push(preserved);
+    }
+  }
   for (const change of current.continuity.corrections ?? []) {
     world.facts = world.facts.filter(f => f.subject !== change.subject);
     if (change.detail) world.facts.push(change);
@@ -164,8 +199,8 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
   const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
   const query = [action, permanent.direction, permanent.focus, permanent.place, permanent.party, raw].join("\n");
   const cast = limits.onlyPresentOrLockedCast
-    ? people.filter(p => p.locked || p.present)
-    : people.filter(p => p.locked || p.present || query.includes(p.name));
+    ? people.filter(p => hasCharacterProtection(p) || p.present)
+    : people.filter(p => hasCharacterProtection(p) || p.present || query.includes(p.name));
   const elsewhere = people.filter(p => !cast.includes(p));
   const articles = activeLore(lore, query + "\n" + cast.map(p => p.name).join("、"), limits.loreBudget, action);
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
@@ -471,6 +506,161 @@ function extendRecord(before: string, extra: string | undefined, max: number): s
 }
 
 const commitments = /结婚|订婚|终身伴侣|生死誓约|恋人|夫妻|挚爱|海誓山盟/u;
+// 仅放行纯虚词/时间副词；职业动词（当过/做过/擅长/出身等）与全部实体/身份词均须在归属本人的肯定原文句中字面出现。
+const profileLinkerToken = /^(?:目前|现在|原来|其实|一直|总是|非常|有些|有点|似乎|好像|已经|曾经|曾|曾在|以前|擅长|善于|自己|他人|别人|对方|大家|人们|主角|人物|性格|身份|来历|动机|表现|显得|变得|开始|继续|保持|仍然|还是|就是|都是|也是|而且|并且|但是|不过|因为|所以|如果|虽然|然而|这个|那个|这些|那些|一个|一种|在|是|的|了|着|过|和|与|及|并|也|还|都|很|挺|较|最|更|常|多|为|于|从|把|将|给|对|向|被)$/u;
+const profileNegationOrUncertain = /(?:[？?]|从未|从没|并非|并没|并未|不是|没有|(?<![沉淹出])没|未曾|绝非|不曾|否认|假的|胡说|如果|假如|要是|听说|据说|或许|可能|大概|好像|似乎|仿佛|猜|以为|怀疑|并非如此)/u;
+const relativeKin = "(?:爸|妈|父亲|母亲|父|母|哥哥|姐姐|弟弟|妹妹|哥|姐|弟|妹|兄|爷|奶|叔|伯|姨|舅|姑|师父|师傅|老师|朋友|同伴|同事|上司|老板|邻居|丈夫|妻子|老婆|老公|儿子|女儿|孩子|家人|亲戚|手下|徒弟)";
+const relativeSubject = new RegExp(`(?:我|本人|自己)的?${relativeKin}`, "u");
+const otherRelationVerb = /(?:认识|见过|采访过?|采访|听说过|遇到过|遇见|找到|帮过|救过|找过|问过|联系过|有个|有一位|有一名|认识一位|认识一名|认识个)/u;
+const selfPredicationVerb = /(?:是个?|就是|当过|做过|干过|担任过|任职|修过|擅长|善于|习惯|最顺手|出生|出身)/u;
+
+function profileContentWords(text: string): string[] {
+  const words: string[] = [];
+  const seg = new Intl.Segmenter("zh", { granularity: "word" });
+  for (const part of seg.segment(text.normalize("NFKC").toLowerCase())) {
+    if (!part.isWordLike) continue;
+    const token = part.segment.trim();
+    if (!token || profileLinkerToken.test(token)) continue;
+    if (!words.includes(token)) words.push(token);
+  }
+  return words;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/**
+ * 仅从本轮分镜中提取“明确以目标人物为主语进行自我/本人陈述”的原文句。
+ * 结构性排除：亲属主语（“我哥哥…”“秦青的哥哥…”）、涉及他人的关系宾语（“我认识一位灯塔值班员”）、他人呼语自述（“阿南：秦青，我曾当过…”）。
+ */
+function attributedLines(
+  personName: string,
+  otherNames: readonly string[],
+  frames: readonly StoryFrame[],
+): { positive: string[]; negated: string[]; misattributed: string[] } {
+  const positive: string[] = [];
+  const negated: string[] = [];
+  const misattributed: string[] = [];
+  const escapedName = escapeRegExp(personName);
+  const vocativeSelf = new RegExp(escapedName + "[，,：:！!\\s]+(?:我|你|您|咱们|我们)", "u");
+  const namedRelative = new RegExp(escapedName + "的?" + relativeKin, "u");
+  for (const frame of frames) {
+    const speaker = frame.speaker?.trim() ?? "";
+    const isSelfSpeaker = speaker === personName;
+    for (const raw of frame.text.split(/(?<=[。！？!\n])/u)) {
+      const line = raw.trim();
+      if (!line) continue;
+      const norm = line.normalize("NFKC").toLowerCase();
+      let belongs = false;
+      if (isSelfSpeaker) {
+        if (relativeSubject.test(line) || namedRelative.test(line) || otherNames.some(other => other && line.includes(other))) {
+          misattributed.push(norm);
+          continue;
+        }
+        if (/(?:^|[，,；;“「『\s])(?:我|本人|自己)/u.test(line) || line.includes(personName)) {
+          belongs = true;
+        }
+      } else if (line.includes(personName)) {
+        const otherSelfTalk = Boolean(speaker && speaker !== "旁白" && (vocativeSelf.test(line) || /(?:^|[，,；;“「『\s])我/u.test(line)));
+        if (otherSelfTalk || relativeSubject.test(line) || namedRelative.test(line)) {
+          misattributed.push(norm);
+          continue;
+        }
+        belongs = true;
+      } else if (speaker && speaker !== "旁白" && speaker !== "我" && speaker !== "主角") {
+        misattributed.push(norm);
+        continue;
+      }
+      if (!belongs) continue;
+      if (profileNegationOrUncertain.test(line)) {
+        negated.push(norm);
+      } else if (otherRelationVerb.test(line)) {
+        misattributed.push(norm);
+      } else if (selfPredicationVerb.test(line)) {
+        positive.push(norm);
+      }
+    }
+  }
+  return { positive, negated, misattributed };
+}
+
+function contradictsNegatedLines(
+  sentence: string,
+  negated: readonly string[],
+  positive: readonly string[],
+  misattributed: readonly string[] = [],
+): boolean {
+  const blockers = [...negated, ...misattributed];
+  if (!blockers.length) return false;
+  // 剥离泛化履历动词（含分词后的“当/做/干/担任/任职/从事/充当/身为/作为”等）计算实体词阈值，
+  // 防止“我曾采访过医生。”在 learned:true 或空字段下被改写成“曾做过/担任过医生。”。
+  const words = profileContentWords(sentence);
+  const entityWords = words.filter(w => !/^(?:当|做|干|担任|任职|从事|充当|身为|作为|当过|做过|干过|担任过|出身|擅长|善于)$/u.test(w));
+  const checkWords = entityWords.length ? entityWords : words;
+  if (!checkWords.length) return false;
+  const matchedPositive = positive.some(src => words.every(w => src.includes(w)));
+  if (matchedPositive) return false;
+  return blockers.some(line => {
+    const hits = checkWords.filter(w => line.includes(w)).length;
+    return hits >= Math.min(2, checkWords.length);
+  });
+}
+
+/**
+ * 阶段二 #7：模型漏标 learned=true 时采用严格正文归属兜底：
+ * 仅允许把“同一人物本轮肯定事实句直接支撑、且整句零未证实新增实词”的新增句子追加到 identity/nature。
+ */
+function groundedProfileAddition(
+  personName: string,
+  otherNames: readonly string[],
+  before: string,
+  next: string,
+  frames: readonly StoryFrame[],
+  turnSource: () => string,
+): string {
+  const { positive: positiveSources, negated: negatedSources, misattributed } = attributedLines(personName, otherNames, frames);
+  if (!positiveSources.length) return "";
+  const normalizedBefore = before.normalize("NFKC").toLowerCase();
+  const boundary = /(?<=[。？！\n])/u;
+  const known = new Set(before.split(boundary).map(s => s.trim()).filter(Boolean));
+  const accepted: string[] = [];
+  for (const raw of next.split(boundary)) {
+    const sentence = raw.trim();
+    if (sentence.length < 4 || known.has(sentence) || normalizedBefore.includes(sentence.normalize("NFKC").toLowerCase())) continue;
+    if (profileNegationOrUncertain.test(sentence)) continue;
+    if (!summarySupported(sentence, turnSource, false)) continue;
+    if (contradictsNegatedLines(sentence, negatedSources, positiveSources, misattributed)) continue;
+    const novelWords = profileContentWords(sentence).filter(w => !normalizedBefore.includes(w));
+    if (!novelWords.length) continue;
+    // 整句所有新增实词（含职业动词如“当过”、单字身份词如“王”、新职业词如“杀手/主管”）均须在同一条归属该人物的肯定原文句中出现，零偷渡。
+    const supportedByOneSource = positiveSources.some(src => novelWords.every(w => src.includes(w)));
+    if (!supportedByOneSource) continue;
+    known.add(sentence);
+    accepted.push(sentence);
+  }
+  return accepted.join("");
+}
+
+function filterLearnedAgainstNegation(
+  personName: string,
+  otherNames: readonly string[],
+  before: string,
+  next: string,
+  frames: readonly StoryFrame[],
+): string {
+  if (!frames.length) return next;
+  const { positive, negated, misattributed } = attributedLines(personName, otherNames, frames);
+  if (!negated.length && !misattributed.length) return next;
+  const boundary = /(?<=[。？！\n])/u;
+  const kept = next.split(boundary).filter(raw => {
+    const sentence = raw.trim();
+    if (!sentence) return false;
+    if (before.includes(sentence)) return true;
+    return !contradictsNegatedLines(sentence, negated, positive, misattributed);
+  });
+  return kept.join("").trim();
+}
 
 function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[], action: string, revised: Set<string>): StoryWorld {
   const people = new Map(world.people.map(p => [p.name, { ...p }]));
@@ -478,28 +668,58 @@ function updateWorld(world: StoryWorld, patch: StoryPatch, frames: StoryFrame[],
     for (const person of people.values()) person.present = patch.present.includes(person.name);
   }
   const appeared = new Set(frames.map(f => f.speaker).filter(name => name && name !== "我" && name !== "主角"));
+  const turnEvidence = frames.map(f => f.speaker && f.speaker !== "旁白" ? `[${f.speaker}]: ${f.text}` : f.text).join("\n");
+  const turnSource = () => turnEvidence;
+  const allNames = [...new Set([...world.people.map(p => p.name), ...appeared])];
   for (const item of patch.people) {
     const old = people.get(item.name);
     const changed = Object.fromEntries(Object.entries(item).filter(([, value]) => value !== undefined && value !== ""));
-    const candidate = character.parse({ ...old, ...changed, locked: false });
+    const candidate = character.parse({
+      ...old,
+      ...changed,
+      locked: old?.locked ?? false,
+      ...(old?.lockedFields?.length ? { lockedFields: old.lockedFields } : {}),
+    });
     const present = patch.present?.includes(item.name) ?? item.present ?? (appeared.has(item.name) || !!old?.present);
     if (old?.locked) {
       people.set(item.name, { ...old, present });
       continue;
     }
     if (old) {
-      // 重述身份或一时姿势不能缩写人物小传。空白项允许首次填入，明确的形象更替按当前版本保存。
+      // 阶段二 #7：按字段级保护保留用户手改过的字段，未锁定的动态字段（现状/关系/共同经历等）继续随剧情演进。
+      for (const field of characterLockedFields) {
+        if (isCharacterFieldLocked(old, field)) candidate[field] = old[field];
+      }
+      // 重述身份或一时姿势不能缩写人物小传。空白项允许首次填入（仍受原文否定拦截），明确的形象更替按当前版本保存。
+      const otherNames = allNames.filter(name => name !== item.name);
       for (const field of ["identity", "nature", "appearance"] as const) {
-        if (!old[field]) continue;
+        if (isCharacterFieldLocked(old, field)) continue;
+        if (!old[field]) {
+          if (field !== "appearance" && candidate[field]) {
+            candidate[field] = filterLearnedAgainstNegation(item.name, otherNames, "", candidate[field], frames);
+          }
+          continue;
+        }
         if (field === "appearance" && (patch.visualChange ||
             patch.facts.some(f => f.subject === item.name && !revised.has(f.subject)))) continue;
-        candidate[field] = item.learned ? extendRecord(old[field], item[field], 3000) : old[field];
+        if (item.learned) {
+          const safeLearned = item[field]
+            ? filterLearnedAgainstNegation(item.name, otherNames, old[field], item[field], frames)
+            : "";
+          candidate[field] = safeLearned ? extendRecord(old[field], safeLearned, 3000) : old[field];
+        } else if (field !== "appearance" && item[field] && item[field] !== old[field]) {
+          const grounded = groundedProfileAddition(item.name, otherNames, old[field], item[field], frames, turnSource);
+          candidate[field] = grounded ? extendRecord(old[field], grounded, 3000) : old[field];
+        } else {
+          candidate[field] = old[field];
+        }
       }
     }
-    if (candidate.bond !== old?.bond && (!item.evidence || (commitments.test(candidate.bond) && (!old?.evidence || !action)))) {
+    if (!isCharacterFieldLocked(candidate, "bond") && candidate.bond !== old?.bond &&
+        (!item.evidence || (commitments.test(candidate.bond) && (!old?.evidence || !action)))) {
       candidate.bond = old?.bond ?? "初识";
       // 未成立的关系与其依据一同退回，防止下一次把这次驳回当作已有进展。
-      candidate.evidence = old?.evidence ?? "";
+      if (!isCharacterFieldLocked(candidate, "evidence")) candidate.evidence = old?.evidence ?? "";
     }
     people.set(item.name, { ...candidate, present });
   }

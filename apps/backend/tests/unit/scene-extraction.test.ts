@@ -148,7 +148,7 @@ test("同一人物同一字段冲突拒绝，保留独立字段，禁止超出�
   });
   assert.deepEqual(mixed.rejected, ["INVALID_EVIDENCE"]);
   assert.deepEqual(parse(turn, location, location), { patch: null, rejected: ["CONFLICTING_CHANGE"] });
-  for (const field of ["userLocked", "progression", "stageProposal", "subtext", "mood", "roleAttire", "role",
+  for (const field of ["userLocked", "progression", "stageProposal", "subtext", "roleAttire", "role",
     "contactPresence", "custom", "capturedBlocks", "relationshipDynamics", "__proto__", "constructor"]) {
     assert.deepEqual(parse(turn, { ...location, field }), { patch: null, rejected: ["UNKNOWN_FIELD"] });
   }
@@ -913,4 +913,186 @@ test("排雷回归：跨消息转述/假设/排练阻断约定写入、取消约
   assert.equal(parse({ ...input("*重新穿上借来的毛衣。*"), scene: presentNpcScene }, {
     field: "attire", value: "借来的毛衣", quote: "重新穿上借来的毛衣。", source: "R1",
   }).patch, null);
+});
+
+test("阶段二 #9：多句与动作夹断应允可正常落盘，全段反转/无关附句仍严格拒绝；可观察 mood 支持外显神情且拦截私密心理", () => {
+  const quote = "以后每次出门前先告诉我一声。";
+  // 1. 多句同框应允与动作夹断应允
+  const twoSentences = input("“好。我记住了。”", [quote]);
+  assert.match(
+    parseSceneExtraction(twoSentences, JSON.stringify({
+      agreement: { source: "U1", quote, reply: "好。我记住了。" },
+    })).patch?.relationshipAndTone?.relationshipDynamics ?? "",
+    /双方说定.*我记住了/u,
+  );
+  const actionInterleaved = input("“好。”*她轻轻点头。*“我记住了。”", [quote]);
+  assert.match(
+    parseSceneExtraction(actionInterleaved, JSON.stringify({
+      agreement: { source: "U1", quote, reply: "好。" },
+    })).patch?.relationshipAndTone?.relationshipDynamics ?? "",
+    /双方说定.*以后每次出门前先告诉我一声/u,
+  );
+  assert.match(
+    parseSceneExtraction(actionInterleaved, JSON.stringify({
+      agreement: { source: "U1", quote, reply: "好。我记住了。" },
+    })).patch?.relationshipAndTone?.relationshipDynamics ?? "",
+    /双方说定.*我记住了/u,
+  );
+  const taggedQuestion = "以后每次出门前先告诉我一声。好不好？";
+  assert.match(
+    parseSceneExtraction(input("“行，我记下了。”", [taggedQuestion]), JSON.stringify({
+      agreement: { source: "U1", quote: taggedQuestion, reply: "行，我记下了。" },
+    })).patch?.relationshipAndTone?.relationshipDynamics ?? "",
+    /双方说定.*好不好/u,
+  );
+  // 正常复用对象“先告诉你一声”不应被误杀
+  assert.match(
+    parseSceneExtraction(input("“好，出门前我会先告诉你一声。”", [quote]), JSON.stringify({
+      agreement: { source: "U1", quote, reply: "好，出门前我会先告诉你一声。" },
+    })).patch?.relationshipAndTone?.relationshipDynamics ?? "",
+    /双方说定.*先告诉你一声/u,
+  );
+
+  // 2. 全段反转、附带条件、搪塞、旁白反转、附加范围、截断片段、他人在场插话或答非所问仍必须拒绝（含 Codex B9-1/B9-2 全部反例）
+  for (const [reply, response] of [
+    ["好。", "“好。”*她停了停。*“不过我不同意第二条。”"],
+    ["好。", "“好。”*她笑笑。*“去喝水吧。”"],
+    ["好。", "“好。”*她转头看着窗外。*“但我还得先问问阿南。”"],
+    ["好。", "“好。”路人：“我反对。”"],
+    ["好。", "“好。”*她点头。*“除了周五出门。”"],
+    ["好。出门前我不会告诉你。", "“好。出门前我不会告诉你。”"],
+    ["好。行，周五例外。", "“好。行，周五例外。”"],
+    ["好。", "“好。”*她只是在搪塞。*“我记住了。”"],
+    ["好。", "“好。”*路人说。*“我记住了。”"],
+    ["我记住了。", "“好。”*她点头。*“我记住了。”"],
+    ["好。", "“好。”*她不会遵守这个约定。*“我记住了。”"],
+    ["好。", "“好。”*她暗自决定周五例外。*“我记住了。”"],
+    ["好。", "“好。”*她并不打算遵守。*"],
+    ["好。", "“好。”*她决定不履行约定。*"],
+    ["好。", "“好。”*她决定违约。*"],
+    ["好。", "“好。”*她决定爽约。*"],
+    ["好。", "“好。”*她决定背约。*"],
+    ["好。", "“好。”*她决定改为通知你的朋友。*"],
+    ["好。", "“好。”*她决定改为告诉你姐姐。*"],
+    ["好。", "“好。”*她决定只在周末遵守。*"],
+    ["好，出门前我偏要瞒着你。", "“好，出门前我偏要瞒着你。”"],
+    ["好，出门前先告诉你，仅限周末。", "“好，出门前先告诉你，仅限周末。”"],
+    ["好，出门前我只告诉阿南。", "“好，出门前我只告诉阿南。”"],
+    ["没", "“没”*她顿了一下。*“问题。”"],
+  ] as const) {
+    const turn = input(response, [quote]);
+    assert.equal(
+      parseSceneExtraction(turn, JSON.stringify({ agreement: { source: "U1", quote, reply } })).patch,
+      null,
+      response + " / " + reply,
+    );
+  }
+  // Codex B9-2：改期类请求不得误删隐私/传播限制类旧约
+  for (const [priorRule, rescheduleQuote] of [
+    ["双方约定合照不得外传。", "重新约合照时间。"],
+    ["双方说定（用户提议「合照只能自己看。」，角色应允「好。」）", "重新约合照时间。"],
+    ["双方约定合照禁止公开。", "重新约合照时间。"],
+    ["双方约定合照不能发给别人。", "重新约合照时间。"],
+    ["双方约定合照不得外传。", "合照改到周五。"],
+    ["双方约定合照不得外传。", "合照改成今晚。"],
+    ["双方约定合照只能自己看。", "合照改为早上。"],
+    ["双方约定合照不得外传。", "合照改成只在月底拍。"],
+    ["双方约定合照不得外传。", "合照改成不得使用闪光灯。"],
+    ["双方约定合照不得外传。", "合照改成禁止摆拍。"],
+    ["双方约定合照不得外传。", "合照改成不用再摆拍。"],
+    ["双方约定合照不得外传。", "合照改成在公开场合拍摄。"],
+    ["双方约定合照不得外传。", "合照改成可以公开拍摄。"],
+    ["双方约定合照不得外传。", "合照改成不再公开摆拍。"],
+    ["双方约定合照不得外传。", "合照改成不许戴帽子。"],
+    ["双方约定周三的合照不准转发。", "合照改到周五。"],
+  ] as const) {
+    const reschedule = input("“好。”", [rescheduleQuote]);
+    reschedule.scene.relationshipAndTone.relationshipDynamics = priorRule;
+    assert.equal(
+      parseSceneExtraction(reschedule, JSON.stringify({
+        agreement: { source: "U1", quote: rescheduleQuote, reply: "好。" },
+      })).patch,
+      null,
+      priorRule + " -> " + rescheduleQuote,
+    );
+  }
+
+  // 3. 外显神情 mood 连续提取（同轮先后切换取末态，单报早期状态亦拒），同时拦截私密内心/潜台词/跨分句夹带/心理谓语/观察他人神情
+  const moodShift = input("*她一开始神色紧绷，听完解释后神色缓和下来，微微松了口气。*");
+  const moodResult = parse(
+    moodShift,
+    { field: "mood", value: "神色紧绷", quote: "她一开始神色紧绷", source: "R1" },
+    { field: "mood", value: "神色缓和下来", quote: "听完解释后神色缓和下来", source: "R1" },
+  );
+  assert.deepEqual(moodResult.patch, {
+    upsertPresent: [{ name: "小舟", kind: "role", mood: "神色缓和下来" }],
+  });
+  // Codex M9-4：模型只提交过时的早期神情（含同句“，但她/随即她神情缓和”与 U1“我神情紧绷。随后我神情缓和。”）应拒绝
+  for (const staleLine of ["*她神情紧绷。随后她神情缓和。*", "*她神情紧绷，但她神情缓和。*", "*她神情紧绷，随即她神情缓和。*"]) {
+    assert.equal(
+      parse(input(staleLine), { field: "mood", value: "神情紧绷", quote: "她神情紧绷", source: "R1" }).patch,
+      null,
+      staleLine,
+    );
+  }
+  for (const u1Stale of [
+    "*我神情紧绷。随后我神情缓和。*",
+    "*我神情紧绷，立刻我神情缓和。*",
+    "*我神情紧绷，马上我神情缓和。*",
+    "*我神情紧绷，顿时我神情缓和。*",
+    "*我神情紧绷，突然我神情缓和。*",
+    "*我神情紧绷，忽然我神情缓和。*",
+    "*我神情紧绷，渐渐我神情缓和。*",
+    "*我神情紧绷，逐步我神情缓和。*",
+    "*我神情紧绷，转眼我神情缓和。*",
+    "*我神情紧绷，一会儿后我神情缓和。*",
+    "*我神情紧绷，于是我神情缓和。*",
+    "*我神情紧绷，这时我神情缓和。*",
+    "*我神情紧绷，此时我神情缓和。*",
+    "*我神情紧绷，不久后我神情缓和。*",
+    "*我神情紧绷。不过我神情缓和。*",
+  ]) {
+    assert.equal(
+      parse(input("*她点头。*", [u1Stale]), {
+        field: "mood", value: "神情紧绷", quote: "我神情紧绷", source: "U1",
+      }).patch,
+      null,
+      u1Stale,
+    );
+  }
+  assert.deepEqual(
+    parse(input("*她点头。*", ["*我对你微笑。*"]), {
+      field: "mood", value: "微笑", quote: "我对你微笑", source: "U1",
+    }).patch,
+    { upsertPresent: [{ name: "用户", kind: "protagonist", mood: "微笑" }] },
+  );
+
+  const npcScene = normalizeWindowSceneState({ characterProfiles: [{ name: "阿南", status: "present" }] });
+  for (const [reply, value, quoteText, sceneOverride, sourceOverride, userLinesOverride] of [
+    ["*她心里很高兴。*", "高兴", "她心里很高兴", undefined, "R1", []],
+    ["*她暗自窃喜。*", "窃喜", "她暗自窃喜", undefined, "R1", []],
+    ["*她的好感悄悄上升。*", "好感", "她的好感悄悄上升", undefined, "R1", []],
+    ["*她感到愧疚。*", "愧疚", "她感到愧疚", undefined, "R1", []],
+    ["*她十分心虚。*", "心虚", "她十分心虚", undefined, "R1", []],
+    ["*她面色平静，暗恋着他。*", "面色平静，暗恋着他", "她面色平静，暗恋着他", undefined, "R1", []],
+    ["*她微笑着盘算如何报复。*", "微笑着盘算如何报复", "她微笑着盘算如何报复", undefined, "R1", []],
+    ["*她的神情掩盖了恐惧。*", "神情掩盖了恐惧", "她的神情掩盖了恐惧", undefined, "R1", []],
+    ["“我很生气。”", "生气", "我很生气", undefined, "R1", []],
+    ["*阿南皱起眉，脸色阴沉。*", "脸色阴沉", "阿南皱起眉，脸色阴沉", npcScene, "R1", []],
+    ["*她看到阿南皱起眉头。*", "皱起眉头", "她看到阿南皱起眉头", undefined, "R1", []],
+    ["*她看到阿南皱起眉头。*", "皱起眉头", "阿南皱起眉头", undefined, "R1", []],
+    ["*她看到阿南皱起眉头。*", "阿南皱起眉头", "阿南皱起眉头", undefined, "R1", []],
+    ["*她看到阿南皱起眉头。*", "她看到阿南皱起眉头", "她看到阿南皱起眉头", undefined, "R1", []],
+    ["*她看到阿南皱起眉头。*", "皱起眉头", "她看到阿南皱起眉头", npcScene, "R1", []],
+    ["*她发现阿南皱起眉头。*", "皱起眉头", "她发现阿南皱起眉头", npcScene, "R1", []],
+    ["*随后阿南神情紧绷。*", "神情紧绷", "随后阿南神情紧绷", npcScene, "R1", []],
+    ["*她点头。*", "皱起眉头", "我看到小舟皱起眉头", undefined, "U1", ["*我看到小舟皱起眉头。*"]],
+    ["*她点头。*", "皱起眉头", "小舟皱起眉头", undefined, "U1", ["*我看到小舟皱起眉头。*"]],
+    ["*她点头。*", "小舟皱起眉头", "小舟皱起眉头", undefined, "U1", ["*我看到小舟皱起眉头。*"]],
+    ["*她点头。*", "我看到阿南皱起眉头", "我看到阿南皱起眉头", undefined, "U1", ["*我看到阿南皱起眉头。*"]],
+  ] as const) {
+    const baseTurn = input(reply, [...userLinesOverride]);
+    const turn = sceneOverride ? { ...baseTurn, scene: sceneOverride } : baseTurn;
+    assert.equal(parse(turn, { field: "mood", value, quote: quoteText, source: sourceOverride }).patch, null, reply + "/" + quoteText);
+  }
 });

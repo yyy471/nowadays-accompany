@@ -25,7 +25,7 @@ export interface SceneExtractionResult {
 export const fieldGroups = {
   storyTime: "time_and_scene", location: "time_and_scene", subLocation: "time_and_scene",
   fixedAppearance: "time_and_scene", weather: "time_and_scene", lightingAndEnv: "time_and_scene",
-  position: "present_and_spatial", action: "present_and_spatial",
+  position: "present_and_spatial", action: "present_and_spatial", mood: "present_and_spatial",
   holding: "present_and_spatial", release: "present_and_spatial", spatialRelations: "present_and_spatial",
   attire: "present_and_spatial",
   appearance: "character_profiles", clothing: "character_profiles",
@@ -76,7 +76,8 @@ const person = z.strictObject({
   name: shortText.max(80), kind: z.enum(["role", "protagonist"]),
   action: shortText.optional(), actionOngoing: z.boolean().optional(),
   position: shortText.optional(), holding: z.union([shortText, z.literal("")]).optional(),
-}).refine(p => p.action || p.position || p.holding !== undefined);
+  mood: shortText.optional(),
+}).refine(p => p.action || p.position || p.holding !== undefined || p.mood);
 const profile = z.strictObject({
   name: shortText.max(80), appearance: shortText.optional(), clothing: shortText.optional(),
   status: z.enum(["present", "offscreen"]).optional(),

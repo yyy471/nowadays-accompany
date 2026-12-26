@@ -15,12 +15,12 @@ const response = z.strictObject({ changes: z.unknown().optional(), goals: z.unkn
   .refine(r => r.changes !== undefined || r.goals !== undefined || r.agreement !== undefined);
 const changes = z.array(z.unknown()).max(12).default([]);
 const goals = z.array(z.unknown()).max(4).default([]);
-const orderedFields = new Set<SceneChange["field"]>(["action", "position", "spatialRelations", "location", "subLocation", "attire", "npcArrive", "npcLeave"]);
+const orderedFields = new Set<SceneChange["field"]>(["action", "position", "mood", "spatialRelations", "location", "subLocation", "attire", "npcArrive", "npcLeave"]);
 
 /** 交出和持有更新同一个位置。人物之间、同一人物不同字段之间可以独立采信。 */
 function changeKey({ field, source, name, value }: SceneChange): string {
   switch (field) {
-    case "position": case "action": case "holding": case "release":
+    case "position": case "action": case "holding": case "release": case "mood":
       return (source === "R1" ? "role:" : "protagonist:") + (field === "release" ? "holding" : field);
     case "attire": return "role:attire";
     case "npcArrive": case "npcLeave": return "npcStatus:" + name;
@@ -42,7 +42,7 @@ function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: Scene
       scene[field] = value;
       return true;
     }
-    case "position": case "action": case "holding": case "release": {
+    case "position": case "action": case "holding": case "release": case "mood": {
       const kind = change.source === "R1" ? "role" : "protagonist";
       const actor = input.scene.present.find(p => p.kind === kind)?.name ?? (kind === "role" ? input.roleName : "用户");
       if (input.scene.present.some(p => p.name === actor && p.kind !== kind)) return false;

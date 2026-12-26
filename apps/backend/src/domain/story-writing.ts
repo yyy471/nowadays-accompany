@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { writingGuide } from "./writing-style.js";
 import { AppError } from "./errors.js";
-import { article, consequence, frame, revisedArticle, storyPlan, type StoryFrame, type StoryOptions, type StoryProject } from "./story.js";
+import { article, consequence, frame, mergeProtectedCharacter, revisedArticle, storyPlan, type StoryFrame, type StoryOptions, type StoryProject } from "./story.js";
 
 export function narrativeStyle(opts: StoryOptions): string {
   const perspective = { first: "第一人称，叙述者是主角", second: "第二人称，以你指主角", third: "第三人称，贴近主角的有限视角" }[opts.perspective];
@@ -113,7 +113,7 @@ function proseBreaks(text: string) {
 
 // 只兼容模型输出中的无歧义格式差异。手工编辑、持久化与传输仍按正式契约严格校验。
 export function modelFields(key: string, value: unknown): unknown {
-  if (value === null || key === "citation") return undefined;
+  if (value === null || key === "citation" || key === "lockedFields") return undefined;
   if (key === "motif") return typeof value === "string" && ["sky", "tide", "eclipse", "court"].includes(value.trim().toLowerCase())
     ? value.trim().toLowerCase() : "eclipse";
   if (key === "speaker" && value === "旁白") return "";
@@ -163,7 +163,9 @@ export function parsePlan(text: string, draft: StoryProject) {
     if (!old?.locked) lore.set(a.title, revisedArticle(old, { ...a, locked: false }));
   }
   const cast = new Map(draft.plan?.world.people.map(p => [p.name, p]));
-  for (const p of plan.world.people) if (!cast.get(p.name)?.locked) cast.set(p.name, { ...p, locked: false });
+  for (const p of plan.world.people) {
+    cast.set(p.name, mergeProtectedCharacter(cast.get(p.name), p));
+  }
   plan.world.facts = draft.plan?.world.facts ?? [];
   plan.world.lore = [...lore.values()];
   plan.world.people = [...cast.values()];

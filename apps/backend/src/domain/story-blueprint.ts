@@ -2,7 +2,7 @@ import { z } from "zod";
 import { writingGuide } from "./writing-style.js";
 import { findCitation } from "./story-research.js";
 import { AppError } from "./errors.js";
-import { article, character, consequence, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryBudget, type StoryProject } from "./story.js";
+import { article, character, consequence, hasCharacterProtection, storyPlan, titlePage, worldReview, type Article, type Character, type SourceDocument, type StoryBudget, type StoryProject } from "./story.js";
 import { authorFrame, jsonObject, modelFields, narrativeStyle, partyGuidance } from "./story-writing.js";
 
 const label = z.string().trim().min(1).max(160);
@@ -159,9 +159,9 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
     return true;
   };
   const buildUser = (compact: number) => {
-    // 锁定人物与锁定世界书始终完整保留，仅逐级压缩或折叠非锁定辅助条目以适配小上下文模型。
-    const lockedPeople = people.filter(p => p.locked);
-    const unlockedPeople = people.filter(p => !p.locked);
+    // 锁定人物（含字段级保护）与锁定世界书始终完整保留，仅逐级压缩或折叠非锁定辅助条目以适配小上下文模型。
+    const lockedPeople = people.filter(p => hasCharacterProtection(p));
+    const unlockedPeople = people.filter(p => !hasCharacterProtection(p));
     const lockedLore = lore.filter(a => a.locked);
     const unlockedLore = lore.filter(a => !a.locked);
     const compactPeople = compact === 0
@@ -173,7 +173,7 @@ export function openingPrompt(draft: StoryProject, seed: Blueprint, people: Char
               ? [`其余 ${unlockedPeople.length} 位非锁定人物未展开，可用 read_dossier 按名查阅`]
               : []),
           ]
-        : people.map(p => p.locked
+        : people.map(p => hasCharacterProtection(p)
             ? p
             : compact === 1
               ? { name: p.name, identity: p.identity.slice(0, 140), appearance: p.appearance.slice(0, 90), nature: p.nature.slice(0, 90), bond: p.bond.slice(0, 60) }
