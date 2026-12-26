@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom';
 import { api } from './api';
 import type { Outfit, RoleListItem, RoleStateResponse } from './types';
 import { appearanceAssetUrl } from './types';
-import { UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
+import { LoadingNote, UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
 import { StudioBrand } from './components/shell/StudioBrand';
 import { useThemePreset } from './ui/presets';
 import { ThemeSwitcher } from './components/shell/ThemeSwitcher';
@@ -18,23 +18,27 @@ import type { DeskPosition } from './extensions/desk';
 import { useExtensions } from './extensions/use-extensions';
 import { ShareSlip, useShareNotices } from './components/shell/ShareSlip';
 import { HomePage } from './pages/Home';
-import { Relations } from './pages/Relations';
-import { SettingsWorkspace, type ConfigNavigationGuard, type WorkspaceRequest } from './pages/Settings';
-import { ConversationPage, type ConversationReturn } from './pages/Conversation';
+import type { ConfigNavigationGuard, WorkspaceRequest } from './pages/Settings';
+import type { FeedReplyDraft } from './pages/Feed';
+import type { ConversationReturn } from './pages/Conversation';
 import dialogueDay from './assets/themes/study/dialogue-day.webp';
 import dialogueNight from './assets/themes/study/dialogue-night.webp';
 import { createRoleWindowMemory } from './conversation/window-memory';
 import { createRoomDrafts } from './conversation/room-drafts';
-import { FeedPage } from './pages/Feed';
 import { RoleEntry } from './pages/RoleEntry';
 import { needsEntryPick } from './entry/role-entry';
 import { createStateVersionGate } from './state-version';
 import { RoleActivityProvider, useRoleActivity } from './activity/role-activity';
-import { backendBaseUrl, invalidateBackendBaseUrl } from './conversation/backend-base';
-import { FEED_EVENT_DEBOUNCE_MS, FEED_EVENT_RECONNECT_MS, appliesToCurrentRole, isStateRefreshTopic, stateRefreshInterval } from './live-refresh';
+import { useFeedEvents, type FeedChanges } from './activity/use-feed-events';
+import { appliesToCurrentRole, isStateRefreshTopic, stateRefreshInterval } from './live-refresh';
 
 import { WindowIntent } from './components/shell/WindowIntent';
 
+// 首屏只加载选角和桌面。分区各自等待本地模块，保留外壳、导航和已打开的配置草稿。
+const SettingsWorkspace = lazy(() => import('./pages/Settings').then(m => ({ default: m.SettingsWorkspace })));
+const ConversationPage = lazy(() => import('./pages/Conversation').then(m => ({ default: m.ConversationPage })));
+const Relations = lazy(() => import('./pages/Relations').then(m => ({ default: m.Relations })));
+const FeedPage = lazy(() => import('./pages/Feed').then(m => ({ default: m.FeedPage })));
 const Stories = lazy(() => import('./stories/Stories'));
 
 export function App({ skipEntry }: { skipEntry: boolean }) {
@@ -69,6 +73,8 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   // 页面切换会卸载对话，文字只在这次应用会话内按角色和窗口暂存。
   const messageDrafts = useRef(new Map<string, string>());
   const [roomDrafts] = useState(createRoomDrafts);
+  // 打开选角或故事会卸载动态页。按原事件保留未发文字与重试编号，角色删除时同步清理。
+  const [feedReplies] = useState(() => new Map<string, FeedReplyDraft>());
   const openingDrafts = useRef(new Map<string, { text: string; stageId: string }>());
   const roleWindowMemory = useRef(createRoleWindowMemory());
   const rememberWindow = useCallback((roleId: string, windowId: string, source?: string | null) => { roleWindowMemory.current.remember(roleId, windowId, source); }, []);
@@ -306,7 +312,6 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const [currentId, setCurrentId] = useState('');
   const currentIdRef = useRef(currentId);
   currentIdRef.current = currentId;
-  const [status, setStatus] = useState('');
   const [state, setState] = useState<Record<string, unknown>>({});
   const [outfits, setOutfits] = useState<Outfit[]>([]);
   const [detailError, setDetailError] = useState('');
@@ -320,9 +325,6 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     if (!stateGate.current.accept(roleId, result.stateVersion)) return false;
     setState(result.state);
     setOutfits(wardrobe);
-    const data = result.state;
-    const value = data.moodSummary || data.note || data.mood;
-    setStatus(typeof value === 'string' ? value : '');
     return true;
   }, []);
   const refresh = useCallback(async (preferred?: string) => {
@@ -353,6 +355,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   }, [currentId, roleListError, retryRoles]);
   const removeRoleLocally = useCallback((roleId: string) => {
     roleWindowMemory.current.forget(roleId);
+    for (const [id, draft] of feedReplies) if (draft.roleId === roleId) feedReplies.delete(id);
     for (const cache of [messageDrafts.current, openingDrafts.current]) {
       for (const key of cache.keys()) if (key.startsWith(roleId + ':')) cache.delete(key);
     }
@@ -369,7 +372,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       requestId.current += 1;
       stateGate.current.activate('');
     }
-  }, [forgetRoleActivity]);
+  }, [feedReplies, forgetRoleActivity]);
   useEffect(() => { void refresh(); }, [refresh]);
   const prevRoleId = useRef('');
   const [appearanceRoleId, setAppearanceRoleId] = useState<string | null>(null);
@@ -381,61 +384,43 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     stateGate.current.activate(currentId);
     if (roleChanged) {
       setAppearanceRoleId(null);
-      setStatus(''); setState({}); setOutfits([]); setDetailError('');
+      setState({}); setOutfits([]); setDetailError('');
     }
     if (detailRetry.current && detailRetry.current !== currentId) {
       detailRetry.current = null;
       setRetryingDetail(false);
     }
     if (!currentId) return;
-    // 详情读取失败时也应显示角色资料重试入口。
-    Promise.all([
-      api(`/v1/roles/${encodeURIComponent(currentId)}`),
-      api<RoleStateResponse>(`/v1/roles/${encodeURIComponent(currentId)}/state`),
-      api<{items: Outfit[]}>(`/v1/roles/${encodeURIComponent(currentId)}/appearance/outfits`)
-    ]).then(([, result, wardrobe]) => {
-      if (request !== requestId.current) return;
-      applySnapshot(currentId, result, wardrobe.items);
-      setAppearanceRoleId(currentId);
-      setDetailError('');
-      if (detailRetry.current === currentId) { detailRetry.current = null; setRetryingDetail(false); }
-    }).catch(e => {
-      if (request !== requestId.current) return;
-      setAppearanceRoleId(currentId);
-      setDetailError(errorText(e));
-      if (detailRetry.current === currentId) { detailRetry.current = null; setRetryingDetail(false); }
-    });
-  }, [currentId, revision, applySnapshot]);
-  // H2：/state 与外观改由 SSE 主题和对话写入回调驱动，前台只保留 30s 兜底轮询；
-  // 失焦仍维持 30s，隐藏时停表，回到前台立即补读一次。
-  useEffect(() => {
-    if (!currentId) { requestStateSync.current = () => {}; return; }
-    const roleId = currentId;
-    let active = true;
+    // 首读、重试和事件补读共用一条串行通道。切角色时用同一个信号取消全部旧请求。
+    const controller = new AbortController();
+    const { signal } = controller;
+    const url = `/v1/roles/${encodeURIComponent(currentId)}`;
     let syncing = false;
     let queued = false;
-    const sync = async () => {
-      if (!active || document.hidden) return;
-      // 同一时刻只允许一次读取；期间到达的写入/事件合并成结束后的一次补读。
+    const sync = async (initial = false) => {
+      if (signal.aborted || request !== requestId.current || (!initial && document.hidden)) return;
       if (syncing) { queued = true; return; }
       syncing = true;
       try {
         const [result, wardrobe] = await Promise.all([
-          api<RoleStateResponse>(`/v1/roles/${encodeURIComponent(roleId)}/state`),
-          api<{items: Outfit[]}>(`/v1/roles/${encodeURIComponent(roleId)}/appearance/outfits`)
+          api<RoleStateResponse>(url + '/state', { signal }),
+          api<{items: Outfit[]}>(url + '/appearance/outfits', { signal }),
         ]);
-        if (!active) return;
-        applySnapshot(roleId, result, wardrobe.items);
-      } catch {
-        // 后台刷新失败时保留当前画面。
+        if (signal.aborted || request !== requestId.current) return;
+        if (applySnapshot(currentId, result, wardrobe.items)) setDetailError('');
+      } catch (error) {
+        // 静默刷新失败保留原画面，首读失败保留用户可操作的重试入口。
+        if (initial && !signal.aborted && request === requestId.current) setDetailError(errorText(error));
       } finally {
         syncing = false;
-        if (queued) {
-          queued = false;
-          if (active && !document.hidden) void sync();
+        if (initial && !signal.aborted && request === requestId.current) {
+          setAppearanceRoleId(currentId);
+          if (detailRetry.current === currentId) { detailRetry.current = null; setRetryingDetail(false); }
         }
+        if (queued) { queued = false; void sync(); }
       }
     };
+    void sync(true);
     requestStateSync.current = () => { void sync(); };
     let timer: number | undefined;
     const schedule = () => {
@@ -443,20 +428,25 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       timer = undefined;
       if (!document.hidden) timer = window.setInterval(() => { void sync(); }, stateRefreshInterval());
     };
-    const onReturn = () => { schedule(); if (!document.hidden) void sync(); };
+    const onReturn = () => {
+      schedule();
+      if (document.hidden) return;
+      void sync();
+      void refreshRoleActivities('change');
+    };
     schedule();
     window.addEventListener('blur', schedule);
     window.addEventListener('focus', onReturn);
     document.addEventListener('visibilitychange', onReturn);
     return () => {
-      active = false;
+      controller.abort();
       requestStateSync.current = () => {};
       window.clearInterval(timer);
       window.removeEventListener('blur', schedule);
       window.removeEventListener('focus', onReturn);
       document.removeEventListener('visibilitychange', onReturn);
     };
-  }, [currentId, applySnapshot]);
+  }, [currentId, revision, applySnapshot, refreshRoleActivities]);
   const showRoleEntry = pickingRole || (!skipEntry && needsEntryPick({ loading: !roles && !error, roles, entered, error }));
   const openRoleEntry = () => {
     if (showRoleEntry) return;
@@ -547,96 +537,19 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
       if (generation === swap.generation) swap.animations = [];
     });
   }, [showRoleEntry, motion.reduced]);
-  // H2：前台订阅已有的 /v1/feed-events，全局事件或当前角色的主题命中时立即补读 /state 与外观；
-  // 动态页自己维护同一条事件流，这里在动态页让路；回到前台重连（状态补读由上方 effect 负责）。
-  const feedActive = page === 'feed';
-  // 选角页尚未进入工作区时不建立事件流，避免后端离线时空转重连。
-  const eventStreamEnabled = !feedActive && !pickingRole && (entered || skipEntry);
-  useEffect(() => {
-    if (!eventStreamEnabled || typeof EventSource === 'undefined') return;
-    let disposed = false;
-    let stream: EventSource | null = null;
-    let reconnectPending = false;
-    let reconnectTimer = 0;
-    let flushTimer = 0;
-    const topics = new Map<string, Set<string | undefined>>();
-    const flush = () => {
-      flushTimer = 0;
-      if (!topics.size) return;
-      const changed = [...topics.entries()];
-      topics.clear();
-      // 多角色同时写入时只补读全局事件或当前角色的事件，他人事件直接跳过。
-      for (const [topic, roleIds] of changed) {
-        if (!isStateRefreshTopic(topic)) continue;
-        for (const roleId of roleIds) {
-          if (appliesToCurrentRole(roleId, currentIdRef.current)) { requestStateSync.current(); return; }
-        }
-      }
-    };
-    const onChange = (event: Event) => {
-      const data = (event as MessageEvent<string>).data;
-      if (typeof data !== 'string') return;
-      try {
-        const payload = JSON.parse(data) as { topic?: unknown; roleId?: unknown };
-        if (typeof payload.topic === 'string') {
-          const roleIds = topics.get(payload.topic) ?? new Set<string | undefined>();
-          roleIds.add(typeof payload.roleId === 'string' ? payload.roleId : undefined);
-          topics.set(payload.topic, roleIds);
-        }
-      } catch { return; }
-      if (flushTimer) window.clearTimeout(flushTimer);
-      flushTimer = window.setTimeout(flush, FEED_EVENT_DEBOUNCE_MS);
-    };
-    const close = () => {
-      if (flushTimer) { window.clearTimeout(flushTimer); flushTimer = 0; }
-      if (reconnectTimer) { window.clearTimeout(reconnectTimer); reconnectTimer = 0; }
-      stream?.close();
-      stream = null;
-      topics.clear();
-    };
-    const connect = (refresh = false) => {
-      if (disposed || document.hidden || stream) return;
-      void backendBaseUrl(refresh ? { refresh: true } : undefined).then(base => {
-        if (disposed || document.hidden || stream) return;
-        const es = new EventSource(`${base ?? ''}/v1/feed-events`);
-        stream = es;
-        es.addEventListener('change', event => { if (stream === es) onChange(event); });
-        es.addEventListener('ready', () => {
-          if (stream !== es || !reconnectPending) return;
-          reconnectPending = false;
-          requestStateSync.current();
-        });
-        es.onerror = () => {
-          if (disposed || stream !== es) return;
-          reconnectPending = true;
-          if (es.readyState !== EventSource.CLOSED) return;
-          stream = null;
-          invalidateBackendBaseUrl();
-          if (reconnectTimer) window.clearTimeout(reconnectTimer);
-          reconnectTimer = window.setTimeout(() => { reconnectTimer = 0; connect(true); }, FEED_EVENT_RECONNECT_MS);
-        };
-      });
-    };
-    const onReturn = () => {
-      if (document.hidden) { close(); return; }
-      connect(false);
-    };
-    connect(false);
-    document.addEventListener('visibilitychange', onReturn);
-    window.addEventListener('focus', onReturn);
-    return () => {
-      disposed = true;
-      close();
-      document.removeEventListener('visibilitychange', onReturn);
-      window.removeEventListener('focus', onReturn);
-    };
-  }, [eventStreamEnabled]);
-  // 对话/任务写入成功沿用现有回调：refresh 会递增 revision，详情 effect 随即统一补读
-  // 角色资料、/state 与外观；不再额外 requestStateSync，避免重复两次网络读取。
+  // 动态和当前角色使用同一条流，切页不丢弃尚未交付的变更。
+  const [feedChanges, setFeedChanges] = useState<{ changes: FeedChanges | null }>();
+  useFeedEvents(!pickingRole && (entered || skipEntry), changes => {
+    if (!changes || changes.has('role_activity')) void refreshRoleActivities('change');
+    if (page === 'feed') setFeedChanges({ changes });
+    if (!changes || [...changes].some(([topic, ids]) =>
+      isStateRefreshTopic(topic) && [...ids].some(id => appliesToCurrentRole(id, currentId)))) {
+      requestStateSync.current();
+    }
+  });
   const handleRoleStateChanged = useCallback(() => {
     void refresh();
   }, [refresh]);
-  const accounts = roles ? { accounts: roles.map(r => ({ accountId: r.roleId, nickname: r.displayName, signature: r.roleId === currentId ? status : '' })) } : undefined;
   const currentOutfit = displayOutfit(outfits, state.outfitId);
   // 从配置等页面也可以直达对话。同一底图跨页复用，空闲时只预备一张，不创建会话或订阅。
   const warmDay = page === 'conversation' ? preset === 'nightwave' : preset === 'daylight';
@@ -729,7 +642,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     <main className="studio-content" tabIndex={-1} aria-label="当前页面内容"><UiThemeProvider theme="xiacheng">
       <div ref={pageBody} className={page === 'home' ? 'studio-home-content' : page === 'roles' ? 'studio-relations-content' : page === 'conversation' ? 'studio-conversation-content' : page === 'feed' ? 'studio-feed-content' : 'studio-legacy-page'}>
         {page === 'home' && <UiThemeScope theme="xiacheng"><HomePage
-          appearanceLoading={appearanceLoading} accounts={accounts} selectedAccountId={currentId} outfitHomeUrl={outfitHomeUrl}
+          appearanceLoading={appearanceLoading} roles={roles} currentId={currentId} outfitHomeUrl={outfitHomeUrl}
           loading={!roles && !error} error={error} retrying={retryingRoles || retryingDetail} onRetry={retryDetail}
           onGoWorkbench={() => navigate('roles')}
           onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))}
@@ -756,17 +669,26 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
           })}
           onOpenEngineering={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'engineering', fromExtensions: true }))}
           onOpenWindow={target => navigate('conversation', () => { setDeskBookmark(deskPosition.current); discardConversationReturn(); setCurrentId(target.roleId); setConversationTarget(target); })}/>}
-        {page === 'roles' && <Relations roles={roles || []} loading={!roles && !error} retrying={retryingRoles} onRetry={retryRoles} error={error} currentId={currentId} visit={rolesVisit} onSelect={setCurrentId} activities={entryActivities}/>}
-        {page === 'conversation' && <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !roleWindowMemory.current.get(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden}
+        {page === 'roles' && <Suspense fallback={<LoadingNote label="正在打开关系…"/>}>
+          <Relations roles={roles || []} loading={!roles && !error} retrying={retryingRoles} onRetry={retryRoles} error={error} currentId={currentId} visit={rolesVisit} onSelect={setCurrentId} activities={entryActivities}/>
+        </Suspense>}
+        {page === 'conversation' && <Suspense fallback={<LoadingNote label="正在打开对话…"/>}>
+          <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !roleWindowMemory.current.get(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden}
           rooms={rooms} roomDrafts={roomDrafts} onExitRooms={() => navigate('home')} returnMemory={conversationReturn}
           onOpenRelations={() => navigate('roles')} onConfigureModel={configureChat}
+          onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look', fromConversation: true }))}
           onConfigureImage={serviceId => serviceId
             ? navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'image', resourceId: serviceId, fromConversation: true }))
             : navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', editor: 'image', fromConversation: true }))}
           onConfigureDialoguePreset={scene => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'presets', scene, fromConversation: true }))}
-          onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>}
-        {(page === 'feed' || feedVisited) && <div className="feed-mounted" hidden={page !== 'feed'}><FeedPage active={page === 'feed'} roles={roles || []} rolesLoading={!roles && !roleListError} roleError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onOpenChat={target => navigateFeedChat('conversation', target)}/></div>}
-        {settingsVisited && <SettingsWorkspace page={page} onOpenChat={openChat} roles={roles || []} currentId={currentId} roleListError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onRoleDeleted={removeRoleLocally} onRefresh={refresh} onNavigate={applyPage} navigationGuard={configGuard} footerLeft={configFooterLeft} footerRight={configFooterRight} workspaceRequest={workspaceRequest} onConfigureResource={(roleId, resourceId) => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', section: 'ext', roleId, resourceId }))} onWorkspaceRequestHandled={handleWorkspaceRequestHandled}/>}
+          onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>
+        </Suspense>}
+        {(page === 'feed' || feedVisited) && <div className="feed-mounted" hidden={page !== 'feed'}>
+          <Suspense fallback={<LoadingNote label="正在打开动态…"/>}><FeedPage replies={feedReplies} update={feedChanges} active={page === 'feed'} roles={roles || []} rolesLoading={!roles && !roleListError} roleError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onOpenChat={target => navigateFeedChat('conversation', target)}/></Suspense>
+        </div>}
+        {(settingsVisited || page === 'settings' || page === 'role-config') && <Suspense fallback={<LoadingNote label="正在打开配置…"/>}>
+          <SettingsWorkspace page={page} onOpenChat={openChat} roles={roles || []} currentId={currentId} roleListError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onRoleDeleted={removeRoleLocally} onRefresh={refresh} onNavigate={applyPage} navigationGuard={configGuard} footerLeft={configFooterLeft} footerRight={configFooterRight} workspaceRequest={workspaceRequest} onConfigureResource={(roleId, resourceId) => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', section: 'ext', roleId, resourceId }))} onWorkspaceRequestHandled={handleWorkspaceRequestHandled}/>
+        </Suspense>}
       </div>
     </UiThemeProvider></main>
     <div className="studio-floating-column">

@@ -5,6 +5,18 @@ import * as target from "../src/conversation/session-types.ts";
 import { handleStreamEvent } from "../src/conversation/session-events.ts";
 import { conversationStreamTypes, isConversationStreamFrame } from "../../../backend/src/domain/conversation-stream.ts";
 
+test("配置后续接已接收的答复，失败时不覆盖新草稿；首次提交失败仍能恢复纯附件", () => {
+  const previous = { content: "上一条答复", submissionId: "s1", startCursor: 1, replyToMessageId: "question" };
+  for (const message of [undefined, "连接中断"]) {
+    const retry = target.sceneSubmissionError(previous.content, previous, message);
+    assert.equal(retry.reason, "error");
+    assert.equal(retry.message, message);
+    assert.equal(retry.draft, undefined);
+    assert.equal(target.sceneSubmissionError("新草稿", undefined, message).draft, "新草稿");
+    assert.equal(target.sceneSubmissionError("", undefined, message).draft, "");
+  }
+});
+
 test("直聊流使用后端判别字段，任务归档事件仅推进游标，不提前结束回复", () => {
   for (const type of conversationStreamTypes) assert.ok(isConversationStreamFrame({ streamEventId:1, type }));
   assert.ok(!isConversationStreamFrame({ streamEventId:1, type:"unknown" }));

@@ -4,10 +4,13 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { managedBrowserCommand } from "../../src/domain/resource.js";
+import { AppError, TaskEndedError } from "../../src/domain/errors.js";
 import { rolePaths } from "../../src/infra/backend-paths.js";
 import { listWebReadingPositions } from "../../src/storage/conversation/web-reading.js";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { taskToolResources } from "../../src/application/resources/task-tool-resources.js";
+import { toolDispatchPolicy } from "../../src/application/conversation/tool-dispatcher.js";
+import { browserMcpTools, externalMcpTool } from "../../src/application/conversation/mcp-tool.js";
 import { browserFixture } from "../fixtures/browser-cdp.js";
 import { addBinding, createFixture, createFixtureWithModel, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
 import { api, errorCode, start } from "../fixtures/fixture-http.js";
@@ -15,6 +18,38 @@ import { api, errorCode, start } from "../fixtures/fixture-http.js";
 const endpoint = "/v1/resources/mcp/browser";
 const config = { command: managedBrowserCommand, args: [], env: {} };
 const check = () => {};
+
+test("MCP 工具目录拒绝跨角色借用，不访问内置浏览器或外部连接池", async () => {
+  const paths = rolePaths(".", randomUUID());
+  const calls: string[] = [];
+  const [builtin] = browserMcpTools(paths, "browser", {
+    async call() { calls.push("browser"); throw new Error(); },
+  });
+  const external = externalMcpTool(paths, { name: "mcp_test", original: "browser_open", description: "", inputSchema: {} }, {
+    async acquire() { calls.push("external"); throw new Error(); },
+  });
+  for (const tool of [builtin!, external]) {
+    const result = await tool.execute({}, { roleId: randomUUID(), executionId: "e", windowId: "w", taskId: "t",
+      signal: new AbortController().signal, onDispatch: () => calls.push("dispatch") });
+    assert.equal(result.diagnosticCode, "TURN_CATALOG_ROLE_MISMATCH");
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("浏览器动作的前置超时与明确拒绝记为失败，操作后未确认保留未知回执", async () => {
+  const paths = rolePaths(".", randomUUID());
+  for (const [code, status] of [["BROWSER_PAGE_PENDING", "failed"], ["BROWSER_BLOCKED", "failed"],
+    ["BROWSER_ACTION_UNCONFIRMED", "unknown"]] as const) {
+    const tool = browserMcpTools(paths, "browser", {
+      async call(_roleId, _name, _args, dispatch) { dispatch(); throw new AppError(408, code, "离线回执"); },
+    }).find(item => item.name.endsWith("browser_act"))!;
+    const outcome = await tool.execute({ action: "press", key: "Enter" }, {
+      roleId: paths.roleId, executionId: "e", windowId: "w", taskId: "t", signal: new AbortController().signal,
+    });
+    assert.equal(outcome.status, status);
+    assert.equal(outcome.diagnosticCode, code);
+  }
+});
 
 test("内置浏览器独立播种、禁止命令转换、无需启动即可探测，停用只保留原任务授权", async t => {
   const f = createFixture([]);
@@ -86,6 +121,59 @@ test("原生 WebSocket 离线 CDP 五工具、下载、重定向拦截与校验�
   assert.equal(mock.launches.length, 1);
 });
 
+test("回车已发出后结果页不可达保留未知回执，下一次前置检查失败不再按键", async t => {
+  const mock = await browserFixture();
+  const f = createFixture([], { browserFixture: mock });
+  t.after(async () => { await f.close(); mock.close(); });
+  const { browser } = f.app.services;
+  const tool = browserMcpTools(rolePaths(f.root, f.roleId), browser.status().resourceId, browser)
+    .find(item => item.name.endsWith("browser_act"))!;
+  await browser.call(f.roleId, "browser_open", { url: mock.origin + "/submit-offline" }, check);
+  const press = () => tool.execute({ action: "press", key: "Enter" }, {
+    roleId: f.roleId, executionId: "e", windowId: "w", taskId: "t", signal: new AbortController().signal,
+  });
+  const sent = await press();
+  assert.deepEqual([sent.status, sent.diagnosticCode], ["unknown", "BROWSER_ACTION_UNCONFIRMED"]);
+  const refused = await press();
+  assert.deepEqual([refused.status, refused.diagnosticCode], ["failed", "BROWSER_LOAD_FAILED"]);
+  assert.equal(mock.log.filter(method => method === "Input.dispatchKeyEvent").length, 2);
+});
+
+test("浏览器等待页面或控件时取消，后续操作不会发给 CDP", async t => {
+  const mock = await browserFixture();
+  t.after(() => mock.close());
+  const f = createFixture([], { browserFixture: mock });
+  t.after(() => f.close());
+  const { browser } = f.app.services;
+  const tools = browserMcpTools(rolePaths(f.root, f.roleId), browser.status().resourceId, browser);
+  await browser.call(f.roleId, "browser_read", {}, check);
+  for (const [name, args, after, count, forbidden] of [
+    ["browser_act", { action: "click", ref: "@e1" }, "Page.getFrameTree", 2, "clicked"],
+    ["browser_act", { action: "scroll" }, "Page.getFrameTree", 2, "scroll"],
+    ["browser_act", { action: "type", ref: "@e1", text: "取消" }, "Runtime.evaluate", 2, "Input.insertText"],
+    ["browser_act", { action: "press", key: "Enter" }, "Runtime.evaluate", 2, "Input.dispatchKeyEvent"],
+    ["browser_act", { action: "back" }, "Page.getNavigationHistory", 1, "Page.navigateToHistoryEntry"],
+    ["browser_screenshot", {}, "Runtime.evaluate", 1, "Page.captureScreenshot"],
+    ["browser_open", { url: mock.origin + "/news", newTab: true }, "Target.getTargets", 1, "Target.createTarget"],
+    ["browser_open", { url: mock.origin + "/news" }, "Target.activateTarget", 1, "Page.navigate"],
+    ["browser_tabs", { action: "switch", tab: 1 }, "Target.getTargets", 1, "Target.activateTarget"],
+    ["browser_tabs", { action: "close", tab: 1 }, "Target.activateTarget", 1, "Target.closeTarget"],
+  ] as const) {
+    const start = mock.log.length;
+    let dispatched = 0;
+    const tool = tools.find(item => item.name.endsWith(name))!;
+    await assert.rejects(tool.execute(args, {
+      roleId: f.roleId, executionId: "e", windowId: "w", taskId: "t", signal: new AbortController().signal,
+      onDispatch: () => { dispatched++; },
+      checkDispatch: () => {
+        if (mock.log.slice(start).filter(method => method === after).length >= count) throw new TaskEndedError("t", "failed");
+      },
+    }), { code: "TASK_ENDED" }, forbidden);
+    assert.equal(dispatched, 1);
+    assert.ok(!mock.log.slice(start).includes(forbidden), forbidden);
+  }
+});
+
 test("真实任务派发将短编号和正文一起送达，交叠阅读去重，截图单次续轮", async t => {
   const mock = await browserFixture();
   const use = (tool: string, args: Record<string, unknown> = {}) => (request: ModelRequest): ModelEvent[] => {
@@ -111,6 +199,56 @@ test("真实任务派发将短编号和正文一起送达，交叠阅读去重�
     for (const rows of [business.db.prepare("SELECT * FROM tool_results").all(),
       checkpoint.db.prepare("SELECT * FROM execution_checkpoints").all()]) assert.ok(!JSON.stringify(rows).includes(mock.png));
   });
+});
+
+test("标签列表只读，文本结果不承诺按字段回读；切换和关闭仍按操作处理", () => {
+  const tabTool = browserMcpTools(rolePaths(".", randomUUID()), "browser", {
+    async call() { throw new Error("UNEXPECTED_DISPATCH"); },
+  }).find(item => item.name.endsWith("browser_tabs"))!;
+  for (const action of [undefined, "list", "switch", "close"]) {
+    const policy = toolDispatchPolicy(tabTool, { action });
+    assert.deepEqual(policy.kinds, ["result"]);
+    assert.equal(policy.readOnly, !action || action === "list");
+    assert.equal(policy.requiresTask, true);
+  }
+});
+
+test("同轮标签列表读取最新状态，明确切回标签可重入，重复关闭只派发一次", async t => {
+  const mock = await browserFixture();
+  t.after(() => mock.close());
+  const model = new ScriptedChatModel([
+    (request: ModelRequest): ModelEvent[] => {
+      const call = (tool: string, args: Record<string, unknown>): ModelEvent => ({
+        type: "tool_call", callId: randomUUID(),
+        name: request.tools.find(item => item.name.endsWith(tool))!.name, arguments: args,
+      });
+      const list = { action: "list", _nowadaysAction: { occurrence: 1 } };
+      const close = { action: "close", tab: 2 };
+      return [
+        call("browser_tabs", {}), call("browser_tabs", list),
+        call("browser_open", { url: mock.origin + "/news", newTab: true }),
+        call("browser_tabs", {}), call("browser_tabs", list),
+        call("browser_tabs", { action: "switch", tab: 1 }),
+        call("browser_tabs", { action: "switch", tab: 2 }),
+        call("browser_tabs", { action: "switch", tab: 1, _nowadaysAction: { occurrence: 2 } }),
+        call("browser_tabs", {}),
+        call("browser_tabs", close), call("browser_tabs", close),
+        { type: "completed", stopReason: "tool_calls" },
+      ];
+    },
+    [{ type: "text_delta", text: "已核对标签。" }, { type: "completed", stopReason: "stop" }],
+  ]);
+  const f = createFixtureWithModel(model, { browserFixture: mock, toolForegroundWaitMs: 10_000 });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  addBinding(f, "mcp", app.services.browser.status().resourceId);
+  app.conversation.submitMessage(roleId, windowId, { content: "核对新开前后的标签，切到原标签、新标签、再切回原标签，最后关闭新标签。", sourcePlatform: "desktop", submissionId: randomUUID() });
+  await app.conversation.waitForIdle(roleId, 15000);
+  const results = model.requests[1]!.messages.filter(m => m.role === "tool").map(m => JSON.parse(String(m.content)));
+  assert.deepEqual([5, 6, 7, 8].map(i => JSON.parse(results[i].result).find((tab: { current: boolean }) => tab.current)?.tab), [1, 2, 1, 1]);
+  assert.deepEqual([0, 1, 3, 4, 9, 10].map(i => JSON.parse(results[i].result).length), [1, 1, 2, 2, 1, 1]);
+  assert.equal(results[10].receipt.reused, true);
+  assert.equal(mock.log.filter(method => method === "Target.closeTarget").length, 1);
 });
 
 test("角色间隔离、同角色登录互斥、手动关窗重用、休眠、停机、删除和退出", async t => {

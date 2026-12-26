@@ -30,7 +30,8 @@ function startFakeBackend() {
   // feedStreams 捕获 /v1/feed-events 的 SSE 响应；测试据此推送 change 并在掉线/收尾时关闭。
   const state = {
     online: true, server: null, base: "", offlineHits: 0, served: 0,
-    stateGets: 0, appearanceGets: 0, feedSeq: 0, feedStreams: new Set()
+    stateGets: 0, appearanceGets: 0, detailGets: 0, activity: "stopped",
+    feedSeq: 0, feedConnections: 0, feedStreams: new Set()
   };
   // 按生产事件形状 { seq, topic, roleId?, at } 批量写入；同一批共用前端的 250ms 去抖窗口。
   state.emitFeed = (items) => {
@@ -67,14 +68,19 @@ function startFakeBackend() {
     const { pathname } = new URL(req.url || "/", "http://127.0.0.1");
     // 前台状态流：先发 ready（首次连接不会触发补读），保持连接供测试主动推送 change。
     if (req.method === "GET" && pathname === "/v1/feed-events") {
+      state.feedConnections++;
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache, no-store",
         connection: "keep-alive"
       });
       res.write("retry: 1000\n\n");
-      res.write(`event: ready\ndata: ${JSON.stringify({ seq: state.feedSeq })}\n\n`);
-      state.feedStreams.add(res);
+      const ready = () => {
+        res.write(`event: ready\ndata: ${JSON.stringify({ seq: state.feedSeq })}\n\n`);
+        state.feedStreams.add(res);
+      };
+      if (state.holdReady) { state.holdReady = false; state.sendReady = ready; }
+      else ready();
       const detach = () => state.feedStreams.delete(res);
       res.on("close", detach);
       res.on("error", detach);
@@ -106,11 +112,15 @@ function startFakeBackend() {
       });
     }
     if (req.method === "GET" && pathname === "/v1/activities") {
-      return json(res, 200, {
-        items: [{ roleId: ROLE_ID, state: "stopped", running: false, initStatus: "ready" }]
+      const activity = state.activity;
+      const send = () => json(res, 200, {
+        items: [{ roleId: ROLE_ID, state: activity, running: false, initStatus: "ready" }]
       });
+      if (state.holdActivity) { state.holdActivity = false; state.releaseActivity = send; return; }
+      return send();
     }
     if (req.method === "GET" && pathname === `/v1/roles/${ROLE_ID}`) {
+      state.detailGets++;
       return json(res, 200, {
         roleId: ROLE_ID,
         displayName: ROLE_NAME,
@@ -205,6 +215,7 @@ async function run() {
         await delay(250);
       }
       const idle = { state: fake.stateGets, appearance: fake.appearanceGets };
+      assert.equal(fake.detailGets, 0, "桌面无需读取完整人设");
       // 旧实现每 5s 成对补读 /state 与外观；H2 后普通空闲窗口内不应再出现这对重复请求。
       await delay(5_800);
       assert.equal(fake.stateGets, idle.state, "H2 空闲 5.5-6s 不应再出现旧的 5s /state 轮询");
@@ -219,6 +230,7 @@ async function run() {
 
       // 同一去抖窗口内的无关、当前角色与全局事件只合并成一次补读。
       const beforeCoalesced = { state: fake.stateGets, appearance: fake.appearanceGets };
+      fake.activity = "active";
       fake.emitFeed([
         { topic: "activity", roleId: "role-elsewhere" },
         { topic: "role_activity", roleId: ROLE_ID },
@@ -231,6 +243,37 @@ async function run() {
       await delay(700);
       assert.equal(fake.stateGets, beforeCoalesced.state + 1, "H2 同一批事件只合并成一次 /state 补读");
       assert.equal(fake.appearanceGets, beforeCoalesced.appearance + 1, "H2 同一批事件只合并成一次外观补读");
+      await wait("document.querySelector('.home-activity-pill')?.dataset.activity === 'active'", "活动通知同步更新桌面状态");
+      const beforeNavigation = fake.feedConnections;
+      await openMenu(ev, wait, "动态");
+      await wait("!!document.querySelector('#feed-title')", "首次载入动态");
+      await ev("document.querySelector('.ui-page-dock .ui-dock-item').click()");
+      await wait("!!document.querySelector('.home-activity-pill')", "返回桌面");
+      assert.equal(fake.feedConnections, beforeNavigation, "切换动态与桌面应复用原事件流");
+      fake.activity = "stopped";
+      fake.emitFeed([{ topic: "role_activity", roleId: ROLE_ID }]);
+      await wait("document.querySelector('.home-activity-pill')?.dataset.activity === 'stopped'", "切页后活动通知仍能更新");
+
+      // 先恢复快照，再在 ready 到达前写入。断开期间的通知无法依赖 EventSource 重播。
+      await ev("Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))");
+      await until(() => fake.feedStreams.size === 0, "隐藏窗口关闭旧流");
+      fake.activity = "active";
+      fake.holdReady = true;
+      await ev("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))");
+      await wait("document.querySelector('.home-activity-pill')?.dataset.activity === 'active'", "窗口恢复后补读错过的角色活动");
+      await until(() => !!fake.sendReady, "重新订阅变更流");
+      fake.holdActivity = true;
+      fake.activity = "stopping";
+      fake.emitFeed([{ topic: "role_activity", roleId: ROLE_ID }]);
+      fake.sendReady();
+      await until(() => !!fake.releaseActivity, "ready 序号变化后补读");
+      await delay(120);
+      const beforeStopped = fake.stateGets;
+      fake.activity = "stopped";
+      fake.emitFeed([{ topic: "role_activity", roleId: ROLE_ID }]);
+      await until(() => fake.stateGets > beforeStopped, "旧活动请求期间收到了新变更");
+      fake.releaseActivity();
+      await wait("document.querySelector('.home-activity-pill')?.dataset.activity === 'stopped'", "旧活动读取后补读到最终停止状态");
 
       // 2. 启动后本地后端掉线：桌面保持，连接指示转为离线。
       fake.online = false;

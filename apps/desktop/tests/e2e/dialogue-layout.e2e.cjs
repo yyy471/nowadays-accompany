@@ -20,6 +20,8 @@ const waitedPosts = [], discarded = [];
 let uploadRound = 0, lateUpload, directStream;
 const fileInfo = id => ({ attachmentId: id, fileName: id + '.csv', kind: 'document', mediaType: 'text/csv', byteSize: 20 });
 let phoneStreamId = 100;
+let holdQueuePage = false;
+let releaseQueuePage;
 const phoneRecord = (id, sender, content, sequence, submissionId = null) => ({
   messageId: id, windowId: 'w1', sender, content, sequence, channel: 'phone', status: 'completed',
   sourcePlatform: 'nowadays', submissionId, createdAt: date, updatedAt: date,
@@ -385,7 +387,13 @@ const server = http.createServer((req, res) => {
       layerMode: 'full_scene', startSegmentId: 'history-0', endSegmentId: 'history-1',
       result: { assetId: 'saved-scene' }, createdAt: replyDate, updatedAt: replyDate,
     }];
-    return json(res, { items: channel === 'scene' ? items : [...items, ...phoneRows], segments, sceneImages, nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
+    const reply = () => json(res, { items: channel === 'scene' ? items : [...items, ...phoneRows], segments, sceneImages, nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
+    if (holdQueuePage) {
+      holdQueuePage = false;
+      releaseQueuePage = () => json(res, { error: { code: 'UNAVAILABLE', message: '模拟离线' } }, 503);
+      return;
+    }
+    return reply();
   }
   if (p.endsWith('/messages')) return json(res, { items: [{ messageId: 'm1', windowId: p.includes('/w2/') ? 'w2' : 'w1', sender: 'user', content: '一条历史消息', sequence: 1, status: 'completed', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   return json(res, { error: { message: '测试接口未配置' } }, 404);
@@ -960,8 +968,9 @@ async function verifyPhoneChannel() {
   await write('引用并附文件');
   await send();
   await until(() => waitedPosts.length === 1 && ev("!!document.querySelector('.dialogue-phone .dialogue-wait-notice button')"));
+  holdQueuePage = true;
   await ev("document.querySelector('.dialogue-phone .dialogue-wait-notice button').click()");
-  await until(() => waitedPosts.length === 2);
+  await until(() => waitedPosts.length === 2 && releaseQueuePage);
   assert.deepEqual(waitedPosts[0].attachmentIds, ['second', 'first']);
   assert.equal(waitedPosts[0].references[0].messageId, 'phone-new-reply');
   assert.equal(waitedPosts[0].references[0].targetKind, 'attachment');
@@ -971,8 +980,23 @@ async function verifyPhoneChannel() {
   await until(() => ev("!!document.querySelector('.dialogue-phone input[type=file]')"));
   const recovery = "document.querySelector('.dialogue-phone .dialogue-wait-notice')";
   await write('停机时的草稿');
+  const submit = "document.querySelector('.dialogue-phone button[type=submit]')";
+  await until(() => ev(submit + "?.disabled"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-phone textarea')"));
+  await open();
+  await until(() => ev("document.querySelector('.dialogue-phone textarea')?.value === '停机时的草稿'"));
+  releaseQueuePage();
+  await until(() => ev(recovery + "?.innerText.includes('重试同步')"));
+  assert.equal(await ev(submit + "?.disabled"), true, '同步失败时仍然不能提交到错误队列');
+  await ev(recovery + ".querySelector('button').click()");
+  await until(() => ev(submit + "?.disabled === false"));
+  assert.equal(await ev("document.querySelector('.dialogue-phone textarea').value"), '停机时的草稿', '同步队首后保留新草稿');
   await send();
-  await until(() => ev(recovery + "?.innerText.includes('未发送，草稿已保留')"));
+  await until(() => ev(recovery + "?.innerText.includes('未发送，草稿已保留')")).catch(async error => {
+    console.error("短信暂停回执", await ev("document.querySelector('.dialogue-phone-compose')?.innerText"), requests.slice(-9));
+    throw error;
+  });
   assert.equal(await ev("document.querySelector('.dialogue-phone textarea').value"), '停机时的草稿');
   await write('补好模型后回复');
   await send();
@@ -1283,6 +1307,14 @@ async function run() {
   await ev("document.querySelector('.dialogue-history-close').click()");
   await until(() => ev("!document.querySelector('.dialogue-history')"));
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
+  // 刚在历史中切到子窗口，离开再点对话时保留同一角色和窗口。
+  await ev("document.querySelector('[aria-label=返回桌面]').click()");
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='home'"));
+  const reopened = requests.length;
+  await ev("[...document.querySelectorAll('.ui-dock-item')].find(item=>item.textContent.includes('对话')).click()");
+  await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
+  assert.ok(requests.slice(reopened).some(path => path.includes('/roles/b/windows/w2/messages')), '返回后仍打开刚才的子窗口');
+  assert.ok(!requests.slice(reopened).some(path => path.includes('/roles/b/windows/w1/messages')), '避免先打开错误窗口再跳转');
   await verifyVoiceFeedback();
   await ev("document.querySelector('.dialogue-message [aria-label=生成过场图]').click()");
   const imageSetup = "[...document.querySelectorAll('.dialogue-message .photo-development button')].find(el => el.innerText === '去生图设置')";

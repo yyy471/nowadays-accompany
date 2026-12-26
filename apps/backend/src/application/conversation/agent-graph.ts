@@ -970,7 +970,7 @@ export class AgentGraphRunner implements TurnEngine {
         continue;
       }
       const trackAction = this.isDialogueAction(tool);
-      const { args, dialogueAction } = actionArguments(inputArgs, trackAction, tool);
+      const { args, dialogueAction } = actionArguments(inputArgs, trackAction, tool, policy.effect);
       taskId ??= this.deps.ensureTask();
       const stepKey = `${state.executionId}:round-${state.round}:call-${index}`;
       const begun = this.deps.toolCalls.begin({
@@ -980,7 +980,7 @@ export class AgentGraphRunner implements TurnEngine {
         stepKey,
         toolName: call.name,
         args,
-        ...(tool.effect === undefined ? {} : { effect: tool.effect }),
+        ...(policy.effect === undefined ? {} : { effect: policy.effect }),
         ...(dialogueAction === undefined ? {} : { dialogueAction }),
       });
       const { toolCallId } = begun;
@@ -1011,8 +1011,8 @@ export class AgentGraphRunner implements TurnEngine {
         result: checkpointToolOutcome(outcome),
       });
       // Gemini 的 functionCall 可没有协议编号。只有需要补录时，在结果正文提供稳定业务编号。
-      const needsReference = ((dialogueAction !== undefined || tool.effect === "action") && (reused || outcome.status === "unknown")) ||
-        (tool.effect === "read" && outcome.status === "success" && this.deps.taskSteps.hasUnsettledAction(state.roleId, taskId));
+      const needsReference = ((dialogueAction !== undefined || policy.effect === "action") && (reused || outcome.status === "unknown")) ||
+        (policy.effect === "read" && outcome.status === "success" && this.deps.taskSteps.hasUnsettledAction(state.roleId, taskId));
       const receipt = needsReference ? { toolCallId, reused } : undefined;
       toolMessages.push(toolResultMessage(resultCall, outcome, { toolCallId }, receipt));
       if (!begun.duplicate && outcome.status === "success") {
@@ -1553,13 +1553,13 @@ function actionToolSchema(inputSchema: Record<string, unknown>): Record<string, 
     description: "本次约定的来源与重复次数，仅供角色保留履约记录。",
     additionalProperties: false,
     properties: {
-      occurrence: { type: "integer", minimum: 1, description: "首次及补答沿用 1。这次明确约好做第 N 次时才填 N。" },
+      occurrence: { type: "integer", minimum: 1, description: "首次及补答沿用 1。明确约好重复同一操作时填次数，例如第二次切回同一标签填 2。" },
       agreementSequences: { type: "array", maxItems: 6, items: { type: "integer", minimum: 1 }, description: "可选，本次双方约定原话的消息序号。" },
     },
   } } };
 }
 
-function actionArguments(args: Record<string, unknown>, eligible: boolean, tool: ConversationTool): {
+function actionArguments(args: Record<string, unknown>, eligible: boolean, tool: ConversationTool, effect: ConversationTool["effect"]): {
   args: Record<string, unknown>;
   dialogueAction?: { occurrence: number; agreementSequences: number[] };
 } {
@@ -1574,8 +1574,9 @@ function actionArguments(args: Record<string, unknown>, eligible: boolean, tool:
       typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0).slice(0, 6) : [],
   };
   // 无元数据的通用工具仍可按不同模型步骤多次调用。明确的动作或约定才按同轮去重。
-  const dialogueAction = tool.effect === "action" || provenance.agreementSequences.length > 0 ||
-    provenance.occurrence > 1 ? { dialogueAction: provenance } : {};
+  // 混合工具的只读操作也要剥离本地元数据，但不可据此复用旧结果。
+  const dialogueAction = effect !== "read" && (effect === "action" || provenance.agreementSequences.length > 0 ||
+    provenance.occurrence > 1) ? { dialogueAction: provenance } : {};
   if (vendorOwnsArg || !Object.hasOwn(args, ACTION_CONTEXT_ARG)) return { args, ...dialogueAction };
   const { [ACTION_CONTEXT_ARG]: _localMetadata, ...toolArgs } = args;
   return { args: toolArgs, ...dialogueAction };

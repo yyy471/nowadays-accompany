@@ -5,6 +5,61 @@ import { createFixture, createFixtureWithModel, deferred } from "../fixtures/con
 import { api, errorCode, start, type ApiResult } from "../fixtures/fixture-http.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 
+test("启动事件写入失败会撤销领取，重放相同提交只执行一次", async () => {
+  let calls = 0;
+  const fixture = createFixtureWithModel({
+    async *stream(): AsyncIterable<ModelEvent> {
+      calls++;
+      yield { type: "text_delta", text: "已收到。" };
+      yield { type: "completed", stopReason: "stop" };
+    },
+  });
+  const { app, roleId, windowId } = fixture;
+  const input = { submissionId: randomUUID(), content: "收到了吗？", sourcePlatform: "nowadays" };
+  try {
+    app.roleAccess.withStore(roleId, ({ business }) => business.db.exec(`
+      CREATE TRIGGER reject_start BEFORE INSERT ON execution_stream_events
+      WHEN NEW.event_type = 'execution_started' BEGIN SELECT RAISE(ABORT, 'REJECT_START'); END
+    `));
+    const first = app.conversation.submitMessage(roleId, windowId, input);
+    assert.equal(first.decisionScheduled, false);
+    assert.equal(calls, 0);
+    app.roleAccess.withStore(roleId, ({ business }) => {
+      business.db.exec("DROP TRIGGER reject_start");
+      assert.equal(business.db.prepare("SELECT 1 FROM executions WHERE status='running'").get(), undefined);
+      assert.deepEqual(business.db.prepare("SELECT claimed_by_execution_id FROM messages WHERE message_id=?").get(first.message.messageId),
+        { claimed_by_execution_id: null });
+    });
+    const retry = app.conversation.submitMessage(roleId, windowId, input);
+    assert.equal(retry.duplicate, true);
+    assert.equal(retry.decisionScheduled, true);
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(calls, 1);
+  } finally { await fixture.close(); }
+});
+
+test("重投队首批次中的任一提交可重试，重投后续渠道的提交不能解除阻塞", async t => {
+  const reply = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
+  const f = createFixture([() => { throw Error("offline failure"); }, reply("现场收到。"), reply("短信收到。")],
+    { typingMs: 60_000 });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  const input = { roleId, windowId, clientId: "queue" };
+  const messages = (["scene", "scene", "phone"] as const).map((channel, index) => ({
+    content: "问题" + index, channel, sourcePlatform: "nowadays", submissionId: randomUUID(),
+  }));
+  app.conversation.updateInputState({ ...input, typing: true });
+  const saved = messages.map(message => app.conversation.submitMessage(roleId, windowId, message));
+  app.conversation.updateInputState({ ...input, typing: false });
+  await app.conversation.waitForIdle(roleId);
+  const page = () => app.services.messages.list(roleId, windowId, null, 20);
+  assert.equal(page().failedReply?.messageId, saved[1]!.message.messageId);
+  assert.equal(app.conversation.submitMessage(roleId, windowId, messages[2]!).waitReason, "WINDOW_BLOCKED");
+  assert.equal(app.conversation.submitMessage(roleId, windowId, messages[0]!).decisionScheduled, true);
+  await app.conversation.waitForIdle(roleId);
+  assert.deepEqual(page().items.filter(m => m.sender === "assistant").map(m => m.channel), ["scene", "phone"]);
+});
+
 test("失败可按原消息恢复，保留已展示的半句，过期及跨窗口点击不会重复调度", { timeout: 30_000 }, async () => {
   const release = deferred<void>();
   let calls = 0;

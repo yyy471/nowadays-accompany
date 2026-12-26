@@ -17,16 +17,15 @@ import type {
   AutonomyExecutionContext,
   ConversationContext,
   ResumableExecution,
-  RunningExecution,
 } from "./conversation-internal-types.js";
 import { windowKey } from "./conversation-prompt-builder.js";
 
 interface RecoveryDeps extends Pick<ConversationContext,
   | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
   | "autonomy" | "exchanges" | "memoryRuntime" | "stageVerifier" | "sceneExtraction" | "schedule"> {
-  readonly runner: Pick<ConversationContext["runner"], "runExecution" | "afterTaskFinished">;
+  readonly runner: Pick<ConversationContext["runner"], "afterTaskFinished">;
   readonly scheduler: Pick<ConversationContext["scheduler"],
-    "queueTaskContinuation" | "registerFirstActivation" | "armWakeTimer">;
+    "queueTaskContinuation" | "registerFirstActivation" | "armWakeTimer" | "runTurn">;
 }
 
 /**
@@ -301,11 +300,10 @@ export class ConversationRecovery {
     if (this.ctx.state.running.has(roleId)) {
       return false;
     }
-    let storage: RoleStorage | null = null;
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
-      storage = lease.storage;
+      const storage = lease.storage;
       const store = new ConversationStore(
         storage.business.db,
         roleId,
@@ -337,16 +335,6 @@ export class ConversationRecovery {
             resumed: true,
           }
         : null;
-      const controller: RunningExecution = {
-        roleId,
-        windowId: execution.windowId,
-        executionId: execution.executionId,
-        controller: new AbortController(),
-        superseded: false,
-        autonomous,
-        promise: Promise.resolve(),
-      };
-      this.ctx.state.running.set(roleId, controller);
       const storyContext = store.getExecutionStoryContext(execution.executionId);
       store.appendStreamEvent({
         windowId: execution.windowId,
@@ -369,30 +357,9 @@ export class ConversationRecovery {
         },
         now: this.ctx.now().toISOString(),
       });
-      controller.promise = this.ctx.runner.runExecution({
-        storage,
-        store,
-        running: controller,
-        execution,
-        pendingMessages,
-        taskId: task?.taskId ?? null,
-        autonomy: autonomyContext,
-        resume: true,
-      })
-        .finally(lease.release)
-        .catch(() => {
-          // runExecution 内部已保存失败／中断状态，这里只防止未处理的 Promise。
-        })
-        .finally(() => {
-          if (
-            this.ctx.state.running.get(roleId)?.executionId ===
-            execution.executionId
-          ) {
-            this.ctx.state.running.delete(roleId);
-          }
-          this.ctx.state.detached.delete(controller);
-          void this.ctx.schedule(roleId);
-        });
+      this.ctx.scheduler.runTurn(lease, store, execution.windowId, {
+        execution, pendingMessages, taskId: task?.taskId ?? null, autonomy: autonomyContext, resume: true,
+      });
       return true;
     } catch {
       lease?.release();

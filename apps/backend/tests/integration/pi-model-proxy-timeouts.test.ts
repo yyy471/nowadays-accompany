@@ -152,6 +152,28 @@ test("Pi 代理在响应头截止时间内中止静默上游，失败记账并�
   }
 });
 
+test("Pi 代理收到完整结束帧即归还上游，不把保持连接误判为超时", async () => {
+  const closed = deferred<void>();
+  const data = sseChunk("已完成") + sseDone();
+  const upstream = await startUpstream((_request, response) => {
+    response.once("close", () => closed.resolve());
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(data);
+  });
+  const { f, lease, post } = await setup(upstream.baseUrl);
+  const token = lease();
+  try {
+    const response = await post(token, { stream: true });
+    await waitForClose(closed.promise, 2_000);
+    assert.equal(await response.text(), data);
+    assert.deepEqual(piUsageRows(f), [{ status: "succeeded" }]);
+  } finally {
+    f.app.services.modelProxy.revoke(token);
+    await f.close();
+    await upstream.close();
+  }
+});
+
 test("Pi 代理在 SSE 首包后按空闲上限中止上游并记录失败", async (t) => {
   const closed = deferred<void>();
   const upstream = await startUpstream((_request, response) => {

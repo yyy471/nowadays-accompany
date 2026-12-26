@@ -355,9 +355,11 @@ export function DialoguePresetPanel({ modelHost, model, onOpenModel, openDetails
         api<DialoguePresetsListResponse>('/v1/dialogue-presets', signal ? { signal } : undefined),
       ]);
       if (!mountedRef.current || roleTokenRef.current !== token || signal?.aborted || (signal && preserveDraft.current)) return;
+      // 切换角色时要用已保存的预设回滚。读取失败的响应不能覆盖上一次可用的快照。
+      const nextDraft = createRolePresetDraft(roleCfg);
       setSaved(roleCfg);
       if (!signal) setPreview(null);
-      setDraft(createRolePresetDraft(roleCfg));
+      setDraft(nextDraft);
       setTemplates(catalog.items);
       setConflict(false);
       setWriteError('');

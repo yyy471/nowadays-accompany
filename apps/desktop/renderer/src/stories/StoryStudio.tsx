@@ -408,8 +408,13 @@ export function StoryStudio({ library, back, start }: Props) {
     }
   }
 
-  function persist(value: StoryProject | null) {
+  function cancelAutosave() {
     window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }
+
+  function persist(value: StoryProject | null) {
+    cancelAutosave();
     const task = writing.current.then(async () => {
       if (value && !canSave(value)) throw new Error('请补全型号、片名、题材、主角、卷名与空白分镜。');
       if (saved.current !== value) {
@@ -424,24 +429,20 @@ export function StoryStudio({ library, back, start }: Props) {
   }
 
   function patch(p: Partial<StoryProject>) {
-    const previous = current.current.options;
     const value: StoryProject = { ...current.current, ...p };
     if ('proof' in p && p.proof === undefined) delete value.proof;
     current.current = value;
     display(value);
     report('');
-    setStatus(canSave(value) ? '' : '还有空白必填项');
-    window.clearTimeout(timer.current);
-    if (!canSave(value)) return;
-    // 选完型号可能立即跳到服务设置，页面隐藏会清除文本编辑的防抖计时器。
-    if (p.options && (['writer', 'director', 'painter', 'visualDirector',
-      'writeReasoningEffort', 'analysisReasoningEffort', 'directorReasoningEffort', 'visualReasoningEffort'] as const).some(slot => previous[slot] !== value.options[slot])) {
-      void persist(value).catch(error);
-    } else timer.current = window.setTimeout(() => { void persist(value).catch(error); }, 400);
+    const valid = canSave(value);
+    setStatus(valid ? '' : '还有空白必填项');
+    cancelAutosave();
+    if (valid) timer.current = window.setTimeout(() => { void persist(value).catch(error); }, 400);
   }
 
   useEffect(() => () => {
-    window.clearTimeout(timer.current);
+    // 前往模型服务时共创页会隐藏。把还在防抖中的有效编辑交给原保存队列。
+    if (timer.current !== undefined) void persist(current.current).catch(error);
     request.current?.abort();
   }, []);
 
@@ -471,7 +472,7 @@ export function StoryStudio({ library, back, start }: Props) {
     if (request.current) request.current.abort();
     wait(true);
     try {
-      window.clearTimeout(timer.current);
+      cancelAutosave();
       if (canSave(draft) && hasWork) await persist(draft);
       back();
     } catch (cause) { error(cause); wait(false); }
@@ -494,7 +495,6 @@ export function StoryStudio({ library, back, start }: Props) {
     };
     wait(true);
     try {
-      window.clearTimeout(timer.current);
       request.current = null;
       await persist(null);
       initialOptions.current = fresh.options;

@@ -7,7 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { listen } from "../../src/bootstrap/app.js";
 import { engineeringCatalog, probeEngineeringExecutor } from "../../src/mcp/engineering-catalog.js";
-import { restrictCliTools, CliFrames } from "../../src/mcp/engineering-wire.js";
+import { restrictCliTools } from "../../src/mcp/engineering-wire.js";
 import { PiModelReceipt } from "../../src/mcp/model-receipt.js";
 import { engineeringRoute } from "../../src/mcp/engineering-route.js";
 import { EngineeringPool } from "../../src/mcp/engineering-pool.js";
@@ -236,10 +236,30 @@ test("Claude 只保留宿主桥并在分帧越权调用到达客户端前阻止�
   assert.deepEqual(body.tools, [tool]);
   validate({ content_block: { type: "tool_use", name: tool.name } });
   const receipt = new PiModelReceipt("anthropic-messages", validate);
-  const frames = new CliFrames();
-  assert.equal(frames.push(Buffer.from('data: {"type":"content_block_start","content_block":{"type":"tool_use",')).length, 0);
-  const [frame] = frames.push(Buffer.from('"name":"mcp__nowadays__write"}}\r\n\r\n'));
-  assert.throws(() => receipt.push(frame!), { code: "ENGINEERING_TOOL_FORBIDDEN" });
+  const start = Buffer.from('data: {"type":"content_block_start","content_block":{"type":"tool_use",');
+  const end = '"name":"mcp__nowadays__write"}}';
+  assert.equal(receipt.push(start).length, 0);
+  assert.throws(() => receipt.push(Buffer.from(end + "\r\n\r\n")), { code: "ENGINEERING_TOOL_FORBIDDEN" });
+  const tail = new PiModelReceipt("anthropic-messages", validate);
+  assert.equal(tail.push(Buffer.concat([start, Buffer.from(end)])).length, 0);
+  assert.throws(() => tail.end(), { code: "ENGINEERING_TOOL_FORBIDDEN" });
+});
+
+test("工程代理只转发至首个终帧，坏帧与终帧同片和异片的结果相同", () => {
+  for (const eol of ["\r\n", "\r", "\n"]) {
+    const data = Buffer.from(['data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}', '',
+      'data: {"type":"message_stop"}', '', ''].join(eol));
+    const trailer = Buffer.from("data: invalid\n\n");
+    for (const validate of [undefined, restrictCliTools("anthropic-messages", { tools: [] })]) {
+      for (const split of [1, data.length - 5, data.length]) {
+        const receipt = new PiModelReceipt("anthropic-messages", validate);
+        const output = Buffer.concat([receipt.push(data.subarray(0, split)),
+          receipt.push(Buffer.concat([data.subarray(split), trailer])), receipt.end()]);
+        assert.deepEqual(output, data);
+        assert.equal(receipt.completed, true);
+      }
+    }
+  }
 });
 
 test("仅 DeepSeek 官方 Chat 根允许跨协议复用，同名站点和非标准路径不改写", () => {

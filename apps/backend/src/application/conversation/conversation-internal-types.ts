@@ -1,7 +1,7 @@
 import type http from "node:http";
 import type { OutboundNetwork } from "../../model/outbound-network.js";
 import type { StreamCursor } from "../../domain/conversation-stream.js";
-import type { RoleAccess } from "../role/role-access.js";
+import type { RoleAccess, RoleStorageLease } from "../role/role-access.js";
 import type { AdminToolServices } from "../role/admin-services.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import type {
@@ -104,6 +104,8 @@ export interface RunExecutionInput {
   resume?: boolean;
 }
 
+export type TurnInput = Omit<RunExecutionInput, "storage" | "store" | "running">;
+
 export type StreamEventsInput = {
   roleId: string;
   windowId: string;
@@ -158,6 +160,7 @@ export interface ExecutionRunnerPort {
 }
 
 export interface ConversationSchedulerPort extends TaskResourceGrants {
+  runTurn(lease: RoleStorageLease, store: ConversationStore, windowId: string, input: TurnInput): void;
   closeTaskCatalog(taskId: string): Promise<void>;
   closeTaskCatalogAfterSettled(taskId: string): void;
   confirmStopIfIdle(roleId: string, boundaryExecutionId: string | null): void;

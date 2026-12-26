@@ -85,7 +85,7 @@ export function ServiceCatalogList({
     <header className="config-sec-head config-catalog-head">
       <div className="config-catalog-title">
         <h2 tabIndex={-1}>{heading}</h2>
-        {!loading && !error && <span className="config-catalog-count">{entries.length} 项</span>}
+        {showToolbarAdd && <span className="config-catalog-count">{entries.length} 项</span>}
       </div>
       <div className="config-catalog-head-actions">
         {kind === 'skill' && <OfficialSkillGuide/>}

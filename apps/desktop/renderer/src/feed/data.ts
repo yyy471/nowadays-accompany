@@ -92,12 +92,18 @@ export function loadTranscript(sessionId: string, signal: AbortSignal) {
 }
 export interface FeedData {
   exchanges: Exchange[];
-  wakes: Wake[];
   activities: Activity[];
   dialogueActions: DialogueAction[];
   tasks: Task[];
   portraits: Record<string, RoleFaceImage | undefined>;
 }
+
+/** 补读失败时仍可展示旧快照，但已移除角色的个人记录必须撤下。往来是独立保存的双方历史。 */
+export function createFeedVisibilityFilter(roles: readonly Pick<RoleListItem, 'roleId'>[]) {
+  const roleIds = new Set(roles.map(role => role.roleId));
+  return (item: { roleId: string; exchange?: Exchange }) => !!item.exchange || roleIds.has(item.roleId);
+}
+
 export function upcomingForRole(wakes: readonly Wake[], roleId: string): Wake[] {
   return wakes.filter(wake => wake.status === 'pending' && (roleId === 'all' || wake.roleId === roleId))
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
@@ -158,7 +164,7 @@ function loadWakes(roleId: string, signal: AbortSignal) {
   return allPages<Wake>(`${rolePath(roleId)}/autonomy/wakes?view=feed`, 500, signal, item => item.wakeId);
 }
 
-/** 角色活动状态由 App 层的 RoleActivityProvider 统一提供，这里只读取安排。 */
+/** 时间线和待办共用这份安排，读取失败不影响往来与活动。 */
 export async function loadUpcoming(roles: RoleListItem[], signal: AbortSignal): Promise<UpcomingData> {
   const wakes = await Promise.all(readyRoles(roles).map(role => loadWakes(role.roleId, signal)));
   return { wakes: wakes.flat() };
@@ -169,8 +175,7 @@ export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Prom
     allPages<Exchange>('/v1/role-exchanges', 500, signal, s => s.sessionId),
     Promise.all(readyRoles(roles).map(async role => {
       const path = rolePath(role.roleId);
-      const [wakes, activities, dialogueActions, tasks, image] = await Promise.all([
-        loadWakes(role.roleId, signal),
+      const [activities, dialogueActions, tasks, image] = await Promise.all([
         allPages<Activity>(`${path}/autonomy/activities?view=feed`, 500, signal, item => item.activityId),
         allPages<DialogueAction>(`${path}/feed/actions`, 500, signal, item => item.executionId),
         api<{ items: Task[] }>(`${path}/tasks?view=feed`, { signal }),
@@ -179,12 +184,11 @@ export async function loadFeed(roles: RoleListItem[], signal: AbortSignal): Prom
           return undefined;
         }),
       ]);
-      return { role, wakes, activities, dialogueActions, tasks: tasks.items, image };
+      return { role, activities, dialogueActions, tasks: tasks.items, image };
     })),
   ]);
   return {
     exchanges,
-    wakes: snapshots.flatMap(item => item.wakes),
     activities: snapshots.flatMap(item => item.activities),
     dialogueActions: snapshots.flatMap(item => item.dialogueActions),
     tasks: snapshots.flatMap(item => item.tasks),

@@ -102,6 +102,11 @@ export interface SessionEvent {
   operation?: 'edit' | 'delete' | 'regenerate';
 }
 
+/** 只有新提交会清空输入框。续接已入库的消息失败时，不能把旧正文写进当前草稿。 */
+export function sceneSubmissionError(content: string, retry: SubmissionRecord | undefined, message?: string): SessionEvent {
+  return { reason: 'error', message, draft: retry ? undefined : content };
+}
+
 /** DL-203：可按原意图编号原位重试的失败故事续写。 */
 export interface StoryRetryState {
   intentId: string;
@@ -146,6 +151,8 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   dialogueMode: DialogueMode;
   /** 仅故事模式有效；关闭时不提供空输入续写。 */
   storyAutoContinue: boolean;
+  submissionBlocked?: boolean;
+  queueSync?: 'loading' | 'failed';
   /** 本窗口主动提交的发信或重试，确认前不显示已送达。 */
   submission: { kind: SubmissionKind; awaitingReceipt: boolean } | null;
   failedReply: FailedReplyView | null;

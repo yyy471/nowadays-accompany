@@ -19,24 +19,26 @@ function enabled(flag: Flag, args: Args): boolean {
 export function toolDispatchPolicy(tool: ConversationTool, args: Args) {
   const recorded = tool.source === "mcp" || enabled(tool.recorded, args);
   const modifies = enabled(tool.requiresTask, args);
-  const kinds = toolCheckKinds(tool, args);
+  const effect = tool.effectFor?.(args) ?? tool.effect;
+  const kinds = toolCheckKinds(tool, args, effect);
   return {
+    effect,
     kinds,
     recorded,
     delivers: enabled(tool.delivers, args),
     requiresTask: recorded || modifies,
-    readOnly: tool.effect === "read" || (!modifies && (kinds.includes("readback") ||
+    readOnly: effect === "read" || (!modifies && (kinds.includes("readback") ||
       (tool.source === "admin" && kinds.includes("probe")))),
     countsAsProgress: recorded || enabled(tool.countsAsProgress, args),
   };
 }
 
 /** 只说明回执可用于哪类核验。具体目标、版本、状态仍由任务验收逻辑比对。 */
-export function toolCheckKinds(tool: ConversationTool, args: Args): readonly ToolCheckKind[] {
+function toolCheckKinds(tool: ConversationTool, args: Args, effect: ConversationTool["effect"]): readonly ToolCheckKind[] {
   if (typeof tool.checkKinds === "function") return tool.checkKinds(args);
   if (tool.checkKinds) return tool.checkKinds;
   if (tool.source === "task" || tool.source === "state") return [];
-  if (tool.effect === "read") return ["readback", "result"];
+  if (effect === "read") return ["readback", "result"];
   if (tool.source === "extension") return ["probe", "result"];
   return ["result"];
 }

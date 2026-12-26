@@ -1,14 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { ControlButton, Icon, createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type IconName } from '../../ui';
+import { ControlButton, Icon, createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from '../../ui';
 import { MoreMenu } from './MoreMenu';
-import { ALL_PAGES, PAGES } from '../../lib/navigation';
-
-/** 正式Dock的直达目标；开发样板据此显示同一组标签，不另维护一份导航。 */
-export const dockDestinations: Array<{ id: string; label: string; icon: IconName }> = [
-  { id: 'home', label: '桌面', icon: 'user' },
-  { id: 'roles', label: '关系', icon: 'accounts' },
-  { id: 'conversation', label: '对话', icon: 'messages' }
-];
+import { dockDestinations, moreDestinations } from '../../lib/navigation';
 
 const ITEM_SELECTOR = '.ui-dock-item, .ui-menu-trigger';
 const FOLLOW_VARIABLES = ['--dock-follow-x', '--dock-follow-y'];
@@ -38,7 +31,7 @@ export function PageDock({ page, onNavigate }: { page: string; onNavigate: (page
   const pointer = useRef<{ frame?: number; item?: HTMLElement; rect?: DOMRect; point?: { x: number; y: number } }>({});
   const previousKey = useRef<string | undefined>(undefined);
   const previousPage = useRef(page);
-  const direct = dockDestinations.some(item => item.id === page);
+  const morePage = moreDestinations.find(item => item.id === page);
 
   const markerTarget = useCallback((): HTMLElement | null => {
     const destination = dockDestinations.find(item => item.id === page);
@@ -152,12 +145,12 @@ export function PageDock({ page, onNavigate }: { page: string; onNavigate: (page
   };
 
   useLayoutEffect(() => {
-    const key = direct ? page : 'more';
+    const key = morePage ? 'more' : page;
     const changed = previousKey.current !== undefined && previousKey.current !== key && previousPage.current !== page;
     previousKey.current = key;
     previousPage.current = page;
     align(changed);
-  }, [page, direct, align]);
+  }, [page, morePage, align]);
 
   // 只在挂载时订阅尺寸与字体；切页不重新订阅，避免首次回调取消刚启动的选中移动。
   useEffect(() => {
@@ -227,8 +220,8 @@ export function PageDock({ page, onNavigate }: { page: string; onNavigate: (page
       <span className="ui-dock-label">{item.label}</span>
       <span className="ui-dock-surface" aria-hidden="true" />
     </ControlButton>)}
-    <MoreMenu label="更多" currentLabel={direct ? undefined : [...PAGES, ...ALL_PAGES].find(item => item.id === page)?.title}
-      selectedPage={ALL_PAGES.some(item => item.id === page) ? page : undefined}
+    <MoreMenu label="更多" currentLabel={morePage?.label}
+      selectedPage={morePage?.id}
       onNavigate={onNavigate} triggerIcon="more" triggerLayout="stacked" triggerClassName="ui-dock-more"
       triggerRef={moreRef} triggerDecoration={<span className="ui-dock-surface" aria-hidden="true" />} />
   </nav>;

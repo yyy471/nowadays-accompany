@@ -72,6 +72,17 @@ const server = http.createServer((req, res) => {
   if (p === '/v1/resources') return json({ items: resources });
   if (p === '/v1/activities') return json({ items: roles.map(role => ({ roleId: role.roleId, state: 'active', initStatus: 'ready' })) });
   if (p === '/v1/voice-services' || p === '/v1/image-services') return json({ items: [] });
+  if (p.endsWith('/dialogue-preset')) {
+    // 乙的预设响应不完整。读失败不能让放弃设定和切换编辑角色也失败。
+    if (p === '/v1/roles/b/dialogue-preset') return json({ items: [] });
+    const groups = ['time_and_scene', 'present_and_spatial', 'character_profiles', 'goals', 'relationship_and_tone', 'user_locked', 'notes'];
+    return json({
+      presetId: 'system', presetName: '系统原生预设', sourceKind: 'system', templateVersion: 1, version: 1,
+      dialogueMode: 'chat', storyAutoContinue: false, guardrailsEnabled: true, builtinGroupsFollowMode: true,
+      builtinGroups: Object.fromEntries(groups.map(key => [key, { enabled: true, showInDialogue: true }])),
+      presetSnapshot: null, itemOverrides: [], templateUpdateAvailable: false, latestTemplateVersion: null, latestTemplateDeleted: false,
+    });
+  }
   const detail = /^\/v1\/roles\/([^/]+)$/.exec(p);
   if (detail) { const role = roles.find(item => item.roleId === detail[1]); return json({ ...role, definition: { text: '正文', payload: {} }, definitionRevision: 1, bio: '' }); }
   const bind = /^\/v1\/roles\/([^/]+)\/bindings$/.exec(p);
@@ -216,6 +227,7 @@ async function run() {
   await ev(`(()=>{const area=document.querySelector('.config-role-editor:not([hidden]) textarea[aria-label="角色设定"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(area,'乙未保存的设定');area.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await until(async () => (await tabDirty('设定'))?.dot, 'profile draft');
   await openChatSheet('role-b');
+  await until(() => ev("!!document.querySelector('.config-role-editor:not([hidden]) .config-role-effort [role=alert]')"), '乙的预设读取失败');
   await setDraftModel('乙的草稿');
   assert.equal((await tabDirty('模型'))?.dot, true, '乙角色的脏草稿应给页签加脏点');
   await pickRole('a');
@@ -224,10 +236,16 @@ async function run() {
   await clickSheetButton('放弃修改');
   await until(() => ev("document.querySelector('.config-sheet h3')?.textContent==='切换角色'"), 'profile discard T37 follows T9');
   assert.equal(await roleName(), '乙角色');
+  assert.match(await ev("document.querySelector('.config-sheet-ask')?.textContent"), /设定.*甲角色/, '确认放弃乙的设定并切换到甲');
   await clickSheetButton('放弃并切换');
-  await until(async () => (await roleName()) === '甲角色', 'role a back');
+  await until(async () => {
+    assert.deepEqual(errors, []);
+    return (await roleName()) === '甲角色';
+  }, 'role a back');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'sheet closed after switch');
   await waitConfigIdle(ev, until, false);
+  assert.equal(await ev("document.querySelector('.config-role-switch')?.value"), 'a', '选择器已切回甲');
+  assert.equal((await focusInfo()).text, '模型', '放弃并切换后聚焦甲的模型标题');
   assert.equal((await tabDirty('模型'))?.dot, false, '切回甲后不应继承乙的脏点');
   await openChatSheet('role-a');
   assert.equal(await ev("document.querySelector('.config-sheet input')?.value"), 'deepseek-chat', '甲应显示自己的已保存值，没有被乙的宿主接管');
@@ -238,6 +256,8 @@ async function run() {
   await clickSheetButton('放弃修改');
   await until(async () => (await roleName()) === '乙角色', 'without profile draft no T37');
   await until(() => ev("!document.querySelector('.config-sheet')"), 'no sheet after second role switch');
+  assert.equal((await tabDirty('设定'))?.dot, false, '切回乙后设定草稿已放弃');
+  assert.equal(await ev("document.querySelector('.config-role-editor:not([hidden]) textarea[aria-label=角色设定]')?.value"), '正文', '切回乙后设定恢复到已保存值');
   await openChatSheet('role-b-discarded');
   assert.notEqual(await ev("document.querySelector('.config-sheet input')?.value"), '乙的草稿', '已放弃的乙角色草稿不得恢复');
 

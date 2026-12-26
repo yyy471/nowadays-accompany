@@ -506,7 +506,7 @@ async function run() {
   const openSettings = async () => {
     await clickWhen(element('.ui-page-dock .ui-menu-trigger'));
     await clickWhen("[...document.querySelectorAll('.ui-menu-item')].find(item=>item.textContent.includes('设置'))");
-    await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"), 'page-settings');
+    await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings' && !!document.querySelector('.config-workspace:not([hidden]) .config-tabs button')"), 'page-settings');
   };
   const returnRole = async (closeCleanSheet = false) => {
     if (!closeCleanSheet) await until(() => ev("!document.querySelector('.config-sheet,.config-leaf-body[inert]')"), 'current write and sheet exit complete');

@@ -63,7 +63,7 @@ export async function* streamOpenAiChat(
       ...(request.signal ? { signal: request.signal } : {}),
     })) {
       request.onStreamEvent?.();
-      const data = parseStreamJson(payload.data);
+      const data = parseStreamJson(payload.data, payload.event);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       const choices = data.choices as
         | Array<{
@@ -81,6 +81,9 @@ export async function* streamOpenAiChat(
       const choice = choices?.[0];
       terminal.observe(data);
       counters.observe(data);
+      if (terminal.failed) {
+        throw new ModelRequestFailedError("模型流返回服务错误", { reason: "STREAM_ERROR" });
+      }
       const thought = choice?.delta as Record<string, unknown> | undefined;
       if (thought?.reasoning_content || thought?.reasoning || thought?.reasoning_details) request.onReasoning?.();
       if (choice?.delta) reasoning?.append(choice.delta);
@@ -104,9 +107,6 @@ export async function* streamOpenAiChat(
         else if (args != null) throw new ModelToolArgumentsError(existing.name);
         toolBuffers.set(index, existing);
       }
-      if (terminal.failed) {
-        throw new ModelRequestFailedError("模型流返回服务错误", { reason: "STREAM_ERROR" });
-      }
     }
     if (terminal.result(sseState.done).kind === "truncated") {
       throw new ModelRequestFailedError("模型流提前结束，未收到完整终态", {
@@ -128,6 +128,7 @@ export async function* streamOpenAiChat(
     throw error;
   }
   for (const call of parsedTools) {
+    request.signal?.throwIfAborted();
     yield {
       type: "tool_call",
       callId: call.callId,
@@ -140,6 +141,7 @@ export async function* streamOpenAiChat(
     yield { type: "usage", ...usage };
   }
   const { kind, stopReason } = terminal.result(sseState.done);
+  request.signal?.throwIfAborted();
   const fields = reasoning?.fields() ?? {};
   yield {
     type: "completed",

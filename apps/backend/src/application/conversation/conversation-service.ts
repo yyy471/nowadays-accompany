@@ -617,6 +617,7 @@ export class ConversationService {
         handleBackgroundToolSettled: settlement => this.runner.handleBackgroundToolSettled(settlement),
       },
       scheduler: {
+        runTurn: (...args) => this.scheduler.runTurn(...args),
         grantTaskResources: (storage, roleId, taskId) => this.scheduler.grantTaskResources(storage, roleId, taskId),
         closeTaskCatalog: taskId => this.scheduler.closeTaskCatalog(taskId),
         closeTaskCatalogAfterSettled: taskId => this.scheduler.closeTaskCatalogAfterSettled(taskId),
@@ -702,10 +703,12 @@ export class ConversationService {
       })();
     });
     if (result.duplicate) {
-      // 响应丢失后的重试：已有消息按当前角色与模型状态重新尝试调度。
-      // 用户用原提交标识再次提交就是明确的重试意图，解除此前的窗口阻塞，
-      // 让模型恢复后的原消息能重新领取（283 R02）。
-      this.state.blockedWindows.delete(windowKey(roleId, windowId));
+      // 只有队首批次的重投可解除阻塞，避免旧提交或后续批次误触发重试。
+      const key = windowKey(roleId, windowId);
+      if (this.state.blockedWindows.has(key) && this.context.withConversationStore(roleId, store =>
+        store.isInFirstPendingBatch(windowId, result.message.messageId))) {
+        this.state.blockedWindows.delete(key);
+      }
       const reason = this.scheduler.roleWaitReason(roleId, windowId);
       const decisionScheduled =
         reason === null ? this.scheduler.schedule(roleId) : false;
@@ -1383,9 +1386,6 @@ export class ConversationService {
         now: this.now().toISOString(),
       }),
     );
-    if (created.duplicate) {
-      this.state.blockedWindows.delete(windowKey(roleId, windowId));
-    }
     let decisionScheduled = false;
     if (created.intent.status === "pending") {
       this.state.blockedWindows.delete(windowKey(roleId, windowId));

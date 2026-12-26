@@ -1,6 +1,6 @@
 import { storyOutputTokens } from '../../../../backend/src/domain/story';
 import { ReasoningField } from '../components/model/ReasoningField';
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useState } from 'react';
 import { Button, Disclosure, Field, Input, Select, Switch, Textarea } from '../ui';
 import type { LibraryData, StoryDetail, StoryOptions } from './story-api';
 import { drawingNames, optionsSummary, paceNames, voiceNames } from './preferences';
@@ -52,9 +52,12 @@ export function ModelFields({ slot, label, models, options, change, trial }: Pro
   </Field>;
 }
 
-export function StorySettings(props: Props & { expanded?: boolean; imported?: boolean; creation?: boolean }) {
-  const { options: o, models, change } = props;
+export function StorySettings(props: Props & {
+  expanded?: boolean; imported?: boolean; creation?: boolean; configureDisabledReason?: string;
+}) {
+  const { options: o, models, change, configureDisabledReason } = props;
   const configure = useContext(StoryConfiguration);
+  const configureHint = useId();
   function patch(next: Partial<StoryOptions>) { change({ ...o, ...next }); }
   function choice<K extends 'pace' | 'background' | 'perspective' | 'drawing'>(key: K, label: string,
     names: Record<StoryOptions[K], string>) {
@@ -75,8 +78,11 @@ export function StorySettings(props: Props & { expanded?: boolean; imported?: bo
       <section className="story-settings-group" aria-label="文字模型与思考">
         <div className="story-row">
           <h3>文字模型与思考</h3>
-          {configure && <Button size="sm" variant="ghost" onClick={configure}>管理模型服务</Button>}
+          {configure && <Button size="sm" variant="ghost" onClick={configure} disabled={!!configureDisabledReason}
+            aria-describedby={configureDisabledReason ? configureHint : undefined}>管理模型服务</Button>}
         </div>
+        {configure && configureDisabledReason && <small className="story-settings-note" id={configureHint}
+          role="status">{configureDisabledReason}</small>}
         {props.creation && <small className="story-settings-note">更改会自动保存到创作草稿。</small>}
         {!models.some(m => m.enabled && m.kind === 'text') &&
           <small role="status">请先在「设置 → 模型服务」启用文字模型。</small>}

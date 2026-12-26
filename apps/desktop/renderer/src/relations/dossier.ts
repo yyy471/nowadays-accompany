@@ -217,14 +217,15 @@ export function stateSentence(state: Record<string, unknown> | null | undefined)
     const value = state?.[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
-  return stateLines(state)[0]?.value ?? "";
+  // 服饰确认日期属于资料字段，不能单独充当近况。
+  return stateLines(state).find(line => line.key !== "outfitReviewedOn")?.value ?? "";
 }
 
 function stateLabel(key: string): string {
   const known: Record<string, string> = {
     mood: "近况",
     moodSummary: "近况",
-      outfitReviewedOn: "服饰确认日期",
+    outfitReviewedOn: "服饰确认日期",
     note: "近况",
     心境: "心境",
     关注: "关注",
@@ -233,6 +234,20 @@ function stateLabel(key: string): string {
     目标: "目标"
   };
   return known[key] ?? key;
+}
+
+/** 目录只展示已读取的记录。日记预览跟随阅读位置，经历沿用内页的日期排序。 */
+export function relationPreviews(packet: RelationPacket, diaryIndex: number) {
+  const day = experienceDays({ events: packet.events, summaries: packet.summaries, diaries: [] })[0];
+  const record = day?.events[0] ?? day?.summaries[0];
+  const diary = packet.diaries[diaryIndex] ?? packet.diaries[0];
+  const intro = (packet.isBuiltin && packet.bioText.trim()) || packet.definitionText.trim();
+  return {
+    experiences: record?.title || record?.summary ||
+      (packet.pending.events || packet.pending.summaries ? '正在读取经历…' : packet.memoryError ? '经历暂时无法读取' : '还没有经历'),
+    diary: diary?.title || (packet.pending.diaries ? '正在读取日记…' : packet.diaryError ? '日记暂时无法读取' : '还没有日记'),
+    profile: intro.split(/\r?\n/, 1)[0].replace(/^#+\s*/, '') || '还没有介绍'
+  };
 }
 
 export function splitDefinition(text: string): { quote: string; body: string } {

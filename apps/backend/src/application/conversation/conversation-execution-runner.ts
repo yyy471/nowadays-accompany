@@ -106,7 +106,7 @@ interface ExecutionDeps extends Pick<ConversationContext,
   | "activity" | "autonomy" | "exchanges" | "memory" | "memoryRuntime" | "stageVerifier" | "sceneExtraction"
   | "bindings" | "modelFactory" | "createTurnEngine" | "prompt" | "tokenCountCache" | "windowCycle"
   | "adminServices" | "outbound" | "attachments" | "autoScenes" | "segmentAnnotation" | "batchDelivery" | "batchDelayMs"
-  | "maxToolRounds" | "toolForegroundWaitMs" | "hasExternalWork" | "onFeedChange" | "onModelCallFinished"
+  | "maxToolRounds" | "toolForegroundWaitMs" | "onFeedChange" | "onModelCallFinished"
   | "schedule" | "queueSegmentAnnotation" | "scheduleWindowCompaction"> {
   readonly scheduler: Pick<ConversationContext["scheduler"],
     | "grantTaskResources" | "closeTaskCatalog" | "closeTaskCatalogAfterSettled"
@@ -1248,15 +1248,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           } catch {
             // 任务已结束时不强改状态；停止确认照常进行。
           }
-          try {
-            // 对话已到可保存节点，但后台记忆仍在途时不能先确认停止；
-            // 记忆收尾后的空闲通知会再走统一收敛（283 §5 R01）。
-            if (!this.ctx.hasExternalWork(roleId)) {
-              this.ctx.activity?.confirmStop(roleId, execution.executionId);
-            }
-          } catch {
-            // 确认失败时保持 stopping，避免误放行配置写入。
-          }
           if (
             autonomy === null &&
             hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)
@@ -1344,9 +1335,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           } catch {
             // 状态已由其他路径改变，保留已有事件。
           }
-          // 原消息仍有已确认结果时，交给现有窗口调度自动补答。补答再失败会在事务内交付系统回执。
+          // 仅阻塞仍需手工重试的失败批次。已交付系统回执时，下一批应照常领取。
           const pendingReply = store.getFailedReply(windowId);
-          if (code !== "AUTONOMY_BUDGET_EXHAUSTED" && !exchangeWake(autonomy?.wakeId) && !pendingReply?.autoRetryPending) this.state.blockedWindows.add(windowKey(roleId, windowId));
+          if (pendingReply && !pendingReply.autoRetryPending && code !== "AUTONOMY_BUDGET_EXHAUSTED" && !exchangeWake(autonomy?.wakeId)) {
+            this.state.blockedWindows.add(windowKey(roleId, windowId));
+          }
           if (taskId !== null && code !== "TASK_ENDED") {
             const saved = store.savedTaskFinish(execution.executionId);
             const finish = saved?.taskId === taskId ? saved : undefined;
@@ -1468,22 +1461,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       } finally {
         modelLease?.release();
-      }
-      // 执行已收尾：正常完成或失败时若停止请求没在节点边界命中，这里兜底确认，
-      // 避免角色永久卡在 stopping。重复确认由存储的 WHERE state='stopping' 幂等处理。
-      // 仍有后台工具在途时不在这里确认：它们还属于本轮活动，由最后一个工具
-      // 结算后的收敛路径确认（RA-R01）。
-      const activity = this.ctx.activity;
-      if (
-        (this.state.backgroundToolsByRole.get(roleId) ?? 0) === 0 &&
-        !this.ctx.hasExternalWork(roleId) &&
-        activity?.isStopRequested(roleId) === true
-      ) {
-        try {
-          activity.confirmStop(roleId, execution.executionId);
-        } catch {
-          // 确认失败时保留 stopping，不放行配置写入。
-        }
       }
     }
   }

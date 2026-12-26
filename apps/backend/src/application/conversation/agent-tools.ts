@@ -11,12 +11,10 @@ import {
 } from "../../domain/memory.js";
 import {
   AppError,
-  AutonomyBudgetExhaustedError,
   SkillNotFoundError,
 } from "../../domain/errors.js";
 import type {
   ConversationTool,
-  ConversationToolContext,
   ConversationToolOutcome,
   SkillBrief,
 } from "../../domain/conversation.js";
@@ -25,15 +23,12 @@ import { TOOL_RESULT_LIMIT, failedOutcome, safeMessage, truncateText, truncateVa
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { AutonomyService } from "./autonomy-service.js";
-import { managedPiCommand, McpToolClient, type McpDiscoveryContext, type McpToolInfo } from "../../mcp/client.js";
+import { managedPiCommand, McpToolClient, type McpDiscoveryContext } from "../../mcp/client.js";
 import { isRemoteMcpConfig, managedBrowserCommand, mcpConfigSchema, type McpConfig } from "../../domain/resource.js";
 import type { OutboundNetwork } from "../../model/outbound-network.js";
-import { browserTools, type BrowserTool } from "../../mcp/browser/tools.js";
-import type { ManagedBrowser } from "../resources/managed-browser.js";
-import { mcpToolName, discoverMcpTools, invokeMcpTool, legacyMcpName, mcpPrivateValues, maskMcpPrivateText, maskMcpPrivateValue } from "../../mcp/tool-catalog.js";
+import { discoverMcpTools, legacyMcpName, mcpPrivateValues, maskMcpPrivateText } from "../../mcp/tool-catalog.js";
+import { browserMcpTools, externalMcpTool } from "./mcp-tool.js";
 import { taskToolResources } from "../resources/task-tool-resources.js";
-import type { RolePaths } from "../../infra/backend-paths.js";
-import { captureToolImages } from "./tool-image-receipt.js";
 import { SkillLibrary } from "../../skills/skill-library.js";
 import { officialId, validOfficialSource } from "../../skills/official-skill.js";
 import { materialTool } from "./material-tool.js";
@@ -58,7 +53,7 @@ import type {
   MessageAttachmentService,
   ViewImageReference,
 } from "./message-attachment-service.js";
-import { DEFAULT_WEB_PAGE_CHARS, extractMcpWebFragments, webPageUrl, type WebReadingRequest } from "../../domain/web-reading.js";
+import { DEFAULT_WEB_PAGE_CHARS, webPageUrl, type WebReadingRequest } from "../../domain/web-reading.js";
 import { listWebReadingPositions, webSourceLocations } from "../../storage/conversation/web-reading.js";
 import { WORLDBOOK_LOOKUP_QUERY_LIMIT, WORLDBOOK_LOOKUP_TOOL } from "../../domain/worldbook.js";
 
@@ -316,9 +311,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       }
       if (!isRemoteMcpConfig(config) && config.command === managedBrowserCommand) {
         const browser = input.admin?.browser;
-        if (browser) mcpTools.push(...browserTools.map(tool => mcpTool(paths, {
-          ...tool, original: tool.name, name: mcpToolName(resource.resourceId, tool.name),
-        }, browser)));
+        if (browser) mcpTools.push(...browserMcpTools(paths, resource.resourceId, browser));
         continue;
       }
       let release: (() => Promise<void>) | undefined;
@@ -346,7 +339,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
         mcpPools.push(pool);
         mcpTools.push(
           ...serverTools.map((tool, index) => ({
-            ...mcpTool(paths, tool, pool),
+            ...externalMcpTool(paths, tool, pool),
             ...(retained.has(resource.resourceId) && { legacyMcpName: legacyMcpName(resource.name, index, tool.original) }),
           })),
         );
@@ -1650,7 +1643,8 @@ class McpConnectionPool {
       throw new AppError(409, "MCP_CHAIN_CLOSED", "MCP 连接已随任务链释放");
     }
     const config = readMcpConfig(this.appStore, this.resourceId);
-    if (config === null || (!isRemoteMcpConfig(config) && config.command === managedPiCommand)) {
+    if (config === null || (!isRemoteMcpConfig(config) &&
+      (config.command === managedPiCommand || config.command === managedBrowserCommand))) {
       throw new AppError(502, "MCP_CONFIG_INVALID", "MCP 资源配置已不可用");
     }
     const fingerprint = mcpConfigFingerprint(config);
@@ -1781,111 +1775,6 @@ class McpConnectionPool {
   }
 }
 
-function mcpTool(
-  paths: RolePaths,
-  info: McpToolInfo & { original: string },
-  pool: McpConnectionPool | ManagedBrowser,
-): ConversationTool {
-  return {
-    name: info.name,
-    source: "mcp",
-    ...(info.readOnlyHint === undefined ? {} : { effect: info.readOnlyHint ? "read" as const : "action" as const }),
-    description: info.description,
-    inputSchema:
-      info.inputSchema !== null &&
-      typeof info.inputSchema === "object" &&
-      !Array.isArray(info.inputSchema)
-        ? (info.inputSchema as Record<string, unknown>)
-        : { type: "object" },
-    async execute(args, context) {
-      if (context.signal.aborted) {
-        return failedOutcome("EXECUTION_SUPERSEDED", "执行已被替代");
-      }
-      let release: (() => void) | null = null;
-      let privateValues: string[] = [];
-      let dispatched = false;
-      try {
-        const acquired = pool instanceof McpConnectionPool ? await pool.acquire(context.signal) : null;
-        release = acquired?.release ?? null;
-        privateValues = acquired?.privateValues ?? [];
-        const start = () => {
-          context.checkDispatch?.();
-          context.onDispatch?.();
-          dispatched = true;
-          return context.toolCallId;
-        };
-        const result = pool instanceof McpConnectionPool
-          ? await invokeMcpTool(acquired!.client, info.original, args, start)
-          : await pool.call(paths.roleId, info.original as BrowserTool, args, start, context.checkDispatch);
-        const receipt = await captureToolImages(paths, result, !result.isError, privateValues);
-        if (receipt) return {
-          status: result.isError ? "failed" : "success",
-          adaptedResult: receipt,
-          ...(result.isError && { diagnosticCode: "MCP_TOOL_ERROR", error: { message: "MCP 工具返回错误" } }),
-        };
-        const safeResult = privateValues.length ? maskMcpPrivateValue(result, privateValues) : result;
-        const web = extractMcpWebFragments(safeResult);
-        if (safeResult.isError) {
-          return {
-            status: "failed",
-            rawResponse: safeResult,
-            adaptedResult: truncateText(adaptMcpContent(safeResult.content, safeResult.structuredContent), TOOL_RESULT_LIMIT),
-            diagnosticCode: "MCP_TOOL_ERROR",
-            error: { message: "MCP 工具返回错误" },
-          };
-        }
-        const browserPage = !acquired && info.original === "browser_read"
-          ? safeResult.structuredContent as { title: string; elements: string[] } : undefined;
-        return {
-          status: "success",
-          rawResponse: safeResult,
-          adaptedResult: web.length > 0
-            ? { kind: "web_reading", request: browserPage ? {
-                offset: Number(args.offset ?? 0), maxChars: Number(args.maxChars ?? DEFAULT_WEB_PAGE_CHARS),
-              } : { offset: 0 }, ...(browserPage && { snapshot: { title: browserPage.title, elements: browserPage.elements } }) } satisfies WebReadingRequest
-            : truncateText(adaptMcpContent(safeResult.content, safeResult.structuredContent), TOOL_RESULT_LIMIT),
-        };
-      } catch (error) {
-        if (
-          error instanceof AutonomyBudgetExhaustedError ||
-          (error instanceof AppError &&
-            (error.code === "TASK_ENDED" ||
-              error.code === "EXECUTION_SUPERSEDED"))
-        ) {
-          throw error;
-        }
-        if (
-          error instanceof AppError &&
-          (error.code.startsWith("BROWSER_") || error.code === "MCP_CONFIG_INVALID" ||
-            error.code === "MCP_CHAIN_CLOSED")
-        ) {
-          if (error.code === "MCP_CHAIN_CLOSED") context.checkDispatch?.();
-          return failedOutcome(error.code, error.message);
-        }
-        if (!dispatched) {
-          if (context.signal.aborted) return failedOutcome("EXECUTION_SUPERSEDED", "执行已被替代");
-          return failedOutcome("MCP_CONNECTION_FAILED", "MCP 工具尚未派发，请检查连接");
-        }
-        const code =
-          error instanceof Error && (error.message.includes("TIMEOUT") || /request timed out/i.test(error.message))
-            ? "MCP_TOOL_TIMEOUT"
-            : "MCP_TOOL_OUTCOME_UNKNOWN";
-        return {
-          status: "unknown",
-          adaptedResult: {
-            error: code,
-            message: "MCP 调用未能确认结果，不能当作成功或未执行",
-          },
-          diagnosticCode: code,
-          error: { message: maskMcpPrivateText(safeMessage(error, "MCP 调用失败"), privateValues), roleId: paths.roleId },
-        };
-      } finally {
-        release?.();
-      }
-    },
-  };
-}
-
 function runTool(
   action: () => Promise<ConversationToolOutcome>,
 ): Promise<ConversationToolOutcome> {
@@ -1914,28 +1803,6 @@ function integerArg(
 ): number | null {
   const value = args[key];
   return typeof value === "number" && Number.isInteger(value) ? value : null;
-}
-
-function adaptMcpContent(content: unknown, structured: unknown): string {
-  const parts: string[] = [];
-  if (Array.isArray(content)) {
-    for (const block of content) {
-      if (
-        block !== null &&
-        typeof block === "object" &&
-        (block as { type?: unknown }).type === "text" &&
-        typeof (block as { text?: unknown }).text === "string"
-      ) {
-        parts.push((block as { text: string }).text);
-      } else {
-        parts.push(JSON.stringify(block));
-      }
-    }
-  }
-  if (structured !== undefined) {
-    parts.push(JSON.stringify(structured));
-  }
-  return parts.join("\n");
 }
 
 function dedupeSkills(items: SkillBrief[]): SkillBrief[] {

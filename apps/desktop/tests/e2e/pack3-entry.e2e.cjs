@@ -508,8 +508,23 @@ async function run() {
   assert.equal(await ev(`${heading}.scrollTop`), 0);
   assert.equal(await top(), beforeFocus);
   await click(element('.home-scene-empty button'));
-  await until(() => ev("document.querySelector('.config-crumb b')?.textContent === '外观'"), 'configure-home-portrait');
+  const wardrobeVisible = `document.querySelector('.config-tabs [aria-current=page]')?.getAttribute('aria-label') === '外观'
+    && [...document.querySelectorAll('.config-wardrobe-head h2')].some(node => node.offsetWidth && node.textContent === '衣柜')`;
+  await until(() => ev(wardrobeVisible), 'configure-home-portrait');
   assert.equal(await ev("document.querySelector('.config-byline strong').textContent"), longName);
+  assert.equal(await ev("document.querySelector('.config-edit-name').textContent"), longName);
+  await tab('设定');
+  await until(() => ev("document.querySelector('.config-portrait-link')?.offsetWidth > 0"), '空立绘提供配置外观入口');
+  assert.ok(await ev(`(() => {
+    const book = document.querySelector('.config-book');
+    const nav = book.querySelector('.config-tabs');
+    const name = book.querySelector('.config-edit-name');
+    return book.scrollWidth <= book.clientWidth + 1 && name.offsetWidth > 0 && name.scrollWidth > name.clientWidth
+      && nav.getBoundingClientRect().left <= book.getBoundingClientRect().left + 2
+      && [...nav.querySelectorAll('strong')].every(label => label.offsetWidth && label.scrollWidth <= label.clientWidth + 1);
+  })()`), '窄窗空立绘不占列，长名省略且分区名称完整可见');
+  await click(element('.config-portrait-link'));
+  await until(() => ev(`(${wardrobeVisible}) && document.activeElement?.matches('.config-wardrobe-head h2')`), '快捷入口打开衣柜并聚焦标题');
 
   console.log(JSON.stringify({ entryVisible: true, builtinBadge: builtin.badge, plateName, errors }, null, 2));
   assert.deepEqual(errors, []);

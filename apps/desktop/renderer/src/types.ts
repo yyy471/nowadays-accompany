@@ -2,9 +2,6 @@ import type { WorldbookBook } from './components/config/role/worldbook-validatio
 import type { SpritePerformance } from '../../../backend/src/domain/sprite-performance';
 import type { StageTransitionRule } from '../../../backend/src/domain/stage-card';
 
-export interface AccountsResponse {
-  accounts: Array<{ accountId: string; nickname: string; signature?: string; avatarDataUrl?: string; avatarSource?: 'local' | 'remote' }>;
-}
 export interface RoleListItem {
   roleId: string;
   displayName: string;

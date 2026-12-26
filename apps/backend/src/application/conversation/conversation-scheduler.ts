@@ -24,6 +24,8 @@ import type {
   ConversationSchedulerPort,
   PendingTaskContinuation,
   RunningExecution,
+  RunExecutionInput,
+  TurnInput,
 } from "./conversation-internal-types.js";
 import { windowKey } from "./conversation-prompt-builder.js";
 
@@ -151,10 +153,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     return [...roles].sort();
   }
 
-  /**
-   * 没有前台执行、只剩后台工具时，停止确认只能在最后一个后台工具结算后收敛。
-   * 只改活动状态，不改工具调用记录：晚到结果仍按原调用结算并保留原始响应。
-   */
+  /** 前台执行、后台工具和外部工作都已释放后，才允许配置写入或恢复活动。 */
   confirmStopIfIdle(
     roleId: string,
     boundaryExecutionId: string | null,
@@ -601,6 +600,57 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     return [...continuationIds];
   }
 
+  /** 在同一角色库中原子地领取和记录开始事件。事务成功后才占用内存中的执行槽。 */
+  private claimTurn<T extends { execution: RunExecutionInput["execution"] }>(
+    storage: RoleStorage,
+    store: ConversationStore,
+    windowId: string,
+    claim: () => T | null,
+    fields: (turn: T) => Record<string, unknown>,
+  ): T | null {
+    return storage.business.db.transaction(() => {
+      const turn = claim();
+      if (!turn) return null;
+      const { executionId, triggerType } = turn.execution;
+      store.appendStreamEvent({
+        windowId, executionId, type: "execution_started",
+        payload: { executionId, windowId, triggerType, messageIds: [], ...fields(turn) },
+        now: this.ctx.now().toISOString(),
+      });
+      return turn;
+    })();
+  }
+
+  /** 日常调度与重启续跑共用一次占用与归还。重新生成的结算必须在释放角色库之前完成。 */
+  runTurn(
+    lease: RoleStorageLease,
+    store: ConversationStore,
+    windowId: string,
+    input: TurnInput,
+    settled?: (running: RunningExecution, resolved: boolean) => void,
+  ): void {
+    const { roleId, executionId } = input.execution;
+    const running: RunningExecution = {
+      roleId, windowId, executionId, controller: new AbortController(),
+      superseded: false, autonomous: !!input.autonomy, promise: Promise.resolve(),
+    };
+    this.state.running.set(roleId, running);
+    running.promise = this.ctx.runner.runExecution({ ...input, storage: lease.storage, store, running })
+      .then(() => settled?.(running, true), () => settled?.(running, false))
+      .finally(lease.release)
+      .catch(() => {
+        // 执行器负责保存失败／中断状态，未完成的重新生成留给恢复流程。
+      })
+      .finally(() => {
+        if (this.state.running.get(roleId) === running) this.state.running.delete(roleId);
+        this.state.detached.delete(running);
+        if (this.state.closed) return;
+        // 停止通知可能立即触发恢复和下一次停止，不能让它们看到上一轮还占着执行槽。
+        this.confirmStopIfIdle(roleId, executionId);
+        void this.schedule(roleId);
+      });
+  }
+
   private startDueAutonomy(
     roleId: string,
     options: { allowReflection?: boolean } = {},
@@ -625,62 +675,27 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     if (!next || (coplay && (!this.isIdle(roleId) || this.ctx.hasExternalWork(roleId))) || !this.canStartAutonomyWake(roleId, next)) {
       return false;
     }
-    let storage: RoleStorage | null = null;
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
-      storage = lease.storage;
+      const storage = lease.storage;
       const window = storage.business.getOrCreateWindow({
         roleId,
         kind: "custom",
         source: "nowadays-autonomy",
       });
-      const begun = autonomy.beginDueWake(
-        roleId,
-        window.windowId,
+      const store = new ConversationStore(storage.business.db, roleId, this.ctx.timeZone);
+      const begun = this.claimTurn(storage, store, window.windowId, () => autonomy.beginDueWake(
+        roleId, window.windowId,
         virtualWake ? { wakeId: virtualWake.wakeId, intent: virtualWake.intent } : undefined,
-      );
+      ), turn => ({ taskId: turn.taskId, activityId: turn.activity.activityId }));
       if (!begun) {
         lease.release();
         return false;
       }
-      const store = new ConversationStore(
-        storage.business.db,
-        roleId,
-        this.ctx.timeZone,
-      );
       if (virtualWake && begun.wake.wakeId === virtualWake.wakeId) virtualWake.claimed();
-      const controller: RunningExecution = {
-        roleId,
-        windowId: window.windowId,
-        executionId: begun.execution.executionId,
-        controller: new AbortController(),
-        superseded: false,
-        autonomous: true,
-        promise: Promise.resolve(),
-      };
-      this.state.running.set(roleId, controller);
-      store.appendStreamEvent({
-        windowId: window.windowId,
-        executionId: begun.execution.executionId,
-        type: "execution_started",
-        payload: {
-          executionId: begun.execution.executionId,
-          windowId: window.windowId,
-          triggerType: "autonomous",
-          taskId: begun.taskId,
-          messageIds: [],
-          activityId: begun.activity.activityId,
-        },
-        now: this.ctx.now().toISOString(),
-      });
-      controller.promise = this.ctx.runner.runExecution({
-        storage,
-        store,
-        running: controller,
-        execution: begun.execution,
-        pendingMessages: [],
-        taskId: begun.taskId,
+      this.runTurn(lease, store, window.windowId, {
+        execution: begun.execution, pendingMessages: [], taskId: begun.taskId,
         autonomy: {
           activityId: begun.activity.activityId,
           wakeId: begun.wake.wakeId,
@@ -690,21 +705,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
           resumed:
             begun.wake.kind === "budget_resume" || begun.wake.taskId !== null,
         },
-      })
-        .finally(lease.release)
-        .catch(() => {
-          // runExecution 内部已保存失败／暂停状态，这里只防止未处理的 Promise。
-        })
-        .finally(() => {
-          if (
-            this.state.running.get(roleId)?.executionId ===
-            begun.execution.executionId
-          ) {
-            this.state.running.delete(roleId);
-          }
-          this.state.detached.delete(controller);
-          void this.schedule(roleId);
-        });
+      });
       return true;
     } catch (error) {
       logReflectionFailure("AUTONOMY_WAKE_CLAIM_FAILED", roleId, error);
@@ -717,11 +718,10 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     roleId: string,
     continuation: PendingTaskContinuation,
   ): boolean {
-    let storage: RoleStorage | null = null;
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
-      storage = lease.storage;
+      const storage = lease.storage;
       const store = new ConversationStore(
         storage.business.db,
         roleId,
@@ -732,92 +732,47 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         taskId: continuation.taskId, windowId: continuation.windowId, now: this.ctx.now().toISOString(),
       });
       const business = storage.business;
-      const jobs = new EngineeringJobs(business.db);
-      const execution = continuation.engineering ? business.db.transaction(() => {
+      const turn = this.claimTurn(storage, store, continuation.windowId, () => {
+        if (continuation.engineering) {
+          const task = business.getTask(roleId, continuation.taskId);
+          if (task.status !== "paused" || task.waitReason !== engineeringWait) return null;
+          business.resumeTask({ roleId, taskId: task.taskId });
+        }
+        const execution = begin();
+        if (continuation.engineering && (!execution || !new EngineeringJobs(business.db).claim(continuation.taskId, execution.executionId))) {
+          throw new Error("PI_WAKE_CLAIM_CONFLICT");
+        }
+        if (!execution) return null;
         const task = business.getTask(roleId, continuation.taskId);
-        if (task.status !== "paused" || task.waitReason !== engineeringWait) return null;
-        business.resumeTask({ roleId, taskId: task.taskId });
-        const next = begin();
-        if (!next || !jobs.claim(task.taskId, next.executionId)) throw new Error("PI_WAKE_CLAIM_CONFLICT");
-        return next;
-      })() : begin();
+        let autonomy: AutonomyExecutionContext | null = null;
+        if (task.origin === "autonomous") {
+          const activity = this.ctx.autonomy?.getLatestActivityByTask(roleId, task.taskId);
+          if (activity?.status === "paused") {
+            this.ctx.autonomy?.updateActivity(roleId, {
+              activityId: activity.activityId, executionId: execution.executionId, status: "running",
+            });
+          }
+          autonomy = {
+            activityId: activity?.activityId ?? null, wakeId: activity?.wakeId ?? null,
+            intent: task.goal, resumed: true,
+          };
+        }
+        return { execution, autonomy };
+      }, () => ({ taskId: continuation.taskId }));
       this.removePendingContinuation(roleId, continuation.taskId);
-      if (!execution) {
+      if (!turn) {
         lease.release();
         void this.closeTaskCatalog(continuation.taskId);
         return false;
       }
-      const task = storage.business.getTask(roleId, continuation.taskId);
-      const autonomous = task.origin === "autonomous";
-      let autonomyContext: AutonomyExecutionContext | null = null;
-      if (autonomous) {
-        const activity =
-          this.ctx.autonomy?.getLatestActivityByTask(roleId, task.taskId) ?? null;
-        if (activity !== null && activity.status === "paused") {
-          this.ctx.autonomy?.updateActivity(roleId, {
-            activityId: activity.activityId,
-            executionId: execution.executionId,
-            status: "running",
-          });
-        }
-        autonomyContext = {
-          activityId: activity?.activityId ?? null,
-          wakeId: activity?.wakeId ?? null,
-          intent: task.goal,
-          resumed: true,
-        };
-      }
-      const controller: RunningExecution = {
-        roleId,
-        windowId: continuation.windowId,
-        executionId: execution.executionId,
-        controller: new AbortController(),
-        superseded: false,
-        autonomous,
-        promise: Promise.resolve(),
-      };
-      this.state.running.set(roleId, controller);
-      store.appendStreamEvent({
-        windowId: continuation.windowId,
-        executionId: execution.executionId,
-        type: "execution_started",
-        payload: {
-          executionId: execution.executionId,
-          windowId: continuation.windowId,
-          triggerType: execution.triggerType,
-          taskId: continuation.taskId,
-          messageIds: [],
-        },
-        now: this.ctx.now().toISOString(),
+      this.runTurn(lease, store, continuation.windowId, {
+        ...turn, pendingMessages: [], taskId: continuation.taskId,
       });
-      controller.promise = this.ctx.runner.runExecution({
-        storage,
-        store,
-        running: controller,
-        execution,
-        pendingMessages: [],
-        taskId: continuation.taskId,
-        autonomy: autonomyContext,
-      })
-        .finally(lease.release)
-        .catch(() => {
-          // runExecution 内部已保存失败／中断状态，这里只防止未处理的 Promise。
-        })
-        .finally(() => {
-          if (
-            this.state.running.get(roleId)?.executionId === execution.executionId
-          ) {
-            this.state.running.delete(roleId);
-          }
-          this.state.detached.delete(controller);
-          void this.schedule(roleId);
-        });
       return true;
     } catch (error) {
       if (continuation.engineering) console.error("PI_DELIVERY_START_FAILED", roleId, continuation.taskId, error);
-      this.removePendingContinuation(roleId, continuation.taskId);
+      // 领取事务已回滚，保留原续行与工具目录，等下一次外部唤醒再试。
       lease?.release();
-      void this.closeTaskCatalog(continuation.taskId);
       return false;
     }
   }
@@ -886,72 +841,25 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     roleId: string,
     intent: StoryContinueIntentRecord,
   ): boolean {
-    let storage: RoleStorage | null = null;
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
-      storage = lease.storage;
+      const storage = lease.storage;
       const store = new ConversationStore(
         storage.business.db,
         roleId,
         this.ctx.timeZone,
       );
-      const begun = store.beginStoryContinuation({
-        intentId: intent.intentId,
-        now: this.ctx.now().toISOString(),
-      });
+      const begun = this.claimTurn(storage, store, intent.windowId, () => store.beginStoryContinuation({
+        intentId: intent.intentId, now: this.ctx.now().toISOString(),
+      }), () => ({ triggerKind: "story_continue", storyIntentId: intent.intentId, dialogueMode: "story" }));
       if (!begun) {
         lease.release();
-        // 领取失败可能是模式被切回普通或窗口已删除，意图已被存储结算。
         return false;
       }
-      const controller: RunningExecution = {
-        roleId,
-        windowId: begun.execution.windowId ?? intent.windowId,
-        executionId: begun.execution.executionId,
-        controller: new AbortController(),
-        superseded: false,
-        autonomous: false,
-        promise: Promise.resolve(),
-      };
-      this.state.running.set(roleId, controller);
-      store.appendStreamEvent({
-        windowId: controller.windowId,
-        executionId: begun.execution.executionId,
-        type: "execution_started",
-        payload: {
-          executionId: begun.execution.executionId,
-          windowId: controller.windowId,
-          triggerType: begun.execution.triggerType,
-          triggerKind: "story_continue",
-          storyIntentId: intent.intentId,
-          dialogueMode: "story",
-          messageIds: [],
-        },
-        now: this.ctx.now().toISOString(),
+      this.runTurn(lease, store, intent.windowId, {
+        execution: begun.execution, pendingMessages: [], taskId: null,
       });
-      controller.promise = this.ctx.runner.runExecution({
-        storage,
-        store,
-        running: controller,
-        execution: begun.execution,
-        pendingMessages: [],
-        taskId: null,
-      })
-        .finally(lease.release)
-        .catch(() => {
-          // runExecution 内部已保存失败／中断状态，这里只防止未处理的 Promise。
-        })
-        .finally(() => {
-          if (
-            this.state.running.get(roleId)?.executionId ===
-            begun.execution.executionId
-          ) {
-            this.state.running.delete(roleId);
-          }
-          this.state.detached.delete(controller);
-          void this.schedule(roleId);
-        });
       return true;
     } catch {
       lease?.release();
@@ -960,11 +868,10 @@ export class ConversationScheduler implements ConversationSchedulerPort {
   }
 
   private startExecution(roleId: string, windowId: string): boolean {
-    let storage: RoleStorage | null = null;
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
-      storage = lease.storage;
+      const storage = lease.storage;
       const store = new ConversationStore(
         storage.business.db,
         roleId,
@@ -984,130 +891,51 @@ export class ConversationScheduler implements ConversationSchedulerPort {
           ? store.replyToolSource(failed.executionId)
           // 进程中断后结果仍未知时，原任务需要读取实际状态；已经进入补答的执行仍沿用其回执来源。
           : failed ? store.savedReplyToolSource(failed.executionId) : null;
-      const begun = store.beginExecution({
-        windowId,
-        now: this.ctx.now().toISOString(),
-      });
+      const begun = this.claimTurn(storage, store, windowId, () => {
+        const turn = store.beginExecution({ windowId, now: this.ctx.now().toISOString() });
+        if (turn && regeneration) {
+          latestMessages.markRegenerationStarted(windowId, regeneration.previousExecutionId, this.ctx.now().toISOString());
+        }
+        return turn;
+      }, turn => ({
+        messageIds: turn.messages.map(message => message.messageId),
+        ...(failed ? { replyRetryOf: failed.executionId } : {}),
+        ...(replyToolSource ? { replyToolSource, receiptSummary: failed?.receiptSummary } : {}),
+      }));
       if (!begun) {
         lease.release();
         return false;
       }
-      if (regeneration !== null) {
-        // 先在业务库留痕再启动：成功保留软删除，失败恢复原回复。
-        latestMessages.markRegenerationStarted(
-          windowId,
-          regeneration.previousExecutionId,
-          this.ctx.now().toISOString(),
-        );
-      }
-      const controller: RunningExecution = {
-        roleId,
-        windowId,
-        executionId: begun.execution.executionId,
-        controller: new AbortController(),
-        superseded: false,
-        autonomous: false,
-        promise: Promise.resolve(),
-      };
-      this.state.running.set(roleId, controller);
-      store.appendStreamEvent({
-        windowId,
-        executionId: begun.execution.executionId,
-        type: "execution_started",
-        payload: {
-          executionId: begun.execution.executionId,
-          windowId,
-          triggerType: begun.execution.triggerType,
-          messageIds: begun.messages.map((message) => message.messageId),
-          ...(failed ? { replyRetryOf: failed.executionId } : {}),
-          ...(replyToolSource ? { replyToolSource, receiptSummary: failed?.receiptSummary } : {}),
-        },
-        now: this.ctx.now().toISOString(),
-      });
-      controller.promise = this.ctx.runner.runExecution({
-        storage,
-        store,
-        running: controller,
+      this.runTurn(lease, store, windowId, {
         execution: begun.execution,
         pendingMessages: begun.messages,
         withoutContinuityRecord: failed?.modelErrorReason?.startsWith("CONTINUITY_") === true,
         taskId: begun.taskId,
-      })
-        .then(
-          () => {
-            if (begun.execution.triggerType === "user_message" && !controller.superseded) {
-              try {
-                if (store.getExecution(begun.execution.executionId).status === "completed") {
-                  this.ctx.reflection.noteDirectChatActivity(roleId);
-                  this.ctx.autonomy?.deferFirstActivation(roleId, this.ctx.reflection.directChatCooldownMs);
-                }
-              } catch (error) { logReflectionFailure("AUTONOMY_COOLDOWN_FAILED", roleId, error); }
+      }, (running, resolved) => {
+        const { executionId } = begun.execution;
+        if (resolved && begun.execution.triggerType === "user_message" && !running.superseded) {
+          try {
+            if (store.getExecution(executionId).status === "completed") {
+              this.ctx.reflection.noteDirectChatActivity(roleId);
+              this.ctx.autonomy?.deferFirstActivation(roleId, this.ctx.reflection.directChatCooldownMs);
             }
-            if (regeneration === null) {
-              return;
-            }
-            // 在释放租约前按终态结算：成功保留新回复、失败恢复原回复；
-            // 暂停/被抢占时保留标记，由下一次领取继续处理。
-            try {
-              const status = store.getExecution(begun.execution.executionId).status;
-              if (status === "completed" || status === "failed") {
-                latestMessages.finalizeRegeneration(
-                  windowId,
-                  regeneration.previousExecutionId,
-                  status === "completed",
-                  this.ctx.now().toISOString(),
-                  begun.execution.executionId,
-                );
-                if (status === "completed") {
-                  // DL-204：成功终态确认原回复已被新回复替换，广播轮次变更。
-                  try {
-                    store.appendStreamEvent({
-                      windowId,
-                      executionId: begun.execution.executionId,
-                      type: "turn_mutated",
-                      payload: {
-                        messageId: regeneration.replyMessageId,
-                        operation: "regenerate",
-                      },
-                      now: this.ctx.now().toISOString(),
-                    });
-                  } catch {
-                    // 仅同步事件失败，不影响已提交的重新生成结果。
-                  }
-                }
-              }
-            } catch {
-              // 结算失败保留标记，重启恢复流程会重新领取并再次结算。
-            }
-          },
-          () => {
-            if (regeneration === null) {
-              return;
-            }
-            try {
-              latestMessages.finalizeRegeneration(
-                windowId,
-                regeneration.previousExecutionId,
-                false,
-                this.ctx.now().toISOString(),
-                begun.execution.executionId,
-              );
-            } catch {
-              // 同上：保留标记等待恢复。
-            }
-          },
-        )
-        .finally(lease.release)
-        .catch(() => {
-          // runExecution 内部已保存失败／中断状态，这里只防止未处理的 Promise。
-        })
-        .finally(() => {
-          if (this.state.running.get(roleId)?.executionId === begun.execution.executionId) {
-            this.state.running.delete(roleId);
-          }
-          this.state.detached.delete(controller);
-          void this.schedule(roleId);
-        });
+          } catch (error) { logReflectionFailure("AUTONOMY_COOLDOWN_FAILED", roleId, error); }
+        }
+        if (!regeneration) return;
+        // 暂停或被抢占时保留标记，失败时恢复旧回复，完成后通知前端替换原轮次。
+        const status = resolved ? store.getExecution(executionId).status : "failed";
+        if (status !== "completed" && status !== "failed") return;
+        latestMessages.finalizeRegeneration(
+          windowId, regeneration.previousExecutionId, status === "completed", this.ctx.now().toISOString(), executionId,
+        );
+        if (status === "completed") {
+          store.appendStreamEvent({
+            windowId, executionId, type: "turn_mutated",
+            payload: { messageId: regeneration.replyMessageId, operation: "regenerate" },
+            now: this.ctx.now().toISOString(),
+          });
+        }
+      });
       return true;
     } catch {
       lease?.release();

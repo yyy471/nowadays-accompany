@@ -713,7 +713,13 @@ export class RoleStore {
         )
         .get(windowId, input.submissionId) as MessageRow | undefined;
       if (existing) {
-        if (existing.submission_hash !== submissionHash || existing.channel !== channel) {
+        // 答复锚点与用户消息在同一事务中结算。重放只能确认原关联，不能用旧消息结算新提问。
+        const reply = this.db.prepare(`
+          SELECT message_id FROM task_reply_requests
+           WHERE role_id = ? AND window_id = ? AND reply_message_id = ? AND status = 'settled'
+        `).get(roleId, windowId, existing.message_id) as { message_id: string } | undefined;
+        if (existing.submission_hash !== submissionHash || existing.channel !== channel ||
+            reply?.message_id !== input.replyToMessageId) {
           throw new SubmissionConflictError(windowId, input.submissionId);
         }
         const existingAttachments = new MessageAttachmentStore(this.db, roleId).listViewsForMessages([

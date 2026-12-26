@@ -142,7 +142,7 @@ export class ManagedBrowser {
       instance ??= await this.start(roleId, false);
       const done = instance.handle.hold();
       try {
-        return await instance.pages!.call(name, args, dispatch);
+        return await instance.pages!.call(name, args, dispatch, checkDispatch);
       } catch (error) {
         if (!(error instanceof AppError)) await instance.handle.release();
         throw error;

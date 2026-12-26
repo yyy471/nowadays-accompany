@@ -90,6 +90,25 @@ interface MessageRow {
   updated_at: string;
 }
 
+// 领取和失败重试必须对准同一批。后续不同渠道或不同提问的答复不能遮住队首失败。
+const firstPendingBatchSql = `
+  WITH pending AS MATERIALIZED (
+    SELECT m.message_id, m.sequence, m.channel, r.request_id
+      FROM messages m JOIN windows w ON w.window_id = m.window_id
+      LEFT JOIN task_reply_requests r ON r.window_id = m.window_id
+       AND r.reply_message_id = m.message_id AND r.status = 'settled'
+     WHERE m.window_id = @windowId AND w.role_id = @roleId AND m.sender = 'user'
+       AND m.status <> 'transfer_interrupted' AND m.deleted_at IS NULL
+       AND m.processed_by_execution_id IS NULL AND m.claimed_by_execution_id IS NULL
+  ), head AS (
+    SELECT channel, request_id FROM pending ORDER BY sequence LIMIT 1
+  ), boundary AS (
+    SELECT MIN(p.sequence) AS next_sequence FROM pending p CROSS JOIN head h
+     WHERE p.channel <> h.channel OR p.request_id IS NOT h.request_id
+  ), batch AS (
+    SELECT p.* FROM pending p CROSS JOIN boundary b
+     WHERE b.next_sequence IS NULL OR p.sequence < b.next_sequence
+  )`;
 
 interface StoryIntentRow {
   intent_id: string;
@@ -714,6 +733,12 @@ export class ConversationStore {
     return new TaskReplyRequests(this.db, this.roleId).findResumablePausedTask(windowId, first);
   }
 
+  isInFirstPendingBatch(windowId: string, messageId: string): boolean {
+    return this.db.prepare(`${firstPendingBatchSql}
+      SELECT 1 FROM batch WHERE message_id = @messageId`
+    ).get({ roleId: this.roleId, windowId, messageId }) !== undefined;
+  }
+
   beginExecution(input: {
     windowId: string;
     triggerType?: ExecutionTriggerType;
@@ -725,19 +750,14 @@ export class ConversationStore {
       if (running) {
         return null;
       }
-      const pending = this.db
+      const messages = this.db
         .prepare(
-          `SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, m.source_platform, r.request_id
-             FROM messages m JOIN windows w ON w.window_id = m.window_id
-             LEFT JOIN task_reply_requests r ON r.reply_message_id=m.message_id AND r.status='settled'
-            WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
-              AND m.status <> 'transfer_interrupted'
-              AND m.deleted_at IS NULL
-              AND m.processed_by_execution_id IS NULL
-              AND m.claimed_by_execution_id IS NULL
+          `${firstPendingBatchSql}
+           SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, m.source_platform, b.request_id
+             FROM batch b JOIN messages m ON m.message_id = b.message_id
             ORDER BY m.sequence ASC`,
         )
-        .all(input.windowId, this.roleId) as Array<{
+        .all({ windowId: input.windowId, roleId: this.roleId }) as Array<{
         message_id: string;
         window_id: string;
         content: string;
@@ -747,10 +767,8 @@ export class ConversationStore {
         source_platform: string;
         request_id: string | null;
       }>;
-      const first = pending[0];
+      const first = messages[0];
       if (first === undefined) return null;
-      const boundary = pending.findIndex((row) => row.channel !== first.channel || row.request_id !== first.request_id);
-      const messages = boundary < 0 ? pending : pending.slice(0, boundary);
       const through = messages.at(-1)!.sequence;
       // 暂停等待用户澄清／熔断的任务优先接回；其次才是中断执行的原任务。
       const pausedTaskId = this.findResumablePausedTask(input.windowId, first);
@@ -1173,13 +1191,14 @@ export class ConversationStore {
   }
 
   getFailedReply(windowId: string, includeDelivered = false): FailedReply | null {
-    // 先选窗口最后一条用户消息，再检查领取状态。发了新话、已答或正在重试时旧按钮自然失效。
+    // 同批新消息会取代旧重试目标。没有待领取消息时，仅允许显式重试末条已交付的回执。
     const stored = this.db.prepare(`
-      WITH latest AS (
-        SELECT m.* FROM messages m JOIN windows w ON w.window_id = m.window_id
-         WHERE m.window_id = ? AND w.role_id = ? AND m.sender = 'user'
-           AND m.deleted_at IS NULL
-         ORDER BY m.sequence DESC LIMIT 1
+      ${firstPendingBatchSql}, target AS (
+        SELECT COALESCE(
+          (SELECT message_id FROM batch ORDER BY sequence DESC LIMIT 1),
+          (SELECT message_id FROM messages WHERE @includeDelivered AND window_id = @windowId AND sender = 'user'
+             AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1)
+        ) AS message_id
       )
       SELECT m.message_id AS messageId, e.execution_id AS executionId,
              COALESCE((SELECT json_extract(payload_json, '$.errorCode') FROM execution_stream_events
@@ -1191,12 +1210,13 @@ export class ConversationStore {
              (SELECT json_extract(payload_json, '$.autoRetryPending') FROM execution_stream_events
                WHERE execution_id=e.execution_id AND event_type='execution_failed'
                ORDER BY stream_event_id DESC LIMIT 1) AS autoRetryPending
-        FROM latest m JOIN executions e ON e.execution_id = m.execution_id
-       WHERE e.role_id = ? AND e.window_id = m.window_id AND e.status = 'failed'
-         AND (m.processed_by_execution_id IS NULL OR (? AND m.status='receipt_delivered'))
+        FROM target JOIN messages m USING(message_id) JOIN executions e ON e.execution_id = m.execution_id
+       WHERE e.role_id = @roleId AND e.window_id = m.window_id AND e.status = 'failed'
+         AND (m.processed_by_execution_id IS NULL OR (@includeDelivered AND m.status='receipt_delivered'))
          AND m.claimed_by_execution_id IS NULL
          AND m.status <> 'transfer_interrupted' AND m.submission_id IS NOT NULL
-    `).get(windowId, this.roleId, this.roleId, includeDelivered ? 1 : 0) as (Omit<FailedReply, "autoRetryPending"> & { autoRetryPending?: number | null }) | undefined;
+    `).get({ windowId, roleId: this.roleId, includeDelivered: includeDelivered ? 1 : 0 }) as
+      (Omit<FailedReply, "autoRetryPending"> & { autoRetryPending?: number | null }) | undefined;
     if (!stored) return null;
     const { autoRetryPending, modelErrorReason, ...identity } = stored;
     const row: FailedReply = { ...identity, ...(autoRetryPending ? { autoRetryPending: true } : {}),

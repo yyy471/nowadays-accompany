@@ -24,6 +24,8 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
   framing?: 'bust' | 'full';
 }) {
   const [images, setImages] = useState<PortraitImages>(emptyImages);
+  // 加载或解码期间也可能没有图片，只有资源清单确认无图时才提供配置入口。
+  const [emptyRole, setEmptyRole] = useState<string | null>(null);
   const currentRole = useRef('');
   const lastPick = useRef<{ roleId: string; section?: string; assetId?: string } | null>(null);
   const { reduced } = useMotionPolicy();
@@ -47,6 +49,7 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
     let live = true;
     if (currentRole.current !== roleId) { currentRole.current = roleId; setImages(emptyImages); }
     const show = (assetId?: string) => {
+      setEmptyRole(assetId ? null : roleId);
       const next = assetId ? appearanceAssetUrl(roleId, assetId) : '';
       setImages(previous => {
         if (!next) return emptyImages;
@@ -90,7 +93,7 @@ export function RolePortrait({ roleId, version = 0, previewAssetId, randomSectio
     }, () => setImages(previous => previous.pending === url ? { ...previous, pending: '' } : previous));
   };
   // 预备和显示使用同一个 img 节点；等新图可绘制后，旧图才开始淡出。
-  return <div className={'config-portrait' + (framing ? ' is-bust' : '')} ref={framing === 'bust' ? bustRef : undefined}>
+  return <div className={'config-portrait' + (framing ? ' is-bust' : '')} data-empty={emptyRole === roleId || undefined} ref={framing === 'bust' ? bustRef : undefined}>
     {[images.current, images.previous, images.pending].filter(Boolean).map(url => {
       const pending = url === images.pending;
       const previous = url === images.previous;

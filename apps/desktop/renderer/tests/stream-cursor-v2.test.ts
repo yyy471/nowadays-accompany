@@ -7,6 +7,7 @@ import { PresentationProgress } from '../src/conversation/presentation-progress.
 import { handleStreamEvent, subscribeEvents } from '../src/conversation/session-events.ts';
 import { buildSnapshot, hydratePage, mergeTerminalReply } from '../src/conversation/session-snapshot.ts';
 import { createEmptyState, pendingSubmission, revealThrough, type SessionContext } from '../src/conversation/session-types.ts';
+import { settleMessageReceipt } from '../src/conversation/use-window-session.ts';
 import { createRowIdRegistry } from '../src/conversation/window-model.ts';
 
 const output = { executionId: 'exec', outputEpoch: 6, messageId: 'reply' };
@@ -39,6 +40,74 @@ function session() {
   const snapshot = () => buildSnapshot(ctx.state.current, ctx.rowIds.current!.id, 'role');
   return { ctx, snapshot, emitted };
 }
+
+function blockedSubmission(channel: 'scene' | 'phone') {
+  const { ctx, snapshot } = session();
+  const submission = { channel, submissionId: 'old', content: '后续批次', startCursor: 0 };
+  const message = { ...page().items[0]!, messageId: 'later', sender: 'user' as const,
+    channel, status: 'received', submissionId: submission.submissionId, content: submission.content };
+  const result = { message, decisionScheduled: false, duplicate: true, waitReason: 'WINDOW_BLOCKED' as const };
+  const key = JSON.stringify(['role', 'win']);
+  ctx.submissions.current.set(key, submission);
+  const pending = ctx.state.current.pending = pendingSubmission('send');
+  pending.channel = channel;
+  return { ctx, snapshot, pending, submission, key, result };
+}
+
+test('后续批次重复提交仍被阻塞时改读队首，不能再用旧提交重试或清空另一角色的记录', () => {
+  for (const channel of ['scene', 'phone'] as const) {
+    const { ctx, snapshot, pending, submission, key, result } = blockedSubmission(channel);
+    const other = JSON.stringify(['other-role', 'win']);
+    ctx.submissions.current.set(other, submission);
+    const failed = { executionId: 'exec-head', messageId: 'head', errorCode: 'FAILED' };
+    ctx.state.current.failedReply = failed;
+    assert.equal(settleMessageReceipt(ctx, pending, result, submission), 'reload');
+    assert.equal(ctx.state.current.pending, null);
+    assert.equal(ctx.state.current.wait, null);
+    assert.equal(ctx.state.current.failedReply, failed);
+    assert.equal(ctx.submissions.current.has(key), false);
+    assert.equal(ctx.submissions.current.get(other), submission);
+    const head = { ...result.message, messageId: 'head', submissionId: 'first', sequence: 9,
+      channel: channel === 'scene' ? 'phone' as const : 'scene' as const };
+    ctx.state.current = { ...createEmptyState(), windowId: 'win' };
+    hydratePage(ctx, { ...page(), items: [head, result.message], activeReply: null, segments: [], failedReply: failed });
+    assert.equal(snapshot().waitReason, null);
+    assert.equal(snapshot().phoneFailed, head.channel === 'phone');
+    assert.deepEqual(snapshot().failedReply, head.channel === 'phone' ? null : failed);
+    assert.equal(snapshot().confirmedDraft, null);
+  }
+});
+
+test('首次阻塞、缺模型或停止仍保留原提交，先到的执行事件不被重复回执覆盖', () => {
+  for (const reason of ['WINDOW_BLOCKED', 'MODEL_MISSING', 'ROLE_STOPPED'] as const) {
+    const { ctx, pending, submission, result, key } = blockedSubmission('scene');
+    const receipt = { ...result, waitReason: reason, duplicate: reason !== 'WINDOW_BLOCKED' };
+    assert.equal(settleMessageReceipt(ctx, pending, receipt, submission), 'wait');
+    assert.equal(ctx.state.current.wait?.reason, reason);
+    assert.equal(ctx.state.current.wait?.submission, submission);
+    assert.equal(ctx.submissions.current.get(key), submission);
+  }
+  const { ctx, pending, submission, result } = blockedSubmission('phone');
+  handleStreamEvent(ctx, { type: 'execution_started', messageIds: ['later'], executionId: 'live',
+    triggerType: 'user_message', streamEventId: 1 });
+  assert.equal(settleMessageReceipt(ctx, pending, result, submission), 'consume');
+  for (const event of pending.bufferedEvents) handleStreamEvent(ctx, event);
+  assert.equal(ctx.state.current.pending?.executionId, 'live');
+  assert.equal(ctx.state.current.wait, null);
+});
+
+test('迟到的重复阻塞回执不释放新角色的在途消息，已调度的重复回执仍重放原游标', () => {
+  const { ctx, pending, submission, result } = blockedSubmission('scene');
+  ctx.roleRef.current = 'other-role';
+  const active = pendingSubmission('send');
+  ctx.state.current = { ...createEmptyState(), windowId: 'win', pending: active };
+  assert.equal(settleMessageReceipt(ctx, pending, result, submission), 'ignore');
+  assert.equal(ctx.state.current.pending, active);
+  assert.equal(active.awaitingSubmission, true);
+  assert.equal(settleMessageReceipt(ctx, active, { ...result, decisionScheduled: true, waitReason: null }, submission), 'replay');
+  assert.equal(active.submittedMessageId, result.message.messageId);
+  assert.equal(active.awaitingSubmission, false);
+});
 
 function fakeStreams(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });

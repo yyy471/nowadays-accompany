@@ -2,12 +2,12 @@ import { version as desktopVersion } from '../../../package.json';
 import { describeCapabilities } from '../components/model/model-catalog';
 import { errorText } from '../lib/error-text';
 import { ExtensionCreate } from '../components/config/ExtensionImport';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { api } from '../api';
 import type { RoleDetail, RoleListItem } from '../types';
 import { readShareNotifications, saveShareNotifications } from '../conversation/share-notice';
-import { Button, ControlButton, Field, Icon, type IconName, Input, LiveAnnouncer, Select, StatusDot, Switch, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
+import { Button, ControlButton, Field, Icon, Input, LiveAnnouncer, LoadingNote, Select, StatusDot, Switch, readMotionTime, readMotionValue, useConfirm, useMotionPolicy } from '../ui';
 import { readMotionPx, type MotionPreference } from '../ui/motion';
 import { wardrobeCover } from '../outfit-display';
 import { RolePortrait } from '../components/RolePortrait';
@@ -66,11 +66,9 @@ import { providerCacheKey, writeModelCache } from '../components/model/model-cac
 import { savedImageModelOf } from '../image-config';
 import { useThemePreset } from '../ui/presets';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
-import { TokenUsageSection } from '../components/config/TokenUsageSection';
 import { TransferContext } from '../components/config/RoleTransferModal';
 import { useRoleDirectory } from '../components/config/use-role-directory';
 import { UserProfileSettings } from '../components/config/UserProfileSettings';
-import { EngineeringSection } from '../components/config/EngineeringSection';
 import { useSettingsDrafts } from '../components/config/use-settings-drafts';
 import { canRestoreConfigFocus } from '../components/config/restore-focus';
 import { NetworkProxyGroup } from '../components/config/NetworkProxyGroup';
@@ -88,7 +86,6 @@ import {
   roleDisplayName,
   roleSections,
   settingSections,
-  settingsShortLabels,
   LOCAL_ANCHORS,
   type ConfigNavigationGuard,
   type EditorRequest,
@@ -112,10 +109,8 @@ function suggestedServiceName(adapter: string, address: string): string {
   } catch { return ''; }
 }
 
-const settingsIcons: Record<SettingsSection, IconName> = {
-  model: 'slots', mcp: 'package', skill: 'notebook', roles: 'accounts',
-  usage: 'activity', local: 'settings', engineering: 'terminal', 'user-profile': 'user',
-};
+const TokenUsageSection = lazy(() => import('../components/config/TokenUsageSection').then(m => ({ default: m.TokenUsageSection })));
+const EngineeringSection = lazy(() => import('../components/config/EngineeringSection').then(m => ({ default: m.EngineeringSection })));
 
 type Props = { onOpenChat: (roleId: string) => void; page: string; roles: RoleListItem[]; currentId: string; roleListError: string; retryingRoles: boolean; onRetryRoles: () => void; onRoleDeleted: (id: string) => void; onRefresh: () => Promise<void>; onNavigate: (page: string) => void; navigationGuard?: MutableRefObject<ConfigNavigationGuard | null>; footerLeft?: HTMLElement | null; footerRight?: HTMLElement | null; workspaceRequest?: (WorkspaceRequest & { key: number }) | null; onConfigureResource: (roleId: string, resourceId: string) => void; onWorkspaceRequestHandled?: (key: number) => void };
 
@@ -622,7 +617,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     });
   };
   // 稳态双栏工作台下，设置分区切换只过渡右页内容区域，左栏与外框位置始终不变。
-  const changeSection = (id: string, onEntered?: () => void) => {
+  const changeSection = (id: string, onEntered?: () => void, focusHeading = false) => {
     if (proxySaving || embeddingSaving) return;
     const apply = (takeFocus = false) => {
       const currentSection = roleActive ? roleSection : settingsSection;
@@ -654,7 +649,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     };
     const current = sheetController.current;
     if (current?.sheet) current.requestClose(() => apply(true));
-    else if (!current?.closing && !writeController.current?.busy) apply();
+    else if (!current?.closing && !writeController.current?.busy) apply(focusHeading);
   };
   useLayoutEffect(() => { if (motion.reduced) sectionAnimations.current.forEach(animation => animation.cancel()); }, [motion.reduced]);
   const lastPage = useRef(page);
@@ -967,11 +962,15 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const source = serviceSource.current?.source;
   const newServiceRole = serviceSource.current?.direct && typeof source === 'object' && source.roleId ? roleDisplayName(roles, source.roleId) : '';
   const currentRoleName = roles.find(role => role.roleId === currentId)?.displayName;
-  const sectionTitle = (roleActive ? roleSections : settingSections).find(item => item[0] === (roleActive ? roleSection : settingsSection))?.[1];
+  const sections = roleActive ? roleSections : settingSections;
+  const activeSection = roleActive ? roleSection : settingsSection;
+  const returnLabel = returnUsage ? '返回用量' : returnFromSettings === 'conversation' ? '返回对话'
+    : returnFromSettings === 'story' ? '返回故事' : returnFromSettings === 'extensions' ? '返回扩展'
+    : source === 'engineering' ? '返回工程' : source === 'embedding' ? '返回记忆搜索'
+    : returnFromSettings ? '返回角色配置' : '角色配置';
   const dirtyScopes = roleDirty[editId];
   const materialActions = roleActive && ((roleSection === 'worldbooks' && dirtyScopes?.worldbooks) || (roleSection === 'presets' && dirtyScopes?.presets));
   return <WriteProvider roleName={id => roleDisplayName(roles, id)} onActivityChanged={() => setRefreshVersion(v => v + 1)}><SheetProvider controller={sheetController}><TransferContext.Provider value={{ resources, voiceServices, imageServices, onImported: onRefresh, onActivityChanged: readActivities }}><div className="config-workspace" data-ui-theme="xiacheng" data-ui-preset={preset} hidden={!roleActive && !settingsActive}>
-    <h1 className="sr-only">{roleActive ? '角色配置' : '设置'}</h1>
     <LiveAnnouncer/>
     <WriteResultNotice/>
     {(roleActive || settingsActive) && <ConfigThemeTransition/>}
@@ -983,7 +982,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       {roles.map(role => { const state = activities.find(item => item.roleId === role.roleId)?.state; return <option key={role.roleId} value={role.roleId}>{role.displayName}{state === 'stopped' ? '（已停止）' : state === 'stopping' ? '（收尾中）' : state === 'active' ? '（活动中）' : ''}</option>; })}
       {!roleListError && <option value="__new">＋ 新建角色…</option>}
     </Select></div>, footerRight)}
-    <div className="config-book" data-section={roleActive ? roleSection : settingsSection} data-layout={settingsActive ? 'workbench' : 'role'}>
+    <div className="config-book" data-section={activeSection} data-layout={settingsActive ? 'workbench' : 'role'}>
       <div className="config-book-surface" aria-hidden="true"><div className="config-paper-left"/><div className="config-gutter"/><div className="config-paper-right"/><div className="config-grain"/><div className="config-thread"><i/><i/></div></div>
       {roleActive && <aside className="config-stage"><figure className="config-plate">
         <RolePortrait framing="bust" wardrobe={roleSection === 'look'} key={editId} roleId={editId} version={refreshVersion} randomSection={roleSection === 'look' ? undefined : roleSection}
@@ -999,23 +998,32 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
         event.preventDefault(); tabs[next]?.focus();
-      }}>{(roleActive ? roleSections : settingSections).map(([id, title]) => <ControlButton key={id} data-section-id={id} data-group-start={!roleActive && (id === 'roles' || id === 'local') ? '' : undefined} aria-current={(roleActive ? roleSection : settingsSection) === id ? 'page' : undefined} aria-label={`${id === 'quota' ? '额度' : title}${(settingsActive && id === 'local' && (proxyDraft || embeddingDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image))) ? '，有未保存的改动' : ''}`} onClick={() => changeSection(id)}>
-        {!roleActive && <Icon name={settingsIcons[id as SettingsSection]} size={17}/>}
-        <strong className={roleActive ? undefined : 'config-tab-label-full'}>{id === 'quota' ? '额度' : title}</strong>
-        {!roleActive && <strong className="config-tab-label-short" aria-hidden="true">{settingsShortLabels[id as SettingsSection]}</strong>}
-        {((settingsActive && id === 'local' && Boolean(proxyDraft || embeddingDraft)) || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)))) && <i className="tab-dot" aria-hidden="true"/>}</ControlButton>)}</nav>
-      <section className="config-leaf"><header className="config-leaf-head">{roleActive ? <>
-        <div className="config-crumb">角色配置 <i>/</i> <b>{sectionTitle}</b></div>
+      }}>{sections.map(({ id, title, hint, icon }) => {
+        const dirty = settingsActive && id === 'local' && (proxyDraft || embeddingDraft)
+          || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)));
+        const groupStart = roleActive ? id === 'worldbooks' || id === 'quota' : id === 'roles' || id === 'local';
+        return <ControlButton key={id} data-section-id={id} data-group-start={groupStart ? '' : undefined}
+          aria-current={activeSection === id ? 'page' : undefined} title={hint}
+          aria-label={dirty ? `${title}，有未保存的改动` : title} onClick={() => changeSection(id)}>
+          <Icon name={icon} size={17}/><strong>{title}</strong>
+          {dirty && <i className="tab-dot" aria-hidden="true"/>}
+        </ControlButton>;
+      })}</nav>
+      <section className="config-leaf"><header className="config-leaf-head">
+        <h1>{roleActive ? '角色配置' : '设置'}</h1>
+        {roleActive ? <>
+        {chosen && <span className="config-edit-name" title={chosen.displayName}>{chosen.displayName}</span>}
+        {chosen && roleSection !== 'look' && <Button className="config-portrait-link" size="sm" variant="ghost" icon="image"
+          onClick={() => changeSection('look', undefined, true)}>配置外观<Icon name="chev-right" size={14}/></Button>}
         {returnTool && roleSection === 'ext' && <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => openSettings('mcp', { resourceId: returnTool }))}><Icon name="chev-left" size={14}/>返回浏览器登录</ControlButton>}
         {roleOrigin && <ControlButton className="config-return-link" onClick={() => navigationGuard?.current?.(roleOrigin, () => onNavigate(roleOrigin))}><Icon name="chev-left" size={14}/>{roleOrigin === 'extensions' ? '返回扩展' : '返回对话'}</ControlButton>}
       </> : <>
-        <div className="config-crumb">设置 <i>/</i> <b>{settingSections.find(([id]) => id === settingsSection)?.[2]}</b></div>
         <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => {
           if (returnUsage) { changeSection('usage'); return; }
           if (returnFromSettings === 'conversation') { navigationGuard?.current?.('conversation', () => onNavigate('conversation')); return; }
           if (returnFromSettings === 'extensions' || returnFromSettings === 'story') { navigationGuard?.current?.('extensions', () => onNavigate('extensions')); return; }
           if (!restoreServiceSource()) { onNavigate('role-config'); focusSectionHeadingSoon(); }
-        })}><Icon name="chev-left" size={14}/>{returnUsage ? '返回用量' : returnFromSettings === 'conversation' ? '返回对话' : returnFromSettings === 'story' ? '返回故事' : returnFromSettings === 'extensions' ? '返回扩展' : returnFromSettings ? '返回角色配置' : '角色配置'}</ControlButton>
+        })}>{returnLabel === '角色配置' ? <>{returnLabel}<Icon name="chev-right" size={14}/></> : <><Icon name="chev-left" size={14}/>{returnLabel}</>}</ControlButton>
       </>}</header>
         <div className="config-leaf-body" ref={contentRef}>
           {roleListError && <p role="alert" className="config-delete-notice">角色列表同步失败：{roleListError} <button type="button" disabled={retryingRoles} aria-busy={retryingRoles} onClick={onRetryRoles}>重试读取角色列表</button></p>}
@@ -1125,19 +1133,23 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
               sheetController.current?.open({ id: 'create-role', title: '新建角色', shape: 'full' });
             }}/>}
           {settingsActive && (settingsSection === 'usage' || returnUsage) && <div hidden={settingsSection !== 'usage'}>
-            <TokenUsageSection active={settingsSection === 'usage'} onShowPrice={id => changeSection('model', () => {
-              setReturnUsage(true);
-              setModelKind('model');
-              setWorkbenchState(prev => applyWorkspaceNavigationIntent(prev, { key: ++navIntentSeq.current, kind: 'model', resourceId: id }));
-              setPendingPrice(id);
-            })}/>
+            <Suspense fallback={<LoadingNote label="正在打开用量…"/>}>
+              <TokenUsageSection active={settingsSection === 'usage'} onShowPrice={id => changeSection('model', () => {
+                setReturnUsage(true);
+                setModelKind('model');
+                setWorkbenchState(prev => applyWorkspaceNavigationIntent(prev, { key: ++navIntentSeq.current, kind: 'model', resourceId: id }));
+                setPendingPrice(id);
+              })}/>
+            </Suspense>
           </div>}
           {settingsActive && settingsSection === 'user-profile' && <UserProfileSettings/>}
-          {settingsActive && settingsSection === 'engineering' && <EngineeringSection newResourceId={engineeringSource} onResourceHandled={() => setEngineeringSource('')} models={resources.filter(item => item.kind === 'model' && item.enabled)}
-            catalogError={resourceError} catalogReady={catalogReady.resources} onAddService={() => changeSection('model', () => {
-              serviceSource.current = { source: 'engineering', direct: true };
-              setModelKind('model'); setNewModel(true);
-            })}/>}
+          {settingsActive && settingsSection === 'engineering' && <Suspense fallback={<LoadingNote label="正在打开工程设置…"/>}>
+            <EngineeringSection newResourceId={engineeringSource} onResourceHandled={() => setEngineeringSource('')} models={resources.filter(item => item.kind === 'model' && item.enabled)}
+              catalogError={resourceError} catalogReady={catalogReady.resources} onAddService={() => changeSection('model', () => {
+                serviceSource.current = { source: 'engineering', direct: true };
+                setModelKind('model'); setNewModel(true);
+              })}/>
+          </Suspense>}
           {settingsActive && settingsSection === 'local' && <div className="config-prose config-local-page" ref={localPageRef}><header className="config-sec-head"><h2 tabIndex={-1}>本机</h2></header>
             <nav className="config-local-nav" ref={localNavRef} aria-label="本机设置分类">
               {LOCAL_ANCHORS.map(({ id, label, shortLabel }) => {

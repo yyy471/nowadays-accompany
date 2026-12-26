@@ -25,6 +25,8 @@ const now = Date.now();
 const at = (minutesAgo, seconds = 0) =>
   new Date(now - minutesAgo * 60_000 - seconds * 1000).toISOString();
 const settled = new Set();
+let replyWindow = WINDOW_ID;
+let taskReadBarrier;
 const requests = [];
 const streams = new Set();
 const history = [
@@ -104,7 +106,7 @@ function taskItems() {
     waitReason: "AWAITING_USER_INPUT",
     updatedAt: at(10, index),
     awaitingReply: task.anchor !== null && !settled.has(task.anchor)
-      ? { windowId: WINDOW_ID, messageId: task.anchor, executionId: `exec-${task.anchor}` }
+      ? { windowId: replyWindow, messageId: task.anchor, executionId: `exec-${task.anchor}` }
       : null,
   }));
 }
@@ -202,7 +204,10 @@ async function route(req, res) {
       }],
     });
   }
-  if (pathname === `/v1/roles/${ROLE_ID}/tasks`) return json(res, { items: taskItems() });
+  if (pathname === `/v1/roles/${ROLE_ID}/tasks`) {
+    if (taskReadBarrier) await taskReadBarrier;
+    return json(res, { items: taskItems() });
+  }
   if (pathname === `/v1/roles/${ROLE_ID}/autonomy/wakes`) return json(res, { items: activities.flatMap((activity, index) => activity.sharedMessageId ? [] : [{
     wakeId: `wake-${activity.activityId}`, roleId: ROLE_ID, kind: 'scheduled', status: 'completed',
     scheduledAt: at(20 + index, index), createdAt: at(20 + index, index), displayIntent: activity.summary, hasError: false,
@@ -296,6 +301,21 @@ async function main() {
       assert.ok(detail.includes(SUMMARY.feed) && detail.includes('等你回复'), "详情保留真正发出的提问和当前状态");
       assert.doesNotMatch(detail, /任务目标|内部调度目标/, "详情不读取内部任务目标");
       assert.equal(await ev(setTextExpression("#feed-reply-draft", FEED_REPLY)), true);
+      // 选角页会卸载动态页面。回来后原提问的草稿和回复对象仍要对应。
+      await ev("document.querySelector('.feed-dialog [aria-label=关闭弹窗]').click()");
+      await wait("!document.querySelector('.feed-dialog')", "收起动态回复");
+      await ev("document.querySelector('.ui-page-dock .ui-dock-item').click()");
+      await wait("!!document.querySelector('.home-switch-role:not(:disabled)')", "返回桌面");
+      await ev("document.querySelector('.home-switch-role').click()");
+      await wait("!!document.querySelector('.role-entry-back')", "当前角色选角页");
+      await ev("document.querySelector('.role-entry-back').click()");
+      await wait("!!document.querySelector('.ui-menu-trigger')", "回到工作区");
+      await ev("document.querySelector('.ui-menu-trigger').click()");
+      await wait("[...document.querySelectorAll('.ui-menu-item')].some(item => item.textContent.includes('动态'))", "重新进入动态");
+      await ev("[...document.querySelectorAll('.ui-menu-item')].find(item => item.textContent.includes('动态')).click()");
+      await wait(`!!${cardExpression(SUMMARY.feed)}`, "再次找到原提问");
+      await ev(`${cardExpression(SUMMARY.feed)}.querySelector('.feed-detail').click()`);
+      await wait(`document.querySelector('#feed-reply-draft')?.value===${JSON.stringify(FEED_REPLY)}`, "回到同一提问时保留草稿");
       await wait("!!document.querySelector('.feed-reply-actions button:not([disabled])')", "原位回复可发送");
       await ev("[...document.querySelectorAll('.feed-reply-actions button')].find(button => button.textContent.trim()==='发送回复').click()");
       await until(() => requests.length >= 1, "动态原位回复提交");
@@ -327,6 +347,36 @@ async function main() {
       await ev(`document.querySelector('[data-awaiting-reply="${ANCHOR.chat}"] button').click()`);
       await wait("(document.querySelector('.dialogue-zone')?.innerText ?? '').includes('正在回复动态里的提问')", "对话答复提示");
       assert.equal(await ev(setTextExpression("#dialogue-draft", CHAT_REPLY)), true);
+      const visitAppearance = async () => {
+        await wait("!!document.querySelector('.dialogue-stage-note button')", "舞台外观入口");
+        await ev("document.querySelector('.dialogue-stage-note button').click()");
+        await wait("document.querySelector('.config-book[data-section=look] .config-return-link')?.innerText.includes('返回对话')", "衣柜返回入口");
+        await ev("document.querySelector('.config-book[data-section=look] .config-return-link').click()");
+        await wait(`document.querySelector('#dialogue-draft')?.value===${JSON.stringify(CHAT_REPLY)}`, "从衣柜返回保留答复草稿");
+      };
+      // 另一窗口出现同号提问不算原提问。首次发送只解释状态并保留草稿。
+      replyWindow = "w2";
+      await visitAppearance();
+      await wait("!!document.querySelector('[data-reply-settled]')", "目标已失效时提示用户");
+      await ev("document.querySelector('.dialogue-send').click()");
+      await wait("!document.querySelector('[data-reply-settled]')", "首次发送只确认提示");
+      assert.equal(await ev("document.querySelector('#dialogue-draft').value"), CHAT_REPLY);
+      assert.equal(requests.length, 1, "失效的答复不能直接变成普通消息");
+
+      // 重新选择本窗提问。延迟任务响应，先验证未核实前不能误发，再复用原提交断言。
+      replyWindow = WINDOW_ID;
+      await visitAppearance();
+      await wait(`!!document.querySelector('[data-awaiting-reply="${ANCHOR.chat}"] button')`, "本窗提问重新可选");
+      await ev(`document.querySelector('[data-awaiting-reply="${ANCHOR.chat}"] button').click()`);
+      const barrier = Promise.withResolvers();
+      taskReadBarrier = barrier.promise;
+      await visitAppearance();
+      await wait("document.querySelector('.dialogue-zone')?.innerText.includes('正在核对原提问')", "配置返回等待任务确认");
+      assert.equal(await ev("document.querySelector('.dialogue-send').disabled"), true);
+      assert.equal(requests.length, 1);
+      taskReadBarrier = undefined;
+      barrier.resolve();
+      await wait("document.querySelector('.dialogue-zone')?.innerText.includes('正在回复动态里的提问')", "配置返回恢复指定提问");
       await wait("!!document.querySelector('.dialogue-send:not([disabled])')", "对话答复可发送");
       await ev("document.querySelector('.dialogue-send').click()");
       await until(() => requests.length >= 2, "对话指定提问答复提交");

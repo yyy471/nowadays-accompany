@@ -263,6 +263,18 @@ async function run() {
       await wait(selected, '重开草稿保留本部画面导演');
       await wait('(' + independent + ')?.value==="minimal"', '重新进入保留独立剧情导演选择');
       await wait('(' + prose + ').value==="xhigh" && (' + analysis + ').value==="off"', '自动保存两个作品档位');
+      // 在同一轮交互里输入并跳走，再经桌面重新打开，排除仅靠隐藏页内存保留文字。
+      const writingStyle = modelField('写作偏好（选填）');
+      await ev(`${setValue(writingStyle, '多写车站沿途的风景。')}; (${button('管理模型服务')}).click()`);
+      await wait(`!!(${button('返回故事')})`, '从共创进入模型服务');
+      await click('桌面');
+      await wait("!!document.querySelector('.studio-shell[data-page=home]')", '离开故事并回到桌面');
+      await click('更多', "document.querySelector('.ui-page-dock .ui-menu-trigger')");
+      await click('扩展');
+      await click('互动故事');
+      await click('继续创作');
+      await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
+      await wait(`(${writingStyle})?.value==='多写车站沿途的风景。'`, '立即切走也保存最后输入的创作偏好');
       await click('管理模型服务');
       await theme('晚风电台', 'nightwave');
       await click('返回故事');
@@ -704,7 +716,31 @@ async function run() {
       await click('翻开时刻表。');
       const draft = "document.querySelector('[aria-label=接管主角]')";
       await wait(`${draft}?.value==='翻开时刻表。'`, '灵感只写入草稿');
+      // 暂扣本次离线回复，稳定覆盖书写中打开阅读设置的路径。
+      await ev(`(() => {
+        const original = window.fetch;
+        window.fetch = async (url, init) => {
+          if (!String(url).endsWith('/turns')) return original(url, init);
+          window.fetch = original;
+          const response = await original(url, init);
+          await new Promise(resolve => { window.releaseStoryTurn = resolve; });
+          return response;
+        };
+      })()`);
       await press('Enter', 13);
+      await wait("!!window.releaseStoryTurn", '正在等待接管回复');
+      await click('更多阅读操作');
+      await click('阅读设置');
+      const manageModels = "[...document.querySelectorAll('.story-options button')].find(b=>b.innerText.trim()==='管理模型服务')";
+      await wait(`(${manageModels})?.disabled && document.getElementById((${manageModels}).getAttribute('aria-describedby'))?.innerText.includes('停止书写')`,
+        '书写中禁止跳走并说明如何停止');
+      await ev('window.releaseStoryTurn(); delete window.releaseStoryTurn');
+      await wait(`!!(${button('管理模型服务')})`, '接管落稿后恢复服务入口');
+      await click('管理模型服务');
+      await click('返回故事');
+      await wait(`!!(${button('管理模型服务')})`, '返回原阅读设置');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '收起阅读设置');
       await wait("document.querySelector('.story-caption')?.textContent.includes('风把我的车票吹进了轨道')", '接管直接接上第一段回复');
       await wait("!document.querySelector('.story-elapsed')", '接管落稿');
       await end();
@@ -720,6 +756,19 @@ async function run() {
       assert.doesNotMatch(await ev(text), /尚未揭晓的来信|backstage|@@/);
       await size(720, 540);
       await wait("innerWidth===720 && document.querySelector('.story-novel').getBoundingClientRect().right<=720", '窄窗排版');
+      // 以受限阅读高度覆盖长文回看，离开设置后不应跳回末段。
+      await ev("document.querySelector('.story-novel').style.maxHeight='84px'");
+      await wait("document.querySelector('.story-novel').scrollTop>10", '长文跟随末段');
+      await ev("document.querySelector('.story-novel').scrollTop=0");
+      await click('更多阅读操作');
+      await click('阅读设置');
+      await click('管理模型服务');
+      await click('返回故事');
+      await wait(`!!(${button('管理模型服务')})`, '回到小说阅读设置');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '回到小说');
+      assert.equal(await ev("document.querySelector('.story-novel').scrollTop"), 0, '保留小说回看位置');
+      await ev("document.querySelector('.story-novel').style.maxHeight=''");
       await click('资料');
       await click('人物标签', drawerTab('人物'));
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('秦青')", '人物档案');

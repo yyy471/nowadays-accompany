@@ -67,9 +67,32 @@ test("近况只取已保存的字符串，不补心情", async () => {
   const { stateSentence, stateLines, splitDefinition, diaryTitle } = await load();
   assert.equal(stateSentence({ outfitId: "cloth", 目标: " 散步 " }), "散步");
   assert.equal(stateSentence({}), "");
+  assert.equal(stateSentence({ outfitReviewedOn: "2026-11-25" }), "");
+  assert.equal(stateSentence({ outfitReviewedOn: "2026-11-25", 计划: "去图书馆" }), "去图书馆");
+  assert.equal(stateLines({ outfitReviewedOn: "2026-11-25" })[0].label, "服饰确认日期");
   assert.equal(stateLines({ outfitId: "x", note: "刚合上书", extra: { hidden: true } }).map(line => line.value).join("|"), "刚合上书");
   assert.equal(splitDefinition("第一段\n\n第二段").quote, "第一段");
   assert.equal(diaryTitle("# 雨停之前\n\n正文", "2026-11-08"), "雨停之前");
+});
+
+test('首页目录按内页顺序取最近记录、所选日记和角色介绍，空白或读取失败不补写内容', () => {
+  const packet: dossierModule.RelationPacket = {
+    roleId: 'a', displayName: '甲', definitionText: '# 小镇的书店\r\n第二段', definitionRevision: 1,
+    bioText: '店主', isBuiltin: true, createdAt: '', stateLines: [], sentence: '', portraitUrl: null,
+    events: [{ id: 'e', date: '2026-11-25', title: '选书', summary: '', subjective: '', evidenceIds: [] }],
+    summaries: [{ id: 's', date: '2026-11-26', title: '读书会', summary: '' }],
+    diaries: [{ id: 'd1', date: '2026-11-26', title: '夜记', paragraphs: [] },
+      { id: 'd2', date: '2026-11-25', title: '新书', paragraphs: [] }],
+    memoryError: '', diaryError: '', pending: { events: false, summaries: false, diaries: true }
+  };
+  const preview = dossierModule.relationPreviews;
+  assert.deepEqual(preview(packet, 1), { experiences: '读书会', diary: '新书', profile: '店主' });
+  assert.deepEqual(preview({ ...packet, summaries: [], isBuiltin: false }, 0),
+    { experiences: '选书', diary: '夜记', profile: '小镇的书店' });
+  const empty = { ...packet, events: [], summaries: [], diaries: [], definitionText: '', bioText: '' };
+  assert.deepEqual(preview(empty, 0), { experiences: '还没有经历', diary: '正在读取日记…', profile: '还没有介绍' });
+  assert.equal(preview({ ...empty, memoryError: '读取失败' }, 0).experiences, '经历暂时无法读取');
+  assert.equal(preview({ ...empty, diaryError: '读取失败', pending: { ...empty.pending, diaries: false } }, 0).diary, '日记暂时无法读取');
 });
 
 test("纸线与刻度成对，装饰层不替代导航", async () => {

@@ -248,6 +248,8 @@ export interface ConversationTool extends ModelToolSpec {
   checkKinds?: readonly ToolCheckKind[] | ((args: Record<string, unknown>) => readonly ToolCheckKind[]);
   /** 外部服务声明或本地实现确认的副作用；缺省时不假定只读。 */
   effect?: "read" | "action";
+  /** 混合入口按本次参数细分副作用。目录的静态声明仍覆盖可能发生的写操作。 */
+  effectFor?: (args: Record<string, unknown>) => "read" | "action";
   /**
    * 为 true 或本次参数匹配时按工具记录管道落库（tool_calls／tool_results／计量），
    * 但执行体仍由运行时提供，例如 skill_run。

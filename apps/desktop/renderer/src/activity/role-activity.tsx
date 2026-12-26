@@ -32,8 +32,8 @@ export interface RoleActivityContextValue {
   /** 至少成功读取过一次；失败刷新不会把它改回 false。 */
   ready: boolean;
   refreshing: boolean;
-  /** 并发调用共享同一在途读取；失败保留最近一次快照。 */
-  refresh: () => Promise<boolean>;
+  /** 普通并发调用共享读取。状态变更发生在读取期间时，合并为一次后续读取。 */
+  refresh: (reason?: 'change') => Promise<boolean>;
   /** 写入接口返回的后端确认视图立即并入快照，并作废更早的在途读取结果。 */
   apply: (activity: RoleActivityView) => void;
   /** 角色移除后从快照中摘除。 */
@@ -52,8 +52,13 @@ export function RoleActivityProvider({ children, load = loadRoleActivities }: { 
   const inFlight = useRef<Promise<boolean> | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
 
-  const refresh = useCallback((): Promise<boolean> => {
-    if (inFlight.current) return inFlight.current;
+  const needsRefresh = useRef(false);
+  const refresh = useCallback(function read(reason?: 'change'): Promise<boolean> {
+    if (inFlight.current) {
+      if (reason === 'change') needsRefresh.current = true;
+      return inFlight.current;
+    }
+    needsRefresh.current = false;
     const request = new AbortController();
     activeRequest.current = request;
     const seq = ++sequence.current;
@@ -77,25 +82,34 @@ export function RoleActivityProvider({ children, load = loadRoleActivities }: { 
       }
     })();
     inFlight.current = task;
-    void task.finally(() => { if (inFlight.current === task) inFlight.current = null; });
+    void task.finally(() => {
+      if (inFlight.current !== task) return;
+      inFlight.current = null;
+      if (needsRefresh.current) void read();
+    });
     return task;
   }, [load]);
 
-  const apply = useCallback((activity: RoleActivityView) => {
-    // 写接口响应已是后端确认后的最新状态，优先于仍在途的读取。
+  // 写入和移除都要让旧读取失效，避免已删除的角色被慢响应放回列表。
+  const invalidateRead = useCallback(() => {
     sequence.current += 1;
     activeRequest.current?.abort();
     activeRequest.current = null;
     inFlight.current = null;
     setRefreshing(false);
+  }, []);
+
+  const apply = useCallback((activity: RoleActivityView) => {
+    invalidateRead();
     setActivities(previous => [...previous.filter(item => item.roleId !== activity.roleId), activity]);
     setError('');
     setReady(true);
-  }, []);
+  }, [invalidateRead]);
 
   const forget = useCallback((roleId: string) => {
+    invalidateRead();
     setActivities(previous => previous.filter(item => item.roleId !== roleId));
-  }, []);
+  }, [invalidateRead]);
 
   useEffect(() => () => {
     sequence.current += 1;

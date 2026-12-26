@@ -5,7 +5,7 @@ import { findAgentEvidence } from "../../src/application/conversation/conversati
 import { getWindowContextState } from "../../src/application/conversation/window-context-cycle.js";
 import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
 import { listen } from "../../src/bootstrap/app.js";
-import { ModelRequestFailedError } from "../../src/domain/errors.js";
+import { ModelRequestFailedError, ModelRequestTimeoutError } from "../../src/domain/errors.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { phoneSpeech } from "../../src/domain/phone-speech.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
@@ -235,6 +235,38 @@ test("短信验收保留自然括号与口语间距", () => {
   assert.equal(phoneSpeech("（她站起来之前）先关灯。"), "（她站起来之前）先关灯。");
   assert.equal(phoneSpeech("（她点了点头）我就去。"), "我就去。");
   assert.equal(phoneSpeech("（她站起身）我就去。"), "我就去。");
+});
+
+test("同窗多批排队时，首批超时只补答一次，手工重试成功后继续处理下个渠道", async t => {
+  const model = new ScriptedChatModel([
+    () => { throw new ModelRequestTimeoutError(1000, "headers"); },
+    () => { throw new ModelRequestTimeoutError(1000, "stream"); },
+    reply("现场回复。"), reply("短信回复。"),
+  ]);
+  const f = createFixtureWithModel(model, { typingMs: 60_000 });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  const page = () => app.services.messages.list(roleId, windowId, null, 20);
+  const input = { roleId, windowId, clientId: "queue" };
+  app.conversation.updateInputState({ ...input, typing: true });
+  const queued = (["scene", "scene", "phone"] as const).map((channel, index) =>
+    app.conversation.submitMessage(roleId, windowId, {
+      content: "问题" + index, channel, submissionId: randomUUID(), sourcePlatform: "nowadays",
+    }).message.messageId);
+  app.conversation.updateInputState({ ...input, typing: false });
+  await app.conversation.waitForIdle(roleId);
+  const failed = page().failedReply;
+  assert.ok(failed);
+  assert.equal(failed.messageId, queued[1]);
+  assert.equal(model.requests.length, 2);
+  assert.throws(() => app.conversation.retryFailedReply(roleId, windowId, queued[2]!), { code: "REPLY_RETRY_STALE" });
+  app.conversation.retryFailedReply(roleId, windowId, failed.messageId, failed.executionId);
+  await app.conversation.waitForIdle(roleId);
+  const done = page();
+  assert.equal(done.failedReply, null);
+  assert.deepEqual(done.items.filter(m => m.sender === "user").map(m => m.messageId), queued);
+  assert.deepEqual(done.items.filter(m => m.sender === "assistant").map(m => m.channel), ["scene", "phone"]);
+  assert.equal(model.requests.length, 4);
 });
 
 test("短信失败原位补答沿用角色、窗口、原提交和渠道", async () => {

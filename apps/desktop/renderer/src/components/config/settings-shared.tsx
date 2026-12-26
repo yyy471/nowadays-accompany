@@ -30,8 +30,6 @@ export function savedModelNameOf(resource: Resource): string {
 }
 export type Binding = { capability: string; resourceId: string; modelName: string | null; enabled: boolean };
 export type Activity = { roleId: string; state: 'active' | 'stopping' | 'stopped'; running: boolean; initStatus: string };
-export type RoleSection = 'profile' | 'look' | 'models' | 'worldbooks' | 'presets' | 'ext' | 'quota' | 'done';
-export type SettingsSection = 'model' | 'mcp' | 'skill' | 'roles' | 'usage' | 'local' | 'engineering' | 'user-profile';
 export type CapabilityTarget = 'chat' | 'memory' | 'voice' | 'image';
 export type EditorRequest = { roleId: string; target: CapabilityTarget; returned?: boolean; createdServiceId?: string; binding?: { resourceId: string; modelName: string } };
 export type OpenSettingsOptions = {
@@ -43,12 +41,30 @@ export type OpenSettingsOptions = {
   newVoiceService?: boolean;
 };
 export type Draft = { name: string; definition: string; revision: number; payload: Record<string, unknown>; isBuiltin: boolean; bio: string };
-export const roleSections: Array<[RoleSection, string, string]> = [['profile', '设定', '关于这个人'], ['look', '外观', '立绘与服饰'], ['models', '模型', '对话与演出'], ['worldbooks', '世界书', '角色知道的设定'], ['presets', '预设', '对话方式与条目'], ['ext', '工具与技能', '工具与知识'], ['quota', '自主额度', '属于自己的时间'], ['done', '配置检查', '配置检查']];
-export const settingSections: Array<[SettingsSection, string, string]> = [['model', '模型服务', '模型服务'], ['mcp', 'MCP', '工具服务'], ['skill', '技能', '技能（Skill）'], ['roles', '角色管理', '角色管理'], ['user-profile', '我的资料', '默认称呼与设定'], ['usage', '用量', 'Token 消耗'], ['local', '本机', '此设备的偏好'], ['engineering', '工程', '工程模型与调度']];
-export const settingsShortLabels: Record<SettingsSection, string> = {
-  model: '模型', mcp: 'MCP', skill: '技能', roles: '角色',
-  'user-profile': '资料', usage: '用量', local: '本机', engineering: '工程',
-};
+export const roleSections = [
+  { id: 'profile', title: '设定', icon: 'person', hint: '显示名、人设和你的身份' },
+  { id: 'look', title: '外观', icon: 'image', hint: '立绘、服饰和表情' },
+  { id: 'models', title: '模型', icon: 'slots', hint: '对话、记忆、语音和生图' },
+  { id: 'worldbooks', title: '世界书', icon: 'books', hint: '角色知道的背景设定' },
+  { id: 'presets', title: '预设', icon: 'tune', hint: '对话方式与预设条目' },
+  { id: 'ext', title: '工具与技能', icon: 'package', hint: '为这个角色启用工具和技能' },
+  { id: 'quota', title: '额度', icon: 'clock', hint: '自主活动的每日额度' },
+  { id: 'done', title: '配置检查', icon: 'check', hint: '检查设定、模型绑定和角色状态' },
+] as const;
+export type RoleSection = typeof roleSections[number]['id'];
+
+export const settingSections = [
+  { id: 'model', title: '模型服务', icon: 'slots', hint: '接入的服务可供多个角色选用' },
+  { id: 'mcp', title: 'MCP', icon: 'package', hint: '连接外部工具，再为角色单独启用' },
+  { id: 'skill', title: '技能', icon: 'notebook', hint: '导入技能，再为角色单独启用' },
+  { id: 'roles', title: '角色管理', icon: 'accounts', hint: '新建、导入或管理角色的活动状态' },
+  { id: 'user-profile', title: '我的资料', icon: 'user', hint: '各角色默认使用的称呼和身份' },
+  { id: 'usage', title: '用量', icon: 'activity', hint: '查看模型调用和 Token 消耗' },
+  { id: 'local', title: '本机', icon: 'settings', hint: '外观、通知、网络和连接状态' },
+  { id: 'engineering', title: '工程', icon: 'terminal', hint: '工程模型与任务调度' },
+] as const;
+export type SettingsSection = typeof settingSections[number]['id'];
+
 export const LOCAL_ANCHORS: ReadonlyArray<{ id: string; label: string; shortLabel: string }> = [
   { id: 'appearance', label: '外观与动效', shortLabel: '外观' },
   { id: 'notifications', label: '来信通知', shortLabel: '通知' },

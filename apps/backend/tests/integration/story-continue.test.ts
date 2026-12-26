@@ -306,6 +306,34 @@ test("输入期间只保留一条未领取续写，真实来信原子取消，�
   } finally { await fixture.close(); }
 });
 
+test("重放已完成的续写意图不解除后来消息的失败阻塞", async t => {
+  const fixture = createFixture([
+    [{ type: "text_delta", text: "雨停了。" }, { type: "completed", stopReason: "stop" }],
+    () => { throw Error("offline failure"); },
+  ]);
+  t.after(() => fixture.close());
+  const { app, roleId, windowId } = fixture;
+  withStorage(fixture, ({ business }) => business.updateWindowSettings({
+    roleId, windowId, dialogueMode: "story", storyAutoContinue: true,
+  }));
+  const intent = { submissionId: randomUUID() };
+  app.conversation.submitStoryContinue(roleId, windowId, intent);
+  await app.conversation.waitForIdle(roleId);
+  app.conversation.submitMessage(roleId, windowId, {
+    submissionId: randomUUID(), content: "我打开了门。", sourcePlatform: "nowadays",
+  });
+  await app.conversation.waitForIdle(roleId);
+  const failed = () => app.services.messages.list(roleId, windowId, null, 20).failedReply;
+  const target = failed();
+  assert.ok(target);
+  const replay = app.conversation.submitStoryContinue(roleId, windowId, intent);
+  assert.equal(replay.intent.status, "completed");
+  assert.equal(replay.duplicate, true);
+  app.conversation.wakePendingWork(roleId);
+  await app.conversation.waitForIdle(roleId);
+  assert.deepEqual(failed(), target);
+});
+
 test("故事自动推进守卫：普通模式与关闭开关均拒绝", async () => {
   const fixture = createFixture([]);
   try {

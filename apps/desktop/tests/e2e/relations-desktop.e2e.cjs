@@ -20,7 +20,7 @@ let extraEvidenceReads = 0;
 let preference = { preferenceId: 'p1', subjectId: 'shared', description: '散步时一起听歌', revision: 1,
   status: 'active', locked: false, effective: true, sources: [1, 2, 3].map(i => ({ evidenceId: 'music-' + i, occurredAt: now, excerpt: '听歌' })) };
 let rolesAvailable = false;
-let firstRoleDetailAvailable = false;
+let firstRoleStateAvailable = false;
 let refreshResponse;
 let holdRefresh = false;
 const roles = ['role-one', 'role-two'].map((roleId, index) => ({ roleId, displayName: index ? '乙角色' : '甲角色', status: 'ready', defaultWindowId: `w${index}` }));
@@ -37,12 +37,12 @@ const server = http.createServer((req, res) => {
     if (p === '/v1/health') return json(res, { status: 'ok', version: 'test' });
     if (p === '/v1/roles') return rolesAvailable ? json(res, { items: roles }) : json(res, { error: { message: '本机角色库正在准备' } }, 503);
     if (p === `/v1/roles/${role.roleId}`) {
-      if (role === roles[0] && !firstRoleDetailAvailable) return json(res, { error: { message: '首位角色的资料暂时不可读取' } }, 503);
       return json(res, { ...role, createdAt: now, definition: { text: `${role.displayName}的介绍`, payload: {} }, definitionRevision: 1 });
     }
     if (p.endsWith('/appearance/outfits')) return json(res, { items: [{ outfitId: 'o', roleId: role.roleId, name: '服饰', home: { assetId: 'portrait', outfitId: 'o', usage: 'home' }, sprites: [] }] });
     if (p.endsWith('/appearance/assets/portrait')) { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(fs.readFileSync(xiachengPortraitFixture)); }
     if (p.endsWith('/state')) {
+      if (role === roles[0] && !firstRoleStateAvailable) return json(res, { error: { message: '首位角色的资料暂时不可读取' } }, 503);
       if (holdRefresh && role.roleId === 'role-two') { refreshResponse = res; holdRefresh = false; return; }
       return json(res, { state: { outfitId: 'o', mood: `${role.displayName}的近况`, ...profileFields }, stateVersion: 1, updatedAt: now });
     }
@@ -105,7 +105,7 @@ async function verifyEntryRetry() {
   assert.equal(await ev(`${enter}.disabled`), false);
   assert.equal(await ev("document.querySelectorAll('.role-entry-card').length"), roles.length);
   const listRequests = requests.filter(request => request.path === '/v1/roles').length;
-  firstRoleDetailAvailable = true;
+  firstRoleStateAvailable = true;
   await retry();
   await until(() => ev(`!document.querySelector('${notice}')`));
   assert.equal(requests.filter(request => request.path === '/v1/roles').length, listRequests);

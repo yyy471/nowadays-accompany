@@ -5,16 +5,15 @@ import { RoleFace } from '../components/RoleFace';
 import { Button, Disclosure, Field, Select, ControlButton, Icon, IconButton, Modal, StatusDot, Textarea, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy, type DotStatus } from '../ui';
 import { ConfigNotice } from '../components/config/ConfigNotice';
 import { ConfigThemeTransition } from '../ui/config-theme-transition';
-import { useThemePreset } from '../ui/presets';
 import { api, ApiError } from '../api';
 import { makeUuid } from '../conversation/session-types';
 import { errorDescriptions } from '../lib/error-descriptions';
-import { backendBaseUrl } from '../conversation/backend-base';
+import type { FeedChanges } from '../activity/use-feed-events';
 import { isFirstActivation, wakeText } from '../feed/wake-label';
 import { useRoleActivity, type RoleActivityView } from '../activity/role-activity';
 import type { RoleListItem } from '../types';
 import {
-  loadFeed, loadUpcoming, loadTranscript, upcomingForRole, orderedExchangeTurns, awaitingReplyFor, type Exchange, type ExchangeTurn,
+  loadFeed, loadUpcoming, loadTranscript, createFeedVisibilityFilter, upcomingForRole, orderedExchangeTurns, awaitingReplyFor, type Exchange, type ExchangeTurn,
   type Activity, type DialogueAction, type FeedActionItem, type FeedActivityOrigin, type FeedData, type Task, type Wake,
 } from '../feed/data';
 
@@ -31,7 +30,7 @@ type FeedEvent = {
   roleActivity?: RoleActivityView;
 };
 type Range = 'today' | 'week' | 'all';
-type LoadState<T> = { data: T | null; error: string; initialFailure?: boolean; loading: boolean; readStarted: number };
+type LoadState<T> = { data: T | null; error: string; initialFailure?: boolean; loading: boolean };
 type RefreshResult = { id: number; ok: boolean };
 type RefreshRequest = { feed?: number; upcoming?: number };
 type RefreshNotice = { message: string; tone: 'success' | 'warning' | 'error' };
@@ -82,7 +81,7 @@ function feedErrorText(error: unknown, fallback: string) {
 }
 
 function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], signal: AbortSignal) => Promise<T>, activePage: boolean) {
-  const [state, setState] = useState<LoadState<T>>({ data: null, error: '', loading: true, readStarted: 0 });
+  const [state, setState] = useState<LoadState<T>>({ data: null, error: '', loading: true });
   const [retry, setRetry] = useState(0);
   const [refreshResult, setRefreshResult] = useState<RefreshResult | null>(null);
   const retrySeq = useRef(0);
@@ -101,12 +100,11 @@ function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], s
       if (!isCurrent()) return;
       if (running) { reloadQueued = true; return; }
       running = true;
-      const readStarted = performance.now();
       let ok = false;
       try {
         const data = await loader(roles, controller.signal);
         ok = true;
-        if (isCurrent()) setState({ data, error: '', loading: false, readStarted });
+        if (isCurrent()) setState({ data, error: '', loading: false });
       } catch (error) {
         if (isCurrent()) {
           setState(previous => ({
@@ -151,13 +149,13 @@ function useFeedRead<T>(roles: RoleListItem[], loader: (roles: RoleListItem[], s
   };
 }
 
-function eventList(data: FeedData, roleActivities: readonly RoleActivityView[]): FeedEvent[] {
+function eventList(data: FeedData, wakes: readonly Wake[], roleActivities: readonly RoleActivityView[]): FeedEvent[] {
   const events: FeedEvent[] = [
     ...data.exchanges.map(exchange => ({
       id: JSON.stringify(['exchange', exchange.sessionId]), roleId: exchange.initiatorRoleId,
       at: exchange.startedAt, type: 'exchange' as const, exchange,
     })),
-    ...data.wakes.map(wake => ({
+    ...wakes.map(wake => ({
       id: JSON.stringify([wake.roleId, 'wake', wake.wakeId]), roleId: wake.roleId,
       at: wake.createdAt, type: wake.kind === 'budget_resume' ? 'system' as const : 'wake' as const, wake,
     })),
@@ -371,10 +369,13 @@ function Upcoming({ wakes, roles, states, portraits, onOpen }: { wakes: Wake[]; 
   })}</ul>;
 }
 
-export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles, onRetryRoles, onOpenChat }: {
+export type FeedReplyDraft = { roleId: string; text: string; submission?: { content: string; id: string } };
+
+export function FeedPage({ replies, update, active, roles, rolesLoading, roleError, retryingRoles, onRetryRoles, onOpenChat }: {
+  replies: Map<string, FeedReplyDraft>;
+  update?: { changes: FeedChanges | null };
   active: boolean; roles: RoleListItem[]; rolesLoading: boolean; roleError: string; retryingRoles?: boolean; onRetryRoles: () => void; onOpenChat: (target: ChatTarget) => void;
 }) {
-  const { preset } = useThemePreset();
   const { reduced } = useMotionPolicy();
   // 角色活动快照由 App 层的 RoleActivityProvider 统一维护；动态只订阅，不重复读取。
   const { activities: roleActivities, refresh: refreshActivities } = useRoleActivity();
@@ -406,8 +407,6 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   const [replyBusy, setReplyBusy] = useState(false);
   const [replyError, setReplyError] = useState('');
   const replyEvent = useRef<string | null>(null);
-  // 按动态暂存未发内容和重试标识，切换详情不会串用其他问题的回复。
-  const replies = useRef(new Map<string, { text: string; submission?: { content: string; id: string } }>());
   const [focusReply, setFocusReply] = useState(false);
   const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
   const [locatedEvent, setLocatedEvent] = useState<string | null>(null);
@@ -532,77 +531,28 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
       upcoming: scope !== 'feed' ? upcoming.retry() : undefined,
     });
   };
-  // 动态页可见时维持单一事件流：后端通知按主题静默补刷，替代原先 15 秒全量轮询。
+  // 进入页面和窗口恢复时由 useFeedRead 拉取，其余时间只补读发生变化的列表。
   useEffect(() => {
-    if (!active || typeof EventSource === 'undefined') return;
-    let disposed = false;
-    let stream: EventSource | null = null;
-    let reconnectPending = false;
-    let reconnectTimer = 0;
-    let timer = 0;
-    const topics = new Set<string>();
-    const flush = () => {
-      timer = 0;
-      if (!topics.size) return;
-      const changed = new Set(topics);
-      topics.clear();
-      if (changed.has('wake') || changed.has('role_activity')) {
-        feed.reload();
-        upcoming.reload();
-      } else if (changed.has('activity') || changed.has('exchange')) {
-        feed.reload();
-      }
-      // 活动状态已拆到共享快照，角色启停事件需同步刷新 Provider。
-      if (changed.has('role_activity')) void refreshActivities();
-    };
-    const onChange = (event: Event) => {
-      const data = (event as MessageEvent<string>).data;
-      if (typeof data !== 'string') return;
-      try {
-        const payload = JSON.parse(data) as { topic?: unknown };
-        if (typeof payload.topic === 'string') topics.add(payload.topic);
-      } catch { return; }
-      if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(flush, 250);
-    };
-    const connect = (refresh = false) => {
-      void backendBaseUrl(refresh ? { refresh: true } : undefined).then(base => {
-        if (disposed) return;
-        const es = new EventSource(`${base ?? ''}/v1/feed-events`);
-        stream = es;
-        es.addEventListener('change', event => { if (stream === es) onChange(event); });
-        es.addEventListener('ready', () => {
-          if (stream !== es || !reconnectPending) return;
-          reconnectPending = false;
-          feed.reload();
-          upcoming.reload();
-        });
-        es.onerror = () => {
-          if (disposed || stream !== es) return;
-          reconnectPending = true;
-          if (es.readyState !== EventSource.CLOSED) return;
-          if (reconnectTimer) window.clearTimeout(reconnectTimer);
-          reconnectTimer = window.setTimeout(() => { reconnectTimer = 0; if (!disposed) connect(true); }, 1000);
-        };
-      });
-    };
-    connect(false);
-    return () => {
-      disposed = true;
-      if (timer) window.clearTimeout(timer);
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      stream?.close();
-    };
-  }, [active, feed.reload, upcoming.reload, refreshActivities]);
-  const events = useMemo(() => feed.data ? eventList(feed.data, roleActivities) : [], [feed.data, roleActivities]);
+    if (!update) return;
+    const { changes } = update;
+    if (!changes || changes.has('wake') || changes.has('role_activity')) {
+      feed.reload();
+      upcoming.reload();
+    } else if (changes.has('activity') || changes.has('exchange')) {
+      feed.reload();
+    }
+  }, [update, feed.reload, upcoming.reload]);
+  const isVisible = useMemo(() => createFeedVisibilityFilter(roles), [roles]);
+  const events = useMemo(() => feed.data ? eventList(feed.data, upcoming.data?.wakes ?? [], roleActivities).filter(isVisible) : [],
+    [feed.data, upcoming.data, roleActivities, isVisible]);
   const selected = useMemo(() => {
-    if (!selectedSnapshot || (!selectedSnapshot.exchange && !roles.some(role => role.roleId === selectedSnapshot.roleId))) return null;
-    if (selectedSnapshot.wake && upcoming.data && upcoming.readStarted >= feed.readStarted) {
+    if (!selectedSnapshot || !isVisible(selectedSnapshot)) return null;
+    if (selectedSnapshot.wake && upcoming.data) {
       const wake = upcoming.data.wakes.find(item => item.roleId === selectedSnapshot.roleId && item.wakeId === selectedSnapshot.wake?.wakeId);
       return wake ? { ...selectedSnapshot, wake, type: wake.kind === 'budget_resume' ? 'system' as const : 'wake' as const } : null;
     }
     return feed.data ? events.find(event => event.id === selectedSnapshot.id) ?? null : selectedSnapshot;
-  }, [selectedSnapshot, roles, upcoming.data, upcoming.readStarted, feed.data, feed.readStarted, events]);
+  }, [selectedSnapshot, isVisible, upcoming.data, feed.data, events]);
   useEffect(() => {
     if (sheetOpen && selectedSnapshot && !selected) {
       setSheetOpen(false);
@@ -611,7 +561,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   }, [sheetOpen, selectedSnapshot, selected]);
   const filtered = events.filter(event => (displayedFilter.roleId === 'all' || event.roleId === displayedFilter.roleId || event.exchange?.targetRoleId === displayedFilter.roleId) && (displayedFilter.type === 'all' || event.type === displayedFilter.type)
     && (displayedFilter.range === 'all' || (displayedFilter.range === 'today' ? dateKey(event.at) === dateKey(new Date(now)) : now - Date.parse(event.at) <= 7 * 86400000)));
-  const pending = upcomingForRole(upcoming.data?.wakes ?? [], displayedFilter.roleId);
+  const pending = upcomingForRole(upcoming.data?.wakes ?? [], displayedFilter.roleId).filter(isVisible);
   const stopCounts = new Map<string, number>();
   for (const entry of filtered) {
     if (entry.roleActivity && displayedFilter.type === 'all') {
@@ -682,7 +632,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     trigger.focus({ preventScroll: true });
     if (replyEvent.current !== event.id) {
       replyEvent.current = event.id;
-      setReplyDraft(replies.current.get(event.id)?.text ?? '');
+      setReplyDraft(replies.get(event.id)?.text ?? '');
       setReplyError('');
       setReplyBusy(false);
     }
@@ -699,7 +649,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
   ];
   const stateFor = (id: string) => roleActivities.find(role => role.roleId === id);
   const taskFor = (role: string, id?: string | null) => currentData?.tasks.find(task => task.roleId === role && task.taskId === id);
-  const wakeFor = (role: string, id?: string | null) => currentData?.wakes.find(wake => wake.roleId === role && wake.wakeId === id);
+  const wakeFor = (role: string, id?: string | null) => upcoming.data?.wakes.find(wake => wake.roleId === role && wake.wakeId === id);
   const awaitingFor = (event: FeedEvent) => event.activity?.sharedMessage?.channel === 'phone' ? null : awaitingReplyFor(event.activity, event.activity ? taskFor(event.roleId, event.activity.taskId) : undefined);
   const showStatus = (event: FeedEvent): Status | null => {
     if (event.activity) return activityStatus(event.activity, taskFor(event.roleId, event.activity.taskId), stateFor(event.roleId));
@@ -746,9 +696,9 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
     const awaiting = event ? awaitingFor(event) : null;
     const content = replyDraft.trim();
     if (!event || !awaiting || !content || replyBusy) return;
-    const previous = replies.current.get(event.id)?.submission;
+    const previous = replies.get(event.id)?.submission;
     const submissionId = previous?.content === content ? previous.id : makeUuid();
-    replies.current.set(event.id, { text: replyDraft, submission: { content, id: submissionId } });
+    replies.set(event.id, { roleId: event.roleId, text: replyDraft, submission: { content, id: submissionId } });
     setReplyBusy(true);
     setReplyError('');
     try {
@@ -759,7 +709,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
           replyToMessageId: awaiting.messageId,
         },
       });
-      replies.current.delete(event.id);
+      replies.delete(event.id);
       setReplyDraft('');
       setSheetOpen(false);
       setAnnouncement('回复已发送，等待已结束');
@@ -857,10 +807,6 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
           <header className="feed-heading">
             <div className="feed-heading-row">
               <h1 id="feed-title" tabIndex={-1}>动态</h1>
-              <div className="feed-mast">
-                <span>{preset === 'nightwave' ? '晚风电台' : '白昼来信'}</span>
-                <time dateTime={new Date(now).toISOString()}>{dateLabel(new Date(now))}</time>
-              </div>
               <div className="feed-segment" role="group" aria-label="时间范围">
                 {ranges.map(([value, label]) => <ControlButton key={value} aria-pressed={range === value} onClick={() => setRange(value)}>{label}</ControlButton>)}
               </div>
@@ -908,9 +854,6 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
               requestAnimationFrame(() => document.getElementById('feed-title')?.focus({ preventScroll: true }));
             }}>清除筛选</Button>}
           </div>}
-          {emptyUpcoming && displayedFilter.roleId === 'all' && displayedFilter.type === 'all' && displayedFilter.range !== 'today'
-            && filtered.length > 0 && filtered.every(event => event.roleActivity) &&
-            <p className="feed-quiet">角色有新活动时会显示在这里。</p>}
           {groups.map(group => <section key={group.day} className="feed-day">
             <h2><b>{dateLabel(group.at)}</b>{group.day === dateKey(new Date(now)) && <em>今天</em>}</h2>
             {(stopCounts.get(group.day) ?? 0) > 1 && <Button variant="ghost" size="sm"
@@ -931,7 +874,7 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
             const repeat = index > 0 && time === timeLabel(visible[index - 1].at);
             return <li className="feed-event" key={event.id}>
               <time dateTime={event.at} data-repeat={repeat || undefined}>{time}</time>
-              <RoleFace name={role?.displayName || '角色'} image={portraits[event.roleId]}/>
+              <RoleFace name={role?.displayName || '角色'} image={role ? portraits[event.roleId] : undefined}/>
               <div className={`feed-slip${event.exchange ? ' feed-exchange' : ''}${event.type === 'share' ? ' feed-letter' : ''}${event.type === 'system' ? ' feed-system' : ''}`}
                 data-feed-event={event.id} data-feed-new={isNew ? event.id : undefined} onClick={click => {
                   if ((click.target as Element).closest('button')) return;
@@ -994,8 +937,8 @@ export function FeedPage({ active, roles, rolesLoading, roleError, retryingRoles
           data-autofocus={focusReply || undefined} placeholder="输入回复" onChange={event => {
             const text = event.target.value;
             setReplyDraft(text);
-            if (text) replies.current.set(selected.id, { ...replies.current.get(selected.id), text });
-            else replies.current.delete(selected.id);
+            if (text) replies.set(selected.id, { ...replies.get(selected.id), roleId: selected.roleId, text });
+            else replies.delete(selected.id);
           }}/>
         <p className="feed-reply-hint">发送到原对话并结束等待。</p>
         {replyError && <p className="feed-reply-error" role="alert">{replyError}</p>}

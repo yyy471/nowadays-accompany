@@ -46,7 +46,7 @@ function ExecutorRow({ item, members, enabled, revision, blocked, save }: {
   const candidates = compatibleMembers === undefined ? members : members.filter(member => sourceIncluded(compatibleMembers, member));
   const update = (patch: Omit<ExecutorPatch, 'id'>, message: string) => save({ executors: [{ id, ...patch }] }, message);
   const status = !enabled && item.enabled ? '工程已关闭' : states[item.readiness];
-  const summary = [status, item.version, '可用 ' + item.compatibleCount + ' 个模型'].filter(Boolean).join(' · ');
+  const summary = [status, item.version, item.compatibleCount > 0 && '可用 ' + item.compatibleCount + ' 个模型'].filter(Boolean).join(' · ');
   return <Disclosure headingLevel={4} title={displayName} description={summary} action={
     <Switch label={'启用 ' + displayName} checked={item.enabled} disabled={blocked} hideValue
       onCheckedChange={value => void update({ enabled: value }, value ? '已启用 ' + displayName : '已停用 ' + displayName)}/>}>

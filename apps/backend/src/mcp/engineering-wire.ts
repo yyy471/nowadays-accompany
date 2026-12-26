@@ -46,24 +46,3 @@ export function restrictCliTools(protocol: string, body: Record<string, unknown>
     }
   };
 }
-
-// 逐帧校验后再转发，禁止被拆在两个网络分片里的越权调用先到达 CLI。
-export class CliFrames {
-  private pending = Buffer.alloc(0);
-  push(chunk: Uint8Array, flush = false) {
-    const start = Math.max(0, this.pending.length - 3);
-    this.pending = Buffer.concat([this.pending, chunk]);
-    const frames: Buffer[] = [];
-    let offset = 0;
-    for (let i = start; i < this.pending.length; i++) {
-      if (this.pending[i] !== 10) continue;
-      if (this.pending[i-1] !== 10 && !(this.pending[i-1] === 13 && this.pending[i-2] === 10)) continue;
-      frames.push(this.pending.subarray(offset, i+1));
-      offset = i+1;
-    }
-    this.pending = this.pending.subarray(offset);
-    if (this.pending.length > 16 * 1024 * 1024) throw blocked();
-    if (flush && this.pending.length) frames.push(this.pending);
-    return frames;
-  }
-}

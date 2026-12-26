@@ -16,7 +16,7 @@ import { buildGeminiStreamUrl, buildGoogleHeaders, normalizeGeminiModelId, verte
 import { DEFAULT_STREAM_HEADER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from "../model/protocols.js";
 import type { AppStore } from "../storage/core/app-store.js";
 import { engineeringRoute } from "./engineering-route.js";
-import { restrictCliTools, CliFrames } from "./engineering-wire.js";
+import { restrictCliTools } from "./engineering-wire.js";
 import { PiModelReceipt } from "./model-receipt.js";
 import {
   DEFAULT_MAX_NON_STREAM_RESPONSE_BYTES,
@@ -266,24 +266,21 @@ export class PiModelProxy implements ToolLeaseReader {
       response.setHeader("Content-Type", type);
       if (type.includes("text/event-stream")) {
         const reader = upstream.body.getReader();
-        const frames = validate && new CliFrames();
         try {
-          for (;;) {
+          while (!receipt.ended) {
             const { done, value } = await readChunkWithIdleTimeout(reader, this.streamIdleTimeoutMs);
-            const chunks = frames ? frames.push(value ?? new Uint8Array(), done) : done ? [] : [value!];
-            for (const bytes of chunks) {
-              receipt.push(bytes);
-              if (done) receipt.end();
-              if (!response.write(bytes)) await once(response, "drain", { signal: cancelSignal });
-            }
             if (done) break;
+            const bytes = receipt.push(value!);
+            if (bytes.length && !response.write(bytes)) await once(response, "drain", { signal: cancelSignal });
           }
+          // 没有空行的尾帧同样须先完成校验。
+          const tail = receipt.end();
+          if (tail.length && !response.write(tail)) await once(response, "drain", { signal: cancelSignal });
         } finally {
           // 循环若因处理异常中断，先取消上游读取（正常结束已 done，cancel 为空操作），再释放锁。
           void reader.cancel().catch(() => undefined);
           releaseReader(reader);
         }
-        receipt.end();
       } else {
         const data = await readBoundedResponseBody(upstream,
           { maxBytes: this.maxResponseBytes, idleTimeoutMs: this.streamIdleTimeoutMs });

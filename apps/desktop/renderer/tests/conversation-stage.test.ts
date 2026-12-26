@@ -48,6 +48,17 @@ test('现场分栏标明当前角色，剧场保留原有发言席签', () => {
   assert.doesNotMatch(render(), />现场</u);
 });
 
+test('舞台外观缺项可直接配置，换装中和全景图上不展示入口', () => {
+  const props = { notice: '暂无主页立绘', onConfigureAppearance() {} };
+  for (const theater of [false, true]) {
+    const html = render({ ...props, theater });
+    assert.match(html, /data-no-advance=""[^>]*><span role="status">暂无主页立绘<\/span><button[^>]*type="button"[^>]*>配置外观/);
+  }
+  assert.doesNotMatch(render({ ...props, waitingOutfit: true }), /配置外观/);
+  assert.doesNotMatch(render({ ...props, visibleScene: { mode: 'full_scene', assetUrl: '/scene.png' } }), /配置外观/);
+  assert.doesNotMatch(render({ onConfigureAppearance() {} }), /配置外观/);
+});
+
 test('预解码帧直接显示对应角色图并保留原背景', () => {
   const html = render({
     sources: { backgroundUrl: '/theme-bg.png', segmentHomeUrl: '/segment.png', outfitUrl: '/outfit.png' },

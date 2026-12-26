@@ -221,7 +221,7 @@ check(async ({cmd, ev, until, errors}) => {
   assert.equal(await ev("document.querySelector('.feed-error').textContent.includes('内部诊断')"), false);
   assert.notEqual(await ev(refresh + ".getAttribute('aria-busy')"), 'true');
   assert.equal(await ev(slips + '.length'), 2);
-  await ev("document.querySelector('.feed-scope .config-result-notice').click()");
+  await ev("document.querySelector('.feed-scope .config-result-notice-close').click()");
   exchangeStatus = 200;
   const previousReads = exchangeReads;
   await ev("document.dispatchEvent(new Event('visibilitychange'))");

@@ -46,6 +46,9 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
     explicitEffort(visualReasoningEffort),
   ]);
   const changed = !!data || (!!draft && comparable(story.options) !== comparable(options));
+  // 跳到模型服务会隐藏阅读器并中止续写，先让本轮书写或保存完成。
+  const configureDisabledReason = pending ? '请等本轮写完，或回到正文停止书写后再管理模型服务。'
+    : session.saving ? '故事保存后即可管理模型服务。' : undefined;
   useEffect(() => {
     onDirtyChange(changed);
     return () => onDirtyChange(false);
@@ -87,7 +90,8 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
     <section className="story-stack story-story-settings" aria-label="本部故事设置">
       <div className="story-row"><h3>本部故事设置</h3><small>需保存后生效</small></div>
       <StoryArtStyle models={models} options={options} change={editOptions} live={{ id: story.id, data, upload: value => { setSavedNote(false); upload(value); } }} />
-      <StorySettings expanded imported={!!story.basedOnNovel} models={models} options={options} change={editOptions} />
+      <StorySettings expanded imported={!!story.basedOnNovel} models={models} options={options} change={editOptions}
+        configureDisabledReason={configureDisabledReason} />
       {savedNote && !changed && <small role="status" className="story-saved-note">故事设置已保存</small>}
       {problem && <p role="alert">{problem}</p>}
       {changed && <div className="story-save-bar" role="region" aria-label="未保存的故事设置">

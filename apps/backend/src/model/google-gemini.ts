@@ -4,6 +4,7 @@ import { geminiSamplingFields } from "./sampling-compat.js";
 import { APPLICATION_TRIGGER_INPUT } from "../domain/model.js";
 import { createHash, createSign, randomUUID } from "node:crypto";
 import { isVertexPublisherBaseUrl, vertexModelPresets, type VertexSafetyLevel, type ModelProvider } from "../domain/model-providers.js";
+import { isRecord as isPlainRecord } from "./sse-reader.js";
 import { ModelStreamUsage } from "./stream-usage.js";
 import { ModelStreamTerminal } from "./stream-terminal.js";
 import {
@@ -48,7 +49,7 @@ export interface GoogleGeminiTransport {
     response: Response,
     options?: { signal?: AbortSignal },
   ): AsyncIterable<{ event: string | undefined; data: string }>;
-  parseStreamJson(data: string): Record<string, unknown>;
+  parseStreamJson(data: string, event?: string): Record<string, unknown>;
   continuationItems(
     message: Extract<ModelMessage, { role: "assistant" }>,
     protocol: ModelProtocol,
@@ -347,6 +348,7 @@ export async function* streamGoogleGemini(input: {
   };
   const terminal = new ModelStreamTerminal("google-gemini");
   const counters = new ModelStreamUsage("google-gemini", input.provider);
+  let candidateFinished = false;
 
   try {
     for await (const frame of transport.readSse(
@@ -354,7 +356,7 @@ export async function* streamGoogleGemini(input: {
       request.signal === undefined ? undefined : { signal: request.signal },
     )) {
       request.onStreamEvent?.();
-      const payload = transport.parseStreamJson(frame.data);
+      const payload = transport.parseStreamJson(frame.data, frame.event);
       pushRawResponse(payload, Buffer.byteLength(frame.data, "utf8"));
       terminal.observe(payload);
       counters.observe(payload);
@@ -366,6 +368,11 @@ export async function* streamGoogleGemini(input: {
           reason: mapGoogleErrorReason(payload.error) ?? "MESSAGE_ERROR",
           ...(isVisionUnsupportedText(frame.data) ? { visionUnsupported: true } : {}),
         });
+      }
+      // finishReason 结束候选正文，服务也可能在下一帧单独发送用量。
+      if (candidateFinished) {
+        if (isPlainRecord(payload.usageMetadata)) break;
+        continue;
       }
       const candidates = Array.isArray(payload.candidates)
         ? payload.candidates
@@ -399,6 +406,7 @@ export async function* streamGoogleGemini(input: {
           if (part.thought === true && part.text) request.onReasoning?.();
           if (part.thought !== true && part.text.length > 0) {
             yield { type: "text_delta", text: part.text };
+            request.signal?.throwIfAborted();
           }
           mergeGeminiTextPart(accumulatedParts, part);
           continue;
@@ -407,6 +415,8 @@ export async function* streamGoogleGemini(input: {
           accumulatedParts.push(structuredClone(part));
         }
       }
+      candidateFinished = terminal.result().kind !== "truncated";
+      if (candidateFinished && isPlainRecord(payload.usageMetadata)) break;
     }
 
     if (terminal.result().kind === "truncated") {
@@ -423,6 +433,7 @@ export async function* streamGoogleGemini(input: {
   }
 
   for (const call of toolCalls) {
+    request.signal?.throwIfAborted();
     yield {
       type: "tool_call",
       callId: call.callId,
@@ -439,6 +450,7 @@ export async function* streamGoogleGemini(input: {
   }
 
   const { kind, stopReason } = terminal.result();
+  request.signal?.throwIfAborted();
   const continuation: ModelContinuation | undefined =
     accumulatedParts.length === 0
       ? undefined
@@ -918,8 +930,4 @@ function signServiceAccountJwt(
 
 function base64Url(text: string): string {
   return Buffer.from(text, "utf8").toString("base64url");
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

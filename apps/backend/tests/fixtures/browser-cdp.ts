@@ -81,7 +81,11 @@ export async function browserFixture() {
           page!.url = params.url;
           break;
         case "Fetch.failRequest": send({ id: redirect, result: { errorText: "blocked" } }); break;
-        case "Page.getFrameTree": result = { frameTree: { frame: { url: page!.url, id: "main", loaderId: page!.url } } }; break;
+        case "Input.dispatchKeyEvent":
+          if (page!.url.endsWith("/submit-offline") && params.type === "keyDown") page!.url = origin + "/unreachable";
+          break;
+        case "Page.getFrameTree": result = { frameTree: { frame: { url: page!.url, id: "main", loaderId: page!.url,
+          ...(page!.url.endsWith("/unreachable") && { unreachableUrl: page!.url }) } } }; break;
         case "Page.createIsolatedWorld": result = { executionContextId: 9 }; break;
         case "Page.getNavigationHistory": result = { currentIndex: 1, entries: [0,1,2].map(id => ({ id, url: origin })) }; break;
         case "Page.captureScreenshot": result = { data: png }; break;

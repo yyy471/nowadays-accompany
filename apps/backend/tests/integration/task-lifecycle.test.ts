@@ -89,6 +89,42 @@ test("DL-256 取消进行中的写入后只结算晚到回执，不再领取原�
   }
 });
 
+test("续行启动失败时保留队列，下一次唤醒只接续一次", { timeout: 20_000 }, async t => {
+  const model = new ScriptedChatModel([
+    ping(), call("task_control", { action: "continue", note: "继续第二段" }), say("第一段已记录"), say("第二段完成"),
+  ]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await addSample(f);
+  const { app, roleId, windowId } = f;
+  const rejected = deferred<void>();
+  let attempts = 0;
+  app.roleAccess.withStore(roleId, ({ business }) => {
+    business.db.function("note_rejection", () => { attempts++; rejected.resolve(); });
+    business.db.exec(`
+      CREATE TRIGGER reject_continuation BEFORE INSERT ON execution_stream_events
+      WHEN NEW.event_type='execution_started' AND json_extract(NEW.payload_json,'$.triggerType')='tool_result'
+      BEGIN SELECT note_rejection(); SELECT RAISE(ABORT, 'REJECT_START'); END
+    `);
+  });
+  app.conversation.submitMessage(roleId, windowId, {
+    submissionId: randomUUID(), content: "请按计划处理", sourcePlatform: "nowadays",
+  });
+  await rejected.promise;
+  await delay(30);
+  assert.equal(attempts, 1);
+  assert.equal(app.conversation.isRunning(roleId), false);
+  app.roleAccess.withStore(roleId, ({ business }) => {
+    assert.equal(new ConversationStore(business.db, roleId).getRunningExecution(), null);
+    business.db.exec("DROP TRIGGER reject_continuation");
+  });
+  app.conversation.wakePendingWork(roleId);
+  await app.conversation.waitForIdle(roleId);
+  assert.deepEqual(app.conversation.listTasks(roleId).map(task => task.status), ["completed"]);
+  assert.equal(model.requests.length, 4);
+  assert.match(JSON.stringify(model.requests[3]?.messages), /pong/);
+});
+
 for (const phase of ["已提交未排队", "已排队未领取", "已领取未回复"]) {
   test("DL-256 " + phase + "时重启两次，原任务只续行一次并复用工具结果", async t => {
     const model = new ScriptedChatModel([ping(), call("task_control", { action: "continue", note: "继续第二段" }), say("第一段已记录")]);
@@ -264,6 +300,55 @@ test("DL-256 房间发言完成不会覆盖角色明确的暂停", async () => {
   } finally {
     await f.close();
   }
+});
+
+test("旧提交不能结算新提问，普通消息失败时同渠道的任务答复仍独立排队", async t => {
+  let clock = new Date("2026-11-06T01:00:00.000Z");
+  const model = new ScriptedChatModel([
+    say("收到。"), call("autonomy_share", { content: "请确认计划" }),
+    call("task_control", { action: "pause", reason: "等确认" }), say("暂停。"),
+    () => { throw Error("offline interruption"); }, say("先答普通问题。"), say("计划已确认。"),
+  ]);
+  const f = createFixtureWithModel(model, { now: () => clock, typingMs: 60_000 });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  const original = { content: "旧问题", sourcePlatform: "nowadays", submissionId: randomUUID() };
+  app.conversation.submitMessage(roleId, windowId, original);
+  await app.conversation.waitForIdle(roleId);
+  const wakeAt = new Date(+clock + 3_600_000).toISOString();
+  app.services.autonomy.scheduleWake(roleId, { wakeAt, intent: "确认计划" });
+  clock = new Date(wakeAt);
+  assert.ok(app.conversation.runDueAutonomy(roleId));
+  await app.conversation.waitForIdle(roleId);
+  const task = app.conversation.listTasks(roleId).find(row => row.awaitingReply);
+  assert.ok(task?.awaitingReply);
+  const replyToMessageId = task.awaitingReply.messageId;
+  assert.throws(() => app.conversation.submitMessage(roleId, windowId, { ...original, replyToMessageId }),
+    { code: "SUBMISSION_CONFLICT" });
+  assert.equal(app.conversation.getTask(roleId, task.taskId).awaitingReply?.messageId, replyToMessageId);
+
+  const input = { roleId, windowId, clientId: "queue" };
+  app.conversation.updateInputState({ ...input, typing: true });
+  const first = app.conversation.submitMessage(roleId, windowId, { ...original, submissionId: randomUUID() });
+  const reply = { ...original, content: "确认", submissionId: randomUUID(), replyToMessageId };
+  const answer = app.conversation.submitMessage(roleId, windowId, reply);
+  const duplicate = app.conversation.submitMessage(roleId, windowId, reply);
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.message.messageId, answer.message.messageId);
+  app.conversation.updateInputState({ ...input, typing: false });
+  await app.conversation.waitForIdle(roleId);
+  const failed = app.services.messages.list(roleId, windowId, null, 20).failedReply;
+  assert.equal(failed?.messageId, first.message.messageId);
+  for (const replay of [original, reply]) {
+    const result = app.conversation.submitMessage(roleId, windowId, replay);
+    assert.equal(result.duplicate, true);
+    assert.equal(result.decisionScheduled, false);
+    assert.equal(result.waitReason, "WINDOW_BLOCKED");
+  }
+  app.conversation.retryFailedReply(roleId, windowId, first.message.messageId);
+  await app.conversation.waitForIdle(roleId);
+  assert.equal(app.conversation.getTask(roleId, task.taskId).status, "completed");
+  assert.equal(model.requests.length, 7);
 });
 
 for (const claimed of [false, true]) test("DL-256 两个自主任务" + (claimed ? "首次领取后" : "等待领取时") +

@@ -907,6 +907,16 @@ test("responses continuation falls back to completed output items", async () => 
   }
 });
 
+test("工程代理按事件名识别多行错误，后续正常终帧不能覆盖失败", () => {
+  const receipt = new PiModelReceipt("openai-chat");
+  const bytes = Buffer.from('event: error\r\ndata: {"message":\r\ndata: "离线错误"}\r\n\r\n' + ENDINGS["openai-chat"]);
+  for (const byte of bytes) receipt.push(Uint8Array.of(byte));
+  receipt.end();
+  assert.equal(receipt.failed, true);
+  assert.equal(receipt.truncated, false);
+  assert.equal(receipt.completed, false);
+});
+
 test("streams require a complete protocol terminal and mark explicit incompletes", async () => {
   for (const protocol of [
     "openai-chat",

@@ -69,6 +69,8 @@ export interface ConversationReturn {
   phone?: PhoneMemory;
   phoneOpen?: boolean;
   composer?: ComposerMemory;
+  replyTarget?: string | null;
+  replySettled?: boolean;
   waiting: SessionState['wait'];
   discard?: () => void;
 }
@@ -96,11 +98,13 @@ function DirectConversation({
   onHideDockChange,
   onOpenRelations,
   messageDrafts, openingDrafts,
+  onConfigureAppearance,
   onConfigureModel,
   onConfigureDialoguePreset,
   onCreateRole,
   onRoleStateChanged,
   initialTarget,
+  rememberedWindowId,
   onRememberWindow,
   onTargetHandled,
   onVisibleWindow,
@@ -125,6 +129,7 @@ function DirectConversation({
   onOpenRelations: () => void;
   messageDrafts: Map<string, string>;
   openingDrafts: Map<string, { text: string; stageId: string }>;
+  onConfigureAppearance: () => void;
   onConfigureModel: (action?: 'create'|'bind'|'enable', serviceId?: string) => void;
   onConfigureDialoguePreset?: (scene?: boolean) => void;
   onCreateRole: () => void;
@@ -212,7 +217,7 @@ function DirectConversation({
   const [sceneAuto, setSceneAuto] = useState(() => readPreference('scene'));
   const [task, setTask] = useState<CancelableTask | null>(null);
   // DL-208：任务 API 投影的待回复锚点；只用于当前窗口的助手消息提示。
-  const [taskReplies, setTaskReplies] = useState<TaskReplyProjection[]>([]);
+  const [taskReplies, setTaskReplies] = useState<{ key: string; items: TaskReplyProjection[] } | null>(null);
   const [taskRefreshToken, setTaskRefreshToken] = useState(0);
   const [replyTarget, setReplyTarget] = useState<string | null>(null);
   // DL-208：等待锚点被另一处结算时，保留草稿并提示，不能悄悄降级为普通发送。
@@ -286,7 +291,8 @@ function DirectConversation({
   }, [currentId]);
   const session = useWindowSession({
     roleId: currentId,
-    preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId : back?.windowId ?? role?.defaultWindowId ?? null,
+    preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId
+      : back?.roleId === currentId ? back.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
     onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
     stageFrameGate: stageGate,
     cancelPendingVoice: id => cancelPendingVoice.current(id),
@@ -416,14 +422,14 @@ function DirectConversation({
   // 办事任务可能在本页之外推进（自主唤醒、续行段），本轮只用 snapshot 判定刷新时机。
   // DL-208：同一请求同时读取任务投影的待回复锚点，按当前窗口筛出真实助手消息。
   useEffect(() => {
-    if (!currentId) { setTask(null); setTaskReplies([]); return; }
+    if (!currentId || !session.windowId) { setTask(null); setTaskReplies(null); return; }
     let live = true;
     const load = async () => {
       try {
         const result = await api<{ items: RoleTaskItem[] }>(`/v1/roles/${encodeURIComponent(currentId)}/tasks`);
         if (!live) return;
         setTask(pickCancelableTask(result.items));
-        setTaskReplies(result.items);
+        setTaskReplies({ key: readKey, items: result.items });
       } catch {
         // 读取失败时保留上一次结果，不影响对话本身；断线期间提示与答复仍由后端裁决。
       }
@@ -431,10 +437,12 @@ function DirectConversation({
     void load();
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5000);
     return () => { live = false; window.clearInterval(timer); };
-  }, [currentId, snapshot?.activeId, session.windowId, taskRefreshToken]);
+  }, [currentId, snapshot?.activeId, session.windowId, readKey, taskRefreshToken]);
+  // 首次读取未完成（包括失败待重试）时不能把原提问当作已结算。
+  const currentReplies = taskReplies?.key === readKey ? taskReplies.items : null;
   const awaitingReplyIds = useMemo(
-    () => awaitingReplyIdsForWindow(taskReplies, session.windowId),
-    [taskReplies, session.windowId]
+    () => awaitingReplyIdsForWindow(currentReplies, session.windowId),
+    [currentReplies, session.windowId]
   );
   // 锚点消失说明动态侧已答或任务已不再等待：补一次可靠快照，幂等收下同一条真实用户消息。
   const priorAwaitingReplyIds = useRef<{ windowId: string | null; ids: ReadonlySet<string> } | null>(null);
@@ -451,7 +459,7 @@ function DirectConversation({
   }, [awaitingReplyIds, session.windowId, session.refreshMessages]);
   // 当前选择只对仍在本窗口等待的锚点有效；切窗、断线后重新投影或动态已答都会释放。
   useEffect(() => {
-    if (!replyTarget || awaitingReplyIds.has(replyTarget)) return;
+    if (!currentReplies || !replyTarget || awaitingReplyIds.has(replyTarget)) return;
     const loss = replyTargetLoss(replyTarget, awaitingReplyIds, locallySettledReplies.current);
     locallySettledReplies.current.delete(replyTarget);
     setReplyTarget(null);
@@ -460,7 +468,7 @@ function DirectConversation({
       setReplySettled(true);
       showToast('这条提问已在另一处回复，草稿已保留。', false);
     }
-  }, [awaitingReplyIds, replyTarget, showToast]);
+  }, [currentReplies, awaitingReplyIds, replyTarget, showToast]);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   // DL-189 首次生图预检：同一轮在途时不重复读取；换角色/换窗口后旧响应作废。
@@ -537,8 +545,9 @@ function DirectConversation({
     setDismissed(new Set());
     frozenStageRow.current = null;
     windowDraft.resetFocus();
-    setReplyTarget(null);
-    setReplySettled(false);
+    const returning = !restored.current && back?.roleId === currentId && back.windowId === session.windowId ? back : null;
+    setReplyTarget(returning?.replyTarget ?? null);
+    setReplySettled(returning?.replySettled ?? false);
     locallySettledReplies.current.clear();
     sentReplyTarget.current = null;
     connectionRef.current = 'connecting';
@@ -547,7 +556,7 @@ function DirectConversation({
     scenePrecheck.current.clear();
     setPrecheckingScenes(new Set());
     setRegenerateModal(null);
-  }, [currentId, session.windowId]);
+  }, [currentId, session.windowId, back]);
 
   // 舞台只跟随实时演出；回看或历史定位期间冻结在离开实时位置时的句段。
   useLayoutEffect(() => {
@@ -727,11 +736,11 @@ function DirectConversation({
     : undefined) ?? windowOutfit ?? currentOutfit;
   const awaitingInitialOutfit = !appearanceLoading && hasOutfits && stageOutfit === null && !outfitHomeUrl;
   // 外观缺项只贴在舞台上提示；真实换装等待仍由 awaitingInitialOutfit 驱动，两者互斥。
-  const appearanceNotice = !appearanceLoading && !hasOutfits
-    ? '可在「外观」添加立绘。'
-    : stageOutfit && stageOutfit.sprites.length === 0
-      ? '可在「外观」添加表情。'
-      : null;
+  const appearanceNotice = appearanceLoading || awaitingInitialOutfit || error
+    ? null
+    : !stageOutfit?.home && !outfitHomeUrl && !segmentHomeUrl
+      ? '暂无主页立绘'
+      : stageOutfit?.sprites.length === 0 ? '暂无表情' : null;
   const sources: StageSources = useMemo(() => ({
     backgroundUrl: night ? nightScene : scene,
     segmentHomeUrl,
@@ -809,8 +818,9 @@ function DirectConversation({
       showToast('草稿已保留，再发送一次会作为普通消息。', false);
       return false;
     }
-    // DL-208：只有仍在本窗口等待的锚点才携带 replyToMessageId，普通发送保持无关联。
-    const target = replyTarget && awaitingReplyIds.has(replyTarget) ? replyTarget : null;
+    // 核对原提问期间及结算提示生效前都不能转成普通发送。
+    if (replyTarget && !awaitingReplyIds.has(replyTarget)) return false;
+    const target = replyTarget;
     if (!session.send(text, undefined, target, attachmentIds, references)) return false;
     sentReplyTarget.current = target;
     // 本次答复可能立即在服务端结算等待；记下来避免把锚点消失误判为另一处处理。
@@ -1076,12 +1086,18 @@ function DirectConversation({
     const composer = composerCapture.current?.();
     returnMemory.current = {
       roleId: currentId, windowId: session.windowId, messageId, segmentId, phone, phoneOpen, composer,
+      replyTarget: replyTarget && !locallySettledReplies.current.has(replyTarget) ? replyTarget : null, replySettled,
       discard: () => { phone?.discard(); composer?.discard(); }, waiting: session.captureWaiting(),
     };
   };
   const configureModel = () => {
     remember();
     onConfigureModel(setup?.disabledServiceId ? 'enable' : setup && !setup.hasEnabledModelService ? 'create' : 'bind', setup?.disabledServiceId);
+  };
+  const configureAppearance = () => {
+    const row = !follow && location ? snapshot?.messages.find(item => item.id === location.rowId) : undefined;
+    remember(row?.messageId, row?.segmentId);
+    onConfigureAppearance();
   };
   async function configureImage(messageId: string, segmentId?: string) {
     const generation = sceneOptionsScope.current;
@@ -1210,6 +1226,12 @@ function DirectConversation({
         ? '连接已断开'
         : '正在连接';
   const recovery = (phone: boolean) => {
+    if (snapshot.queueSync) return <div className="dialogue-wait-notice" role="status">
+      {snapshot.queueSync === 'loading' ? '正在同步消息…' : <>
+        <span>同步失败，草稿已保留。</span>
+        <Button size="sm" onClick={session.retry}>重试同步</Button>
+      </>}
+    </div>;
     const wait = (snapshot.waitChannel === 'phone') === phone ? snapshot.waitReason : null;
     const rejected = phone ? snapshot.phoneRejected : snapshot.roleRejected;
     const stopped = roleActivity?.state === 'stopped' || rejected || wait === 'ROLE_STOPPED';
@@ -1225,12 +1247,15 @@ function DirectConversation({
       : wait === 'WINDOW_BLOCKED' ? '消息已接收，暂时无法继续。'
       : wait ? (phone ? '短信已收到，' : '消息已接收，') + (missing ? '设置模型后才能回复。' : '恢复活动后继续回复。')
       : rejected ? '未发送，草稿已保留。'
-      : missing ? setup?.disabledServiceId ? '对话模型服务已停用。' : '设置对话模型后，角色才能回复。'
+      : missing && setup?.disabledServiceId ? '对话模型服务已停用。'
+      : missing && stopped ? '设置模型并恢复活动后，角色才能回复。'
+      : missing && roleActivity?.state === 'active' ? '还未配置对话模型，可以先留言。'
+      : missing ? '还未配置对话模型。'
       : '角色已停止活动。';
     const label = setup?.disabledServiceId ? '查看停用的服务' : setup?.hasEnabledModelService ? '选择对话模型' : '设置对话模型';
     return <div className="dialogue-wait-notice" role="status">
       <span>{reason}</span>
-      {missing ? <Button variant="primary" size="sm" onClick={configureModel}>{label}</Button>
+      {missing ? <Button variant="primary" size="sm" icon="tune" onClick={configureModel}>{label}</Button>
         : stopped ? <Button variant="primary" size="sm" busy={resuming} onClick={resumeRole}>恢复活动</Button>
         : <Button size="sm" onClick={() => session.retryWaiting()}>重试</Button>}
     </div>;
@@ -1256,7 +1281,7 @@ function DirectConversation({
           frameLoading={waitingStageFrame}
           waitingOutfit={appearanceLoading || awaitingInitialOutfit}
           waitingText={appearanceLoading ? '正在读取外观…' : `${roleName} 正在换装，即将赶来…`}
-          notice={appearanceNotice}
+          notice={snapshot.submission?.awaitingReceipt ? null : appearanceNotice} onConfigureAppearance={configureAppearance}
           onDismiss={dismissScene} onExpand={resizeScene} sceneExpanded={expanded !== null}
           canAdvance={!historyOpen && !phoneOpen && !expanded && !documentRow && (!!nextReadRow || revealing || Boolean(snapshot.canAdvance && !snapshot.awaiting))} onAdvance={advance}
           regenerating={!!visibleScene && (!!snapshot?.sceneRequests.has(visibleScene.messageId)
@@ -1349,7 +1374,7 @@ function DirectConversation({
 
     <PhoneChat key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
       recovery={recovery(true)} capture={phoneCapture} initial={!restored.current && back?.windowId === session.windowId ? back?.phone : undefined}
-      rows={phoneRows} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
+      rows={phoneRows} submissionBlocked={snapshot.submissionBlocked} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
       hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true} errorText={snapshot.phoneError ?? undefined}
       targetMessageId={phoneTarget} onTargetHandled={() => setPhoneTarget(null)} onLocate={messageId => void locateMessage(messageId)}
       onTyping={session.noteTyping} onClose={() => { setPhoneTarget(null); setPhoneOpen(false); }} onOlder={() => void session.loadPhoneHistory()} onRetry={() => { session.retryFailedReply(); }}

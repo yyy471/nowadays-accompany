@@ -27,6 +27,7 @@ interface PhoneChatProps {
   roleName: string;
   rows: readonly PerfRow[];
   pending: boolean;
+  submissionBlocked?: boolean;
   failed: boolean;
   hasOlder: boolean;
   loadingOlder: boolean;
@@ -47,7 +48,7 @@ function discard(roleId: string, id: string) {
   void api(`/v1/roles/${encodeURIComponent(roleId)}/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
 }
 
-export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, rows, pending, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
+export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, rows, pending, submissionBlocked, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
   const [draft, setDraft] = useState(initial?.draft ?? '');
   const [attachments, setAttachments] = useState<MessageAttachmentView[]>(initial?.attachments ?? []);
   const [quoted, setQuoted] = useState<PhoneMemory['quoted']>(initial?.quoted ?? null);
@@ -255,7 +256,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
         const text = draft.trim();
         if (!text && attachments.length === 0) return;
         const references: MessageReferenceInput[] = quoted ? [quoted.reference] : [];
-        if (submission || uploadingNow.current || composing.current) return;
+        if (submission || submissionBlocked || uploadingNow.current || composing.current) return;
         setError('');
         const ids = attachments.map(item => item.attachmentId);
         // 在途提交持有附件，切窗不能抢在消息事务前将其删除。
@@ -300,7 +301,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
       <input ref={picker} type="file" multiple hidden onChange={event => { void upload(event.target.files); event.target.value = ''; }} />
       <div className="dialogue-phone-actions">
         <Button size="sm" variant="ghost" icon="plus" onClick={() => picker.current?.click()} disabled={uploading || submission}>{uploading ? '正在添加…' : '附件'}</Button>
-        <Button size="sm" variant="primary" icon="send" type="submit" disabled={uploading || submission || (!draft.trim() && attachments.length === 0)}>发送短信</Button>
+        <Button size="sm" variant="primary" icon="send" type="submit" aria-busy={submissionBlocked} disabled={uploading || submission || submissionBlocked || (!draft.trim() && attachments.length === 0)}>发送短信</Button>
       </div>
     </form>
   </Modal>;

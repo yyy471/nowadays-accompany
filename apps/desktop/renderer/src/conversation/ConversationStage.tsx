@@ -7,7 +7,7 @@ import { spriteForRow } from './window-model';
 import { useSpriteMotion } from './sprite-motion';
 import { shouldAdvanceFromClick } from './advance';
 import { BustImage, useFrameSize } from '../components/BustPortrait';
-import { IconButton, useMotionPolicy } from '../ui';
+import { ControlButton, Icon, IconButton, useMotionPolicy } from '../ui';
 import { createMotionScope, readMotionTiming } from '../ui/motion';
 import { PhotoDevelopment } from '../ui/photo-development';
 
@@ -115,6 +115,7 @@ export function ConversationStage({
   waitingOutfit = false,
   waitingText,
   notice,
+  onConfigureAppearance,
   onDismiss,
   onExpand,
   sceneExpanded = false,
@@ -146,13 +147,14 @@ export function ConversationStage({
   waitingText?: string;
   /** 外观缺项提示（如缺少主页立绘或差分）。在舞台上就地呈现，不额外占用对话行。 */
   notice?: string | null;
-  /** 父层预解码好的句段角色图；回看冻结时父层不更新该值。 */
+  onConfigureAppearance?: () => void;
   onDismiss?: () => void;
   onExpand?: (scene: PerfScene) => void;
   sceneExpanded?: boolean;
   frameLoading?: boolean;
   regenerating: boolean;
   sceneFailure?: string | null;
+  /** 父层预解码好的句段角色图；回看冻结时父层不更新该值。 */
   characterFrame?: StageCharacterFrame | null;
   locationBackground?: { category: SegmentBackground['category']; genericUrl: string; customUrl?: string };
   backgroundPreloads?: readonly string[];
@@ -267,8 +269,11 @@ export function ConversationStage({
     {!theater && !showFullScene && roleName && <div className="dialogue-stage-identity">
       <strong title={roleName}>{roleName}</strong><span>现场</span>
     </div>}
-    {/* 外观缺项提示贴在舞台左下角，仍可被看见，但不单独占据对话区的行（DL/G3）。 */}
-    {notice ? <p className="dialogue-stage-note" role="status">{notice}</p> : null}
+    {notice && onConfigureAppearance && !showFullScene && !waitingOutfit &&
+      <div className="dialogue-stage-note" data-no-advance="">
+        <span role="status">{notice}</span>
+        <ControlButton onClick={onConfigureAppearance}>配置外观<Icon name="chev-right" size={14} /></ControlButton>
+      </div>}
     <div key={showCue ? current?.id : undefined} className="dialogue-stage-cue" aria-hidden="true" data-live={showCue ? 'cue' : ''} />
     {/* 生成、查看/收起与重画均在所属回复末尾；舞台右上角仅保留展开按钮（DL-228）。 */}
     {visible && sceneAsset && readySceneAsset === sceneAsset && failedFullSceneAsset !== sceneAsset && onExpand

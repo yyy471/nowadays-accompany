@@ -1,15 +1,11 @@
 import type { ModelProtocol, ModelUsage } from "../domain/model.js";
 import type { ModelProvider } from "../domain/model-providers.js";
 import { ModelStreamUsage } from "../model/stream-usage.js";
+import { SseDecoder, isRecord, parseStreamJson, type SsePayload } from "../model/sse-reader.js";
 import { ModelStreamTerminal } from "../model/stream-terminal.js";
 import { UpstreamResponseTooLargeError } from "./model-proxy-upstream.js";
 
 const MAX_EVENT_BYTES = 4 * 1024 * 1024;
-
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown> : {};
-}
 
 /** 旁读流中的终态和累计用量，转发的原始事件和字节保持原序。 */
 export class PiModelReceipt {
@@ -19,12 +15,12 @@ export class PiModelReceipt {
   failed = false;
   private readonly terminal: ModelStreamTerminal;
   private done = false;
-  private decoder = new TextDecoder();
-  private pending = "";
-  private eventBytes = 0;
-  private data: string[] = [];
+  private readonly decoder = new SseDecoder(bytes => {
+    if (bytes > MAX_EVENT_BYTES) throw new UpstreamResponseTooLargeError(MAX_EVENT_BYTES);
+  });
+  ended = false;
 
-  constructor(protocol: ModelProtocol, private validate?: (chunk: Record<string, unknown>) => void, provider?: ModelProvider) {
+  constructor(private readonly protocol: ModelProtocol, private validate?: (chunk: Record<string, unknown>) => void, provider?: ModelProvider) {
     this.counters = new ModelStreamUsage(protocol, provider);
     this.terminal = new ModelStreamTerminal(protocol);
   }
@@ -38,42 +34,55 @@ export class PiModelReceipt {
     this.failed = !this.completed;
   }
 
-  private inspect(data: string, streamed: boolean) {
-    if (streamed && data === "[DONE]") {
-      this.done = true;
+  private inspect({ data, event }: SsePayload, streamed: boolean) {
+    if (streamed && data === "[DONE]" && event !== "error") {
+      this.ended = this.done = true;
       return;
     }
-    const chunk = record(JSON.parse(data));
+    const chunk = parseStreamJson(data, event);
     this.validate?.(chunk);
-    // 主对话在错误帧读完后即停止，后续帧不能改写已记录的用量。
-    if (this.done || this.terminal.failed) return;
     this.terminal.observe(chunk, streamed);
     this.counters.observe(chunk);
+    // Chat 的 finish_reason 之后可能还有用量帧，必须等 [DONE]。
+    this.ended = this.terminal.failed ||
+      (this.protocol === "anthropic-messages" && chunk.type === "message_stop") ||
+      (this.protocol === "openai-responses" && (chunk.type === "response.completed" || chunk.type === "response.incomplete")) ||
+      (this.protocol === "google-gemini" && this.terminal.result().kind !== "truncated" && isRecord(chunk.usageMetadata));
   }
 
-  json(text: string) { this.inspect(text, false); this.finish(false); }
-
-  push(bytes: Uint8Array) {
-    this.pending += this.decoder.decode(bytes, { stream: true });
-    const lines = this.pending.split("\n");
-    this.pending = lines.pop()!;
-    for (const line of lines) this.line(line);
-    // 未收到换行时也限制缓冲区，跨行同一事件的总字节数在 line 中核算。
-    if (this.eventBytes + Buffer.byteLength(this.pending) > MAX_EVENT_BYTES)
-      throw new UpstreamResponseTooLargeError(MAX_EVENT_BYTES);
+  json(text: string) {
+    this.inspect({ data: text, event: undefined }, false);
+    this.finish(false);
   }
 
-  end() {
-    this.line(this.pending + this.decoder.decode());
-    this.line("");
+  // 只有 CLI 必须等到整帧检查通过才可写出。跨片时只拼接一次。
+  private pending: Uint8Array[] = [];
+
+  push(bytes: Uint8Array): Uint8Array {
+    if (this.ended) return bytes.subarray(0, 0);
+    for (const frame of this.decoder.push(bytes)) {
+      this.inspect(frame, true);
+      if (this.ended) break;
+    }
+    const boundary = this.decoder.frameEnd;
+    if (!this.validate) return this.ended ? bytes.subarray(0, boundary) : bytes;
+    if (boundary === 0) {
+      if (bytes.length) this.pending.push(bytes);
+      return bytes.subarray(0, 0);
+    }
+    const complete = bytes.subarray(0, boundary);
+    const output = this.pending.length ? Buffer.concat([...this.pending, complete]) : complete;
+    this.pending = this.ended || boundary === bytes.length ? [] : [bytes.subarray(boundary)];
+    return output;
+  }
+
+  end(): Uint8Array {
+    if (!this.ended) {
+      for (const frame of this.decoder.end()) this.inspect(frame, true);
+    }
     this.finish(true);
-  }
-
-  private line(raw: string) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    this.eventBytes = line ? this.eventBytes + Buffer.byteLength(raw) + 1 : 0;
-    if (this.eventBytes > MAX_EVENT_BYTES) throw new UpstreamResponseTooLargeError(MAX_EVENT_BYTES);
-    if (!line && this.data.length) this.inspect(this.data.splice(0).join("\n"), true);
-    else if (line.startsWith("data:")) this.data.push(line.slice(5).trimStart());
+    const tail = Buffer.concat(this.pending);
+    this.pending = [];
+    return tail;
   }
 }

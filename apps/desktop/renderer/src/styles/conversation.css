@@ -79,6 +79,16 @@
 .dialogue-empty-title strong { min-width: 0; overflow-wrap: anywhere; font-weight: inherit; }
 .dialogue-empty-title svg { flex: none; color: var(--dlg-entry); }
 .dialogue-messages-empty .dialogue-empty-actions { margin-top: var(--nd-primitive-space-2); }
+.dialogue-messages-empty .dialogue-wait-notice {
+  flex-direction: column;
+  gap: var(--nd-primitive-space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dlg-muted);
+  font-size: var(--nd-semantic-type-control-size);
+}
 .dialogue-layout[data-layout="split"] .dialogue-message.assistant .dialogue-bubble {
   background: var(--dlg-paper);
   border-end-start-radius: var(--nd-semantic-radius-tick);
@@ -208,8 +218,43 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-document table { border-collapse: collapse; }
 .dialogue-document :is(th, td) { padding: 4px 8px; border: 1px solid var(--dlg-rule); }
 .dialogue-stage-arriving { position: absolute; left: 50%; bottom: 24px; translate: -50% 0; z-index: 2; display: inline-flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); padding: 9px 16px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-field); background: color-mix(in srgb, var(--dlg-paper) 88%, transparent); color: var(--dlg-ink); font-size: 13px; line-height: 20px; box-shadow: var(--nd-semantic-shadow-rest); backdrop-filter: blur(6px); pointer-events: none; animation: dialogue-date-notice var(--nd-semantic-motion-linger) var(--nd-semantic-motion-ease-out) both; }
-/* 外观缺项就地贴在舞台左下角，不占用对话区的独立行。 */
-.dialogue-stage-note { position: absolute; left: var(--nd-primitive-space-2); bottom: var(--nd-primitive-space-2); z-index: var(--nd-semantic-layer-popover); max-width: min(24rem, calc(100% - 2 * var(--nd-primitive-space-2))); margin: 0; padding: 5px 10px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-action); background: color-mix(in srgb, var(--dlg-paper) 88%, transparent); color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); box-shadow: var(--nd-semantic-shadow-rest); backdrop-filter: blur(6px); pointer-events: none; }
+/* 剧场底部由对白占用，外观入口移到工具栏下方。 */
+.dialogue-stage-note {
+  position: absolute;
+  left: var(--nd-primitive-space-3);
+  bottom: var(--nd-primitive-space-3);
+  z-index: var(--nd-semantic-layer-popover);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nd-primitive-space-1);
+  max-width: calc(100% - 2 * var(--nd-primitive-space-3));
+  padding: 0 var(--nd-primitive-space-1) 0 var(--nd-primitive-space-3);
+  border: 1px solid var(--dlg-rule);
+  border-radius: var(--nd-semantic-radius-action);
+  background: color-mix(in srgb, var(--dlg-paper) 94%, transparent);
+  color: var(--dlg-muted);
+  font-size: var(--nd-semantic-type-caption-size);
+  line-height: var(--nd-semantic-type-caption-line);
+  box-shadow: var(--nd-semantic-shadow-rest);
+  backdrop-filter: blur(6px);
+  cursor: default;
+}
+.dialogue-stage-note button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nd-primitive-space-1);
+  min-height: var(--nd-semantic-size-compact);
+  padding-inline: var(--nd-primitive-space-2);
+  border-radius: var(--nd-semantic-radius-action);
+  color: var(--dlg-commit);
+  font-weight: 600;
+}
+.dialogue-stage-note button:hover { background: var(--dlg-selection); }
+.dialogue-layout[data-layout="avg"] .dialogue-stage-note {
+  top: var(--theater-top, 4rem);
+  bottom: auto;
+}
 
 /* ---------- Conversation pane ---------- */
 .dialogue-pane { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 0; min-width: 0; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-field); background: var(--dlg-paper); overflow: hidden; }
@@ -316,7 +361,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-writing textarea::placeholder { color: var(--dlg-muted); opacity: 0.8; }
 .dialogue-composer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
 .dialogue-composer-hint { font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--dlg-muted); opacity: 0; transition: opacity var(--nd-semantic-motion-micro); }
-.dialogue-writing textarea:focus:placeholder-shown + .dialogue-composer-row .dialogue-composer-hint { opacity: 1; }
+.dialogue-writing textarea:focus + .dialogue-composer-row .dialogue-composer-hint { opacity: 1; }
+.dialogue-composer-hint[role="alert"] { opacity: 1; color: var(--nd-semantic-color-danger); }
 .dialogue-page[data-motion="reduced"] .dialogue-composer-hint { transition: none; }
 .dialogue-reply-error { color: var(--dlg-muted); font-size: 13px; margin: 5px 0 0; }
 .dialogue-stage[data-can-advance="true"],

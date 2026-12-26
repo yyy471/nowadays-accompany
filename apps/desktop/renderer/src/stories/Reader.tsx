@@ -110,6 +110,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const input = useRef<HTMLTextAreaElement>(null);
   const player = usePlayerComposer('story:' + book.id, book.draft, draft => patch({ draft }), 32000, input);
   const novel = useRef<HTMLDivElement>(null);
+  const reviewPosition = useRef<{ key: string; top: number } | null>(null);
   const reduced = useMotionPolicy().reduced || !shelf.motion;
   const { probe, end } = usePage(book);
   const currentFrame = book.frames[book.index];
@@ -267,18 +268,21 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
 
   useLayoutEffect(() => {
     const node = novel.current;
-    if (!node) return;
-    // 换段时跟到最新正文。仅因改窗宽而重排时，保留用户回看的位置。
-    let following = true;
-    const follow = () => { if (following) node.scrollTop = node.scrollHeight; };
-    const readPosition = () => { following = node.scrollTop + node.clientHeight >= node.scrollHeight - 4; };
+    if (!node) { reviewPosition.current = null; return; }
+    // 从服务设置返回同一段时保留回看位置。换段后继续跟随最新正文。
+    if (reviewPosition.current?.key !== key) reviewPosition.current = null;
+    if (reviewPosition.current) node.scrollTop = reviewPosition.current.top;
+    const follow = () => { if (!reviewPosition.current) node.scrollTop = node.scrollHeight; };
+    const readPosition = () => {
+      reviewPosition.current = node.scrollTop + node.clientHeight >= node.scrollHeight - 4 ? null : { key, top: node.scrollTop };
+    };
     follow();
     const observer = new ResizeObserver(follow);
     observer.observe(node);
     if (node.firstElementChild) observer.observe(node.firstElementChild);
     node.addEventListener('scroll', readPosition);
     return () => { observer.disconnect(); node.removeEventListener('scroll', readPosition); };
-  }, [book.index, book.novel, book.offset, hidden]);
+  }, [key, book.novel, hidden]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {

@@ -80,6 +80,60 @@ export interface SseState {
   done: boolean;
 }
 
+/** 对话和工程代理共用增量分帧。保留原始字节计数，单个事件跨块时也能在解码前限流。 */
+export class SseDecoder {
+  private readonly decoder = new TextDecoder();
+  private pending = "";
+  private skipLF = false;
+  private event: string | undefined;
+  private data: string[] = [];
+  private eventBytes = 0;
+
+  constructor(private readonly checkSize?: (bytes: number) => void) {}
+
+  // 当前输入中已完整消费的边界，供需要原字节转发的代理复用。
+  frameEnd = 0;
+
+  *push(bytes: Uint8Array): Generator<SsePayload> {
+    this.frameEnd = 0;
+    let start = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      const byte = bytes[i];
+      const afterCR = this.skipLF;
+      this.skipLF = byte === 13;
+      if (byte !== 10 && byte !== 13) continue;
+      if (afterCR && byte === 10) { start = i + 1; continue; }
+      this.eventBytes += i - start;
+      this.checkSize?.(this.eventBytes);
+      const line = this.pending + this.decoder.decode(bytes.subarray(start, i));
+      this.pending = "";
+      start = i + 1;
+      if (line) {
+        this.eventBytes++;
+        this.checkSize?.(this.eventBytes);
+        if (line.startsWith("event:")) this.event = line.slice(6).trim();
+        else if (line === "data" || line.startsWith("data:")) this.data.push(line.slice(line[5] === " " ? 6 : 5));
+        continue;
+      }
+      this.frameEnd = start + (byte === 13 && bytes[start] === 10 ? 1 : 0);
+      this.eventBytes = 0;
+      const data = this.data.join("\n").trim();
+      const event = this.event;
+      this.event = undefined;
+      this.data = [];
+      if (data || event === "error") yield { event, data };
+    }
+    if (start < bytes.length) {
+      this.eventBytes += bytes.length - start;
+      this.checkSize?.(this.eventBytes);
+      this.pending += this.decoder.decode(bytes.subarray(start), { stream: true });
+    }
+  }
+
+  // 兼容 EOF 前没有空行的服务。上一块末尾的 CR 已经是完整换行。
+  end() { return this.push(Uint8Array.of(10, 10)); }
+}
+
 export async function* readSse(
   response: Response,
   state?: SseState,
@@ -92,17 +146,16 @@ export async function* readSse(
       status: response.status,
     });
   }
-  // options.signal 已同时传给 fetch；外部取消会让 body reader 以 AbortError 结束，
-  // 这里只需负责“相邻数据块之间的空闲超时”。
-  const idleTimeoutMs = options.idleTimeoutMs;
+  const { idleTimeoutMs, signal } = options;
   const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let eventName: string | undefined;
+  // 代理可能没有把 fetch 的取消信号传给正文。主动结束挂起的 read，同时检查已缓冲的帧。
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  const decoder = new SseDecoder();
   try {
     while (true) {
+      signal?.throwIfAborted();
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let idleTimedOut = false;
       let done = false;
       let value: Uint8Array | undefined;
       try {
@@ -114,14 +167,7 @@ export async function* readSse(
             read,
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(() => {
-                idleTimedOut = true;
-                const timeoutError = new ModelRequestTimeoutError(
-                  idleTimeoutMs,
-                  "stream",
-                );
-                reject(timeoutError);
-                // 先拒绝 race 再取消底层流，避免 reader.cancel() 先把 pending read 结算为 done: true。
-                void reader.cancel(timeoutError).catch(() => undefined);
+                reject(new ModelRequestTimeoutError(idleTimeoutMs, "stream"));
               }, idleTimeoutMs);
               timer.unref?.();
             }),
@@ -132,54 +178,19 @@ export async function* readSse(
           clearTimeout(timer);
         }
       }
-      if (idleTimedOut && idleTimeoutMs !== undefined) {
-        throw new ModelRequestTimeoutError(idleTimeoutMs, "stream");
-      }
-      if (done) {
-        break;
-      }
-      if (value === undefined) {
-        continue;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      let newline = buffer.indexOf("\n");
-      while (newline >= 0) {
-        let line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        if (line.endsWith("\r")) {
-          line = line.slice(0, -1);
+      signal?.throwIfAborted();
+      for (const frame of done ? decoder.end() : decoder.push(value!)) {
+        if (frame.data === "[DONE]" && frame.event !== "error") {
+          if (state) state.done = true;
+          return;
         }
-        if (line.length === 0) {
-          eventName = undefined;
-        } else if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          const data = line.slice(5).trim();
-          if (data === "[DONE]") {
-            if (state) {
-              state.done = true;
-            }
-            return;
-          }
-          if (data.length > 0) {
-            yield { event: eventName, data };
-          }
-        }
-        newline = buffer.indexOf("\n");
+        yield frame;
+        signal?.throwIfAborted();
       }
-    }
-    const tail = buffer.trim();
-    if (tail.startsWith("data:")) {
-      const data = tail.slice(5).trim();
-      if (data === "[DONE]") {
-        if (state) {
-          state.done = true;
-        }
-      } else if (data.length > 0) {
-        yield { event: eventName, data };
-      }
+      if (done) break;
     }
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof ModelRequestTimeoutError) {
       throw error;
     }
@@ -194,16 +205,21 @@ export async function* readSse(
       ...(causeCode === undefined ? {} : { causeCode }),
     });
   } finally {
+    signal?.removeEventListener("abort", cancel);
+    // 终帧、解析失败和下游停止消费都可能早于 HTTP EOF，不能仅释放锁。
+    cancel();
     reader.releaseLock();
   }
 }
-export function parseStreamJson(data: string): Record<string, unknown> {
+export function parseStreamJson(data: string, event?: string): Record<string, unknown> {
   try {
     const value = JSON.parse(data) as unknown;
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    if (!isRecord(value)) {
       throw new Error("not an object");
     }
-    return value as Record<string, unknown>;
+    // 部分兼容服务只在 SSE 的 event 字段声明事件类型。显式错误不能被正文覆盖。
+    if (event === "error" || (event && value.type === undefined)) value.type = event;
+    return value;
   } catch {
     throw new ModelRequestFailedError("模型流响应不是有效 JSON");
   }

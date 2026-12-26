@@ -38,12 +38,14 @@ export class BrowserPages {
     return tabs.sort((a, b) => a.tab - b.tab);
   }
 
-  private async select(tab?: number, create = false) {
+  private async select(tab?: number, create = false, checkDispatch?: () => void) {
     const tabs = await this.tabs();
     const choice = tab ? tabs.find(t => t.tab === tab) : tabs.find(t => t.target === this.current) ?? tabs[0];
     if (tab && !choice) throw invalid();
+    checkDispatch?.();
     if (create || !choice) {
       const { targetId } = await this.cdp.send("Target.createTarget", { url: "about:blank" });
+      checkDispatch?.();
       this.current = String(targetId);
     } else this.current = choice.target;
     await this.cdp.send("Target.activateTarget", { targetId: this.current });
@@ -67,7 +69,7 @@ export class BrowserPages {
       Number(a.target === this.current) - Number(b.target === this.current)).map(t => t.url);
   }
 
-  private async evaluate<T>(id: string, expression: string) {
+  private async evaluate<T>(id: string, expression: string, checkDispatch?: () => void) {
     this.cdp.check(id);
     const { frameTree } = await this.cdp.send("Page.getFrameTree", {}, id);
     const { frame } = frameTree as { frame: { id: string; loaderId: string; url: string; unreachableUrl?: string } };
@@ -81,6 +83,8 @@ export class BrowserPages {
       this.world = { session: id, loader: frame.loaderId, contextId: Number(executionContextId) };
       this.snapshot = undefined;
     }
+    // 查帧、校验网址和创建隔离世界都可能等待。执行交互脚本前只复查，不重复派发计量。
+    checkDispatch?.();
     const reply = await this.cdp.send("Runtime.evaluate", {
       expression, contextId: this.world.contextId, returnByValue: true, timeout: 3000,
     }, id);
@@ -96,12 +100,14 @@ export class BrowserPages {
       if (page.url !== "about:blank") await this.policy.target(page.url);
       if (page.blocked) blocked(page.blocked);
       if (page.ready !== "loading" && !(navigating && page.url === "about:blank")) return page;
-      if (Date.now() >= deadline) throw new AppError(408, "BROWSER_PAGE_PENDING", "页面仍在加载，稍后请读取当前页");
+      if (Date.now() >= deadline) {
+        throw new AppError(408, "BROWSER_PAGE_PENDING", "页面仍在加载，稍后请读取当前页");
+      }
       await delay(100);
     }
   }
 
-  private async act(id: string, args: Action) {
+  private async act(id: string, args: Action, checkDispatch?: () => void) {
     const { action, ref, text, key } = args;
     const page = await this.inspect(id);
     if (action === "forward" || action === "back") {
@@ -109,13 +115,16 @@ export class BrowserPages {
       const entry = (history.entries as { url: string; id: number }[])[Number(history.currentIndex) + (action === "back" ? -1 : 1)];
       if (!entry) throw invalid();
       await this.policy.target(entry.url);
+      checkDispatch?.();
       await this.cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, id);
       return;
     }
     if (((action === "type" || action === "click") && !ref) || (action === "type" && !text) ||
         (action === "press" && !key) || (ref && (this.snapshot?.target !== this.current || this.snapshot.url !== page.url))) throw invalid();
     const expression = interactScript.replace("ACTION", JSON.stringify({ action, ref, delta: args.delta }));
-    if (!await this.evaluate<boolean>(id, expression)) throw invalid();
+    if (!await this.evaluate<boolean>(id, expression, checkDispatch)) throw invalid();
+    // 聚焦后任务可能已取消。按键一旦按下仍须发出对应的抬起事件。
+    if (action === "type" || action === "press") checkDispatch?.();
     if (action === "type") await this.cdp.send("Input.insertText", { text }, id);
     if (action === "press" && key) {
       const codes = { Enter: 13, Tab: 9, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Backspace: 8, Space: 32 };
@@ -126,18 +135,19 @@ export class BrowserPages {
     }
   }
 
-  async call(name: BrowserTool, args: Params, dispatch: () => void): Promise<McpToolCallResult> {
+  async call(name: BrowserTool, args: Params, dispatch: () => void, checkDispatch?: () => void): Promise<McpToolCallResult> {
     if (name === "browser_tabs") {
       const { tab, action = "list" } = inputs.browser_tabs.parse(args);
       if (action !== "list" && !tab) throw invalid();
       dispatch();
-      if (action === "switch") await this.select(tab);
+      if (action === "switch") await this.select(tab, false, checkDispatch);
       if (action === "close") {
         const open = await this.tabs();
         const chosen = open.find(t => t.tab === tab);
         if (!chosen) throw invalid();
         // 最后一页关闭前保留空白页，避免浏览器自行退出抢先断开协议。
-        if (open.length === 1) await this.select(undefined, true);
+        if (open.length === 1) await this.select(undefined, true, checkDispatch);
+        checkDispatch?.();
         await this.cdp.send("Target.closeTarget", { targetId: chosen.target });
         if (chosen.target === this.current) this.current = "";
       }
@@ -151,8 +161,9 @@ export class BrowserPages {
       if ((!url && !tab) || (newTab && tab)) throw invalid();
       if (url) await this.policy.target(url);
       dispatch();
-      id = await this.select(tab, newTab);
+      id = await this.select(tab, newTab, checkDispatch);
       if (url) {
+        checkDispatch?.();
         const response = await this.cdp.send("Page.navigate", { url }, id);
         this.cdp.check(id);
         if (response.isDownload) throw new AppError(403, "BROWSER_DOWNLOAD_DENIED", "已禁止下载文件");
@@ -161,15 +172,23 @@ export class BrowserPages {
       }
     } else {
       dispatch();
-      id = await this.select();
+      id = await this.select(undefined, false, checkDispatch);
       if (name === "browser_act") {
-        await this.act(id, inputs.browser_act.parse(args));
+        await this.act(id, inputs.browser_act.parse(args), checkDispatch);
         await delay(120);
       }
     }
-    const page = await this.inspect(id, name === "browser_read", name === "browser_open" && !!args.url);
+    const page = await this.inspect(id, name === "browser_read", name === "browser_open" && !!args.url).catch(error => {
+      // 前置检查失败时没有交互。发出按键或点击后，结果页不可达不能证明操作失败。
+      if (name === "browser_act" && error instanceof AppError &&
+          (error.code === "BROWSER_PAGE_PENDING" || error.code === "BROWSER_LOAD_FAILED")) {
+        throw new AppError(408, "BROWSER_ACTION_UNCONFIRMED", "操作结果未确认，请先读取当前页再决定是否重试");
+      }
+      throw error;
+    });
     const { url, title, text, elements } = page;
     if (name === "browser_screenshot") {
+      checkDispatch?.();
       const { data } = await this.cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }, id);
       return { isError: false, content: [{ type: "image", mimeType: "image/png", data }] };
     }

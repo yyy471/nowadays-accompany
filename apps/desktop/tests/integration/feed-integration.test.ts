@@ -52,7 +52,8 @@ for (const channel of ["scene", "phone"] as const) test(`动态按渠道展示�
     assert.equal(share?.content, channel === "phone" ? "收到新短信" : "测试分享的真实消息。");
     assert.equal(share?.windowId, fixture.windowId);
     if (channel === "phone") assert.doesNotMatch(JSON.stringify(feed), /测试分享的真实消息/);
-    assert.ok(feed.wakes.some(wake => wake.wakeId === activity.wakeId));
+    const schedule = await loadUpcoming(roles, new AbortController().signal);
+    assert.ok(schedule.wakes.some(wake => wake.wakeId === activity.wakeId));
     assert.ok(feed.activities.every(item => !Object.hasOwn(item, 'summary')));
     assert.ok(feed.tasks.every(item => !Object.hasOwn(item, 'goal')));
 
@@ -103,6 +104,7 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
   let revision = 0;
   let fail = false;
   let messageRequests = 0;
+  let scheduleRequests = 0;
   globalThis.fetch = async (input, init) => {
     if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const url = new URL(String(input), "http://test.local");
@@ -111,7 +113,10 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
     if (fail && url.pathname === '/v1/role-exchanges') return new Response('{}', { status: 503 });
     let body: unknown = { items: [] };
     if (url.pathname.endsWith('/state')) body = { state: {} };
-    if (url.pathname.endsWith('/autonomy/wakes')) body = { items: [{ wakeId: `wake-${roleId}`, roleId }] };
+    if (url.pathname.endsWith('/autonomy/wakes')) {
+      scheduleRequests++;
+      body = { items: [{ wakeId: `wake-${roleId}`, roleId }] };
+    }
     if (url.pathname.endsWith('/autonomy/activities')) {
       assert.equal(url.searchParams.get('view'), 'feed');
       const all = Array.from({ length: roleId === 'a' ? 501 : 1 }, (_, index) => {
@@ -132,7 +137,9 @@ test("分享随活动分页更新，缺失不阻断其他动态且轮询无需�
     assert.equal(shareFor(first, 'a', 'message-0'), null);
     assert.equal(shareFor(first, 'b', 'message-0')?.content, 'b-0-0');
     assert.equal(first.activities.length, 502);
-    assert.equal(first.wakes.length, 2);
+    const schedule = await loadUpcoming(roles, new AbortController().signal);
+    assert.equal(schedule.wakes.length, 2);
+    assert.equal(scheduleRequests, roles.length, "每个角色的安排只读一份，时间线复用同一份数据");
     revision = 1;
     const updated = await loadFeed(roles, new AbortController().signal);
     assert.equal(shareFor(updated, 'a', 'message-0')?.content, 'a-0-1');

@@ -18,6 +18,7 @@ import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model
 import {
   addBinding,
   createFixtureWithModel,
+  ScriptedChatModel,
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
@@ -766,7 +767,10 @@ test("包2 R04：管理工具写入失败后恢复角色活动态并在错误回
     "--port",
     "0",
   ]);
-  const app = createBackendApp(config, { disableMemoryRuntime: true });
+  const app = createBackendApp(config, {
+    disableMemoryRuntime: true,
+    modelPortFactory: () => new ScriptedChatModel([[{ type: "completed", stopReason: "stop" }]]),
+  });
   try {
     const builtinIndex = app.appStore.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY);
     assert.ok(builtinIndex);
@@ -821,6 +825,13 @@ test("包2 R04：管理工具写入失败后恢复角色活动态并在错误回
     // A. 过期 expectedRevision → BINDING_REVISION_CONFLICT，角色恢复 active。
     ensureActive();
     assert.equal(stateOf(), "active");
+    assert.equal(app.services.activity.view(ordinary.roleId).running, true, "首次激活应已有自主执行在途");
+    const runningAtStop: boolean[] = [];
+    const unsubscribe = app.services.activity.subscribe(roleId => {
+      if (roleId !== ordinary.roleId) return;
+      const view = app.services.activity.view(roleId);
+      if (view.state === "stopped") runningAtStop.push(view.running);
+    });
     const stale = await callAdminTool(tools, "app_role_bindings_set", {
       roleId: ordinary.roleId,
       bindings: [],
@@ -843,6 +854,8 @@ test("包2 R04：管理工具写入失败后恢复角色活动态并在错误回
     assert.equal(detailsOf(invalid).roleStopped, true);
     assert.equal(detailsOf(invalid).resumed, true);
     assert.equal(stateOf(), "active", "无效绑定失败后角色应恢复 active");
+    unsubscribe();
+    assert.deepEqual(runningAtStop, [false, false], "两次停止都应在执行槽释放后才通知写入方");
 
     // C. app_role_update 真实写入抛错，角色恢复 active，details 带恢复结果。
     ensureActive();

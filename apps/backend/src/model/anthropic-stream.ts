@@ -54,7 +54,7 @@ export async function* streamAnthropic(
       ...(request.signal ? { signal: request.signal } : {}),
     })) {
       request.onStreamEvent?.();
-      const data = parseStreamJson(payload.data);
+      const data = parseStreamJson(payload.data, payload.event);
       rawResponse.push(data, Buffer.byteLength(payload.data, "utf8"));
       terminal.observe(data);
       counters.observe(data);
@@ -65,6 +65,7 @@ export async function* streamAnthropic(
         });
       }
       const type = data.type as string | undefined;
+      if (type === "message_stop") break;
       if (type === "content_block_start") {
         const index = data.index as number | undefined;
         const block = data.content_block as
@@ -153,6 +154,7 @@ export async function* streamAnthropic(
   }
   const anthropicUsage = counters.result();
   for (const call of parsedTools) {
+    request.signal?.throwIfAborted();
     const block = contentBlocks.get(call.index);
     if (block) block.input = call.arguments;
     yield {
@@ -166,6 +168,7 @@ export async function* streamAnthropic(
     yield { type: "usage", ...anthropicUsage };
   }
   const { kind, stopReason } = terminal.result();
+  request.signal?.throwIfAborted();
   yield {
     type: "completed",
     stopReason,
