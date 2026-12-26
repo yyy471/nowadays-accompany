@@ -153,6 +153,7 @@
 - [对话附件与手机聊天两阶段开发方案](./05-model-settings-and-dialogue/conversation-attachments-and-phone.md)
 - [对话上下文底座、统一规范多阶段角色卡与系统级预设开发计划](./05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md)
   - [阶段补判、角色主动查证与履约、工具续轮文风验收](./05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#12-阶段补判与角色主动行动开发方案)
+  - [现场台词归属与双角色盲读](./05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1212-现场台词归属与双角色盲读)
 - [DL-210 窗口级实时场景与故事账本、对话稳定性与过场图联动方案及实施记录](./05-model-settings-and-dialogue/scene-ledger-and-dialogue-stability.md)
 - [Vertex 连接与过场图失败排查记录](./05-model-settings-and-dialogue/vertex-scene-failure-investigation.md)
 

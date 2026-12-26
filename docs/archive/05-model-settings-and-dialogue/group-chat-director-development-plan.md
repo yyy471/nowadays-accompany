@@ -125,7 +125,7 @@
 
 兼容性用例让独立的旧格式房间重新打开，核对店员、纸条和角色三者的旧语音标注。配角和纸面文字的语气标注已清除，角色本人的语气、所有旧句段编号都能保留。切回书页时招牌这一段显示为旁白。
 
-专项日志保存在本机 `test-results/rp-dialogue-reading/` 的 `backend-target.log`、`renderer-target.log` 和 `group-electron.log`。
+专项日志保存在本机 `test-results/rp-dialogue-reading/` 的 `backend-target.log`、`renderer-target.log` 和 `group-electron.log`。两张角色卡的单人盲读另见[现场台词归属与双角色盲读](./dialogue-context-staged-cards-and-presets-plan.md#1212-现场台词归属与双角色盲读)。
 
 2026-12-11 最终代码通过实施方完整离线门禁 11/11，耗时 509.3 秒。后端 21/21 项、1,103/1,103 个测试通过，验收前后源码摘要相同，门禁内真实服务调用为零。Electron 串行运行 35/35 项通过。定向复测包括 49 个后端用例和 30 个窗口映射用例。独立复核待进行。
 
