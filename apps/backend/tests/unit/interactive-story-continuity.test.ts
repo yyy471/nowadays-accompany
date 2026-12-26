@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { firstEdition } from "../../src/domain/story-state.js";
 import { seeksPastInput } from "../../src/domain/story-tracks.js";
-import { activeLore, aidPrompt, evolve, groundStoryNotes, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
+import { activeLore, aidPrompt, evolve, groundStoryNotes, mergeContinuityNotes, restoreBefore, turnPrompt } from "../../src/domain/story-continuity.js";
+import { serializeModelRequest } from "../../src/model/protocol-serializers.js";
 import { derivedBalanceQuantities } from "../../src/domain/summary-evidence.js";
 import { estimateTextTokens } from "../../src/application/conversation/context-budget.js";
 import { StoryModels, resolveStoryReasoningEffort } from "../../src/application/story/model-runner.js";
@@ -13,7 +14,7 @@ import { openingPrompt } from "../../src/domain/story-blueprint.js";
 import { enrichWorld, reviewPrompt } from "../../src/domain/story-review.js";
 import { excerptInterruptedFrames } from "../../src/domain/story-progress.js";
 import { builtinWritingStyles } from "../../src/domain/writing-style.js";
-import { authorFrame, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
+import { authorFrame, isUnauthorizedProtagonistLine, parsePatch, parsePlan, previewPlan, StageDecoder } from "../../src/domain/story-writing.js";
 import type { StoryTurn } from "../../src/domain/story.js";
 
 function start() {
@@ -1279,4 +1280,364 @@ test("阶段二 #7：故事人物字段级保护允许动态演进，兼容旧�
     people: [{ name: npc.name, identity: "曾当过灯塔值班员。", present: true }],
   }), [{ speaker: npc.name, text: "“我没当过灯塔值班员。”" }], "我听着。", 2);
   assert.equal(blankAttempt.head.world.people.find(p => p.name === npc.name)!.identity, "");
+});
+
+test("阶段三 #8 & #11：增量记忆/密档防遗忘、长世界书结构化摘录、接管拦截【我】、犹豫过滤与稳定前缀缓存布局", () => {
+  const { edition, turn } = start();
+  const base = structuredClone(edition.manuscript);
+
+  // #8.1：增量合并保留无关未结旧约与暗线，不因只共享单个人名而误覆写，显式兑现/揭露时精准替换
+  const m1 = mergeContinuityNotes(
+    "与秦青约定初二在北渡口交接账本。\n欠老岑二十元船钱未还。",
+    "小邱答应明天带钥匙来。",
+  );
+  assert.match(m1, /北渡口交接账本/);
+  assert.match(m1, /欠老岑二十元船钱未还/);
+  assert.match(m1, /小邱答应明天带钥匙来/);
+
+  // 只共享人物名（秦青）的新记事不得冲掉长条旧约
+  const m2 = mergeContinuityNotes(m1, "秦青已修好路灯。");
+  assert.match(m2, /北渡口交接账本/);
+  assert.match(m2, /秦青已修好路灯/);
+
+  // 明确了结同一旧约时替换该条目，同时保留其他未结条目
+  const m3 = mergeContinuityNotes(m2, "秦青已交接账本。");
+  assert.doesNotMatch(m3, /初二在北渡口交接账本/);
+  assert.match(m3, /欠老岑二十元船钱未还/);
+  assert.match(m3, /秦青已交接账本/);
+
+  // 超 3000 字容量上限时优先保新条目并裁剪最旧条目
+  const hugeOld = Array.from(
+    { length: 70 },
+    (_, i) => `旧约编号${i + 1}：第${i + 1}号北渡口交接与核验条款，约定在港务局签字留档并由见证人复核全部细节与押金退还方式。`,
+  ).join("\n");
+  const capped = mergeContinuityNotes(hugeOld, "最新生效的新约定。", 3000);
+  assert.ok(capped.length <= 3000);
+  assert.match(capped, /最新生效的新约定/);
+  assert.doesNotMatch(capped, /旧约编号1：/);
+
+  // #8.2：7200 字未锁定长世界书在 6500 预算下不被静默丢弃，按当前情境摘录首段与命中段，且不重复进摘要、不改原件、仍扩展二跳邻接
+  const longText = [
+    "海港海关总则：所有进出港货船须先核验通行证。",
+    ...Array.from({ length: 62 }, (_, i) => `常规细则第${i + 1}条：普通货箱按吨位登记排号，无特殊情况按顺序放行。常规补充说明。`.repeat(3)),
+    "夜航禁令特例：凡携带蓝印封条的信使，须凭红铜牌在北塔暗门验核后放行，关联条款见北塔暗门规程。",
+  ].join("\n");
+  assert.ok(longText.length > 6500 && longText.length <= 8000);
+  const longArticle = { title: "海港海关总则", category: "制度", text: longText, locked: false, keywords: ["蓝印封条", "海关"] };
+  const neighborArticle = { title: "北塔暗门规程", category: "地理", text: "北塔暗门仅在退潮后开放半小时。", locked: false };
+  const picked = activeLore([longArticle, neighborArticle], "查询海港海关总则关于蓝印封条和红铜牌的规定", 6500, "查蓝印封条");
+  const pickedLong = picked.find(a => a.title === "海港海关总则");
+  assert.ok(pickedLong, "7200字命中长世界书不得静默隐身");
+  assert.match(pickedLong.text, /核验通行证/);
+  assert.match(pickedLong.text, /蓝印封条.*红铜牌/);
+  assert.equal(longArticle.text, longText, "摘录不得原地修改原件");
+  assert.ok(picked.some(a => a.title === "北塔暗门规程"), "命中长世界书仍须触发邻接条目发现");
+
+  const bookWithLongLore = structuredClone(base);
+  bookWithLongLore.head.world.lore.push(longArticle, neighborArticle);
+  const longPrompt = JSON.parse(turnPrompt(bookWithLongLore, [], [], "我问蓝印封条的海关规矩。", "").user);
+  assert.ok(longPrompt.世界书.some((a: { title: string }) => a.title === "海港海关总则"));
+  assert.ok(!longPrompt.其他世界规则摘要.some(([title]: [string]) => title === "海港海关总则"));
+
+  // #11.1：接管拦截未授权【我】对白，明确要求代演/继续模式/旁白均放行；犹豫句不劫持长期方向
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我答应你。”" }, "我看看桌上的信。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点点头。" }, "我看看桌上的信。"), false);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我答应你。”" }, ""), false);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我答应你。”" }, "你替我说两句客套话。"), false);
+
+  const hesitant = evolve(base, record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我还没想好要不要去钟楼。", 2);
+  assert.notEqual(hesitant.head.world.direction, "去钟楼");
+  const casual = evolve(base, record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我只是随便说说去钟楼。", 2);
+  assert.notEqual(casual.head.world.direction, "去钟楼");
+
+  // #11.3：稳定设定前置缓存断点，最近原文自然分节，跨轮稳定块字节一致且 Anthropic 断点落于稳定块末尾
+  const bookWithChron = structuredClone(base);
+  bookWithChron.head.volumes[0]!.chronicle = "第一卷在滨海站结识秦青。";
+  bookWithChron.head.options.style = "日常慢节奏，避免突然危机。";
+  const t1 = { ...turn, sequence: 1, frames: [{ speaker: "", text: "第一段旁白。" }, { speaker: "秦青", text: "“早啊。”" }] };
+  const t2 = { ...turn, id: randomUUID(), sequence: 2, frames: [{ speaker: "", text: "第二段旁白。" }] };
+  const p1 = turnPrompt(bookWithChron, [t1], [], "我挥挥手。", "");
+  const p2 = turnPrompt(bookWithChron, [t1, t2], [], "我接过茶杯。", "");
+  assert.equal(p1.messages.length, 2);
+  assert.equal(p1.messages[0]!.content, p2.messages[0]!.content, "同卷连续两轮稳定设定块必须字节一致以命中前缀缓存");
+  assert.equal(p1.messages[0]!.source?.currentUserRequest, undefined);
+  assert.equal(p1.messages[1]!.source?.currentUserRequest, true);
+  assert.match(p1.messages[0]!.content, /票价两元/);
+  assert.doesNotMatch(p1.messages[1]!.content, /票价两元/);
+  assert.match(p1.messages[1]!.content, /\n\n【最近原文】\n旁白：第一段旁白。\n秦青：“早啊。”$/);
+
+  const serializedAnthropic = JSON.parse(serializeModelRequest("anthropic-messages", "https://api.anthropic.com", {
+    modelName: "claude-sonnet-4-5",
+    resourceId: "r1",
+    system: p1.system,
+    systemBlocks: p1.systemBlocks,
+    promptCaching: true,
+    messages: p1.messages,
+    tools: [],
+  }));
+  assert.equal(serializedAnthropic.system[0].cache_control?.type, "ephemeral");
+  // 合并后的单条 user 消息内，稳定块（index 0）带 ephemeral 断点，动态块（index 1）紧随其后无断点污染
+  const userBlocks = serializedAnthropic.messages[0].content as Array<{ text?: string; cache_control?: { type: string } }>;
+  assert.equal(userBlocks.length, 2);
+  assert.equal(userBlocks[0]!.cache_control?.type, "ephemeral");
+  assert.equal(userBlocks[1]!.cache_control, undefined);
+
+  // Codex M8-1：非了结新记事绝不因主题/词面重叠覆盖旧约；明确债务清偿须核对债权方向，排除问句/否定/未来计划及单字不同客体
+  assert.match(mergeContinuityNotes("我答应明天还钱。", "我答应明天买菜。"), /还钱[\s\S]*买菜/);
+  assert.match(mergeContinuityNotes("秦青答应明天在钟楼交还账本。", "秦青在钟楼买了咖啡。"), /交还账本[\s\S]*买了咖啡/);
+  assert.match(mergeContinuityNotes("周五在码头和小王交接账本。", "周五在码头和小李交接钥匙。"), /小王交接账本[\s\S]*小李交接钥匙/);
+  assert.match(mergeContinuityNotes("小王明天交还账本。", "小李已交还账本。"), /小王明天交还账本[\s\S]*小李已交还账本/);
+  assert.match(mergeContinuityNotes("小王明天交还账本。", "小王已交还钥匙。"), /小王明天交还账本[\s\S]*小王已交还钥匙/);
+  assert.match(mergeContinuityNotes("小王明天交还书。", "小王已交还伞。"), /小王明天交还书[\s\S]*小王已交还伞/);
+  assert.match(mergeContinuityNotes("我欠秦青两百元。", "小李已还清船钱。"), /我欠秦青两百元[\s\S]*小李已还清船钱/);
+  assert.match(mergeContinuityNotes("我欠秦青两百元。", "秦青已还清船钱。"), /我欠秦青两百元[\s\S]*秦青已还清船钱/);
+  assert.match(mergeContinuityNotes("小王欠小李两百元。", "小王已还清小陈欠款。"), /小王欠小李两百元[\s\S]*小王已还清小陈欠款/);
+  assert.match(mergeContinuityNotes("小王欠小李两百元。", "小李已还清小王欠款。"), /小王欠小李两百元[\s\S]*小李已还清小王欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我没有还清欠款。"), /明天要还钱[\s\S]*我没有还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我不曾还清欠款。"), /明天要还钱[\s\S]*我不曾还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "明天再还清欠款。"), /明天要还钱[\s\S]*明天再还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我下月还清欠款。"), /明天要还钱[\s\S]*我下月还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我能还清欠款吗？"), /明天要还钱[\s\S]*我能还清欠款吗/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我会还清欠款。"), /明天要还钱[\s\S]*我会还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我答应还清欠款。"), /明天要还钱[\s\S]*我答应还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我想彻底还清欠款。"), /明天要还钱[\s\S]*我想彻底还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我要彻底还清欠款。"), /明天要还钱[\s\S]*我要彻底还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我必须全部还清欠款。"), /明天要还钱[\s\S]*我必须全部还清欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我会在月底之前彻底还清欠款。"), /明天要还钱[\s\S]*我会在月底之前彻底还清欠款/);
+  assert.match(mergeContinuityNotes("小王欠小李两百元。", "小李终于还清小王欠款。"), /小王欠小李两百元[\s\S]*小李终于还清小王欠款/);
+  assert.match(mergeContinuityNotes("小王欠小李两百元。", "小李向小王还清了欠款。"), /小王欠小李两百元[\s\S]*小李向小王还清了欠款/);
+  assert.match(mergeContinuityNotes("小王欠小李两百元。", "小李还清了欠小王的两百元。"), /小王欠小李两百元[\s\S]*小李还清了欠小王的两百元/);
+  assert.match(mergeContinuityNotes("我欠秦青两百元。", "秦青终于还清欠款。"), /我欠秦青两百元[\s\S]*秦青终于还清欠款/);
+  assert.match(mergeContinuityNotes("我欠秦青两百元。", "秦青在码头已还清欠款。"), /我欠秦青两百元[\s\S]*秦青在码头已还清欠款/);
+  assert.match(mergeContinuityNotes("小王欠小李两百元。", "小王确认小李已还清欠款。"), /小王欠小李两百元[\s\S]*小王确认小李已还清欠款/);
+  assert.match(mergeContinuityNotes("我欠秦青两百元。", "我看着秦青还清了欠款。"), /我欠秦青两百元[\s\S]*我看着秦青还清了欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我差点还清了欠款。"), /明天要还钱[\s\S]*我差点还清了欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我差一点就还清了欠款。"), /明天要还钱[\s\S]*我差一点就还清了欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我并非已经还清了欠款。"), /明天要还钱[\s\S]*我并非已经还清了欠款/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "我以为我已经还清了欠款，其实还差一百元。"), /明天要还钱[\s\S]*其实还差一百元/);
+  assert.equal(mergeContinuityNotes("我欠秦青两百元。", "我已还清欠秦青的钱。"), "我已还清欠秦青的钱。");
+  assert.equal(mergeContinuityNotes("秦青欠小王两百元。", "秦青向小王还清了欠款。"), "秦青向小王还清了欠款。");
+  assert.equal(mergeContinuityNotes("小王欠小李两百元。", "小王向小李还清了欠款。"), "小王向小李还清了欠款。");
+  assert.match(mergeContinuityNotes("小王明天在码头交还账本。", "小王在码头已交还钥匙。"), /小王明天在码头交还账本[\s\S]*小王在码头已交还钥匙/);
+  const partialDebt = mergeContinuityNotes("我欠小王两百元。小李欠船钱。", "小李已还清船钱。");
+  assert.match(partialDebt, /我欠小王两百元/);
+  assert.doesNotMatch(partialDebt, /小李欠船钱/);
+  assert.match(partialDebt, /小李已还清船钱/);
+  assert.match(mergeContinuityNotes("明天要还钱。", "如果还清欠款就出发。"), /明天要还钱[\s\S]*如果还清欠款就出发/);
+  assert.match(mergeContinuityNotes("明天交还账本。", "账本已装箱。"), /明天交还账本[\s\S]*账本已装箱/);
+  const debtCleared = mergeContinuityNotes("我答应明天还钱。", "已还清欠款。");
+  assert.equal(debtCleared, "已还清欠款。");
+
+  // Codex M8-2：新增无关记忆保留原 memoryAt；两轮与三轮重复抄录已标注旧约及分钟级相对时间均不产生无锚点副本
+  const withRel = evolve(base, record({ memory: "明天去医院复查。" }), [], "", 2, 1);
+  assert.deepEqual(withRel.continuity.memoryAt, { seq: 2, at: 1 });
+  const withUnrelated = evolve(withRel, record({ memory: "小雨。" }), [], "", 42, 1441);
+  assert.match(withUnrelated.continuity.memory, /明天去医院复查/);
+  assert.match(withUnrelated.continuity.memory, /小雨/);
+  assert.deepEqual(withUnrelated.continuity.memoryAt, { seq: 2, at: 1 });
+  const withSecondRel = evolve(withRel, record({ memory: "今天码头停航。" }), [], "", 42, 1441);
+  assert.match(withSecondRel.continuity.memory, /\[第2段末，距开局1分钟记\] 明天去医院复查。/);
+  assert.match(withSecondRel.continuity.memory, /今天码头停航。/);
+  assert.deepEqual(withSecondRel.continuity.memoryAt, { seq: 42, at: 1441 });
+  const withThirdRel = evolve(withSecondRel, record({ memory: "明天去医院复查。今天码头停航。明天出发。" }), [], "", 60, 2881);
+  assert.equal(withThirdRel.continuity.memory.split("明天去医院复查。").length - 1, 1, "三轮重复抄录不得产生无锚点重复副本");
+  assert.match(withThirdRel.continuity.memory, /\[第2段末，距开局1分钟记\] 明天去医院复查。/);
+  assert.match(withThirdRel.continuity.memory, /\[第42段末，距开局1441分钟记\] 今天码头停航。/);
+  assert.match(withThirdRel.continuity.memory, /明天出发。/);
+  const withRepeatedRel = evolve(withRel, record({ memory: "明天去医院复查。今天码头停航。" }), [], "", 42, 1441);
+  assert.match(withRepeatedRel.continuity.memory, /\[第2段末，距开局1分钟记\] 明天去医院复查。/);
+  assert.match(withRepeatedRel.continuity.memory, /今天码头停航。/);
+  const withMinuteRel = evolve(base, record({ memory: "三十分钟后去医院复查。" }), [], "", 2, 1);
+  assert.deepEqual(withMinuteRel.continuity.memoryAt, { seq: 2, at: 1 });
+  const withMinuteSecond = evolve(withMinuteRel, record({ memory: "今天码头停航。" }), [], "", 42, 1441);
+  assert.match(withMinuteSecond.continuity.memory, /\[第2段末，距开局1分钟记\] 三十分钟后去医院复查。/);
+
+  // Codex M8-3：无换行长句合并保完整语义不半句截断，800 参与者线性索引 < 100ms，早退路径严格遵守容量上限
+  const stanceLong = mergeContinuityNotes("戊。", "甲。".repeat(999) + "同意。并非如此。");
+  assert.ok(stanceLong.length <= 3000);
+  assert.match(stanceLong, /并非如此。$/);
+  const tPerfStart = performance.now();
+  const perfMerged = mergeContinuityNotes("北港账本。".repeat(500), "北岸已完成。".repeat(500), 3000);
+  assert.ok(perfMerged.length <= 3000);
+  const manyActorsIncoming = Array.from({ length: 800 }, (_, i) => "小" + String.fromCharCode(0x4e10 + i)).join("、") + "已完成。";
+  assert.ok(mergeContinuityNotes("明天交还账本。", manyActorsIncoming, 3000).length <= 3000);
+  assert.ok(performance.now() - tPerfStart < 150, "800 参与者与 500x500 合并不得退化为二次复杂度");
+  const exactCap = mergeContinuityNotes("甲乙丙丁\n".repeat(600).trim(), "新的条目", 3000);
+  assert.ok(exactCap.length <= 3000, `合并长度不得超过 3000，实际 ${exactCap.length}`);
+  assert.match(exactCap, /新的条目/);
+  assert.ok(mergeContinuityNotes("", "我不同意" + "甲".repeat(100), 10).length <= 10, "极小容量下单条裁剪也不得越界");
+  assert.ok(mergeContinuityNotes("甲乙丙丁", "甲乙丙丁", 2).length <= 2, "相等早退路径也须遵守容量上限");
+  assert.ok(mergeContinuityNotes("甲乙丙丁", undefined, 2).length <= 2, "空增量早退路径也须遵守容量上限");
+  const tDupStart = performance.now();
+  assert.ok(mergeContinuityNotes("甲。".repeat(1500), "乙。", 3000).length <= 3000);
+  assert.ok(mergeContinuityNotes("小王欠钱。".repeat(500), "小李结清钱。".repeat(500), 3000).length <= 3000);
+  assert.ok(performance.now() - tDupStart < 100, "重复条目与跨主体债务去重分桶不得退化为二次复杂度");
+
+  // Codex M8-4：单段/多段高转义长条均保留命中规则；双/三长条目+关联条目在 800 预算下均保留全部直接命中
+  const tailRuleArticle = {
+    title: "总则", category: "制度", locked: false, keywords: ["蓝印封条"],
+    text: "文".repeat(7000) + "蓝印封条：不能入港。",
+  };
+  for (const loreBudget of [6500, 800]) {
+    const res = activeLore([tailRuleArticle], "蓝印封条", loreBudget, "蓝印封条");
+    assert.equal(res.length, 1);
+    assert.match(res[0]!.text, /蓝印封条：不能入港。/, `budget=${loreBudget} 须保留末尾命中规则`);
+    assert.ok(JSON.stringify(res).length <= loreBudget);
+  }
+  const twinA = {
+    title: "规章甲", category: "制度", locked: false, keywords: ["口令", "夜间", "通行", "暗号"],
+    citation: { sourceId: randomUUID(), offset: 120, length: 12 },
+    text: "附则" + "甲".repeat(6200) + "口令必须双人核验。",
+  };
+  const twinB = {
+    title: "规章乙", category: "制度", locked: false, keywords: ["口令", "夜间", "通行", "暗号"],
+    citation: { sourceId: randomUUID(), offset: 220, length: 12 },
+    text: "乙".repeat(6800) + "口令每日子时更换。",
+  };
+  const twinC = {
+    title: "规章丙", category: "制度", locked: false, keywords: ["口令", "夜间", "通行", "暗号"],
+    citation: { sourceId: randomUUID(), offset: 320, length: 12 },
+    text: "附则" + "丙".repeat(6400) + "口令不得外借。",
+  };
+  const twinNeighbor = { title: "附则", category: "制度", locked: false, text: "细".repeat(220) };
+  for (const twinBudget of [6500, 800]) {
+    const triplePicked = activeLore([twinA, twinB, twinC, twinNeighbor], "口令", twinBudget, "口令");
+    assert.ok(triplePicked.some(a => a.title === "规章甲" && /双人核验/.test(a.text)), `budget=${twinBudget} 须保留带 citation 规章甲命中`);
+    assert.ok(triplePicked.some(a => a.title === "规章乙" && /子时更换/.test(a.text)), `budget=${twinBudget} 须保留带 citation 规章乙命中`);
+    assert.ok(triplePicked.some(a => a.title === "规章丙" && /不得外借/.test(a.text)), `budget=${twinBudget} 须保留带 citation 规章丙命中`);
+    assert.ok(JSON.stringify(triplePicked).length <= twinBudget);
+  }
+  const twinNoCitation = [...[twinA, twinB, twinC].map(({ citation: _c, ...rest }) => rest), twinNeighbor];
+  const twinNullCitation = [...[twinA, twinB, twinC].map(a => ({ ...a, citation: null })), twinNeighbor] as unknown as typeof twinNoCitation;
+  const pickedNoCit = activeLore(twinNoCitation, "口令", 800, "口令");
+  const pickedNullCit = activeLore(twinNullCitation, "口令", 800, "口令");
+  const pickedUuidCit = activeLore([twinA, twinB, twinC, twinNeighbor], "口令", 800, "口令");
+  assert.deepEqual(pickedNullCit, pickedNoCit, "citation: null 与无引用字段在预算裁剪下须完全等价");
+  assert.deepEqual(pickedUuidCit, pickedNoCit, "有效 UUID citation 剥离后与无引用字段须完全等价");
+  const escapedLore = { title: "转义", category: "制度", locked: false, keywords: ["蓝印封条"], text: "\\".repeat(560) + "蓝印封条生效。" };
+  const escapedRes = activeLore([escapedLore], "蓝印封条", 800, "蓝印封条");
+  assert.ok(JSON.stringify(escapedRes).length <= 800);
+  assert.match(escapedRes[0]!.text, /蓝印封条生效。/, "高转义长条收缩时不得丢弃末尾命中规则");
+  const multiParaEscaped = { title: "规章甲", category: "制度", locked: false, keywords: ["口令"], text: "\\".repeat(150) + "。\n" + "\\".repeat(650) + "口令不得外借。" };
+  const multiParaRes = activeLore([multiParaEscaped], "口令", 800, "口令");
+  assert.ok(JSON.stringify(multiParaRes).length <= 800);
+  assert.match(multiParaRes[0]!.text, /口令不得外借。/, "多段高转义长条不得丢弃命中段");
+
+  // Codex M8-5：旧存档缺少 volume 的第 1 卷轨迹在第 2 卷非追溯轮与普通时间/动作状语下均不得跨卷注入
+  const legacyVol2 = structuredClone(base);
+  legacyVol2.head.volumes.push({ number: 2, title: "第二卷", outline: "新卷。", chronicle: "", cover: "" });
+  legacyVol2.continuity.tracks = [{ seq: 2, action: "我把红铜钥匙交给阿九保管，只准周五动用。" }];
+  const vol2Turn = { ...turn, volume: 2, sequence: 5 };
+  for (const ordinaryAction of [
+    "我拿起红铜钥匙。",
+    "我在出发之前拿起红铜钥匙。",
+    "我在出发以前拿起红铜钥匙。",
+    "我看过红铜钥匙后，把它放回桌上。",
+    "我核对红铜钥匙上的编号。",
+  ]) {
+    const vol2Prompt = turnPrompt(legacyVol2, [vol2Turn], [], ordinaryAction, "");
+    assert.doesNotMatch(vol2Prompt.user, /只准周五动用/, `普通动作不得误触发跨卷召回: ${ordinaryAction}`);
+  }
+
+  // Codex M11-1：闭环全角/单引号、各类否定授权变体、同分句心理反应后发言与台词内心理词、主角名直述以及“我在考虑”
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "不要替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我没有让你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我没有授权你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我不希望你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我未同意你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我不想让你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我不需要你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我拒绝你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我反对你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我不接受你替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我什么时候同意你替我说话了？"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "你无权替我说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "你替我说话这件事，我坚决反对。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "你凭什么替我说话？"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我什么时候让你替我说话了？"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "谁让你替我说话了？"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我对她说：“帮我回家取钥匙。”"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "我", text: "“我愿意。”" }, "我对秦青说：‘替我说两句。’"), true);
+  assert.equal(isUnauthorizedProtagonistLine(authorFrame({ speaker: "我", text: "＂我愿意。＂" }, "我叫阿黎，修钟表。", []), "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine(authorFrame({ speaker: "阿黎", text: "“我同意。”" }, "我叫阿黎，修钟表。", []), "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine(
+    authorFrame({ speaker: "我", text: "我愿意。" }, "我叫阿黎。", []),
+    "我没说话。",
+    { rawSpeaker: "我", protagonist: "我叫阿黎。", cast: [] },
+  ), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我说：“我愿意。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我心里一紧。我说：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我心里一紧，我说：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我心里一紧便说：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我心里一紧，低声说：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，说：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，低声说了一句：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，低声说了句：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，低声说了一句话：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，低声说了这么一句：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，低声说出了这句话：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，终于开口了：“我答应和秦青结婚。”" }, "我没说话。"), true);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我心里默念了一句：“冷静。”" }, "我没说话。"), false);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我看着秦青，轻声说道：“我愿意。”" }, "我没说话。", { protagonist: "我叫阿黎。", cast: [{ name: "秦青" }] }), true);
+  // 逗号后显式切换至配角主语（含逗号引语）的台词必须放行
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我看着秦青，秦青轻声说道：“我愿意。”" }, "我没说话。", { protagonist: "我叫阿黎。", cast: [{ name: "秦青" }] }), false);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，他笑道：“走吧。”" }, "我没说话。", { protagonist: "我叫阿黎。", cast: [{ name: "秦青" }] }), false);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我点了点头，她说，“走吧。”" }, "我没说话。", { protagonist: "我叫阿黎。", cast: [{ name: "秦青" }] }), false);
+  assert.equal(isUnauthorizedProtagonistLine({ speaker: "", text: "我说：“我心里只有秦青。”" }, "我没说话。"), true);
+  assert.equal(
+    isUnauthorizedProtagonistLine(
+      { speaker: "", text: "阿黎说：“我答应和秦青结婚。”" },
+      "我没说话。",
+      { protagonist: "我叫阿黎，修钟表。", cast: [{ name: "秦青" }] },
+    ),
+    true,
+  );
+  const considering = evolve(base, record({ intent: "choose", direction: "去钟楼", intentQuote: "去钟楼", focus: "去钟楼" }),
+    [], "我在考虑去钟楼。", 2);
+  assert.notEqual(considering.head.world.direction, "去钟楼");
+
+  // Codex M11-2：partial 降级提交保留既有重大抉择 awaiting 状态
+  const awaitingBase = structuredClone(base);
+  awaitingBase.continuity.awaiting = true;
+  const partialNext = evolve(awaitingBase, record({ beat: "下雨了。", invite: false }), [], "我等着。", 2, undefined, { partial: true });
+  assert.equal(partialNext.continuity.awaiting, true);
+});
+
+test("Codex M11-4：StoryModels.step 在末轮 tools=[] 但历史含大参数 toolCalls 时仍严格拦截超限", async () => {
+  let invoked = false;
+  const fakeCalls = { start: () => {}, settle: () => {} } as unknown as ConstructorParameters<typeof StoryModels>[0];
+  const models = new StoryModels(
+    fakeCalls,
+    () => ({ admitted: true, release: () => {} }),
+    () => ({
+      maxInputChars: 1000,
+      adapter: {
+        async *stream() {
+          invoked = true;
+          yield { type: "text_delta" as const, text: "ok" };
+          yield { type: "completed" as const, stopReason: "stop" as const };
+        },
+      },
+    }),
+    () => new Date(),
+  );
+  await assert.rejects(
+    models.step(
+      {
+        owner: "project", volume: 0, purpose: "discuss",
+        model: { resourceId: "r1", modelName: "m1" },
+        system: "sys", user: "hi", signal: new AbortController().signal,
+      },
+      [
+        { role: "user", content: "开始" },
+        { role: "assistant", content: "", toolCalls: [{ callId: "c1", name: "lookup", arguments: { query: "字".repeat(2000) } }] },
+        { role: "tool", toolCallId: "c1", toolName: "lookup", content: "ok" },
+      ],
+      [],
+    ),
+    { code: "STORY_CONTEXT_FULL" },
+  );
+  assert.equal(invoked, false);
 });

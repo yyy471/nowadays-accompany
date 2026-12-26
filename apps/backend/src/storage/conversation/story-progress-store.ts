@@ -21,14 +21,19 @@ function sanitizePresentValue(value: unknown): unknown {
 export class StoryProgressStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) {}
 
-  source(windowId: string, groups: ReadonlySet<BuiltinSceneGroupKey>, uncertain: readonly string[]) {
-    // V61 之后中断只看 Published。旧包只带正式历史，不读流式草稿。
+  source(
+    windowId: string,
+    groups: ReadonlySet<BuiltinSceneGroupKey>,
+    uncertain: readonly string[],
+    channel: "scene" | "phone" = "scene",
+  ) {
+    // V61 之后中断只看 Published。旧包只带正式历史，不读流式草稿；按渠道隔离避免手机闲聊抹掉现场待选。
     const lines = this.db.prepare(`SELECT m.sender,m.sequence,m.created_at AS createdAt,m.status,
       CASE WHEN m.status='interrupted' THEN COALESCE((SELECT published_text FROM execution_outputs
         WHERE message_id=m.message_id ORDER BY output_epoch DESC LIMIT 1),m.content) ELSE m.content END AS content
       FROM messages m JOIN windows w USING(window_id)
-      WHERE w.role_id=? AND m.window_id=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
-      ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId) as StoryLine[];
+      WHERE w.role_id=? AND m.window_id=? AND COALESCE(m.channel, 'scene')=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+      ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId,channel) as StoryLine[];
     const scene = new SceneLedgerStore(this.db,this.roleId).getWindowState(windowId,"story");
     const fieldStore = new SceneFieldStore(this.db, this.roleId);
     const rawAnchors = fieldStore.anchors(windowId);

@@ -45,6 +45,9 @@ import type { TokenUsageCallEvent } from "../../domain/token-usage.js";
 export const DEFAULT_WINDOW_BASE_MESSAGES = 60;
 export const DEFAULT_TRIGGER_STEP_MESSAGES = 20;
 export const DEFAULT_MEMORY_IDLE_MS = 86_400_000;
+export const DEFAULT_COLD_START_MESSAGES = 16;
+export const DEFAULT_COLD_START_FAST_TRACK_MESSAGES = 8;
+export const DEFAULT_COLD_START_RETAIN_MESSAGES = 4;
 
 export interface OrganizedWindowProgress {
   windowId: string;
@@ -68,6 +71,12 @@ export interface MemoryServiceOptions {
   windowBaseMessages?: number;
   triggerStepMessages?: number;
   retainWindowBaseMessages?: number;
+  /** 阶段三 #12：新角色尚未完成首次记忆整理前的冷启动阈值（0 表示关闭，保持既有稳态阈值）。 */
+  coldStartMessages?: number;
+  /** 冷启动期内出现承诺/偏好/过敏等高价值线索时的更早快速通道阈值。 */
+  coldStartFastTrackMessages?: number;
+  /** 冷启动首轮整理时保留在滑窗中的最新消息数，避免被 60 条稳态留存窗挡住首轮沉淀。 */
+  coldStartRetainMessages?: number;
   idleMs?: number;
   timeZone?: string;
   now?: () => Date;
@@ -118,6 +127,9 @@ export class MemoryService {
   private readonly windowBaseMessages: number;
   private readonly triggerStepMessages: number;
   private readonly retainWindowBaseMessages: number;
+  private readonly coldStartMessages: number;
+  private readonly coldStartFastTrackMessages: number;
+  private readonly coldStartRetainMessages: number;
   private readonly idleMs: number;
   private readonly timeZone: string | undefined;
   private readonly now: () => Date;
@@ -155,6 +167,27 @@ export class MemoryService {
       0,
       options.retainWindowBaseMessages ?? 0,
     );
+    this.coldStartMessages = Math.max(0, options.coldStartMessages ?? 0);
+    this.coldStartFastTrackMessages =
+      this.coldStartMessages > 0
+        ? Math.max(
+            0,
+            Math.min(
+              this.coldStartMessages,
+              options.coldStartFastTrackMessages ?? DEFAULT_COLD_START_FAST_TRACK_MESSAGES,
+            ),
+          )
+        : 0;
+    this.coldStartRetainMessages =
+      this.coldStartMessages > 0
+        ? Math.max(
+            0,
+            Math.min(
+              this.coldStartMessages - 1,
+              options.coldStartRetainMessages ?? DEFAULT_COLD_START_RETAIN_MESSAGES,
+            ),
+          )
+        : 0;
     this.idleMs = options.idleMs ?? DEFAULT_MEMORY_IDLE_MS;
     this.timeZone = options.timeZone;
     this.now = options.now ?? (() => new Date());
@@ -242,13 +275,26 @@ export class MemoryService {
 
   onEvidenceRegistered(roleId: string): void {
     const now = this.now();
-    const threshold = this.windowBaseMessages + this.triggerStepMessages;
+    const steadyThreshold = this.windowBaseMessages + this.triggerStepMessages;
+    const inColdStart =
+      this.coldStartMessages > 0 && !this.store.hasCompletedEvidenceBatch(roleId);
+    const coldRetain = Math.min(this.retainWindowBaseMessages, this.coldStartRetainMessages);
     for (const stats of this.store.pendingMessageStats(roleId)) {
+      const fastTrackReady =
+        inColdStart &&
+        this.coldStartFastTrackMessages > 0 &&
+        stats.count >= this.coldStartFastTrackMessages &&
+        stats.count < this.coldStartMessages &&
+        this.store.hasHighValuePendingMessage(roleId, stats.windowId, coldRetain);
+      const threshold = inColdStart
+        ? (fastTrackReady ? this.coldStartFastTrackMessages : this.coldStartMessages)
+        : steadyThreshold;
       if (stats.count >= threshold) {
         this.store.enqueueTrigger({
           roleId,
           kind: "message_threshold",
           windowId: stats.windowId,
+          coldStart: inColdStart,
           now: now.toISOString(),
         });
       }
@@ -300,6 +346,11 @@ export class MemoryService {
       maintenanceOnly?: boolean;
       includeAllPending?: boolean;
       includeAllWindowIds?: ReadonlyArray<string | null>;
+      preferredWindowIds?: ReadonlyArray<string | null>;
+      /** 同一冷启动 drain 拆分为多预算批时保持冷启动留存，且仅作用于已触发目标窗口（Codex M12-1）。 */
+      coldStartWindowIds?: ReadonlyArray<string | null>;
+      /** 标记来自 runPending() 调度，无冷启动窗口触发（如仅 task_end）时不擅自放低无关窗口留存（Codex M12-1）。 */
+      fromRunPending?: boolean;
     } = {},
   ): Promise<MemoryBatchRunResult> {
     const startedAt = this.now().toISOString();
@@ -322,6 +373,18 @@ export class MemoryService {
       }
       throw error;
     }
+    const coldWindowIds =
+      this.coldStartMessages > 0 && options.coldStartWindowIds?.length
+        ? options.coldStartWindowIds
+        : undefined;
+    const directColdStart =
+      this.coldStartMessages > 0 &&
+      !coldWindowIds &&
+      options.fromRunPending !== true &&
+      !this.store.hasCompletedEvidenceBatch(roleId);
+    const effectiveRetain = directColdStart
+      ? Math.min(this.retainWindowBaseMessages, this.coldStartRetainMessages)
+      : this.retainWindowBaseMessages;
     let batch: StartedBatch | null;
     try {
       batch = this.store.startBatch({
@@ -330,8 +393,17 @@ export class MemoryService {
         ...(options.excludeRooms && { excludeRooms: true }),
         budgetChars: initialBudget,
         outputReserveChars: this.outputReserveChars,
-        ...(this.retainWindowBaseMessages > 0
-          ? { retainWindowBaseMessages: this.retainWindowBaseMessages }
+        ...(effectiveRetain > 0
+          ? { retainWindowBaseMessages: effectiveRetain }
+          : {}),
+        ...(coldWindowIds
+          ? {
+              coldStartWindowIds: coldWindowIds,
+              coldStartRetainMessages: this.coldStartRetainMessages,
+            }
+          : {}),
+        ...(options.preferredWindowIds?.length
+          ? { preferredWindowIds: options.preferredWindowIds }
           : {}),
         ...(options.includeDeferred !== undefined
           ? { includeDeferred: options.includeDeferred }
@@ -558,10 +630,17 @@ export class MemoryService {
     const seenTriggerKinds = new Set<MemoryTriggerKind>();
     let includeAllPending = false;
     const exemptIdleWindows = new Set<string | null>();
+    const preferredWindows = new Set<string | null>();
     const organizedByWindow = new Map<string, number>();
     const organizedByRoom = new Map<string, number>();
     let includeDeferred = options.includeDeferred === true;
     const includeRefinement = options.includeRefinement === true;
+    // 从持久化触发记录直接恢复冷启动目标窗口（trigger.coldStart），不依赖消息数量阈值推断，彻底兼容多窗口并发冷启动及 60 条临界剩余（Codex M12-1）。
+    const roleNeverCompletedBatch =
+      !options.scope &&
+      this.coldStartMessages > 0 &&
+      !this.store.hasCompletedEvidenceBatch(roleId);
+    const coldStartWindows = new Set<string | null>();
     while (true) {
       for (const trigger of options.scope ? [] : this.store.listPendingTriggers(roleId)) {
         seenTriggerKinds.add(trigger.kind);
@@ -569,6 +648,12 @@ export class MemoryService {
           includeAllPending = true;
         } else if (trigger.kind === "idle") {
           exemptIdleWindows.add(trigger.windowId);
+          preferredWindows.add(trigger.windowId);
+        } else if (trigger.kind === "message_threshold") {
+          preferredWindows.add(trigger.windowId);
+          if (this.coldStartMessages > 0 && (roleNeverCompletedBatch || trigger.coldStart)) {
+            coldStartWindows.add(trigger.windowId);
+          }
         }
       }
       const result = await this.runBatch(roleId, {
@@ -578,6 +663,9 @@ export class MemoryService {
         includeRefinement,
         includeAllPending,
         includeAllWindowIds: [...exemptIdleWindows],
+        ...(preferredWindows.size ? { preferredWindowIds: [...preferredWindows] } : {}),
+        ...(coldStartWindows.size ? { coldStartWindowIds: [...coldStartWindows] } : {}),
+        fromRunPending: true,
       });
       includeDeferred = false;
       if (result.status === "none") {

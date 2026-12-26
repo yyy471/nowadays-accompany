@@ -239,6 +239,8 @@ export interface EnqueueTriggerInput {
   kind: MemoryTriggerKind;
   windowId?: string | null;
   taskId?: string | null;
+  /** 标记该触发产生于新角色冷启动阶段，持久化以便跨重启或多窗口拆批准确恢复冷启动留存策略（Codex M12-1）。 */
+  coldStart?: boolean;
   now?: string;
 }
 
@@ -249,6 +251,7 @@ export interface PendingTrigger {
   taskId: string | null;
   createdAt: string;
   batchId: string | null;
+  coldStart: boolean;
 }
 
 export interface PendingMessageStat {
@@ -291,8 +294,13 @@ export interface StartBatchInput {
   includeRefinement?: boolean;
   maintenanceOnly?: boolean;
   retainWindowBaseMessages?: number;
+  /** 冷启动期内仅对已触发的目标窗口采用较低留存数，避免未触发的无关窗口被顺带整理或抢占批次（Codex M12-1）。 */
+  coldStartRetainMessages?: number;
+  coldStartWindowIds?: ReadonlyArray<string | null>;
   includeAllPending?: boolean;
   includeAllWindowIds?: ReadonlyArray<string | null>;
+  /** 优先领取已触发（如冷启动快速通道/阈值/空闲）的目标窗口，避免无关窗口抢占首轮名额（Codex M12-1）。 */
+  preferredWindowIds?: ReadonlyArray<string | null>;
   now?: string;
 }
 

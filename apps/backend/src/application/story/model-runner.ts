@@ -154,15 +154,24 @@ export class StoryModels {
     let writer: Writer;
     try { writer = this.resolve(task.model); }
     catch (error) { throw storyFailure(error); }
-    const direct = task.purpose === "director" || task.purpose === "visual-plan";
+    const direct = task.purpose === "director" || task.purpose === "visual-plan" || task.purpose === "event" || task.purpose === "fact-check";
     const analysis = task.purpose === "extract" || task.purpose === "style";
     const maxOutputTokens = storyOutputTokens(task.purpose, writer.maxOutput, writer.contextWindowTokens);
     // 始终按实际发送的 system/systemBlocks、messages 与 tools 核算容量，避免 systemBlocks 或最后一轮空 tools 漏算预算。
     const blocksSystem = task.systemBlocks?.length ? task.systemBlocks.map(b => b.text).join("\n") : "";
     const effectiveSystem = blocksSystem.length > task.system.length ? blocksSystem : task.system;
-    const payloadText = effectiveSystem + "\n" + (messages.length > 1 || tools.length
-      ? JSON.stringify([messages, tools])
-      : typeof messages[0]?.content === "string" ? messages[0].content : task.user);
+    // 仅对纯文本无工具/无续轮/无图的多块消息（如执笔双块缓存）跳过二次 JSON 转义膨胀；含 toolCalls/tool/continuation 时恢复完整结构计量（Codex M11-4）。
+    const plainTextMessagesOnly =
+      tools.length === 0 &&
+      messages.every(
+        m =>
+          m.role !== "tool" &&
+          !(m.role === "assistant" && (Boolean(m.toolCalls?.length) || m.continuation !== undefined)) &&
+          !(m.role === "user" && Boolean(m.images?.length)),
+      );
+    const payloadText = effectiveSystem + "\n" + (plainTextMessagesOnly
+      ? messages.map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n")
+      : JSON.stringify([messages, tools]));
     const charLimit = writer.maxInputChars ?? (writer.maxInputTokens === undefined && writer.contextWindowTokens === undefined ? writer.maxInput : undefined);
     // 多重容量约束必须取交集，同时为协议封装预留余量，且不强行抬高 1024 下限。
     const protocolOverheadTokens = 64;

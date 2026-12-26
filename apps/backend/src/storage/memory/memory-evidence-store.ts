@@ -477,6 +477,35 @@ export class MemoryEvidenceStore {
     }));
   }
 
+  /** 检查可入批的待整理消息中是否包含高价值记忆线索（承诺/过敏/偏好/重要节点），用于冷启动快速通道。 */
+  hasHighValuePendingMessage(
+    roleId: string,
+    windowId: string | null,
+    retainNewest = 0,
+  ): boolean {
+    const rows = this.db
+      .prepare(
+        `SELECT m.content
+         FROM evidence_records er
+         JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
+         JOIN messages m ON m.message_id = er.source_id
+         WHERE er.role_id = ?
+           AND er.source_kind = 'message'
+           AND ep.status = 'pending'
+           AND COALESCE(er.window_id, '') = COALESCE(?, '')
+           AND m.deleted_at IS NULL
+           AND NOT ${evidenceRoundShieldSql("er")}
+         ORDER BY er.role_sequence ASC`,
+      )
+      .all(roleId, windowId) as Array<{ content: string }>;
+    const eligibleCount = Math.max(0, rows.length - Math.max(0, retainNewest));
+    const cue = /(?:记住|别忘|不要忘|约定|约好|说好|答应|承诺|生日|纪念日|周年|过敏|害怕|最喜欢|最讨厌|忌口|梦想|秘密)/u;
+    for (let i = 0; i < eligibleCount; i += 1) {
+      if (cue.test(rows[i]!.content)) return true;
+    }
+    return false;
+  }
+
   pendingTaskEvidenceCount(roleId: string, taskId: string): number {
     const row = this.db
       .prepare(

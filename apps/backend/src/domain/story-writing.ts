@@ -132,18 +132,124 @@ export function modelFields(key: string, value: unknown): unknown {
   return value;
 }
 
+export function extractProtagonistName(protagonist: string): string {
+  const first = protagonist.split(/[，,。；;、（(\n]/u, 1)[0]?.trim() ?? "";
+  return first.replace(/^(?:我叫|我是|名叫|主角(?:叫|是|为)?[:：]?\s*)/u, "").trim();
+}
+
+function isProtagonistLabel(speaker: string, protagonist: string, cast: readonly { name: string }[]): boolean {
+  if (!speaker) return false;
+  if (speaker === "我") return true;
+  const name = extractProtagonistName(protagonist);
+  return Boolean(name && speaker === name && !cast.some(p => p.name === speaker));
+}
+
 // 仅校正模型新写的主角行。第一人称叙述也常误带主角标签，不可让整段动作按台词逐字播放。
 // 玩家接管原句、手动编辑和历史存档直接使用原分镜，不经过这里。
 export function authorFrame(line: StoryFrame, protagonist: string, cast: readonly { name: string }[]): StoryFrame {
   const { speaker, text } = line;
-  if (!speaker) return line;
-  if (speaker !== "我") {
-    const name = protagonist.split(/[，,。；;、（(\n]/u, 1)[0]?.trim();
-    if (speaker !== name || cast.some(p => p.name === speaker)) return line;
-  }
-  // 整行引语才是独立对白。夹有动作的段落仍能读到原引语。
-  const spoken = /^["'“‘「『][\s\S]*["'”’」』]$/u.test(text);
+  if (!isProtagonistLabel(speaker, protagonist, cast)) return line;
+  // 整行引语才是独立对白（兼容全角引号）。夹有动作的段落仍能读到原引语。
+  const spoken = /^["'“‘「『＂＇][\s\S]*["'”’」』＂＇]$/u.test(text.trim());
   return { speaker: spoken ? "我" : "", text };
+}
+
+const delegateSpeechCue = /(?:(?:帮|替|代)我|由你|让主角|替主角|代主角)(?:说话|说两句|说几句|说一下|说说|说|答|回答|回复|回话|开口|演|代演|接着说|续写|表态)|代演主角/u;
+const delegateNegation = /(?:不要|别|不用|不必|不可|禁止|严禁|不许|不准|切勿|莫|休要|休想|别想|少|无需|不需要|用不着|无权|没权|没有权利|没资格|没有资格|不配|绝不|决不|千万别|拒绝|反对|抵制|排斥|抗拒|凭什么|凭啥|干嘛|干吗|为什么|为何|怎[么能敢]|岂|哪轮得到|(?:什么时候|何时|几时|谁)[^，,。！？!?\n]{0,8}(?:让|叫|准|许|要|请|同意|答应|允许|授权|许可|说过)|没(?:有)?|未(?:曾)?|不(?:想|愿|会|能|让|准|许|允许|同意|答应|授权|许可|接受|赞成|认可|欢迎|乐意|希望|打算|要|需要))[^，,。！？!?\n]{0,16}(?:帮|替|代|由你|让主角|替主角|代主角|代演|说)/u;
+// 跨分句反对/否决（如“你替我说话这件事，我坚决反对。”）：整句出现明确反对/禁止表态时一票否决（Codex M11-1）。
+const delegateSentenceVeto = /(?:拒绝|反对|抵制|排斥|抗拒|不准|不许|不允许|不同意|不答应|不接受|不赞成|不认可|无权|没权|没有权利|没资格|没有资格|不配|禁止|严禁|休想|别想|凭什么|凭啥|谁让)/u;
+const delegateTopicSuffix = /(?:说话|回话|表态|代演|开口)(?:这件事|这事|这种事|的做法|的行为|不行|不可以|不对|不妥|不合适|可不行)/u;
+const quotedUtterance = /["“「『＂][^"”」』＂\n]*["”」』＂]|['‘＇][^'’＇\n]*['’＇]/gu;
+// 泛化体貌/补语/指示量词后缀（覆盖“说了句”“说了一句话”“说了这么一句”“说出了这句话”等），仅允许语法虚字绝不吞并人名（Codex M11-1）。
+const speechVerbSuffix = "(?:(?:了|出|起|着|过|完|下|来|去){0,2}(?:这么|那么|这样|那样|这|那|几|两|一|半|些|点|番|句|声|口|话|字|个){0,5})?";
+// 仅豁免紧贴发言动词本身的“心里默念/暗说”或否定词“没说/不说”，不因同分句前部的“心里一紧便说”豁免真实发言（Codex M11-1）。
+const immediateSilentSpeechCue = new RegExp(
+  `(?:(?:心里|心中)(?:暗|默|默默|悄悄|低声)?(?:说|道|想|念|嘀咕)|默念|暗想|暗自|心想|(?:没|未|不)(?:有)?(?:说|道|答|开口))${speechVerbSuffix}[\\s：:，,]*$`,
+  "u",
+);
+const spokenQuoteVerbGlobal = new RegExp(
+  `(?:(?<![没未不])说(?:道)?|道|答(?:道)?|回道|回应|回答|开口(?:道|说)?|喊道?|叫道?|低声(?:说|道)?|轻声(?:说|道)?|笑道|叹道|承诺|答应)${speechVerbSuffix}[：:，,]?\\s*["'“‘「『＂＇]`,
+  "gu",
+);
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/** 玩家明确要求模型代演主角台词时才允许接管轮输出【我】独立对白；全句否决跨分句反对/无权声明与主题化名词短语，并排除引号内对他人的话（Codex M11-1）。 */
+export function delegatesProtagonistSpeech(action: string): boolean {
+  const outsideQuotes = action.replace(quotedUtterance, " ");
+  if (delegateSentenceVeto.test(outsideQuotes)) return false;
+  let authorized = false;
+  for (const clause of outsideQuotes.split(/[，,；;。！？!?\n]/u)) {
+    const trimmed = clause.trim();
+    if (!trimmed || !delegateSpeechCue.test(trimmed)) continue;
+    if (delegateNegation.test(trimmed) || delegateTopicSuffix.test(trimmed)) return false;
+    // 排除“帮我回家取钥匙”这类现实动作而非代演说话的歧义。
+    if (/(?:帮|替|代)我回(?:家|去|来|屋|房|校|村|城|船|店)/u.test(trimmed)) continue;
+    authorized = true;
+  }
+  return authorized;
+}
+
+/** 逐句与逐分句检测旁白是否夹带主角未授权对白（含“说了一句”“开口了”及逗号后省略重复主语的连动叙述），同时放行明确切换至配角主语的台词（含“她说，‘…’”）与真实心里默念（Codex M11-1）。 */
+function narrationSmugglesProtagonistSpeech(text: string, protagonist: string, cast: readonly { name: string }[]): boolean {
+  const name = extractProtagonistName(protagonist);
+  const safeName = name && !cast.some(p => p.name === name) ? escapeRegExp(name) : "";
+  const speakerPattern = safeName ? `(?:我|${safeName})` : "我";
+  const smuggledGlobal = new RegExp(
+    `(?:^|[，,；;。！？!?\\n\\s])${speakerPattern}(?:[\\p{Script=Han}]{0,6})?(?:(?<![没未不])说(?:道)?|道|答(?:道)?|回道|回应|回答|开口(?:道|说)?|喊道?|叫道?|低声(?:说|道)?|轻声(?:说|道)?|笑道|叹道|承诺|答应)${speechVerbSuffix}[：:，,]?\\s*["'“‘「『＂＇]`,
+    "gu",
+  );
+  for (const match of text.matchAll(smuggledGlobal)) {
+    const leadIn = text.slice(Math.max(0, match.index - 12), match.index + match[0].length)
+      .replace(quotedUtterance, "")
+      .replace(/["'“‘「『＂＇][^"'”’」』＂＇]*$/u, "");
+    if (!immediateSilentSpeechCue.test(leadIn)) return true;
+  }
+  // 检查“我<动作>，<修饰>说：“…””这类句首主语为主角、逗号后省略重复“我”的连动对白；若逗号后显式换了其他人物主语则放行。
+  const castNames = cast.map(p => p.name.trim()).filter(Boolean).map(escapeRegExp);
+  const otherSubjectPattern = new RegExp(
+    `^(?:随后|接着|然后|却|但|而|只见)?(?:他|她|对方|旁人|老板|船长|站长|男人|女人|老人|少年|女孩|男孩|青年${castNames.length ? `|${castNames.join("|")}` : ""})`,
+    "u",
+  );
+  const sentenceStartsWithProtagonist = new RegExp(`^${speakerPattern}(?![们的])`, "u");
+  for (const sentence of text.split(/[。！？!?\n]+/u)) {
+    const s = sentence.trim();
+    if (!s || !sentenceStartsWithProtagonist.test(s)) continue;
+    for (const match of s.matchAll(spokenQuoteVerbGlobal)) {
+      const beforeQuote = s.slice(0, match.index + match[0].length)
+        .replace(quotedUtterance, "")
+        .replace(/["'“‘「『＂＇][^"'”’」』＂＇]*$/u, "")
+        .replace(/[：:，,\s]+$/u, "");
+      if (immediateSilentSpeechCue.test(beforeQuote)) continue;
+      const clauseBefore = (beforeQuote.split(/[，,；;]/u).at(-1) ?? "").trim();
+      if (!otherSubjectPattern.test(clauseBefore)) return true;
+    }
+  }
+  return false;
+}
+
+/** 阶段三 #11：玩家亲自接管回合中，拦截模型擅自新编的【我】/【主角名】台词（含全角引号、去引号强标我及旁白逐句夹带“我说/主角名说：…”）。 */
+export function isUnauthorizedProtagonistLine(
+  frame: StoryFrame,
+  action: string,
+  options?: { rawSpeaker?: string; protagonist?: string; cast?: readonly { name: string }[] },
+): boolean {
+  if (!action.trim() || delegatesProtagonistSpeech(action)) return false;
+  if (frame.speaker === "我") return true;
+  const rawSpeaker = options?.rawSpeaker?.trim() ?? "";
+  if (rawSpeaker && isProtagonistLabel(rawSpeaker, options?.protagonist ?? "", options?.cast ?? [])) {
+    // 接管轮中模型显式贴上【我】/【主角名】标签时，即使去掉引号（如“【我】我愿意。”）仍属越权发言；仅放行明确无言的动作/感官叙述。
+    const trimmed = frame.text.trim();
+    const looksLikeSilentAction = /^我(?:看|望|听|点|摇|站|坐|走|停|退|抬|低|闭|睁|深吸|皱|抿|摸|握|收|拿|放|转|推|拉|等|沉默|没说话|静静)/u.test(trimmed) &&
+      !/["'“‘「『＂＇]|答应|同意|愿意|承诺|决定|保证|签字|结婚/u.test(trimmed);
+    if (!looksLikeSilentAction) return true;
+  }
+  if (!frame.speaker && narrationSmugglesProtagonistSpeech(frame.text, options?.protagonist ?? "", options?.cast ?? [])) {
+    return true;
+  }
+  return false;
 }
 
 export function parsePlan(text: string, draft: StoryProject) {
@@ -220,6 +326,45 @@ export class StageDecoder {
   private recording = false;
   private record = "";
   constructor(private readonly publish: (line: StoryFrame) => void) {}
+  /** 是否已进入 @@ 场记区（兼容无换行同行 @@{"beat": 与暂存行尾分隔符，用于区分场记截断与正文中断，Codex N11-1）。 */
+  get inRecord(): boolean {
+    if (this.recording) return true;
+    const trimmed = this.buffer.trim();
+    if (!trimmed) return false;
+    if (this.pendingTrailingSeparator && (trimmed.startsWith("{") || trimmed.startsWith("```"))) {
+      return true;
+    }
+    return /^(?:@@|＠＠)/u.test(trimmed) || /(?:@@|＠＠)\s*(?:\{|```)/u.test(trimmed);
+  }
+  /** 遭遇 length 截断时，若已确认进入场记区，先把紧贴分隔符之前尚未发布的完整正文释放给阅读器再交由补提流程（Codex N11-1）。 */
+  flushProseBeforeRecord(): boolean {
+    if (this.recording) return true;
+    const trimmed = this.buffer.trim();
+    if (this.pendingTrailingSeparator) {
+      if (trimmed.startsWith("{") || trimmed.startsWith("```")) {
+        const held = this.pendingTrailingSeparator;
+        this.pendingTrailingSeparator = null;
+        if (held.left.trim()) this.emitProseLine(held.left);
+        this.recording = true;
+        this.buffer = "";
+        return true;
+      }
+      return false;
+    }
+    if (!trimmed) return false;
+    const separators = [...trimmed.matchAll(/@@|＠＠/gu)];
+    for (const match of separators) {
+      const left = trimmed.slice(0, match.index);
+      const right = trimmed.slice(match.index + 2).trim();
+      if (right.startsWith("{") || right.startsWith("```") || (!left.trim() && !right)) {
+        if (left.trim()) this.emitProseLine(left);
+        this.recording = true;
+        this.buffer = "";
+        return true;
+      }
+    }
+    return false;
+  }
   push(chunk: string): void {
     this.buffer += chunk;
     let pos: number;
@@ -322,7 +467,7 @@ export const writerProtocol = [
   "每行必须以【旁白】或【人名】开头，即使连续几行都是同一人也不省略。不加 Markdown 格式。动作与台词分行。仅在获准代演时给主角写台词并用我作标签。只写这次的新进展，不复述用户刚发的行动和对白。",
   "正文结束后，独立一行写 @@，再输出一份合法的 JSON 场记。然后停笔。不要在正文中展示场记。",
   '{"beat":"这次实际发生的事及直接结果","summary":"本卷至此的精炼连续摘要","clock":"时间","arrival":0,"place":"地点","intent":"choose、interest、resolved 或 same 四选一","direction":"玩家主动选定的新方向","intentQuote":"本次输入中表达方向的原句","focus":"片段结束时要做的具体下一步","visualChange":false,"visual":"有新视觉事实时合并更新","present":["在场人物名，主角除外"],"party":"当前同伴、归属、资源","background":"已传到主角耳中的大势变化","people":[{"name":"确切称呼","identity":"已知身份","appearance":"可见特征与衣着","nature":"显露的个性及习惯","condition":"最近可知现状","bond":"关系","evidence":"关系变化的具体经历","present":true}],"lore":[{"title":"条目名","category":"分类","text":"已揭示的设定"}],"facts":[],"backstage":"未揭露的真实因果、他人知情边界、未了暗线与动向，合并旧有未结事项","memory":"跨场景要记住的约定、误会与旧事的连续短记","keyframe":0,"major":false,"invite":false}',
-  "beat、summary、present、intent 和 focus 必填，其他仅提交变化。省略未变字段，空文本代表沿用。队伍解散、暗线终结或约定兑现时，写明新的结果和仍未了的事项。不要重复抄写整份人物、设定、密档。people 保持原名，既有人物只给 name 与变动的属性，新增人物写足形象与独立动机。已知身份与临时称呼属于同一人时，台词标签、在场名单与人物表统一用一个名字。通常 facts 留空。只在新发生不可逆的重大变化时填入含 subject（具体受影响者及事项）、detail（已成事实及限制）的对象，如永久伤残、死亡、城市被毁、机构解散。先问即使下次换地点、补给、完成任务后是否仍然成立。可变余额、计时、收支、出入库、交接、临时状态和当地规则一律不填，资源现额归 party，状态归 condition，经历归 summary，地方规则归 lore。arrival 为进入另一处场景的首行号（从 1 开始）。只是场内走动、换视角、讨论远方或计划出发时必须填 0 并沿用 place 原名。重返旧地复用原地名。visual 是持续合并的公开美术笔记，保留已知颜色、服装、形制、工具、损坏和显著特征。visualChange 只有持久的形象变化（例如截肢、破相、换装），让旧形象无法沿用时才为 true。添置物件、移动位置、拿放东西、开门或情绪姿势不算。摘要只记正文已证实的结果，提议、猜测、计划与已经达成的约定须分清。世界书和其他公开字段绝不能包含秘密。",
+  "beat、summary、present、intent 和 focus 必填，其他仅提交变化。省略未变字段，空文本代表沿用。memory 与 backstage 仅写新增或已了结/变更的条目，未结旧项自动保留；队伍解散、暗线终结或约定兑现时写明原事项与新结果。不重复抄写人物、设定与密档。people 保持原名，既有人物只给 name 与变动属性，新增人物写足形象与动机。已知身份与临时称呼属同一人时统一用一个名字。通常 facts 留空。只在新发生不可逆的重大变化时填入含 subject（具体受影响者及事项）、detail（已成事实及限制）的对象，如永久伤残、死亡、城市被毁、机构解散。先问即使下次换地点、补给、完成任务后是否仍然成立。可变余额、计时、收支、出入库、交接、临时状态和当地规则一律不填，资源现额归 party，状态归 condition，经历归 summary，地方规则归 lore。arrival 为进入另一处场景的首行号（从 1 开始）。只是场内走动、换视角、讨论远方或计划出发时必须填 0 并沿用 place 原名。重返旧地复用原地名。visual 是持续合并的公开美术笔记，保留已知颜色、服装、形制、工具、损坏和显著特征。visualChange 只有持久的形象变化（例如截肢、破相、换装），让旧形象无法沿用时才为 true。添置物件、移动位置、拿放东西、开门或情绪姿势不算。摘要只记正文已证实的结果，提议、猜测、计划与已经达成的约定须分清。世界书和其他公开字段绝不能包含秘密。",
   partyGuidance,
   "既有人物平常只报在场、现状和关系变化，不要重述原档案。确实新揭露了背景、性情或长期外形特征时，该人加 learned=true，identity、nature、appearance 仅填新知。若 visualChange=true，只有实际换装或形象改变者才写 appearance，给出变化后完整的当前外观。对已有同名世界书条目只提交可追加的新规则、例外或有明确生效时间的变更，不重新概述。",
   "先判断玩家意愿，再写场记。玩家原话或行动已选定新方向，包括说出想做什么而放弃原计划时，必须写 intent=choose 和 direction=玩家选择的长期方向，哪怕同伴拒绝、现场仍在处理小事。仅试探某一方向用 interest，一贯用相同的 direction 概括。choose 和 interest 都要给出 intentQuote，只能逐字摘录本次玩家输入表达意向的原话，不可摘录刚写的故事、提问或猜测。其余情况若旧焦点已做完、前提消失或下一步已变，写 resolved，否则写 same。focus 只写尚待进行的眼前行动，不能把已经完成的事继续挂着。",

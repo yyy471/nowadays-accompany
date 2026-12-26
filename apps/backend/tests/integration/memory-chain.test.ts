@@ -233,7 +233,7 @@ test("conversation-formed memory is recalled with original evidence in the next 
   }
 });
 
-test("30 pending messages form memory after the idle interval without a manual call", { timeout: 20_000 }, async () => {
+test("12 pending messages below cold-start threshold form memory after the idle interval without a manual call", { timeout: 20_000 }, async () => {
   const memoryModel = new ScriptedMemoryModel([formedEvent]);
   const fixture = createFixtureWithModel(
     new ScriptedChatModel([
@@ -254,7 +254,7 @@ test("30 pending messages form memory after the idle interval without a manual c
     addBinding(fixture, "memory_model", modelResource.resourceId);
 
     withStorage(fixture, (storage) => {
-      for (let index = 0; index < 30; index += 1) {
+      for (let index = 0; index < 12; index += 1) {
         const submitted = storage.business.submitMessage(
           fixture.roleId,
           fixture.windowId,
@@ -272,8 +272,8 @@ test("30 pending messages form memory after the idle interval without a manual c
         });
       }
     });
-    // DL-204：直接对话末轮暂缓整理。先以无证据的空边界轮把上面 30 条认定为上一轮，
-    // 随后请求的对话成为新一轮；空闲计时到点后自动放行上一轮，仍由这 30 条触发整理。
+    // DL-204：直接对话末轮暂缓整理。先以无证据的空边界轮把上面 12 条认定为上一轮，
+    // 随后请求的对话成为新一轮；低于冷启动 16 条阈值时等待空闲计时到点自动放行全部 12 条。
     appendRoundBoundary(fixture);
     withStorage(fixture, (storage) => {
       const boundary = storage.business.db
@@ -313,7 +313,7 @@ test("30 pending messages form memory after the idle interval without a manual c
     }
     assert.equal(events.length, 1);
     assert.equal(memoryModel.requests.length, 1);
-    assert.ok((memoryModel.requests[0]?.evidence.length ?? 0) >= 30);
+    assert.ok((memoryModel.requests[0]?.evidence.length ?? 0) >= 12);
   } finally {
     await fixture.close();
   }

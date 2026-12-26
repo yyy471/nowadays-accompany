@@ -106,6 +106,18 @@ export class MemoryStore {
     return this.batches.getCurrentRound(roleId);
   }
 
+  hasCompletedEvidenceBatch(roleId: string): boolean {
+    return this.batches.hasCompletedEvidenceBatch(roleId);
+  }
+
+  hasHighValuePendingMessage(
+    roleId: string,
+    windowId: string | null,
+    retainNewest = 0,
+  ): boolean {
+    return this.evidence.hasHighValuePendingMessage(roleId, windowId, retainNewest);
+  }
+
   enqueueTrigger(input: EnqueueTriggerInput): { triggerId: string; duplicate: boolean } {
     return this.batches.enqueueTrigger(input);
   }

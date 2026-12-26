@@ -25,6 +25,7 @@ import type { AppStore } from "../../storage/core/app-store.js";
 import { MemoryInvalidationService } from "./memory-invalidation-service.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import {
+  DEFAULT_COLD_START_MESSAGES,
   DEFAULT_MEMORY_IDLE_MS,
   DEFAULT_TRIGGER_STEP_MESSAGES,
   DEFAULT_WINDOW_BASE_MESSAGES,
@@ -57,6 +58,7 @@ export interface MemoryRuntimeOptions {
   enabled?: boolean;
   windowBaseMessages?: number;
   triggerStepMessages?: number;
+  coldStartMessages?: number;
   idleMs?: number;
   roomMergeMs?: number;
   canOrganizeRooms?: (roleId: string) => boolean;
@@ -113,6 +115,7 @@ export class MemoryRuntime {
   private readonly enabled: boolean;
   private readonly windowBaseMessages: number;
   private readonly triggerStepMessages: number;
+  private readonly coldStartMessages: number;
   private readonly idleWakeMs: number;
   private readonly roomMergeMs: number;
   private readonly canOrganizeRooms: (roleId: string) => boolean;
@@ -159,6 +162,11 @@ export class MemoryRuntime {
     this.triggerStepMessages = Math.max(
       1,
       options.triggerStepMessages ?? DEFAULT_TRIGGER_STEP_MESSAGES,
+    );
+    this.coldStartMessages = Math.max(
+      0,
+      options.coldStartMessages ??
+        (this.windowBaseMessages >= 24 ? DEFAULT_COLD_START_MESSAGES : 0),
     );
     this.idleWakeMs = options.idleMs ?? DEFAULT_MEMORY_IDLE_MS;
     this.roomMergeMs = Math.max(0, options.roomMergeMs ?? 15_000);
@@ -763,6 +771,9 @@ export class MemoryRuntime {
           windowBaseMessages: this.windowBaseMessages,
           triggerStepMessages: this.triggerStepMessages,
           retainWindowBaseMessages: this.windowBaseMessages,
+          ...(this.coldStartMessages > 0
+            ? { coldStartMessages: this.coldStartMessages }
+            : {}),
           idleMs: this.idleWakeMs,
           ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
           now: this.now,

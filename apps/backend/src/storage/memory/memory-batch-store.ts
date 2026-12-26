@@ -51,6 +51,18 @@ export class MemoryBatchStore {
     return row.round;
   }
 
+  /** 判断角色是否已完成过至少一次真实证据整理批次，用于冷启动首轮加速且避免空结果无限重复触发。 */
+  hasCompletedEvidenceBatch(roleId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM memory_batches
+         WHERE role_id = ? AND status = 'completed' AND input_to_sequence > 0
+         LIMIT 1`,
+      )
+      .get(roleId);
+    return row !== undefined;
+  }
+
   enqueueTrigger(input: EnqueueTriggerInput): { triggerId: string; duplicate: boolean } {
     const now = input.now ?? new Date().toISOString();
     const existing = this.db
@@ -70,7 +82,7 @@ export class MemoryBatchStore {
     if (existing) {
       return { triggerId: existing.trigger_id, duplicate: true };
     }
-    const triggerId = randomUUID();
+    const triggerId = input.coldStart ? `cold:${randomUUID()}` : randomUUID();
     this.db
       .prepare(
         `INSERT INTO memory_triggers
@@ -111,6 +123,7 @@ export class MemoryBatchStore {
       taskId: row.task_id,
       createdAt: row.created_at,
       batchId: row.batch_id,
+      coldStart: row.trigger_id.startsWith("cold:"),
     }));
   }
 
@@ -250,7 +263,18 @@ export class MemoryBatchStore {
         return maintenance;
       }
       // 互聊没有用户窗口，按会话归组，避免一次整理把不同往来的发言归给同一个人。
-      const first = eligibleRows[0]!;
+      // 若本次有明确触发的目标窗口（如冷启动/高价值快速通道），优先领取目标窗口而非按全局序号被其他无关窗口抢占（Codex M12-1）。
+      const preferredSet = new Set(
+        (input.preferredWindowIds ?? []).map(w => (w === null ? "__NULL__" : w)),
+      );
+      const first =
+        (!scope && preferredSet.size > 0
+          ? eligibleRows.find(
+              row =>
+                row.source_kind === "message" &&
+                preferredSet.has(row.window_id === null ? "__NULL__" : row.window_id),
+            )
+          : undefined) ?? eligibleRows[0]!;
       const grouped = eligibleRows.filter(
         (row) => row.window_id === first.window_id && row.room_id === first.room_id &&
           row.exchange_session_id === first.exchange_session_id,
@@ -317,9 +341,27 @@ export class MemoryBatchStore {
         });
       }
       if (!scope) {
-        this.db.prepare(`UPDATE memory_triggers SET consumed_at = ?, batch_id = ?
-          WHERE role_id = ? AND consumed_at IS NULL AND kind <> 'manual'`)
-          .run(now, batchId, input.roleId);
+        // 仅当目标窗口本批已覆盖全部可入批消息（selected.length === grouped.length）时才消费该窗口的 message_threshold/idle 触发；
+        // 若因 budgetChars 拆批仍有剩余消息待下一批消化，保留未消费触发以支持崩溃/中断后恢复冷启动（Codex M12-1）。
+        const windowExhausted = selected.length >= grouped.length;
+        if (windowExhausted) {
+          this.db.prepare(`UPDATE memory_triggers SET consumed_at = ?, batch_id = ?
+            WHERE role_id = ? AND consumed_at IS NULL
+              AND (
+                kind NOT IN ('manual', 'message_threshold', 'idle')
+                OR (kind IN ('message_threshold', 'idle') AND COALESCE(window_id, '') = COALESCE(?, ''))
+              )`)
+            .run(now, batchId, input.roleId, first.window_id);
+        } else {
+          this.db.prepare(`UPDATE memory_triggers SET consumed_at = ?, batch_id = ?
+            WHERE role_id = ? AND consumed_at IS NULL
+              AND kind NOT IN ('manual', 'message_threshold', 'idle')`)
+            .run(now, batchId, input.roleId);
+          this.db.prepare(`UPDATE memory_triggers SET batch_id = ?
+            WHERE role_id = ? AND kind IN ('message_threshold', 'idle') AND COALESCE(window_id, '') = COALESCE(?, '')
+              AND consumed_at IS NULL AND batch_id IS NULL`)
+            .run(batchId, input.roleId, first.window_id);
+        }
         this.db.prepare(`UPDATE memory_triggers SET batch_id = ?
           WHERE role_id = ? AND kind = 'manual' AND consumed_at IS NULL AND batch_id IS NULL`)
           .run(batchId, input.roleId);
@@ -559,9 +601,18 @@ export class MemoryBatchStore {
       list.push(index);
       messageIndexesByWindow.set(key, list);
     });
+    const coldWindowKeys = new Set<string>(
+      (input.coldStartWindowIds ?? []).map(windowKey),
+    );
+    const coldRetain =
+      input.coldStartRetainMessages !== undefined
+        ? Math.max(0, Math.min(retain, input.coldStartRetainMessages))
+        : retain;
     const skippedIndexes = new Set<number>();
-    for (const indexes of messageIndexesByWindow.values()) {
-      for (const index of indexes.slice(-retain)) {
+    for (const [key, indexes] of messageIndexesByWindow.entries()) {
+      const effectiveRetain = coldWindowKeys.has(key) ? coldRetain : retain;
+      if (effectiveRetain <= 0) continue;
+      for (const index of indexes.slice(-effectiveRetain)) {
         skippedIndexes.add(index);
       }
     }

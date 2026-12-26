@@ -691,7 +691,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(includeReflection && { reflectionContext:
             this.ctx.prompt.buildReflectionBrief(storage, roleId, initialRoleMeta.displayName, roundNowIso) }),
           ...(storyContinue && {storyProgress: rebuildStoryProgress(storage.business.db, roleId, windowId,
-            this.ctx.now().toISOString(), promptSceneState && replyChannel === "scene" ? sceneGroups : undefined, uncertainKeys)}),
+            this.ctx.now().toISOString(), promptSceneState && replyChannel === "scene" ? sceneGroups : undefined, uncertainKeys, replyChannel)}),
           recallWarning: activeRecall.warning,
           skillBriefs: toolsCatalog?.skillBriefs ?? [],
           warnings: toolsCatalog?.warnings ?? [],

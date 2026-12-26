@@ -134,20 +134,162 @@ export function excerptInterruptedFrames(frames: readonly { text: string }[], li
 
 const safeProgressExcerpt = excerptWithStance;
 
+const choiceHesitationCue = /(?:还没(?:有)?|没(?:有)?|尚未|未)(?:想好|想清楚|想明白|考虑好|考虑清楚|下定决心|(?:做|作|下|拿)(?:出|定|好)?(?:决定|决断|选择|主意)|决定|选好?|拿定主意|打定主意|确定)|(?:不知道|不知|不确定|不清楚|拿不准|说不准|说不好|搞不清|分不清)(?:到底|究竟)?(?:应不应该|值不值得|答不答应|愿不愿意|可不可以|该不该|要不要|是不是|能不能|行不行|好不好|去不去|留不留|拆不拆|开不开|买不买|拿不拿|收不收|签不签|该|要|是|选|怎么|如何)|(?:拿不定主意|不确定|再想想|再考虑|(?:在|正|正在|还在)(?:想|思考|考虑|犹豫|纠结|琢磨|权衡)|考虑一下|想想看|斟酌|权衡|犹豫|纠结|等等再说|先看看)|(?:是|该|要|选)[^。！？!?\n]{1,18}[，,]?\s*还是(?!.*(?:决定选|选定|就选))/u;
+const choiceConditionalCue = /(?:如果|假如|要是|万一|除非|等[^。！？!?\n]{1,20}(?:再|才|就|后))/u;
+const choiceSceneShiftCue = /(?:(?<![不没未别先])(?:离开这里|回家|换个地方)|第二天|次日|转眼|不聊这个了|换个话题|先说到这|到此为止)/u;
+const negatedSceneShiftCue = /(?:暂时|先|还)?(?:不想|不愿|不打算|不准备|不去|不走|不离开|不回|没走|没离开|没回|先不走|先不回|别走|别回)(?:这里|家)?/u;
+// 独立短应允/决策（严格锚定分句边界，避免把“好冷啊/我好饿”里的程度副词“好”误判为答应，Codex M10-1）。
+const standaloneAffirmation = /^(?:(?:我|咱|我们|咱们|那就|先|还是|现在|直接|一起|马上|立刻)?(?:好[的啊呀吧]?|行[啊吧]?|可以|愿意|答应|同意|成[了啊]?|没问题|就这么办|听你的|走吧|出发|动身|回去|进去|出去|来吧|跟[你他她]?走))$/u;
+const standaloneConciseRefusal = /^(?:(?:我|咱|我们|咱们)?(?:不|不行|不要|不用|算了|不了|拒绝|别|免了|不去|不走|不进|不回|不出|不[拆开看要拿接留说问做买吃喝玩学写读][了啦吧]?))$/u;
+const explicitDecisionVerb = /(?:^|[我咱我们咱们])(?:决定|选择|选[了这那第]|同意|答应|愿意|放弃|拒绝|算了|不了|走吧|就这么办|听你的)/u;
+// 过滤 ICU 分词在问句结构中产生的伪客体（如“你要要不要”被切为“你要”“不要”，Codex M10-1）。
+const choiceStopToken = /^(?:你|您|我|我们|咱们|他|她|它|这|那|这个|那个|这里|那里|现在|刚才|一下|一点|什么|怎么|为什么|你要|不要|要不|要不要|是否|是不是|能否|能不能|可不可以|可以吗|好吗|愿意|觉得|打算|准备|已经|还是|或者|但是|不过|如果|因为|所以|然后|就|都|也|再|先|吧|吗|呢|啊|呀|哦|了|的|地|得|打开|拆开|撕开|收下|接下|接过|拿起|拿走|留下|交出|回去|进去|出去|出发|蓝色|红色|白色|黑色|绿色|黄色|金色|银色|灰色|紫色|棕色|漂亮|好看|精致|旧的|新的|大的|小的|需要|必须|决定|选择|选好|同意|答应|拒绝|放弃|知道|不知道)$/u;
+const choiceModifierPrefix = /^(?:蓝色|红色|白色|黑色|绿色|黄色|金色|银色|灰色|紫色|棕色|蓝|红|白|黑|绿|黄|金|银|灰|紫|棕|大|小|旧|新|那封|这封|那个|这个|那把|这把)/u;
+const progressWordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
+
+function choiceCoreObjects(text: string): string[] {
+  const norm = text.normalize("NFKC").toLowerCase();
+  const tokens: string[] = [];
+  for (const part of progressWordSegmenter.segment(norm)) {
+    if (!part.isWordLike) continue;
+    const raw = part.segment.trim();
+    if (raw.length < 2 || choiceStopToken.test(raw)) continue;
+    const stripped = raw.replace(choiceModifierPrefix, "").trim();
+    const core = stripped.length >= 1 ? stripped : raw;
+    if (!choiceStopToken.test(core) && !tokens.includes(core)) tokens.push(core);
+  }
+  // 兼容分词被拆为单字的核心宾语（如“那封蓝信”->“信”、“杯热茶”->“茶”），排除颜色与泛用虚字避免单色误命中。
+  for (const match of norm.matchAll(/(?:[封把个件张条只杯碗瓶盒蓝红白黑绿黄金银热冷新旧大小])([\p{Script=Han}])(?=[？?。！!，,；;\s]|$)/gu)) {
+    const ch = match[1]!;
+    if (!/[色子的得地了着过吗呢啊呀哦吧要不是否一二三四五六七八九十]/u.test(ch) && !tokens.includes(ch)) {
+      tokens.push(ch);
+    }
+  }
+  return tokens;
+}
+
+/** 词边界匹配核心客体：单字客体（如“信”）须前面紧邻动作（含“拆开了”）/颜色/量词/指代且不落入“微信/短信/信息/信心”等无关复合词（Codex M10-1）。 */
+function actionMatchesCoreObject(normAction: string, obj: string): boolean {
+  if (obj.length >= 2) return normAction.includes(obj);
+  const escaped = obj.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const lead = "(?:^|[\\s，,；;]|这|那|一|封|把|个|件|张|条|只|杯|碗|盒|蓝|红|白|黑|绿|黄|金|银|热|冷|新|旧|大|小|(?:拆开|打开|撕开|收下|拿走|接过|拆|撕|开|喝|吃)[了过]?|的)";
+  const trail = "(?=$|[？?。！!，,；;\\s的了着过看看封件纸杯水袋子])";
+  return new RegExp(`${lead}${escaped}${trail}`, "u").test(normAction);
+}
+
+const concreteVerbTargetCue = /(?:打开|拆开|撕开|收下|拿走|接过|拿起|喝|吃|关上|关掉)(?:了|一下|一点|一[个把封杯碗张件条只])?([\p{Script=Han}]{1,6})/u;
+const choiceActionCue = /(?:打开|拆开|撕开|拆了|收下|接下|接过|拿起|拿走|留下|交出|回去|进去|出去|出发|走吧|喝|吃|签|选|(?<![需必重主])要(?![求紧点])|决定|同意|答应|拒绝|放弃|不拆|不开|不收|不要|不喝|不去)/u;
+const pureObservationCue = /^(?:我|咱|我们|咱们)?(?:先)?(?:看[一]?看|瞧[一]?瞧|盯着|看着|望[着向]|打量|端详|摸[了摸]?|感受|觉得|感觉)|(?:真|好|挺|很|太)(?:漂亮|好看|精致|特别|奇怪|有趣|可爱|吓人|旧|新|冷|热|重|轻)/u;
+
+function declarativeClauses(userText: string): string[] {
+  // 按整句优先拦截条件假设与犹豫未决，避免“如果雨停了，我就拆开蓝信。”把后半句单独误判为已执行（Codex M10-1）。
+  const out: string[] = [];
+  for (const sent of userText.split(/(?<=[。！？!?\n])/u)) {
+    const trimmedSent = sent.trim();
+    if (!trimmedSent) continue;
+    if (choiceConditionalCue.test(trimmedSent) || choiceHesitationCue.test(trimmedSent)) continue;
+    const isWholeQuestion = /[？?]\s*[”」』’"]*$/u.test(trimmedSent);
+    const subClauses = trimmedSent.split(/[，,；;]/u).map(c => c.replace(/[。！？!?\s”」』’"“「『‘]+$/gu, "").replace(/^[“「『‘"\s]+/gu, "").trim()).filter(Boolean);
+    if (!isWholeQuestion) {
+      out.push(...subClauses);
+    } else if (subClauses.length > 1) {
+      // 句尾是问句时，仅保留前面本身不带疑问词的陈述子句（如“我决定拆开，钥匙在哪？”中的“我决定拆开”）。
+      for (const clause of subClauses.slice(0, -1)) {
+        if (!/[？?]|吗$|呢$|是不是|要不要|能不能|谁|哪[里儿个]|什么|怎么|为什么/u.test(clause)) {
+          out.push(clause);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function classifyUserChoiceResolution(
+  choices: readonly { text: string; turnsPassed: number }[],
+  userText: string,
+): { mode: "none" | "all" | "latest" | "indices"; indices?: number[] } {
+  const clauses = declarativeClauses(userText);
+  if (!clauses.length) return { mode: "none" };
+  const joined = clauses.join("，");
+  if (choiceSceneShiftCue.test(joined) && !negatedSceneShiftCue.test(joined)) return { mode: "all" };
+
+  // 1) 优先匹配针对特定待选核心客体的明确执行/决策（排除纯赞美、纯观察、同色不同物与“微信/短信”子串误命中，Codex M10-1）。
+  const matchedIndices: number[] = [];
+  const actionClauses = clauses.filter(c => choiceActionCue.test(c) && !pureObservationCue.test(c));
+  if (actionClauses.length > 0) {
+    const normActions = actionClauses.join(" ").normalize("NFKC").toLowerCase();
+    choices.forEach((choice, index) => {
+      const coreObjects = choiceCoreObjects(choice.text);
+      const coreHit = coreObjects.some(obj => actionMatchesCoreObject(normActions, obj));
+      if (coreHit) {
+        matchedIndices.push(index);
+      }
+    });
+  }
+  if (matchedIndices.length > 0) {
+    return { mode: "indices", indices: matchedIndices };
+  }
+
+  // 2) 独立短答复/拒绝/明确决定动词须与同句内的后续动作客体联合判断（防止“我决定了，先打开微信。”拆句绕过客体检查，Codex M10-1）。
+  const latestChoiceObjects = choices.length ? choiceCoreObjects(choices.at(-1)!.text) : [];
+  const normJoined = joined.normalize("NFKC").toLowerCase();
+  const sentenceHasOtherTarget =
+    latestChoiceObjects.length > 0 &&
+    (choiceCoreObjects(joined).length > 0 || concreteVerbTargetCue.test(normJoined)) &&
+    !latestChoiceObjects.some(target => actionMatchesCoreObject(normJoined, target));
+  if (sentenceHasOtherTarget) return { mode: "none" };
+
+  const isGenericDecision = clauses.some(c => {
+    if (negatedSceneShiftCue.test(c) || pureObservationCue.test(c)) return false;
+    return (
+      standaloneAffirmation.test(c) ||
+      standaloneConciseRefusal.test(c) ||
+      explicitDecisionVerb.test(c) ||
+      hasStanceCue(c)
+    );
+  });
+  if (isGenericDecision) return { mode: "latest" };
+
+  return { mode: "none" };
+}
+
 // 只引用原话。问句和叙述开头是续写提示，不推断行动结果、承诺或卡片阶段。
 export function projectStoryProgress(windowId: string, lines: StoryLine[], sceneGeneration: number,
   changes: readonly { text: string; at: string }[], activeThreadIds: readonly string[]): StoryProgressProjection {
-  const recent: string[] = [], patterns: string[] = [], choices: string[] = [];
+  const recent: string[] = [], patterns: string[] = [];
+  const choices: Array<{ text: string; turnsPassed: number }> = [];
   let last = changes.map(c => c.at).sort().at(-1);
   for (const line of lines) {
     const content = (line.status === "interrupted"
       ? line.content.match(/^[\s\S]*[。！？!?…][”」』’"]*/u)?.[0] : line.content)?.trim();
     if (!content) continue;
-    if (line.sender === "user") choices.length = 0;
-    else {
+    if (line.sender === "user") {
+      if (choices.length) {
+        const res = classifyUserChoiceResolution(choices, content);
+        if (res.mode === "all") {
+          choices.length = 0;
+        } else if (res.mode === "latest") {
+          choices.pop();
+        } else if (res.mode === "indices" && res.indices?.length) {
+          for (const idx of [...res.indices].sort((a, b) => b - a)) {
+            choices.splice(idx, 1);
+          }
+        }
+      }
+    } else {
+      for (let i = choices.length - 1; i >= 0; i--) {
+        choices[i]!.turnsPassed += 1;
+        // 超过 3 轮正文未再重提的旧问句自然淡出，避免僵尸待选长期滞留。
+        if (choices[i]!.turnsPassed >= 3) choices.splice(i, 1);
+      }
       patterns.push(content.slice(0, 30));
-      for (const question of content.match(/[^。！？!?\n]{1,100}[？?]/gu) ?? [])
-        if (/你|您|愿意|选|要不要|是否|可以吗|好吗/u.test(question)) choices.push(question);
+      for (const question of content.match(/[^。！？!?\n]{1,100}[？?]/gu) ?? []) {
+        if (/你|您|愿意|选|要不要|是否|可以吗|好吗/u.test(question)) {
+          const existingIdx = choices.findIndex(c => c.text === question);
+          if (existingIdx >= 0) choices.splice(existingIdx, 1);
+          choices.push({ text: question, turnsPassed: 0 });
+        }
+      }
     }
     const excerpt = safeProgressExcerpt(content, 150);
     const label = line.sender === "user"
@@ -159,7 +301,7 @@ export function projectStoryProgress(windowId: string, lines: StoryLine[], scene
   return {
     windowId, sourceSequence: lines.at(-1)?.sequence ?? 0, sceneGeneration,
     recentChanges: [...recent.slice(-4), ...changes.slice(0, 4).map(c => c.text)],
-    activeThreadIds, pendingPlayerChoices: [...new Set(choices)].slice(-2),
+    activeThreadIds, pendingPlayerChoices: choices.map(c => c.text).slice(-2),
     recentNarrativePatterns: patterns.slice(-3), ...(last && {lastMeaningfulChangeAt: last}),
   };
 }

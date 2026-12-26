@@ -101,19 +101,44 @@ export class CharacterThreadService {
       .slice(0, 6).map(({ threadId, revision, description, kind }) => ({ threadId, revision, description, kind }));
   }
 
-  /** 先算相关性与寿命，再批量核验实际听众。主动分享也按用户在场裁选。 */
-  project(audience: ExperienceAudience, now: string, query: string, autonomous: boolean, openEnded = autonomous) {
+  /** 先算相关性与寿命，再批量核验实际听众。主动分享与直聊轻浮现均按用户在场裁选。 */
+  project(
+    audience: ExperienceAudience,
+    now: string,
+    query: string,
+    autonomous: boolean,
+    openEnded = autonomous,
+    directGentle = false,
+  ) {
     const scope = audience.scope.kind === "room" ? "room:" + audience.scope.roomId : "direct";
+    const sixHoursAgo = new Date(Date.parse(now) - 6 * 3_600_000).toISOString();
     // 一次独处只轮换随后几小时的自主材料。用户亲自提到时仍可立即查回。
-    const consideredSince = autonomous ? new Date(Date.parse(now) - 6 * 3_600_000).toISOString() : undefined;
+    const consideredSince = autonomous ? sixHoursAgo : undefined;
     const candidates = this.store.list(scope, now, false, false, consideredSince)
       .map(t => ({ t, score: threadWeight(t, now), match: threadMatches(t.description, query) }))
       .filter(row => row.score > 0 && (row.match || openEnded && row.score >= 0.12))
       .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
-    const sources = interactionSources(this.db, this.roleId, candidates.flatMap(row => row.t.sourceEvidenceIds), audience);
-    const visible = new Set(sources.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
-    return candidates.map(row => row.t).filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id)))
-      .slice(0, autonomous ? 1 : 2);
+    const filterVisible = (list: readonly CharacterThread[]) => {
+      if (!list.length) return [];
+      const sources = interactionSources(this.db, this.roleId, list.flatMap(t => t.sourceEvidenceIds), audience);
+      const visible = new Set(sources.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
+      return list.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id)));
+    };
+    const primary = filterVisible(candidates.map(row => row.t)).slice(0, autonomous ? 1 : 2);
+    if (primary.length || !directGentle || autonomous || scope !== "direct") return primary;
+
+    // 阶段三 #10：直聊开放问候/归来时，按 6 小时冷却轻浮现最多 1 条高显著或临期未忽略牵挂，严格遵守受众与可见性。
+    const nowMs = Date.parse(now);
+    const gentleCandidates = this.store.list(scope, now, false, false, sixHoursAgo)
+      .map(t => ({ t, score: threadWeight(t, now) }))
+      .filter(({ t, score }) =>
+        t.status === "active" &&
+        t.ignoredCount === 0 &&
+        (!t.lastRaisedAt || nowMs - Date.parse(t.lastRaisedAt) >= 6 * 3_600_000) &&
+        (score >= 0.55 || (!!t.storyDeadline && score >= 0.35)),
+      )
+      .sort((a, b) => Number(Boolean(b.t.storyDeadline)) - Number(Boolean(a.t.storyDeadline)) || b.score - a.score);
+    return filterVisible(gentleCandidates.map(row => row.t)).slice(0, 1);
   }
 
   /** 模型看见、私下思考、真的告知用户分别记账。旧版次的重复回调不延长轮换。 */

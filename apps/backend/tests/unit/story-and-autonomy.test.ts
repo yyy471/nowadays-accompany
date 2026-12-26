@@ -19,6 +19,136 @@ test("故事只引用中断前已闭合的句子，问句保留到玩家再次�
   assert.deepEqual(projectStoryProgress("w", lines, 8, [], []).pendingPlayerChoices, []);
 });
 
+test("阶段三 #10：窗口故事待选跨环境闲聊与追问保持存活，明确表态清除且三轮未重提自然淡出", () => {
+  const base: StoryLine[] = [
+    { sequence: 1, sender: "assistant", status: "completed", createdAt: "2026-12-01", content: "桌上有封蓝信。你要不要拆开那封蓝信？" },
+  ];
+  // 纯环境闲聊不清空待选
+  const afterRain = projectStoryProgress("w", [
+    ...base,
+    { sequence: 2, sender: "user", status: "received", createdAt: "2026-12-02", content: "窗外下雨了。" },
+  ], 1, [], []);
+  assert.deepEqual(afterRain.pendingPlayerChoices, ["你要不要拆开那封蓝信？"]);
+
+  // 追问细节不清空待选
+  const afterAsk = projectStoryProgress("w", [
+    ...base,
+    { sequence: 2, sender: "user", status: "received", createdAt: "2026-12-02", content: "那封蓝信是谁寄来的？" },
+  ], 1, [], []);
+  assert.deepEqual(afterAsk.pendingPlayerChoices, ["你要不要拆开那封蓝信？"]);
+
+  // 针对话题的非疑问行动或明确表态清除待选
+  const afterDecide = projectStoryProgress("w", [
+    ...base,
+    { sequence: 2, sender: "user", status: "received", createdAt: "2026-12-02", content: "我拆开蓝信看看。" },
+  ], 1, [], []);
+  assert.deepEqual(afterDecide.pendingPlayerChoices, []);
+
+  // 后续 3 轮正文未再重提，旧待选自然过期避免僵尸滞留
+  const aged = projectStoryProgress("w", [
+    ...base,
+    { sequence: 2, sender: "assistant", status: "completed", createdAt: "2026-12-02", content: "雨越下越大。" },
+    { sequence: 3, sender: "assistant", status: "completed", createdAt: "2026-12-03", content: "壶里的水开了。" },
+    { sequence: 4, sender: "assistant", status: "completed", createdAt: "2026-12-04", content: "天色渐渐暗下来。" },
+  ], 1, [], []);
+  assert.deepEqual(aged.pendingPlayerChoices, []);
+
+  // Codex M10-1：反例矩阵（程度副词“好”、无关/同色不同对象动作、微信/短信子串与明确决定、纯观赏/需要陈述、否定离场、条件句与犹豫句须保留）
+  for (const keepInput of [
+    "好冷啊。",
+    "我好饿。",
+    "我打开窗户。",
+    "我打开蓝色雨伞。",
+    "我打开微信。",
+    "我打开手机短信。",
+    "我决定打开微信。",
+    "我决定打开手机短信。",
+    "我决定了，先打开微信。",
+    "我决定了，先打开手机短信。",
+    "我不想回家。",
+    "我暂时不打算回家。",
+    "我还没决定要不要拆开蓝信。",
+    "我还没有决定要不要拆开蓝信。",
+    "我没有决定要不要拆开蓝信。",
+    "我还没选好要不要拆开蓝信。",
+    "我不知道要不要打开微信。",
+    "我在考虑拆开蓝信。",
+    "我还在想要不要拆开蓝信。",
+    "如果雨停了，我就拆开蓝信。",
+    "我还没决定要不要回家。",
+  ]) {
+    const kept = projectStoryProgress("w", [
+      ...base,
+      { sequence: 2, sender: "user", status: "received", createdAt: "2026-12-02", content: keepInput },
+    ], 1, [], []);
+    assert.deepEqual(kept.pendingPlayerChoices, ["你要不要拆开那封蓝信？"], `应保留待选: ${keepInput}`);
+  }
+  // 双待选并存时，问句切分出的“你要/不要”不得导致未选表达同时误清两条待选；逗号拆分决策+无关目标也不得误清
+  const dualBase: StoryLine[] = [
+    { sequence: 1, sender: "assistant", status: "completed", createdAt: "2026-12-01", content: "你要不要拆开那封蓝信？" },
+    { sequence: 2, sender: "assistant", status: "completed", createdAt: "2026-12-02", content: "你要不要打开蓝色盒子？" },
+  ];
+  for (const dualKeep of [
+    "我还没选好要不要打开蓝色盒子。",
+    "我不知道要不要打开微信。",
+    "我决定了，先打开微信。",
+    "我决定了，先打开手机短信。",
+    "我决定，先打开门。",
+    "我不知道该拆开蓝信，还是打开蓝色盒子。",
+    "我还没想清楚是拆开蓝信，还是打开蓝色盒子。",
+    "我不知道该不该打开蓝色盒子。",
+    "我还没想清楚要不要拆开蓝信。",
+    "我还没做出决定，是拆开蓝信，还是打开蓝色盒子。",
+    "我还没做出决定，是拆开蓝信，还是打开蓝色盒子？",
+    "我在思考该拆开蓝信，还是打开蓝色盒子。",
+    "我不知道应不应该打开蓝色盒子。",
+  ]) {
+    const keptBoth = projectStoryProgress("w", [
+      ...dualBase,
+      { sequence: 3, sender: "user", status: "received", createdAt: "2026-12-03", content: dualKeep },
+    ], 1, [], []);
+    assert.deepEqual(keptBoth.pendingPlayerChoices, ["你要不要拆开那封蓝信？", "你要不要打开蓝色盒子？"], `双待选均应保留: ${dualKeep}`);
+  }
+  const decidedLatest = projectStoryProgress("w", [
+    ...dualBase,
+    { sequence: 3, sender: "user", status: "received", createdAt: "2026-12-03", content: "我决定了。" },
+  ], 1, [], []);
+  assert.deepEqual(decidedLatest.pendingPlayerChoices, ["你要不要拆开那封蓝信？"], "无额外无关客体的“我决定了。”应仅消解最近一条待选");
+  // 同动词不同对象、无关对象明确决定、纯需要陈述、纯赞美与纯观察均不得误清待选
+  for (const boxKeep of [
+    "我打开窗户。",
+    "我打开蓝色雨伞。",
+    "我决定打开蓝色雨伞。",
+    "我决定打开门。",
+    "蓝色盒子需要钥匙。",
+    "我还没有决定要不要打开蓝色盒子。",
+    "我没有决定要不要打开蓝色盒子。",
+    "我暂时不打算回家。",
+    "蓝色盒子真漂亮。",
+    "我看看蓝色盒子。",
+  ]) {
+    const kept = projectStoryProgress("w", [
+      { sequence: 1, sender: "assistant", status: "completed", createdAt: "2026-12-01", content: "你要不要打开蓝色盒子？" },
+      { sequence: 2, sender: "user", status: "received", createdAt: "2026-12-02", content: boxKeep },
+    ], 1, [], []);
+    assert.deepEqual(kept.pendingPlayerChoices, ["你要不要打开蓝色盒子？"], `应保留蓝色盒子待选: ${boxKeep}`);
+  }
+  for (const clearInput of ["不拆。", "不。", "我撕开信封。", "我拆开了信。", "我拆开过信。", "不拆。是谁送来的？", "我决定拆开，钥匙在哪？"]) {
+    const cleared = projectStoryProgress("w", [
+      ...base,
+      { sequence: 2, sender: "user", status: "received", createdAt: "2026-12-02", content: clearInput },
+    ], 1, [], []);
+    assert.deepEqual(cleared.pendingPlayerChoices, [], `应清除待选: ${clearInput}`);
+  }
+  // 两个待选并存时，简短表态仅消解最近一条待选
+  const twoChoices = projectStoryProgress("w", [
+    { sequence: 1, sender: "assistant", status: "completed", createdAt: "2026-12-01", content: "你要不要拆开那封蓝信？" },
+    { sequence: 2, sender: "assistant", status: "completed", createdAt: "2026-12-02", content: "你要先喝杯热茶吗？" },
+    { sequence: 3, sender: "user", status: "received", createdAt: "2026-12-03", content: "好。" },
+  ], 1, [], []);
+  assert.deepEqual(twoChoices.pendingPlayerChoices, ["你要不要拆开那封蓝信？"]);
+});
+
 test("主动分享只把同话题的明确答复算作已解决，问句、未完成和无关话题仍可跟进", () => {
   const candidate: ProactiveShareCandidate = {
     candidateId:"c",roleId:"r",executionId:"e",preferredChannel:"phone",sourceEvidenceIds:[],status:"pending",

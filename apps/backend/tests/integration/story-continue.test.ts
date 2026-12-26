@@ -958,5 +958,22 @@ test("排雷回归：故事续写复用正式场景投影，隐藏过期动作�
       { sender: "user", sequence: 10, content: longNeg, createdAt: now, status: "received" },
     ], 1, [], []);
     assert.ok(projected.recentChanges[0]?.startsWith("玩家节选 我不同意"));
+
+    // 阶段三 #10：StoryProgressStore 按渠道隔离，已完成处理的手机消息也不得污染或抹除现场待玩家选择（Codex M10-1）
+    const mScene = convStore.insertAssistantMessage({
+      windowId, content: "灯塔门虚掩着。你愿意上去看看吗？", status: "completed", channel: "scene", executionId: exec.executionId, now,
+    });
+    assert.ok(mScene.messageId);
+    const phoneSubmission = business.submitMessage(roleId, windowId, {
+      content: "好，我决定去买了。", channel: "phone", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    db.prepare("UPDATE messages SET status='processed' WHERE message_id=?").run(phoneSubmission.message.messageId);
+    const phoneReply = convStore.insertAssistantMessage({
+      windowId, content: "那你早点回。", status: "completed", channel: "phone", executionId: exec.executionId, now,
+    });
+    assert.ok(phoneReply.messageId);
+    const sceneProgress = rebuildStoryProgress(db, roleId, windowId, now, new Set(), [], "scene");
+    assert.deepEqual(sceneProgress.pendingPlayerChoices, ["你愿意上去看看吗？"]);
+    assert.doesNotMatch(JSON.stringify(sceneProgress.recentChanges), /早点回|决定去买了/);
   });
 });

@@ -243,3 +243,252 @@ test("长篇对照共用计划和人物限制，保留下一幕，拒绝重复�
   assert.equal((await submit("/trial", input)).status, 409);
   assert.deepEqual(service.list().project, before);
 });
+
+test("阶段三 #12：原作时间线将事件裁决与事实校对路由至独立分析模型并输出阶段进度，异常时安全回退执笔", async t => {
+  let failDirector = false;
+  const { submit, service, model, mock } = await prepare(t, req => {
+    if (req.modelName === "offline-director" && failDirector) {
+      throw new DOMException("timeout", "TimeoutError");
+    }
+    if (req.system?.includes("只核对原作事件")) {
+      const ids = (JSON.parse(req.messages[0]!.content).本批必须逐项回答的id ?? []) as string[];
+      return JSON.stringify({ decisions: ids.map(id => ({ id, decision: "wait", via: null })) });
+    }
+    if (req.system?.includes("只负责本次小说控拍")) return "保持现场紧张与克制。";
+    if (req.system?.includes("只校对待发稿")) return '{"issues":[]}';
+    if (projectAnswer(req) !== undefined) return undefined;
+    return '【旁白】码头灯影微微晃动。\n@@\n{"beat":"观察码头。","minutes":5}';
+  });
+  const result = (await submit("/extract", { ...options, model, requestId: randomUUID(), calls: 3 })).result as Extraction;
+  const directorModel = { resourceId: model.resourceId, modelName: "offline-director" };
+  const draft = {
+    ...demoProject({ writer: model, director: directorModel, checkNovelFacts: true, fallback: true }),
+    novel: result.story!.ref,
+    plan: result.story!.plan,
+  };
+  const book = service.publish(service.project(0, draft).revision);
+
+  const events1: Array<{ type: string; message?: string }> = [];
+  const beforeCount = mock.requests.length;
+  await service.turn(book.id, { kind: "speak", text: "我等十分钟，站在渡口边看水。", advanceMinutes: 10, requestId: randomUUID(), revision: book.revision },
+    e => events1.push(e as { type: string; message?: string }), AbortSignal.timeout(5000));
+  const turnReqs = mock.requests.slice(beforeCount);
+  const eventReq = turnReqs.find(r => r.system?.includes("只核对原作事件"));
+  const writeReq = turnReqs.find(r => r.system?.includes("这是可改写的原作分支"));
+  const checkReq = turnReqs.find(r => r.system?.includes("只校对待发稿"));
+  assert.equal(eventReq?.modelName, "offline-director");
+  assert.equal(checkReq?.modelName, "offline-director");
+  assert.equal(writeReq?.modelName, model.modelName);
+  const notices1 = events1.filter(e => e.type === "notice").map(e => e.message ?? "");
+  assert.ok(notices1.some(m => m.includes("核对原作时间线")));
+  assert.ok(notices1.some(m => m.includes("正在执笔本轮剧情")));
+  assert.ok(notices1.some(m => m.includes("核对本轮事实")));
+
+  // 独立分析模型超时且允许回退时，自动切回执笔模型完成核对而不阻断原作回合
+  failDirector = true;
+  const events2: Array<{ type: string; message?: string }> = [];
+  const beforeFallback = mock.requests.length;
+  await service.turn(book.id, { kind: "speak", text: "我再等十分钟。", advanceMinutes: 10, requestId: randomUUID(), revision: service.detail(book.id).revision },
+    e => events2.push(e as { type: string; message?: string }), AbortSignal.timeout(5000));
+  const fallbackReqs = mock.requests.slice(beforeFallback);
+  assert.ok(fallbackReqs.some(r => r.system?.includes("只核对原作事件") && r.modelName === model.modelName));
+  assert.ok(fallbackReqs.some(r => r.system?.includes("只校对待发稿") && r.modelName === model.modelName));
+  assert.ok(events2.some(e => e.type === "notice" && e.message?.includes("切换为执笔模型")));
+});
+
+test("Codex B8-1 & M12-2：跨卷旧事事实校对不外发给独立导演，且导演返回损坏事件/校对 JSON 时可回退执笔", async t => {
+  let badDirectorJson = false;
+  const { submit, service, model, mock } = await prepare(t, req => {
+    if (req.modelName === "offline-director" && badDirectorJson) {
+      if (req.system?.includes("只核对原作事件")) return "{not valid json";
+      if (req.system?.includes("只校对待发稿")) return "{}";
+    }
+    if (req.system?.includes("只核对原作事件")) {
+      const ids = (JSON.parse(req.messages[0]!.content).本批必须逐项回答的id ?? []) as string[];
+      return JSON.stringify({ decisions: ids.map(id => ({ id, decision: "wait", via: null })) });
+    }
+    if (req.system?.includes("只负责本次小说控拍")) return "保持现场节奏。";
+    if (req.system?.includes("只校对待发稿")) return '{"issues":[]}';
+    if (projectAnswer(req) !== undefined) return undefined;
+    return '【阿九】“钥匙在我兜里。”\n@@\n{"beat":"阿九保管红铜钥匙。","minutes":1}';
+  });
+  const result = (await submit("/extract", { ...options, model, requestId: randomUUID(), calls: 3 })).result as Extraction;
+  const directorModel = { resourceId: model.resourceId, modelName: "offline-director" };
+  const draft = {
+    ...demoProject({ writer: model, director: directorModel, checkNovelFacts: true, fallback: true }),
+    novel: result.story!.ref,
+    plan: result.story!.plan,
+  };
+  const book = service.publish(service.project(0, draft).revision);
+
+  // 第 1 卷留下跨卷可追溯输入
+  await service.turn(book.id, {
+    kind: "speak", text: "我把红铜钥匙交给阿九保管，只准周五动用。", advanceMinutes: 5,
+    requestId: randomUUID(), revision: book.revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  service.applyEdit(book.id, service.detail(book.id).revision, {
+    kind: "volume", title: "第二卷", chronicle: "第一卷在渡口。", outline: "继续。",
+  });
+
+  // B8-1：第 2 卷追问第 1 卷红铜钥匙时，事实校对绑定执笔模型，独立导演绝不收到“只准周五动用”或“钥匙在我兜里”
+  const beforeCross = mock.requests.length;
+  await service.turn(book.id, {
+    kind: "speak", text: "还记得第一卷我把红铜钥匙交给阿九时他怎么说的吗？", advanceMinutes: 5,
+    requestId: randomUUID(), revision: service.detail(book.id).revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  const crossReqs = mock.requests.slice(beforeCross);
+  const directorCrossReqs = crossReqs.filter(r => r.modelName === "offline-director");
+  assert.doesNotMatch(JSON.stringify(directorCrossReqs), /只准周五动用|钥匙在我兜里/, "执笔专属跨卷原话与原答复绝不得外发给独立导演");
+  const checkCrossReq = crossReqs.find(r => r.system?.includes("只校对待发稿"));
+  assert.equal(checkCrossReq?.modelName, model.modelName);
+
+  // M12-2：导演返回损坏事件 JSON 与非法校对 JSON 时，开启 fallback 应成功切回执笔模型完成本轮
+  badDirectorJson = true;
+  const beforeBad = mock.requests.length;
+  await service.turn(book.id, {
+    kind: "speak", text: "我等五分钟看水面。", advanceMinutes: 5,
+    requestId: randomUUID(), revision: service.detail(book.id).revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  const badReqs = mock.requests.slice(beforeBad);
+  assert.ok(badReqs.some(r => r.system?.includes("只核对原作事件") && r.modelName === model.modelName));
+  assert.ok(badReqs.some(r => r.system?.includes("只校对待发稿") && r.modelName === model.modelName));
+});
+
+test("Codex R2/R3 回归：B8-1 嵌套先前所得转述不向独立导演泄露，M12-2 直接命中秘密事件缺失/越界下标与独立 fact-check 失败均回退执笔", async t => {
+  let mode: "normal" | "empty-direct-event" | "invalid-via-event" | "bad-fact-only" = "normal";
+  let learnedCopper = false;
+  let writeTurns = 0;
+  const { submit, service, model, mock } = await prepare(t, req => {
+    if (req.system?.includes("只整理在后台保密")) {
+      return JSON.stringify({
+        events: [
+          {
+            id: "e_copper", chapter: 2, kind: "secret", minute: 5, condition: "在滨海站查问铜牌", place: "滨海站",
+            outcome: "铜牌线索暴露", guard: ["铜牌"], cues: ["铜牌"],
+            clues: [{ kind: "trace", source: "滨海站", text: "铜牌收据线索", cues: ["铜牌"] }],
+          },
+          {
+            id: "e_harbor", chapter: 2, kind: "event", minute: 120, condition: "在北岸等潮水", place: "北岸",
+            outcome: "第二天停运", guard: ["停航密令"],
+            clues: [{ kind: "trace", source: "北岸", text: "空站台上没有车。" }],
+          },
+          {
+            id: "e_badge", chapter: 2, kind: "secret", minute: 999, condition: "寻找银质徽章", place: "滨海站",
+            outcome: "银质徽章现身", guard: ["暗格密码"], cues: ["银质徽章"],
+            clues: [{ kind: "trace", source: "滨海站", text: "银质徽章藏在石缝里。", cues: ["银质徽章"] }],
+          },
+        ],
+      });
+    }
+    if (req.modelName === "offline-director" && mode === "empty-direct-event" && req.system?.includes("只核对原作事件")) {
+      return JSON.stringify({ decisions: [] });
+    }
+    if (req.modelName === "offline-director" && mode === "invalid-via-event" && req.system?.includes("只核对原作事件")) {
+      const payload = JSON.parse(req.messages[0]!.content) as { 本批必须逐项回答的id?: string[] };
+      const ids = payload.本批必须逐项回答的id ?? [];
+      return JSON.stringify({ decisions: ids.map(id => ({ id, decision: "learn", via: 99 })) });
+    }
+    if (req.modelName === "offline-director" && mode === "bad-fact-only" && req.system?.includes("只校对待发稿")) {
+      return "{}";
+    }
+    if (req.system?.includes("只核对原作事件")) {
+      const payload = JSON.parse(req.messages[0]!.content) as {
+        本批必须逐项回答的id?: string[];
+        候选?: Array<{ id: string; outcome?: string }>;
+      };
+      const ids = payload.本批必须逐项回答的id ?? [];
+      return JSON.stringify({
+        decisions: ids.map(id => {
+          const ev = payload.候选?.find(e => e.id === id);
+          if (!learnedCopper && ev?.outcome === "铜牌线索暴露") {
+            learnedCopper = true;
+            return { id, decision: "learn", via: 0, present: [] };
+          }
+          return { id, decision: "wait", via: null };
+        }),
+      });
+    }
+    if (req.system?.includes("只负责本次小说控拍")) return "保持现场紧张。";
+    if (req.system?.includes("只校对待发稿")) return '{"issues":[]}';
+    if (projectAnswer(req) !== undefined) return undefined;
+    writeTurns += 1;
+    if (writeTurns === 1) {
+      return '【旁白】我低头看清了铜牌收据线索，秦青站在一旁。\n@@\n{"beat":"查看铜牌收据。","present":["秦青"],"minutes":5}';
+    }
+    return '【旁白】秦青点点头，目光落在窗外。\n@@\n{"beat":"继续观察。","present":["秦青"],"minutes":5}';
+  });
+  const result = (await submit("/extract", { ...options, model, requestId: randomUUID(), calls: 3 })).result as Extraction;
+  const directorModel = { resourceId: model.resourceId, modelName: "offline-director" };
+  const draft = {
+    ...demoProject({ writer: model, director: directorModel, checkNovelFacts: true, fallback: true }),
+    novel: result.story!.ref,
+    plan: result.story!.plan,
+  };
+  const book = service.publish(service.project(0, draft).revision);
+
+  // 第 1 卷先获得 e_copper 线索，再向秦青转述含“红箱子”的秘密
+  await service.turn(book.id, {
+    kind: "speak", text: "我在滨海站查看铜牌收据。", advanceMinutes: 5,
+    requestId: randomUUID(), revision: book.revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  assert.equal(learnedCopper, true, "第 1 卷应先获得铜牌线索以产生后续转述记录");
+  await service.turn(book.id, {
+    kind: "speak", text: "我对秦青说：“铜牌的收据我锁在红箱子里了。”", advanceMinutes: 5,
+    requestId: randomUUID(), revision: service.detail(book.id).revision,
+  }, () => {}, AbortSignal.timeout(5000));
+
+  // 翻入第 2 卷后普通输入（同时推进 120 分钟触发 e_harbor 事件裁决与事实校对）
+  service.applyEdit(book.id, service.detail(book.id).revision, {
+    kind: "volume", title: "第二卷", chronicle: "第一卷在滨海站。", outline: "继续。",
+  });
+  const beforeVol2 = mock.requests.length;
+  await service.turn(book.id, {
+    kind: "speak", text: "我看着窗外。", advanceMinutes: 120,
+    requestId: randomUUID(), revision: service.detail(book.id).revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  const vol2Reqs = mock.requests.slice(beforeVol2);
+  const directorVol2Reqs = vol2Reqs.filter(r => r.modelName === "offline-director");
+  assert.doesNotMatch(JSON.stringify(directorVol2Reqs), /红箱子/, "B8-1：第 1 卷嵌套转述原话绝不得通过 event 或 fact-check 外发给独立导演");
+  assert.ok(vol2Reqs.some(r => r.system?.includes("只校对待发稿") && r.modelName === model.modelName), "含先前转述原话时事实校对须走执笔模型");
+
+  // M12-2a：直接命中秘密事件 e_badge（minute=999 未到期），导演返回空 decisions 时必须重试并回退执笔
+  mode = "empty-direct-event";
+  const beforeDirect = mock.requests.length;
+  await service.turn(book.id, {
+    kind: "speak", text: "我在滨海站寻找银质徽章。", advanceMinutes: 1,
+    requestId: randomUUID(), revision: service.detail(book.id).revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  const directReqs = mock.requests.slice(beforeDirect);
+  assert.ok(directReqs.some(r => r.system?.includes("只核对原作事件") && r.modelName === "offline-director"));
+  assert.ok(directReqs.some(r => r.system?.includes("只核对原作事件") && r.modelName === model.modelName), "直接命中秘密事件被导演遗漏时必须回退执笔");
+
+  // M12-2c：合法事件 ID 搭配越界证据下标 via=99 时也必须补问并回退执笔（Codex R3）
+  mode = "invalid-via-event";
+  const beforeInvalidVia = mock.requests.length;
+  await service.turn(book.id, {
+    kind: "speak", text: "我在滨海站继续翻找银质徽章。", advanceMinutes: 1,
+    requestId: randomUUID(), revision: service.detail(book.id).revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  const invalidViaReqs = mock.requests.slice(beforeInvalidVia);
+  assert.ok(invalidViaReqs.some(r => r.system?.includes("只核对原作事件") && r.modelName === "offline-director"));
+  assert.ok(invalidViaReqs.some(r => r.system?.includes("只核对原作事件") && r.modelName === model.modelName), "越界证据下标 via=99 不得静默放行，须回退执笔");
+
+  // M12-2b：独立验证 event 在导演成功时，仅 fact-check 返回非法结构仍单独回退执笔（使用不带历史转述的新书）
+  mode = "bad-fact-only";
+  const result2 = (await submit("/extract", { ...options, model, requestId: randomUUID(), calls: 3 })).result as Extraction;
+  const book2 = service.publish(service.project(service.list().project.revision, {
+    ...demoProject({ writer: model, director: directorModel, checkNovelFacts: true, fallback: true }),
+    novel: result2.story!.ref,
+    plan: result2.story!.plan,
+  }).revision);
+  const beforeFactOnly = mock.requests.length;
+  await service.turn(book2.id, {
+    kind: "speak", text: "我在滨海站再看看银质徽章。", advanceMinutes: 1,
+    requestId: randomUUID(), revision: book2.revision,
+  }, () => {}, AbortSignal.timeout(5000));
+  const factOnlyReqs = mock.requests.slice(beforeFactOnly);
+  const eventModels = factOnlyReqs.filter(r => r.system?.includes("只核对原作事件")).map(r => r.modelName);
+  assert.ok(eventModels.length > 0 && eventModels.every(m => m === "offline-director"), "event 应在独立导演上正常完成");
+  assert.ok(factOnlyReqs.some(r => r.system?.includes("只校对待发稿") && r.modelName === "offline-director"));
+  assert.ok(factOnlyReqs.some(r => r.system?.includes("只校对待发稿") && r.modelName === model.modelName), "独立 fact-check 非法 JSON 必须单独回退执笔");
+});

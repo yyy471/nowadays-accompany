@@ -1,6 +1,7 @@
-import { pastChoices, trackStamp, trackTurn } from "./story-tracks.js";
+import { pastChoices, relativeTimeCue, seeksPastInput, trackStamp, trackTurn } from "./story-tracks.js";
 import { AppError } from "./errors.js";
-import type { ModelSystemBlock } from "./model.js";
+import type { ModelMessage, ModelSystemBlock } from "./model.js";
+import { excerptWithStance } from "./story-progress.js";
 import { writingGuide } from "./writing-style.js";
 import { statedSceneTime } from "./player-input.js";
 import {
@@ -86,31 +87,269 @@ function within<T>(items: T[], limit: number): T[] {
   return result;
 }
 
+const zhWordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
+
+/** 在长段落内围绕命中关键词提取包含完整句与否定条件的上下文窗口，确保匹配规则不被句首截断吞掉（Codex M8-4）。 */
+function matchCenteredSlice(unit: string, terms: readonly string[], cap: number): string {
+  if (unit.length <= cap) return unit;
+  const normUnit = unit.normalize("NFKC").toLowerCase();
+  let hitPos = -1;
+  let hitLen = 0;
+  for (const term of terms) {
+    if (term.length < 2) continue;
+    const pos = normUnit.indexOf(term);
+    if (pos >= 0) {
+      hitPos = pos;
+      hitLen = term.length;
+      break;
+    }
+  }
+  if (hitPos < 0) {
+    return unit.slice(0, Math.max(16, cap - 1)).replace(/[\uD800-\uDBFF]$/u, "") + "…";
+  }
+  // 尽量对齐完整句界，保住命中句及其紧邻的否定/例外条件。
+  let sentStart = hitPos;
+  while (sentStart > 0 && !/[。！？!?\n]/u.test(unit[sentStart - 1]!)) sentStart -= 1;
+  let sentEnd = Math.min(unit.length, hitPos + hitLen);
+  while (sentEnd < unit.length && !/[。！？!?\n]/u.test(unit[sentEnd]!)) sentEnd += 1;
+  if (sentEnd < unit.length) sentEnd += 1;
+
+  let start = sentStart;
+  let end = sentEnd;
+  if (end - start > cap) {
+    const before = Math.floor((cap - hitLen) * 0.35);
+    start = Math.max(0, hitPos - before);
+    end = Math.min(unit.length, start + cap);
+    start = Math.max(0, end - cap);
+  } else {
+    const extra = cap - (end - start);
+    const padLeft = Math.floor(extra * 0.4);
+    start = Math.max(0, start - padLeft);
+    end = Math.min(unit.length, start + cap);
+    start = Math.max(0, end - cap);
+  }
+  // 避开代理对撕裂。
+  if (start > 0 && /[\uDC00-\uDFFF]/u.test(unit[start]!)) start += 1;
+  if (end < unit.length && /[\uD800-\uDBFF]/u.test(unit[end - 1]!)) end -= 1;
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < unit.length ? "…" : "";
+  const innerCap = Math.max(16, cap - prefix.length - suffix.length);
+  if (end - start > innerCap) {
+    if (hitPos + hitLen >= end - 8) {
+      start = Math.max(0, end - innerCap);
+      if (start > 0 && /[\uDC00-\uDFFF]/u.test(unit[start]!)) start += 1;
+    } else {
+      end = Math.min(unit.length, start + innerCap);
+      if (end < unit.length && /[\uD800-\uDBFF]/u.test(unit[end - 1]!)) end -= 1;
+    }
+  }
+  const slice = unit.slice(start, end).replace(/[\uD800-\uDBFF]$/u, "");
+  return prefix + slice + suffix;
+}
+
+/** 按实际 JSON 序列化字节收缩文本长度，优先围绕命中词窗口收缩，防止反斜杠/引号转义时把末尾命中规则裁掉（Codex M8-4）。 */
+function shrinkTextToJsonBudget(
+  meta: Omit<Article, "text">,
+  text: string,
+  tailNote: string,
+  maxJsonBytes: number,
+  prioritizedTerms: readonly string[] = [],
+): string | null {
+  const full = text + tailNote;
+  if (JSON.stringify({ ...meta, text: full }).length <= maxJsonBytes) return full;
+  let lo = 16;
+  let hi = text.length;
+  let best = "";
+  const normText = text.normalize("NFKC").toLowerCase();
+  const hasMatch = prioritizedTerms.some(t => t.length >= 2 && normText.includes(t));
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const body = hasMatch
+      ? matchCenteredSlice(text, prioritizedTerms, mid)
+      : text.slice(0, mid).replace(/[\uD800-\uDBFF]$/u, "");
+    const candidate = body + tailNote;
+    if (JSON.stringify({ ...meta, text: candidate }).length <= maxJsonBytes) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best || null;
+}
+
+/** 对超出剩余预算的命中长条目按当前情境做结构化分段摘录，绝不让已命中长世界书静默隐身。 */
+function excerptArticle(item: Article, query: string, action: string, maxJsonBytes: number): Article | null {
+  if (JSON.stringify(item).length <= maxJsonBytes) return item;
+  const { text: _original, ...meta } = item;
+  const overhead = JSON.stringify({ ...meta, text: "" }).length + 4;
+  const approxTextBudget = Math.floor((maxJsonBytes - overhead) * 0.9);
+  if (approxTextBudget < 24) return null;
+
+  const rawUnits = item.text.split(/\n+/u).map(s => s.trim()).filter(Boolean);
+  const units = rawUnits.length > 1
+    ? rawUnits
+    : item.text.split(/(?<=[。！？!?])/u).map(s => s.trim()).filter(Boolean);
+  if (!units.length) return null;
+
+  const actionTerms = profileContentWords(action).filter(t => t.length >= 2);
+  const keywordTerms = (item.keywords ?? []).filter(k => k.length >= 2).map(k => k.normalize("NFKC").toLowerCase());
+  const queryTerms = profileContentWords(query).filter(t => t.length >= 2);
+  const prioritizedTerms = [...new Set([...actionTerms, ...keywordTerms, ...queryTerms])];
+  const actionTermSet = new Set(actionTerms);
+  const allTermSet = new Set(prioritizedTerms);
+
+  const gapMarker = "\n…（其余细则略）…\n";
+  const tailNote = maxJsonBytes < 360 ? "\n…（节选）" : "\n…（条文较长，已按当前情境摘录核心与相关段落）";
+  const usableBudget = Math.max(40, approxTextBudget - tailNote.length - 8);
+
+  // 单段超长且命中词在段中/段尾时，保留简短开头总纲 + 围绕命中位置的上下文窗口（Codex M8-4）。
+  if (units.length === 1) {
+    const single = units[0]!;
+    const hasHit = prioritizedTerms.some(t => single.normalize("NFKC").toLowerCase().includes(t));
+    let combined: string;
+    if (hasHit && single.length > usableBudget) {
+      const headBudget = Math.min(80, Math.floor(usableBudget * 0.25));
+      const matchBudget = Math.max(48, usableBudget - headBudget - 4);
+      const matchPart = matchCenteredSlice(single, prioritizedTerms, matchBudget);
+      const headPart = single.slice(0, headBudget).replace(/[\uD800-\uDBFF]$/u, "");
+      combined = matchPart.startsWith(headPart.slice(0, 16)) ? matchPart : `${headPart}…\n${matchPart}`;
+    } else {
+      combined = single.slice(0, usableBudget).replace(/[\uD800-\uDBFF]$/u, "");
+    }
+    const shrunk = shrinkTextToJsonBudget(meta, combined, tailNote, maxJsonBytes, prioritizedTerms);
+    return shrunk ? { ...item, text: shrunk } : null;
+  }
+
+  const selected = new Map<number, string>();
+  const render = () => {
+    const indices = [...selected.keys()].sort((a, b) => a - b);
+    let out = "";
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i]!;
+      const part = selected.get(idx)!;
+      if (i > 0) out += idx > indices[i - 1]! + 1 ? gapMarker : "\n";
+      out += part;
+    }
+    return out + tailNote;
+  };
+
+  // 先保住首段核心定义（最多占可用预算 28%），若首段本身很长且含命中词则围绕命中展开。
+  const headCap = Math.max(48, Math.min(usableBudget, Math.floor(usableBudget * 0.28)));
+  selected.set(0, matchCenteredSlice(units[0]!, prioritizedTerms, headCap));
+
+  const ranked = units.slice(1).map((unit, idx) => {
+    const norm = unit.normalize("NFKC").toLowerCase();
+    let score = 0;
+    for (const term of actionTermSet) if (norm.includes(term)) score += 6;
+    for (const term of allTermSet) if (norm.includes(term)) score += 2;
+    return { index: idx + 1, unit, score };
+  }).sort((a, b) => b.score - a.score || a.index - b.index);
+
+  for (const row of ranked) {
+    const unitCap = Math.max(80, Math.floor(usableBudget * (row.score > 0 ? 0.55 : 0.35)));
+    const candidate = matchCenteredSlice(row.unit, prioritizedTerms, unitCap);
+    selected.set(row.index, candidate);
+    if (JSON.stringify({ ...meta, text: render() }).length > maxJsonBytes) {
+      selected.delete(row.index);
+    }
+  }
+
+  let finalText = render();
+  while (JSON.stringify({ ...meta, text: finalText }).length > maxJsonBytes && selected.size > 1) {
+    // 优先保留首段与最高分命中段，从低分未命中段开始裁除。
+    const lowest = [...selected.keys()].filter(k => k !== 0).at(-1);
+    if (lowest === undefined) break;
+    selected.delete(lowest);
+    finalText = render();
+  }
+  // Codex M8-4：若高转义多段文本导致最高分命中段被整体丢弃而仅剩首段，改以最高分命中段为中心按 JSON 预算二分收缩，绝不丢失命中规则。
+  const topMatch = ranked.find(r => r.score > 0);
+  if (topMatch && !selected.has(topMatch.index)) {
+    const shrunkMatch = shrinkTextToJsonBudget(meta, topMatch.unit, tailNote, maxJsonBytes, prioritizedTerms);
+    if (shrunkMatch) return { ...item, text: shrunkMatch };
+  }
+  if (JSON.stringify({ ...meta, text: finalText }).length > maxJsonBytes) {
+    const fallbackBody = topMatch
+      ? matchCenteredSlice(topMatch.unit, prioritizedTerms, usableBudget)
+      : matchCenteredSlice(units[0]!, prioritizedTerms, usableBudget);
+    const shrunk = shrinkTextToJsonBudget(meta, fallbackBody, tailNote, maxJsonBytes, prioritizedTerms);
+    return shrunk ? { ...item, text: shrunk } : null;
+  }
+  return { ...item, text: finalText };
+}
+
 export function activeLore(lore: Article[], query: string, budget = 6500, action = ""): Article[] {
-  const fixed = lore.filter(a => a.locked);
+  // 按实际发往模型的投影结构（剥离仅作内部溯源的 citation，含 null）计量预算，避免未发送元数据挤占紧凑预算下的直接命中（Codex M8-4）。
+  const stripCitation = (a: Article): Article => {
+    if (!("citation" in a)) return a;
+    const { citation: _omit, ...rest } = a;
+    return rest;
+  };
+  const fixed = lore.filter(a => a.locked).map(stripCitation);
   const score = (a: Article, source: string) => (source.includes(a.title) ? 10 : 0)
     + Math.min(6, a.keywords?.filter(k => k.length > 1 && source.includes(k)).length ?? 0);
-  const ranked = lore.filter(a => !a.locked).map(a => ({ a, weight: score(a, action) * 20 + score(a, query) }))
+  const ranked = lore.filter(a => !a.locked).map(a => ({ a: stripCitation(a), weight: score(a, action) * 20 + score(a, query) }))
     .sort((a, b) => b.weight - a.weight);
   const rest = ranked.map(r => r.a);
   const hits = ranked.filter(r => r.weight).map(r => r.a);
-  const direct = within(hits, Math.ceil(budget * 0.6));
+  if (!hits.length) return fixed;
+
+  // 先基于高相关命中源（含长条目）扩展最多两跳关联条目；紧凑预算下多条直接命中优先于二跳关联条目，防止关联池饿死直接命中（Codex M8-4）。
+  const hitSet = new Set(hits);
   const neighbors = new Set<Article>();
-  let layer = direct;
+  let layer = hits.slice(0, 6);
   for (let i = 0; i < 2 && layer.length; i++) {
     const next: Article[] = [];
     for (const source of layer) {
-      for (const linked of rest.filter(a => !direct.includes(a) && !neighbors.has(a) && source.text.includes(a.title)).slice(0, 2)) {
+      for (const linked of rest.filter(a => !hitSet.has(a) && !neighbors.has(a) && source.text.includes(a.title)).slice(0, 2)) {
         neighbors.add(linked);
         next.push(linked);
       }
     }
     layer = next;
   }
-  const related = within([...neighbors], Math.floor(budget * 0.4));
-  const selected = [...direct, ...related];
+  const prioritizeDirectFirst = hits.length >= 2 && budget < 1200;
+  const preRelated = prioritizeDirectFirst ? [] : within([...neighbors], Math.floor(budget * 0.4));
+  const preRelatedSize = preRelated.length ? JSON.stringify(preRelated).length : 0;
+  let directPool = prioritizeDirectFirst
+    ? budget - 2
+    : Math.max(Math.ceil(budget * 0.6), budget - preRelatedSize) - 2;
+  const hitSizes = hits.map(item => JSON.stringify(item).length);
+  const totalHitsSize = hitSizes.reduce((sum, n) => sum + n + 1, 0);
+  const directSelected: Article[] = [];
+  for (let i = 0; i < hits.length; i++) {
+    const item = hits[i]!;
+    const sep = Number(directSelected.length > 0);
+    const fullSize = hitSizes[i]! + sep;
+    const remainingHits = hits.length - i;
+    // 多条直接命中且总长超预算时按剩余条数均分保底槽位（支持 800 预算下 3 条以上直接命中同时保留，Codex M8-4）。
+    const minSlot = directPool >= 1200 ? 320 : 140;
+    const maxShareableHits = Math.max(1, Math.min(remainingHits, Math.floor((directPool + 1) / minSlot)));
+    const needsFairCap = maxShareableHits > 1 && totalHitsSize > directPool;
+    const fairCap = needsFairCap
+      ? Math.max(minSlot, Math.floor((directPool - (maxShareableHits - 1)) / maxShareableHits))
+      : directPool - sep;
+    if (fullSize <= directPool && (!needsFairCap || fullSize <= fairCap)) {
+      directSelected.push(item);
+      directPool -= fullSize;
+      continue;
+    }
+    if (directPool < 120) continue;
+    const slotLimit = Math.min(directPool - sep, fairCap);
+    const excerpted = excerptArticle(item, query, action, slotLimit);
+    if (!excerpted) continue;
+    const excerptSize = JSON.stringify(excerpted).length + sep;
+    if (excerptSize <= directPool) {
+      directSelected.push(excerpted);
+      directPool -= excerptSize;
+    }
+  }
+  const related = prioritizeDirectFirst
+    ? within([...neighbors], Math.min(Math.floor(budget * 0.4), Math.max(0, directPool)))
+    : preRelated;
   // 预算是上限。没命中的正文不会因为有空位就反复入场，基础规则另列在索引中。
-  return [...fixed, ...selected, ...within(hits.filter(a => !selected.includes(a)), budget - JSON.stringify(selected).length)];
+  return [...fixed, ...directSelected, ...related];
 }
 
 // 只认保存在当前版本中的整句。截断过的接管不能从 action 元数据恢复。
@@ -136,7 +375,7 @@ interface RecordBudgets {
 
 const DEFAULT_RECORD_BUDGETS: RecordBudgets = {
   recentTextLimit,
-  loreBudget: 6500,
+  loreBudget: 8500,
   elsewhereBudget: 2400,
   rulesBudget: 3000,
   rememberedBudget: 1500,
@@ -193,7 +432,7 @@ function tailWithinFrames(lines: readonly string[], limit: number): string {
 
 function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: string, chapterHeaders: TurnHeader[],
   writerInputs?: readonly StoryTrack[], readTurn?: (id: string) => StoryTurn | null, lookup = action,
-  limits: RecordBudgets = DEFAULT_RECORD_BUDGETS) {
+  limits: RecordBudgets = DEFAULT_RECORD_BUDGETS, earlierHeaders: readonly TurnHeader[] = []) {
   const { head, continuity } = manuscript;
   const { lore, people, ...permanent } = head.world;
   const raw = recent.slice(-3).flatMap(turn => turn.frames.map(line => line.text)).join("\n");
@@ -203,10 +442,11 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     : people.filter(p => hasCharacterProtection(p) || p.present || query.includes(p.name));
   const elsewhere = people.filter(p => !cast.includes(p));
   const articles = activeLore(lore, query + "\n" + cast.map(p => p.name).join("、"), limits.loreBudget, action);
+  const activeTitles = new Set(articles.map(a => a.title));
   // 未命中的档案只取第一句，给新场景留出查找依据，避免同一规则被重新发明。
   const intro = (s: string) => s.match(/^[^。！？\n]{1,100}[。！？\n]/u)?.[0] ?? (s.length <= 100 ? s : "");
   const rules = limits.rulesBudget > 0
-    ? lore.filter(a => !articles.includes(a)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"])
+    ? lore.filter(a => !activeTitles.has(a.title)).map(a => [a.title, intro(a.text) || a.text.slice(0, 80) + "…"])
     : [];
   // 原话与当时的回应一起读。按段号核对，避免把同一句话在不同日期的两次出现当成一次。
   const tracks = new Map((writerInputs ? continuity.tracks : undefined)?.map(t => [t.seq, t]));
@@ -240,13 +480,34 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     }
   }
   const recentText = keptTurns.join("\n\n");
+  const opening = currentVolume(head);
   // 取过的段落未必装得进原文区。截掉的部分要能查到同一段的回应，不能只剩玩家的提议。
-  const past = writerInputs ? pastChoices(continuity, lookup, permanent.focus, covered, writerInputs) : undefined;
+  const allowCrossVolume = earlierHeaders.length > 0 || seeksPastInput(lookup);
+  const currentVolSeqs = [
+    ...recent.filter(t => t.volume === opening.number).map(t => t.sequence),
+    ...chapterHeaders.filter(h => h.volume === opening.number).map(h => h.sequence),
+  ];
+  const currentVolumeMinSeq = opening.number > 1
+    ? (currentVolSeqs.length ? Math.min(...currentVolSeqs) : Infinity)
+    : undefined;
+  const past = writerInputs
+    ? pastChoices(continuity, lookup, permanent.focus, covered, writerInputs, {
+        currentVolume: opening.number,
+        allowCrossVolume,
+        ...(currentVolumeMinSeq !== undefined ? { currentVolumeMinSeq } : {}),
+      })
+    : undefined;
   const matches = new Set(past?.selected.map(t => t.seq));
   const recentById = new Map(recent.map(t => [t.id, t]));
   const notes = chapterHeaders.filter(h => !covered.has(h.sequence)).map(h => recentById.get(h.id) ?? h);
-  const echoes = notes.filter(h => matches.has(h.sequence) || h.people.some(name => query.includes(name)) ||
-    (!!h.place && h.place === permanent.place));
+  const crossVolumeMatches = matches.size && earlierHeaders.length
+    ? earlierHeaders.filter(h => matches.has(h.sequence) && !covered.has(h.sequence) && !notes.some(n => n.sequence === h.sequence))
+    : [];
+  const echoes = [
+    ...crossVolumeMatches,
+    ...notes.filter(h => matches.has(h.sequence) || h.people.some(name => query.includes(name)) ||
+      (!!h.place && h.place === permanent.place)),
+  ];
   // 先给配对结果留预算，最终仍按发生顺序排列。只摘完整答复，过长时用已存的该段场记。
   const best = readTurn && past?.selected[0];
   const priority = (seq: number) => seq === best?.seq ? 2 : Number(matches.has(seq));
@@ -260,7 +521,6 @@ function publicRecord(manuscript: Manuscript, recent: StoryTurn[], action: strin
     return [t.sequence, reply && reply.length <= (exact ? 900 : 300) ? reply : t.summary] as const;
   }), limits.rememberedBudget).sort(([a], [b]) => a - b) : [];
   const mentioned = new Set(remembered.map(([seq]) => seq));
-  const opening = currentVolume(head);
   // 大段输入沿用最近原文的预算，不截取片段反复强调，避免丢掉前提或否定词。
   const last = action ? undefined : retainedInput(recent.slice().reverse().find(t => !!t.action));
   const allChronicles = head.volumes.filter(v => v.chronicle).map(v => [v.number, v.title, v.chronicle]);
@@ -311,11 +571,12 @@ const ADAPTIVE_TIERS: readonly Partial<RecordBudgets & { compactStyle?: boolean;
   { compactStyle: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 3000, chronicleSummaryBudget: 1400 },
   { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 1200, chronicleSummaryBudget: 700 },
   { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 600, chronicleSummaryBudget: 350 },
+  { compactStyle: true, dropOutline: true, elsewhereBudget: 0, rulesBudget: 0, earlierEventsBudget: 0, chronicleLimit: 0, rememberedBudget: 0, loreBudget: 0, onlyPresentOrLockedCast: true, recentTextLimit: 320, chronicleSummaryBudget: 240 },
 ];
 
 export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers: TurnHeader[], playerInput: string,
   direction: string, scene?: object, earlier: readonly StoryTrack[] = [], readTurn?: (id: string) => StoryTurn | null,
-  budget?: StoryBudget) {
+  budget?: StoryBudget, earlierHeaders: readonly TurnHeader[] = []) {
   const action = outwardQuestion(playerInput);
   const { continuity: c, head: { options } } = manuscript;
   const threshold = { linger: 1, balanced: 2, brisk: 4 }[options.pace];
@@ -364,7 +625,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     : [manuscript.head.world.focus, ...(recent.at(-1)?.frames.slice(-5).map(f => f.text) ?? [])].filter(Boolean).join("\n");
   const buildPayload = (tier: Partial<RecordBudgets & { compactStyle?: boolean; dropOutline?: boolean }>) => {
     const limits: RecordBudgets = { ...DEFAULT_RECORD_BUDGETS, ...tier };
-    const record = publicRecord(manuscript, recent, action, headers, earlier, readTurn, lookup, limits);
+    const record = publicRecord(manuscript, recent, action, headers, earlier, readTurn, lookup, limits, earlierHeaders);
     const payload: Record<string, unknown> = {
       ...record,
       ...(tier.dropOutline ? { 可变规划: undefined } : {}),
@@ -390,17 +651,58 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
     };
     return payload;
   };
+  const buildMessages = (payload: Record<string, unknown>): ModelMessage[] => {
+    const allLore = Array.isArray(payload.世界书) ? (payload.世界书 as Array<{ locked?: boolean }>) : [];
+    const lockedLore = allLore.filter(a => a.locked);
+    const dynamicLore = allLore.filter(a => !a.locked);
+    const stableBlock: Record<string, unknown> = {
+      书名与主角: payload.书名与主角,
+      卷次: payload.卷次,
+      卷名: payload.卷名,
+      ...(Array.isArray(payload.历卷编年史) && payload.历卷编年史.length ? { 历卷编年史: payload.历卷编年史 } : {}),
+      ...(lockedLore.length ? { 固定世界书: lockedLore } : {}),
+      ...(payload.创作约定 ? { 创作约定: payload.创作约定 } : {}),
+      ...(payload.推进提醒 ? { 推进提醒: payload.推进提醒 } : {}),
+    };
+    const {
+      书名与主角: _page,
+      卷次: _volNo,
+      卷名: _volTitle,
+      历卷编年史: _chronicles,
+      创作约定: _style,
+      推进提醒: _styleHint,
+      最近原文: recentProse,
+      世界书: _lore,
+      ...rest
+    } = payload;
+    const dynamicBlock: Record<string, unknown> = {
+      ...rest,
+      ...(dynamicLore.length ? { 世界书: dynamicLore } : {}),
+    };
+    const proseSection = typeof recentProse === "string" && recentProse.trim()
+      ? `\n\n【最近原文】\n${recentProse}`
+      : "";
+    return [
+      { role: "user", content: JSON.stringify(stableBlock) },
+      { role: "user", content: JSON.stringify(dynamicBlock) + proseSection, source: { currentUserRequest: true } },
+    ];
+  };
   const tiers = budget ? ADAPTIVE_TIERS : [ADAPTIVE_TIERS[0]!];
   let chosenPayload = buildPayload(tiers[0]!);
   let chosenUser = JSON.stringify(chosenPayload);
+  let chosenMessages = buildMessages(chosenPayload);
   for (let i = 0; i < tiers.length; i++) {
     if (i > 0) {
       chosenPayload = buildPayload(tiers[i]!);
       chosenUser = JSON.stringify(chosenPayload);
+      chosenMessages = buildMessages(chosenPayload);
     }
-    if (fitsStoryBudget(system, chosenUser, budget)) break;
+    const wireText = chosenMessages.length > 1
+      ? chosenMessages.map(m => m.content).join("\n")
+      : chosenUser;
+    if (fitsStoryBudget(system, wireText, budget) && fitsStoryBudget(system, chosenUser, budget)) break;
   }
-  return { system, systemBlocks, user: chosenUser, payload: chosenPayload };
+  return { system, systemBlocks, user: chosenUser, payload: chosenPayload, messages: chosenMessages };
 }
 
 /** 长卷编年史按前、中、后分层覆盖，适配实际剩余预算并裁剪超长单条，避免小预算下漏掉卷中/卷尾或超限。 */
@@ -516,8 +818,7 @@ const selfPredicationVerb = /(?:是个?|就是|当过|做过|干过|担任过|�
 
 function profileContentWords(text: string): string[] {
   const words: string[] = [];
-  const seg = new Intl.Segmenter("zh", { granularity: "word" });
-  for (const part of seg.segment(text.normalize("NFKC").toLowerCase())) {
+  for (const part of zhWordSegmenter.segment(text.normalize("NFKC").toLowerCase())) {
     if (!part.isWordLike) continue;
     const token = part.segment.trim();
     if (!token || profileLinkerToken.test(token)) continue;
@@ -811,8 +1112,9 @@ const reportedSpeechBefore = /(?:^|[，,；;。！？!?\n\s])(?!我(?:说|道|�
 const otherPersonSaid = /(?:^|[，,；;。！？!?\n\s])(?:[他她旁人别人]|(?!我)[\p{Script=Han}]{2,4})说[，,：:]?/u;
 const immediateAim = /现在|立刻|马上|立即|立刻出发|马上去|现在去/u;
 const deferredClause = /以后|改天|明天|稍后|回头|等[^。！？!?\n；;]{1,24}(?:再|才|以后|之后|后)|待[^。！？!?\n；;]{1,18}(?:再|才)/u;
+const directionNonIntentional = /(?:没想好|还没想好|没决定好|拿不定主意|不确定|还没定|不知道要不要|再想想|再考虑|(?:在|正|正在)考虑|想一想|想想看|琢磨着?要不要|还在犹豫|先看看情况|(?:只|就)是(?:问问|随便说说|开个玩笑|顺口一提|好奇))/u;
 
-// 场记可能只摘出征询、假设、延后条件、他人转述或前后置否定中的片段。必须按引文所在完整句核对方向授权，防止误劫持长期方向。
+// 场记可能只摘出征询、假设、延后条件、他人转述、犹豫无意向或前后置否定中的片段。必须按引文所在完整句核对方向授权，防止误劫持长期方向。
 function statedDirection(action: string, quote: string, aim = "") {
   if (/[?？]/u.test(quote)) return false;
   for (let i = action.indexOf(quote); i !== -1; i = action.indexOf(quote, i + quote.length)) {
@@ -825,6 +1127,7 @@ function statedDirection(action: string, quote: string, aim = "") {
     const fullSentence = sentenceBefore + sentenceRest;
     const speechContext = sentenceBefore + quote;
     if (directionConditional.test(speechContext)) continue;
+    if (directionNonIntentional.test(fullSentence)) continue;
     if (immediateAim.test(aim) && deferredClause.test(fullSentence)) continue;
     // 任意他人（含具体人名或代词）转述/引号中的语句不能升级为玩家本人的长期选择，即使整句作为 intentQuote 也不放行；玩家本人“我说：…”不受误杀。
     if (reportedSpeechBefore.test(speechContext)) continue;
@@ -838,7 +1141,455 @@ function statedDirection(action: string, quote: string, aim = "") {
   return false;
 }
 
-export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame[], action: string, sequence: number, elapsed?: number): Manuscript {
+// 必须带明确了结/变更动词，排除非了结状态变化、条件假设、问句、否定、未来承诺/计划（Codex M8-1）。
+const continuityResolutionCue = /(?:如约|兑现|完成了?|了结|结束|解开|揭露|揭晓|真相大白|取消|作废|放弃|改为|改成|换成|不再|归还|还清|结清|解决|散队|解散|失效|错过|打破|澄清|化解|已(?:经)?(?:完成|兑现|归还|还清|结清|交还|交接|揭露|揭晓|取消|作废|解决|问过|见过|办妥|付清|收回|拿到|送达|谈妥|了结|结束))/u;
+const continuityConditionalCue = /(?:如果|假如|要是|万一|除非|等[^。！？!?\n]{1,16}(?:再|才|就|后)|若)/u;
+const continuityQuestionCue = /[？?]|(?:吗|呢)[。！!]?$|能否|能不能|可不可以|是否/u;
+const continuityNegatedOrFutureCue = /(?:没|没有|未|未曾|不曾|尚未|还没|还未|并未|并没|并非|并不是|绝非|不是|远未|远没|谈不上|算不上|绝不|不会|不想|不愿|不打算|不能|无法|暂不|先不|别|勿|差一?点(?:儿)?|险些|几乎|快要|将要|正要|刚要|刚想).{0,10}(?:还|交|归|结|清|完成|解决|兑现|结束|取消|放弃|作废|揭|破|查|找到|拿|拿到|送|签|修|付|买|办|处理)|(?:以为|误以为|原以为|还以为|本以为|错以为)|(?:还|还清|归还|付清)了?(?:一部分|部分|一半|少部分|一点|一些|半数)|(?:其实|实际上|事实上|结果|然而|但是|但|不过|可惜|却)[^。！？!?\n]{0,12}(?:还差|还欠|仍欠|尚欠|没还|未还|没清|未清|不够|不足|差)|(?:还差|还欠|仍欠|尚欠|尚余|余欠)\s*[\d一二三四五六七八九十两百千万]|(?:明天|明日|后天|下周|下星期|下月|下个月|明年|来年|后年|月底|年底|改天|改日|待会|回头|稍后|以后|将来|之前|以前|准备|打算|计划|将会|会|想|想要|要|必须|得|答应|承诺|保证|说好|约好|发誓|希望|争取|尽力|试着|再去|再还|再交|再结|再办|再修|再找|再给|再签|要还|要交|要去)[^，,。！？!?\n]{0,16}(?:还清|结清|归还|交还|交接|完成|解决|兑现|付清|办妥|还钱|还债|还账)|(?:明天|明日|后天|下周|下星期|下月|下个月|明年|来年|后年|改天|改日|待会|回头|稍后|以后|将来|准备|打算|计划|将会|再去|再还|再交|再结|再办|再修|再找|再给|再签|要还|要交|要去)/u;
+const continuityGenericToken = /^(?:约定|承诺|答应|交接|密档|暗线|旧事|记事|事项|事情|问题|情况|线索|消息|以后|之前|后来|当时|目前|现在|已经|曾经|另有|还有|仍然|还是|尚未|未了|未能|依然|继续|必须|需要|打算|准备|记得|开始|可能|似乎|好像|因为|所以|但是|不过|如果|虽然|然而|一个|一次|这个|那个|这些|那些|自己|他人|别人|对方|大家|主角|明天|明日|今天|今日|昨天|昨日|后天|前天|上午|下午|晚上|今晚|明晚|下周|下月|周一|周二|周三|周四|周五|周六|周日|周末)$/u;
+// 通用交接/了结动词不能在缺乏共同核心客体（如“账本”vs“钥匙”或单字“书”vs“伞”）时单独触发旧约覆盖（Codex M8-1）。
+const continuityGenericActionVerb = /^(?:交还|交接|归还|还给|交付|送达|完成|结束|解决|兑现|取消|放弃|作废|答应|约定|处理|办妥|拿到|收回|买|修|借|给)$/u;
+const singleCharNonObject = /^[我你他她它咱这那的得地了着过已刚正将未没不也很再就才都要会能可向给把被为于从到在和与跟交还归清结买卖修借拿送带找问看听说做去来]$/u;
+const debtOldCue = /(?:还钱|欠钱|欠款|欠债|债款|赊账|船钱|借款|借的钱|欠.{0,6}(?:元|块|两|文|钱))/u;
+// 财务清偿须具备严格时间完成态（前缀“已/刚/终于/总算/如约”或完成后缀“了/完”），绝不把“彻底/全部”当完成态放行未来意向（Codex M8-1）。
+const debtResolvedCue = /(?:(?:已(?:经)?|刚(?:刚)?|终于|总算|如约)(?:彻底|全部|完全)?(?:还清|归还|结清|付清|还)|(?:还清|归还|结清|付清)(?:了|完|完毕)).{0,10}(?:欠款|钱|债|账|船钱|借款|元|块|两|文)|(?:已(?:经)?|刚(?:刚)?|终于|总算|如约)(?:彻底|全部|完全)?还.{0,2}(?:清|完)/u;
+const namedActorPattern = /(?:[小老阿][\p{Script=Han}]|(?:船长|站长|馆长|老板|师傅|掌柜|雇主|医生|队长|车长|房东)|(?:(?<![\p{Script=Han}])|(?<=[与和跟向给找替让把对]))(?:(?![已刚正将要未没不与和跟在到向给把被对欠还清归结付借交的了着过看听确认知说想问让叫替帮])[\p{Script=Han}]){2,3}(?=(?:已|已经|刚|刚刚|终于|总算|如约|在[\p{Script=Han}]{1,6}|向(?:[小老阿][\p{Script=Han}]|我|[\p{Script=Han}]{2,3})|给(?:[小老阿][\p{Script=Han}]|我|[\p{Script=Han}]{2,3})|正|正在|明天|明日|今天|今日|今晚|周五|周末|初[一二三四五六七八九十])?(?:答应|约定|交还|交接|欠|还清|归还|结清|付清|说|买|修|借|帮|给))|(?<=欠|还清|还给|交给|借给|付给)(?:(?![已刚正将要未没不向给在到欠还清归结付借交的了着过一二三四五六七八九十两百千万亿多少])[\p{Script=Han}]){2,3}(?=[一二三四五六七八九十两百千万\d元块钱]|的|欠款|船钱|账|$))/gu;
+const nonActorWord = /^(?:如果|假如|要是|明天|今天|昨日|明日|初[一二三四五六七八九十]|两百|一百|欠款|船钱|账本|钥匙|钱|东西|事情|什么|怎么|这里|那里|终于|总算|如约|已经|刚刚|彻底|全部)$/u;
+const inlineStampPrefix = /^\[第\d+段[^\]]*\]\s*/u;
+const prepositionalLocationPhrase = /在[\p{Script=Han}]{1,6}(?=(?:已|已经|刚|终于|如约|明天|明日|今天|和|与|跟|向|给|把)?(?:交还|交接|归还|还给|交付|送达|还清|结清|买|修|借|拿|找|签|见|问|谈))/gu;
+
+interface DebtRoles {
+  debtor?: string;
+  payer?: string;
+}
+
+interface ContinuityEntryMeta {
+  raw: string;
+  norm: string;
+  strippedNorm: string;
+  tokens: string[];
+  objectTokens: string[];
+  tokenSet: Set<string>;
+  actors: Set<string>;
+  debtRoles: DebtRoles;
+  hasResolution: boolean;
+}
+
+const debtAllowedAdverbTail = /(?:已(?:经)?|刚(?:刚)?|终于|总算|如约|彻底|全部|完全|亲自|当面|按时|提前|今天|今日|昨晚|昨天|刚才)$/u;
+const debtAllowedRecipientTail = /(?:向|给)(?:我|你|他|她|[小老阿][\p{Script=Han}]|(?:(?![已刚正将要未没不向给在到把欠还清归结付借交的了着过看听确认知说想问让叫替帮])[\p{Script=Han}]){2,3})$/u;
+const debtAllowedLocationTail = /在(?:(?![向给在到把欠还清归结付借交的了着过])[\p{Script=Han}]){1,6}$/u;
+const debtAllowedBaTail = /把[^，,。！？!?\n把]{1,8}$/u;
+
+function extractDebtRoles(text: string): DebtRoles {
+  const cleaned = text.replace(inlineStampPrefix, "").trim();
+  const roles: DebtRoles = {};
+  const oweMatch = /(我|[小老阿][\p{Script=Han}]|(?:(?<![\p{Script=Han}])(?:(?![已刚正将要未没不向给在到把欠还清归结付借交的了着过])[\p{Script=Han}]){2,3}))(?:之前|以前|曾|还)?欠/u.exec(cleaned);
+  if (oweMatch?.[1] && !nonActorWord.test(oweMatch[1])) {
+    roles.debtor = oweMatch[1];
+  } else if (/^我(?:答应|承诺|明天|明日|要).{0,4}还钱/u.test(cleaned)) {
+    roles.debtor = "我";
+  }
+  // 从清偿动词向左剥离合法修饰语（时态副词/向某人/在某地/把某物），仅提取紧邻支配清偿动词的实际付款人，
+  // 防止贪婪吞字（“秦青向”）及跨越感知/转述动词把观察者（“小王确认小李已还清”“我看着秦青还清”）误认为付款人（Codex M8-1）。
+  const repayMatch = /(?:还清|归还|结清|付清|已还)/u.exec(cleaned);
+  if (repayMatch) {
+    let prefix = (cleaned.slice(0, repayMatch.index).split(/[，,；;。！？!?\n]/u).at(-1) ?? "").trim();
+    let changed = true;
+    while (changed && prefix) {
+      changed = false;
+      for (const tail of [debtAllowedAdverbTail, debtAllowedRecipientTail, debtAllowedLocationTail, debtAllowedBaTail]) {
+        const next = prefix.replace(tail, "").trim();
+        if (next !== prefix) {
+          prefix = next;
+          changed = true;
+        }
+      }
+    }
+    const directPayer = /(?:[小老阿][\p{Script=Han}]|(?:船长|站长|馆长|老板|师傅|掌柜|雇主|医生|队长|车长|房东)|我)$/u.exec(prefix);
+    const namedPayer = directPayer
+      ? directPayer[0]
+      : /(?:^|确认|看着|看到|看见|见到|听着|听说|得知|发现|知道|觉得|以为|相信|让|叫|等|催|帮|替)((?:(?![已刚正将要未没不向给在到把欠还清归结付借交的了着过看听确认知说想问让叫替帮])[\p{Script=Han}]){2,3})$/u.exec(prefix)?.[1];
+    if (namedPayer && !nonActorWord.test(namedPayer)) {
+      roles.payer = namedPayer;
+    }
+  }
+  return roles;
+}
+
+function splitContinuityItems(text: string): string[] {
+  const items: string[] = [];
+  for (const line of text.split(/\n+/u)) {
+    const cleanLine = line.replace(/^\s*(?:[-•*·]|\d+[.、)])\s*/u, "").trim();
+    if (!cleanLine) continue;
+    for (const part of cleanLine.split(/(?<=[。！？!?；;])/u)) {
+      const trimmed = part.trim();
+      if (trimmed) items.push(trimmed);
+    }
+  }
+  return items;
+}
+
+function continuityTokens(text: string): { tokens: string[]; objectCandidates: string[]; singleCharNouns: string[] } {
+  const stripped = text.replace(inlineStampPrefix, "");
+  const words = profileContentWords(stripped).filter(w => !continuityGenericToken.test(w));
+  const multi = words.filter(w => w.length >= 2);
+  // 剔除介词地点短语（如“在码头/在北渡口”）后再提取核心客体词，避免同地点不同客体（“在码头交还账本”vs“在码头交还钥匙”）误覆盖（Codex M8-1）。
+  const withoutLocations = stripped.replace(prepositionalLocationPhrase, "");
+  const locFreeWords = profileContentWords(withoutLocations).filter(w => !continuityGenericToken.test(w));
+  const objectCandidates = locFreeWords.filter(w => w.length >= 2);
+  // 兼容极短中文动宾记事（如“明日问账”会被分词为 ["明日","问","账"]），把相邻单字实词拼成二字动宾词供体貌拆分匹配。
+  const pairs: string[] = [];
+  const singleCharNouns: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const a = words[i]!;
+    if (/^\p{Script=Han}$/u.test(a)) {
+      const b = words[i + 1];
+      if (b && /^\p{Script=Han}$/u.test(b)) {
+        const pair = a + b;
+        if (!multi.includes(pair) && !pairs.includes(pair)) pairs.push(pair);
+      }
+    }
+  }
+  for (const w of locFreeWords) {
+    if (/^\p{Script=Han}$/u.test(w) && !singleCharNonObject.test(w) && !singleCharNouns.includes(w)) {
+      singleCharNouns.push(w);
+    }
+  }
+  return { tokens: [...multi, ...pairs], objectCandidates: [...objectCandidates, ...pairs], singleCharNouns };
+}
+
+function extractActors(text: string): Set<string> {
+  const actors = new Set<string>();
+  const cleaned = text.replace(inlineStampPrefix, "");
+  for (const m of cleaned.matchAll(namedActorPattern)) {
+    const name = m[0]?.trim();
+    if (name && !continuityGenericToken.test(name) && !nonActorWord.test(name)) {
+      actors.add(name);
+    }
+  }
+  return actors;
+}
+
+function normalizeContinuityKey(raw: string): string {
+  return raw
+    .replace(inlineStampPrefix, "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[。！？!?；;，,\s]+/gu, "");
+}
+
+function buildContinuityMeta(raw: string): ContinuityEntryMeta {
+  const norm = normalizeContinuityKey(raw);
+  // 预计算剥离体貌助词后的字符串，使“问账”与“问过账”在 O(1) 哈希索引中直接命中，零正则回扫（Codex M8-3）。
+  const strippedNorm = norm.replace(/[了过完清妥好着到得下住掉开上]/gu, "");
+  const { tokens, objectCandidates, singleCharNouns } = continuityTokens(raw);
+  const actors = extractActors(raw);
+  const multiObjectTokens = objectCandidates.filter(t => !actors.has(t) && !continuityGenericActionVerb.test(t));
+  const objectTokens = multiObjectTokens.length > 0
+    ? multiObjectTokens
+    : singleCharNouns.filter(ch => !actors.has(ch));
+  return {
+    raw,
+    norm,
+    strippedNorm,
+    tokens,
+    objectTokens,
+    tokenSet: new Set([...tokens, ...objectTokens]),
+    actors,
+    debtRoles: extractDebtRoles(raw),
+    hasResolution:
+      continuityResolutionCue.test(raw) &&
+      !continuityConditionalCue.test(raw) &&
+      !continuityQuestionCue.test(raw) &&
+      !continuityNegatedOrFutureCue.test(raw),
+  };
+}
+
+function actorsConflict(oldActors: ReadonlySet<string>, newActors: ReadonlySet<string>): boolean {
+  if (!oldActors.size || !newActors.size) return false;
+  // 1) 若新记录引入了旧约中不存在的新参与者（如“小王欠小李”vs“小王已还清小陈”），绝不跨主体覆盖（Codex M8-1）。
+  for (const a of newActors) {
+    if (!oldActors.has(a)) return true;
+  }
+  // 2) 且两者必须至少共享一个参与者（允许“船长另有雇主”被子集“雇主身份已揭露”正常了结）。
+  for (const a of oldActors) {
+    if (newActors.has(a)) return false;
+  }
+  return true;
+}
+
+function continuityTokenMatches(token: string, newMeta: ContinuityEntryMeta): boolean {
+  if (newMeta.tokenSet.has(token) || newMeta.norm.includes(token)) return true;
+  if (/^\p{Script=Han}{2}$/u.test(token) && newMeta.strippedNorm.includes(token)) return true;
+  return false;
+}
+
+function itemSupersededBy(oldMeta: ContinuityEntryMeta, newMeta: ContinuityEntryMeta): boolean {
+  if (!oldMeta.norm || !newMeta.norm) return false;
+  // 1) 精确去重或完全包含
+  if (newMeta.norm === oldMeta.norm || newMeta.norm.includes(oldMeta.norm)) return true;
+  // 2) 非了结/非变更陈述（含条件假设、问句、否定与未来承诺/计划）一律不做模糊替换（Codex M8-1）。
+  if (!newMeta.hasResolution) return false;
+  // 3) 跨主体冲突保护：旧约全部指名参与者须匹配（小王欠小李绝不被小王还清小陈覆盖，Codex M8-1）。
+  if (actorsConflict(oldMeta.actors, newMeta.actors)) return false;
+  // 4) 财务债务采用独立专用分支（绝不回退到通用词元重叠），要求明确完成态且核对债务方向（Codex M8-1）
+  if (debtOldCue.test(oldMeta.raw)) {
+    if (!debtResolvedCue.test(newMeta.raw)) return false;
+    if (oldMeta.debtRoles.debtor && newMeta.debtRoles.payer && oldMeta.debtRoles.debtor !== newMeta.debtRoles.payer) {
+      return false;
+    }
+    if (oldMeta.debtRoles.debtor && !newMeta.debtRoles.payer) {
+      // 指名第三方债务人缺少付款人或“我欠…”遇到仅点名他人的清偿，保守保留旧债。
+      if (oldMeta.debtRoles.debtor !== "我" || newMeta.actors.size > 0) return false;
+    }
+    if (oldMeta.actors.size > 0 && ![...oldMeta.actors].every(a => newMeta.norm.includes(a))) return false;
+    return true;
+  }
+  if (!oldMeta.tokens.length) return false;
+  // 5) 非债务旧约必须至少命中 1 个实质性非地点客体/主题词（含单字宾语如“书”vs“伞”，排除同地点不同客体误删，Codex M8-1）。
+  if (oldMeta.objectTokens.length > 0 && !oldMeta.objectTokens.some(t => continuityTokenMatches(t, newMeta))) {
+    return false;
+  }
+  const overlap = oldMeta.tokens.filter(t => continuityTokenMatches(t, newMeta));
+  if (!overlap.length) return false;
+  if (overlap.length === oldMeta.tokens.length) return true;
+  if (overlap.length >= 2 && overlap.length / oldMeta.tokens.length >= 0.5) return true;
+  if (oldMeta.tokens.length <= 2 && overlap.length >= 1) return true;
+  return false;
+}
+
+function joinContinuityItems(items: readonly string[]): string {
+  let out = "";
+  for (const item of items) {
+    if (!out) {
+      out = item;
+      continue;
+    }
+    out += /[。！？!?；;]$/u.test(out) && items.length > 24 ? item : `\n${item}`;
+  }
+  return out;
+}
+
+function clampSingleContinuityItem(item: string, max: number): string {
+  if (max <= 0) return "";
+  if (item.length <= max) return item;
+  const clipped = excerptWithStance(item, max).text;
+  if (clipped.length <= max) return clipped;
+  return item.slice(0, max);
+}
+
+function fitWholeContinuityItems(items: readonly string[], max: number): string {
+  if (!items.length || max <= 0) return "";
+  const joined = joinContinuityItems(items);
+  if (joined.length <= max) return joined;
+  // 按实际拼接后长度从新到旧逐条装入并校验最终结果 <= max，彻底杜绝估算偏差导致越界（Codex M8-3）。
+  const compact = items.length > 24;
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    const sep = kept.length ? (compact && /[。！？!?；;]$/u.test(item) ? 0 : 1) : 0;
+    if (used + item.length + sep <= max) {
+      kept.unshift(item);
+      used += item.length + sep;
+    } else if (!kept.length) {
+      kept.unshift(clampSingleContinuityItem(item, max));
+      break;
+    } else {
+      break;
+    }
+  }
+  let result = joinContinuityItems(kept);
+  while (result.length > max && kept.length > 1) {
+    kept.shift();
+    result = joinContinuityItems(kept);
+  }
+  if (result.length > max) return clampSingleContinuityItem(result, max);
+  return result;
+}
+
+function dedupeContinuityKeepLatest(items: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const keptReversed: string[] = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    const key = normalizeContinuityKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    keptReversed.push(item);
+  }
+  return keptReversed.reverse();
+}
+
+/**
+ * 阶段三 #8：增量合并 memory / backstage（去重 + 线性独立索引无笛卡尔积 + 严格 <= max 完整条目裁剪）。
+ */
+export function mergeContinuityNotes(
+  before: string,
+  incoming: string | undefined,
+  max = 3000,
+  options?: { priorRelativeStamp?: string },
+): string {
+  const clampRaw = (text: string): string =>
+    text.length <= max ? text : fitWholeContinuityItems(splitContinuityItems(text), max);
+  const prev = before.trim();
+  const next = incoming?.trim() ?? "";
+  if (!next || next === prev) return clampRaw(before);
+  if (!prev) return fitWholeContinuityItems(dedupeContinuityKeepLatest(splitContinuityItems(next)), max);
+  const stampOldRelative = Boolean(options?.priorRelativeStamp && relativeTimeCue.test(next));
+  // 若新旧均含相对时间，即使模型原样重复旧约并追加新记事也不得提前返回，须为旧相对时间条目补齐原段锚点（Codex M8-2）。
+  if (next.includes(prev) && !(stampOldRelative && relativeTimeCue.test(prev))) {
+    return fitWholeContinuityItems(dedupeContinuityKeepLatest(splitContinuityItems(next)), max);
+  }
+
+  // 先按归一化文本去重（保最新）再分词建索引，重复条目在 O(N) 阶段直接折叠，避免重复触发 Intl.Segmenter。
+  const oldMetas = dedupeContinuityKeepLatest(splitContinuityItems(prev)).map(buildContinuityMeta);
+  const newMetas = dedupeContinuityKeepLatest(splitContinuityItems(next)).map(buildContinuityMeta);
+  if (!oldMetas.length || !newMetas.length) {
+    return clampRaw(next || prev);
+  }
+
+  // 独立线性索引（绝不构建 actor × token 笛卡尔积）：单条含 800 参与者仍在 < 10ms 完成（Codex M8-3）。
+  const newExactNorms = new Set(newMetas.map(m => m.norm));
+  const tokenIndex = new Map<string, number[]>();
+  const actorIndex = new Map<string, number[]>();
+  const unnamedResolutionIndices: number[] = [];
+  const manyActorResolutionIndices: number[] = [];
+  const actorDebtIndex = new Map<string, number[]>();
+  const allDebtIndices: number[] = [];
+  const pushIndex = (map: Map<string, number[]>, key: string, idx: number) => {
+    const list = map.get(key);
+    if (list) {
+      if (list.at(-1) !== idx) list.push(idx);
+    } else {
+      map.set(key, [idx]);
+    }
+  };
+  newMetas.forEach((meta, idx) => {
+    if (!meta.hasResolution) return;
+    if (debtResolvedCue.test(meta.raw)) {
+      allDebtIndices.push(idx);
+      if (meta.actors.size <= 16) {
+        for (const actor of meta.actors) pushIndex(actorDebtIndex, actor, idx);
+      }
+    }
+    if (meta.actors.size === 0) {
+      unnamedResolutionIndices.push(idx);
+    } else if (meta.actors.size <= 16) {
+      for (const actor of meta.actors) pushIndex(actorIndex, actor, idx);
+    } else {
+      manyActorResolutionIndices.push(idx);
+    }
+    const keys = new Set<string>((meta.objectTokens.length ? meta.objectTokens : meta.tokens).slice(0, 24));
+    // 同步索引短条目剥离体貌助词后的二字滑动片，O(1) 支持“问账”匹配“问过账”而不做全表扫描。
+    if (meta.strippedNorm.length <= 48) {
+      const chars = Array.from(meta.strippedNorm);
+      for (let k = 0; k + 1 < chars.length; k++) {
+        const bi = chars[k]! + chars[k + 1]!;
+        if (/^\p{Script=Han}{2}$/u.test(bi)) keys.add(bi);
+      }
+    }
+    for (const key of keys) pushIndex(tokenIndex, key, idx);
+  });
+
+  const stampedNewByNorm = new Map<string, string>();
+  const survivingOld: string[] = [];
+  for (const oldMeta of oldMetas) {
+    if (newExactNorms.has(oldMeta.norm)) {
+      // 若旧条目已带原段锚点（如第三轮再次抄录“[第2段末...] 明天去医院复查。”），直接保留原带锚点版本避免生成无锚点副本（Codex M8-2）。
+      if (inlineStampPrefix.test(oldMeta.raw)) {
+        stampedNewByNorm.set(oldMeta.norm, oldMeta.raw);
+      } else if (stampOldRelative && relativeTimeCue.test(oldMeta.raw)) {
+        stampedNewByNorm.set(oldMeta.norm, `[${options!.priorRelativeStamp}记] ${oldMeta.raw}`);
+      }
+      continue;
+    }
+    let superseded = false;
+    const candidateSet = new Set<number>();
+    const hasOldActors = oldMeta.actors.size > 0;
+    if (debtOldCue.test(oldMeta.raw)) {
+      if (hasOldActors) {
+        let smallest: number[] | undefined;
+        for (const actor of oldMeta.actors) {
+          const hits = actorDebtIndex.get(actor);
+          if (!hits) { smallest = []; break; }
+          if (!smallest || hits.length < smallest.length) smallest = hits;
+        }
+        for (const idx of smallest ?? []) candidateSet.add(idx);
+        for (const idx of manyActorResolutionIndices) candidateSet.add(idx);
+      } else {
+        for (const idx of allDebtIndices) candidateSet.add(idx);
+      }
+    }
+    const lookupTokens = oldMeta.objectTokens.length ? oldMeta.objectTokens : oldMeta.tokens;
+    if (hasOldActors) {
+      const actorPool: number[] = [];
+      for (const actor of oldMeta.actors) {
+        const hits = actorIndex.get(actor);
+        if (hits) for (const idx of hits) actorPool.push(idx);
+      }
+      const boundedActorPool = [...actorPool, ...unnamedResolutionIndices, ...manyActorResolutionIndices];
+      if (boundedActorPool.length <= 32) {
+        for (const idx of boundedActorPool) candidateSet.add(idx);
+      } else {
+        const allowed = new Set(boundedActorPool);
+        for (const token of lookupTokens) {
+          const hits = tokenIndex.get(token);
+          if (hits) for (const idx of hits) if (allowed.has(idx)) candidateSet.add(idx);
+        }
+      }
+    } else {
+      for (const token of lookupTokens) {
+        const hits = tokenIndex.get(token);
+        if (hits) for (const idx of hits) candidateSet.add(idx);
+      }
+    }
+    for (const idx of candidateSet) {
+      if (itemSupersededBy(oldMeta, newMetas[idx]!)) {
+        superseded = true;
+        break;
+      }
+    }
+    if (!superseded) {
+      // 当新条目也含相对时间时，给保留下来的旧相对时间条目打上原段锚点，避免两套相对日期互相推迟污染（Codex M8-2）。
+      if (stampOldRelative && relativeTimeCue.test(oldMeta.raw) && !/^\[第\d+段/u.test(oldMeta.raw)) {
+        survivingOld.push(`[${options!.priorRelativeStamp}记] ${oldMeta.raw}`);
+      } else {
+        survivingOld.push(oldMeta.raw);
+      }
+    }
+  }
+
+  const newItems = newMetas.map(m => stampedNewByNorm.get(m.norm) ?? m.raw);
+  if (!survivingOld.length) return fitWholeContinuityItems(newItems, max);
+  const combined = [...survivingOld, ...newItems];
+  const fullJoined = joinContinuityItems(combined);
+  if (fullJoined.length <= max) return fullJoined;
+
+  const keptNew = fitWholeContinuityItems(newItems, max);
+  if (keptNew.length >= max) return keptNew;
+  const keptOld: string[] = [];
+  for (let i = survivingOld.length - 1; i >= 0; i--) {
+    const candidateOld = [survivingOld[i]!, ...keptOld];
+    const candidateText = `${joinContinuityItems(candidateOld)}\n${keptNew}`;
+    if (candidateText.length <= max) {
+      keptOld.unshift(survivingOld[i]!);
+    } else {
+      break;
+    }
+  }
+  return keptOld.length ? `${joinContinuityItems(keptOld)}\n${keptNew}` : keptNew;
+}
+
+export function evolve(
+  source: Manuscript,
+  patch: StoryPatch,
+  frames: StoryFrame[],
+  action: string,
+  sequence: number,
+  elapsed?: number,
+  options?: { partial?: boolean },
+): Manuscript {
   const { head, continuity: c } = source;
   const world = updateWorld(head.world, patch, frames, action, new Set(c.corrections?.map(x => x.subject)));
   const moves = { linger: 1, balanced: 2, brisk: 4 }[head.options.pace];
@@ -863,13 +1614,37 @@ export function evolve(source: Manuscript, patch: StoryPatch, frames: StoryFrame
     if (previous !== entry.text) logs.push({ seq: sequence, label: entry.title, previous, next: entry.text });
   }
   const resetImage = world.facts.length !== head.world.facts.length || patch.visualChange;
+  const mergedBackstage = mergeContinuityNotes(c.backstage, patch.backstage, 3000);
+  const priorRelativeStamp = c.memoryAt && c.memoryAt.seq !== sequence ? trackStamp(c.memoryAt) : undefined;
+  const mergedMemory = mergeContinuityNotes(
+    c.memory,
+    patch.memory,
+    3000,
+    priorRelativeStamp ? { priorRelativeStamp } : undefined,
+  );
   return {
     head: { ...head, world, validFrom: resetImage ? sequence : head.validFrom,
       ...(resetImage && { visualEpoch: head.revision + 1 }) },
     continuity: {
-      ...c, ...trackTurn(c, head.world, world, patch.memory || c.memory, retainedInput({ frames, action }) ?? "", sequence, elapsed),
-      unsettled: false, backstage: patch.backstage || c.backstage, memory: patch.memory || c.memory,
-      drift: drift.slice(-5), awaiting: patch.invite, dwell: action ? c.dwell + 1 : 0,
+      ...c,
+      ...trackTurn(
+        c,
+        head.world,
+        world,
+        mergedMemory,
+        retainedInput({ frames, action }) ?? "",
+        sequence,
+        elapsed,
+        {
+          ...(patch.memory !== undefined ? { incomingMemory: patch.memory } : {}),
+          volume: currentVolume(head).number,
+        },
+      ),
+      unsettled: false, backstage: mergedBackstage, memory: mergedMemory,
+      drift: drift.slice(-5),
+      // 降级提交（partial=true）无可靠场记时保留原有重大抉择锁定，避免因场记损坏静默解除 awaiting（Codex M11-2）。
+      awaiting: options?.partial ? Boolean(c.awaiting) : patch.invite,
+      dwell: action ? c.dwell + 1 : 0,
       handback: action ? Number(c.dwell + 1 >= moves) : 0,
       visits: [...new Set([...c.visits, world.place].filter(Boolean))], updateLog: logs.slice(-100),
     },

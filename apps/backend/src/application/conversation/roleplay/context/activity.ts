@@ -97,10 +97,15 @@ export const closing: ContextProvider = ({ input, policy }, draft) => {
     turnRequiredLines.push(STORY_AUTO_CONTINUE_PROMPT_TEXT,
       "应用触发，没有新的玩家发言。不替玩家作重大决定，不代为承诺，不虚构未完成的行动。遇到待玩家决定的问题允许自然留白。");
     const progress = input.storyProgress;
-    if (progress) draft.add("optional","story.progress","故事进度",
-      "【故事进度】只作背景，问句不代表玩家已选择。承接已有变化，避免重复开场。"
-      + JSON.stringify({近期原话与变化:progress.recentChanges,待玩家决定:progress.pendingPlayerChoices,
-        近期叙述开头:progress.recentNarrativePatterns}));
+    if (progress) {
+      if (progress.pendingPlayerChoices.length > 0) {
+        // 尚待玩家决定的核心问句写入必选动态区（与可选区去重），避免紧凑预算下丢失或重复占用预算。
+        turnRequiredLines.push("【故事进度】待玩家决定（问句不代表玩家已选择）：" + JSON.stringify(progress.pendingPlayerChoices));
+      }
+      draft.add("optional","story.progress","故事进度",
+        "【故事进度】只作背景，承接已有变化，避免重复开场。"
+        + JSON.stringify({近期原话与变化:progress.recentChanges,近期叙述开头:progress.recentNarrativePatterns}), 12);
+    }
     if (resolvedPreset === null || (resolvedPreset.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition)) {
       turnRequiredLines.push("续写时避免复述旧段。");
     }

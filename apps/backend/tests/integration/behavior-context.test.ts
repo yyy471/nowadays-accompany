@@ -350,3 +350,85 @@ test("群聊中的见证者不能代为取消约定，也不能把同伴的喜�
     assert.deepEqual(visible.map(p => p.description), ["喜欢红茶"]);
   });
 });
+
+test("阶段三 #10：直聊开放归来/问候轻浮现最多一条高显著牵挂并遵守冷却，无关提问与群聊不误浮现", async t => {
+  const { app, roleId, windowId, send, prompts, now } = scenario(t);
+  const messageId = await send("我们说好周五带蓝皮笔记。");
+  const thread = app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+    const evidenceId = db.prepare("SELECT evidence_id FROM evidence_records WHERE source_id=?").pluck().get(messageId) as string;
+    return new CharacterThreadService(db, roleId).propose({
+      kind: "promise",
+      subjectIds: ["player"],
+      description: "周五带上蓝皮笔记",
+      storyDeadline: "周五",
+      sourceEvidenceIds: [evidenceId],
+      salience: 0.9,
+    }, now())!;
+  });
+
+  // 具体无关提问不硬插无关牵挂
+  await send("你爱吃芒果吗？");
+  assert.doesNotMatch(prompts.at(-1)!, /可自然忽略的牵挂.*蓝皮笔记/);
+
+  // 归来带具体任务指令也不触发开放寒暄轻浮现
+  await send("我回来了，帮我查一下明天的天气。");
+  assert.doesNotMatch(prompts.at(-1)!, /可自然忽略的牵挂.*蓝皮笔记/);
+
+  // 纯粹归来问候轻浮现最多 1 条高显著/临期牵挂
+  await send("我回来了");
+  assert.match(prompts.at(-1)!, /可自然忽略的牵挂.*蓝皮笔记/);
+
+  // 轻浮现只登记冷却（considered），不增加忽略次数或 lastRaisedAt；6 小时内再次寒暄不重复刷屏
+  app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+    const row = new CharacterThreadStore(db, roleId).get(thread.threadId)!;
+    assert.equal(row.ignoredCount, 0);
+    assert.equal(row.lastRaisedAt, undefined);
+  });
+  await send("早安");
+  assert.doesNotMatch(prompts.at(-1)!, /可自然忽略的牵挂.*蓝皮笔记/);
+
+  // 但用户主动提及同一话题时，不受冷却阻挡立即命中
+  await send("蓝皮笔记收好了吗？");
+  assert.match(prompts.at(-1)!, /可自然忽略的牵挂.*蓝皮笔记/);
+
+  // Codex M10-2：关注线含“下班回来/回家/晚上/早上/周末/新年”时，各类归来与时段/周末/节日问候变体均走冷却且不得误记 engaged
+  const keyMsgId = await send("下班回家晚上早上周末新年回来后记得给我带钥匙。");
+  const keyThread = app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+    const evidenceId = db.prepare("SELECT evidence_id FROM evidence_records WHERE source_id=?").pluck().get(keyMsgId) as string;
+    const svc = new CharacterThreadService(db, roleId);
+    const created = svc.propose({
+      kind: "promise",
+      subjectIds: ["player"],
+      description: "下班回家晚上早上周末新年回来后记得给我带钥匙",
+      sourceEvidenceIds: [evidenceId],
+      salience: 0.95,
+    }, now())!;
+    svc.considered(created, now());
+    return created;
+  });
+  for (const greeting of [
+    "我回来了",
+    "我回来了呀！",
+    "我回家了。",
+    "晚上好呀！",
+    "早上好啊！",
+    "周末好呀！",
+    "周末愉快！",
+    "周末快乐！",
+    "新年好呀！",
+    "下班了吗？",
+    "回来！",
+  ]) {
+    await send(greeting);
+    assert.doesNotMatch(prompts.at(-1)!, /可自然忽略的牵挂.*带钥匙/, `${greeting} 不应绕过冷却浮现钥匙关注线`);
+    assert.doesNotMatch(prompts.at(-1)!, /可自然忽略的牵挂.*蓝皮笔记/, `${greeting} 不应浮现蓝皮笔记`);
+    app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+      const row = new CharacterThreadStore(db, roleId).get(keyThread.threadId)!;
+      assert.equal(row.lastRaisedAt, undefined, `${greeting} 不得触发 engaged 并写入 lastRaisedAt`);
+    });
+  }
+  // 主动询问“钥匙”不受 6 小时 considered 冷却阻挡，立即命中
+  await send("钥匙带了吗？");
+  assert.match(prompts.at(-1)!, /可自然忽略的牵挂.*带钥匙/);
+  void windowId;
+});

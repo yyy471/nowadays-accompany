@@ -8,12 +8,13 @@ import { interactionSources } from "../../storage/memory/interaction-evidence.js
 
 // 每次续写按当前原件重建。编辑、撤回、异步场景差分及关注线变化不一定推进消息序号。
 export function rebuildStoryProgress(db: Database.Database, roleId: string, windowId: string, now: string,
-  groups: ReadonlySet<BuiltinSceneGroupKey> = new Set(), uncertain: readonly string[] = []) {
+  groups: ReadonlySet<BuiltinSceneGroupKey> = new Set(), uncertain: readonly string[] = [],
+  channel: "scene" | "phone" = "scene") {
   return db.transaction(() => {
     const store = new StoryProgressStore(db,roleId);
-    const { lines, generation, changes } = store.source(windowId,groups,uncertain);
+    const { lines, generation, changes } = store.source(windowId,groups,uncertain,channel);
     const threads = new CharacterThreadStore(db,roleId).list("direct",now,false,true).filter(t => t.status === "active");
-    const sources = interactionSources(db,roleId,threads.flatMap(t => t.sourceEvidenceIds),directAudience(roleId,windowId,"scene"));
+    const sources = interactionSources(db,roleId,threads.flatMap(t => t.sourceEvidenceIds),directAudience(roleId,windowId,channel));
     const visible = new Set(sources.filter(s => s.scopeKey === "direct").map(s => s.evidenceId));
     const ids = threads.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id))).map(t => t.threadId);
     const p = projectStoryProgress(windowId,lines,generation,changes,ids);

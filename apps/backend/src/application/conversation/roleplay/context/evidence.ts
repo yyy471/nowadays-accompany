@@ -128,7 +128,7 @@ export function addInteractionHints(
     "【承诺回查】仅作历史原话核对，不推断后来履行情况。" + input.promiseHistory);
   for (const [index,line] of (input.characterThreads ?? []).entries()) {
     draft.add("optional","memory.thread." + index,"相关关注线",
-      "【可自然忽略的牵挂】涉及的人未必是答应的人，是否履行看实际记录。" + line,-1);
+      "【可自然忽略的牵挂】涉及的人未必是答应的人，是否履行看实际记录；氛围合适时可顺口惦记，不强求必提。" + line,-1);
   }
   for (const [index,line] of (input.learnedPreferences ?? []).entries()) {
     draft.add("optional","memory.preference." + index,"后天相处偏好",

@@ -612,9 +612,13 @@ function selectForWire(
   };
 
   // 先保住前轮已送达的自动世界书（维持前缀稳定），再按工具先后满足本轮查阅与记忆关联世界书，最后用剩余额度填充新增自动命中。
-  for (const match of automaticWorldbooks) {
-    if (delivered.has(worldbookEntryKey(match))) admitAutomaticWorldbook(match);
-  }
+  const handledAutomaticIndexes = new Set<number>();
+  automaticWorldbooks.forEach((match, index) => {
+    if (delivered.has(worldbookEntryKey(match))) {
+      handledAutomaticIndexes.add(index);
+      admitAutomaticWorldbook(match);
+    }
+  });
   const combined = new Set<ModelMessage>();
   for (const group of groups) {
     group.messages.forEach((message, index) => {
@@ -682,9 +686,9 @@ function selectForWire(
       replace();
     });
   }
-  for (const match of automaticWorldbooks) {
-    if (!projected.has(worldbookEntryKey(match))) admitAutomaticWorldbook(match);
-  }
+  automaticWorldbooks.forEach((match, index) => {
+    if (!handledAutomaticIndexes.has(index)) admitAutomaticWorldbook(match);
+  });
 
   // 兼容显式允许按历史压力缩减的旧格式说明。当前阶段的作者示例不注册此类候选。
   if (missedRecent.length || missedWorldbooks.size) {

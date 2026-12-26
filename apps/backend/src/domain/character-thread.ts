@@ -74,10 +74,13 @@ export function nextThreadReview(now: string, ignored: number) {
   return new Date(Date.parse(now) + hour * Math.min(168, 6 * 2 ** Math.min(ignored, 5))).toISOString();
 }
 
-// 只有人称、日程或承诺动词重合时，不足以认领具体话题，更不能核销另一件约定。
+// 只有人称、日程、常见寒暄/时段/节日词或承诺动词重合时，不足以认领具体话题，更不能核销另一件约定或绕过寒暄冷却（Codex M10-2）。
 const genericWords = new Set([
   "喜欢", "想要", "答应", "承诺", "约定", "说好", "约好", "兑现", "一起", "完成", "取消", "记得",
   "自己", "对方", "本人", "大家", "提醒", "myself", "yourself",
+  "回来", "回家", "到家", "下班", "放学", "早安", "晚安", "起床", "睡醒",
+  "早上", "上午", "中午", "下午", "晚上", "今晚", "明早", "你好", "您好", "哈喽",
+  "周末", "假期", "新年", "春节", "元旦", "中秋", "国庆", "圣诞", "节日", "过年", "愉快", "快乐",
 ]);
 
 export function threadMatches(description: string, query: string): boolean {

@@ -6,6 +6,7 @@ import type { Bookmark, StoryHead, StoryPlan, StoryOptions, Supplement, StoryTur
 /** 只存当时的原文和时间，既不猜测同意，也不把角色的转述或摘要变成玩家指令。 */
 export interface StoryTrack {
   seq: number;
+  volume?: number;
   at?: number;
   action: string;
 }

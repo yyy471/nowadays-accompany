@@ -1768,3 +1768,370 @@ test("DL-223 retainWindowBaseMessages=60 holds back newest 60 on threshold and r
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test("阶段三 #12：冷启动 16 条首轮轻整理 + 4 条留存、空结果不死循环，高价值线索 8 条快速通道", async () => {
+  // 1) 普通冷启动：15 条不触发，16 条触发并整理最早 12 条、留存最新 4 条，完成后切回 80 条稳态
+  const cold = createRole();
+  try {
+    const startMs = Date.parse("2026-11-05T08:00:00.000Z");
+    const ids15 = Array.from({ length: 15 }, (_, i) =>
+      addMessage(cold, `日常寒暄第 ${i + 1} 句`, new Date(startMs + i * 1000).toISOString()),
+    );
+    registerMessages(cold, ids15);
+    const formedInputs: MemoryFormationInput[] = [];
+    const memory = new MemoryStore(cold.store.db);
+    let returnEmpty = false;
+    const service = new MemoryService(
+      memory,
+      {
+        async form(input) {
+          formedInputs.push(input);
+          if (returnEmpty) return { operations: [] };
+          const first = input.evidence[0]!;
+          return {
+            operations: [{
+              op: "create_event",
+              localKey: `cold-${formedInputs.length}`,
+              title: "冷启动首忆",
+              summary: `整理 ${input.evidence.length} 条`,
+              occurredAtStart: first.occurredAt,
+              experienceDate: first.localDate,
+              evidenceIds: input.evidence.map(e => e.evidenceId),
+            }],
+          };
+        },
+      },
+      {
+        windowBaseMessages: 60,
+        triggerStepMessages: 20,
+        retainWindowBaseMessages: 60,
+        coldStartMessages: 16,
+        coldStartRetainMessages: 4,
+        now: () => new Date(startMs + 30_000),
+      },
+    );
+
+    service.onEvidenceRegistered(cold.roleId);
+    assert.equal(memory.listPendingTriggers(cold.roleId).length, 0);
+
+    const sixteenth = addMessage(cold, "日常寒暄第 16 句", new Date(startMs + 16_000).toISOString());
+    registerMessages(cold, [sixteenth]);
+    service.onEvidenceRegistered(cold.roleId);
+    assert.deepEqual(memory.listPendingTriggers(cold.roleId).map(t => t.kind), ["message_threshold"]);
+
+    // 即使首轮返回空 operations，完成后也应结束冷启动、切回稳态阈值，防止死循环
+    returnEmpty = true;
+    const drain = await service.runPending(cold.roleId);
+    assert.equal(drain.status, "completed");
+    assert.equal(formedInputs.length, 1);
+    assert.equal(formedInputs[0]!.evidence.length, 12);
+    assert.equal(memory.listEvidence(cold.roleId).filter(e => e.processingStatus === "pending").length, 4);
+
+    const next20 = Array.from({ length: 20 }, (_, i) =>
+      addMessage(cold, `稳态消息 ${i + 1}`, new Date(startMs + (20 + i) * 1000).toISOString()),
+    );
+    registerMessages(cold, next20);
+    service.onEvidenceRegistered(cold.roleId);
+    assert.equal(memory.listPendingTriggers(cold.roleId).length, 0, "冷启动完成后 24 条待整理消息不得再次触发冷启动");
+  } finally {
+    cold.store.close();
+    fs.rmSync(cold.root, { recursive: true, force: true });
+  }
+
+  // 2) 高价值线索快速通道：线索落在可入批前缀时 8 条即触发；若仅落在最新 4 条留存区则先不空跑
+  const fast = createRole();
+  try {
+    const startMs = Date.parse("2026-11-05T09:00:00.000Z");
+    const memory = new MemoryStore(fast.store.db);
+    const service = new MemoryService(memory, new ScriptedMemoryModel([]), {
+      windowBaseMessages: 60,
+      triggerStepMessages: 20,
+      retainWindowBaseMessages: 60,
+      coldStartMessages: 16,
+      coldStartFastTrackMessages: 8,
+      coldStartRetainMessages: 4,
+      now: () => new Date(startMs + 30_000),
+    });
+
+    const inRetainedTail = Array.from({ length: 8 }, (_, i) =>
+      addMessage(
+        fast,
+        i === 6 ? "记住我对花生过敏。" : `普通闲聊 ${i + 1}`,
+        new Date(startMs + i * 1000).toISOString(),
+      ),
+    );
+    registerMessages(fast, inRetainedTail);
+    service.onEvidenceRegistered(fast.roleId);
+    assert.equal(memory.listPendingTriggers(fast.roleId).length, 0, "高价值线索尚在留存尾窗时不提前空跑");
+
+    // 再来 3 条普通消息把“花生过敏”推入可入批前缀，立即触发快速通道
+    const pushMore = Array.from({ length: 3 }, (_, i) =>
+      addMessage(fast, `继续聊 ${i + 1}`, new Date(startMs + (10 + i) * 1000).toISOString()),
+    );
+    registerMessages(fast, pushMore);
+    service.onEvidenceRegistered(fast.roleId);
+    assert.deepEqual(memory.listPendingTriggers(fast.roleId).map(t => t.kind), ["message_threshold"]);
+  } finally {
+    fast.store.close();
+    fs.rmSync(fast.root, { recursive: true, force: true });
+  }
+
+  // 3) Codex M12-1：多窗口并存时高价值触发窗口优先领取，真正拆分为 >=2 预算批且中断重启后仍恢复冷启动消化花生过敏
+  const multi = createRole();
+  try {
+    const startMs = Date.parse("2026-11-05T10:00:00.000Z");
+    const winB = multi.store.createWindow({ roleId: multi.roleId, kind: "custom", source: "nowadays" }).windowId;
+    // 窗口 A 先产生 5 条普通消息
+    const winAIds = Array.from({ length: 5 }, (_, i) =>
+      addMessage(multi, `窗口A闲聊 ${i + 1}`, new Date(startMs + i * 1000).toISOString(), multi.windowId),
+    );
+    // 窗口 B 随后产生 8 条消息：第 1 条 > 1000 字强制拆批，第 2 条含高价值“记住我对花生过敏”
+    const winBIds = Array.from({ length: 8 }, (_, i) =>
+      addMessage(
+        multi,
+        i === 0 ? "长铺垫".repeat(340) : i === 1 ? "记住我对花生过敏。" : `窗口B后续 ${i + 1}`,
+        new Date(startMs + (10 + i) * 1000).toISOString(),
+        winB,
+      ),
+    );
+    registerMessages(multi, [...winAIds, ...winBIds]);
+
+    const memory = new MemoryStore(multi.store.db);
+    const seenContents: string[] = [];
+    const makeSvc = () => new MemoryService(
+      memory,
+      {
+        async form(input) {
+          for (const ev of input.evidence) seenContents.push(ev.content);
+          return { operations: [] };
+        },
+      },
+      {
+        budgetChars: 1000,
+        outputReserveChars: 100,
+        windowBaseMessages: 60,
+        triggerStepMessages: 20,
+        retainWindowBaseMessages: 60,
+        coldStartMessages: 16,
+        coldStartFastTrackMessages: 8,
+        coldStartRetainMessages: 4,
+        now: () => new Date(startMs + 60_000),
+      },
+    );
+
+    const svc1 = makeSvc();
+    svc1.onEvidenceRegistered(multi.roleId);
+    // 模拟首批（第 1 条 1020 字）完成后发生进程中断（直接调用单批 runBatch，不跑完 runPending），
+    // 验证未消费触发保留且重启后新实例的 runPending 仍恢复冷启动完成第 2 批消化“花生过敏”
+    const firstBatch = await svc1.runBatch(multi.roleId, {
+      preferredWindowIds: [winB],
+      coldStartWindowIds: [winB],
+      fromRunPending: true,
+    });
+    assert.equal(firstBatch.status, "completed");
+    assert.equal(firstBatch.evidenceProcessed, 1, "第 1 条超 1000 字必须真实拆分为独立首批");
+    assert.equal(memory.hasCompletedEvidenceBatch(multi.roleId), true);
+    assert.equal(memory.listPendingTriggers(multi.roleId).length, 1, "拆批未耗尽目标窗口时不得提前消费冷启动触发");
+
+    // 模拟进程重启后的全新 MemoryService 实例
+    const svc2 = makeSvc();
+    svc2.onEvidenceRegistered(multi.roleId);
+    const drain = await svc2.runPending(multi.roleId);
+    assert.equal(drain.status, "completed");
+    assert.ok(drain.batches.length >= 1);
+    assert.ok(seenContents.some(c => c.includes("记住我对花生过敏")), "拆批中断重启后仍须恢复冷启动整理花生过敏信息");
+    assert.ok(!seenContents.some(c => c.includes("窗口A闲聊")), "未触发的窗口 A 不得抢占或被顺带冷启动整理");
+    assert.equal(memory.listPendingTriggers(multi.roleId).length, 0, "耗尽目标窗口可入批消息后应消费触发");
+  } finally {
+    multi.store.close();
+    fs.rmSync(multi.root, { recursive: true, force: true });
+  }
+
+  // 4) Codex M12-1 反例 A：新角色仅有窗口 B 的 task_end 触发时，绝不得放低无关窗口 A 的 60 条留存线
+  const taskOnly = createRole();
+  try {
+    const startMs = Date.parse("2026-11-05T11:00:00.000Z");
+    const winB = taskOnly.store.createWindow({ roleId: taskOnly.roleId, kind: "custom", source: "nowadays" }).windowId;
+    const winAIds = Array.from({ length: 5 }, (_, i) =>
+      addMessage(taskOnly, `无关窗口A消息 ${i + 1}`, new Date(startMs + i * 1000).toISOString(), taskOnly.windowId),
+    );
+    registerMessages(taskOnly, winAIds);
+    const task = taskOnly.store.createTask({
+      roleId: taskOnly.roleId,
+      goal: "检查任务笔记",
+    });
+    const execution = taskOnly.store.createExecution({
+      roleId: taskOnly.roleId,
+      windowId: winB,
+      triggerType: "user_message",
+    });
+    taskOnly.store.linkExecutionTask({
+      roleId: taskOnly.roleId,
+      executionId: execution.executionId,
+      taskId: task.taskId,
+      relation: "initiates",
+    });
+    const call = taskOnly.store.beginToolCall({
+      roleId: taskOnly.roleId,
+      taskId: task.taskId,
+      executionId: execution.executionId,
+      stepKey: "task-only-step",
+      toolName: "local_note_write",
+      args: { path: "task.md" },
+    });
+    taskOnly.store.saveToolResult({
+      roleId: taskOnly.roleId,
+      toolCallId: call.toolCall.toolCallId,
+      status: "success",
+      rawResponse: { saved: true, note: "任务工具结果" },
+    });
+
+    const memory = new MemoryStore(taskOnly.store.db);
+    const seenContents: string[] = [];
+    const svc = new MemoryService(
+      memory,
+      {
+        async form(input) {
+          for (const ev of input.evidence) seenContents.push(ev.content);
+          return { operations: [] };
+        },
+      },
+      {
+        budgetChars: 2000,
+        outputReserveChars: 100,
+        windowBaseMessages: 60,
+        triggerStepMessages: 20,
+        retainWindowBaseMessages: 60,
+        coldStartMessages: 16,
+        coldStartFastTrackMessages: 8,
+        coldStartRetainMessages: 4,
+        now: () => new Date(startMs + 60_000),
+      },
+    );
+    svc.onTaskFinished(taskOnly.roleId, task.taskId);
+    const drain = await svc.runPending(taskOnly.roleId);
+    assert.equal(drain.status, "completed");
+    assert.ok(seenContents.some(c => c.includes("任务工具结果")));
+    assert.ok(!seenContents.some(c => c.includes("无关窗口A消息")), "仅 task_end 触发时不得顺带按冷启动留存整理无关窗口 A");
+  } finally {
+    taskOnly.store.close();
+    fs.rmSync(taskOnly.root, { recursive: true, force: true });
+  }
+
+  // 5) Codex R3 M12-1：双窗口同时高价值冷启动在 A 首批后中断重启 + includeRefinement:true，B 绝不丢失冷启动资格；且 61 条首批后剩 60 条重启仍完成冷启动
+  const dualCold = createRole();
+  try {
+    const startMs = Date.parse("2026-11-05T12:00:00.000Z");
+    const winB = dualCold.store.createWindow({ roleId: dualCold.roleId, kind: "custom", source: "nowadays" }).windowId;
+    const winAIds = Array.from({ length: 8 }, (_, i) =>
+      addMessage(
+        dualCold,
+        i === 0 ? "甲铺垫".repeat(340) : i === 1 ? "记住窗口A对花生过敏。" : `窗口A后续 ${i + 1}`,
+        new Date(startMs + i * 1000).toISOString(),
+        dualCold.windowId,
+      ),
+    );
+    const winBIds = Array.from({ length: 8 }, (_, i) =>
+      addMessage(
+        dualCold,
+        i === 0 ? "乙铺垫".repeat(340) : i === 1 ? "记住窗口B对芒果过敏。" : `窗口B后续 ${i + 1}`,
+        new Date(startMs + (20 + i) * 1000).toISOString(),
+        winB,
+      ),
+    );
+    registerMessages(dualCold, [...winAIds, ...winBIds]);
+
+    const memory = new MemoryStore(dualCold.store.db);
+    const seenContents: string[] = [];
+    const makeSvc = () => new MemoryService(
+      memory,
+      {
+        async form(input) {
+          for (const ev of input.evidence) seenContents.push(ev.content);
+          return { operations: [] };
+        },
+      },
+      {
+        budgetChars: 1000,
+        outputReserveChars: 100,
+        windowBaseMessages: 60,
+        triggerStepMessages: 20,
+        retainWindowBaseMessages: 60,
+        coldStartMessages: 16,
+        coldStartFastTrackMessages: 8,
+        coldStartRetainMessages: 4,
+        now: () => new Date(startMs + 60_000),
+      },
+    );
+    const svc1 = makeSvc();
+    svc1.onEvidenceRegistered(dualCold.roleId);
+    assert.equal(memory.listPendingTriggers(dualCold.roleId).length, 2);
+    // A 完成首批后中断
+    const batchA1 = await svc1.runBatch(dualCold.roleId, {
+      preferredWindowIds: [dualCold.windowId],
+      coldStartWindowIds: [dualCold.windowId],
+      fromRunPending: true,
+    });
+    assert.equal(batchA1.status, "completed");
+    assert.equal(batchA1.evidenceProcessed, 1);
+
+    // 模拟进程重启并以生产参数 includeRefinement: true 恢复
+    const svc2 = makeSvc();
+    const drain = await svc2.runPending(dualCold.roleId, { includeRefinement: true });
+    assert.equal(drain.status, "completed");
+    assert.ok(seenContents.some(c => c.includes("记住窗口A对花生过敏")), "重启后窗口 A 须消化剩余冷启动高价值消息");
+    assert.ok(seenContents.some(c => c.includes("记住窗口B对芒果过敏")), "重启后未开跑的窗口 B 仍须保留冷启动资格并消化高价值消息");
+    assert.equal(memory.listPendingTriggers(dualCold.roleId).length, 0);
+  } finally {
+    dualCold.store.close();
+    fs.rmSync(dualCold.root, { recursive: true, force: true });
+  }
+
+  // 6) Codex R3 M12-1 反例 B：新角色一次登记 61 条消息，首批消耗 1 条后恰好剩 60 条，重启后仍按冷启动整理至留存 4 条
+  const boundary61 = createRole();
+  try {
+    const startMs = Date.parse("2026-11-05T13:00:00.000Z");
+    const ids = Array.from({ length: 61 }, (_, i) =>
+      addMessage(
+        boundary61,
+        i === 0 ? "长开场".repeat(340) : `冷启动消息 ${i + 1}`,
+        new Date(startMs + i * 1000).toISOString(),
+      ),
+    );
+    registerMessages(boundary61, ids);
+    const memory = new MemoryStore(boundary61.store.db);
+    const makeSvc = () => new MemoryService(
+      memory,
+      { async form() { return { operations: [] }; } },
+      {
+        budgetChars: 1000,
+        outputReserveChars: 100,
+        windowBaseMessages: 60,
+        triggerStepMessages: 20,
+        retainWindowBaseMessages: 60,
+        coldStartMessages: 16,
+        coldStartFastTrackMessages: 8,
+        coldStartRetainMessages: 4,
+        now: () => new Date(startMs + 60_000),
+      },
+    );
+    const svc1 = makeSvc();
+    svc1.onEvidenceRegistered(boundary61.roleId);
+    const first = await svc1.runBatch(boundary61.roleId, {
+      preferredWindowIds: [boundary61.windowId],
+      coldStartWindowIds: [boundary61.windowId],
+      fromRunPending: true,
+    });
+    assert.equal(first.evidenceProcessed, 1);
+    assert.equal(memory.pendingMessageStats(boundary61.roleId)[0]?.count, 60);
+
+    const svc2 = makeSvc();
+    const drain = await svc2.runPending(boundary61.roleId, { includeRefinement: true });
+    assert.equal(drain.status, "completed");
+    assert.equal(memory.pendingMessageStats(boundary61.roleId)[0]?.count, 4, "冷启动首批后恰好剩 60 条重启仍应完成至留存 4 条");
+    assert.equal(memory.listPendingTriggers(boundary61.roleId).length, 0);
+  } finally {
+    boundary61.store.close();
+    fs.rmSync(boundary61.root, { recursive: true, force: true });
+  }
+});
