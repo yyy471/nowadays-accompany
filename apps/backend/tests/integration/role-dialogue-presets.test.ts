@@ -397,6 +397,9 @@ test("DL-240 推荐模板、采样持久化、角色覆盖与临场尾锚按渠�
     assert.doesNotMatch(phone.turnContext ?? "", /现场尾锚|作者密钥/);
     assert.equal((await api(base, "PATCH", templateRoute, { ...data, defaultSampling: { temperature: 0.99 } })).status, 200);
     assert.deepEqual((await api(base, "POST", `${presetRoute}/sync`, {})).body.sampling, data.defaultSampling);
+    await api(base, "PUT", presetRoute, { sampling: { reasoningEffort: "xhigh", temperature: 0.7, topP: 0.85 } });
+    const partial = await api(base, "PUT", presetRoute, { applyTemplateDefaults: true });
+    assert.deepEqual(partial.body.sampling, { reasoningEffort: "xhigh", temperature: 0.99, topP: 0.85 });
     assert.equal((await api(base, "PUT", presetRoute, { sampling: null })).status, 200);
     await send("scene", "明白了。");
     assert.equal(model.requests[2]?.sampling, undefined);

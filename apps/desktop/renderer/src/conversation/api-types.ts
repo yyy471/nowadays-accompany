@@ -417,7 +417,7 @@ export interface DialogueSampling {
   topP?: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
-  reasoningEffort?: 'default' | 'off' | 'low' | 'medium' | 'high';
+  reasoningEffort?: import('../../../../backend/src/domain/reasoning').SavedEffort;
 }
 export type GuardrailRules = Record<'spatialContinuity' | 'antiOmniscience' | 'antiRepetition' | 'emotionalDrive' | 'attireAndStageBoundary', boolean>;
 

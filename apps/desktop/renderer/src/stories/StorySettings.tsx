@@ -1,3 +1,5 @@
+import { storyOutputTokens } from '../../../../backend/src/domain/story';
+import { ReasoningField } from '../components/model/ReasoningField';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { Button, Disclosure, Field, Input, Select, Switch, Textarea } from '../ui';
 import type { LibraryData, StoryDetail, StoryOptions } from './story-api';
@@ -21,14 +23,6 @@ const drawingNotes: Record<StoryOptions['drawing'], string> = {
   cinema: '后台绘制封面与多分镜高精图，消耗较高。',
 };
 
-const effortNames: Record<NonNullable<StoryOptions['writeReasoningEffort']>, string> = {
-  default: '跟随模型默认',
-  off: '关闭',
-  low: '低',
-  medium: '中',
-  high: '高',
-};
-
 export function ModelFields({ slot, label, models, options, change, trial }: Props & {
   slot: 'writer' | 'director' | 'painter' | 'visualDirector'; label: string; trial?: boolean;
 }) {
@@ -49,7 +43,7 @@ export function ModelFields({ slot, label, models, options, change, trial }: Pro
       const row = e.target.value === '' ? undefined : candidates[Number(e.target.value)];
       change({ ...options, [slot]: row ? identity(row) : null, ...(visual && { useVisualDirector: undefined }) });
     }}>
-      <option value="" disabled={slot === 'writer'}>{image ? '不启用绘影' : slot === 'writer' ? '请选择' : '跟随执笔'}</option>
+      <option value="" disabled={slot === 'writer'}>{image ? '不启用绘影' : slot === 'writer' ? '请选择' : '由执笔兼任'}</option>
       {legacy && <option value="legacy" disabled>跟随原指定模型</option>}
       {missing && <option value="missing" disabled>{selected.modelName} · 不可用</option>}
       {candidates.map((row, i) => <option value={i} key={row.resourceId + '/' + row.modelName}>
@@ -58,7 +52,7 @@ export function ModelFields({ slot, label, models, options, change, trial }: Pro
   </Field>;
 }
 
-export function StorySettings(props: Props & { expanded?: boolean; imported?: boolean }) {
+export function StorySettings(props: Props & { expanded?: boolean; imported?: boolean; creation?: boolean }) {
   const { options: o, models, change } = props;
   const configure = useContext(StoryConfiguration);
   function patch(next: Partial<StoryOptions>) { change({ ...o, ...next }); }
@@ -70,57 +64,57 @@ export function StorySettings(props: Props & { expanded?: boolean; imported?: bo
       </Select>
     </Field>;
   }
-  const advancedParts = [
-    o.director ? '剧情导演：' + o.director.modelName : '',
-    o.painter && (o.visualDirector ? '画面导演：' + o.visualDirector.modelName : o.useVisualDirector ? '画面导演：原指定' : ''),
-  ].filter(Boolean);
-  const advancedSummary = advancedParts.length ? advancedParts.join(' · ') : '默认跟随执笔';
+  function textModel(slot: 'writer' | 'director' | 'visualDirector', short = false) {
+    const row = modelOption(models, 'text', o[slot]);
+    if (!row) return;
+    // 规划档也用于灵感、场记和分镜，用最短任务的输出空间筛选预算。
+    return { ...row, maxOutputTokens: storyOutputTokens(short ? 'ideas' : 'write', row.maxOutputTokens, row.contextWindowTokens) };
+  }
   const fields = (
     <div className="story-stack story-options">
-      <section className="story-settings-group" aria-label="模型与绘影">
+      <section className="story-settings-group" aria-label="文字模型与思考">
         <div className="story-row">
-          <h3>模型与绘影</h3>
+          <h3>文字模型与思考</h3>
           {configure && <Button size="sm" variant="ghost" onClick={configure}>管理模型服务</Button>}
         </div>
+        {props.creation && <small className="story-settings-note">更改会自动保存到创作草稿。</small>}
         {!models.some(m => m.enabled && m.kind === 'text') &&
           <small role="status">请先在「设置 → 模型服务」启用文字模型。</small>}
+        <ModelFields {...props} slot="writer" label="执笔" />
         <div className="story-pair">
-          <ModelFields {...props} slot="writer" label="执笔" />
-          <ModelFields {...props} slot="painter" label="绘影" />
+          <ReasoningField label="正文思考等级" model={textModel('writer')} value={o.writeReasoningEffort}
+            onChange={writeReasoningEffort => patch({ writeReasoningEffort })} hint="开篇与正文续写。" />
+          <ReasoningField label="规划与分析思考等级" model={textModel('writer', true)} value={o.analysisReasoningEffort}
+            onChange={analysisReasoningEffort => patch({ analysisReasoningEffort })} hint="构思、审读、灵感、编年史和执笔承担的导演任务。" />
         </div>
-        <div className="story-pair">
-          <Field label="执笔思考等级">
-            <Select
-              value={o.writeReasoningEffort ?? 'default'}
-              onChange={e => patch({ writeReasoningEffort: e.target.value as NonNullable<StoryOptions['writeReasoningEffort']> })}
-            >
-              {Object.entries(effortNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-            </Select>
-          </Field>
-          <Field label="规划与分析思考等级">
-            <Select
-              value={o.analysisReasoningEffort ?? 'low'}
-              onChange={e => patch({ analysisReasoningEffort: e.target.value as NonNullable<StoryOptions['analysisReasoningEffort']> })}
-            >
-              {Object.entries(effortNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-            </Select>
-          </Field>
+        <div className={o.director ? 'story-pair' : undefined}>
+          <ModelFields {...props} slot="director" label="剧情导演" />
+          {o.director && <ReasoningField label="剧情导演思考等级" model={textModel('director', true)}
+            value={o.directorReasoningEffort}
+            onChange={directorReasoningEffort => patch({ directorReasoningEffort })} hint="剧情调度、场记和原作核对。" />}
         </div>
-        <small className="story-settings-note">
-          规划与分析用于构思、审读、导演、原作裁决与事实校对。部分仅支持开/关思考的模型，选择低/中/高时按开启处理。
-        </small>
+        {o.director && <Switch label="超时由执笔接替" checked={o.fallback} onCheckedChange={fallback => patch({ fallback })} />}
       </section>
-      {o.painter && <section className="story-settings-group" aria-label="自动绘影设置">
-        <h3>自动绘影设置</h3>
-        <div className="story-pair">
-          {choice('drawing', '自动绘影', drawingNames)}
-          <Field label="每卷上限" hint="留空不限，填 0 暂停。">
-            <Input type="number" min={0} max={10000} step={1} value={o.imageLimit ?? ''} placeholder="不限"
-              onChange={e => patch({ imageLimit: e.target.value === '' ? null : Math.min(10000, Math.max(0, Math.floor(Number(e.target.value)))) })} />
-          </Field>
-        </div>
-        <small className="story-settings-note">{drawingNotes[o.drawing]}</small>
-      </section>}
+      <section className="story-settings-group" aria-label="绘影">
+        <h3>绘影</h3>
+        <ModelFields {...props} slot="painter" label="绘影" />
+        {o.painter && <>
+          <div className="story-pair">
+            {choice('drawing', '自动绘影', drawingNames)}
+            <Field label="每卷上限" hint="留空不限，填 0 暂停。">
+              <Input type="number" min={0} max={10000} step={1} value={o.imageLimit ?? ''} placeholder="不限"
+                onChange={e => patch({ imageLimit: e.target.value === '' ? null : Math.min(10000, Math.max(0, Math.floor(Number(e.target.value)))) })} />
+            </Field>
+          </div>
+          <small className="story-settings-note">{drawingNotes[o.drawing]}</small>
+          <div className={o.visualDirector ? 'story-pair' : undefined}>
+            <ModelFields {...props} slot="visualDirector" label="画面导演" />
+            {o.visualDirector && <ReasoningField label="画面导演思考等级" model={textModel('visualDirector', true)}
+              value={o.visualReasoningEffort}
+              onChange={visualReasoningEffort => patch({ visualReasoningEffort })} />}
+          </div>
+        </>}
+      </section>
       <section className="story-settings-group" aria-label="叙事偏好">
         <h3>叙事偏好</h3>
         <div className="story-settings-trio">
@@ -131,20 +125,13 @@ export function StorySettings(props: Props & { expanded?: boolean; imported?: bo
         <WritingPicker value={o.writing} mode="story" model={o.writer} onChange={writing => patch({ writing })} />
         {props.imported && <div className="story-stack">
           <Switch label="校对原作事实" checked={!!o.checkNovelFacts} onCheckedChange={checkNovelFacts => patch({ checkNovelFacts })} />
-          <small>发布每轮正文前，执笔模型会多核对一次人物见闻、时间和证据。发现冲突时最多重写一次，均按模型用量计费。</small>
+          <small>发布每轮正文前，由剧情导演或执笔模型额外核对人物见闻、时间和证据。发现冲突时最多重写一次，均按模型用量计费。</small>
         </div>}
         <Field label="写作偏好（选填）">
           <Textarea rows={2} maxLength={3000} value={o.style} placeholder="例如：克制少解释，多用动作与对白推进。"
             onChange={e => patch({ style: e.target.value })} />
         </Field>
       </section>
-      <Disclosure title="高级分工" description={advancedSummary} defaultOpen={false}>
-        <div className="story-stack story-settings-advanced">
-          <ModelFields {...props} slot="director" label="剧情导演" />
-          {o.director && <Switch label="超时由执笔接替" checked={o.fallback} onCheckedChange={fallback => patch({ fallback })} />}
-          {o.painter && <ModelFields {...props} slot="visualDirector" label="画面导演" />}
-        </div>
-      </Disclosure>
     </div>
   );
   return props.expanded ? fields : <Disclosure title="故事设置" description={optionsSummary(o)} defaultOpen={!o.writer}>

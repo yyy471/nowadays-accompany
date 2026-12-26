@@ -64,11 +64,14 @@ test("按目录分稿，只补缺漏，开篇遵循锁定与实际在场名单�
   t.after(() => f.close());
   const svc = f.app.services.stories;
   const draft = demoProject({ writer: { resourceId: svc.list().models[0]!.resourceId, modelName: "offline" } });
+  draft.options.writeReasoningEffort = "high";
+  draft.options.analysisReasoningEffort = "off";
   draft.dialogue = [{ user: "换一个", reply: "未选的飞船设定" }];
   const previews: ProjectProgress[] = [];
   const plan = await svc.narrator.propose(draft, "", new AbortController().signal, p => previews.push(p));
   assert.equal(worlds, 2);
   assert.equal(requests.length, 5);
+  assert.deepEqual(requests.map(r => r.sampling?.reasoningEffort), ["off", "off", "off", "off", "high"]);
   assert.doesNotMatch(JSON.stringify(requests), /未选的飞船设定/u);
   assert.deepEqual(JSON.parse(String(requests.at(-2)!.messages[0]!.content)).本批指定, ["修钟人"]);
   assert.match(String(requests.at(-1)!.messages[0]!.content), /票价两元。/u);

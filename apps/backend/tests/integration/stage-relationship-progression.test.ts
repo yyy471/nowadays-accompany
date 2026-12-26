@@ -48,7 +48,7 @@ test("只改写关系基调不触发累计复核，受支持的 Gemini 复核使
       await app.conversation.waitForQuiescent(roleId);
     };
     await say("先替我拿着那张牌。");
-    assert.equal(replies[0]?.sampling?.reasoningEffort, "low");
+    assert.equal(replies[0]?.sampling?.reasoningEffort, undefined);
     assert.ok(app.conversation.getWindowSceneState(roleId, windowId).state.relationshipAndTone.relationshipDynamics.includes("默契"));
     assert.equal(requests.length, 0);
     app.roleAccess.withStore(roleId, ({ business }) => new RoleDialoguePresetStore(business.db, roleId)

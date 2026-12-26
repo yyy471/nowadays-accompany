@@ -295,7 +295,7 @@ function assembleBackendApp(
     voiceServices,
     mediaMaintenance,
   });
-  const modelDirectory = new ModelDirectory(appStore);
+  const modelDirectory = new ModelDirectory(appStore, credentials);
   const imageServices = new ImageServiceService(appStore, {
     outbound: outboundNetwork,
     credentialResolver: credentials,

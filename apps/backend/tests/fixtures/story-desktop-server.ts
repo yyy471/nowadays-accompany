@@ -45,6 +45,11 @@ const app = createFixtureWithModel({
 try {
   const id = app.app.services.stories.list().models[0]!.resourceId;
   updateResourceConfigDirect(app, id, { protocol: "openai-chat", baseUrl: "http://offline.invalid/v1", modelName: "offline" });
+  const catalog = app.app.services.modelDirectory;
+  const { resourceId, endpoint } = catalog.list().services[0]!;
+  for (const modelName of ["gpt-5.4", "gpt-5"]) {
+    catalog.update({ action: "save", kind: "text", model: { resourceId, endpoint, modelName }, referenceLimit: 0 });
+  }
   const port = await listen(app.app.server, 0, "127.0.0.1");
   process.send?.({ base: "http://127.0.0.1:" + port });
   await new Promise<void>(resolve => {

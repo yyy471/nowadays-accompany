@@ -182,6 +182,7 @@ export class HttpModelAdapter implements ModelPort {
   }
 
   stream(request: ModelRequest): AsyncIterable<ModelEvent> {
+    if (this.config.declaredLevels) request = { ...request, declaredLevels: this.config.declaredLevels };
     if (this.config.protocol === "openai-chat") {
       return streamOpenAiChat(request, this.streamContext(request.onOutboundRoute));
     }

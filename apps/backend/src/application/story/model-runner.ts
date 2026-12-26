@@ -1,3 +1,5 @@
+import { storyOutputTokens } from "../../domain/story.js";
+import { explicitEffort, reasoningProfile } from "../../domain/reasoning.js";
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { InlineThinkTagParser } from "../../domain/inline-think-tags.js";
@@ -21,7 +23,7 @@ export interface TextTask extends CallContext {
   system: string;
   /** 可选分层系统块（用于 Anthropic/OpenAI/Gemini 稳定前缀缓存）；未传时沿用纯 system。 */
   systemBlocks?: readonly ModelSystemBlock[] | undefined;
-  /** 按任务分类或作品配置解析出的推理强度；未传时默认 "default"（跟随模型默认）。 */
+  /** 来自作品设置的具体思考等级。 */
   reasoningEffort?: StoryReasoningEffort | undefined;
   user: string;
   signal: AbortSignal;
@@ -29,16 +31,18 @@ export interface TextTask extends CallContext {
 }
 
 const ANALYSIS_PURPOSES = new Set<StoryPurpose>([
-  "plan", "world", "cast", "discuss", "extract", "style", "chronicle", "event", "fact-check", "director",
+  "plan", "world", "cast", "discuss", "extract", "style", "chronicle", "event", "fact-check", "director", "ideas", "visual-plan",
 ]);
 
-/** 按执笔与分析两类任务分别解析推理强度：执笔默认跟随模型默认，规划/导演/分析默认 low。 */
+/** 开篇与续写使用正文档，其余辅助文字工作使用规划档。 */
 export function resolveStoryReasoningEffort(
   purpose: StoryPurpose,
-  options?: Pick<StoryOptions, "writeReasoningEffort" | "analysisReasoningEffort">,
-): StoryReasoningEffort {
-  if (ANALYSIS_PURPOSES.has(purpose)) return options?.analysisReasoningEffort ?? "low";
-  return options?.writeReasoningEffort ?? "default";
+  options?: Pick<StoryOptions, "writeReasoningEffort" | "analysisReasoningEffort" | "directorReasoningEffort" | "visualReasoningEffort">,
+  assigned?: "director" | "visualDirector",
+): StoryReasoningEffort | undefined {
+  if (assigned === "director") return explicitEffort(options?.directorReasoningEffort);
+  if (assigned === "visualDirector") return explicitEffort(options?.visualReasoningEffort);
+  return explicitEffort(ANALYSIS_PURPOSES.has(purpose) ? options?.analysisReasoningEffort : options?.writeReasoningEffort);
 }
 interface Writer {
   adapter: ModelPort;
@@ -119,12 +123,7 @@ export class StoryModels {
     let writer: Writer;
     try { writer = this.resolve(model); }
     catch { return undefined; }
-    const direct = purpose === "director" || purpose === "visual-plan";
-    const desiredOutput = direct || purpose === "ideas" ? 2048 : purpose === "discuss" ? 4096 : 12288;
-    const defaultOutputCap = writer.maxOutput === undefined && writer.contextWindowTokens !== undefined
-      ? Math.max(1, Math.floor(writer.contextWindowTokens / 2))
-      : Infinity;
-    const maxOutputTokens = Math.min(writer.maxOutput ?? Infinity, desiredOutput, defaultOutputCap);
+    const maxOutputTokens = storyOutputTokens(purpose, writer.maxOutput, writer.contextWindowTokens);
     const charLimit = writer.maxInputChars ?? (writer.maxInputTokens === undefined && writer.contextWindowTokens === undefined ? writer.maxInput : undefined);
     const protocolOverheadTokens = 64;
     const windowInputLimit = writer.contextWindowTokens === undefined
@@ -157,12 +156,7 @@ export class StoryModels {
     catch (error) { throw storyFailure(error); }
     const direct = task.purpose === "director" || task.purpose === "visual-plan";
     const analysis = task.purpose === "extract" || task.purpose === "style";
-    const desiredOutput = direct || task.purpose === "ideas" ? 2048 : task.purpose === "discuss" ? 4096 : 12288;
-    // 未显式配置 maxOutput 时，不让默认输出上限超过模型总窗口的一半；显式配置则按总窗口扣除输出严格拦截。
-    const defaultOutputCap = writer.maxOutput === undefined && writer.contextWindowTokens !== undefined
-      ? Math.max(1, Math.floor(writer.contextWindowTokens / 2))
-      : Infinity;
-    const maxOutputTokens = Math.min(writer.maxOutput ?? Infinity, desiredOutput, defaultOutputCap);
+    const maxOutputTokens = storyOutputTokens(task.purpose, writer.maxOutput, writer.contextWindowTokens);
     // 始终按实际发送的 system/systemBlocks、messages 与 tools 核算容量，避免 systemBlocks 或最后一轮空 tools 漏算预算。
     const blocksSystem = task.systemBlocks?.length ? task.systemBlocks.map(b => b.text).join("\n") : "";
     const effectiveSystem = blocksSystem.length > task.system.length ? blocksSystem : task.system;
@@ -194,7 +188,12 @@ export class StoryModels {
       const answer: Extract<ModelMessage, {role: "assistant"}> = { role: "assistant", content: "" };
       // 独立故事、试写与预览共用一致的流式思考剥离，防止 <think>/<thinking>/<thought> 草稿泄漏进正文或破坏分镜解析。
       const thinkParser = new InlineThinkTagParser({ enabled: true });
-      const reasoningEffort = task.reasoningEffort ?? "default";
+      // 长短规划任务共享一个选择。旧偏好超出短任务上限时，整组都不擅自下发。
+      const requested = explicitEffort(task.reasoningEffort);
+      const planning = requested && writer.protocol && ANALYSIS_PURPOSES.has(task.purpose)
+        ? reasoningProfile({ protocol: writer.protocol, provider: writer.provider, modelName: task.model.modelName,
+          maxOutputTokens: storyOutputTokens("ideas", writer.maxOutput, writer.contextWindowTokens) }) : undefined;
+      const reasoningEffort = requested && planning?.budgets && !planning.levels.includes(requested) ? undefined : requested;
       const systemBlocks = task.systemBlocks?.length ? [...task.systemBlocks] : undefined;
       try {
         for await (const event of writer.adapter.stream({
@@ -202,7 +201,7 @@ export class StoryModels {
           system: task.system,
           ...(systemBlocks ? { systemBlocks, promptCaching: true } : {}),
           messages, tools,
-          sampling: { reasoningEffort },
+          ...(reasoningEffort && { sampling: { reasoningEffort } }),
           // 预算约束为协议安全阈值，与叙事长短无关。
           maxOutputTokens,
           signal,

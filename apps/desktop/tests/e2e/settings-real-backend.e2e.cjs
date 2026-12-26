@@ -556,7 +556,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
 
   // 旧推荐退出新选择列表，已有角色仍可查看并复制其绑定。
   const recommendedId = templates.find(item => item.name === '冒险与跑团').id;
-  await request(route, { ...json({ expectedVersion: native.version, presetId: recommendedId, applyTemplateDefaults: true }), method: 'PUT' });
+  await request(route, { ...json({ expectedVersion: native.version, presetId: recommendedId, applyTemplateDefaults: true, sampling: { reasoningEffort: 'high', topP: 0.85 } }), method: 'PUT' });
   await tab('模型');
   await openPreset('冒险与跑团');
   assert.equal(await checked('故事模式'), 'true');
@@ -567,6 +567,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await menuAction('编辑模板');
   await fill('模板名称', '跑团手机分支与采样');
   await fill('温度', '0.4');
+  await fill('模板思考等级', 'max');
+  await click(button('移除模板档位', page));
   const recencyField = label => '(() => {' +
     'const item = [...document.querySelectorAll(' + JSON.stringify(page + ' fieldset') + ')].find(node => node.querySelector("legend")?.textContent.includes("临场提醒"));' +
     'return [...item?.querySelectorAll(".field-label") ?? []].find(node => node.textContent === ' + JSON.stringify(label) + ')?.control;' +
@@ -585,6 +587,11 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
 
   await applyPreview();
   await expandRules();
+  assert.match(await ev(element(page + ' .config-template-review') + '.innerText'), /温度.*0.4/);
+  await ev(element(page + ' .config-template-review') + '.scrollIntoView({ block: "center" })');
+  await delay(250);
+  const previewShot = await cmd('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(testResultsDir, 'role-template-preview.png'), Buffer.from(previewShot.data, 'base64'));
   await click(button('应用模板默认值', page));
   await expandSampling();
   await until(() => ev('Number((' + field('温度') + ')?.value)===0.4'));
@@ -603,7 +610,8 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await fill('Top P（核采样）', '0.85');
   await fill('频率惩罚', '0.2');
   await fill('存在惩罚', '-0.1');
-  await fill('推理深度', 'high');
+  assert.equal(await exists(field('思考等级')), false);
+  assert.ok(await ev(element(page + ' .config-preset-effort') + ".innerText.includes('对话思考等级 · 高')"));
   await save();
   const customSaved = await request(route);
   assert.equal(customSaved.presetId, editedTemplateId);
@@ -618,7 +626,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
 
   await openPreset('跑团手机分支与采样');
   await expandSampling();
-  for (const [label, value] of [['回复篇幅', 'rich'], ['温度', '0.7'], ['推理深度', 'high']]) {
+  for (const [label, value] of [['回复篇幅', 'rich'], ['温度', '0.7']]) {
     assert.equal(await ev('(' + field(label) + ')?.value'), value);
   }
   for (const [index, label] of ruleLabels.entries()) {
@@ -718,7 +726,7 @@ async function verifyModelProviders(roleId) {
     }
     reads++;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ data: [{ id: 'mimo-offline-chat' }, { id: 'mimo-offline-tts' }] }));
+    res.end(JSON.stringify({ data: [{ id: 'mimo-v2.6-flash' }, { id: 'mimo-offline-tts' }] }));
   });
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   try {
@@ -765,11 +773,11 @@ async function verifyModelProviders(roleId) {
     assert.equal(await ev("document.visibilityState === 'visible' && !document.hidden"), true, '读取模型列表前测试页应处于前台可见状态');
     await click(button('获取可用型号', sheet));
     await until(() => reads === 1);
-    await openCandidates('mimo-offline-chat');
-    await click(option('mimo-offline-chat'));
+    await openCandidates('mimo-v2.6-flash');
+    await click(option('mimo-v2.6-flash'));
     await click(element(`${sheet} .config-save-btn`));
     const saved = await until(async () => (await request('/v1/resources')).items.find(item => item.name === 'MiMo 联调'));
-    assert.deepEqual([saved.config.provider, saved.config.protocol, saved.config.modelName], ['mimo','openai-chat','mimo-offline-chat']);
+    assert.deepEqual([saved.config.provider, saved.config.protocol, saved.config.modelName], ['mimo','openai-chat','mimo-v2.6-flash']);
     const source = (await request('/v1/model-directory')).services.find(row => row.resourceId === saved.resourceId);
     await request('/v1/model-directory', json({ action: 'save', kind: 'text', referenceLimit: 0,
       model: { resourceId: saved.resourceId, endpoint: source.endpoint, modelName: 'mimo-pool-choice' } }));
@@ -804,7 +812,7 @@ async function verifyModelProviders(roleId) {
     await click(assistantEntry);
     await click(changeAssistant);
     await ev(setValue(element(assistant + ' select'), saved.resourceId));
-    await until(() => ev(element(assistant + ' input') + "?.value==='mimo-offline-chat'"), '选择辅助服务预填模型');
+    await until(() => ev(element(assistant + ' input') + "?.value==='mimo-v2.6-flash'"), '选择辅助服务预填模型');
     assert.equal((await request(assistantPath)).enabled, false, '编辑开关不会提前启用');
     await delay(240);
     const capture = async name => {
@@ -818,7 +826,7 @@ async function verifyModelProviders(roleId) {
     assert.ok(await ev(element(assistant + ' .scene-assist-actions') + '.getBoundingClientRect().bottom <= innerHeight'), '窄窗保存无需横向或纵向滚动');
     await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await click(button('保存并开启', assistant));
-    await until(() => ev(element(editor + ' [data-edit="scene-assistant"]') + "?.innerText.includes('mimo-offline-chat')"), '角色模型显示辅助型号');
+    await until(() => ev(element(editor + ' [data-edit="scene-assistant"]') + "?.innerText.includes('mimo-v2.6-flash')"), '角色模型显示辅助型号');
     assert.equal((await request(assistantPath)).status, 'enabled');
     await delay(250);
     await capture('scene-assistant-row');
@@ -838,13 +846,54 @@ async function verifyModelProviders(roleId) {
       assert.equal(reads, previousReads, '角色对话与记忆都能离线选择服务保存的型号');
       await click(button('获取可用型号', sheet));
       await until(() => reads === previousReads + 1);
-      await openCandidates('mimo-offline-chat');
-      await click(option('mimo-offline-chat'));
+      await openCandidates('mimo-v2.6-flash');
+      await click(option('mimo-v2.6-flash'));
       await click(element(`${sheet} .config-save-btn`));
       await until(async () => (await request(`/v1/roles/${roleId}/bindings`)).items
-        .some(item => item.capability === `${kind}_model` && item.resourceId === saved.resourceId && item.modelName === 'mimo-offline-chat'));
+        .some(item => item.capability === `${kind}_model` && item.resourceId === saved.resourceId && item.modelName === 'mimo-v2.6-flash'));
       await until(() => ev(`!${element(sheet)}`));
     }
+    const effort = element(editor + ' .config-role-effort select');
+    const presetRoute = '/v1/roles/' + roleId + '/dialogue-preset';
+    const bindingRoute = '/v1/roles/' + roleId + '/bindings';
+    const previous = await request(bindingRoute);
+    await until(() => ev(effort + '?.disabled === false'), '绑定后显示思考档位');
+    assert.deepEqual(await ev('Array.from(' + effort + '.options).filter(o=>!o.disabled).map(o=>o.value)'), ['off', 'on']);
+    await ev(setValue(effort, 'on'));
+    await until(() => ev('!!(' + button('保存档位', editor) + ')'));
+    for (const width of [720, 1280]) {
+      await cmd('Emulation.setDeviceMetricsOverride', { width, height: width === 720 ? 540 : 800, deviceScaleFactor: 1, mobile: false });
+      await ev(effort + '.scrollIntoView({block:"nearest"})');
+      await delay(230);
+      assert.ok(await ev('(()=>{const row=' + effort + '.closest(".config-role-effort");return row.scrollWidth<=row.clientWidth+1 && [...row.querySelectorAll("select,button")].every(c=>c.getBoundingClientRect().right<=innerWidth)})()'));
+      await capture('role-thinking-' + width);
+    }
+    await click(button('保存档位', editor));
+    await until(async () => (await request(presetRoute)).sampling?.reasoningEffort === 'on', '思考等级单独保存');
+    assert.deepEqual(await request(bindingRoute), previous, '单改档位不更新模型绑定');
+    await tab('预设');
+    await click(element('.config-preset-page .config-material-list button'));
+    const pacing = element('.config-preset-page .config-preset-pacing-row select');
+    await until(() => ev('!!' + pacing));
+    await ev(setValue(pacing, 'rich'));
+    await ev(pacing + '.scrollIntoView({ block:"center" })');
+    await delay(260);
+    await capture('role-preset-thinking');
+    await click(button('去模型设置', '.config-preset-page'));
+    await until(() => ev(effort + "?.value==='on'"));
+    await ev(setValue(effort, 'off'));
+    await click(button('还原', '.config-role-effort'));
+    assert.equal(await ev(effort + '.value'), 'on');
+    await ev(setValue(effort, 'off'));
+    await click(button('保存档位', editor));
+    await until(async () => (await request(presetRoute)).sampling?.reasoningEffort === 'off');
+    assert.notEqual((await request(presetRoute)).replyPacing, 'rich', '单独保存档位不保存预设中的其他草稿');
+    await tab('预设');
+    await until(() => ev(pacing + "?.value==='rich'"), '切页保留回复篇幅草稿');
+    await click(element('#config-leaf-actions .config-save-btn'));
+    await until(async () => (await request(presetRoute)).replyPacing === 'rich');
+    assert.equal((await request(presetRoute)).sampling.reasoningEffort, 'off');
+    await tab('模型');
     await openSheet(element(`${editor} [data-edit="media:image"] .config-sum-edit`));
     await click(element(`${sheet} button[aria-label="使用共用画面导演"]`));
     await click(button('指定共用画面导演', sheet));

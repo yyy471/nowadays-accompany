@@ -1,3 +1,4 @@
+import { reasoningProfile } from "../../src/domain/reasoning.js";
 import sharp from "sharp";
 import { validateCloudImageSize } from "../../src/domain/cloud-image-size.js";
 import { strict as assert } from "node:assert";
@@ -56,6 +57,57 @@ test("Vertex 同一文件换内容即失效，三个型号别名共享路由，�
   assert.ok(!JSON.stringify(held).includes("offline-a"));
 });
 
+test("获取目录后按型号同步实际档位，换凭据、换型号不串用，只有字段白名单进入故事", async t => {
+  const { resources, modelServices, modelDirectory, resolver } = isolated(t);
+  const modelName = "offline-proxy";
+  const config = { ...base, modelName };
+  const { resourceId } = resources.create({ kind: "model", name: "chat", config, secret: "test-only" });
+  let levels = ["none", "high", "unsupported"];
+  const wires: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (String(url).endsWith("/models")) return Response.json({ data: [
+      { id: modelName, capabilities: { reasoning: { supported_levels: levels } }, max_output_tokens: 3072 },
+      { id: "gpt-5.4", capabilities: { reasoning: { supported: false, supported_levels: ["low"] } } },
+      { id: "gpt-5", supported_reasoning_efforts: levels },
+    ] });
+    wires.push(JSON.parse(String(init.body)));
+    return new Response(frame({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }) + "data: [DONE]\n\n");
+  });
+  await modelServices.listModelsForResource(resourceId);
+  const view = () => modelDirectory.list().models.find(row => row.resourceId === resourceId)!;
+  assert.deepEqual(reasoningProfile(view())?.levels, ["off", "high"]);
+  assert.equal(view().maxOutputTokens, 3072);
+  assert.doesNotMatch(JSON.stringify(view()), /test-only|baseUrl|credential|https?:/);
+  const resolved = (id = modelName) => resolver.resolveDirector(resourceId, id).config;
+  assert.deepEqual(resolved().declaredLevels, levels);
+  assert.equal(resolved("other").declaredLevels, undefined);
+  assert.equal(reasoningProfile({ ...resolved("gpt-5.4"), modelName: "gpt-5.4" }), undefined);
+  for (const reasoningEffort of ["high", "low"] as const) {
+    const adapter = new HttpModelAdapter(resolved(), "test-only");
+    for await (const _event of adapter.stream({ modelName, system: "", messages: [{ role: "user", content: "ping" }],
+      tools: [], sampling: { reasoningEffort } })) { /* 离线捕获完整请求 */ }
+  }
+  assert.deepEqual(wires.map(row => row.reasoning_effort), ["high", undefined]);
+  assert.doesNotMatch(JSON.stringify(wires), /declaredLevels|unsupported/);
+  const builtInLevels = () => reasoningProfile({ ...resolved("gpt-5"), modelName: "gpt-5" })?.levels;
+  assert.deepEqual(builtInLevels(), ["off", "high"], "目录能扩充或缩减内置型号的档位");
+  for (const unavailable of [[], ["unknown"]]) {
+    levels = unavailable;
+    await modelServices.listModelsForResource(resourceId);
+    assert.equal(builtInLevels(), undefined, "空列表或只有未知值时不恢复内置档位");
+  }
+  levels = ["low", "medium"];
+  await modelServices.listModelsForResource(resourceId);
+  assert.deepEqual(reasoningProfile(view())?.levels, levels);
+  resources.update(resourceId, { secret: "rotated" });
+  assert.equal(reasoningProfile(view()), undefined);
+  assert.equal(resolved().declaredLevels, undefined);
+  assert.deepEqual(catalogCapabilities({ capabilities: { thinking: { supported: true,
+    types: { adaptive: { supported: true }, disabled: { supported: true } } },
+    effort: { supported: true, low: { supported: true }, high: { supported: true }, xhigh: { supported: false } } } }),
+    { reasoning: true, levels: ["off", "low", "high"] });
+});
+
 test("按型号保留目录能力与容量上限，截断仅记录连通，切换型号不沿用旧结果", async t => {
   const { resources, modelServices, resolver } = isolated(t);
   const config = { ...base, provider: "openrouter" as const, modelName: "a", maxOutputTokens: 500 };
@@ -101,6 +153,10 @@ test("本机 Ollama 从详情识别能力，单项缺失保留名称，不跨代
   await new HttpModelAdapter({ ...config, baseUrl: "http://localhost/gateway/v1" }, undefined).listModels();
   await new HttpModelAdapter({ ...config, baseUrl: local }, undefined).listModels();
   assert.deepEqual(calls, Array(3).fill("http://127.0.0.1:11434/api/show"));
+  const localSwitch = catalogCapabilities({ thinking: { values: [true, false] } }, "ollama");
+  assert.deepEqual(localSwitch.levels, ["off", "on"]);
+  assert.deepEqual(catalogCapabilities({ thinking: { values: [false] } }, "ollama"), { reasoning: false });
+  assert.deepEqual(catalogCapabilities({ thinking: { values: ["low", "high"] } }, "ollama").levels, ["low", "high"]);
   assert.deepEqual(catalogCapabilities({ effort: { supported_levels: ["low", "high", "max"] } }), { reasoning: true, levels: ["low", "high", "max"] });
 });
 
@@ -137,7 +193,7 @@ test("官方端点参数与兼容网关隔离，厂商推理档位和用量开�
   for (const reasoningEffort of ["low","medium","high"] as const) {
     const chat = { ...req, modelName: "deepseek-flash", sampling: { reasoningEffort } };
     assert.equal(JSON.parse(serializeModelRequest("openai-chat", local, chat, "deepseek")).reasoning_effort,
-      reasoningEffort === "low" ? "low" : "high");
+      reasoningEffort === "medium" ? undefined : reasoningEffort);
     assert.equal(JSON.parse(serializeModelRequest("openai-responses", local, { ...chat, modelName: "grok-4.7" }, "xai")).reasoning.effort, reasoningEffort);
   }
   assert.equal(retryDelay("13"), 13000);

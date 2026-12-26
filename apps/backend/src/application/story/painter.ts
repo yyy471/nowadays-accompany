@@ -10,7 +10,7 @@ import { automaticShots, departureScene, dimensions, imageBrief } from "../../do
 import type { StoryCalls } from "../../storage/story/story-calls.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import { revisionConflict, type StoryImage, type StoryStore } from "../../storage/story/story-store.js";
-import { StoryModels, storyFailure } from "./model-runner.js";
+import { StoryModels, storyFailure, resolveStoryReasoningEffort } from "./model-runner.js";
 import type { Publication } from "./narrator.js";
 
 function imageSize(protocol: string, name: string, portrait: boolean, high: boolean) {
@@ -330,6 +330,7 @@ export class StoryPainter {
       batch.plans = new Map();
       try {
         const text = await this.models.text({ owner: book.id, volume, model: director ?? writer, purpose: "visual-plan", signal,
+          reasoningEffort: resolveStoryReasoningEffort("visual-plan", book.options, director ? "visualDirector" : undefined),
           ...shotPrompt(book, batch.original, batch.frames, batch.places) });
         batch.plans = parseShots(text, batch.frames, batch.original, batch.places);
       } catch {

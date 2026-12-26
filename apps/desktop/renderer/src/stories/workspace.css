@@ -19,7 +19,18 @@
 .story-settings-group h3 { font-size: 14px; font-weight: 600; color: var(--nd-semantic-color-text); }
 .story-settings-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .story-settings-note { font-size: 13px; line-height: 1.6; color: var(--nd-semantic-color-text-muted); }
-.story-settings-advanced { gap: 12px; }
+.story-options { container-type: inline-size; }
+.story-options .story-pair { align-items: start; gap: 12px; }
+.story-options .field { min-width: 0; }
+/* 聚焦和滚动定位都要让开顶部切页栏与底部保存栏。 */
+.story-story-settings :is(input, select, textarea, button) { scroll-margin-block: 64px 100px; }
+@media (max-width: 560px) {
+  .story-story-settings :is(input, select, textarea, button) { scroll-margin-block-end: 140px; }
+}
+.story-options .field-hint { line-height: 1.55; overflow-wrap: anywhere; }
+@container (width < 420px) {
+  .story-options .story-pair, .story-options .story-settings-trio { grid-template-columns: minmax(0, 1fr); }
+}
 .story-options p, .story-usage p { font-size: 14px; }
 @media (max-width: 600px) {
   .story-settings-trio { grid-template-columns: minmax(0, 1fr); }

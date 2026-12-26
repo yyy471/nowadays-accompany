@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { geminiDialogueSampling, inspectSamplingCompatibility } from "../../src/model/sampling-compat.js";
+import { geminiVerifierSampling, inspectSamplingCompatibility } from "../../src/model/sampling-compat.js";
 import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 import { STAGE_CARD_BUNDLE_SPEC } from "../../src/domain/stage-card.js";
 import { buildManualDialoguePreset, createDefaultRoleDialoguePresetConfig, importDialoguePreset, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
@@ -15,21 +15,16 @@ function body(protocol: ModelProtocol, modelName: string, options: Partial<Model
   return JSON.parse(serializeModelRequest(protocol, "http://offline.invalid/v1", { ...request, modelName, ...options }, provider));
 }
 
-test("Gemini 对话只补缺省预算，复核只发送型号支持的最小思考配置", () => {
-  const config = (model: string, verifier: boolean) => body("google-gemini", model, {
-    sampling: geminiDialogueSampling(model, { temperature: 0.6 }, verifier)!,
+test("角色不自动补档，独立复核使用可用的最低档", () => {
+  const config = (model: string) => body("google-gemini", model, {
+    sampling: geminiVerifierSampling(model)!,
   }).generationConfig;
-  for (const verifier of [true, false]) {
-    assert.deepEqual(config("gemini-3.8-flash", verifier), { thinkingConfig: { thinkingLevel: "LOW" } });
-    assert.equal(config("gemini-2.5-pro", verifier).thinkingConfig.thinkingBudget > 0, true);
-  }
-  assert.deepEqual(config("gemini-3-flash", true).thinkingConfig, { thinkingLevel: "MINIMAL" });
-  assert.deepEqual(config("gemini-2.5-flash", true).thinkingConfig, { thinkingBudget: 0 });
-  assert.equal(geminiDialogueSampling("offline-model"), undefined);
-  for (const reasoningEffort of ["default", "off", "low", "medium", "high"] as const) {
-    const preset = { temperature: 0.6, reasoningEffort };
-    assert.deepEqual(geminiDialogueSampling("gemini-3.8-flash", preset), preset);
-  }
+  assert.equal(body("google-gemini", "gemini-3.8-flash", { sampling: { temperature: 0.6 } }).generationConfig?.thinkingConfig, undefined);
+  assert.deepEqual(config("gemini-3.8-flash"), { thinkingConfig: { thinkingLevel: "LOW" } });
+  assert.equal(config("gemini-2.5-pro").thinkingConfig.thinkingBudget > 0, true);
+  assert.deepEqual(config("gemini-3-flash").thinkingConfig, { thinkingLevel: "MINIMAL" });
+  assert.deepEqual(config("gemini-2.5-flash").thinkingConfig, { thinkingBudget: 0 });
+  assert.equal(geminiVerifierSampling("offline-model"), undefined);
 });
 
 test("empty and default effort keep the same wire bytes across protocols", () => {
@@ -62,28 +57,28 @@ test("chat and Responses omit conflicting and unsupported fields", () => {
   assert.equal(responses.temperature, undefined);
   assert.equal(responses.top_p, undefined);
   assert.equal(body("openai-responses", "grok-4", { sampling: { reasoningEffort: "low" } }, "xai").reasoning, undefined);
-  assert.deepEqual(body("openai-responses", "grok-3-mini", { sampling: { reasoningEffort: "medium" } }, "xai").reasoning, { effort: "high" });
+  assert.deepEqual(body("openai-responses", "grok-3-mini", { sampling: { reasoningEffort: "medium" } }, "xai").reasoning, undefined);
 });
 
 test("Anthropic thinking protects its output reserve and Gemini merges generation fields", () => {
-  const anthropic = (maxOutputTokens: number) =>
-    body("anthropic-messages", "claude-sonnet-4-6", { maxOutputTokens, sampling: { ...sampling, reasoningEffort: "high" } });
-  assert.deepEqual(anthropic(2048).thinking, { type: "enabled", budget_tokens: 1024 });
-  assert.deepEqual(anthropic(5000).thinking, { type: "enabled", budget_tokens: 3976 });
-  assert.equal(anthropic(5000).temperature, undefined);
-  assert.equal(anthropic(5000).top_p, undefined);
-  assert.equal(anthropic(1536).thinking, undefined);
-  assert.equal(anthropic(1536).temperature, 1);
-  assert.equal(anthropic(1536).top_p, undefined);
+  const anthropic = (maxOutputTokens: number, reasoningEffort: "low" | "medium" | "high") =>
+    body("anthropic-messages", "claude-sonnet-4-5", { maxOutputTokens, sampling: { ...sampling, reasoningEffort } });
+  assert.deepEqual(anthropic(2048, "low").thinking, { type: "enabled", budget_tokens: 1024 });
+  assert.deepEqual(anthropic(5000, "medium").thinking, { type: "enabled", budget_tokens: 3976 });
+  assert.equal(anthropic(5000, "medium").temperature, undefined);
+  assert.equal(anthropic(5000, "medium").top_p, undefined);
+  assert.equal(anthropic(1536, "low").thinking, undefined);
+  assert.equal(anthropic(1536, "low").temperature, 1);
+  assert.equal(anthropic(1536, "low").top_p, undefined);
   const gemini = (modelName: string, reasoningEffort: "off" | "low" | "high") =>
     body("google-gemini", modelName, { maxOutputTokens: 4096, sampling: { ...sampling, reasoningEffort } }).generationConfig;
   assert.deepEqual(gemini("gemini-2.5-flash", "off"), { maxOutputTokens: 4096, temperature: 1.8, topP: 0.8, thinkingConfig: { thinkingBudget: 0 } });
   assert.equal(gemini("gemini-2.5-pro", "off").thinkingConfig, undefined);
-  assert.deepEqual(gemini("gemini-3-flash", "off").thinkingConfig, { thinkingLevel: "MINIMAL" });
+  assert.deepEqual(gemini("gemini-3-flash", "off").thinkingConfig, undefined);
   assert.equal(gemini("gemini-4-flash", "off").thinkingConfig, undefined);
   assert.deepEqual(gemini("gemini-4-hydrogen", "high").thinkingConfig, { thinkingLevel: "HIGH" });
   assert.deepEqual(gemini("gemini-helium", "low"), { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: "LOW" } });
-  assert.deepEqual(gemini("gemini-helium", "off").thinkingConfig, { thinkingLevel: "MINIMAL" });
+  assert.deepEqual(gemini("gemini-helium", "off").thinkingConfig, undefined);
 });
 
 test("固定采样型号只调整出站参数，切回支持型号仍可使用同一预设", () => {
@@ -107,10 +102,10 @@ test("固定采样型号只调整出站参数，切回支持型号仍可使用�
   assert.deepEqual(JSON.parse(serialize("openai-responses", "gpt-5", configured)).reasoning, { effort: "medium" });
   assert.deepEqual(preset.sampling, { ...sampling, reasoningEffort: "medium" });
 
-  for (const model of ["gpt-5-pro", "gpt-5-pro-2025-10-06", "gpt-6-pro"]) {
+  for (const model of ["gpt-5-pro", "gpt-5-pro-2025-10-06"]) {
     for (const reasoningEffort of ["low", "medium", "high"] as const) {
       const output = JSON.parse(serialize("openai-responses", model, { ...sampling, reasoningEffort }));
-      assert.deepEqual(output.reasoning, { effort: "high" });
+      assert.deepEqual(output.reasoning, reasoningEffort === "high" ? { effort: "high" } : undefined);
       assert.equal(output.temperature, undefined);
       assert.equal(output.top_p, undefined);
     }
@@ -118,7 +113,7 @@ test("固定采样型号只调整出站参数，切回支持型号仍可使用�
       assert.equal(serialize("openai-responses", model, { ...sampling, reasoningEffort }), serialize("openai-responses", model));
     }
   }
-  for (const model of ["gpt-6-sol", "gpt-6.2-sol", "o5"]) {
+  for (const model of ["gpt-6-sol", "gpt-6.2-sol", "o3"]) {
     const chat = JSON.parse(serialize("openai-chat", model, { ...sampling, reasoningEffort: "medium" }));
     assert.equal(chat.reasoning_effort, "medium");
     assert.equal(chat.temperature, undefined);
@@ -312,21 +307,21 @@ test("采样兼容报告与真实出站序列化严格一致，显式披露省�
     "anthropic-messages",
     baseReq("claude-opus-4-7", { temperature: 0.7, topP: 0.8, reasoningEffort: "off" }),
   );
-  assert.deepEqual(claudeOff.applied, {});
+  assert.deepEqual(claudeOff.applied, { thinking: { type: "disabled" } });
   assert.ok(claudeOff.omitted.some(o => o.field === "temperature" && o.reason === "ADAPTIVE_THINKING_FIXED_SAMPLING"));
-  assert.ok(claudeOff.omitted.some(o => o.field === "reasoningEffort" && o.reason === "ADAPTIVE_THINKING_NO_OFF_SWITCH"));
+  assert.ok(!claudeOff.omitted.some(o => o.field === "reasoningEffort"));
 
-  // DeepSeek V4 Pro medium 重映射到 high 并省略采样
+  // DeepSeek V4 Pro 不把 medium 暗改成 high
   const ds = inspectSamplingCompatibility(
     "openai-chat",
     baseReq("deepseek-v4-pro", { temperature: 0.7, reasoningEffort: "medium" }),
     "deepseek",
   );
-  assert.equal(ds.applied.reasoning_effort, "high");
-  assert.ok(ds.adjusted.some(a => a.field === "reasoningEffort" && a.from === "medium" && a.to === "high"));
+  assert.equal(ds.applied.reasoning_effort, undefined);
+  assert.ok(ds.omitted.some(o => o.field === "reasoningEffort"));
   assert.ok(ds.omitted.some(o => o.field === "temperature"));
 
-  // GPT-5.2 off 在 Responses 放行采样、在 Chat 省略采样，报告均准确匹配
+  // GPT-5.2 off 在 Responses 和 Chat 都放行温度，报告均准确匹配
   const gptResp = inspectSamplingCompatibility(
     "openai-responses",
     baseReq("gpt-5.2", { temperature: 0.7, topP: 0.8, reasoningEffort: "off" }),
@@ -337,10 +332,10 @@ test("采样兼容报告与真实出站序列化严格一致，显式披露省�
     "openai-chat",
     baseReq("gpt-5.2", { temperature: 0.7, reasoningEffort: "off" }),
   );
-  assert.equal(gptChat.applied.temperature, undefined);
-  assert.ok(gptChat.omitted.some(o => o.field === "temperature"));
+  assert.equal(gptChat.applied.temperature, 0.7);
+  assert.equal(gptChat.applied.reasoning_effort, "none");
 
-  // Gemini 3.8 Flash 固定采样、Gemini 3 Pro medium -> LOW
+  // Gemini 3.8 Flash 固定采样、Gemini 3 Pro 不支持 medium
   const g38 = inspectSamplingCompatibility(
     "google-gemini",
     baseReq("gemini-3.8-flash", { temperature: 0.7, reasoningEffort: "low" }),
@@ -351,17 +346,17 @@ test("采样兼容报告与真实出站序列化严格一致，显式披露省�
     "google-gemini",
     baseReq("gemini-3-pro", { reasoningEffort: "medium" }),
   );
-  assert.ok(g3p.adjusted.some(a => a.field === "reasoningEffort" && a.to === "LOW"));
+  assert.ok(g3p.omitted.some(a => a.field === "reasoningEffort"));
 
-  // P2-2：仅支持开关的厂商（如 deepseek-chat / mimo）将 medium 折叠为 enabled 时须显式披露，但原生档位模型（deepseek-v4-pro low/high）不得误报折叠
+  // 开关模型只接受明确开启或关闭，不能把不兼容档位转换为开启。
   const dsToggle = inspectSamplingCompatibility(
     "openai-chat",
-    baseReq("deepseek-chat", { temperature: 0.7, reasoningEffort: "medium" }),
-    "deepseek",
+    baseReq("mimo-v2.6-flash", { temperature: 0.7, reasoningEffort: "medium" }),
+    "mimo",
   );
-  assert.deepEqual(dsToggle.applied.thinking, { type: "enabled" });
-  assert.ok(dsToggle.adjusted.some(a => a.field === "reasoningEffort" && a.from === "medium" && a.to === "enabled" && a.reason === "PROVIDER_EFFORT_COLLAPSED_TO_TOGGLE"));
-  for (const nativeEffort of ["low", "high"] as const) {
+  assert.equal(dsToggle.applied.thinking, undefined);
+  assert.ok(dsToggle.omitted.some(o => o.field === "reasoningEffort"));
+  for (const nativeEffort of ["low", "high", "max"] as const) {
     const dsNative = inspectSamplingCompatibility(
       "openai-chat",
       baseReq("deepseek-v4-pro", { reasoningEffort: nativeEffort }),

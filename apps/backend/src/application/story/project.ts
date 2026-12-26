@@ -32,7 +32,7 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
     state = { ...state, ...value };
     progress?.(state);
   }
-  const composeBudget = (purpose: "plan" | "world") => {
+  const composeBudget = (purpose: "plan" | "world" | "write") => {
     const base = models.inputBudgetFor(context.model, purpose);
     if (!base) return undefined;
     // compose() 会附加研究上下文与只读工具定义，预先扣除工具开销避免进入发送阶段触发 STORY_CONTEXT_FULL。
@@ -167,9 +167,9 @@ export async function developProject(models: StoryModels, model: StoryModel, dra
   }
   const full = review ? enrichWorld(records, review, true) : records;
   preview({ stage: "正在写开篇", samples: samples(full.lore, full.people), articles: full.lore.length, characters: full.people.length });
-  const opening = await compose(models, { ...context, purpose: "plan",
-    reasoningEffort: resolveStoryReasoningEffort("plan", draft.options),
-    ...openingPrompt(draft, seed, full.people, full.lore, composeBudget("plan")) },
+  const opening = await compose(models, { ...context, purpose: "write",
+    reasoningEffort: resolveStoryReasoningEffort("write", draft.options),
+    ...openingPrompt(draft, seed, full.people, full.lore, composeBudget("write")) },
     workspace, draft, { drafts });
   const plan = assemblePlan(opening, seed, full.people, full.lore);
   if (review) plan.review = review.findings;

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** 目录只下发用途、型号和不透明的连接标识。地址、鉴权和能力设置留在宿主。 */
+/** 目录仅公开型号、思考能力判断所需的服务信息与不透明的连接标识。地址和鉴权留在宿主。 */
 export const modelIdentity = z.object({
   resourceId: z.string().trim().min(1).max(160),
   modelName: z.string().trim().min(1).max(300),
@@ -10,7 +10,13 @@ export type ModelIdentity = z.infer<typeof modelIdentity>;
 export const referenceLimit = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 export type ReferenceLimit = z.infer<typeof referenceLimit>;
 export type ModelUse = "text" | "image";
-export interface ModelSource {
+interface ModelLimits {
+  declaredLevels?: readonly string[];
+  provider?: import("./model-providers.js").ModelProvider;
+  maxOutputTokens?: number;
+  contextWindowTokens?: number;
+}
+export interface ModelSource extends ModelLimits {
   name: string;
   resourceId: string;
   endpoint: string;
@@ -18,7 +24,7 @@ export interface ModelSource {
   enabled: boolean;
   uses: ModelUse[];
 }
-export interface ModelChoice extends ModelIdentity {
+export interface ModelChoice extends ModelIdentity, ModelLimits {
   name: string;
   protocol: string;
   kind: ModelUse;

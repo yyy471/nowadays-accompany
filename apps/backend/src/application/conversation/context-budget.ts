@@ -16,12 +16,12 @@ const BASE64_IMAGE_PATTERN = /"(?:url|data|image_url)"\s*:\s*"(?:data:image\/[^"
 
 export interface DialogueCapacityConfig {
   /** 显式 token 口径（DL-202）。 */
-  contextWindowTokens?: number;
-  maxInputTokens?: number;
-  maxOutputTokens?: number;
+  contextWindowTokens?: number | undefined;
+  maxInputTokens?: number | undefined;
+  maxOutputTokens?: number | undefined;
   /** 显式旧字符口径（向后兼容 DL-164 与旧资源配置）。 */
-  maxInputChars?: number;
-  maxOutputChars?: number;
+  maxInputChars?: number | undefined;
+  maxOutputChars?: number | undefined;
 }
 
 export interface ResolvedDialogueBudget {

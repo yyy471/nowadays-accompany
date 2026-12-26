@@ -20,6 +20,7 @@
 | **受托管工程 MCP** | 如何启用 Pi、Codex 和 Claude，配置模型、审查和发布草稿 | [工程服务契约](./specs/role-config-and-activity.md#36-受托管工程-mcpdl-195) · [统一接入与验收记录](./archive/09-role-runtime-and-transfer/external-engineering-agents.md) | DL-195、DL-201、DL-258 |
 | **后端热扩展** | 主角色如何写入、升级与停用扩展 | [后端热扩展契约](./specs/role-config-and-activity.md#35-后端热扩展dl-184dl-188) | 工具、事件、KV、进程生命周期与[桌面沙箱槽位](./specs/frontend-design-system.md#扩展槽位dl-188) |
 | **模型服务** | 如何配置模型服务商、获取目录或选择预置 | [服务商入口与模型候选](./specs/role-config-and-activity.md#231-模型服务商与候选来源) | 六个专用适配与 Gemini 两种入口的地址、鉴权和资料来源 |
+| **思考等级** | 如何给角色、执笔和独立导演选择档位 | [档位与接口对照](./specs/model-reasoning.md) | 目录同步、具体型号、预算和回归 |
 | **连不上模型** | 对话总是超时、要不要走代理、连接等多久 | [模型出站网络与代理规范](./specs/outbound-network.md) | 三档策略（跟随/手动/直连）与 30 秒连接上限；设置在本机 → 网络代理 |
 | **历史与进度** | 追溯当时的设计动机、核对项目进度 | [历史产品决策](./digital-life-direction-decisions.md) · [状态看板](./STATUS.md) | 保留 DL 编号和阶段记录，日常开发无需登记。 |
 | **开发** | 环境、接口与设计资料 | [规范与参考](./specs/README.md) · [后端使用说明](../apps/backend/README.md) · [美术资产生成指南](../apps/desktop/ART-GENERATION-GUIDE.md) | 按任务选择相关章节。 |

@@ -75,6 +75,7 @@ export interface TurnToolCalls {
 }
 
 export interface AgentModelHandle {
+  declaredLevels?: readonly string[];
   model: ModelPort;
   resourceId: string;
   modelName: string;

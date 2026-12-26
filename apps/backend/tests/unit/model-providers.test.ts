@@ -97,12 +97,14 @@ test("Chat 工具续轮保留分片推理、签名与用量，切换服务商后
   ));
   for (const provider of ["openrouter", "deepseek", "mimo", "zai", "opencode-go"] as const) {
     const adapter = new HttpModelAdapter({ provider, protocol: "openai-chat", baseUrl }, undefined);
-    const events = await collect(adapter);
+    const input = { ...request, modelName: provider === "deepseek" ? "deepseek-v4-pro"
+      : provider === "mimo" ? "mimo-v2.6-flash" : request.modelName };
+    const events = await collect(adapter, input);
     assert.ok(events.every(event => event.type !== "text_delta"));
     assert.deepEqual(events.find(e => e.type === "usage"), { type: "usage", inputTokens: 8, cachedTokens: 3 });
     const end = events.at(-1);
     assert.ok(end?.type === "completed" && end.continuation);
-    const next: ModelRequest = { ...request, messages: [{
+    const next: ModelRequest = { ...input, messages: [{
       role: "assistant", content: "", toolCalls: [{ name: "read", callId: "c1", arguments: {} }], continuation: end.continuation,
     }, { role: "tool", toolCallId: "c1", content: "ok" }] };
     const body = JSON.parse(serializeModelRequest("openai-chat", baseUrl, next, provider));
@@ -114,8 +116,14 @@ test("Chat 工具续轮保留分片推理、签名与用量，切换服务商后
       [{ type: "reasoning.text", index: 0, text: "第一", signature: "signed" }]);
     assert.doesNotMatch(serializeModelRequest("openai-chat", baseUrl, next, provider === "mimo" ? "zai" : "mimo"), /思考|signed/);
     assert.doesNotMatch(serializeModelRequest("openai-chat", baseUrl, { ...next, modelName: "other" }, provider), /思考|signed/);
+    if (provider === "opencode-go") {
+      const ignored = JSON.parse(serializeModelRequest("openai-chat", baseUrl,
+        { ...next, sampling: { reasoningEffort: "off" } }, provider));
+      assert.deepEqual(ignored.messages[1], body.messages[1]);
+      assert.equal(ignored.thinking, undefined);
+    }
     if (provider === "deepseek" || provider === "mimo") {
-      const history: ModelRequest = { ...request, tools: [{ name: "read", description: "读取", inputSchema: { type: "object" } }],
+      const history: ModelRequest = { ...input, tools: [{ name: "read", description: "读取", inputSchema: { type: "object" } }],
         messages: [{ role: "assistant", content: "历史文本" }, { role: "assistant", content: "上次回答", continuation: end.continuation }] };
       const messages = JSON.parse(serializeModelRequest("openai-chat", baseUrl, history, provider)).messages;
       assert.deepEqual(messages[1], { role: "user", content: '[角色先前的回复]\n{"sender":"assistant","text":"历史文本"}' });

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { backendDir, testResultsDir } = require('../helpers/paths.cjs');
+const { setValue } = require('../helpers/config-page-controls.cjs');
 const { withDesktop } = require('../helpers/live-desktop.cjs');
 
 // 测试通过真实导航和控件进入故事。鼠标、键盘交给 Electron 分发，模型在临时后端离线运行。
@@ -157,16 +158,32 @@ async function run() {
       await click('关闭', "[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText.trim()==='关闭')");
       await wait("!document.querySelector('[role=dialog]')", '关闭资料摘要弹窗');
 
-      // 通过右侧「制作摘要」打开「创作设置」，展开「高级分工」并校验模型字段
+      // 通过右侧「制作摘要」打开「创作设置」，分别检查文字与绘影设置
       await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('执笔模型')", '创作设置');
       const modelField = name => `[...document.querySelectorAll('[role=dialog] label')].find(l=>l.innerText.trim()===${JSON.stringify(name)})?.control`;
       const painterField = modelField('绘影模型');
       const director = modelField('画面导演');
+      const writerField = modelField('执笔模型');
+      const prose = modelField('正文思考等级');
+      const analysis = modelField('规划与分析思考等级');
+      const chooseWriter = async name => {
+        const index = await ev('[...(' + writerField + ').options].find(o=>o.text.endsWith(" · "+' + JSON.stringify(name) + ')).value');
+        await ev(setValue(writerField, index));
+      };
+      assert.equal(await ev('(' + prose + ').disabled'), true, '离线别名不猜测档位');
+      await chooseWriter('gpt-5.4');
+      assert.deepEqual(await ev('[...(' + prose + ').options].filter(o=>!o.disabled).map(o=>o.value)'), ['off', 'low', 'medium', 'high', 'xhigh']);
+      await ev(setValue(prose, 'xhigh'));
+      await ev(setValue(analysis, 'off'));
+      await chooseWriter('gpt-5');
+      assert.equal(await ev('(' + prose + ').value'), '');
+      assert.ok(await ev('(' + prose + ').closest(".field").innerText.includes("超高")'));
+      await chooseWriter('gpt-5.4');
+      await wait('(' + prose + ').value==="xhigh" && (' + analysis + ').value==="off"', '切换后保留两个独立选择');
       for (const name of ['执笔模型', '绘影模型']) {
         assert.ok(await ev(`(${modelField(name)})?.getClientRects().length`), name + ' 有可见的关联控件');
       }
-      await openDisclosure('高级分工');
       assert.ok(await ev(`(${modelField('剧情导演')})?.getClientRects().length`), '剧情导演 有可见的关联控件');
       // 选了绘影模型后才展示画面导演
       assert.equal(await ev(`!!(${director})`), false, '未选绘影模型时隐藏画面导演');
@@ -177,6 +194,16 @@ async function run() {
       for (const name of ['执笔模型', '剧情导演', '绘影模型', '画面导演']) {
         assert.ok(await ev(`(${modelField(name)})?.getClientRects().length`), name + ' 有可见的关联控件');
       }
+      const directorField = modelField('剧情导演');
+      const independent = modelField('剧情导演思考等级');
+      const directorIndex = await ev('[...(' + directorField + ').options].find(o=>o.text.endsWith(" · gpt-5")).value');
+      await ev(setValue(directorField, directorIndex));
+      await wait('!!(' + independent + ')', '独立剧情导演显示对应档位');
+      assert.deepEqual(await ev('[...(' + independent + ').options].filter(o=>!o.disabled).map(o=>o.value)'), ['minimal', 'low', 'medium', 'high']);
+      assert.equal(await ev('(' + independent + ').value'), '', '新指定的导演不自动借用规划档');
+      await ev(setValue(independent, 'minimal'));
+      assert.equal(await ev('(' + analysis + ').value'), 'off');
+      await ev('(' + writerField + ').scrollIntoView({block:"center"})');
       await layouts('creation-day', '.story-options');
 
       // 跳去「管理模型服务」验证清单、主题切换与新增 offline-visual
@@ -218,14 +245,13 @@ async function run() {
       await click('返回故事');
       await wait("!document.querySelector('.studio-shell') && document.querySelector('[role=dialog]')?.getClientRects().length && document.activeElement?.closest('[role=dialog]')?.innerText.includes('执笔模型')", '返回原面板和键盘焦点')
         .catch(async error => { console.error('返回状态', await ev("[document.body.innerText.slice(-210),document.activeElement?.outerHTML.slice(0,90),document.querySelectorAll('[role=dialog]').length]")); throw error; });
-      await openDisclosure('高级分工');
       await wait(`(${director})?.options.length && [...(${director}).options].some(o=>o.text.includes('offline-visual'))`, '创作设置刷新服务候选');
       await click('指定本部画面导演', director);
       await press('End', 35);
       await press('Enter', 13);
       const selected = `(${director})?.selectedOptions[0].text.includes('offline-visual')`;
       await wait(selected, '画面导演已指定');
-      assert.equal(await ev(`(${modelField('执笔模型')}).selectedOptions[0].text.endsWith(' · offline')`), true);
+      assert.equal(await ev(`(${modelField('执笔模型')}).selectedOptions[0].text.endsWith(' · gpt-5.4')`), true);
       await press('Escape', 27);
       await wait("!document.querySelector('[role=dialog]')", '收起创作设置');
 
@@ -234,15 +260,18 @@ async function run() {
       assert.equal(await ev(`!!(${button('夜间模式')})`), false, '书架不应再有独立夜间开关');
       await click('继续创作');
       await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
-      await openDisclosure('高级分工');
       await wait(selected, '重开草稿保留本部画面导演');
+      await wait('(' + independent + ')?.value==="minimal"', '重新进入保留独立剧情导演选择');
+      await wait('(' + prose + ').value==="xhigh" && (' + analysis + ').value==="off"', '自动保存两个作品档位');
       await click('管理模型服务');
       await theme('晚风电台', 'nightwave');
       await click('返回故事');
       await wait("document.querySelector('.story-app')?.dataset.uiPreset==='nightwave' && document.querySelector('[role=dialog]')?.getClientRects().length", '主应用夜间主题同步到故事');
-      await openDisclosure('高级分工');
       await wait(selected, '夜间主题下仍保留画面导演');
+      await ev('(' + writerField + ').scrollIntoView({block:"center"})');
       await layouts('creation-night', '.story-options');
+      await ev(setValue(directorField, ''));
+      await wait('!(' + independent + ')', '取消独立导演后收起专用档位');
       // 还原绘影模型为「不启用绘影」，以便后续企划阶段验证从试画弹窗选服务时不自动开启自动绘影
       await click('停用绘影模型', painterField);
       await press('Home', 36);
@@ -494,7 +523,13 @@ async function run() {
       await wait("document.querySelector('.story-style-reference img')?.naturalWidth===640", '开演后读取独立参考图');
       await press('Escape', 27);
       await wait("!document.querySelector('.story-style-dialog')", '返回阅读设置');
-      await openDisclosure('高级分工');
+      await wait('(' + prose + ')?.value==="xhigh" && (' + analysis + ')?.value==="off"', '阅读设置显示已保存档位');
+      await ev(setValue(prose, 'medium'));
+      await wait('!!document.querySelector(".story-save-bar")', '档位变化显示保存栏');
+      await ev(setValue(prose, 'xhigh'));
+      await wait('!document.querySelector(".story-save-bar")', '还原档位后无误报');
+      await ev('(' + prose + ').scrollIntoView({block:"center"})');
+      await layouts('reader-thinking', '.story-options');
       // 先选用绘影服务，验证画面导演沿用共创时选择的 offline-visual
       await click('绘影服务', painter);
       await press('ArrowDown', 40);

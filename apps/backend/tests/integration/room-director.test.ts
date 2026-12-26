@@ -1,3 +1,4 @@
+import { RoleDialoguePresetStore } from "../../src/storage/role/role-dialogue-preset-store.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -224,6 +225,40 @@ test("两人房间里演员问玩家时可留白，明确交棒时直接由受�
     assert.equal(rooms.view(id).turns[4]?.speakerRoleId, f.secondId);
     assert.deepEqual(rooms.view(id).turns[4]?.addressedTo, [f.roleId]);
   } finally { await f.close(); }
+});
+
+test("同一角色在私聊和群聊只使用手选档位，导演不改写角色偏好", async t => {
+  const captured: Array<string | undefined> = [];
+  const f = createRoomFixture({ async *stream(request) {
+    if (request.system.includes("你是群聊导演")) {
+      yield { type: "text_delta", text: JSON.stringify({ nextSpeakerRoleId: f.roleId, addressedTo: ["player"] }) };
+    } else {
+      captured.push(request.sampling?.reasoningEffort);
+      yield { type: "text_delta", text: "我就在这儿等你。" };
+    }
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  t.after(() => f.close());
+  const { rooms, resources } = f.app.services;
+  const { resourceId } = resources.create({ kind: "model", name: "离线发言", config: {
+    protocol: "google-gemini", baseUrl: "http://localhost" } });
+  const modelName = "gemini-3-flash-preview";
+  resources.replaceBindings(f.roleId, [{ capability: "chat_model", enabled: true, resourceId, modelName }]);
+  for (const level of [undefined, "high"] as const) {
+    if (level) f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+      new RoleDialoguePresetStore(business.db, f.roleId).saveConfig({ sampling: { reasoningEffort: level } }, null));
+    captured.length = 0;
+    f.app.conversation.submitMessage(f.roleId, f.windowId, {
+      content: "在吗？", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await f.app.conversation.waitForQuiescent(f.roleId);
+    assert.deepEqual(captured, [level]);
+    const id = rooms.create("站台", [f.roleId, f.secondId], { resourceId, modelName }).roomId;
+    rooms.submit(id, randomUUID(), "阿澄，你在哪儿？");
+    await until(() => rooms.view(id).turns[1]?.status === "completed");
+    assert.equal(rooms.view(id).turns[1]?.speakerRoleId, f.roleId);
+    assert.deepEqual(captured, [level, level]);
+  }
 });
 
 test("Gemini 导演使用低推理，演员的身份回显不进正文和本人历史，语气仍跟对台词", async () => {

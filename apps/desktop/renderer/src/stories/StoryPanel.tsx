@@ -1,3 +1,4 @@
+import { explicitEffort } from '../../../../backend/src/domain/reasoning';
 import { modelOption } from '../../../../backend/src/domain/model-directory';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Disclosure, Field, Modal, Select, Switch, useConfirm } from '../ui';
@@ -37,7 +38,14 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
   const [data, upload] = useState('');
   const [problem, report] = useState('');
   const [savedNote, setSavedNote] = useState(false);
-  const changed = !!data || (!!draft && JSON.stringify(story.options) !== JSON.stringify(options));
+  // 对比每项独立选择时，旧作品的 default 与省略该字段等价。
+  const comparable = ({ writeReasoningEffort, analysisReasoningEffort, directorReasoningEffort,
+    visualReasoningEffort, ...rest }: typeof options) => JSON.stringify([
+    rest, explicitEffort(writeReasoningEffort), explicitEffort(analysisReasoningEffort),
+    explicitEffort(directorReasoningEffort),
+    explicitEffort(visualReasoningEffort),
+  ]);
+  const changed = !!data || (!!draft && comparable(story.options) !== comparable(options));
   useEffect(() => {
     onDirtyChange(changed);
     return () => onDirtyChange(false);

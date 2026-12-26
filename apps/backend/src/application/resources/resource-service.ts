@@ -1,3 +1,5 @@
+import { resolveDialogueBudget } from "../conversation/context-budget.js";
+import type { ReasoningModel } from "../../domain/reasoning.js";
 import { canonicalModel } from "../../domain/model-providers.js";
 import { saveSceneAssistantSchema, type SaveSceneAssistant, type SceneAssistantView } from "../../domain/scene-assistant.js";
 import { isSensitiveMcpParamName } from "../../mcp/tool-catalog.js";
@@ -104,6 +106,7 @@ export interface ResourceReferenceReport {
 
 /** 绑定整表读取：附一个内容摘要作为乐观并发版本。 */
 export interface RoleBindingsView {
+  chatReasoning?: ReasoningModel;
   items: RoleBindingRecord[];
   revision: string;
 }
@@ -562,9 +565,25 @@ export class ResourceService {
     return bindings.filter(binding => !pending.has(binding.resourceId));
   }
 
+  /** 派生能力不参与绑定版本，也不向前端提供地址或凭据。 */
+  private bindingSnapshot(items: RoleBindingRecord[]): RoleBindingsView {
+    const result: RoleBindingsView = { items, revision: revisionOf(items) };
+    const chat = items.find(row => row.capability === "chat_model" && row.enabled);
+    if (chat?.modelName) {
+      try {
+        const { config, modelName } = this.bindings.resolveDirector(chat.resourceId, chat.modelName);
+        result.chatReasoning = { modelName, protocol: config.protocol, provider: config.provider,
+          maxOutputTokens: resolveDialogueBudget(config).wireMaxOutputTokens, declaredLevels: config.declaredLevels };
+      } catch {
+        // 停用或失效的绑定仍需可以读取、替换。
+      }
+    }
+    return result;
+  }
+
   bindingsView(roleId: string): RoleBindingsView {
     const items = this.listBindings(roleId);
-    return { items, revision: revisionOf(items) };
+    return this.bindingSnapshot(items);
   }
 
   /**
@@ -783,7 +802,7 @@ export class ResourceService {
       storage.business.replaceRoleBindings(roleId, normalized),
     );
     this.wakePendingWork(roleId);
-    return { items, revision: revisionOf(items) };
+    return this.bindingSnapshot(items);
   }
 
   /**

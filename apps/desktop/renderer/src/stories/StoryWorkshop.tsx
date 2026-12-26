@@ -403,7 +403,7 @@ export function useIdeaEditor(draft: StoryProject, patch: (value: Partial<StoryP
     </Modal>
     <Modal open={panel === 'settings'} onClose={() => show(undefined)} title="创作设置">
       <div className="ui-modal-content story-stack">
-        <StorySettings expanded imported={!!draft.novel} models={models} options={draft.options} change={options => patch({ options })} />
+        <StorySettings expanded creation imported={!!draft.novel} models={models} options={draft.options} change={options => patch({ options })} />
       </div>
     </Modal>
   </>;

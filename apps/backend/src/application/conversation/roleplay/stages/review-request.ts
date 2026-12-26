@@ -2,7 +2,7 @@ import type { ModelRequest } from "../../../../domain/model.js";
 import { minimumStageEvents } from "../../../../domain/stage-evidence-contract.js";
 import type { StageCardItem } from "../../../../domain/stage-card.js";
 import { serializeModelRequest } from "../../../../model/protocol-serializers.js";
-import { geminiDialogueSampling } from "../../../../model/sampling-compat.js";
+import { geminiVerifierSampling } from "../../../../model/sampling-compat.js";
 import type { ResolvedModelBinding } from "../../../resources/model-binding-resolver.js";
 import { estimateTextTokens, estimateWireRequestTokens, getTokenEstimationMeta } from "../../context-budget.js";
 import { planEarlierStageEvidence, stageEvidenceTerms, type StageEvidenceMessage, type StageEvidenceRule } from "./evidence.js";
@@ -110,7 +110,7 @@ export function verifierBudget(binding: ResolvedModelBinding, signal: AbortSigna
   const config = binding.config;
   // 支持思考的 Gemini 模型把思考和 JSON 共用输出预算，沿用现有型号兼容表。
   const sampling = config.protocol === "google-gemini"
-    ? geminiDialogueSampling(binding.modelName, undefined, true) : undefined;
+    ? geminiVerifierSampling(binding.modelName) : undefined;
   // 证词的下限用于判断物理不可达，目标预留双主体完整引文。思考与 JSON 分别计算。
   const needed = rules.map(rule => {
     const trigger = estimateTextTokens(rule.trigger, config.protocol, binding.modelName, config.provider);

@@ -6,7 +6,8 @@ import {
 import { modelConfigSchema } from "../../domain/resource.js";
 import { autoVertexConnection } from "../../domain/model-providers.js";
 import { catalogKey, fingerprintOf, vertexRouteFingerprint } from "./model-service.js";
-import type { CredentialResolver } from "./credential-resolver.js";
+import type { ModelCapabilities } from "../../domain/model-capabilities.js";
+import type { CredentialResolver, CredentialState } from "./credential-resolver.js";
 import type { ModelServiceConfig } from "../../domain/model.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { AppStore, ResourceRecord } from "../../storage/core/app-store.js";
@@ -282,6 +283,35 @@ export class ModelBindingResolver {
   }
 }
 
+/** 连接、凭据或型号变化时均不能借用其他目录的能力。 */
+export function readModelCatalog(store: AppStore, config: ModelServiceConfig, state?: CredentialState) {
+  const value = state?.kind === "stored" || state?.kind === "reference" ? state.value : undefined;
+  const raw = state?.kind === "unavailable" || (state?.kind === "reference" && !state.resolvable)
+    ? null : store.getMeta("catalog:" + catalogKey(config, value));
+  return raw ? JSON.parse(raw) as Record<string, ModelCapabilities> : undefined;
+}
+
+export function catalogLimits(config: ModelServiceConfig, entries: Record<string, ModelCapabilities> | undefined, name: string) {
+  const model = canonicalModel(config.protocol, name);
+  const caps = entries && Object.hasOwn(entries, model) ? entries[model] : undefined;
+  const next: ModelServiceConfig = { ...config };
+  if (caps?.reasoning === false) next.declaredLevels = [];
+  else if (caps?.levels) next.declaredLevels = caps.levels;
+  const legacy = (config.maxInputChars || config.maxOutputChars) &&
+    !(config.maxInputTokens || config.maxOutputTokens || config.contextWindowTokens);
+  if (caps && !legacy) {
+    for (const key of ["contextWindowTokens", "maxInputTokens", "maxOutputTokens"] as const) {
+      const limit = caps?.[key];
+      if (limit) next[key] = Math.min(next[key] ?? Infinity, limit);
+    }
+    // 小窗口服务没有明确输出上限时，给输入保留空间。
+    if (caps?.contextWindowTokens && caps.contextWindowTokens <= 10_000 && !config.maxOutputTokens) {
+      next.maxOutputTokens = Math.min(next.maxOutputTokens ?? Infinity, Math.max(1, Math.floor(caps.contextWindowTokens / 4)));
+    }
+  }
+  return next;
+}
+
 /** 对话、记忆和工程代理共同使用当前凭据对应的已验证 Vertex 入口与识图能力。 */
 export function withVerifiedRoute(
   store: AppStore,
@@ -293,24 +323,7 @@ export function withVerifiedRoute(
   model = canonicalModel(config.protocol, model);
   const state = credentials?.inspect(resourceId, config.credentialRef);
   const salt = credentials?.fingerprintSalt(resourceId, config.credentialRef, state) ?? "none";
-  let next = { ...config };
-  const value = state?.kind === "stored" || state?.kind === "reference" ? state.value : undefined;
-  const raw = state?.kind === "unavailable" || (state?.kind === "reference" && !state.resolvable)
-    ? null : store.getMeta("catalog:" + catalogKey(config, value));
-  const legacy = (config.maxInputChars || config.maxOutputChars) &&
-    !(config.maxInputTokens || config.maxOutputTokens || config.contextWindowTokens);
-  if (raw && !legacy) {
-    const entries = JSON.parse(raw) as Record<string, import("../../domain/model-capabilities.js").ModelCapabilities>;
-    const caps = Object.hasOwn(entries, model) ? entries[model] : undefined;
-    for (const key of ["contextWindowTokens", "maxInputTokens", "maxOutputTokens"] as const) {
-      const limit = caps?.[key];
-      if (limit) next[key] = Math.min(next[key] ?? Infinity, limit);
-    }
-    // 小窗口服务没有明确输出上限时，给输入保留空间。
-    if (caps?.contextWindowTokens && caps.contextWindowTokens <= 10_000 && !config.maxOutputTokens) {
-      next.maxOutputTokens = Math.min(next.maxOutputTokens ?? Infinity, Math.max(1, Math.floor(caps.contextWindowTokens / 4)));
-    }
-  }
+  let next = catalogLimits(config, readModelCatalog(store, config, state), model);
   if (autoVertexConnection(config)) {
     const baseUrl = store.verifiedVertexBase(resourceId, model, vertexRouteFingerprint(config, salt));
     if (baseUrl) {

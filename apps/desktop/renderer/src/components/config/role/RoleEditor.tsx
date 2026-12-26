@@ -1,3 +1,4 @@
+import type { ReasoningModel } from '../../../../../../backend/src/domain/reasoning';
 import { MemoryProgress } from './MemoryProgress';
 import { memoryProgress, type MemoryStatus } from './memory-status';
 import { UserProfileSettings } from '../UserProfileSettings';
@@ -14,7 +15,7 @@ import { RoleCardImportModal } from '../RoleCardImportModal';
 import { useSheet, type SheetState } from '../sheet/sheet-context';
 import { useWrite } from '../write-runner';
 import { RoleSheetHost } from './RoleSheetHost';
-import { DialoguePresetPanel } from './DialoguePresetPanel';
+import { DialoguePresetPanel, type PresetDraftState } from './DialoguePresetPanel';
 import {
   nextStageSummary,
   normalizeStageCardSetForSave,
@@ -54,6 +55,8 @@ import {
   type SettingsSection,
 } from '../settings-shared';
 
+type BindingsView = { items: Binding[]; revision: string; chatReasoning?: ReasoningModel };
+
 export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetails, editorRequest, onEditorHandled, roleId, roleCount, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { resourcesReady?: boolean; onOpenChat?: () => void; openPresetDetails?: boolean; editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleCount: number; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
 
   const write = useWrite();
@@ -89,7 +92,8 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   const [voiceDraft, setVoiceDraft] = useState<ConfigDraftState | null>(null);
   const [imageDraft, setImageDraft] = useState<ConfigDraftState | null>(null);
   const [worldbookDraft, setWorldbookDraft] = useState<ConfigDraftState | null>(null);
-  const [presetDraft, setPresetDraft] = useState<ConfigDraftState | null>(null);
+  const [effortHost, setEffortHost] = useState<HTMLDivElement | null>(null);
+  const [presetDraft, setPresetDraft] = useState<PresetDraftState | null>(null);
   const [voiceSummary, setVoiceSummary] = useState<MediaSummaryStatus>();
   const [imageSummary, setImageSummary] = useState<MediaSummaryStatus>();
   // 衣柜和模型共用一张纸笺，暂存入口，原服饰表单仍由衣柜持有。
@@ -122,6 +126,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   };
   const [bindings, setBindings] = useState<Binding[]>([]);
   const [bindingLoaded, setBindingLoaded] = useState(false);
+  const [chatReasoning, setChatReasoning] = useState<ReasoningModel>();
   const [bindingRevision, setBindingRevision] = useState('');
   const [bindingBusy, setBindingBusy] = useState(false);
   const [bindingNotice, setBindingNotice] = useState('');
@@ -165,7 +170,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     }
   }, [active, sheetApi.discardToken, sheetApi.closedId]);
   // 每次重读都以读取前的已保存绑定为基线：未改字段跟随新值，草稿保留用户改动。
-  const mergeRefreshedBindings = (before: Binding[], result: { items: Binding[]; revision: string }, removed: string[]) => {
+  const mergeRefreshedBindings = (before: Binding[], result: BindingsView, removed: string[]) => {
     const model = (items: Binding[], capability: string) => items.find(item => item.capability === capability);
     setModelDraft(previous => {
       const next = { ...previous };
@@ -192,7 +197,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       }
       return next;
     });
-    setBindings(result.items); setBindingRevision(result.revision);
+    setBindings(result.items); setBindingRevision(result.revision); setChatReasoning(result.chatReasoning);
   };
   useEffect(() => { if (draft && !savedProfile) setSavedProfile(draft); }, [draft, savedProfile]);
   useEffect(() => {
@@ -206,7 +211,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   }, [roleId, detailRead]);
   useEffect(() => {
     const controller = new AbortController();
-    void api<{ items: Binding[]; revision: string }>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { signal: controller.signal }).then(result => {
+    void api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return;
       mergeRefreshedBindings([], result, []);
       setBindingLoaded(true);
@@ -236,7 +241,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     let live = true;
     const before = bindings;
     setBindingRevision('');
-    api<{ items: Binding[]; revision: string }>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`).then(result => {
+    api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`).then(result => {
       if (!live) return;
       mergeRefreshedBindings(before, result, removedResources); setBindingError('');
       syncedRemovals.current = removalKey;
@@ -323,10 +328,10 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     try {
       const result = await guardAction(async () => {
         try {
-          return await api<{ items: Binding[]; revision: string }>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { method: 'PUT', body: { bindings: [...previous, ...next.map(asInput)], expectedRevision: bindingRevision } });
+          return await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { method: 'PUT', body: { bindings: [...previous, ...next.map(asInput)], expectedRevision: bindingRevision } });
         } catch (error) {
           if (!(error instanceof ApiError) || error.code !== 'BINDING_REVISION_CONFLICT') throw error;
-          const latest = await api<{ items: Binding[]; revision: string }>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`);
+          const latest = await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`);
           const { items: mergedItems, conflicts } = mergeBindingDrafts({ base: bindings, draft: next, latest: latest.items, scope });
           if (conflicts.length > 0) {
             setBindingRevision('');
@@ -336,7 +341,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
             throw new Error(`${labels.join('、')}已被修改，请重新读取绑定并核对草稿后再保存。`);
           }
           try {
-            const retried = await api<{ items: Binding[]; revision: string }>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { method: 'PUT', body: { bindings: mergedItems.map(item => asInput(item as Binding)), expectedRevision: latest.revision } });
+            const retried = await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { method: 'PUT', body: { bindings: mergedItems.map(item => asInput(item as Binding)), expectedRevision: latest.revision } });
             mergeRefreshedBindings(bindings, retried, removedResources);
             return retried;
           } catch (retryError) {
@@ -346,7 +351,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
           }
         }
       }, scope === 'models' ? '保存模型选择' : '保存扩展选择', false);
-      setBindings(result.items); setBindingRevision(result.revision);
+      setBindings(result.items); setBindingRevision(result.revision); setChatReasoning(result.chatReasoning);
       // 首次绑定对话模型：保存后直接恢复活动，省掉手动「恢复活动」。
       if (scope === 'models' && options?.enableAfterSave === true && activity?.state === 'stopped'
         && result.items.some(item => item.capability === 'chat_model' && item.enabled)) {
@@ -371,7 +376,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     bindingLock.current = true; setBindingBusy(true); setBindingRevision(''); setBindingError('');
     const before = bindings;
     try {
-      const result = await api<{ items: Binding[]; revision: string }>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`);
+      const result = await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`);
       mergeRefreshedBindings(before, result, removedResources);
       setBindingLoaded(true);
       syncedRemovals.current = removedResources.join('|');
@@ -391,6 +396,16 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     catch (e) { setBudgetError(errorText(e)); } finally { setBudgetBusy(false); }
   };
   const savedChat = bindings.find(item => item.capability === 'chat_model');
+  useEffect(() => {
+    // 更新服务、切换凭据或重新获取型号后，读取同一绑定的最新能力，不替换正在编辑的型号。
+    if (!active || section !== 'models' || !savedChat?.enabled || bindingBusy) return;
+    const controller = new AbortController();
+    void api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { signal: controller.signal })
+      .then(result => {
+        if (!controller.signal.aborted && result.revision === bindingRevision) setChatReasoning(result.chatReasoning);
+      }).catch(() => { if (!controller.signal.aborted) setChatReasoning(undefined); });
+    return () => controller.abort();
+  }, [active, section, roleId, resources, savedChat, bindingBusy, bindingRevision, chatProbe.capabilities]);
   const savedMemory = bindings.find(item => item.capability === 'memory_model');
   // 设定字段的改动细线（M19）：逐字段比较，不共用整体 dirty 标记。
   const nameDirty = !!draft && !!savedProfile && draft.name !== savedProfile.name;
@@ -441,7 +456,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       voiceDraft?.discard(); imageDraft?.discard(); worldbookDraft?.discard(); presetDraft?.discard();
       if (bindingRevision) setBindingError(''); setBudgetError('');
     };
-    onEditorState(roleId, { dirty: { look: !!outfitOrigin?.dirty, profile: dirtyProfile, models: dirtyModels, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.dirty, ext: dirtyExt, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
+    onEditorState(roleId, { dirty: { look: !!outfitOrigin?.dirty, profile: dirtyProfile, models: dirtyModels || !!presetDraft?.effortDirty, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.otherDirty, ext: dirtyExt, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
   }, [roleId, onEditorState, outfitOrigin, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
   useEffect(() => () => onEditorState(roleId, null), [roleId, onEditorState]);
   const footer = document.getElementById('config-leaf-actions');
@@ -466,6 +481,8 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   const profilePausing = saveBusy && activity?.state !== 'stopped' && write.phase === 'pause';
   const storedChat = savedChat ? resources.find(item => item.resourceId === savedChat.resourceId) ?? null : null;
   const storedMemory = savedMemory ? resources.find(item => item.resourceId === savedMemory.resourceId) ?? null : null;
+  const effortModel = savedChat?.enabled && storedChat?.enabled && savedChat.modelName === chatReasoning?.modelName
+    ? chatReasoning : undefined;
   const chatStatus = chatRowStatus(savedChat ? { service: storedChat } : null);
   const memoryStatus = memoryRowStatus(savedMemory ? { service: storedMemory } : null, !savedMemory);
   const activityState = write.resuming && write.pausedRoleIds.includes(roleId) ? 'resuming' : write.pendingPauseIds.includes(roleId) ? 'stopping' : activity?.state;
@@ -631,6 +648,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     <div hidden={!active || section !== 'models'} className="config-prose config-capabilities"><header className="config-sec-head"><h2 tabIndex={-1}>模型</h2></header>
       {bindingAlert}
       {!firstReadError && (bindingLoaded || !bindingProblem) && <><ModelRow kind="chat" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded && resourcesReady} onOpen={openChat}/>
+      {bindingLoaded && resourcesReady && <div ref={setEffortHost} className="config-role-effort" />}
       <ModelRow kind="memory" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded && resourcesReady} memoryStatus={memoryProgressStatus} onOpen={(_group, anchor) => openMemory(anchor)}/></>}
       <ModelSheetHost suggestedChat={suggestedChat} roleId={roleId} active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
       {active && section === 'models' && draft && !draft.isBuiltin && <SceneAssistantSettings key={roleId}
@@ -644,7 +662,8 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       <WorldbooksPanel roleId={roleId} roleName={draft?.name} active={active && section === 'worldbooks'} pausedWrite={false} guardWrite={async action => action()} onDraftChange={setWorldbookDraft}/>
     </div>
     <div hidden={!active || section !== 'presets'} className="config-prose">
-      <DialoguePresetPanel openDetails={openPresetDetails} roleId={roleId} roleName={draft?.name} active={active && section === 'presets'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
+      <DialoguePresetPanel key={roleId} modelHost={active && section === 'models' ? effortHost : null}
+        model={effortModel} onOpenModel={() => onChangeSection('models')} openDetails={openPresetDetails} roleId={roleId} roleName={draft?.name} active={active && section === 'presets'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
     </div>
     <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>工具与技能</h2></header>
       {bindingAlert}

@@ -1,3 +1,4 @@
+import { reasoningLevels } from "./reasoning.js";
 import { z } from "zod";
 import { writingSelection } from "./writing-style.js";
 import { importReference } from "./novel-events.js";
@@ -26,7 +27,7 @@ export const styleTrial = z.object({
   description: z.string().trim().min(1).max(1200),
 }).strict().refine(input => input.artStyle.preset !== "custom" || !!input.artStyle.detail, "请先填写自定义画风。");
 export type StyleTrial = z.infer<typeof styleTrial>;
-export const storyReasoningEffort = z.enum(["default", "off", "low", "medium", "high"]);
+export const storyReasoningEffort = z.enum(["default", ...reasoningLevels]);
 export type StoryReasoningEffort = z.infer<typeof storyReasoningEffort>;
 /** 故事提示词统一输入预算（由 StoryModels.inputBudgetFor 注入，避免领域层循环依赖）。 */
 export interface StoryBudget {
@@ -49,9 +50,12 @@ export const storyOptions = z.object({
   pace: z.enum(["linger", "balanced", "brisk"]).default("balanced"),
   background: z.enum(["pause", "natural", "active"]).default("natural"),
   perspective: z.enum(["first", "second", "third"]).default("first"),
-  /** P2-2：按任务分组开放有限的推理强度覆写；未配置时兼容默认 low。 */
+  /** 只下发用户明确选择的档位，旧作品的缺省值不补档。 */
   writeReasoningEffort: storyReasoningEffort.optional(),
   analysisReasoningEffort: storyReasoningEffort.optional(),
+  // 独立导演只使用本身选定的档位，执笔兼任时使用执笔的规划档。
+  directorReasoningEffort: storyReasoningEffort.optional(),
+  visualReasoningEffort: storyReasoningEffort.optional(),
   style: detail,
   artStyle: artStyle.optional(),
   artReference: z.object({ asset: storyId, painter: model }).strict().optional(),
@@ -298,6 +302,13 @@ export interface LibraryData {
   searches?: Array<{ resourceId: string; name: string }>;
   models: ModelChoice[];
 }
+/** 任务的请求上限和设置页的预算预览共用。未指定上限时至少留半个窗口给输入。 */
+export function storyOutputTokens(purpose: StoryPurpose, limit?: number, context?: number) {
+  const short = ["director", "visual-plan", "event", "fact-check", "ideas"].includes(purpose);
+  const desired = short ? 2048 : purpose === "discuss" ? 4096 : 12288;
+  return Math.min(desired, limit ?? (context ? Math.max(1, Math.floor(context / 2)) : Infinity));
+}
+
 export type StoryPurpose = "discuss" | "plan" | "world" | "cast" | "director" | "write" | "ideas" | "chronicle" | "visual-plan" | "proof" | "scene" | "portrait" | "cover" | "style" | "trial" | "extract" | "event" | "fact-check";
 export interface StoryCosts {
   requests: number;

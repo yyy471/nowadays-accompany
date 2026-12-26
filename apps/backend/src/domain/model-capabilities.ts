@@ -34,18 +34,25 @@ export function catalogCapabilities(row: Record<string, unknown>, provider?: str
   const outputs = list(arc.output_modalities ?? row.output_modalities ?? row.outputModalities);
   const params = list(row.supported_parameters);
   const methods = list(row.supportedGenerationMethods);
-  const levels = list(row.supported_levels ?? object(row.effort).supported_levels ?? reasoning.supported_levels ?? object(caps.thinking).supported_levels);
+  const effort = object(caps.effort);
+  const thinkingTypes = object(object(caps.thinking).types);
+  const levels = list(row.supported_levels ?? row.supported_reasoning_efforts ?? row.supportedThinkingLevels ??
+    object(row.effort).supported_levels ?? reasoning.supported_levels ?? object(caps.thinking).supported_levels ?? effort.supported_levels);
+  // Claude 的目录分别声明 effort 档位和思考关闭能力。
+  const adaptiveLevels = flag(thinkingTypes.adaptive) && flag(effort)
+    ? ["low", "medium", "high", "xhigh", "max"].filter(key => flag(effort[key])) : [];
+  if (adaptiveLevels.length && flag(thinkingTypes.disabled)) adaptiveLevels.unshift("off");
   const context = limit(row.context_length ?? row.context_window ?? row.max_context_length ?? row.contextWindow);
   const input = limit(row.inputTokenLimit ?? row.max_input_tokens);
   const output = limit(row.outputTokenLimit ?? row.max_output_tokens ?? row.max_tokens ?? object(row.top_provider).max_completion_tokens);
   if (context) result.contextWindowTokens = context;
   if (input) result.maxInputTokens = input;
   if (output) result.maxOutputTokens = output;
-  if (levels?.length) result.levels = levels;
+  if (levels || adaptiveLevels.length) result.levels = levels ?? adaptiveLevels;
   if (methods?.length) result.methods = methods;
   const vision = flag(caps.image_input ?? caps.vision ?? row.supports_vision) ?? inputs?.some(v => /^(?:image|vision)$/i.test(v));
   const tools = flag(caps.tools ?? caps.tool_use ?? row.supports_function_calling) ?? params?.includes("tools");
-  const thinking = flag(caps.thinking ?? caps.reasoning ?? row.reasoning) ?? (levels?.length ? true : params?.some(v => /^reasoning/.test(v)));
+  const thinking = flag(caps.thinking ?? caps.reasoning ?? row.reasoning) ?? (result.levels ? result.levels.length > 0 : params?.some(v => /^(?:reasoning|thinking|enable_thinking)/.test(v)));
   const embedding = flag(caps.embedding) ?? methods?.includes("embedContent") ?? outputs?.some(v => /^embeddings?$/i.test(v));
   if (vision !== undefined) result.vision = vision;
   if (tools !== undefined) result.tools = tools;
@@ -61,6 +68,16 @@ export function catalogCapabilities(row: Record<string, unknown>, provider?: str
       result.vision = declared.includes("vision");
       result.tools = declared.includes("tools");
       result.reasoning = declared.includes("thinking");
+    }
+    const values = object(row.thinking).values;
+    if (Array.isArray(values)) {
+      const named = list(values) ?? [];
+      const enabled = named.length > 0 || values.includes(true);
+      result.reasoning = enabled;
+      if (enabled) result.levels = [
+        ...(values.includes(false) ? ["off"] : []),
+        ...(named.length ? named : ["on"]),
+      ];
     }
     const info = object(row.model_info);
     const family = info["general.architecture"];

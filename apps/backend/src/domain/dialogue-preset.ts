@@ -1,3 +1,4 @@
+import { reasoningLevels } from "./reasoning.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "./errors.js";
@@ -83,7 +84,7 @@ export const modelSamplingParamsSchema = z.object({
   topP: z.number().min(0).max(1).optional(),
   frequencyPenalty: z.number().min(-2).max(2).optional(),
   presencePenalty: z.number().min(-2).max(2).optional(),
-  reasoningEffort: z.enum(["default", "off", "low", "medium", "high"]).optional(),
+  reasoningEffort: z.enum(["default", ...reasoningLevels]).optional(),
 }).strict();
 
 export const replyPacingSchema = z.enum(["auto", "concise", "balanced", "rich"]);

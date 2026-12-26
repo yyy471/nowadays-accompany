@@ -1,5 +1,4 @@
 import { startTurnModelCall } from "./turn-model-call.js";
-import { geminiDialogueSampling } from "../../model/sampling-compat.js";
 import { modelFailureDiagnostics, safeModelStopReason } from "./conversation-failure-diagnostics.js";
 import { needsCredentialEntry } from "../role/admin-credentials.js";
 import { runIsolatedRound } from "./isolated-model-round.js";
@@ -239,8 +238,7 @@ export class AgentGraphRunner implements TurnEngine {
             "[当前对话模型不支持视觉识图，无法直接查看图片内容，请勿编造画面]",
           )
         : rawPrepared;
-    const sampling = current.protocol === "google-gemini" && this.deps.purpose === "user_chat"
-      ? geminiDialogueSampling(current.modelName, this.deps.sampling) : this.deps.sampling;
+    const sampling = this.deps.sampling;
     const {
       worldbookSelection,
       promptBudgetReport,
@@ -253,6 +251,7 @@ export class AgentGraphRunner implements TurnEngine {
     } = selectAgentContext({
       request: {
         modelName: current.modelName,
+        ...(current.declaredLevels && { declaredLevels: current.declaredLevels }),
         resourceId: current.resourceId,
         sessionId: `${state.roleId}/${state.windowId}`,
         ...(sampling === undefined ? {} : { sampling }),

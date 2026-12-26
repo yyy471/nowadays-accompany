@@ -49,7 +49,9 @@ export function serializeModelRequest(
   provider?: ModelProvider,
   vertexSafety?: ModelServiceConfig["vertexSafety"],
 ): string {
-  const chatThinkingDisabled = request.sampling?.reasoningEffort === "off";
+  const chatSampling = protocol === "openai-chat" ? samplingFields(protocol, request, provider) : undefined;
+  const chatThinkingDisabled = request.sampling?.reasoningEffort === "off" && !!chatSampling &&
+    ["thinking", "enable_thinking", "reasoning", "reasoning_effort"].some(key => key in chatSampling);
   // DeepSeek/MiMo 仅在开启思考模式且携带工具时校验历史推理块；显式关闭思考时保留原生 user/assistant 多轮交替。
   const requiresChatReasoning =
     !chatThinkingDisabled &&
@@ -116,7 +118,7 @@ export function serializeModelRequest(
         ...(request.maxOutputTokens === undefined
           ? {}
           : { [chatOutputField(baseUrl, request.modelName)]: request.maxOutputTokens }),
-        ...samplingFields(protocol, request, provider),
+        ...chatSampling,
         stream: true,
         ...chatUsageOptions(provider),
       });

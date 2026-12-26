@@ -1,3 +1,6 @@
+import { explicitEffort, reasoningProfile, type ReasoningModel, type SavedEffort } from '../../../../../../backend/src/domain/reasoning';
+import { applySamplingDefaults } from '../../../../../../backend/src/domain/model-sampling';
+import { ReasoningField, effortLabel } from '../../model/ReasoningField';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, ApiError } from '../../../api';
@@ -58,13 +61,18 @@ import {
   type TemplateItemDraft,
 } from './dialogue-preset-helpers';
 
+export type PresetDraftState = ConfigDraftState & { effortDirty: boolean; otherDirty: boolean };
+
 type Props = {
+  modelHost: HTMLDivElement | null;
+  model?: ReasoningModel;
+  onOpenModel: () => void;
   openDetails?: boolean;
   roleName?: string;
   roleId: string;
   active: boolean;
   guardWrite: <T,>(action: () => Promise<T>, verb: string, announceSuccess?: boolean) => Promise<T>;
-  onDraftChange: (state: ConfigDraftState) => void;
+  onDraftChange: (state: PresetDraftState) => void;
 };
 
 type InspectTarget =
@@ -212,16 +220,12 @@ function SamplingFields({ value, disabled, onChange, showReasoning = true }: {
         }}
       />
     </Field>)}
-    {showReasoning && <Field label="思考等级" hint="自动按模型建议处理；仅支持开/关思考的模型选低/中/高时按开启处理">
-      <Select
-        value={value?.reasoningEffort ?? ''}
-        disabled={disabled}
-        onChange={event => patchReasoning(event.target.value)}
-      >
-        <option value="">自动（应用推荐）</option><option value="default">跟随模型默认</option><option value="off">关闭</option>
-        <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
-      </Select>
-    </Field>}
+    {showReasoning && <div className="config-template-effort">
+      <ReasoningField label="模板思考等级" template value={value?.reasoningEffort} disabled={disabled}
+        hint="选填。应用模板时只覆盖已指定的字段。" onChange={patchReasoning} />
+      {explicitEffort(value?.reasoningEffort) && <Button size="sm" variant="ghost" disabled={disabled}
+        onClick={() => patchReasoning('')}>移除模板档位</Button>}
+    </div>}
   </div>;
 }
 
@@ -269,7 +273,7 @@ function PresetToggleRow({
   );
 }
 
-export function DialoguePresetPanel({ openDetails, roleId, roleName, active, guardWrite, onDraftChange }: Props) {
+export function DialoguePresetPanel({ modelHost, model, onOpenModel, openDetails, roleId, roleName, active, guardWrite, onDraftChange }: Props) {
   const sheet = useSheet();
   const confirm = useConfirm();
   const [saved, setSaved] = useState<RoleDialoguePresetView | null>(null);
@@ -352,6 +356,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       ]);
       if (!mountedRef.current || roleTokenRef.current !== token || signal?.aborted || (signal && preserveDraft.current)) return;
       setSaved(roleCfg);
+      if (!signal) setPreview(null);
       setDraft(createRolePresetDraft(roleCfg));
       setTemplates(catalog.items);
       setConflict(false);
@@ -363,12 +368,13 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     }
   }, [rolePath]);
 
+  const visible = active || !!modelHost;
   useEffect(() => {
-    if (!active || preserveDraft.current) return;
+    if (!visible || preserveDraft.current) return;
     const controller = new AbortController();
     void loadAll(controller.signal);
     return () => controller.abort();
-  }, [active, loadAll, readAttempt]);
+  }, [visible, active, loadAll, readAttempt]);
 
   const discard = useCallback(() => {
     if (saved) setDraft(createRolePresetDraft(saved));
@@ -408,9 +414,14 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     } else itemsHeading.current?.focus();
   }, [active, openDetails, showItems, templateEditor, !!saved]);
 
+  const effortDirty = explicitEffort(roleDraft?.sampling?.reasoningEffort) !== explicitEffort(saved?.sampling?.reasoningEffort);
+  const otherDirty = templateDirty || (effortDirty && roleDraft
+    ? countRolePresetChanges(saved, { ...roleDraft, sampling: { ...roleDraft.sampling, reasoningEffort: saved?.sampling?.reasoningEffort } }) > 0
+    : dirtyCount > 0);
   useEffect(() => {
-    onDraftChange({ dirty: dirtyCount > 0 || templateDirty, count: dirtyCount + Number(templateDirty), busy: busy || choosingSource, discard });
-  }, [dirtyCount, templateDirty, busy, choosingSource, discard, onDraftChange]);
+    onDraftChange({ dirty: effortDirty || otherDirty, effortDirty, otherDirty,
+      count: dirtyCount + Number(templateDirty), busy: busy || choosingSource, discard });
+  }, [dirtyCount, templateDirty, effortDirty, otherDirty, busy, choosingSource, discard, onDraftChange]);
 
   const tplIssues = useMemo(
     () => (templateEditor ? validateTemplateEditorDraft(templateEditor) : []),
@@ -675,14 +686,17 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     }
   };
 
-  const saveRolePreset = async () => {
+  const saveRolePreset = async (effortOnly = false) => {
     if (!saved || !roleDraft || !dirtyCount || conflict || savingRef.current) return;
     const token = roleTokenRef.current;
     savingRef.current = true;
     setBusy(true);
     setWriteError('');
     try {
-      const payload = buildSaveRolePresetPayload(saved, roleDraft);
+      // 模型页只更新思考档位，预设页的其他草稿留待用户单独保存。
+      const payload = effortOnly
+        ? { expectedVersion: saved.version, sampling: { ...saved.sampling, reasoningEffort: roleDraft.sampling?.reasoningEffort } }
+        : buildSaveRolePresetPayload(saved, roleDraft);
       const updated = await guardWrite(async () => {
         try {
           return await api<RoleDialoguePresetView>(rolePath, { method: 'PUT', body: payload });
@@ -695,9 +709,10 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
       }, '保存角色对话预设', false);
       if (!mountedRef.current || roleTokenRef.current !== token) return;
       setSaved(updated);
-      setDraft(createRolePresetDraft(updated));
-      setNotice('已保存对话预设');
-      announceLive('已保存对话预设');
+      if (!effortOnly) setDraft(createRolePresetDraft(updated));
+      const message = effortOnly ? '已保存对话思考等级' : '已保存对话预设';
+      setNotice(message);
+      announceLive(message);
     } catch (error) {
       if (mountedRef.current && roleTokenRef.current === token) setWriteError(sceneStateErrorText(error));
     } finally {
@@ -706,6 +721,37 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     }
   };
 
+  if (modelHost) {
+    if (!saved || !roleDraft) return createPortal(
+      <MediaStateRow label="对话思考等级" loading={!readError} error={readError} onRetry={() => setReadAttempt(attempt => attempt + 1)} />, modelHost);
+    const value = roleDraft.sampling?.reasoningEffort;
+    const original = saved.sampling?.reasoningEffort;
+    const changed = effortDirty;
+    const changeLevel = (level?: SavedEffort) => {
+      setNotice('');
+      if (!conflict) setWriteError('');
+      const patch = (current: RolePresetDraft | null) => {
+        if (!current) return current;
+        const sampling = { ...current.sampling };
+        if (level) sampling.reasoningEffort = level;
+        else delete sampling.reasoningEffort;
+        return { ...current, sampling: Object.keys(sampling).length ? sampling : undefined, samplingEdited: true };
+      };
+      setDraft(patch);
+      setPreview(patch);
+    };
+    return createPortal(<>
+      <ReasoningField label="对话思考等级" value={value} model={model} disabled={busy} sampling={roleDraft.sampling}
+        hint="仅影响该角色的现场、手机和群聊发言。" onChange={changeLevel} />
+      {changed && <div className="config-actions">
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => changeLevel(original)}>还原</Button>
+        <Button size="sm" variant="primary" busy={busy} disabled={busy || conflict} onClick={() => void saveRolePreset(true)}>保存档位</Button>
+      </div>}
+      {conflict && <Button size="sm" disabled={busy} onClick={() => void loadAll()}>载入最新配置</Button>}
+      {writeError ? <small role="alert" className="config-sheet-error">{writeError}</small>
+        : !changed && notice === '已保存对话思考等级' && <small role="status">{notice}</small>}
+    </>, modelHost);
+  }
   if (!active) return null;
   if (!saved || !draft) {
     return <><header className="config-sec-head"><h2 tabIndex={-1}>预设</h2></header>
@@ -729,6 +775,20 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
     || draft.presetSnapshot.defaultStoryAutoContinue !== undefined || draft.presetSnapshot.defaultBuiltinGroups !== undefined
     || draft.presetSnapshot.defaultSampling !== undefined
   );
+  const template = draft.presetSnapshot;
+  const reasoningProfileForRole = model && reasoningProfile(model);
+  const templateLevel = explicitEffort(template?.defaultSampling?.reasoningEffort);
+  const roleLevel = explicitEffort(roleDraft?.sampling?.reasoningEffort);
+  const templateChanges = [
+    template?.defaultDialogueMode !== undefined && template.defaultDialogueMode !== draft.dialogueMode && '对话模式',
+    template?.defaultStoryAutoContinue !== undefined && template.defaultStoryAutoContinue !== draft.storyAutoContinue && '空输入续写',
+    template?.defaultGuardrailsEnabled !== undefined && template.defaultGuardrailsEnabled !== draft.guardrailsEnabled && '一致性守则',
+    ...BUILTIN_SCENE_GROUP_KEYS.filter(key => template?.defaultBuiltinGroups?.[key] &&
+      JSON.stringify(template.defaultBuiltinGroups[key]) !== JSON.stringify(draft.builtinGroups[key])).map(key => BUILTIN_SCENE_GROUP_LABELS[key]),
+    ...SAMPLING_NUMBERS.filter(({ key }) => template?.defaultSampling?.[key] !== undefined &&
+      template.defaultSampling[key] !== roleDraft?.sampling?.[key]).map(({ label, key }) => label + ' → ' + template?.defaultSampling?.[key]),
+    !!templateLevel && templateLevel !== roleLevel && '思考等级 → ' + effortLabel(templateLevel),
+  ].filter(Boolean);
   const applyDefaults = () => {
     setDraft(previous => {
       const source = previous?.presetSnapshot;
@@ -743,7 +803,7 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
         guardrailsEnabled: source.defaultGuardrailsEnabled ?? previous.guardrailsEnabled,
         builtinGroupsFollowMode: source.defaultBuiltinGroups ? false : previous.builtinGroupsFollowMode,
         builtinGroups: { ...previous.builtinGroups, ...source.defaultBuiltinGroups },
-        sampling: source.defaultSampling ?? previous.sampling,
+        sampling: applySamplingDefaults(previous.sampling, source.defaultSampling),
       };
     });
     setNotice('已将模板默认值载入草稿，保存后生效。');
@@ -1197,8 +1257,12 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
         {saved.latestTemplateDeleted && saved.presetId === draft.presetId &&
           <p className="config-sheet-note" role="status">原全局模板已删除，当前角色继续使用已保存副本。</p>}
         {conflict && <Button size="sm" disabled={busy} onClick={() => void loadAll()}>载入最新配置</Button>}
-        {hasTemplateDefaults && !preview && <div className="config-actions">
-          <Button size="sm" disabled={busy} onClick={applyDefaults}>应用模板默认值</Button>
+        {hasTemplateDefaults && <div className="config-template-review">
+          <span>模板思考等级 · {templateLevel ? effortLabel(templateLevel) : '未指定'}　角色当前 · {effortLabel(roleLevel)}</span>
+          <span>{templateChanges.length ? '将修改' + templateChanges.join('、') : '已指定的设置与角色一致。'}</span>
+          {templateLevel && !reasoningProfileForRole?.levels.includes(templateLevel) &&
+            <span>当前对话模型无法使用模板档位。应用后会保留此偏好，暂不发送。</span>}
+          {!preview && <Button size="sm" disabled={busy} onClick={applyDefaults}>应用模板默认值</Button>}
         </div>}
         <section className="config-material-group">
           <h4>回复方式与篇幅</h4>
@@ -1229,29 +1293,10 @@ export function DialoguePresetPanel({ openDetails, roleId, roleName, active, gua
                 <option value="balanced">适中</option><option value="rich">丰富</option>
               </Select>
             </Field>
-            <Field label="思考等级" hint="自动按模型建议处理；仅支持开/关思考的模型选低/中/高时按开启处理">
-              <Select
-                value={draft.sampling?.reasoningEffort ?? ''}
-                disabled={!!preview || busy}
-                onChange={event => {
-                  const next = event.target.value;
-                  setDraft(previous => {
-                    if (!previous) return previous;
-                    const nextSampling = { ...previous.sampling };
-                    if (next) nextSampling.reasoningEffort = next as DialogueSampling['reasoningEffort'];
-                    else delete nextSampling.reasoningEffort;
-                    return {
-                      ...previous,
-                      sampling: Object.keys(nextSampling).length ? nextSampling : undefined,
-                      samplingEdited: true,
-                    };
-                  });
-                }}
-              >
-                <option value="">自动（应用推荐）</option><option value="default">跟随模型默认</option><option value="off">关闭</option>
-                <option value="low">低</option><option value="medium">中</option><option value="high">高</option>
-              </Select>
-            </Field>
+            <div className="config-preset-effort">
+              <span>对话思考等级 · {effortLabel(roleLevel)}{roleLevel && !reasoningProfileForRole?.levels.includes(roleLevel) ? '（暂不生效）' : ''}</span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={onOpenModel}>去模型设置</Button>
+            </div>
           </div>
         </section>
         <WritingPicker roleId={roleId} value={draft.writing} disabled={!!preview || busy} mode="scene"

@@ -1,3 +1,7 @@
+import type { CredentialResolver } from "./credential-resolver.js";
+import { catalogLimits, readModelCatalog } from "./model-binding-resolver.js";
+import { modelConfigSchema } from "../../domain/resource.js";
+import { isModelProvider } from "../../domain/model-providers.js";
 import { createHash } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { identity, matchesModel, modelOption, type DirectoryEdit, type DirectorySnapshot, type ModelChoice,
@@ -8,7 +12,7 @@ import type { StoryLibrary } from "../../storage/story/story-library.js";
 
 type Entry = Pick<ModelChoice, "modelName" | "resourceId" | "endpoint" | "kind" | "referenceLimit" | "origin">;
 type Settings = { entries: Entry[]; director: ModelIdentity | null };
-type Source = { service: ModelSource; preset: string };
+type Source = { service: ModelSource; preset: string; resource?: ResourceRecord };
 const key = "model-directory-v1";
 
 function fingerprint(protocol: string, address: string) {
@@ -23,8 +27,11 @@ function unavailable() {
 
 function modelSource(r: ResourceRecord): Source {
   const protocol = String(r.config.protocol ?? "");
-  return { service: { resourceId: r.resourceId, name: r.name, enabled: r.enabled, protocol,
+  return { resource: r, service: { resourceId: r.resourceId, name: r.name, enabled: r.enabled, protocol,
     endpoint: fingerprint(protocol, String(r.config.baseUrl ?? "")),
+    ...(isModelProvider(r.config.provider) && { provider: r.config.provider }),
+    ...(typeof r.config.maxOutputTokens === "number" && { maxOutputTokens: r.config.maxOutputTokens }),
+    ...(typeof r.config.contextWindowTokens === "number" && { contextWindowTokens: r.config.contextWindowTokens }),
     uses: ["openai-chat", "openai-responses"].includes(protocol) ? ["text", "image"] : ["text"] },
     preset: String(r.config.modelName ?? "").trim() };
 }
@@ -48,7 +55,7 @@ function choices({ service, preset }: Source, entries: Entry[]): ModelChoice[] {
 
 /** 仅保存显式型号和能力。默认型号实时读取，旧连接的能力不会落到同名的新连接。 */
 export class ModelDirectory {
-  constructor(private readonly store: AppStore) {}
+  constructor(private readonly store: AppStore, private readonly credentials?: CredentialResolver) {}
 
   private read(): Settings {
     const raw = this.store.getMeta(key);
@@ -100,10 +107,25 @@ export class ModelDirectory {
     this.store.setMeta(key, JSON.stringify(settings));
   }
 
-  list(): DirectorySnapshot {
+  list(includeLimits = true): DirectorySnapshot {
     const { entries, director } = this.read();
     const sources = this.sources();
-    return { services: sources.map(row => row.service), models: sources.flatMap(row => choices(row, entries)), director };
+    const models = sources.flatMap(source => {
+      const rows = choices(source, entries);
+      if (!includeLimits || !source.resource || !source.service.enabled || !rows.some(row => row.kind === "text")) return rows;
+      const parsed = modelConfigSchema.safeParse(source.resource.config);
+      if (!parsed.success) return rows;
+      const state = this.credentials?.inspect(source.resource.resourceId, parsed.data.credentialRef);
+      const catalog = readModelCatalog(this.store, parsed.data, state);
+      if (!catalog) return rows;
+      return rows.map(row => {
+        if (row.kind !== "text") return row;
+        const { declaredLevels, maxOutputTokens, contextWindowTokens } = catalogLimits(parsed.data, catalog, row.modelName);
+        return { ...row, ...(declaredLevels && { declaredLevels }), ...(maxOutputTokens && { maxOutputTokens }),
+          ...(contextWindowTokens && { contextWindowTokens }) };
+      });
+    });
+    return { services: sources.map(row => row.service), models, director };
   }
 
   /** 复用服务清单已有的连接快照。只附加可用文字型号，不发起探测或读取生图服务。 */
@@ -152,12 +174,12 @@ export class ModelDirectory {
   }
 
   director(selection?: ModelIdentity) {
-    const { models, director } = this.list();
+    const { models, director } = this.list(false);
     return modelOption(models, "text", selection ?? director);
   }
 
   require(kind: ModelUse, selection: ModelIdentity) {
-    const model = modelOption(this.list().models, kind, selection);
+    const model = modelOption(this.list(false).models, kind, selection);
     if (!model) throw unavailable();
     return model;
   }

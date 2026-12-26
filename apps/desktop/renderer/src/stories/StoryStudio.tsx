@@ -434,7 +434,8 @@ export function StoryStudio({ library, back, start }: Props) {
     window.clearTimeout(timer.current);
     if (!canSave(value)) return;
     // 选完型号可能立即跳到服务设置，页面隐藏会清除文本编辑的防抖计时器。
-    if (p.options && (['writer', 'director', 'painter', 'visualDirector'] as const).some(slot => previous[slot] !== value.options[slot])) {
+    if (p.options && (['writer', 'director', 'painter', 'visualDirector',
+      'writeReasoningEffort', 'analysisReasoningEffort', 'directorReasoningEffort', 'visualReasoningEffort'] as const).some(slot => previous[slot] !== value.options[slot])) {
       void persist(value).catch(error);
     } else timer.current = window.setTimeout(() => { void persist(value).catch(error); }, 400);
   }
@@ -901,7 +902,7 @@ export function StoryStudio({ library, back, start }: Props) {
               {section === 'production' && !candidate && <>
                 <h2>作品画风</h2>{style}
                 <h2>模型与演出设置</h2>
-                <StorySettings expanded imported={!!draft.novel} models={library.models} options={draft.options} change={options => patch({ options })} />
+                <StorySettings expanded creation imported={!!draft.novel} models={library.models} options={draft.options} change={options => patch({ options })} />
               </>}
             </div>
           </div>

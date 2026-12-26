@@ -17,6 +17,7 @@
 - [对话演出、输入状态、SSE 与过场图](./conversation-performance-and-scene-images.md)
 - [TTS 与生图服务](./tts-and-image-services.md)
 - [存储、记忆与自主执行](./storage-memory-and-autonomy.md)
+- [对话与互动故事的思考等级](./model-reasoning.md)
 - [模型出站网络与代理](./outbound-network.md)
 
 ## 角色文件导入与导出

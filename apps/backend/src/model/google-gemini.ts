@@ -481,7 +481,7 @@ export function buildGeminiGenerateBody(
 ): Record<string, unknown> {
   const generationConfig = {
     ...(request.maxOutputTokens === undefined ? {} : { maxOutputTokens: request.maxOutputTokens }),
-    ...geminiSamplingFields(modelName, request.sampling),
+    ...geminiSamplingFields(modelName, request.sampling, request.maxOutputTokens, request.declaredLevels),
   };
   return {
     ...(vertexSafety === undefined ? {} : { safetySettings: vertexSafetySettings(vertexSafety) }),

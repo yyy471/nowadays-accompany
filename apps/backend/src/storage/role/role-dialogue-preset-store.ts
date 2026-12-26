@@ -1,3 +1,4 @@
+import { applySamplingDefaults } from "../../domain/model-sampling.js";
 /**
  * 角色级对话预设配置仓储（存储在角色业务库内，模板选定后保存独立副本）。
  */
@@ -390,7 +391,7 @@ export class RoleDialoguePresetStore {
         nextStoryAutoContinue = nextDialogueMode === "story" &&
           (input.storyAutoContinue ?? nextSnapshot.defaultStoryAutoContinue ?? current.storyAutoContinue);
         if (input.sampling === undefined && nextSnapshot.defaultSampling !== undefined) {
-          nextSampling = nextSnapshot.defaultSampling;
+          nextSampling = applySamplingDefaults(nextSampling, nextSnapshot.defaultSampling);
         }
         if (
           nextSnapshot.defaultGuardrailsEnabled !== undefined &&

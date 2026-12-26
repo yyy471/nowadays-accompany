@@ -19,7 +19,8 @@ export {
 export const APPLICATION_TRIGGER_INPUT = "〔应用触发，无用户新发言〕请按本次系统指令处理。";
 
 export const modelServiceConfigSchema = modelBaseConfigSchema;
-export type ModelServiceConfig = z.infer<typeof modelServiceConfigSchema>;
+// 只在宿主解析连接时附加目录能力，不允许通过服务写入接口伪造。
+export type ModelServiceConfig = z.infer<typeof modelServiceConfigSchema> & { declaredLevels?: readonly string[] };
 
 /**
  * 候选配置探测：可以带一次性密钥，只用于本次列表或测试，不落库。
@@ -184,10 +185,11 @@ export interface ModelSamplingParams {
   topP?: number | undefined;
   frequencyPenalty?: number | undefined;
   presencePenalty?: number | undefined;
-  reasoningEffort?: "default" | "off" | "low" | "medium" | "high" | undefined;
+  reasoningEffort?: import("./reasoning.js").SavedEffort | undefined;
 }
 
 export interface ModelRequest {
+  declaredLevels?: readonly string[];
   sampling?: ModelSamplingParams;
   modelName: string;
   resourceId?: string;

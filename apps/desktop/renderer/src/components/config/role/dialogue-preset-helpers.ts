@@ -1,3 +1,4 @@
+import { explicitEffort } from '../../../../../../backend/src/domain/reasoning';
 import type {
   BuiltinSceneGroupKey,
   CustomSceneValueKind,
@@ -178,7 +179,7 @@ function sameSampling(a?: DialogueSampling, b?: DialogueSampling): boolean {
     a?.topP === b?.topP &&
     a?.frequencyPenalty === b?.frequencyPenalty &&
     a?.presencePenalty === b?.presencePenalty &&
-    a?.reasoningEffort === b?.reasoningEffort
+    explicitEffort(a?.reasoningEffort) === explicitEffort(b?.reasoningEffort)
   );
 }
 
@@ -234,7 +235,7 @@ export function buildSaveRolePresetPayload(
   if (draft.applyTemplateDefaults) payload.applyTemplateDefaults = true;
   if (JSON.stringify(saved.writing) !== JSON.stringify(draft.writing)) payload.writing = draft.writing ?? null;
   if ((saved.replyPacing ?? "auto") !== (draft.replyPacing ?? "auto")) payload.replyPacing = draft.replyPacing ?? "auto";
-  if ((draft.applyTemplateDefaults && draft.samplingEdited) || JSON.stringify(saved.sampling) !== JSON.stringify(draft.sampling)) {
+  if ((draft.applyTemplateDefaults && draft.samplingEdited) || !sameSampling(saved.sampling, draft.sampling)) {
     payload.sampling = draft.sampling ?? null;
   }
   if (JSON.stringify(saved.guardrailRules ?? DEFAULT_GUARDRAIL_RULES) !== JSON.stringify(draft.guardrailRules ?? DEFAULT_GUARDRAIL_RULES)) {

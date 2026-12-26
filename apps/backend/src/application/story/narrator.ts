@@ -300,7 +300,7 @@ export class StoryNarrator {
         if (options.director) {
           try {
             direction = await this.models.text({ ...task, purpose: "director", model: options.director,
-              reasoningEffort: resolveStoryReasoningEffort("director", options),
+              reasoningEffort: resolveStoryReasoningEffort("director", options, "director"),
               ...aidPrompt(source.book, source.recent, headers, "director", source.action, source.prepared?.directorGuide,
                 this.models.inputBudgetFor(options.director, "director")) });
             if (!direction.trim()) throw new AppError(502, "STORY_FORMAT", "未收到导演意见。");

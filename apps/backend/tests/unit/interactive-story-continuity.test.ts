@@ -960,13 +960,23 @@ test("P2 回归：故事稳定系统块缓存、任务分组推理强度、长�
   assert.equal(p1.systemBlocks[0]!.cacheControl, "ephemeral");
   assert.equal(p1.systemBlocks[0]!.text, p2.systemBlocks[0]!.text);
 
-  // P2-1 & P2-2：StoryModels 透传 systemBlocks/promptCaching，并按任务分组解析推理强度（执笔默认跟随模型默认，规划/导演/分析默认 low）
+  // P2-1 & P2-2：StoryModels 透传 systemBlocks/promptCaching，并按任务分组解析推理强度（无选择时不指定档位）
   assert.equal(resolveStoryReasoningEffort("write", { writeReasoningEffort: "low", analysisReasoningEffort: "high" }), "low");
   assert.equal(resolveStoryReasoningEffort("world", { writeReasoningEffort: "low", analysisReasoningEffort: "high" }), "high");
   assert.equal(resolveStoryReasoningEffort("fact-check", { analysisReasoningEffort: "medium" }), "medium");
   assert.equal(resolveStoryReasoningEffort("director", { writeReasoningEffort: "off", analysisReasoningEffort: "high" }), "high");
-  assert.equal(resolveStoryReasoningEffort("director"), "low");
-  assert.equal(resolveStoryReasoningEffort("write"), "default");
+  assert.equal(resolveStoryReasoningEffort("director"), undefined);
+  assert.equal(resolveStoryReasoningEffort("director", { analysisReasoningEffort: "high" }, "director"), undefined);
+  assert.equal(resolveStoryReasoningEffort("visual-plan", { analysisReasoningEffort: "high" }, "visualDirector"), undefined);
+  assert.equal(resolveStoryReasoningEffort("write"), undefined);
+  const grouped = { writeReasoningEffort: "high", analysisReasoningEffort: "off",
+    directorReasoningEffort: "low", visualReasoningEffort: "max" } as const;
+  for (const purpose of ["plan", "ideas", "visual-plan", "chronicle", "event", "director", "fact-check"] as const) {
+    assert.equal(resolveStoryReasoningEffort(purpose, grouped), "off");
+  }
+  assert.equal(resolveStoryReasoningEffort("director", grouped, "director"), "low");
+  assert.equal(resolveStoryReasoningEffort("visual-plan", grouped, "visualDirector"), "max");
+  assert.equal(resolveStoryReasoningEffort("plan", { analysisReasoningEffort: "default" }), undefined);
 
   let capturedReq: { promptCaching?: boolean | undefined; systemBlocks?: readonly unknown[] | undefined; sampling?: { reasoningEffort?: string | undefined } | undefined } | undefined;
   const calls = { start() {}, settle() {} } as never;
