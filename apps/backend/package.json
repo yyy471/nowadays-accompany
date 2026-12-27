@@ -19,7 +19,8 @@
     "mcp:local:command": "node --import tsx src/mcp/local-server.ts --mode command",
     "cli": "node --import tsx src/cli.ts",
     "role:transfer": "node --import tsx src/cli/role-transfer.ts",
-    "accept:offline": "node scripts/verify/accept-offline.mjs"
+    "accept:offline": "node scripts/verify/accept-offline.mjs",
+    "accept:ipv6": "node --import tsx --test tests/acceptance/mobile-ipv6.acceptance.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

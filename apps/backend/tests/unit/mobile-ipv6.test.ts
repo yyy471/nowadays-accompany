@@ -146,26 +146,18 @@ test("同端口双回环独立验证 TLS、数字 Host 和关闭中的握手", {
     });
   assert.equal(await get(home.address, tls4.cert), 200);
   assert.equal(await get(home.address, tls4.cert, { host: "[::1]:" + port }), 403);
-  await t.test("系统允许访问 ::1 时完成原生 IPv6 HTTPS 请求", async t => {
-    try {
-      assert.equal(await get(loopback.address, tls6.cert), 200);
-    } catch (error) {
-      const cause = error as NodeJS.ErrnoException;
-      if (cause.code === "EACCES" && cause.syscall === "connect") return t.skip("操作系统禁止连接 ::1");
-      throw error;
-    }
-    assert.equal(await get(loopback.address, tls6.cert, { host: "[0:0:0:0:0:0:0:1]:" + port }), 200);
-    assert.equal(await get(loopback.address, tls6.cert, { host: home.address + ":" + port }), 403);
-    assert.deepEqual(received, ["home", "ipv6", "ipv6"]);
-
-    await ipv6.stop();
-    await assert.rejects(get(loopback.address, tls6.cert));
-  });
+  // 离线门禁验证 IPv6 端口确由独立监听器持有。原生 HTTP 往返、Host 和停用在 accept:ipv6 单独强制执行。
+  const duplicate = new MobileServer("ipv6");
+  t.after(() => duplicate.stop());
+  await assert.rejects(duplicate.start(loopback, port, tls6, async () => ({})), { code: "EADDRINUSE" });
+  assert.deepEqual(received, ["home"]);
   const pending = connect(port, home.address);
   await once(pending, "connect");
   const closed = new Promise<void>(resolve => pending.once("close", () => resolve()));
   pending.on("error", () => {});
   await ipv6.stop();
+  await duplicate.start(loopback, port, tls6, async () => ({}));
+  assert.equal(duplicate.listening, true);
   assert.equal(await get(home.address, tls4.cert), 200);
   assert.equal(ipv6.listening, false);
   assert.equal(lan.listening, true);

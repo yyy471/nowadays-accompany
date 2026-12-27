@@ -14,10 +14,13 @@
 | 真实窗口 | `node scripts/verify.mjs e2e --filter settings-workspace` | 构建并启动 Electron。用 `--list` 查清单，重复传 `--filter` 仅构建一次 |
 | 跨包回归 | `node scripts/verify.mjs unit` | 调度、类型、正式测试、评测工具、Pi、桌面壳、渲染器检查与构建、跨端集成 |
 | 后端完整离线验收 | `npm --prefix apps/backend run accept:offline` | 含真实进程重启与业务矩阵 |
+| 手机原生 IPv6 直连 | `npm --prefix apps/backend run accept:ipv6` | 仅用本机 IPv4 和 IPv6 回环。检查数字 Host、证书、签名、挑战隔离和解绑。系统拒绝连接 `::1` 时会失败 |
 | 全仓离线验收 | `node scripts/verify.mjs gate` | 覆盖常规回归、后端完整离线验收与全套 Electron |
 | Windows 交付 | `npm --prefix apps/desktop run package:win` | 暂存、脱仓冒烟、构建与打包。已有暂存可用 `npm --prefix apps/desktop run test:packaged` |
 
 局部样式先验证相关布局、交互和样式检查。改动[令牌源](../design/character-studio/tokens.json)后先执行 `npm --prefix apps/desktop/renderer run tokens`。涉及打包、加载或窗口行为再验证构建或对应 E2E。离线结果不覆盖真实云服务、便携包分发或干净 Windows 环境。
+
+交付手机外出直连时，另跑原生 IPv6 专项并记录具体系统。离线门禁覆盖双地址绑定、来源过滤与通过 IPv4 回环验证 IPv6 证书的完整 HTTPS 会话。它不能替代原生 IPv6 实连。某系统限制 IPv6 时，可在独立测试系统用同一版代码复验，原系统仍应单列结果。实际家庭入站按[伴侣端总方案](../design/digital-life/android-companion-plan.md)在真机验证。
 
 ## 2. 选测与增量基线
 

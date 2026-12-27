@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { request } from "node:https";
 import { createServer } from "node:net";
+import { checkServerIdentity } from "node:tls";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { mobileAccess } from "../../src/application/mobile/mobile-access.js";
 import { MobileChats } from "../../src/application/mobile/mobile-chats.js";
@@ -34,9 +35,12 @@ export async function loopbackPort() {
 
 export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now, transport?: LiveTransport,
   onPacket?: (packet: MobilePacket, dispatch: () => Promise<unknown>) => Promise<unknown>,
-  dual: false | "application" | "socket" = false) {
+  dual: false | "application" | "socket" | "certificate" = false) {
   const server = new MobileServer();
-  const ipv6 = new MobileServer("ipv6");
+  // 证书用例只在 IPv4 回环上验证完整 TLS 和业务响应，原生 IPv6 由独立验收实连。
+  const certificateOnly = dual === "certificate";
+  const ipv6 = new MobileServer(certificateOnly ? "home" : "ipv6");
+  let certificatePort = 0;
   const cipher = new SecretCipher(f.root, { masterKey: randomBytes(32) });
   let store = new MobileStore(f.app.appStore, cipher);
   let access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
@@ -54,7 +58,9 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
       if (local.address !== "::1") throw new Error("EXPECTED_IPV6_LOOPBACK");
       starts6++;
       ca6 = tls.cert;
-      await ipv6.start(local, port, tls, onPacket ? packet => onPacket(packet, () => handler(packet)) : handler);
+      if (certificateOnly) certificatePort = await loopbackPort();
+      await ipv6.start(certificateOnly ? interfaces[0]! : local, certificateOnly ? certificatePort : port,
+        tls, onPacket ? packet => onPacket(packet, () => handler(packet)) : handler);
       direct = onPacket ? packet => onPacket(packet, () => handler(packet)) : handler;
     },
     stop: () => { direct = undefined; return ipv6.stop(); },
@@ -90,6 +96,7 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
     f, config, port, get store() { return store; }, get access() { return access; }, get mobile() { return mobile; },
     interfaces, starts: () => starts, interrupt: () => server.stop(),
     external, starts6: () => starts6, interrupt6: () => ipv6.stop(),
+    certificateTest: () => ({ port: certificatePort, ca: ca6 }),
     open: () => mobile.configure(config),
     async restart() { await mobile.close(); mobile = host(); await mobile.resume(); },
     async reopenDatabase() {
@@ -109,7 +116,7 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
     http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, via6 = false) {
       const raw = body === undefined ? "" : JSON.stringify(body);
       // 应用层用例仍实际绑定两个回环地址。请求在已启动的监听器边界注入，不要求系统允许 ::1 出站。
-      // 原生 TLS 与跨地址访问由 socket 模式和 mobile-ipv6.test.ts 单独验证。
+      // 完整 TLS 验证走 certificate 模式。accept:ipv6 使用 socket 模式强制原生实连。
       if (via6 && dual === "application") {
         if (!direct || !ipv6.listening) return Promise.reject(new Error("TEST_MOBILE_OFFLINE"));
         const packet: MobilePacket = { method, path, body, raw: Buffer.from(raw), bearer: "", auth: {
@@ -123,7 +130,9 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
       }
       return new Promise<{ status: number; data: any }>((resolve, reject) => {
         const req = request({
-          method, host: via6 ? "::1" : "127.0.0.1", port, path, ca: via6 ? ca6 : ca, agent: false, timeout: 5000,
+          method, host: via6 && !certificateOnly ? "::1" : "127.0.0.1", port: via6 && certificateOnly ? certificatePort : port,
+          path, ca: via6 ? ca6 : ca, agent: false, timeout: 5000,
+          ...(via6 && certificateOnly && { servername: "", checkServerIdentity: (_, cert) => checkServerIdentity("::1", cert) }),
           headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(raw)), ...headers },
         }, res => {
           let output = "";

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { request } from "node:https";
 import { createServer } from "node:net";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +14,7 @@ const session = "/mobile/v1/session";
 const self = "/mobile/v1/devices/self";
 const sync = "/mobile/v1/sync?scopeVersion=1";
 
-async function dual(t: TestContext, withVoice = false, mode: "socket" | "application" = "application",
+async function dual(t: TestContext, withVoice = false, mode: "certificate" | "application" = "application",
   now = Date.now, onPacket?: Parameters<typeof loopbackHost>[3]) {
   const f = createFixture([answer("收到。"), answer("看到了。")]);
   const voice = new OfflineLive();
@@ -31,17 +32,20 @@ async function dual(t: TestContext, withVoice = false, mode: "socket" | "applica
   return { h, id, phone, config, lan, external, enable, disable, voice };
 }
 
-test("系统支持时在真实 IPv6 HTTPS 回环上完成签名认证与解绑", async t => {
-  const { enable, external, phone, id } = await dual(t, false, "socket");
+test("在 IPv4 回环上验证 IPv6 证书身份、真实 HTTPS 签名请求与解除绑定应答", async t => {
+  const { h, enable, external, phone, id } = await dual(t, false, "certificate");
   assert.ok((await enable()).remote?.running);
-  try {
-    assert.equal((await external()).data.endpoints.via, "ipv6");
-  } catch (error) {
-    const cause = error as NodeJS.ErrnoException;
-    if (cause.code === "EACCES" && cause.syscall === "connect") return t.skip("操作系统禁止连接 ::1");
-    throw error;
-  }
+  // 传输地址与身份不同。先证明用 IPv4 身份验同一张证书一定失败。
+  await assert.rejects(new Promise<void>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", ...h.certificateTest(), path: session, agent: false, servername: "", timeout: 5000 },
+      res => { res.resume(); resolve(); });
+    req.once("timeout", () => req.destroy(new Error("MOBILE_TEST_TIMEOUT"))).once("error", reject).end();
+  }), { code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+  assert.equal(h.mobile.status().remote?.lastContactAt, undefined);
+  assert.equal((await external()).data.endpoints.via, "ipv6");
   assert.equal((await phone.external(id, "DELETE", self)).data.ok, true);
+  assert.equal(h.mobile.status().device, undefined);
+  assert.equal(h.mobile.status().running, true);
 });
 
 test("外网默认关闭，已领取绑定和桌面确认都通过后才可监听原网卡的地址", async t => {
