@@ -210,9 +210,10 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     if (useSmooth) host.scrollTo({ top: targetTop, behavior: 'smooth' });
     else host.scrollTop = targetTop;
     setLocalAnchor(id);
-    // 确保窄窗下激活的锚点按钮滚进横向可视区
+    // 只横向滚动吸顶栏，避免按钮的 scrollIntoView 取消正文刚启动的平滑滚动。
     const activeAnchor = localNavRef.current?.querySelector<HTMLElement>(`[data-local-anchor="${id}"]`);
-    activeAnchor?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const reveal = { block: 'nearest', inline: 'nearest', container: 'nearest' } as const;
+    activeAnchor?.scrollIntoView(reveal);
   };
   useLayoutEffect(() => {
     if (!localVisible) return;

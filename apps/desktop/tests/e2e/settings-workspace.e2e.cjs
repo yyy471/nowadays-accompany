@@ -463,7 +463,7 @@ async function noticeGeometry(selectors, label) {
 async function shot(name) { const data = await cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, name), Buffer.from(data.data, 'base64')); }
 async function pixels() { const data = await cmd('Page.captureScreenshot', { format: 'png' }); return PNG.sync.read(Buffer.from(data.data, 'base64')); }
 function compareRect(a, b, rect) { let changed = 0, checked = 0; for (let y = Math.ceil(rect.top) + 2; y < Math.floor(rect.bottom) - 2; y += 4) for (let x = Math.ceil(rect.left) + 2; x < Math.floor(rect.right) - 2; x += 4) { const i = (y * a.width + x) * 4; checked++; if (a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] || a.data[i + 2] !== b.data[i + 2]) changed++; } return { changed, checked }; }
-const { click, expandDisclosure, pickRole, tab, openRoleRow, openSheet } = configControls(ev, until);
+const { click, clickLocalAnchor, expandDisclosure, pickRole, tab, openRoleRow, openSheet } = configControls(ev, until);
 async function run() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const env = { ...process.env, NOWADAYS_BACKEND_URL: `http://127.0.0.1:${server.address().port}`, NOWADAYS_APP_ROOT: path.join(temp, 'data'), NOWADAYS_SKIP_ROLE_PICKER: '1' }; delete env.ELECTRON_RUN_AS_NODE;
@@ -973,7 +973,34 @@ async function run() {
   assert.ok(!bindings.b.some(item => item.resourceId === 'x1') && bindings.b.some(item => item.capability === 'chat_model'), '关闭的扩展删除后保留模型绑定');
   await tab('本机');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
-  await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('来信通知'))");
+  // 完整动效下导航按钮已高亮时，正文仍可能停在原处。检查首尾分组实际滚入吸顶栏下方。
+  const localGroupVisible = id => ev(`(() => {
+    const group = ${element('#config-local-' + id)};
+    const body = group.closest('.config-leaf-body');
+    const bottom = body.getBoundingClientRect().bottom;
+    const nav = ${element('[aria-label=本机设置分类]')}.getBoundingClientRect();
+    const anchor = ${element('[data-local-anchor="' + id + '"]')}.getBoundingClientRect();
+    // 吸顶栏边缘可以盖住分组留白，标题和控件必须完整可见。
+    return (group.id !== 'config-local-appearance' || body.scrollTop === 0)
+      && anchor.left >= nav.left - 1 && anchor.right <= nav.right + 1
+      && [...group.children].every(child => {
+        const box = child.getBoundingClientRect();
+        return box.height > 0 && box.top >= nav.bottom && box.bottom <= bottom;
+      });
+  })()`);
+  const motionPreference = element('#config-local-appearance select');
+  await clickLocalAnchor('外观与动效');
+  await ev(setValue(motionPreference, 'full'));
+  await clickLocalAnchor('版本与连接');
+  await until(() => localGroupVisible('connection'), '完整动效下跳至版本与连接');
+  await clickLocalAnchor('外观与动效');
+  await until(() => localGroupVisible('appearance'), '完整动效下返回外观与动效');
+  await ev(setValue(motionPreference, 'system'));
+  assert.equal(await localGroupVisible('connection'), false, '页首看不到末组');
+  await clickLocalAnchor('版本与连接');
+  assert.ok(await localGroupVisible('connection'), '跟随系统减少动效时立即定位屏外的版本与连接');
+  await clickLocalAnchor('来信通知');
+  assert.ok(await localGroupVisible('notifications'), '跟随系统减少动效时立即定位来信通知');
   const notifications = '#config-local-notifications [role=switch]';
   assert.equal(await ev(`document.querySelector('${notifications}').getAttribute('aria-checked')`), 'false');
   await ev(`document.querySelector('${notifications}').focus()`);
@@ -981,7 +1008,7 @@ async function run() {
   await until(() => ev("localStorage.getItem('nowadays-share-notifications') === '1'"), '键盘开启系统通知');
   await click(element(notifications));
   await until(() => ev("localStorage.getItem('nowadays-share-notifications') === '0'"), '关闭系统通知');
-  await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('网络代理'))");
+  await clickLocalAnchor('网络代理');
   const proxy = '#config-local-network';
   const policy = element(proxy + ' select');
   const address = element(proxy + ' input');
@@ -1031,7 +1058,7 @@ async function run() {
   const embedding = '#config-local-memory-embedding';
   const recallSwitch = element(embedding + ' input[type="checkbox"]');
   const recallName = element(embedding + ' input[role=combobox]');
-  await click("[...document.querySelectorAll('.config-local-anchor')].find(node => node.textContent.includes('记忆搜索'))");
+  await clickLocalAnchor('记忆搜索');
   await until(() => ev(`!!${recallSwitch} && !${recallSwitch}.disabled`));
   await click(recallSwitch);
   await until(() => ev(`!!${recallName}`));
