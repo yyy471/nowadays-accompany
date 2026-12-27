@@ -3,13 +3,15 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { MemoryService } from "../../src/application/memory/memory-service.js";
-import { applyPeerUpdates, knownPeers, peerContext, peerConversationContext, peerHistory } from "../../src/application/memory/peer-memory.js";
+import { applyPeerUpdates, knownPeers, peerContext, peerConversationContext, peerHistory, planDetails } from "../../src/application/memory/peer-memory.js";
 import { directAudience, type ExperienceAudience } from "../../src/domain/experience-visibility.js";
 import type { PeerUpdate } from "../../src/domain/memory.js";
 import { upsertEvidence } from "../../src/storage/memory/evidence.js";
 import { ExperienceReferenceStore } from "../../src/storage/memory/experience-reference-store.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { PeerMemoryStore } from "../../src/storage/memory/peer-memory-store.js";
+import { ownPlans } from "../../src/application/memory/peer-plan.js";
+import { prefersDistance } from "../../src/application/memory/peer-relationship.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 
 const now = "2026-10-28T12:00:00.000Z";
@@ -37,10 +39,11 @@ function setup(t: TestContext, model?: Parameters<typeof createRoomFixture>[0]) 
       }},time);
     return db.prepare("SELECT evidence_id FROM evidence_records WHERE source_id=?").pluck().get(sourceId) as string;
   }
-  function group(ids = [other], storyTime?: string) {
+  function group(ids = [other], storyTime?: string, retainProof?: (check: () => boolean) => void) {
     const audience: ExperienceAudience = { actorId:me, scope:{kind:"room",roomId:"another",revision:1},
       ...(storyTime && {storyTime}), presentIds:[me,...ids,"player"],recipientIds:[] };
-    return peerContext(db,me,audience,now,{cast:ids.map(roleId => ({roleId,name:roleId === other ? "晓枫" : "同事"}))});
+    return peerContext(db,me,audience,now,{cast:ids.map(roleId => ({roleId,name:roleId === other ? "晓枫" : "同事"})),
+      ...(retainProof && {retainProof})});
   }
   const dm = (userLine: string) => peerContext(db,me,directAudience(me,windowId,"scene"),now,{userLine});
   function record(update: PeerUpdate, submitted = update.sourceEvidenceIds) {
@@ -99,13 +102,14 @@ test("个人印象和多方约定来自真实整理批次，换群复核每一�
       evidenceIds:input.evidence.map(e => e.evidenceId),occurredAtStart:first.occurredAt,experienceDate:first.localDate}],
       peerUpdates:[
         {kind:"impression",description:"一起做事时我愿意多听她的意见",stance:"愿意靠近",sourceEvidenceIds:[a,b]},
-        {kind:"agreed",description:"三人约好周末分工",sourceEvidenceIds:[a,b,c]},
+        {kind:"agreed",description:"三人约好周末分工",preparationQuote:"我来扫描",sourceEvidenceIds:[a,b,c]},
         {kind:"agreed",description:"假冒共识",sourceEvidenceIds:[a]},
       ]};
   }},{now:() => new Date(now)});
   const result = await service.runPending(me,{scope:{kind:"room",roomId:room,throughSequence:store.pendingRoomEvidenceStats(me)[0]!.lastSequence}});
   assert.equal(result.evidenceProcessed,3);
   const same = group([other,third])!;
+  assert.equal(new PeerMemoryStore(db,me,now).records([other],2,"agreed")[0]?.preparationQuote,"我来扫描");
   assert.match(same,/三人约好周末分工/);
   assert.match(same,/多听她的意见/);
   assert.doesNotMatch(same,/假冒共识|扫描|底片/);
@@ -117,6 +121,100 @@ test("个人印象和多方约定来自真实整理批次，换群复核每一�
   assert.equal(peerConversationContext(db,me,randomUUID(),now),undefined);
 });
 
+test("筹备必须本人认领，同场旁人和旧版分工不能替自己声明要做的事", t => {
+  const {me,other,said,record,store} = setup(t);
+  const a = said(other,"我来起草。"), b = said(me,"好，明天见。");
+  record({kind:"agreed",sourceEvidenceIds:[a,b],preparationQuote:"我来起草",description:"约好明天见。"});
+  const [agreed] = store.records([other],1);
+  assert.ok(agreed);
+  assert.equal(agreed.preparationQuote,null);
+  const c = said(me,"我来排练。"), d = said(other,"那就后天见。");
+  record({kind:"agreed",previousId:agreed.id,sourceEvidenceIds:[c,d],preparationQuote:"我来排练",description:"改在后天排练。"});
+  const updated = store.records([other],1)[0]!;
+  assert.equal(updated.preparationQuote,"我来排练");
+  assert.deepEqual(ownPlans(store,me,[other]).map(p => p.id),[updated.id]);
+  const details = JSON.stringify(planDetails(store,updated,me));
+  assert.match(details,/后天见/);
+  assert.doesNotMatch(details,/明天见|我来起草/);
+  const e = said(me,"只见面。"), f = said(other,"好，不排练了。");
+  record({kind:"agreed",previousId:updated.id,sourceEvidenceIds:[e,f],preparationQuote:"我来排练",description:"照常见面。"});
+  assert.equal(store.records([other],1)[0]?.preparationQuote,null);
+  const g = said(me,"我来写剧本。",{storyTime:"新历二年"}), h = said(other,"说好了。",{storyTime:"新历二年"});
+  record({kind:"agreed",sourceEvidenceIds:[g,h],preparationQuote:"我来写剧本",description:"写剧本。"});
+  assert.equal(store.records([other],1)[0]?.preparationQuote,"我来写剧本");
+  assert.deepEqual(ownPlans(store,me,[other]),[],"剧情时钟里的分工不按现实时间触发");
+});
+
+test("同一整理批次能接续约定和履行、疑问和澄清，局部编号不跨批或绕过证据校验",t => {
+  const {me,db,other,store,said,group} = setup(t);
+  const a = said(me,"我来起草。"), b = said(other,"好的，我负责印刷。");
+  const c = said(me,"稿子给你了。"), d = said(other,"收到了，已经印好了。");
+  const e = said(other,"我得先走。"), f = said(me,"你不高兴了吗？");
+  const g = said(other,"没有，赶车呢。"), h = said(me,"原来如此，是我多想了。");
+  const input: PeerUpdate[] = [
+    {kind:"agreed",localKey:"plan",description:"商定印刷",preparationQuote:"我来起草",sourceEvidenceIds:[a,b]},
+    {kind:"fulfilled",previousId:"plan",description:"重复原约冒充履行",sourceEvidenceIds:[b]},
+    {kind:"fulfilled",previousId:"plan",description:"稿件印好了",sourceEvidenceIds:[c,d]},
+    {kind:"impression",localKey:"doubt",understanding:"uncertain",description:"我担心说错了话",sourceEvidenceIds:[e,f]},
+    {kind:"impression",previousId:"doubt",understanding:"clarified",description:"只是赶车",sourceEvidenceIds:[g,h]},
+  ];
+  applyPeerUpdates(db,me,now,input,new Set([a,b,c,d,e,f,g,h]),[]);
+  assert.deepEqual(ownPlans(store,me,[other]),[]);
+  const text=group()!;
+  assert.match(text,/已兑现.*稿件印好了/);
+  assert.match(text,/只是赶车.*已弄清原委/);
+  assert.doesNotMatch(text,/冒充|担心/);
+  const i = said(other,"明天见。");
+  applyPeerUpdates(db,me,now,[{kind:"impression",previousId:"doubt",description:"跨批引用",sourceEvidenceIds:[i]}],new Set([i]),[]);
+  assert.doesNotMatch(group()!,/跨批引用/);
+});
+
+test("个人误会可被后来的双向回应澄清，旁观者和重复使用旧发言不能替本人和解",t => {
+  const {me,other,said,record,store,group} = setup(t);
+  const a = said(other,"我要先走了。"), b = said(me,"是不是我说错了什么？");
+  record({kind:"impression",understanding:"uncertain",description:"我担心对方生气了",sourceEvidenceIds:[a,b]});
+  const doubt = store.records([other],1)[0]!;
+  const explain = said(other,"是我赶车，没来得及解释。",{scene:true});
+  const confirm = said(me,"原来是这样，我误会了。",{scene:true});
+  const update:PeerUpdate = {kind:"impression",understanding:"clarified",description:"我已理解对方当时有急事",
+    previousId:doubt.id,sourceEvidenceIds:[explain,b]};
+  record(update);
+  assert.match(group()!,/尚存疑问/);
+  record({...update,sourceEvidenceIds:[explain,confirm]});
+  assert.match(group()!,/已弄清原委/);
+  assert.doesNotMatch(group()!,/尚存疑问|生气/);
+  const later = store.records([other],1)[0]!;
+  const offer = said(other,"有机会我们再聊吧。");
+  record({...update,previousId:later.id,understanding:"reconciled",sourceEvidenceIds:[offer]});
+  assert.equal(store.records([other],1)[0]?.id,later.id);
+  const answer = said(me,"好啊，我也释怀了。");
+  record({...update,previousId:later.id,understanding:"reconciled",sourceEvidenceIds:[offer,answer]});
+  assert.match(group()!,/我愿意和解/);
+  assert.doesNotMatch(group([other,randomUUID()])!,/和解|急事|疑问/);
+});
+
+test("共同圈子只列三人共同见证的发言，不用跨群传闻、旁听者或已撤回原文推断",t => {
+  const {db,me,other,third,said,group,dm} = setup(t);
+  const ids = [me,other,third,"player"];
+  said(me,"我来开门。",{witnesses:ids});
+  said(other,"我到了。",{witnesses:ids});
+  said(third,"别群的近况。",{witnesses:ids,room:randomUUID()});
+  assert.doesNotMatch(group([other,third])!,/曾与我共同交流/);
+  const joint = said(third,"我也到了。",{witnesses:ids});
+  const seen = group([other,third])!;
+  assert.match(seen,/曾与我共同交流/);
+  assert.doesNotMatch(seen,/我也到了|别群的近况/);
+  assert.match(dm("晓枫呢？")!,/曾与我共同交流.*同事/);
+  const another = randomUUID();
+  db.transaction(() => {
+    for (let i=0;i<100;i++) said(me,"别群日常。",{room:another,witnesses:[me,third,"player"]});
+  })();
+  assert.match(dm("晓枫呢？")!,/曾与我共同交流.*同事/);
+  assert.doesNotMatch(group([other,third,randomUUID()])!,/曾与我共同交流/);
+  new ExperienceReferenceStore(db).revoke(me,joint,"removed",now);
+  assert.doesNotMatch(group([other,third])!,/曾与我共同交流/);
+});
+
 test("同伴间的印象可随反例变化，两个渠道都有过来往，改口不改变性格和其他人的记忆",t => {
   const { me,other,said,group,record,store } = setup(t);
   const first = said(other,"我替你把这件事定了。",{to:[me]});
@@ -125,15 +223,34 @@ test("同伴间的印象可随反例变化，两个渠道都有过来往，改�
   const original = store.records([other],1)[0]!;
   assert.match(group()!,/有些顾虑/);
   const apology = said(other,"这次先等你的意思。",{to:[me],scene:true});
+  record({kind:"impression",description:"她说会等我的回复",stance:"相处自在",
+    previousId:original.id,sourceEvidenceIds:[apology]});
+  assert.match(group()!,/有些顾虑/);
+  const followUp = said(other,"这周末你觉得怎么样？",{to:[me],scene:true});
   const answer = said(me,"这样我就放心了。",{scene:true});
   record({kind:"impression",description:"最近她会先征求我的意见",stance:"相处自在",
-    previousId:original.id,sourceEvidenceIds:[apology,answer]});
+    previousId:store.records([other],1)[0]!.id,sourceEvidenceIds:[followUp,answer]});
   const result = group()!;
   assert.match(result,/最近她会先征求/);
   assert.match(result,/手机群聊/);
   assert.match(result,/同场群聊/);
   assert.doesNotMatch(result,/有些顾虑|说明自己的界限/);
   assert.match(group([other,randomUUID()])!,/相处自在/);
+});
+
+test("未改变相处分寸的长期见闻不会挤掉本人边界，明确改口后允许重联", t => {
+  const {me,other,said,record,store,group} = setup(t);
+  record({kind:"impression",description:"暂时不联系",stance:"希望保持距离",
+    sourceEvidenceIds:[said(other,"能聊聊吗？"),said(me,"我想静一静。")]});
+  for(let i=0;i<30;i++) {
+    record({kind:"impression",description:"我知道她在准备活动",sourceEvidenceIds:[said(other,"今天也在准备。")]});
+  }
+  assert.equal(prefersDistance(store,other),true);
+  assert.match(group()!,/希望保持距离/);
+  record({kind:"impression",description:"可以聊了",stance:"相处自在",
+    sourceEvidenceIds:[said(other,"我们改天聊？"),said(me,"我现在就有空。")]});
+  assert.equal(prefersDistance(store,other),false);
+  assert.doesNotMatch(group()!,/希望保持距离/);
 });
 
 test("旁观他人邀约不成为当事人，不能跨房拼凑同意，已谢绝的提议不能单方面恢复",t => {
@@ -171,11 +288,15 @@ test("提议、接受、改约和兑现分别需要新依据，第三人不得�
   record({kind:"agreed",description:"周三清点",sourceEvidenceIds:[yes],previousId});
   const agreement = latest()[0]!;
   assert.equal(agreement.kind,"agreed");
+  let stillValid = () => false;
+  group([other],undefined,check => { stillValid = check; });
+  assert.ok(stillValid());
   const change = said(me,"改到周四怎么样？",{to:[other]});
   record({kind:"agreed",description:"周四清点",sourceEvidenceIds:[change],previousId:agreement.id});
   assert.match(group()!,/周三清点/);
   const accept = said(other,"好，那就周四。",{to:[me]});
   record({kind:"agreed",description:"周四清点",sourceEvidenceIds:[change,accept],previousId:agreement.id});
+  assert.equal(stillValid(),false,"原件仍在，但等待期间已改约，不能再沿用旧版本发言");
   assert.doesNotMatch(group()!,/周三/);
   const done = said(other,"刚刚我们已经点完了。",{scene:true});
   record({kind:"fulfilled",description:"周四清点完成",sourceEvidenceIds:[done],previousId:latest()[0]!.id});

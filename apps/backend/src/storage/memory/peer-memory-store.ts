@@ -10,10 +10,12 @@ export interface PeerRecord {
   id: string;
   kind: PeerUpdate["kind"];
   stance?: PeerUpdate["stance"] | null;
+  preparationQuote?: string | null;
+  understanding?: PeerUpdate["understanding"] | null;
   description: string;
   participants: string[];
   sources: PeerSource[];
-  previousId?: string;
+  previousId?: string | null;
   occurredAt: string;
 }
 
@@ -68,6 +70,24 @@ export class PeerMemoryStore {
     return found;
   }
 
+  /** 用本库原件复核对方单独引用的分工，撤回或改版后不能凭另一方的副本继续筹备。 */
+  witnessed(source: PeerSource) {
+    const id = this.db.prepare("SELECT evidence_id FROM evidence_records WHERE role_id=? AND source_kind=? AND source_id=?")
+      .pluck().get(this.roleId,source.scope.kind === "room" ? "group_turn" : "role_exchange",source.sourceId) as string | undefined;
+    return id ? this.sources([id]).get(id) : undefined;
+  }
+
+  /** 旧约是版本校验的依据，改约后不能再把旧条件当作当前安排。 */
+  agreementSources(plan: PeerRecord) {
+    if (!plan.previousId) return plan.sources;
+    const previous = this.db.prepare("SELECT kind,sources FROM peer_memories WHERE role_id=? AND id=?")
+      .get(this.roleId,plan.previousId) as { kind:string; sources:string } | undefined;
+    if (!previous) return [];
+    if (previous.kind === "proposed") return plan.sources;
+    const superseded = new Set<string>(JSON.parse(previous.sources));
+    return plan.sources.filter(s => !superseded.has(s.evidenceId));
+  }
+
   actors() {
     // 以索引跳到下一位发言人，避免每次打开私聊都为去重读完全部历史。
     return this.db.prepare(`WITH RECURSIVE speakers(id) AS (
@@ -79,12 +99,33 @@ export class PeerMemoryStore {
     ) SELECT id FROM speakers WHERE id NOT IN (@owner,'player')`).pluck().all({owner:this.roleId}) as string[];
   }
 
+  /** 按目标角色的近期发言定位房间，每个房间分别取各发言人的样本，别群刷屏不会挤掉共同经历。 */
+  circleSources(peers: readonly string[]) {
+    const recent = this.db.prepare(`SELECT scope_id FROM experience_references WHERE role_id=? AND scope_kind='room'
+      AND actor_id=? AND status='completed' AND occurred_at<=? ORDER BY occurred_at DESC,rowid DESC LIMIT 12`).pluck();
+    const rooms = new Set(peers.slice(0,12).flatMap(id => recent.all(this.roleId,id,this.now) as string[]));
+    if (!rooms.size) return [];
+    // SQLite 的单个 max 聚合取同一行的 evidence_id，正文和见证仍由 sources 逐条核验。
+    const ids = this.db.prepare(`SELECT evidence_id,max(occurred_at) AS latest FROM experience_references
+      WHERE role_id=? AND scope_kind='room' AND scope_id IN (SELECT value FROM json_each(?))
+        AND actor_id IS NOT NULL AND actor_id<>'player' AND status='completed' AND occurred_at<=?
+      GROUP BY scope_id,actor_id ORDER BY latest DESC LIMIT 96`).pluck().all(this.roleId,JSON.stringify([...rooms]),this.now) as string[];
+    const sources = this.sources(ids);
+    return ids.flatMap(id => sources.get(id) ?? []);
+  }
+
   /** 只核对已展示的依据，不因模型等待时出现新的无关往来中断发言。 */
-  proof(sources: PeerSource[]) {
+  proof(sources: PeerSource[], records: PeerRecord[]) {
     const original = [...new Map(sources.map(s => [s.evidenceId,s])).values()];
     const ids = original.map(s => s.evidenceId);
     const expected = stamp(original);
+    const versions = [...new Set(records.map(r => r.id))];
     return () => {
+      // 改约和取消只追加新版本，不会撤回原发言。旧版本在生成期间失效时也要停止发布。
+      if (versions.length && this.db.prepare(`SELECT count(*) FROM peer_memories m
+        WHERE m.role_id=? AND m.id IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM peer_memories n WHERE n.previous_id=m.id)`)
+        .pluck().get(this.roleId,JSON.stringify(versions)) !== versions.length) return false;
       const live = this.sources(ids);
       return live.size === ids.length && stamp(ids.map(id => live.get(id)!)) === expected;
     };
@@ -113,10 +154,14 @@ export class PeerMemoryStore {
     return result.slice(0,limit);
   }
 
-  records(peers: string[], limit: number) {
+  records(peers: string[], limit: number, filter?: "agreed" | "stance") {
     if (!peers.length) return [];
-    const rows = this.db.prepare(`SELECT id,kind,stance,description,participants,sources,fingerprint,occurred_at occurredAt FROM peer_memories m
+    // 先筛选明确表态再取近期记录，避免无关印象或普通约定挤掉相处分寸。
+    const condition = filter === "stance" ? "AND stance IS NOT NULL" : filter === "agreed" ? "AND kind='agreed'" : "";
+    const rows = this.db.prepare(`SELECT id,kind,stance,previous_id previousId,preparation_quote preparationQuote,understanding,
+      description,participants,sources,fingerprint,occurred_at occurredAt FROM peer_memories m
       WHERE role_id=? AND occurred_at<=? AND NOT EXISTS (SELECT 1 FROM peer_memories n WHERE n.previous_id=m.id)
+        ${condition}
         AND EXISTS (SELECT 1 FROM json_each(m.participants) WHERE value IN (SELECT value FROM json_each(?)))
       ORDER BY occurred_at DESC,rowid DESC LIMIT ?`).all(this.roleId,this.now,JSON.stringify(peers),limit) as Row[];
     const records = rows.map(r => ({ ...r, sources: JSON.parse(r.sources) as string[], participants: JSON.parse(r.participants) as string[] }));
@@ -129,8 +174,10 @@ export class PeerMemoryStore {
 
   append(record: PeerRecord) {
     const { id, kind, description, participants, sources, previousId, occurredAt } = record;
-    return this.db.prepare(`INSERT INTO peer_memories(id,role_id,kind,stance,description,participants,sources,fingerprint,previous_id,occurred_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`).run(id,this.roleId,kind,record.stance ?? null,description,JSON.stringify(participants),
-        JSON.stringify(sources.map(s => s.evidenceId)),stamp(sources),previousId ?? null,occurredAt).changes > 0;
+    return this.db.prepare(`INSERT INTO peer_memories(id,role_id,kind,stance,description,participants,sources,fingerprint,previous_id,occurred_at,
+      preparation_quote,understanding) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+      .run(id,this.roleId,kind,record.stance ?? null,description,JSON.stringify(participants),
+        JSON.stringify(sources.map(s => s.evidenceId)),stamp(sources),previousId ?? null,occurredAt,
+        record.preparationQuote ?? null,record.understanding ?? null).changes > 0;
   }
 }

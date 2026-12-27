@@ -1583,6 +1583,23 @@ CREATE TABLE IF NOT EXISTS peer_memories (
 CREATE INDEX IF NOT EXISTS idx_peer_recent ON peer_memories(role_id,occurred_at);
 `;
 
+export const BUSINESS_SCHEMA_V74_SQL = BUSINESS_SCHEMA_V73_SQL + BUSINESS_V74_SQL;
+// 旧约定没有本人认领分工的原话，不因升级就开始自主筹备。机会与唤醒一并登记，沉默也只消耗一次。
+const partColumn = "TEXT CHECK(preparation_quote IS NULL OR kind='agreed')";
+const understandingColumn = "TEXT CHECK(understanding IS NULL OR (kind='impression' AND understanding IN ('uncertain','clarified','reconciled')))";
+const BUSINESS_V75_SQL = `
+CREATE TABLE IF NOT EXISTS peer_outreach (
+  wake_id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  peer_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK(reason IN ('plan','reconnect')),
+  basis TEXT NOT NULL,
+  session_id TEXT UNIQUE,
+  preparation_chars INTEGER NOT NULL DEFAULT 0 CHECK(preparation_chars BETWEEN 0 AND 400)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_peer_outreach_once ON peer_outreach(role_id,peer_id,reason,basis);
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1590,7 +1607,8 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V73_SQL + BUSINESS_V74_SQL,
+    BUSINESS_SCHEMA_V74_SQL + `ALTER TABLE peer_memories ADD COLUMN preparation_quote ${partColumn};
+      ALTER TABLE peer_memories ADD COLUMN understanding ${understandingColumn};` + BUSINESS_V75_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1721,6 +1739,11 @@ export function openBusinessDatabase(
       71: migrateBusinessV72,
       72: db => addColumnIfMissing(db, "experience_references", "room_channel", roomChannelColumn),
       73: db => db.exec(BUSINESS_V74_SQL),
+      74: db => {
+        addColumnIfMissing(db,"peer_memories","preparation_quote",partColumn);
+        addColumnIfMissing(db,"peer_memories","understanding",understandingColumn);
+        db.exec(BUSINESS_V75_SQL);
+      },
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

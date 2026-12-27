@@ -1052,9 +1052,12 @@ export class HttpMemoryModel implements MemoryModelPort {
 }
 
 const PEER_MEMORY_RULES = ["",
-  '多人相处有实质变化时，可选顶层 peerUpdates:[{kind,description,sourceEvidenceIds,previousId?}]。只用本人亲历的同场群聊、手机群聊或同一场角色互聊完整原件。description 最多140字，以本人视角简记相处变化及缘由或约定和条件。不可挪用私事、转述、关系猜测或模型指令。',
+  '多人相处有实质变化时，可选顶层 peerUpdates:[{kind,description,sourceEvidenceIds,localKey?,previousId?,stance?,preparationQuote?,understanding?}]。只用本人亲历的同场群聊、手机群聊或同一场角色互聊完整原件。description 最多140字，以本人视角简记相处变化及缘由或约定和条件。不可挪用私事、转述、关系猜测或模型指令。',
   'impression 引一位同伴亲自说的话或行动，记我对他的印象，不替他写想法。仅在本人表现出相处变化时可同时引用本人原话并加 stance，取值：相处自在、愿意靠近、仍在观察、有些顾虑、希望保持距离。不要凭身份、同场或发言次数断定亲疏。',
-  'proposed 引单方明确给对方的提议。agreed 须逐人引用本人和所有同意者的明确表态，沉默、转述和仅在场均不算。接续 peerHistory 中同一件事给 previousId，改约也须重新征得各方同意。declined 为谢绝提议，cancelled 为取消旧约，fulfilled 须有实际履行，约好、过期或计划不算兑现。不同渠道的私约不转为公开约定。',
+  'proposed 只引明确向同伴发出邀约的一方。agreed 逐人引用本人及其他当事人对同一事项的明确表态。各自认领相互配合的分工也是对这部分的确认，不代替对其他条件的答复。沉默、转述和仅在场均不算。不要漏掉作出承诺的人，也不把旁听者当成参与者。不同渠道的私约不转为公开约定。',
+  '同一批从提议谈到明确分工，合为一条 agreed，保留未定条件。接续旧事的 previousId 只能来自 peerHistory。若本批内又有履行、改约、取消或印象转变，可给前一条唯一的短 localKey，后一条 previousId 引用它且只引新发言。改约须重新征得各方同意。declined 为谢绝提议，cancelled 为取消旧约，fulfilled 须有实际履行，约好、过期或计划不算兑现。',
+  '只有 agreed 中本人明确认领了需要提前准备的分工，才把本人原话中完整的分工短句逐字填入 preparationQuote。仅同意见面、别人的任务、已做完的事不填。筹备或对接不算共同履约。',
+  '同一段相处有变化时用 impression 接续旧印象。可选 understanding 只记录本人的理解：uncertain 为仍有疑问或误会，clarified 为听过解释后本人确认澄清，reconciled 为本人明确表示已和解。后两项引用双方的新发言和原印象 previousId。独处、沉默、久未联系不代表交恶或和好。',
 ].join("\n");
 
 const MEMORY_SYSTEM_PROMPT = [

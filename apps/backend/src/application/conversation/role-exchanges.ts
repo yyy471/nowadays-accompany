@@ -8,6 +8,7 @@ import type { AppStore } from "../../storage/core/app-store.js";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { localDateFromIso, SPOKEN_REPLY_SQL, upsertEvidence } from "../../storage/memory/evidence.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
+import { PeerOutreachStore } from "../../storage/memory/peer-outreach-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { isContactWake, PeerContacts, type PeerAvailability, type PeerClaim } from "./peer-contact.js";
 
@@ -92,19 +93,26 @@ export class RoleExchangeService {
     return this.create(initiatorRoleId, targetRoleId, topic, opening, maxTurns);
   }
 
-  openContact(roleId: string, wakeId: string, claim: PeerClaim, topic: string, content: string) {
+  openContact(roleId: string, wakeId: string, claim: PeerClaim, topic: string, content: string, preparation?: string) {
     if (!topic.trim() || topic.length > 120 || !content.trim() || content.length > 2000)
       throw new AppError(400, "ROLE_EXCHANGE_ARGUMENTS", "请提供简短的话题和一段开场白");
-    const {peerId} = this.contacts.opening(roleId, wakeId, claim.executionId, claim.shown);
-    return this.create(roleId, peerId, topic, content, 6);
+    const {peerId,context} = this.contacts.opening(roleId, wakeId, claim.executionId, claim.shown);
+    const draft = preparation?.trim();
+    if (preparation !== undefined && (context.purpose !== "plan" || !draft || draft.length > 400 ||
+        /[\p{Cc}<>]/u.test(draft.replace(/\r?\n/gu,""))))
+      throw new AppError(400,"ROLE_EXCHANGE_ARGUMENTS","只有筹备时可附上自己的材料");
+    const opening = draft ? content.trim() + "\n" + draft : content;
+    if (opening.length > 2000) throw new AppError(400,"ROLE_EXCHANGE_ARGUMENTS","含材料的发言过长");
+    return this.create(roleId,peerId,topic,opening,6,context.purpose ? {wakeId,chars:draft?.length ?? 0} : undefined);
   }
 
-  private create(initiatorRoleId: string, targetRoleId: string, topic: string, opening: string, maxTurns: number) {
+  private create(initiatorRoleId: string, targetRoleId: string, topic: string, opening: string, maxTurns: number,
+      outreach?: {wakeId:string; chars:number}) {
     const name = (id: string) => this.access.withStore(id, s => s.business.getRole(id).displayName);
     const startedAt = this.now().toISOString();
     const s: ExchangeSession = { sessionId: randomUUID(), initiatorRoleId, targetRoleId, initiatorName: name(initiatorRoleId),
       targetName: name(targetRoleId), topic: topic.trim(), status: "active", maxTurns, turnCount: 1, startedAt, endedAt: null, reason: null };
-    return this.commit(s, this.turn(s, initiatorRoleId, opening, startedAt));
+    return this.commit(s, this.turn(s, initiatorRoleId, opening, startedAt),outreach);
   }
 
   reply(roleId: string, sessionId: string, after: number, content: string, endConversation: boolean, claim?: PeerClaim) {
@@ -119,7 +127,7 @@ export class RoleExchangeService {
       this.withDb(roleId, db => {
         const now = this.now().toISOString();
         this.contacts.assertClaim(db, roleId, `${wakePrefix}${sessionId}:${after}`, claim.executionId, now);
-        this.contacts.context(db, roleId, peerId, now, claim.shown);
+        this.contacts.context(db, roleId, peerId, now, {shown:claim.shown,session:s});
       });
     }
     s.turnCount++;
@@ -156,7 +164,7 @@ export class RoleExchangeService {
             throw new AppError(409, "ROLE_EXCHANGE_TURN_CLOSED", "该发言轮次已结束");
           this.contacts.assertClaim(db, roleId, `${wakePrefix}${sessionId}:${turn.after}`, turn.executionId, now);
         }
-        const context = this.contacts.context(db, roleId, peerId, now);
+        const context = this.contacts.context(db, roleId, peerId, now, {session});
         const history = turns(db, sessionId).map(t => ({speaker: t.speakerRoleId === roleId ? "本人" : "对方", content: t.content}));
         return { query: "", spoken: [], peerId, peer: { ...context,
           dialogue: JSON.stringify({ topic: session.topic, turn: session.turnCount, limit: session.maxTurns, history }) } };
@@ -186,7 +194,7 @@ export class RoleExchangeService {
       speakerName: id === s.initiatorRoleId ? s.initiatorName : s.targetName, content: content.trim(), createdAt };
   }
 
-  private commit(s: ExchangeSession, turn?: ExchangeTurn) {
+  private commit(s: ExchangeSession, turn?: ExchangeTurn, outreach?: {wakeId:string; chars:number}) {
     if (s.status === "active") {
       const id = nextSpeaker(s);
       const budget = this.withDb(id, db => new AutonomyStore(db, id, this.timeZone).getBudget(this.now().toISOString()));
@@ -198,6 +206,7 @@ export class RoleExchangeService {
     // 发起方保存决策及待同步标志。另一侧、证据和轮次唤醒可按相同编号安全重放。
     this.withDb(s.initiatorRoleId, db => db.transaction(() => {
       this.persist(db, s.initiatorRoleId, s, turn ? [turn] : []);
+      if (outreach) new PeerOutreachStore(db,s.initiatorRoleId).attach(outreach.wakeId,s.targetRoleId,s.sessionId,outreach.chars);
       db.prepare("UPDATE role_exchange_sessions SET mirrorPending=1 WHERE sessionId=?").run(s.sessionId);
     }).immediate());
     this.mirror(s);

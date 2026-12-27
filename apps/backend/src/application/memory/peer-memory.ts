@@ -5,6 +5,8 @@ import { sharedWith, type ExperienceAudience } from "../../domain/experience-vis
 import type { MemoryFormationInput, PeerUpdate } from "../../domain/memory.js";
 import { sha256 } from "../../storage/memory/evidence.js";
 import { PeerMemoryStore, type PeerRecord, type PeerSource } from "../../storage/memory/peer-memory-store.js";
+import { PeerOutreachStore } from "../../storage/memory/peer-outreach-store.js";
+import { latestStance, recency, sharedCircle } from "./peer-relationship.js";
 
 const labels = { impression: "我的印象", proposed: "提议，答复待核对", agreed: "已说定，履行情况待核对",
   declined: "已谢绝", fulfilled: "已兑现", cancelled: "已取消" };
@@ -68,7 +70,9 @@ function describe(records: PeerRecord[], owner: string, peers: readonly Peer[]) 
       if (impressions.has(peer)) return [];
       impressions.add(peer);
     }
-    return [{ 涉及: participantNames(record,owner,peers), 状态: labels[record.kind], 内容: record.description }];
+    const change = record.understanding && {uncertain:"我尚存疑问",clarified:"我已弄清原委",reconciled:"我愿意和解"}[record.understanding];
+    return [{ 涉及: participantNames(record,owner,peers), 状态: labels[record.kind], 内容: record.description,
+      ...(change && {我的理解:change}) }];
   }).slice(0,5);
 }
 
@@ -88,6 +92,17 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
   const rows = records.filter(r => r.participants.every(id => id === owner || id === PLAYER_ID || ids.includes(id)) &&
     r.sources.every(s => s.scope.kind === "room" && sharedWith(s.witnessIds,audience.presentIds,audience.recipientIds)));
   const seen = rows.flatMap(row => row.sources);
+  const versions = [...rows];
+  const listeners = [...new Set([...audience.presentIds,...audience.recipientIds])];
+  const circles = sharedCircle(store,owner,ids,listeners,room,seen);
+  // 只有作者在原约定的当事人面前可重新使用自己的成果。私约、私人收件内容和剧情时钟均不接受此投影。
+  const preparations = !room || audience.storyTime !== undefined ? [] : rows.filter(r =>
+    r.preparationQuote && r.kind === "agreed" && sharedWith(r.participants,listeners)).slice(0,2).flatMap(r => {
+      const work = new PeerOutreachStore(db,owner).preparations(r.id,store)[0];
+      if (!work) return [];
+      seen.push(work.source);
+      return [{共同约定:r.description,本人准备的材料:work.text}];
+    });
   const contacts = peers.slice(0,12).map(p => {
     const lastChannel = p.last.scope.kind === "room" ? p.last.scope.channel : undefined;
     const channels = [roomExperienceLabel(lastChannel)];
@@ -98,30 +113,51 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
       channels.push(roomExperienceLabel(other));
       seen.push(second);
     }
-    const impression = records.find(r => r.kind === "impression" && r.participants.includes(p.roleId));
-    if (impression?.stance) seen.push(...impression.sources);
+    const impression = latestStance(store,p.roleId,records);
+    if (impression?.stance) {
+      seen.push(...impression.sources);
+      versions.push(impression);
+    }
     return {
       同伴: p.name, 有记录的往来: channels,
+      ...(sharedWith(p.last.witnessIds,listeners) && recency(now,[p.last],audience.storyTime !== undefined)),
       ...(impression?.stance && { 本人的相处分寸:impression.stance }),
       ...(!room && p.last.witnessIds.includes(PLAYER_ID) && { 最近见闻: boundedDialogueExcerpt(p.last.text,120) }),
     };
   });
-  if (room) focus.retainProof?.(store.proof(seen));
-  return JSON.stringify({ 相识: contacts, 来往: describe(rows,owner,peers) });
+  if (room) focus.retainProof?.(store.proof(seen,versions));
+  return JSON.stringify({ 相识: contacts, 来往: describe(rows,owner,peers),
+    ...(circles.length && {曾与我共同交流:circles}), ...(preparations.length && {我的筹备:preparations}) });
+}
+
+/** 仅用于已匹配的筹备会话。简记可能省掉日期或条件，只补本次约定中共同见证的原话。 */
+export function planDetails(store: PeerMemoryStore, plan: PeerRecord, owner: string) {
+  const lines = store.agreementSources(plan).filter(s => s.scope.kind === "room" &&
+    plan.participants.includes(s.actorId) && sharedWith(s.witnessIds,plan.participants)).slice(-12);
+  return {共同计划:plan.description,当事人:participantNames(plan,owner),商定于:plan.occurredAt,
+    ...(plan.preparationQuote && {本人明确认领:plan.preparationQuote}),
+    ...(lines.length && {当时的共同见闻:lines.map(s => ({
+      谁:s.actorId === owner ? "本人" : s.actorId === PLAYER_ID ? "玩家" : speaker(s),
+      来源:roomExperienceLabel(s.scope.kind === "room" ? s.scope.channel : undefined),
+      摘录:boundedDialogueExcerpt(s.text,96),
+    }))})};
 }
 
 /** 只给这一对角色。双方互见的群聊片段保留来源；互聊内容不借用户单聊、第三方互聊或转述补齐。 */
-export function peerConversationContext(db: Database.Database, owner: string, peer: string, now: string) {
+export function peerConversationContext(db: Database.Database, owner: string, peer: string, now: string, ongoing?: PeerRecord) {
   if (owner === peer || peer === PLAYER_ID) return;
   const store = new PeerMemoryStore(db,owner,now);
   const together = store.recent(peer,owner,"room",3);
   if (!together.length) return;
   const prior = [owner,peer].flatMap(actor => store.recent(actor,actor === owner ? peer : owner,"exchange",3))
     .filter(s => samePair(s,owner,peer));
-  const records = store.records([peer],24).filter(r => r.participants.every(id => id === owner || id === peer) &&
+  const records = store.records([peer],24).filter(r => r.id !== ongoing?.id && r.participants.every(id => id === owner || id === peer) &&
     r.sources.every(s => s.scope.kind === "room" ? sharedWith(s.witnessIds,[owner,peer]) : samePair(s,owner,peer)));
   const lines = [...together,...store.recent(owner,peer,"room",3),...prior].sort(chronological);
-  const shared = JSON.stringify({ 来往: describe(records,owner,[]), 共同见闻: lines.map(s => ({
+  const circles = sharedCircle(store,owner,[peer],[owner,peer],false);
+  const shared = JSON.stringify({ 来往: describe(records,owner,[]), ...recency(now,lines,false),
+    ...(ongoing && {本次共同筹备:planDetails(store,ongoing,owner)}),
+    ...(circles.length && {曾与我共同交流:circles}), 共同见闻: lines.map(s => ({
     来源: s.scope.kind === "room" ? roomExperienceLabel(s.scope.channel) : "双方此前的私聊",
     谁: s.actorId === owner ? "本人" : "对方", 时间: s.storyTime ?? s.occurredAt, 摘录: boundedDialogueExcerpt(s.text,140),
   })) });
@@ -142,7 +178,8 @@ export function peerHistory(db: Database.Database, owner: string, now: string, i
   return store.records(peers,20).filter(r => ["impression","agreed","proposed"].includes(r.kind) &&
     current.some(s => permittedScope(s,r.participants,r.sources[0]?.scope.kind === "exchange") &&
       r.sources.every(old => sharedWith(old.witnessIds,s.witnessIds)))).slice(0,5)
-    .map(r => ({ id:r.id, kind:r.kind, participants:participantNames(r,owner), description:r.description }));
+    .map(r => ({ id:r.id, kind:r.kind, participants:participantNames(r,owner), description:r.description,
+      ...(r.understanding && {understanding:r.understanding}) }));
 }
 
 // 单方邀约不算达成。改约也需要各方重新表态，拒绝、取消和完成必须能追到对应的提议或约定。
@@ -160,16 +197,21 @@ export function applyPeerUpdates(db: Database.Database, owner: string, now: stri
   if (!updates.length) return;
   const store = new PeerMemoryStore(db,owner,now);
   const available = store.sources([...submitted]);
+  // 一批可能横跨多次交谈。局部编号只指向本次已经核验并写入的更新，不能用它任意回查旧记录。
+  const local = new Map<string,string>();
   for (const update of updates) {
-    const { kind,description,previousId } = update;
+    const { kind,description,localKey } = update;
+    const ref = update.previousId;
+    const previousId = ref && (history?.some(t => t.id === ref) ? ref : local.get(ref));
+    if (ref && !previousId) continue;
     const ids = unique(update.sourceEvidenceIds);
     const incoming = ids.flatMap(id => available.get(id) ?? []).sort(chronological);
     if (incoming.length !== ids.length || /[\p{Cc}<>\[\]{}]/u.test(description)) continue;
     const speakers = unique(incoming.map(s => s.actorId));
     const peers = unique(incoming.flatMap(s => s.witnessIds)).filter(id => id !== owner && id !== PLAYER_ID);
-    const before = previousId && history?.some(t => t.id === previousId)
-      ? store.records(peers,20).find(r => r.id === previousId) : undefined;
-    if (previousId && (!before || before.occurredAt > incoming[0]!.occurredAt)) continue;
+    const before = previousId ? store.records(peers,20).find(r => r.id === previousId) : undefined;
+    if (previousId && (!before || before.occurredAt > incoming[0]!.occurredAt ||
+        incoming.some(s => before.sources.some(old => old.evidenceId === s.evidenceId)))) continue;
     const privatePair = incoming[0]!.scope.kind === "exchange";
     const participants = before?.participants ?? (kind === "proposed"
       ? unique([...speakers,...incoming[0]!.recipientIds]) : unique([owner,...speakers]));
@@ -187,7 +229,20 @@ export function applyPeerUpdates(db: Database.Database, owner: string, now: stri
     if (new Set(incoming.map(({scope}) => scope.kind === "room" ? scope.roomId :
         scope.kind === "exchange" ? scope.sessionId : null)).size !== 1) continue;
     const id = sha256(JSON.stringify([owner,kind,ids,previousId]));
-    store.append({ id,kind,description,participants,sources,...(kind === "impression" && speakers.includes(owner) && {stance:update.stance}),
+    // 分工只取自己在本轮约定中确实说过的完整片段。改约不能把旧任务自动接过来。
+    const part = update.preparationQuote;
+    const offered = before?.kind === "proposed" ? sources : incoming;
+    const preparationQuote = kind === "agreed" && part && offered.some(s => s.actorId === owner && s.text.includes(part))
+      ? part : undefined;
+    // 澄清或和解须接续旧看法，有双方后来各自的新话。不能重放同一段争议来证明关系已经改变。
+    const change = kind === "impression" && update.understanding;
+    const resolved = change && change !== "uncertain";
+    if (resolved && (!before || !participants.every(p => speakers.includes(p)))) continue;
+    // 对方单方面解释或示好，不能解除本人此前表达的边界。
+    const stance = speakers.includes(owner) && update.stance ? update.stance : before?.stance;
+    const saved = store.append({ id,kind,description,participants,sources,...(kind === "impression" && stance && {stance}),
+      ...(preparationQuote && {preparationQuote}), ...(change && {understanding:change}),
       ...(previousId && { previousId }),occurredAt: incoming.at(-1)!.occurredAt });
+    if (saved && localKey && updates.filter(t => t.localKey === localKey).length === 1) local.set(localKey,id);
   }
 }

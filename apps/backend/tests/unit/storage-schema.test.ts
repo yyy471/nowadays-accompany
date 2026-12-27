@@ -12,12 +12,38 @@ import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openBusinessDatabase, openAppDatabase } from "../../src/storage/core/schema.js";
-import { BUSINESS_SCHEMA_V60_SQL, BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL, BUSINESS_SCHEMA_V65_SQL, BUSINESS_SCHEMA_V66_SQL, BUSINESS_SCHEMA_V67_SQL, BUSINESS_SCHEMA_V68_SQL, BUSINESS_SCHEMA_V69_SQL, BUSINESS_SCHEMA_V72_SQL, BUSINESS_SCHEMA_V73_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
+import { BUSINESS_SCHEMA_V60_SQL, BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL, BUSINESS_SCHEMA_V65_SQL, BUSINESS_SCHEMA_V66_SQL, BUSINESS_SCHEMA_V67_SQL, BUSINESS_SCHEMA_V68_SQL, BUSINESS_SCHEMA_V69_SQL, BUSINESS_SCHEMA_V72_SQL, BUSINESS_SCHEMA_V73_SQL, BUSINESS_SCHEMA_V74_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
 import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-p1-02-"));
 }
+
+test("V75 保留旧约和印象，不补造筹备或误会，重开校验防重复索引", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const file = path.join(root,randomUUID());
+  const old = new Database(file);
+  try {
+    old.exec(BUSINESS_SCHEMA_V74_SQL);
+    old.exec(`PRAGMA user_version=74;
+      INSERT INTO roles(role_id,display_name,definition_text,definition_payload_json,definition_revision,state_json,state_version,created_at,updated_at)
+        VALUES ('r','旅人','旧角色','{}',1,'{}',0,'now','now');
+      INSERT INTO peer_memories VALUES('a','r','agreed',NULL,'旧约','["r","s"]','["ref"]','fp',NULL,'now');
+      INSERT INTO peer_memories VALUES('b','r','impression','有些顾虑','初识','["r","s"]','["ref"]','fp',NULL,'now');`);
+  } finally { old.close(); }
+  for (let i=0;i<2;i++) {
+    const {db} = openBusinessDatabase(file,{create:false});
+    try {
+      assert.equal(db.pragma("user_version",{simple:true}),BUSINESS_SCHEMA_VERSION);
+      assert.deepEqual(db.prepare("SELECT description,preparation_quote,understanding FROM peer_memories ORDER BY id").raw().all(),
+        [["旧约",null,null],["初识",null,null]]);
+      assert.equal(db.prepare("SELECT COUNT(*) FROM peer_outreach").pluck().get(),0);
+      if (i) db.exec("DROP INDEX idx_peer_outreach_once");
+    } finally { db.close(); }
+  }
+  assert.throws(() => openBusinessDatabase(file),/idx_peer_outreach_once/);
+});
 
 test("V74 从已发布的 V73 升级，保留原件，不以旧房间成员推断关系，失败时回滚", t => {
   const root = tempRoot();

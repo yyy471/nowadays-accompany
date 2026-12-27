@@ -177,6 +177,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       throw new AppError(403, "ROLE_CONTACT_UNAVAILABLE", "仅限本次私聊");
     // 候选和接话都只交付一项绑定好的发言能力。沿用单次投递的计费、回执隔离和收尾逻辑。
     const opening = peer.openingWake !== null;
+    const preparing = opening && peer.shown.purpose === "plan";
     const reply: ConversationTool = {
       name: "role_chat_reply", source: "autonomy", delivers: true,
       description: opening ? "如果愿意，与本次指定的熟人开启一次私聊。不想打扰时不调用。" :
@@ -184,19 +185,22 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       inputSchema: {
         type: "object", additionalProperties: false, required: opening ? ["topic","content"] : ["content"],
         properties: { content: {type: "string", minLength: 1, maxLength: 2000},
+          ...(preparing && {preparation:{type:"string",minLength:1,maxLength:400,
+            description:"可选。本人为原约定写好的独立材料，会附在私信后。只写原当事人都能看的成果。"}}),
           ...(opening ? {topic: {type:"string", minLength:1, maxLength:120}} : {endConversation: {type:"boolean"}}) },
       },
       execute: (args, context) => runTool(async () => {
         context.checkDispatch?.();
         if (context.roleId !== input.roleId || context.autonomous !== true)
           return failedOutcome("ROLE_CONTACT_UNAVAILABLE", "仅限本次私聊");
-        if (typeof args.content !== "string" || Object.keys(args).some(key => key !== "content" &&
+        if (typeof args.content !== "string" || (args.preparation !== undefined && typeof args.preparation !== "string") ||
+            Object.keys(args).some(key => key !== "content" && !(preparing && key === "preparation") &&
             key !== (opening ? "topic" : "endConversation")) ||
             (opening ? typeof args.topic !== "string" : args.endConversation !== undefined && typeof args.endConversation !== "boolean"))
           return failedOutcome("INVALID_TOOL_ARGUMENTS", "请按本轮要求发言，不可更换收件人");
         const claim = {executionId: context.executionId, shown: peer.shown};
         if (peer.openingWake)
-          exchanges.openContact(input.roleId, peer.openingWake, claim, args.topic as string, args.content);
+          exchanges.openContact(input.roleId, peer.openingWake, claim, args.topic as string, args.content, args.preparation);
         else
           exchanges.reply(input.roleId, exchangeTurn!.sessionId, exchangeTurn!.after, args.content, args.endConversation === true, claim);
         return {status: "success", adaptedResult: {delivered: true}};

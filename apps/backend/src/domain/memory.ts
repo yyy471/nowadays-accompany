@@ -129,8 +129,11 @@ const peerUpdateSchema = z.object({
   kind: z.enum(["impression", "proposed", "agreed", "declined", "fulfilled", "cancelled"]),
   // 换了听众时只能保留本人的相处分寸。封闭取值避免携带自由文本中的私事。
   stance: z.enum(["相处自在", "愿意靠近", "仍在观察", "有些顾虑", "希望保持距离"]).optional(),
+  preparationQuote: z.string().trim().min(1).max(140).optional(),
+  understanding: z.enum(["uncertain","clarified","reconciled"]).optional(),
   description: z.string().trim().min(1).max(140),
   sourceEvidenceIds: z.array(z.string().min(1)).min(1).max(12),
+  localKey: z.string().trim().min(1).max(32).optional(),
   previousId: z.string().min(1).optional(),
 }).strict();
 export type PeerUpdate = z.infer<typeof peerUpdateSchema>;
@@ -186,7 +189,8 @@ export interface DailySummaryBrief {
 }
 
 export interface MemoryFormationInput {
-  peerHistory?: { id: string; kind: PeerUpdate["kind"]; participants: string[]; description: string }[];
+  peerHistory?: { id: string; kind: PeerUpdate["kind"]; participants: string[]; description: string;
+    understanding?: PeerUpdate["understanding"] }[];
   openThreads?: {threadId: string; revision: number; description: string; kind: string}[];
   roleId: string;
   roleName?: string;
