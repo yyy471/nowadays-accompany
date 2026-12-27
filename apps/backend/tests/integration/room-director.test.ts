@@ -261,10 +261,15 @@ test("两人房间里演员问玩家时可留白，明确交棒时直接由受�
   } finally { await f.close(); }
 });
 
-test("同一角色在私聊和群聊只使用手选档位，导演不改写角色偏好", async t => {
+test("同一角色在私聊和群聊发言只使用手选档位，导演和本人私下判断不改写偏好", async t => {
   const captured: Array<string | undefined> = [];
+  const auxiliary: Array<string | undefined> = [];
   const f = createRoomFixture({ async *stream(request) {
-    if (request.system.includes("你是群聊导演")) {
+    if (request.system.includes("私人记忆判断")) {
+      auxiliary.push(request.sampling?.reasoningEffort);
+      assert.equal(request.tools.length, 0);
+      yield { type: "text_delta", text: '{"mode":"skip"}' };
+    } else if (request.system.includes("你是群聊导演")) {
       yield { type: "text_delta", text: JSON.stringify({ nextSpeakerRoleId: f.roleId, addressedTo: ["player"] }) };
     } else {
       captured.push(request.sampling?.reasoningEffort);
@@ -292,6 +297,7 @@ test("同一角色在私聊和群聊只使用手选档位，导演不改写角�
     await until(() => rooms.view(id).turns[1]?.status === "completed");
     assert.equal(rooms.view(id).turns[1]?.speakerRoleId, f.roleId);
     assert.deepEqual(captured, [level, level]);
+    assert.deepEqual(auxiliary.splice(0), ["low"]);
   }
 });
 

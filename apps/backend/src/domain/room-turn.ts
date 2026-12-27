@@ -5,7 +5,6 @@ import type { SceneImageLayerMode } from "./scene-image.js";
 import type { WindowSceneState } from "./scene-ledger.js";
 import type { MessageChannel } from "./conversation-records.js";
 import type { RoomWorldbookOption } from "./room-worldbook.js";
-import type { RoomMemoryRef } from "./room-memory-grant.js";
 type Person = WindowSceneState["present"][number];
 export interface RoomLedger {
   timeAndScene: WindowSceneState["timeAndScene"];
@@ -14,6 +13,8 @@ export interface RoomLedger {
   userLocked: WindowSceneState["userLocked"];
 }
 
+/** 只给本次发言人的提示，不能作为房间发言、场记或席位状态保存。 */
+export type RoomPrivateCue = { mode: "mention" | "act"; cue: string };
 
 export interface RoomSeat {
   subtext?: string;
@@ -181,8 +182,6 @@ export interface RoomState extends RoomScenePreparation {
   departedSinceTurn?: string[];
   premise?: string;
   sharedWorldbook?: RoomWorldbookOption | null;
-  /** 用户逐条准许本人在该组成员面前提及的往事。只存来源锚点，新成员入群即清空。 */
-  memoryGrants?: { roleId: string; items: RoomMemoryRef[] }[];
   advance?: RoomAdvance;
   /** 图片任务和历史素材独立变化，不能撤销正在等待的导演选择。 */
   mediaVersion?: number;

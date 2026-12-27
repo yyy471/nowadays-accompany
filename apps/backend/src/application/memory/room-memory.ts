@@ -13,7 +13,7 @@ export function roomRapportHint(db: Database.Database, roleId: string, audience:
   if (!rapport) return;
   const opening = rapport.repeated ? "和玩家接话可以沿用惯常的节奏。" : "和玩家已有过交流，不必重新自我介绍。";
   const pace = rapport.brief ? "你平时回应简短，这次也可以几句接住。" : "";
-  return opening + pace + "亲疏依当前设定，称呼只用大家知道的，私下的事留在心里。";
+  return opening + pace + "依当前关系和在场的人把握分寸，独处时的私称留给两个人。";
 }
 
 const roomMarker = /手机群|群聊|群里|群中|群消息|群内|群组|群(?=[，,。！？?!\s])|线下聚会/u;
@@ -38,6 +38,13 @@ function roomLead(query: string, marker: RegExpExecArray) {
   // 话题可以出现在时间或介词之前，例如“围巾是谁在群里说的”。
   if (conversationalLead(lead) || /(?:在|刚才|之前|当时|上次|的事|的事情)$/u.test(lead)) return;
   return lead;
+}
+
+/** 已指定群聊但没有匹配记录时，同样不能用另一房间的待谈事项填空。 */
+export function mentionsRoom(userLine: string) {
+  const query = userLine.trim().slice(-500).normalize("NFKC").toLowerCase();
+  const marker = sceneMarker.exec(query);
+  return roomMarker.test(query) || !!(marker && roomLead(query, marker));
 }
 
 /** 整理前也能接住用户当面追问。仅在本人直聊启用，按原件而非房间现状识别渠道和见证者。 */
@@ -99,7 +106,7 @@ export function recentRoomMemories(db: Database.Database, roleId: string, audien
   // 一次只取同一房间中用户正在追问的几句。无关键词的明确追问按最近一次往来回看。
   return candidates.filter(c => c.t.roomId === best.t.roomId && (!best.score || c.score))
     .slice(0, 3).sort((a, b) => b.index - a.index).map(({ t, excerpt }) => ({
-      turnId: t.turnId, complete: excerpt.display === t.content,
+      roomId: t.roomId, turnId: t.turnId, complete: excerpt.display === t.content,
       text: JSON.stringify({
         来源: roomExperienceLabel(t.channel), 房间: boundedDialogueExcerpt(t.roomName, 50),
         身份: speaker[t.speaker], 发言人: boundedDialogueExcerpt(t.speakerName, 72),

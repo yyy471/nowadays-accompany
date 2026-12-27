@@ -15,6 +15,7 @@ let phoneMessages = 0;
 let direction = "{}";
 const f=createRoomFixture({async *stream(req){
   if (req.system.includes("你是群聊导演")) yield { type: "text_delta", text: direction };
+  else if (req.system.includes("私人记忆判断")) yield { type: "text_delta", text: '{"mode":"skip"}' };
   else if (!req.system.includes("【群聊现场】") && !req.system.includes("【手机群聊】") && !req.system.includes("严格复核器"))
     yield { type: "text_delta", text: "好，我记下了。" };
   else if (req.system.includes("严格复核器")) {

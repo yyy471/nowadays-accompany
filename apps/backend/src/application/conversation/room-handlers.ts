@@ -22,7 +22,6 @@ import { roomStoryChanges, roomStoryProgress } from "./room-story.js";
 import { recentPartners } from "./room-actions.js";
 import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
 import { excerptWithStance } from "../../domain/story-progress.js";
-import { eligibleRoomMemories, grantedRoomMemories } from "../../storage/memory/room-memory-store.js";
 
 type RoomHandlers = Omit<ConstructorParameters<typeof GroupRooms>[0], "index" | "root" | "scenes">;
 
@@ -70,10 +69,6 @@ export function createRoomHandlers(deps: {
     worldbooks: ids => listRoomWorldbooks(roleAccess, ids),
     resolveWorldbook: (ids, ref) => validateRoomWorldbook(roleAccess, ids, ref),
     worldbookCurrent: ref => deps.exists(ref.roleId) && isRoomWorldbookCurrent(roleAccess, ref),
-    memories(roleId, items, preview) {
-      return roleAccess.withStore(roleId, ({ business }) =>
-        (preview ? eligibleRoomMemories : grantedRoomMemories)(business.db, roleId, items));
-    },
     stageEvidence: new RoomStageEvidenceService(roleAccess, conversation.stageVerifier, deps.exists, deps.canStart, now),
     seat(id) {
       const role = roleService.getRole(id);
@@ -126,7 +121,13 @@ export function createRoomHandlers(deps: {
       const binding=(input.pendingTask && bindings.resolveChatForTask(roleId,input.pendingTask.taskId)) ?? bindings.resolveChat(roleId);
       const claim=resourceService.claimModelCall(input.seat.roleId,binding.resourceId);
       if(!claim.admitted)throw new AppError(409,"ROOM_MODEL_BUSY","模型正在维护");
-      try{return await conversation.runRoomActor(input);}finally{claim.release();}
+      try {
+        return await conversation.runRoomActor({
+          ...input,
+          considerPrivate: (system, content) => roomModel(roleId, system, content, "review",
+            AbortSignal.any([input.signal, AbortSignal.timeout(12_000)])),
+        });
+      } finally { claim.release(); }
     },
     recovered(turn,roomId){
       const id=turn.speakerRoleId;
@@ -142,7 +143,8 @@ export function createRoomHandlers(deps: {
           WHERE room_id=? AND room_turn_id=? AND room_turn_revision=? AND status='completed' ORDER BY rowid DESC LIMIT 1`)
           .get(roomId,turn.turnId,turn.revision) as {result:string}|undefined;
         if (!row?.result) return null;
-        const { worldbookActivation: _activation, ...reply } = JSON.parse(row.result);
+        // 角色本地保存的世界书命中和私人回忆依据不随恢复结果进入房间。
+        const { worldbookActivation: _activation, privateMemory: _privateMemory, ...reply } = JSON.parse(row.result);
         return reply;
       });
     },

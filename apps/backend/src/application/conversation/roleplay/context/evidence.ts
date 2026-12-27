@@ -141,6 +141,11 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
   if (policy.groupChat && input.roomRapport) {
     draft.add("optional", "memory.roomRapport", "本人和玩家的相处节奏", input.roomRapport, -1);
   }
+  if (policy.directCharacterReply && input.privateHandoff) {
+    draft.add("optional", "memory.privateHandoff", "回到单聊时的牵挂",
+      "【回到两人之间】上次在群里你想留到私下再谈。先接住玩家此刻的话，合适时再自然接下去。别人并不知道这段私聊，过去的打算不代表已经发生。\n" +
+        input.privateHandoff, 2);
+  }
   if (policy.directCharacterReply && input.roomMemories?.length) {
     const memories = input.roomMemories;
     const render = (covered: (key: string) => boolean) => {

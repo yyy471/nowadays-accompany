@@ -307,9 +307,11 @@ export class RoomStore {
   read(): RoomState {
     const row = this.db.prepare("SELECT data FROM room_scheduler_state WHERE id=1").get() as Row | undefined;
     if (!row) throw damaged();
-    const state: RoomState = JSON.parse(row.data);
+    const state: RoomState & { memoryGrants?: unknown } = JSON.parse(row.data);
     if (!state || !Array.isArray(state.seats) || state.seats.some(s => !s || typeof s.roleId !== "string")
         || !Number.isInteger(state.version) || typeof state.ready !== "boolean") throw damaged();
+    // 旧房间的单聊手选引用不再参与调度，下次正常保存时一并移除。
+    delete state.memoryGrants;
     return state;
   }
   save(state: RoomState) {

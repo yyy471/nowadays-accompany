@@ -24,7 +24,6 @@ export type Page = {turns:Turn[]; nextBefore:number|null};
 export type Snapshot = Index & Page & {version:number; baseVersion?:number; seats:Seat[]; used:number; pending:string|null; presented:string|null; waitReason:string|null;
   ready?: boolean; channel?: RoomChannel; pendingChannel?: RoomChannel | null; premise?: string; ledger?: Ledger;
   sharedWorldbook?: (WorldbookOption & { stale: boolean }) | null;
-  memoryCounts?: Record<string, number>;
   mediaVersion?: number; imageJob?: {layer:'background'|'full_scene'; status:'queued'|'generating'|'failed'|'succeeded'|'discarded'} | null};
 
 export type RoomMergeResult =
@@ -111,9 +110,9 @@ export function createRoomSync(options: {
   }
   return {
     receive,
-    metadata(info: (RoomName | Index) & Partial<Pick<Snapshot, 'version' | 'memoryCounts'>>, seats?: Seat[], book?: Snapshot['sharedWorldbook']) {
+    metadata(info: (RoomName | Index) & { version?: number }, seats?: Seat[], book?: Snapshot['sharedWorldbook']) {
       if (closed || !current || info.roomId !== options.roomId || info.metadataRevision < current.metadataRevision) return;
-      // 房间改名与对话独立推进。旧名单不能覆盖刚生效的到场范围，也不能还原已撤销的单聊授权。
+      // 房间改名与对话独立推进。旧名单不能覆盖刚生效的到场范围。
       if (info.version !== undefined && info.version !== current.version) {
         if (info.metadataRevision > current.metadataRevision) commit(mergeMetadata(current, info));
         if (Number.isSafeInteger(info.version) && info.version > current.version) {
@@ -125,8 +124,7 @@ export function createRoomSync(options: {
       const previous = current.sharedWorldbook;
       // 角色资料变动会发同版本元数据。它只更新当前书的有效性，绝不能把刚换下的书写回。
       const same = book && previous && book.roleId === previous.roleId && book.bookId === previous.bookId && book.revision === previous.revision;
-      commit({ ...mergeMetadata(current, info), ...(seats && { seats }), ...(same && { sharedWorldbook: book }),
-        ...(info.memoryCounts && { memoryCounts: info.memoryCounts }) });
+      commit({ ...mergeMetadata(current, info), ...(seats && { seats }), ...(same && { sharedWorldbook: book }) });
     },
     close() {
       closed = true;

@@ -38,7 +38,6 @@ import type { StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 import type { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
 import type { MessageChannel } from "../../domain/conversation-records.js";
 import type { RoomWorldbookOption, RoomWorldbookRef } from "../../domain/room-worldbook.js";
-import type { RoomMemoryItem, RoomMemoryRef } from "../../domain/room-memory-grant.js";
 import { roomStoryBeat, type RoomStoryBeat } from "./room-story.js";
 import { roomRecollections } from "./room-recollections.js";
 
@@ -71,7 +70,6 @@ interface RoomDeps {
   worldbooks(ids: readonly string[]): RoomWorldbookOption[];
   resolveWorldbook(ids: readonly string[], ref: RoomWorldbookRef): RoomWorldbookOption | null;
   worldbookCurrent(ref: RoomWorldbookRef): boolean;
-  memories(roleId: string, items: readonly RoomMemoryRef[], preview: boolean): RoomMemoryItem[];
   direct(binding: DirectorBinding | null, candidates: SpeakerCandidate[], present: RoomSeat[], history: RoomTurn[], remaining: number, signal: AbortSignal, story: RoomStoryBeat): Promise<DirectorDecision | null>;
   remember(roleId: string, room: RoomIndex, turn: RoomTurn): void;
   invalidateMirror?(roleId: string, roomId: string, seq: number, revision: number): void;
@@ -299,47 +297,17 @@ export class GroupRooms {
     if (!book) throw conflict("世界书已更新或不可用，请重新选择");
     return book;
   }
-  private updateStorySettings(id: string, expectedVersion: number, apply: (state: State) => void) {
+  setWorldbook(id: string, ref: RoomWorldbookRef | null, expectedVersion: number) {
     const room = this.get(id);
     room.db.transaction(() => {
       const state = room.read();
       if (state.version !== expectedVersion || state.ready || state.pending || room.latest()?.status === "generating")
         throw conflict("房间已更新或正在接话，请等本轮结束后再核对设置");
-      apply(state);
+      state.sharedWorldbook = this.resolveWorldbook(state.seats, ref);
       this.changed(room, state);
     })();
     this.publish(id);
     return this.view(id);
-  }
-  setWorldbook(id: string, ref: RoomWorldbookRef | null, expectedVersion: number) {
-    return this.updateStorySettings(id, expectedVersion, state => {
-      state.sharedWorldbook = this.resolveWorldbook(state.seats, ref);
-    });
-  }
-  private requireMember(state: State, roleId: string) {
-    if (!state.seats.some(seat => seat.roleId === roleId) || !this.deps.exists(roleId))
-      throw new AppError(404, "ROOM_MEMBER_NOT_FOUND", "找不到该群聊成员");
-  }
-  memoryOptions(id: string, roleId: string) {
-    const state = this.get(id).read();
-    this.requireMember(state, roleId);
-    const grants = state.memoryGrants?.find(g => g.roleId === roleId)?.items ?? [];
-    const items = this.deps.memories(roleId, grants, true).map(item => ({
-      ...item, selected: grants.some(g => g.evidenceId === item.evidenceId && g.sourceRevision === item.sourceRevision),
-    }));
-    return { version: state.version, items };
-  }
-  setMemories(id: string, roleId: string, items: RoomMemoryRef[], expectedVersion: number) {
-    return this.updateStorySettings(id, expectedVersion, state => {
-      this.requireMember(state, roleId);
-      if (items.length > 3 || new Set(items.map(item => item.evidenceId)).size !== items.length)
-        throw new AppError(400, "ROOM_MEMORY_SELECTION_INVALID", "每位成员最多选择三条不同的单聊消息");
-      if (items.length && this.deps.memories(roleId, items, false).length !== items.length)
-        throw new AppError(409, "ROOM_MEMORY_CHANGED", "原消息已更新或不可用，请重新核对");
-      const rest = (state.memoryGrants ?? []).filter(g => g.roleId !== roleId);
-      if (items.length) rest.push({ roleId, items: items.map(({ evidenceId, sourceRevision }) => ({ evidenceId, sourceRevision })) });
-      state.memoryGrants = rest;
-    });
   }
   create(name: string, ids: string[], director: DirectorBinding | null = null, policy: StageEvidencePolicy = "isolated",
       setup: RoomSetup = {}) {
@@ -442,16 +410,8 @@ export class GroupRooms {
   }
   private storySettings(state: State) {
     const book = state.sharedWorldbook;
-    const memoryCounts = Object.fromEntries((state.memoryGrants ?? []).map(({ roleId, items }) => {
-      // 离线成员的原件暂时无法核对，不应让其他人的阅读、接话或取消授权一并失效。
-      try { return [roleId, this.deps.exists(roleId) ? this.deps.memories(roleId, items, false).length : 0]; }
-      catch (error) {
-        if (error instanceof AppError && ["ROLE_NOT_FOUND", "ROLE_NOT_READY", "STORAGE_ERROR"].includes(error.code)) return [roleId, 0];
-        throw error;
-      }
-    }));
     return { channel: state.channel ?? "scene", premise: state.premise ?? "", ready: state.ready,
-      memoryCounts, sharedWorldbook: book ? { ...book, stale: !this.deps.worldbookCurrent(book) } : null };
+      sharedWorldbook: book ? { ...book, stale: !this.deps.worldbookCurrent(book) } : null };
   }
   view(id: string, previousVersion?: number) {
     const room = this.get(id);
@@ -948,8 +908,6 @@ export class GroupRooms {
       if (!seat) {
         seat = this.deps.seat(roleId);
         state.seats.push(seat);
-        // 已允许向原有成员提及的往事，不能随邀请新人自动扩大范围。
-        delete state.memoryGrants;
       }
       seat.present = nextScene || nextPhone;
       if (nextScene === nextPhone) delete state.channelOnly?.[roleId];
@@ -1233,14 +1191,22 @@ export class GroupRooms {
         // 摘要前的接续原话单独读取，绝不扩大历史或阶段证据窗口。
         const replySource = turn.replyToTurnId && !history.some(t => t.turnId === turn.replyToTurnId)
           ? room.find(turn.replyToTurnId) : undefined;
+        // 手机棒不复制现场账本。私下回忆仍受故事时钟限制，未见证现场时不向该席告知时刻。
+        const timeline = turn.before?.ledger?.timeAndScene ?? state.ledger?.timeAndScene;
+        const knowsTime = !!turn.before?.ledger || state.sceneScope?.witnesses.includes(seat.roleId);
         const input: RoomActorInput = { roomId: id, name: room.info.name, turn, seat: { ...seat }, history, signal: controller.signal,
+          ...(timeline?.clockMode === "story" && { privateStoryTime: knowsTime ? timeline.storyTime : "" }),
           premise: state.premise ?? "", sharedWorldbook: state.sharedWorldbook ?? null,
+          privateAudienceCurrent: () => {
+            const current = room.read();
+            const listeners = current.seats.filter(s => participates(current, s, turn.channel ?? "scene") && this.deps.available(s.roleId));
+            return listeners.length === turn.witnesses.length && listeners.every(s => turn.witnesses.includes(s.roleId));
+          },
           readEarlier: (before, terms) => room.earlierSharedLines(before, turn.witnesses, terms),
           readSummaryBatch: (after, limit) => room.summaryBatch(seat.roleId, turn.witnesses, after, turn.seq, limit),
           hasEarlierSpeech: () => history.length === ROOM_STAGE_HISTORY_LIMIT &&
             room.hasEarlierSpeech(seat.roleId, turn.witnesses, history[0]!.seq),
           readProposals: sequences => room.proposalTurns(seat.roleId, turn.seq, turn.witnesses, sequences),
-          readMemoryGrants: () => room.read().memoryGrants?.find(g => g.roleId === seat.roleId)?.items ?? [],
           stagePolicy: room.stagePolicy(),
           publication: { publish: unit => this.publishSegment(room, turn, controller.signal, unit) },
           ...(replySource?.witnesses.includes(seat.roleId) && { replySource }),

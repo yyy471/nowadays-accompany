@@ -58,6 +58,7 @@
 - [代办入口](../../apps/backend/src/application/role/admin-services.ts)用 `listTasks`、`getTask` 和 `runMemoryPending` 访问会话。应用只转交这三项操作。模型工厂、工具目录的数据结构分别从[本轮模型](../../apps/backend/src/application/conversation/turn-model.ts)和[工具目录定义](../../apps/backend/src/application/conversation/tool-catalog-types.ts)导入，避免反向引用服务和注册器。
 - 群聊共用[发言与座位快照](../../apps/backend/src/application/conversation/room-turn.ts)。角色发言只取当前任务所需的资源与结算操作。房间续行保留原发言、修订号和见证人，来源失效不得改投直聊。回归覆盖[构造与显式恢复](../../apps/backend/tests/integration/conversation-startup.test.ts)、重复重启、迟到结算、停机和房间失效。
 - [群聊接口](../../apps/backend/src/http/room-routes.ts)创建房间可填写公开的 `premise`、起始 `channel` 和一本 `sharedWorldbook`。创建、打开、切换视图都不调模型。发送、点名、继续和调整成员可以指定 `scene` 或 `phone`。发言沿用受理时的渠道和见证名单，预点名在下一人领取时切换。旧客户端不指定渠道的成员操作同时作用于两边，旧发言按现场回放。
+- [私人记忆](../../apps/backend/src/application/memory/room-private-memory.ts)在发言角色自己的模型内判断。移除房间的手选记忆接口和授权计数。新近交流或话题、听众、场合变化可能增加一次无工具调用，超时或结果不可用时不附加提示。判断不会扩大公开记忆查询、世界书、工具或阶段证据的可见范围。详见[单聊和群聊的记忆衔接](./storage-memory-and-autonomy.md)。
 - [房间推进](../../apps/backend/src/application/conversation/room-story.ts)与互动故事共用驻留节奏和玩家选择判定。玩家主动请角色开场时，若有故事起点和多位可发言成员，导演根据当时的处境选择首位。每次自由推进最多由旁白引入一次现场变化，随后留给角色和玩家回应。撤回或中断后从上条有效发言接续。导演只看共同见证的记录，提问、邀请和实际交办影响接话顺序，普通受话关系只保留归属。
 - 两边沿用故事时间，设备时间只作消息记录。手机整条发表，禁用演出、场景写入、过场图和语音。回现场时核对上次见面的见证范围，缺席者不接收旧站位和持物。撤回恢复原快照。人物加入时沿用角色阶段及衣柜套装，单聊里临时记录的衣着和身体变化留在原窗口。
 - 玩家写出「【场景：周六晚上八点十分 南河老街】」等[独立场记](../../apps/backend/src/domain/player-input.ts)时，新地点和故事时间在导演选人前生效。钟点也可写成 `20:10`。只写「【场景：三周后的周六下午】」时先更新时间，旧地点供回顾，已知陈设和持物仍保留。明确相隔多日重访同一地点时沿用固定陈设，清空旧站位和持物。同一天重复写「第三周周三」不再次截断行程。

@@ -207,7 +207,12 @@ test("穿插双渠道群聊时，单聊故事的同名个人书、粘性轮次�
     calls.length = 0;
     await actorTurn(rooms, roomId, () => rooms.submit(roomId, randomUUID(), "旧站，集合地点改在钟楼。", channel));
     assert.match(calls.at(-1)?.turnContext ?? "", channel === "scene" ? /台阶有七级/ : /群里发黄色车票/);
-    assert.doesNotMatch(JSON.stringify(calls), /白枫叶|单聊里只开放侧门|本人收到橙色车票/);
+    const decisions = calls.filter(r => r.system.includes("私人记忆判断"));
+    assert.equal(decisions.length, 1);
+    assert.match(JSON.stringify(decisions), /白枫叶/);
+    assert.doesNotMatch(JSON.stringify(decisions), /台阶有七级|群里发黄色车票/);
+    assert.doesNotMatch(JSON.stringify(calls.filter(r => !decisions.includes(r))), /白枫叶/);
+    assert.doesNotMatch(JSON.stringify(calls), /单聊里只开放侧门|本人收到橙色车票/);
   }
   assert.deepEqual(states(), [{ n: 1, t: 1 }]);
   assert.match(await direct("那接着呢？", "scene"), /单聊里只开放侧门/);

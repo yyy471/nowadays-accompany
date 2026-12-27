@@ -28,7 +28,7 @@ import neutral from '../assets/scene-backgrounds/neutral.webp';
 import './rooms.css';
 const sceneCategories={indoor,street,outdoor,cafe,neutral};
 import { channelOf, roomChannelLabels, roomHistoryLine, roomPerformance } from './room-performance';
-import { RoomBookField, RoomChannels, RoomOpening, RoomStory, useRoomBooks } from './RoomStory';
+import { RoomBookField, RoomChannels, RoomMemoryNote, RoomOpening, RoomStory, useRoomBooks } from './RoomStory';
 import { RoomHistory, RoomPhone, SceneLog } from './RoomTranscript';
 import { RoomStageDialog, StagePolicyField } from './RoomStageSettings';
 import { stagePolicies, type StageEvidencePolicy } from './room-stage-policy';
@@ -224,10 +224,7 @@ export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>
                 }}/>
               <p>默认大家都在群里，也都在现场。进房后点「成员」，可以只约几个人见面。</p>
             </fieldset>
-            <div className="room-new-note">
-              <Icon name="lock" size={17}/>
-              <p>角色依然记得和你的关系。单聊内容默认保密，想让谁在群里提起某段往事，可以在「故事手记」里单独选。</p>
-            </div>
+            <RoomMemoryNote/>
             </div>
             <div className="room-new-story">
               <fieldset><legend>从哪里开始</legend>
@@ -432,7 +429,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
         snapshot: receive,
         delta: receive,
         metadata(data) {
-          const info = data as Pick<Snapshot, keyof Index | 'version' | 'memoryCounts' | 'seats' | 'sharedWorldbook'>;
+          const info = data as Pick<Snapshot, keyof Index | 'version' | 'seats' | 'sharedWorldbook'>;
           if (info?.roomId === id && Number.isSafeInteger(info.metadataRevision) && typeof info.name === 'string' && Array.isArray(info.seats))
             session.metadata(info, info.seats, info.sharedWorldbook);
         },

@@ -6,6 +6,7 @@ import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import type { FactQuery } from "../../domain/memory-fact.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import { ExperienceResolver } from "./experience-resolver.js";
+import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
 import { MemoryInvalidationService } from "./memory-invalidation-service.js";
 import { randomUUID } from "node:crypto";
 import { memoryQueryTokens, recallSearchTerms } from "../../domain/memory-query-tokens.js";
@@ -273,6 +274,24 @@ export class MemoryQueryService {
       { timeDomain: "real_utc", at: this.now().toISOString() });
     const facts = new MemoryFactStore(db, roleId).matching(query, tokens, request.limit ?? 6, context.audience);
     return facts.length ? { facts } : {};
+  }
+
+  /** 借用本人本地索引定位旧事，不以群聊执行登记私聊检索或投递。返回值只含有待核验的主窗口原件编号。 */
+  privateDialogueSources(roleId: string, audience: ExperienceAudience, query: string) {
+    const scope = audience.scope;
+    if (audience.actorId !== roleId || scope.kind !== "direct" || !query.trim()) return [];
+    return this.access.withStore(roleId, ({ business: { db } }) => {
+      const request: MemorySearchRequest = { types: ["event"], query, limit: 4 };
+      const context: SearchContext = { mode: "auto", audience };
+      const events = this.runSearch(new MemoryStore(db), roleId, request, context);
+      const facts = this.factMatches(db, roleId, request, context).facts ?? [];
+      const links = new ExperienceReferenceStore(db).links(roleId, [
+        ...events, ...facts.map(f => ({ type: "fact", id: f.factVersionId })),
+      ]);
+      return [...links.values()].flatMap(refs =>
+        refs.every(r => r.scope.kind === "direct" && r.scope.windowId === scope.windowId && r.status === "completed")
+          ? refs.map(r => r.evidenceId) : []);
+    });
   }
 
   search(

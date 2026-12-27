@@ -34,15 +34,6 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
       expectedVersion: z.number().int().nonnegative().safe() }).strict(), await readJsonBody(request));
     return { status: 200, body: rooms.setWorldbook(params.roomId!, body.sharedWorldbook, body.expectedVersion) };
   });
-  router.add("GET", path + "/memories/:roleId", ({ params }) => ({
-    status: 200, body: rooms.memoryOptions(params.roomId!, params.roleId!),
-  }));
-  router.add("PUT", path + "/memories/:roleId", async ({ params, request }) => {
-    const memory = z.object({ evidenceId: id, sourceRevision: z.number().int().positive().safe() }).strict();
-    const body = parseBody(z.object({ expectedVersion: z.number().int().nonnegative().safe(),
-      items: z.array(memory).max(3) }).strict(), await readJsonBody(request));
-    return { status: 200, body: rooms.setMemories(params.roomId!, params.roleId!, body.items, body.expectedVersion) };
-  });
   router.add("GET", path + "/stage-evidence", ({ params }) => ({ status: 200, body: rooms.stageSettings(params.roomId!) }));
   router.add("PUT", path + "/stage-evidence", async ({ params, request }) => {
     const body = parseBody(z.object({ stageEvidencePolicy, expectedRevision: z.number().int().positive().safe() }).strict(),

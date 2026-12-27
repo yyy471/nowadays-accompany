@@ -57,6 +57,8 @@ import { listWebReadingPositions, webSourceLocations } from "../../storage/conve
 import { WORLDBOOK_LOOKUP_QUERY_LIMIT, WORLDBOOK_LOOKUP_TOOL } from "../../domain/worldbook.js";
 
 export interface LoadAgentToolsInput {
+  /** 角色依据私下往事发言时，只提供本地只读能力，检索词不出站。 */
+  localRoomOnly?: boolean;
   signal?: AbortSignal;
   registerCleanup?: RegisterPreparationCleanup;
   taskId?: string | null;
@@ -164,8 +166,17 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
 
 async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnectionPool[]): Promise<AgentToolCatalog> {
   const warnings: string[] = [];
-  const memory = turnMemoryTools(input);
   const inRoom = input.audience?.scope.kind === "room";
+  if (inRoom && input.localRoomOnly) {
+    return {
+      tools: [
+        memoryQueryTool(input.roleId, input.memory, ALL_MEMORY_QUERY_ACTIONS, input.audience, "local"),
+        wardrobeListTool(input.roleId, input.roleAccess),
+      ],
+      skillBriefs: [], warnings, close: async () => {},
+    };
+  }
+  const memory = turnMemoryTools(input);
   const tools: ConversationTool[] = [
     // 房间原文由本棒历史和带见证校验的 evidence 提供，禁止跨窗查词与回执绕过听众。
     ...(inRoom ? [] : [
@@ -496,6 +507,7 @@ function memoryQueryTool(
   memory: MemoryQueryService,
   allowedActions: readonly MemoryQueryAction[] = ALL_MEMORY_QUERY_ACTIONS,
   audience?: ExperienceAudience,
+  searchMode: "local" | "hybrid" = "hybrid",
 ): ConversationTool {
   const allowsAll = allowedActions.length === ALL_MEMORY_QUERY_ACTIONS.length;
   return {
@@ -554,10 +566,10 @@ function memoryQueryTool(
             );
           }
           try {
-            const result = await memory.searchHybrid(roleId, parsed.data, {
-              mode: "agent", audience,
-              executionId: context.executionId,
-            });
+            const lookup = { mode: "agent" as const, audience, executionId: context.executionId };
+            const result = searchMode === "local"
+              ? memory.search(roleId, parsed.data, lookup)
+              : await memory.searchHybrid(roleId, parsed.data, lookup);
             return {
               status: "success",
               rawResponse: { action: "search", ...result },

@@ -28,12 +28,14 @@ function direct(f: ReturnType<typeof createRoomFixture>, content: string) {
 }
 
 test("真实封存只投给原见证者，群聊新成员不能经演员、导演、摘要、向量和证据工具取得秘密", async t => {
-  const wire: string[] = [];
+  const wire: string[] = [], personal: string[] = [];
   let actor = "";
   const f = createRoomFixture({async *stream(req) {
     const director = req.system.includes("你是群聊导演");
-    wire.push(JSON.stringify(req));
-    yield {type:"text_delta",text:director ? JSON.stringify({nextSpeakerRoleId:actor,addressedTo:["player"]}) : "好。"};
+    const reflecting = req.system.includes("私人记忆判断");
+    (reflecting ? personal : wire).push(JSON.stringify(req));
+    yield {type:"text_delta",text:director ? JSON.stringify({nextSpeakerRoleId:actor,addressedTo:["player"]})
+      : reflecting ? '{"mode":"skip"}' : "好。"};
     yield {type:"completed",stopReason:"stop"};
   }});
   t.after(()=>f.close());
@@ -93,12 +95,15 @@ test("真实封存只投给原见证者，群聊新成员不能经演员、导�
     assert.equal(result.status,"failed");
     assert.doesNotMatch(JSON.stringify(result),/红雨伞731/);
   }
-  wire.length=0;
+  personal.length=wire.length=0;
   rooms.presence(roomId,randomUUID(),secondId,true);
   rooms.submit(roomId,randomUUID(),"车站暗号呢？");
   await wait(3);
   assert.ok(wire.length>=2);
   assert.doesNotMatch(wire.join(""),/红雨伞731|白帆842/);
+  assert.equal(personal.length, 1);
+  assert.match(personal[0]!, /白帆842/);
+  assert.doesNotMatch(personal[0]!, /红雨伞731/);
   assert.equal(app.roleAccess.withStore(roleId,s=>new ExperienceResolver(s.business.db,roleId).evidence(privateMessage.evidenceId)),true);
   assert.throws(()=>memory.getEvidence(roleId,privateMessage.evidenceId,{visibleMessagesOnly:true,audience}),
     {code:"MEMORY_EVIDENCE_NOT_VISIBLE"});

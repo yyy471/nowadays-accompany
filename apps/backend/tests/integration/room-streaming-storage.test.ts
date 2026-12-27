@@ -66,6 +66,24 @@ for (const version of [0,1,2,3,4,5,6]) test("群房 V" + version + " 升级并�
   }
 });
 
+test("旧房间重开忽略手选单聊引用，正常保存时只清理过期字段", t => {
+  const { open, prepare } = fixture(t);
+  prepare(6);
+  const prior = open();
+  const current = { ...state, channel: "phone", premise: "约好在站台碰面。",
+    seats: [{ roleId: "a", name: "小雨", present: true, assetId: null }],
+    sharedWorldbook: { roleId: "a", bookId: "city", revision: 2, name: "城", entryCount: 1 } };
+  const legacy = { ...current, memoryGrants: [{ roleId: "a", items: [{ evidenceId: "private-id", sourceRevision: 1 }] }] };
+  prior.db.prepare("UPDATE room_scheduler_state SET data=? WHERE id=1").run(JSON.stringify(legacy));
+  prior.db.close();
+  const room = open();
+  const loaded = room.read();
+  assert.deepEqual(loaded, current);
+  room.save(loaded);
+  assert.deepEqual(JSON.parse(room.db.prepare("SELECT data FROM room_scheduler_state WHERE id=1").pluck().get() as string), current);
+  assert.equal(room.latest()?.content, "等车");
+});
+
 test("新建 V6 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
   assert.equal(room.db.pragma("user_version", { simple: true }), 6);

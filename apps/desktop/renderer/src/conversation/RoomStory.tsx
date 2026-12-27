@@ -3,7 +3,13 @@ import { api } from '../api';
 import { Button, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
 import { channelOf, replyTarget, roomChannelLabels, roomHistoryLine, roomPersonName } from './room-performance';
 import type { RoomChannel, Snapshot, WorldbookOption, WorldbookRef } from './room-sync';
-import { RoomMemories } from './RoomMemories';
+
+export function RoomMemoryNote() {
+  return <div className="room-memory-note">
+    <Icon name="messages" size={17}/>
+    <p>每位角色都可能想起和你单聊过的事。要不要当众提起，取决于角色的性格、你们的关系和当时的场合。</p>
+  </div>;
+}
 
 export function RoomChannels(props: {
   label: string; disabled?: boolean; draft?: RoomChannel; compact?: boolean;
@@ -161,7 +167,6 @@ export function RoomStory({ room, path, close, apply }: {
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert">{error}</p>}
       </section>
-      <RoomMemories path={path} room={room} apply={apply} disabled={saving}/>
       <section>
         <h3><Icon name="locate" size={17}/>现场</h3>
         <p>{where || '时间和地点还未写明。'}</p>
@@ -179,6 +184,7 @@ export function RoomStory({ room, path, close, apply }: {
           <p>{turn.content}</p>
         </article>) : <p>角色回应彼此或向你搭话后，会在这里留下一段记录。</p>}
       </section>
+      <RoomMemoryNote/>
     </div>
   </Modal>;
 }

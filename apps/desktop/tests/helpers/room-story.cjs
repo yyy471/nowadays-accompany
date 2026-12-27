@@ -26,6 +26,7 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
     Buffer.from((await cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   await click('新建群聊');
   await wait("!!document.querySelector('#room-create')", '第二间房间');
+  assert.ok(await ev("document.querySelector('#room-create').textContent.includes('单聊过的事')"), '建群时说明角色可能想起单聊');
   for (const name of ['阿澄', '晓枫']) {
     await ev(`[...document.querySelectorAll('#room-create label')].find(node => node.textContent.startsWith('${name}')).querySelector('input').click()`);
   }
@@ -43,12 +44,11 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await capture('create');
   await ev(`(() => {
     window.storyCommands = [];
-    window.memoryRequests = [];
+    window.memoryRequests = 0;
     const original = window.fetch;
     window.fetch = (url, init) => {
       const route = String(url).split('/').at(-1);
-      if (String(url).includes('/memories/')) memoryRequests.push({ roleId: route,
-        method: init?.method || 'GET', body: init?.body && JSON.parse(init.body) });
+      if (String(url).includes('/memories/')) window.memoryRequests++;
       if (init?.method === 'POST' && ['messages','continue','nominate','regenerate','speech','scene','presented'].includes(route))
         window.storyCommands.push({route, body: JSON.parse(init.body)});
       return original(url, init);
@@ -89,32 +89,12 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await chooseBook('.room-story', true);
   await click('保存共同世界书');
   await wait("document.querySelector('.room-story')?.textContent.includes('共同世界书已更新')", '原房间重新选书');
-  assert.deepEqual(await ev('memoryRequests'), [], '打开手记不会读取任何成员的单聊内容');
-  const chooseMemories = async () => {
-    await ev(`(() => {
-      const member = document.querySelector('.room-memories button[aria-label^="选择阿澄"]');
-      member.focus();
-      member.click();
-    })()`);
-    await wait("document.querySelector('.room-memory-list')?.textContent.includes('我在雨天喜欢热茶')", '选择阿澄后才读取候选');
-    await wait("document.querySelector('.room-memory-modal').getAnimations().every(a=>a.playState!=='running')", '单聊记忆弹窗就绪');
-  };
-  await chooseMemories();
-  assert.ok(await ev("document.querySelector('.room-memory-scope').textContent.includes('晓枫')"), '展示当前授权范围');
-  await ev("[...document.querySelectorAll('.room-memory-list label')].find(l=>l.textContent.includes('我在雨天喜欢热茶')).querySelector('input').focus()");
-  await press(' ', 32);
-  await wait("!!document.querySelector('.room-memory-list input:checked')", '空格选中一条短消息');
-  await capture('memories');
-  await click('保存选择');
-  await wait("document.querySelector('[role=alertdialog]')?.textContent.includes('晓枫')", '允许群内提起前核对完整成员范围');
-  assert.equal(await ev("memoryRequests.filter(r=>r.method==='PUT').length"), 0);
-  await click('允许提起');
-  await wait("!document.querySelector('.room-memory-editor,[role=alertdialog]') && document.querySelector('.room-memories').textContent.includes('已选 1 条')", '只回显授权条数');
-  const granted = await read();
-  assert.equal(granted.memoryCounts[roleId], 1);
-  assert.ok(!JSON.stringify(granted).includes('我在雨天喜欢热茶'), '房间快照不带单聊原文');
-  const grant = await ev("memoryRequests.find(r=>r.method==='PUT').body");
-  assert.deepEqual(Object.keys(grant.items[0]).sort(), ['evidenceId','sourceRevision']);
+  const story = await ev("document.querySelector('.room-story').textContent");
+  assert.match(story, /性格.*关系.*场合/u);
+  assert.doesNotMatch(story, /我在雨天喜欢热茶|每人最多|允许提起/u);
+  assert.ok(await ev("!document.querySelector('.room-story button[aria-label*=单聊]')"), '手记不提供单聊选择器');
+  assert.ok(!JSON.stringify(await read()).includes('我在雨天喜欢热茶'), '房间快照不带单聊原文');
+  await capture('story');
   await closeDialog();
   await openMembers();
   await toggleMember('晓枫', '同场对话', false);
@@ -122,22 +102,11 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   assert.equal((await read()).seats.find(member => member.name === '晓枫').present, false);
   assert.ok(await ev("document.querySelector('.room-presence').textContent.includes('暂离')"));
   await toggleMember('晓枫', '手机群聊', true);
-  assert.equal((await read()).memoryCounts[roleId], 1, '既有成员暂离、返回都不扩大授权范围');
-  await ev(`${memberBox('小雨', '同场对话')}.click()`);
-  await wait("document.querySelector('[role=alertdialog]')?.textContent.includes('清空单聊授权')", '邀请新成员前提示影响');
-  await press('Escape', 27);
-  await wait("!document.querySelector('[role=alertdialog]') && !document.querySelector('.room-presence [aria-busy=true]')", '取消邀请');
-  assert.equal((await read()).seats.length, 2);
-  await closeDialog();
-  await click('故事手记');
-  await wait("document.querySelector('.room-memories')?.textContent.includes('已选 1 条')", '取消邀请没有清空授权');
-  await chooseMemories();
-  await click('清空选择');
-  await click('保存选择');
-  await click('确认清空');
-  await wait("!document.querySelector('.room-memory-editor,[role=alertdialog]') && !document.querySelector('.room-memories').textContent.includes('已选 1 条')", '可以撤销授权');
-  assert.equal((await read()).memoryCounts[roleId] ?? 0, 0);
-  assert.ok((await ev('memoryRequests')).every(request => request.roleId === roleId), '不得顺带读取未点选的成员');
+  await toggleMember('小雨', '同场对话', true);
+  const invited = (await read()).seats.find(member => member.name === '小雨');
+  assert.ok(invited.scenePresent && !invited.phonePresent, '邀请一位新成员到现场不影响手机群聊');
+  await toggleMember('小雨', '同场对话', false);
+  assert.equal(await ev('memoryRequests'), 0, '创建、查看手记和调整成员都不读取单聊候选');
   await closeDialog();
 
   await input('textarea[aria-label=群消息]', '（心声：这句不想让大家听到）');
@@ -185,7 +154,9 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await toggleMember('阿澄', '同场对话', false);
   await closeDialog();
   assert.equal(await ev("document.querySelectorAll('.room-seats button').length"), 2, '提前调整现场名单，群聊两人仍在');
-  assert.ok((await read()).seats.every(seat => seat.phonePresent && !seat.scenePresent));
+  const seats = (await read()).seats;
+  assert.ok(seats.every(seat => !seat.scenePresent));
+  assert.deepEqual(seats.filter(seat => seat.phonePresent).map(seat => seat.name), ['阿澄', '晓枫']);
   await switchTo('.room-toolbar', 'scene');
   assert.equal(await ev("document.querySelector('textarea[aria-label=房间消息]').value"), '我合起伞。');
   assert.ok(await ev("!document.querySelector('.room-portrait,.room-seats button') && document.querySelector('.room-reply button[type=submit]').disabled"),

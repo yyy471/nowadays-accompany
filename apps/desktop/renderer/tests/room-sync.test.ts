@@ -200,23 +200,21 @@ test('现场席签与手机名单分别读取，旧成员沿用原状态，预�
   assert.equal(phone.nextSpeaker, seat);
   assert.equal(roomPerformance({ ...room, pendingChannel: undefined }, read).nextSpeaker, seat);
   assert.equal(roomPerformance({ ...room, pending: 'c' }, read, 'phone').nextSpeaker, undefined);
-  assert.equal(room.seats.length, 4, '暂离仍保留在房间成员和单聊授权范围内');
+  assert.equal(room.seats.length, 4, '暂离仍保留在房间成员名单内');
 });
 
-test('较晚抵达的旧名单只能更新房名，不能把离场成员或清空的单聊授权写回', async () => {
+test('较晚抵达的旧名单只能更新房名，不能让离场成员重新到场', async () => {
   const seat = { roleId: 'a', name: '甲', assetId: null, present: true, available: true, scenePresent: true, phonePresent: true };
-  const changed = { ...initial, version: 41, seats: [{ ...seat, scenePresent: false }], memoryCounts: {} };
+  const changed = { ...initial, version: 41, seats: [{ ...seat, scenePresent: false }] };
   const seen: Snapshot[] = [];
   const sync = createRoomSync({ roomId: 'room', apply: snapshot => seen.push(snapshot), onError: assert.fail,
     fetchSnapshot: async () => ({ ...changed, version: 42, seats: [] }) });
   sync.receive(changed);
-  sync.metadata({ ...initial, metadataRevision: 1, name: '新名', memoryCounts: { a: 2 } }, [seat]);
+  sync.metadata({ ...initial, metadataRevision: 1, name: '新名' }, [seat]);
   assert.equal(seen.at(-1)?.name, '新名');
   assert.equal(seen.at(-1)?.seats[0]?.scenePresent, false);
-  assert.deepEqual(seen.at(-1)?.memoryCounts, {});
-  sync.metadata({ ...changed, metadataRevision: 1, memoryCounts: { a: 1 } }, [{ ...changed.seats[0]!, available: false }]);
+  sync.metadata({ ...changed, metadataRevision: 1 }, [{ ...changed.seats[0]!, available: false }]);
   assert.equal(seen.at(-1)?.seats[0]?.available, false);
-  assert.deepEqual(seen.at(-1)?.memoryCounts, { a: 1 });
   sync.metadata({ ...changed, metadataRevision: 1, version: 42 }, [seat]);
   await Promise.resolve();
   assert.equal(seen.at(-1)?.version, 42);

@@ -11,7 +11,8 @@ import { outcomeEvidence } from "../../storage/memory/memory-outcome-evidence.js
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
 import { ExperienceResolver } from "./experience-resolver.js";
-import { recentRoomMemories, roomRapportHint } from "./room-memory.js";
+import { deferredPrivateMemory } from "./room-private-memory.js";
+import { mentionsRoom, recentRoomMemories, roomRapportHint } from "./room-memory.js";
 
 type Focus =
   | { mode: "direct"; query: string; userLine: string }
@@ -98,11 +99,14 @@ export class BehaviorContextFactory {
     const roomRapport = focus.mode === "room" && roomRapportHint(this.db, this.roleId, this.audience, focus.channel);
     const roomMemories = focus.mode === "direct"
       ? recentRoomMemories(this.db, this.roleId, this.audience, focus.userLine, now) : [];
+    const privateHandoff = focus.mode === "direct" && focus.userLine.trim() && (roomMemories.length || !mentionsRoom(focus.userLine))
+      ? deferredPrivateMemory(this.db, this.roleId, this.audience, now, roomMemories) : undefined;
     const label = focus.mode === "room" ? "玩家" : "用户";
     return {
       ...visible,
       recallBriefs: this.choices(visible.recallBriefs, query, now),
       ...(roomRapport && { roomRapport }),
+      ...(privateHandoff && { privateHandoff }),
       ...(roomMemories.length && { roomMemories }),
       ...(promiseHistory && { promiseHistory }),
       ...(this.projected.length && { characterThreads: this.projected.map(t => this.threads.describe(t)) }),

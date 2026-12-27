@@ -1,5 +1,6 @@
 import type { RpOutputMode, AgentSegmentStopKind, ClaimedMessage, ConversationTool, RecallBrief, SkillBrief } from "../../../domain/conversation.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
+import type { RoomPrivateCue } from "../../../domain/room-turn.js";
 import type { WindowSceneState } from "../../../domain/scene-ledger.js";
 import type { RoleContext } from "./runtime-types.js";
 import type { getTaskPlan } from "../../../storage/conversation/task-plans.js";
@@ -49,6 +50,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   recallBriefs: readonly RecallBrief[];
   memoryFacts?: readonly string[];
   roomRapport?: string;
+  privateHandoff?: string;
   roomMemories?: readonly { turnId: string; complete: boolean; text: string }[];
   characterThreads?: readonly string[];
   learnedPreferences?: readonly string[];
@@ -80,7 +82,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
     premise?: string;
     story?: string;
     declaredPlace?: boolean;
-    memories?: readonly { from: string; channel: "scene" | "phone"; text: string }[];
+    privateCue?: RoomPrivateCue;
     /** 席位由房间复核后首次发言，与直聊主线的交接各自独立。 */
     stageChanged?: boolean;
     ownAddresses?: string;

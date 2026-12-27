@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { createBackendApp } from "../../src/bootstrap/app.js";
+import { privateLines } from "../../src/storage/memory/room-private-memory-store.js";
 import { RoomStore } from "../../src/storage/conversation/room-store.js";
 import { modelMessageText, type ModelRequest } from "../../src/domain/model.js";
 import { roomStoryBeat, roomStoryProgress } from "../../src/application/conversation/room-story.js";
@@ -507,14 +508,21 @@ test("主动续写从同一幕继续，不伪造玩家选择；只剩一位角�
   assert.doesNotMatch(wire[3]!.turnContext!, /驻留当前场景/);
 });
 
-test("房间只投递获准的本人原件，跨房、导演、同伴、公开状态和新成员均不继承授权", async t => {
+test("私下取舍只让本人得到一条提示，未说出的内容不进场记、同伴或导演", async t => {
   const prompts: string[] = [], directors: string[] = [];
   const secret = "雨天就点青柑七号。";
+  const cue = "玩家偏爱青柑七号";
+  const decisions: ModelRequest[] = [];
   const f = createRoomFixture({ async *stream(req) {
     const director = req.system.includes("你是群聊导演");
     if (director) directors.push(JSON.stringify(req));
     else if (req.system.includes("【手机群聊】") || req.system.includes("【群聊现场】")) prompts.push(JSON.stringify(req));
-    if (req.system.includes("【群聊现场】") && JSON.stringify(req).includes(secret)) {
+    if (req.system.includes("私人记忆判断")) {
+      decisions.push(req);
+      const text = JSON.parse(String(req.messages[0]!.content)).channel === "scene"
+        ? JSON.stringify({ mode: "mention", source: 1, cue }) : '{"mode":"skip"}';
+      yield { type: "text_delta", text };
+    } else if (req.system.includes("【群聊现场】") && JSON.stringify(req).includes(cue)) {
       assert.ok(!req.tools.some(tool => tool.name === "task_control"));
       yield { type: "text_delta", text: "[[nd:place=青柑七号;area=密语区域;voice=未公开语气]]“好，收到。”" };
       yield { type: "text_delta", text: "[[nd:place=茶厅;area=密语区域;category=cafe]]（我走进茶厅，拿着玻璃杯。）" };
@@ -541,34 +549,22 @@ test("房间只投递获准的本人原件，跨房、导演、同伴、公开�
   const other = rooms.create("野餐", [roleId, secondId]).roomId;
   const { view, completed } = watch(rooms, id);
   const route = "/v1/rooms/" + id + "/memories/";
-  const allowed = rooms.memoryOptions(id, roleId).items.find(item => item.text === secret)!;
-  assert.equal(allowed.selected, false);
-  const ref = { evidenceId: allowed.evidenceId, sourceRevision: allowed.sourceRevision };
-  const put = (items: object[], who = roleId, expectedVersion = view().version) =>
-    api(base, "PUT", route + who, { expectedVersion, items });
-  assert.equal((await api(base, "GET", route + third)).status, 404);
-  assert.equal((await api(base, "GET", route + secondId)).raw.includes(secret), false);
-  assert.equal(errorCode(await put([ref], secondId)), "ROOM_MEMORY_CHANGED");
-  assert.equal(errorCode(await put([ref, ref])), "ROOM_MEMORY_SELECTION_INVALID");
-  assert.equal((await put([allowed])).status, 400);
-  assert.equal((await put([ref, ref, ref, ref])).status, 400);
+  assert.equal((await api(base, "GET", route + roleId)).status, 404);
+  assert.equal((await api(base, "PUT", route + roleId, { expectedVersion: view().version, items: [] })).status, 404);
   rooms.submit(id, randomUUID(), "@阿澄 点什么？", "phone");
   await completed(1);
   assert.ok(!prompts[0]!.includes(secret));
   const previous = view().version;
-  const saved = await put([ref]);
-  assert.equal(saved.status, 200);
-  assert.equal(errorCode(await put([], roleId, previous)), "ROOM_STATE_CHANGED");
-  assert.deepEqual(saved.body.memoryCounts, { [roleId]: 1 });
-  assert.ok(rooms.memoryOptions(id, roleId).items.find(item => item.text === secret)?.selected);
-  for (const state of [saved.body, rooms.list(), rooms.streamUpdate(id, previous), rooms.streamUpdate(id, view().version)]) {
-    assert.ok(!JSON.stringify(state).includes(secret));
-    assert.ok(!JSON.stringify(state).includes(ref.evidenceId));
-  }
+  assert.ok(!prompts[0]!.includes(cue));
   rooms.submit(id, randomUUID(), "@阿澄 点杯茶吧。", "scene");
   await completed(3);
-  assert.ok(prompts[1]!.includes(secret));
-  assert.match(prompts[1]!, /允许你在本群提起/);
+  assert.equal(decisions.length, 2);
+  assert.ok(decisions.every(r => !r.tools.length && JSON.stringify(r).includes(secret)));
+  assert.ok(prompts[1]!.includes(cue));
+  assert.ok(!prompts[1]!.includes(secret));
+  for (const state of [view(), rooms.list(), rooms.streamUpdate(id, previous), rooms.streamUpdate(id, view().version)]) {
+    assert.doesNotMatch(JSON.stringify(state), /青柑七号|privateMemory|memoryCounts|memoryGrants/);
+  }
   assert.match(JSON.stringify(view().ledger), /玻璃杯/);
   assert.equal(view().ledger?.timeAndScene.location, "茶厅");
   assert.equal(view().turns[3]!.segments.at(-1)?.background?.location, "茶厅");
@@ -582,21 +578,15 @@ test("房间只投递获准的本人原件，跨房、导演、同伴、公开�
   await until(() => view().waitReason === "PLAYER" ? true : undefined);
   assert.ok(directors.length && directors.every(prompt => !prompt.includes(secret)));
   assert.doesNotMatch(JSON.stringify(directors), unstated);
-  rooms.submit(other, randomUUID(), "@阿澄 你点了吗？");
+  rooms.submit(other, randomUUID(), "@阿澄 你点了吗？", "phone");
   await watch(rooms, other).completed(1);
-  assert.ok(!prompts.at(-1)!.includes(secret));
-  assert.equal((await put([])).status, 200);
-  rooms.submit(id, randomUUID(), "@阿澄 到你了。", "scene");
-  await completed(8);
-  assert.ok(!prompts.at(-1)!.includes(secret));
-  assert.equal((await put([ref])).status, 200);
+  assert.equal(decisions.length, 3);
+  assert.ok(!prompts.at(-1)!.includes(cue));
   rooms.presence(id, randomUUID(), third, true);
-  assert.deepEqual(view().memoryCounts, {});
-  assert.equal(rooms.memoryOptions(id, roleId).items.find(item => item.text === secret)?.selected, false);
   assert.ok(!JSON.stringify(rooms.history(id)).includes(secret));
 });
 
-test("重开群聊保持开场、渠道和授权，私聊原话修订后授权自动失效", async t => {
+test("重开保持开场和渠道，私聊改写后只召回新修订", async t => {
   const f = createRoomFixture();
   t.after(() => f.close());
   const { app, roleId, secondId, windowId } = f, { rooms } = app.services;
@@ -606,9 +596,10 @@ test("重开群聊保持开场、渠道和授权，私聊原话修订后授权�
   await app.conversation.waitForIdle(roleId);
   const setup = { channel: "phone" as const, premise: "雨季第一天。" };
   const id = rooms.create("等雨停", [roleId, secondId], null, "isolated", setup).roomId;
-  const item = rooms.memoryOptions(id, roleId).items.find(m => m.sender === "user")!;
-  const ref = { evidenceId: item.evidenceId, sourceRevision: item.sourceRevision };
-  rooms.setMemories(id, roleId, [ref], rooms.view(id).version);
+  const originals = (backend: typeof app) => backend.roleAccess.withStore(roleId, ({ business }) =>
+    privateLines(business.db, roleId, new Date().toISOString(), undefined).filter(m => m.sender === "user"));
+  const [before] = originals(app);
+  assert.ok(before);
   rooms.submit(id, randomUUID(), "阿澄，你到了吗？");
   await watch(rooms, id).completed(1);
   rooms.end(id, randomUUID());
@@ -622,13 +613,11 @@ test("重开群聊保持开场、渠道和授权，私聊原话修订后授权�
     assert.equal(restored.channel, setup.channel);
     assert.equal(restored.premise, setup.premise);
     assert.deepEqual(restored.turns.map(turn => turn.channel), ["phone", "phone"]);
-    assert.deepEqual(restored.memoryCounts, { [roleId]: 1 });
+    assert.deepEqual(originals(reopened), [before]);
     reopened.conversation.editLatestUserMessage(roleId, windowId, original.message.messageId, "改去车站。");
-    assert.equal(service.view(id).memoryCounts[roleId], 0);
-    const revised = service.memoryOptions(id, roleId).items;
-    assert.ok(!revised.some(m => m.selected));
-    assert.ok(revised.some(m => m.text === "改去车站。" && m.sourceRevision === ref.sourceRevision + 1));
-    assert.throws(() => service.setMemories(id, roleId, [ref], restored.version), { code: "ROOM_MEMORY_CHANGED" });
+    const revised = originals(reopened);
+    assert.deepEqual(revised.map(m => m.text), ["改去车站。"]);
+    assert.equal(revised[0]!.sourceRevision, before.sourceRevision + 1);
   } finally { await reopened.close(); }
 });
 
@@ -792,11 +781,13 @@ test("现场心声只进本人回看，不能点名、换场、触发世界书�
 });
 
 for (const operation of ["改写原句", "邀请新成员"] as const) {
-  test(operation + "后停止进行中的授权发言，工具续轮和重演不会再次传出失效的原话", { timeout: 20_000 }, async t => {
+  test(operation + "后停止进行中带私人提示的发言，工具续轮和重演不会再次传出失效的原话", { timeout: 20_000 }, async t => {
     const started = deferred<void>(), release = deferred<void>(), wire: ModelRequest[] = [];
     const f = createRoomFixture({ async *stream(req) {
       if (!req.system.includes("【手机群聊】")) {
-        yield { type: "text_delta", text: "我知道了。" };
+        const text = req.system.includes("私人记忆判断") && JSON.stringify(req).includes("绣了红梅")
+          ? JSON.stringify({ mode: "mention", source: 1, cue: "玩家偏爱绣了红梅图样的手套" }) : "我知道了。";
+        yield { type: "text_delta", text };
         yield { type: "completed", stopReason: "stop" };
         return;
       }
@@ -822,8 +813,6 @@ for (const operation of ["改写原句", "邀请新成员"] as const) {
     ] }]);
     const id = rooms.create("等车", [roleId]).roomId;
     const { view, completed } = watch(rooms, id);
-    const original = rooms.memoryOptions(id, roleId).items.find(row => row.sender === "user")!;
-    rooms.setMemories(id, roleId, [original], view().version);
     rooms.submit(id, randomUUID(), "@阿澄 车站怎么走？", "phone");
     await started.promise;
     assert.match(wire[0]!.turnContext!, /绣了红梅/);

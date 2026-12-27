@@ -4,7 +4,7 @@ import { BustPicture } from '../components/BustPortrait';
 import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
 import { useRoleFaces } from '../components/use-role-faces';
 import type { RoleListItem } from '../types';
-import { Checkbox, Icon, Modal, useConfirm } from '../ui';
+import { Checkbox, Icon, Modal } from '../ui';
 import { roomChannelLabels, seatPresent } from './room-performance';
 import type { RoomChannel, Snapshot } from './room-sync';
 
@@ -65,26 +65,18 @@ export function RoomPresence({ room, roles, channel, locked, save, close }: {
   save: (body: { idempotencyKey: string; roleId: string; channel: RoomChannel; present: boolean }) => Promise<void>;
   close: () => void;
 }) {
-  const confirm = useConfirm();
   const { available, unavailable, faces, reasons } = useRoomRoles(roles);
   const [open, setOpen] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const busy = useRef(false);
   const seats = new Map(room.seats.map(seat => [seat.roleId, seat]));
-  const grants = Object.values(room.memoryCounts ?? {}).some(count => count > 0);
   async function toggle(roleId: string, column: RoomChannel, present: boolean) {
     if (busy.current || locked || !open) return;
     busy.current = true;
     setSaving(true);
     setError('');
     try {
-      // 只有首次邀请会扩大房间授权范围。既有成员暂离、返回或仅参加一边都不会改变范围。
-      if (present && !seats.has(roleId) && grants && !await confirm({
-        title: '邀请新成员并清空单聊授权？',
-        description: '新成员加入会让全群之前选中的单聊记忆失效。已经在群里说过的内容仍会保留。',
-        confirmLabel: '邀请并清空授权', cancelLabel: '取消',
-      })) return;
       await save({ idempotencyKey: crypto.randomUUID(), channel: column, roleId, present });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '未能更新名单，请重试。');
