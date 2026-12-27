@@ -591,6 +591,8 @@ test("app and role stores initialize, persist and reopen", async () => {
       "engineering_settings",
       "group_rooms",
       "image_services",
+      "mobile_live_calls",
+      "mobile_live_notes",
       "model_test_calls",
       "model_test_capabilities",
       "pending_token_usage",

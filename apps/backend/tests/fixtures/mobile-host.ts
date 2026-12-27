@@ -11,6 +11,12 @@ import { hashMobile } from "../../src/infra/mobile-tls.js";
 import { SecretCipher } from "../../src/security/secret-cipher.js";
 import { MobileStore } from "../../src/storage/core/mobile-store.js";
 import { createFixture, type Fixture } from "./conversation-fixture.js";
+import type { LiveTransport } from "../../src/domain/mobile-live.js";
+import { MobileLiveStore } from "../../src/storage/core/mobile-live-store.js";
+import { SecretStore } from "../../src/storage/core/secret-store.js";
+import { CredentialResolver } from "../../src/application/resources/credential-resolver.js";
+import { MobileCalls } from "../../src/application/mobile/mobile-calls.js";
+import { MobileLiveSettings } from "../../src/application/mobile/mobile-live-settings.js";
 
 export async function loopbackPort() {
   const server = createServer();
@@ -24,19 +30,31 @@ export async function loopbackPort() {
   return address.port;
 }
 
-export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now) {
+export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now, transport?: LiveTransport) {
   const server = new MobileServer();
   const cipher = new SecretCipher(f.root, { masterKey: randomBytes(32) });
   let store = new MobileStore(f.app.appStore, cipher);
   let access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
   const port = await loopbackPort();
   let ca = "";
+  const voice = () => {
+    if (!transport) return;
+    const credentials = new CredentialResolver(f.root, new SecretStore(f.app.appStore.db, cipher));
+    const settings = new MobileLiveSettings(new MobileLiveStore(f.app.appStore, cipher), credentials, now);
+    const calls = new MobileCalls(settings, {
+      roles: f.app.roleAccess, transport, ready: id => f.app.services.activity.gate.canStart(id),
+      afterCall: id => f.app.conversation.reviewAfterCall(id),
+    });
+    f.app.conversation.setMobileCallContext(owner => calls.context(owner));
+    f.app.services.autonomy.setMobileCallCheck(id => calls.talking(id));
+    return calls;
+  };
   const host = () => new MobileDevices(access, {
     start: async (local, port, tls, handler) => { ca = tls.cert; await server.start(local, port, tls, handler); },
     stop: () => server.stop(),
   }, () => [{ address: "127.0.0.1", name: "回环", mask: "255.0.0.0" }], now,
   new MobileChats(f.app.roleAccess, roleId => f.app.services.activity.gate.canStart(roleId) && f.app.conversation.assertMobileModel(roleId),
-    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)));
+    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)), voice());
   let mobile = host();
   f.app.conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
   const config = { enabled: true, port, address: "127.0.0.1" };

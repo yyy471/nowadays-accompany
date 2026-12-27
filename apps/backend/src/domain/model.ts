@@ -206,6 +206,8 @@ export interface ModelRequest {
   tools: ModelToolSpec[];
   maxOutputTokens?: number;
   signal?: AbortSignal;
+  /** 只供宿主在每次 HTTP 派发前同步复核授权，抛错阻止发送，不写入协议正文。 */
+  beforeDispatch?: () => void;
   /** 生成请求被提供方接收。可流式离线适配器也可显式通知。 */
   onAccepted?: () => void;
   onStreamEvent?: () => void;

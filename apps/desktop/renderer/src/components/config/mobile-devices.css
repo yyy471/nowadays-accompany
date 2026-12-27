@@ -22,6 +22,33 @@
 .config-mobile-endpoint .field {
   min-width: 0;
 }
+.config-mobile-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
+  gap: var(--nd-primitive-space-3);
+  font-variant-numeric: tabular-nums;
+}
+.config-mobile-limits .field {
+  min-width: 0;
+}
+.config-mobile-call,
+.config-mobile-notes,
+.config-mobile-note-list > article + article {
+  border-block-start: 1px solid var(--nd-semantic-color-line-decorative);
+  padding-block-start: var(--nd-primitive-space-3);
+}
+.config-mobile-note-list {
+  display: grid;
+  gap: var(--nd-primitive-space-3);
+  max-height: min(24em, 42vh);
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: var(--nd-primitive-space-1);
+}
+.config-mobile-note-list p {
+  white-space: pre-wrap;
+  user-select: text;
+}
 .config-mobile-endpoint > :last-child {
   align-self: end;
   justify-self: start;
@@ -92,11 +119,16 @@
 }
 @media print {
   .config-mobile-qr,
+  .config-mobile-notes,
+  .config-mobile-fields input[type="password"],
   .config-mobile-code {
     display: none;
   }
 }
 @container (max-width: 410px) {
+  .config-mobile-authorized > div:has(.config-mobile-row) {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .config-mobile-rooms [role="group"] {
     flex-basis: 100%;
     gap: var(--nd-primitive-space-2);

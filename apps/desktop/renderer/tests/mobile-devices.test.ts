@@ -11,6 +11,7 @@ const vite = await createServer({
 after(() => vite.close());
 const { HostSettings, MobileAccess, MobileRolePicker, MobileRoomPicker, mobileConfirmation, mobileEndpointReady, copyMobileInvitation } =
   await vite.ssrLoadModule('/src/components/config/MobileDevicesGroup.tsx');
+const { MobileLiveSettings, liveConfirmation } = await vite.ssrLoadModule('/src/components/config/MobileLiveSettings.tsx');
 
 const now = 1_700_000_000_000;
 const addresses = [{ name: '以太网', address: '192.168.1.20' }];
@@ -31,6 +32,12 @@ const book = { ...readOnly, title: '小满' };
 const town = { ...readOnly, roomId: 'town', title: '小镇', canNominate: true, canContinue: true };
 const roomDevice = { ...device, roleIds: [], roomGrants: [{ ...book, includeHistory: true }] };
 const actions = { blocked: false, submit: () => assert.fail('展示页面不得提交写入') };
+const live = {
+  enabled: false, version: 1, limitSeconds: 300, dailySeconds: 900, remainingSeconds: 580, credential: 'missing', noteCount: 2,
+};
+const renderLive = (patch: object = {}) => renderToStaticMarkup(createElement(MobileLiveSettings, {
+  ...actions, roles: status.roles, visible: true, live: { ...live, ...patch },
+}));
 const host = (patch: object) => renderToStaticMarkup(createElement(HostSettings, { ...actions, status: { ...status, ...patch } }));
 const access = (patch: object = {}, options: object = {}) => renderToStaticMarkup(createElement(MobileAccess, {
   ...actions, now, status: { ...status, ...patch }, ...options,
@@ -350,5 +357,79 @@ test('已有绑定时隐藏配对流程，关闭服务后仍可查看授权并�
     assert.match(html, /撤销设备/);
     assert.doesNotMatch(html, /private-device-id|可收发短信 · 小雪|批准配对|017632|二维码/);
     assert.match(html, /<option value="b">小雪<\/option>/);
+  }
+});
+
+test('语音与局域网分开启用，设置只展示密钥状态，未展开不显示通话内容', () => {
+  const html = renderLive();
+  assert.match(html, /GPT Live 1.2 语音通话.*已关闭.*单次 300 秒.*滚动 24 小时剩余 580 \/ 900 秒/);
+  assert.match(html, /<input(?=[^>]*name="mobile-live-enabled")(?![^>]*checked)[^>]*>/);
+  assert.match(html, /音频直传 OpenAI.*近期已授权短信.*静音期间也计费.*15 秒.*地区和项目权限/);
+  assert.doesNotMatch(html, /mobile-live-clear|查看保留片段|核实并释放占位|>结束通话</);
+  for (const credential of ['stored', 'missing', 'unavailable']) {
+    const page = renderLive({ credential, apiKey: 'private-fixture' });
+    assert.match(page, /<input(?=[^>]*type="password")(?=[^>]*autocomplete="off")(?![^>]*value=)[^>]*>/i);
+    assert.doesNotMatch(page, /private-fixture/);
+    if (credential === 'unavailable') assert.match(page, /密钥不可用/);
+  }
+  const change = { action: 'live', body: { version: live.version, enabled: true, apiKey: 'private-fixture' } };
+  const prompt = liveConfirmation(live, change);
+  assert.match(prompt.description, /另行允许.*OpenAI.*保留.*计费/);
+  assert.doesNotMatch(JSON.stringify(prompt), /private-fixture/);
+  assert.equal(liveConfirmation({ ...live, version: 2 }, change), null);
+});
+
+test('通话中锁定配置，只允许处理同一通话，待核实必须明确确认且按较高用量保留额度', () => {
+  const call = { registered: now, usageSeconds: 65, limitSeconds: 90, callId: 'private-call', status: 'connected' };
+  const end = { action: 'live-end', body: { callId: call.callId } };
+  const review = { action: 'live-review', body: { callId: call.callId, confirmed: true } };
+  for (const phase of ['dialing', 'ready', 'connected', 'reconnecting', 'closing', 'unconfirmed']) {
+    const current = { ...call, status: phase };
+    const active = { ...live, current };
+    const page = renderLive(active);
+    assert.doesNotMatch(page, /private-call/);
+    assert.match(page, /<input(?=[^>]*type="password")(?=[^>]*disabled)[^>]*>/);
+    assert.equal(liveConfirmation(active, { action: 'live', body: { version: live.version } }), null);
+    if (phase === 'unconfirmed') {
+      assert.match(page, /核实.*90 秒.*核实并释放占位/);
+      assert.doesNotMatch(page, />结束通话</);
+      assert.equal(liveConfirmation(active, end), null);
+      assert.equal(liveConfirmation(active, { ...review, body: { callId: call.callId } }), null);
+      assert.equal(liveConfirmation(active, { ...review, body: { callId: 'previous', confirmed: true } }), null);
+      assert.match(liveConfirmation(active, review).description, /不会挂断.*继续计费.*90 秒.*24 小时/);
+      assert.match(renderLive({ current: { ...current, usageSeconds: 129 } }), /仍按 129 秒/);
+    } else {
+      assert.match(page, />结束通话</);
+      assert.equal(liveConfirmation(active, review), null);
+      assert.equal(liveConfirmation(active, end), phase === 'closing' ? null : undefined);
+      assert.equal(liveConfirmation(active, { ...end, body: { callId: 'previous' } }), null);
+    }
+  }
+});
+
+test('语音默认关闭，只对已选择的可收发短信单聊授权，预览与批准均说明隐私和费用', () => {
+  assert.doesNotMatch(access(), /mobile-calls/);
+  assert.doesNotMatch(access({ live, rooms, roles: [] }), /mobile-calls/);
+  assert.match(access({ live }), /<input(?=[^>]*name="mobile-calls")(?=[^>]*disabled)(?![^>]*checked)[^>]*>/);
+  assert.match(access({ live, device }), /<input(?=[^>]*name="mobile-add-calls")(?![^>]*checked)[^>]*>/);
+  for (const html of [
+    access({ live }, { invitation: { ...invitation, allowCalls: true } }),
+    access({ live, pending: { ...pending, allowCalls: true } }),
+  ]) assert.match(html, /允许上述单聊.*OpenAI.*角色设定.*已授权短信.*片段.*计费/);
+  for (const patch of [{ allowCalls: 'false' }, { allowMessages: false }, { roleIds: [], rooms: [book] }]) {
+    const html = access({ live, rooms, pending: { ...pending, allowCalls: true, ...patch } });
+    assert.match(html, /拒绝/);
+    assert.doesNotMatch(html, /批准配对|017632/);
+  }
+  const role = { roleId: 'a', allowMessages: true, canCall: false, includeHistory: false };
+  const current = { ...status, live, device: { ...device, roleGrants: [role] } };
+  assert.match(access(current), /允许小满的语音通话/);
+  const change = { action: 'voice-grant', body: { deviceId: device.deviceId, roleId: 'a', allowCalls: true } };
+  assert.match(mobileConfirmation(current, change).description, /OpenAI.*静音期间也计费/);
+  for (const patch of [{ awaitingFirstSession: true }, { roleGrants: [{ ...role, allowMessages: false }] },
+    { roleGrants: [] }, { roleGrants: [{ ...role, canCall: true }] }]) {
+    const invalid = { ...current, device: { ...current.device, ...patch } };
+    assert.equal(mobileConfirmation(invalid, change), null);
+    assert.doesNotMatch(access(invalid), /允许小满的语音通话/);
   }
 });

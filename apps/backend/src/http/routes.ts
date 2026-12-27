@@ -1214,7 +1214,7 @@ export function registerApiRoutes(
       );
       return {
         status: 201,
-        body: services.autonomy.scheduleWake(params.roleId ?? "", body),
+        body: services.autonomy.scheduleWake(params.roleId ?? "", body, "desktop-user"),
       };
     },
   );

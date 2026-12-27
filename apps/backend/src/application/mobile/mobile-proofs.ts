@@ -10,6 +10,7 @@ export interface Scope {
   includeHistory: boolean;
   allowMessages: boolean;
   allowImages: boolean;
+  allowCalls: boolean;
 }
 interface Ticket extends Scope {
   expiresAt: number;
@@ -80,6 +81,7 @@ export class MobileProofs {
       requestId, code, publicKey, pollHash: hashMobile(pollToken), expiresAt, status: "pending",
       selections: ticket.selections, rooms: ticket.rooms, includeHistory: ticket.includeHistory, allowMessages: ticket.allowMessages,
       allowImages: ticket.allowImages,
+      allowCalls: ticket.allowCalls,
     };
     return { requestId, pollToken, expiresAt, code, hostName: mobileHostName(hostId) };
   }

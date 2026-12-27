@@ -18,7 +18,8 @@ export function createRoomModel(deps: {
   claim(roleId: string | null, resourceId: string): ModelCallClaim;
   record(event: TokenUsageCallEvent): void;
 }) {
-  return async (owner: string | DirectorBinding, system: string, content: string, purpose: "director" | "review", signal: AbortSignal) => {
+  return async (owner: string | DirectorBinding, system: string, content: string, purpose: "director" | "review",
+    signal: AbortSignal, beforeDispatch?: () => void) => {
     const roleId = typeof owner === "string" ? owner : null;
     const binding = typeof owner === "string"
       ? deps.bindings.resolveChat(owner)
@@ -60,6 +61,7 @@ export function createRoomModel(deps: {
         }
         const output = await collectModelText(model, { modelName: binding.modelName, resourceId: binding.resourceId, system,
           messages: [{ role: "user", content }], tools: [], maxOutputTokens,
+          ...(beforeDispatch && { beforeDispatch }),
           ...(geminiThinking ? { sampling } : {}),
           signal: AbortSignal.any([signal, AbortSignal.timeout(purpose === "director" ? 20_000 : 90_000)]) },
           { incomplete, cancelled: incomplete, onUsage: value => { usage = value; } });

@@ -230,6 +230,7 @@ export interface ConversationContext {
   readonly windowSummaryCompactor: WindowSummaryCompactor | undefined;
   autoScenes: SceneImageService | null;
   mobileAuthorization: ((roleId: string, windowId: string, internalSubmissionId: string) => boolean) | null;
+  mobileCallContext?: (owner: string) => string;
   /** DL-232：本轮用户消息附件的图片读取；未接入时只按文字事实处理。 */
   attachments: MessageAttachmentService | null;
   readonly prompt: ConversationPromptBuilder;

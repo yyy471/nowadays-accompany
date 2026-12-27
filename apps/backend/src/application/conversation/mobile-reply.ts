@@ -4,7 +4,8 @@ import type { ModelMessage } from "../../domain/model.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
-import { mobileQuotedText, mobileReplyHistory } from "../../storage/role/mobile-history.js";
+import { mobileExecutionOwner, mobileQuotedText, mobileReplyHistory } from "../../storage/role/mobile-history.js";
+import { callOwner } from "../../storage/core/mobile-live-store.js";
 import { mobileImageInfo, mobileReplyAttachment } from "../../storage/role/mobile-images.js";
 import { mobileModelImage } from "../mobile/mobile-images.js";
 import type { ConversationContext, RunExecutionInput } from "./conversation-internal-types.js";
@@ -18,7 +19,7 @@ function forbidden(): never {
 
 /** 独立组装手机出站内容。普通短信的窗口摘要、角色状态和工具证据可能来自其他渠道。 */
 export function prepareMobileReply(
-  ctx: Pick<ConversationContext, "prompt" | "now" | "timeZone" | "tokenCountCache" | "onModelCallFinished">,
+  ctx: Pick<ConversationContext, "prompt" | "now" | "timeZone" | "tokenCountCache" | "onModelCallFinished" | "mobileCallContext">,
   input: RunExecutionInput,
   checkRunning: () => void,
   checkStopBoundary: () => void,
@@ -51,6 +52,9 @@ export function prepareMobileReply(
 
   const { message: current, image } = authorize();
   const quote = mobileQuotedText(db, executionId);
+  const owner = mobileExecutionOwner(db, executionId);
+  const readMemory = () => owner && ctx.mobileCallContext?.(callOwner(owner, owner.chatId, roleId, windowId));
+  const remembered = readMemory();
   function checkMessage() {
     const latest = authorize();
     if (latest.message.content !== current.content || latest.image?.attachmentId !== image?.attachmentId ||
@@ -59,6 +63,11 @@ export function prepareMobileReply(
   function checkCurrent() {
     checkMessage();
     if (quote && mobileQuotedText(db, executionId) !== quote) forbidden();
+    if (remembered && remembered !== readMemory()) forbidden();
+  }
+  function beforeModelDispatch() {
+    checkCurrent();
+    checkStopBoundary();
   }
   checkStopBoundary();
   const { initialRoleMeta, cardRuntime, resolvedPreset } = prepareRoleplayTurn({
@@ -74,6 +83,7 @@ export function prepareMobileReply(
   const system = [
     `你是角色「${displayName}」，正在与对方单独发短信。`,
     card.coreText, card.corePayloadJson, card.clockCore, card.phoneVoiceHint,
+    remembered,
     "只接这段短信里能知道的事。沿用自己的称呼和口吻，直接发简短口语，不写动作、旁白、心理、渠道标签或演出标记。",
     "本次只能回复文字，不能查其他会话、操作电脑、修改状态或代发消息。不要声称完成了这些操作。",
   ].filter(Boolean).join("\n");
@@ -108,12 +118,13 @@ export function prepareMobileReply(
       return input.map(item => item.role === "user" && item.source?.currentUserRequest === true
         ? { ...item, images: [encoded] } : item);
     } }),
+    // 登记后还要等待代理解析。到实际发出请求时，用同一份授权与原文再核对一次。
+    beforeModelDispatch,
     modelCalls: {
       ...modelCalls, attachWireCallIds: forbidden,
       start(call) {
         if (call.executionId !== executionId || call.taskId !== null || call.purpose !== "user_chat") forbidden();
-        checkCurrent();
-        checkStopBoundary();
+        beforeModelDispatch();
         return modelCalls.start(call);
       },
     },

@@ -661,6 +661,12 @@ export class ConversationService {
     this.context.mobileAuthorization = check;
   }
 
+  setMobileCallContext(read: (owner: string) => string): void {
+    this.context.mobileCallContext = read;
+  }
+
+  reviewAfterCall(roleId: string) { this.scheduler.reviewAfterCall(roleId); }
+
   /** 手机不能借用桌面暂停任务保留的模型。此检查只在首次写入前执行。 */
   assertMobileModel(roleId: string) {
     if (!this.context.bindings.hasChatBinding(roleId)) {

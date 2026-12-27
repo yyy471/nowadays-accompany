@@ -13,12 +13,16 @@ const port = 18444;
 const hostName = '书房电脑 · aAbBcC';
 const requestId = '04053c00-b823-4f3c-8193-5cffd8873072';
 const deviceId = 'b55b776c-7832-473b-97c4-c28b3300bcb1';
+const rejectedKey = 'fixture-invalid-replacement';
 const host = {
   enabled: false, running: false, address: '', port: 18443,
   addresses: [{ address, name: '离线样例' }],
   roles: [{ roleId: 'b', name: '乙角色' }],
+  live: { enabled: false, version: 1, limitSeconds: 300, dailySeconds: 900, remainingSeconds: 900, credential: 'missing', noteCount: 0 },
 };
 const writes = [];
+const notes = [];
+let noteReads = 0;
 let grant;
 const roomTitle = id => host.rooms.find(item => item.roomId === id).title;
 const grantCount = () => host.device.roleIds.length + host.device.roomGrants.length;
@@ -30,6 +34,11 @@ function route(url, req, res) {
     res.end(JSON.stringify(data));
   };
   if (req.method === 'GET' && url === '/v1/mobile') send(host);
+  else if (req.method === 'GET' && url === '/v1/mobile/live-notes') {
+    noteReads++;
+    const page = Math.min(notes.length, Number(new URL(req.url, 'http://127.0.0.1').searchParams.get('page')));
+    send({ notes: notes.slice(page - 1, page), page, pages: notes.length });
+  }
   else if (req.method === 'POST') {
     let raw = '';
     req.on('data', chunk => raw += chunk);
@@ -37,7 +46,24 @@ function route(url, req, res) {
       const body = JSON.parse(raw || '{}');
       writes.push([url, body]);
       if (url === '/v1/mobile/config') Object.assign(host, body, { running: body.enabled, hostName });
-      else if (url === '/v1/mobile/pair') {
+      else if (url === '/v1/mobile/live') {
+        const { version, enabled, limitSeconds, dailySeconds, apiKey, clearKey } = body;
+        if (apiKey === rejectedKey) return send({ error: { message: '未能保存密钥 ' + apiKey } }, 409);
+        if (version !== host.live.version || host.live.current || (clearKey && apiKey)) return send({}, 409);
+        Object.assign(host.live, { version: version + 1, enabled, limitSeconds, dailySeconds, remainingSeconds: dailySeconds,
+          credential: apiKey ? 'stored' : clearKey ? 'missing' : host.live.credential });
+      } else if (url === '/v1/mobile/live-end' && body.callId === host.live.current?.callId) {
+        host.live.current.status = 'unconfirmed';
+      } else if (url === '/v1/mobile/live-review' && body.confirmed && body.callId === host.live.current?.callId) {
+        delete host.live.current;
+      } else if (url === '/v1/mobile/live-forget' && notes.some(note => note.callId === body.callId)) {
+        notes.splice(notes.findIndex(note => note.callId === body.callId), 1);
+        host.live.noteCount = notes.length;
+      } else if (url === '/v1/mobile/voice-grant' && host.device?.deviceId === body.deviceId) {
+        const role = host.device.roleGrants.find(item => item.roleId === body.roleId && item.allowMessages);
+        if (!role || host.device.awaitingFirstSession) return send({}, 409);
+        role.canCall = body.allowCalls;
+      } else if (url === '/v1/mobile/pair') {
         grant = body;
         return send({ uri: 'nowadays://pair?v=1&ticket=offline-fixture-' + writes.length, expiresAt: Date.now() + 120_000 });
       } else if (url === '/v1/mobile/decide' && host.pending?.requestId === body.requestId) {
@@ -45,7 +71,7 @@ function route(url, req, res) {
         if (body.approved) host.device = {
           ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
           roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory,
-            allowMessages: grant.allowMessages, canImage: !!grant.allowImages })),
+            allowMessages: grant.allowMessages, canImage: !!grant.allowImages, canCall: !!grant.allowCalls })),
           roomGrants: (grant.rooms ?? []).map(item => ({ ...item, title: roomTitle(item.roomId), includeHistory: grant.includeHistory })),
         };
       } else if (url === '/v1/mobile/cancel') {
@@ -58,7 +84,8 @@ function route(url, req, res) {
       } else if (url === '/v1/mobile/add-role' && host.device?.deviceId === body.deviceId
           && !host.device.awaitingFirstSession && host.device.roleIds.length < 20 && !host.device.roleIds.includes(body.roleId)) {
         host.device.roleIds.push(body.roleId);
-        host.device.roleGrants.push({ roleId: body.roleId, includeHistory: body.includeHistory, allowMessages: true, title: '甲角色（书房）' });
+        host.device.roleGrants.push({ roleId: body.roleId, includeHistory: body.includeHistory, allowMessages: true,
+          canCall: !!body.allowCalls, title: '甲角色（书房）' });
       } else if (url === '/v1/mobile/add-room' && host.device?.deviceId === body.deviceId
           && !host.device.awaitingFirstSession && !host.device.roomGrants.some(item => item.roomId === body.roomId)) {
         const { roomId, canSend, canNominate, canContinue, includeHistory } = body;
@@ -86,6 +113,13 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   const generate = button('生成配对二维码', group);
   const qr = element(group + ' svg[role=img][aria-label="Android 手机配对二维码"]');
   const dialog = '[role=alertdialog]';
+  const calls = element(group + ' [name=mobile-calls]');
+  const live = element(group + ' .ui-disclosure-trigger');
+  const enabled = element(group + ' [name=mobile-live-enabled]');
+  const key = element(group + ' input[type=password]');
+  const limit = element(group + ' [name=mobile-live-limit]');
+  const daily = element(group + ' [name=mobile-live-daily]');
+  const save = button('保存语音设置', group);
   const output = path.join(testResultsDir, 'mobile-devices');
   fs.mkdirSync(output, { recursive: true });
   const wait = (expression, label) => until(() => ev(expression), label);
@@ -136,6 +170,37 @@ check(async ({ cmd, ev, until, nav, errors }) => {
     && ${toggle}.getBoundingClientRect().bottom <= ${panel}.closest('.config-leaf-body').getBoundingClientRect().bottom`, '移动设备分组滚入视野');
   assert.equal(await ev('document.documentElement.dataset.uiPreset'), 'daylight');
   assert.ok(await ev(`${toggle}.disabled && ${toggle}.getAttribute('aria-checked') === 'false'`));
+  await press(live, '局域网关闭时独立配置 GPT Live');
+  await wait(`!${enabled}.checked && !${key}.value && ${key}.autocomplete === 'off' && ${save}.disabled`, '语音默认关闭，密钥为空');
+  await press(enabled, '准备在本机启用语音');
+  await wait(`${save}.disabled && ${key}.matches('[aria-invalid=true]')`, '没有密钥时不能启用');
+  await ev(setValue(key, 'invalid key'));
+  assert.ok(await ev(`${save}.disabled && ${key}.matches('[aria-invalid=true]')`));
+  const fixtureKey = 'fixture-live-value';
+  await ev(setValue(key, fixtureKey));
+  await ev(setValue(limit, '29'));
+  await wait(`${save}.disabled && ${limit}.matches('[aria-invalid=true]')`, '单次最短 30 秒');
+  await ev(setValue(limit, '60'));
+  await ev(setValue(daily, '59'));
+  await wait(`${save}.disabled && ${daily}.matches('[aria-invalid=true]')`, '滚动限额不得低于单次');
+  await ev(setValue(daily, '600'));
+  await wait(`!${save}.disabled`, '合法且已编辑才可提交');
+  assert.deepEqual(writes, []);
+  assert.ok(!await ev(`${panel}.innerHTML.includes('${fixtureKey}')`));
+  await layout('daylight-live', key);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await layout('daylight-live-narrow', limit);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await wait('innerWidth === 1280 && innerHeight === 800', '恢复宽窗');
+  await layout('daylight-live-restored', save);
+  await press(save, '查看启用确认');
+  await wait(`${element(dialog)}?.innerText.includes('只有你另行允许')`, '启用语音需核对费用和范围');
+  assert.match(await ev(`${element(dialog)}.innerText`), /音频直传 OpenAI.*已授权短信.*静音期间也计费/);
+  await press(button('启用并保存', dialog), '只启用通话设置');
+  await wait(`!${element(dialog)} && ${save}?.disabled && ${enabled}.checked && !${key}.value && ${panel}.innerText.includes('已保存，留空保留原密钥')`, '保存后不回显密钥');
+  expectWrite('live', { version: 1, enabled: true, limitSeconds: 60, dailySeconds: 600, apiKey: fixtureKey });
+  assert.ok(await ev(`${toggle}.getAttribute('aria-checked') === 'false'`));
+  await press(live, '收起语音设置');
   await ev(setValue(select, address));
   const portInput = element(group + ' input[inputmode=numeric]');
   await ev(setValue(portInput, '1023'));
@@ -150,6 +215,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
 
   await press(role('b'), '只有一位候选时也能手动授权');
   const images = element(group + ' [name=mobile-images]');
+  assert.ok(await ev(`!${calls}.checked && !${calls}.disabled`));
   assert.ok(await ev(`!${images}.checked && !${images}.disabled`));
   await press(generate, '生成单角色配对码');
   await wait(`!!${qr}?.querySelector('path')`, '本地绘制带无障碍标记的二维码');
@@ -182,15 +248,19 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`!!${role('a')} && !${role('b')}.checked && ${generate}.disabled`, '重新配对默认空选');
   expectWrite('cancel', {});
   await press(role('a'), '选择首位角色');
+  await press(calls, '仅向已选角色授权语音');
   await ev(setValue(search, '乙'));
   await wait(`!${role('a')} && !!${role('b')}`, '只列出筛选匹配的选项');
   await press(role('b'), '筛选后添加第二位角色');
+  await wait(`!${calls}.checked`, '扩大范围需要重新选择通话授权');
   await ev(setValue(search, ''));
   await wait(`${role('a')}?.checked && ${role('b')}?.checked`, '筛选不丢失已选角色');
   await press(images, '只为本次所选角色开启图片');
+  await press(calls, '为所选两位单聊授权语音');
   await press(generate, '生成多角色配对码');
   await wait(`!!${qr}`, '显示多角色二维码');
-  expectWrite('pair', { roleIds: ['a', 'b'], includeHistory: false, allowMessages: true, allowImages: true });
+  expectWrite('pair', { roleIds: ['a', 'b'], includeHistory: false, allowMessages: true, allowImages: true, allowCalls: true });
+  assert.match(await screen(), /允许上述单聊.*音频直传 OpenAI.*静音期间也计费/);
   assert.match(await screen(), /授权短信中的用户图片/);
   await verifyScope(true);
 
@@ -207,6 +277,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   host.pending = { ...grant, requestId, code: '017632', expiresAt: Date.now() + 60_000 };
   const code = element(group + ' [aria-label="0 1 7 6 3 2"]');
   await wait(`${code}?.textContent === '017632'`, '显示带前导零的确认码');
+  assert.match(await screen(), /允许上述单聊.*音频直传 OpenAI.*静音期间也计费/);
   await verifyScope(true);
   assert.ok((await screen()).includes(hostName));
   assert.doesNotMatch(await screen(), /复制一次性链接|取消配对/);
@@ -234,15 +305,34 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   expectWrite('remove-role', { deviceId, roleId: 'a' });
   await verifyScope();
 
+  const deny = element(group + ' [aria-label=取消乙角色的通话授权]');
+  const permit = element(group + ' [aria-label=允许乙角色的语音通话]');
+  await press(deny, '只剩一位时也可关闭该单聊语音');
+  await press(button('取消通话授权', dialog), '确认仅关闭乙角色语音');
+  await wait(`!${element(dialog)} && !!${permit}`, '关闭通话保留短信权限');
+  expectWrite('voice-grant', { deviceId, roleId: 'b', allowCalls: false });
+  await press(permit, '重新允许乙角色语音');
+  await wait(`${element(dialog)}?.innerText.includes('已授权短信')`, '已有单聊增加通话也必须确认');
+  assert.match(await ev(`${element(dialog)}.innerText`), /乙角色[\s\S]*OpenAI.*计费/);
+  await press(button('取消', dialog), '取消授权');
+  await wait(`!${element(dialog)} && !!${permit}`, '未写入语音权限');
+  assert.deepEqual(writes, []);
+  await press(permit, '再次申请乙角色通话');
+  await press(button('允许通话', dialog), '确认允许当前单聊');
+  await wait(`!${element(dialog)} && !!${deny}`, '授权已生效');
+  expectWrite('voice-grant', { deviceId, roleId: 'b', allowCalls: true });
+
   const addRole = element(group + ' [name=mobile-add-role]');
   const addHistory = element(group + ' [name=mobile-add-history]');
+  const addCalls = element(group + ' [name=mobile-add-calls]');
   const add = button('添加角色', group);
   await wait(`!!${addRole} && ${add}.disabled && !${addHistory}.checked`, '新授权默认不选角色及历史');
   await ev(setValue(addRole, 'c'));
   await press(addHistory, '仅对当前候选勾选短信历史');
+  await press(addCalls, '仅对当前候选允许语音');
   await wait(`${addHistory}.checked`, '历史勾选生效');
   await ev(setValue(addRole, 'a'));
-  await wait(`!${addHistory}.checked`, '切换角色会重置历史范围');
+  await wait(`!${addHistory}.checked && !${addCalls}.checked`, '切换角色会重置历史范围与通话权限');
   await press(add, '打开新增授权确认');
   await wait(`!!${element(dialog)}`, '添加角色需桌面明确确认');
   assert.match(await ev(`${element(dialog)}.innerText`), /甲角色[\s\S]*仅同步本次授权后的新短信[\s\S]*可能产生费用/);
@@ -250,18 +340,93 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`!${element(dialog)}`, '取消后返回编辑');
   assert.deepEqual(writes, []);
   await press(addHistory, '允许同步甲角色可见历史');
+  await press(addCalls, '允许新增单聊的语音通话');
   await press(add, '重新核对新增授权');
   await wait(`${element(dialog)}?.innerText.includes('已有的可见短信')`, '确认内容写明已有短信');
+  assert.match(await ev(`${element(dialog)}.innerText`), /允许语音通话.*OpenAI.*计费/);
   await press(button('确认添加', dialog), '确认收发与历史范围');
   await wait(`!${element(dialog)} && !!${remove}`, '添加成功后可分别撤销');
-  expectWrite('add-role', { deviceId, roleId: 'a', includeHistory: true });
+  expectWrite('add-role', { deviceId, roleId: 'a', includeHistory: true, allowCalls: true });
   await verifyScope(true);
   assert.match(await screen(), /手机显示为「甲角色（书房）」/);
   assert.match(await screen(), /包括已有的可见短信/);
 
+  const callId = 'cc918bc2-43e6-427c-8822-3876d42cdc82';
+  const archivedCallId = '44dfae21-a48f-4fae-b886-f0e1b9c2add6';
+  host.live.current = { callId, status: 'connected', registered: Date.now(), usageSeconds: 7, limitSeconds: 60 };
+  host.live.remainingSeconds = 540;
+  notes.push({ callId: '3b9af690-e90d-402c-8ce9-a883c1d331e9', roleId: 'a', registered: Date.now(), segments: [] });
+  notes.push({ callId: archivedCallId, roleId: 'a', registered: Date.now() - 300000,
+    segments: [{ id: 'part1', speaker: 'user', text: '只保留这一段' },
+      { id: 'part2', speaker: 'role', text: '记住了。' + 'sample'.repeat(100) }] });
+  host.live.noteCount = notes.length;
+  await wait(`!!${button('结束通话', group)}`, '轮询检测手机通话，折叠时也能结束');
+  await press(live, '通话期间查看设置');
+  await wait(`${enabled}.disabled && ${key}.disabled && ${limit}.disabled && ${daily}.disabled`, '通话中禁改密钥和时长');
+  assert.equal(noteReads, 0);
+  await press(button('结束通话', group), '向上游请求挂断');
+  const review = button('核实并释放占位', group);
+  await wait(`!!${review} && ${enabled}.disabled && ${save}.disabled`, '挂断未确认时继续保留占位');
+  expectWrite('live-end', { callId });
+  assert.match(await screen(), /可能计费.*OpenAI.*仍按 60 秒/);
+  await layout('nightwave-live-review', review);
+  await press(review, '查看释放风险');
+  await wait(`document.activeElement === ${button('取消', dialog)}`, '默认取消');
+  assert.match(await ev(`${element(dialog)}.innerText`), /已向 OpenAI 核实[\s\S]*不会挂断.*继续计费.*60 秒.*24 小时/);
+  await press(button('取消', dialog), '未核实就保留占位');
+  await wait(`!${element(dialog)} && !!${review}`, '取消后仍不能修改语音设置');
+  assert.deepEqual(writes, []);
+  await press(review, '再次核对');
+  await press(button('已核实结束，释放占位', dialog), '确认已在供应商处核实');
+  await wait(`!${element(dialog)} && !${review} && !${enabled}.disabled`, '释放后恢复配置');
+  expectWrite('live-review', { callId, confirmed: true });
+  assert.match(await screen(), /滚动 24 小时剩余 540 \/ 600 秒/);
+  assert.equal(noteReads, 0);
+  await press(button('查看保留片段（2 通）', group), '主动读取已保留片段');
+  await wait(`${panel}.innerText.includes('片段已无法读取')`, '失效片段仍可处理');
+  await press(button('下一页', group), '查看较早的片段');
+  const forget = button('删除本次片段', group);
+  await wait(`!!${forget} && ${panel}.innerText.includes('只保留这一段')`, '按说话人展示片段');
+  assert.match(await screen(), /我\s*只保留这一段[\s\S]*甲角色\s*记住了/);
+  await layout('nightwave-live-notes', forget);
+  assert.equal(noteReads, 2);
+  await press(forget, '删除单次通话保留的片段');
+  await press(button('删除片段', dialog), '确认删除');
+  await wait(`!${element(dialog)} && ${panel}.innerText.includes('片段已无法读取') && !${panel}.innerText.includes('只保留这一段')`, '删除末页后回到有内容的上一页');
+  expectWrite('live-forget', { callId: archivedCallId });
+
+  await ev(setValue(limit, '100'));
+  host.live.version++;
+  host.live.limitSeconds = 120;
   await press(toggle, '关闭模拟局域网');
   await wait(`${toggle}.getAttribute('aria-checked') === 'false'`, '关闭连接保留绑定');
   expectWrite('config', { enabled: false, address, port });
+  await wait(`${limit}.value === '100' && ${save}.disabled && ${panel}.innerText.includes('本机设置已更新')`, '保留旧草稿但不能覆盖新版本');
+  await press(button('放弃草稿并载入最新设置', group), '主动载入新版本');
+  await wait(`${limit}.value === '120' && !${key}.value && !${limit}.disabled`, '已载入最新值，密钥仍不回填');
+  await ev(setValue(limit, '180'));
+  await press(save, '仅修改时长');
+  await wait(`${save}.disabled && ${live}.textContent.includes('单次 180 秒')`, '未更换已存密钥');
+  expectWrite('live', { version: 3, enabled: true, limitSeconds: 180, dailySeconds: 600 });
+  await layout('nightwave-live', limit);
+  const clearKey = element(group + ' [name=mobile-live-clear]');
+  await ev(setValue(key, rejectedKey));
+  await wait(`${clearKey}.disabled && !${save}.disabled`, '替换与清除互斥');
+  await press(save, '模拟密钥保存失败');
+  await wait(`${panel}.innerText.includes('未能确认语音设置已保存') && !${save}?.disabled`, '密钥提交失败时可重试');
+  assert.ok(!await ev(`${panel}.innerHTML.includes('${rejectedKey}')`), '即使错误信息包含密钥也不显示原文');
+  expectWrite('live', { version: 4, enabled: true, limitSeconds: 180, dailySeconds: 600, apiKey: rejectedKey });
+  await ev(setValue(key, ''));
+  await press(clearKey, '准备清除密钥');
+  await wait(`!${enabled}.checked && ${key}.disabled`, '删除密钥同时关闭语音');
+  await press(clearKey, '取消清除恢复之前的开关');
+  await wait(`${enabled}.checked && !${key}.disabled && ${save}.disabled`, '取消清除不影响已保存的设置');
+  await press(clearKey, '重新准备清除密钥');
+  await press(save, '清除前需确认');
+  await press(button('清除并保存', dialog), '清除独立密钥');
+  await wait(`!${element(dialog)} && !${clearKey} && !${enabled}.checked`, '恢复未配置状态');
+  expectWrite('live', { version: 4, enabled: false, limitSeconds: 180, dailySeconds: 600, clearKey: true });
+  await press(live, '关闭语音配置');
   await verifyScope(true);
   await layout('nightwave-disabled');
   const revoke = button('撤销设备', group);

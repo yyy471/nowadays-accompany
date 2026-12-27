@@ -176,18 +176,23 @@ export class ConversationScheduler implements ConversationSchedulerPort {
 
   private readonly waitingForOutfit = new Map<string, Promise<void>>();
 
+  private available(roleId: string) {
+    const guards = this.ctx.foregroundGuards;
+    return !this.state.closed && !this.state.running.has(roleId) && !guards.isRoleDeleting?.(roleId) &&
+      !guards.isRoomBusy(roleId) && (this.ctx.activity === null || this.ctx.activity.canStart(roleId));
+  }
+
+  // 挂断只复核已有候选，不启动新的模型步骤。忙碌中的角色留给原调度入口收尾。
+  reviewAfterCall(roleId: string) {
+    if (this.available(roleId)) this.ctx.autonomy?.flushShares(roleId);
+  }
+
   private scheduleInternal(
     roleId: string,
     options: { allowReflection?: boolean } = {},
   ): boolean {
     const guards = this.ctx.foregroundGuards;
-    if (this.state.closed || this.state.running.has(roleId) || guards.isRoleDeleting?.(roleId) || guards.isRoomBusy(roleId)) {
-      return false;
-    }
-    // 已停止或正在停止的角色不再启动任何新步骤（DL-148）。
-    if (this.ctx.activity !== null && !this.ctx.activity.canStart(roleId)) {
-      return false;
-    }
+    if (!this.available(roleId)) return false;
     this.registerFirstActivation(roleId);
     // 输入结束、真实来信及活动收尾共用这一入口。候选核验失败不阻塞用户消息。
     try { this.ctx.autonomy?.flushShares(roleId); }

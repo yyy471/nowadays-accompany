@@ -82,6 +82,10 @@ import { MobileRooms } from "../application/mobile/mobile-rooms.js";
 import { MobileDevices } from "../application/mobile/mobile-devices.js";
 import { MobileServer } from "../http/mobile-server.js";
 import { MobileStore } from "../storage/core/mobile-store.js";
+import { MobileLiveStore } from "../storage/core/mobile-live-store.js";
+import { MobileLiveSettings } from "../application/mobile/mobile-live-settings.js";
+import { MobileCalls } from "../application/mobile/mobile-calls.js";
+import { OpenAiLiveTransport } from "../model/mobile-live-transport.js";
 import { FixedSceneImagePlanner } from "../scene/fixed-planner.js";
 import { ConfiguredSceneImageGenerator } from "../scene/comfyui-generator.js";
 import { ModelSceneImagePlanner } from "../application/media/scene-plan-runner.js";
@@ -779,12 +783,22 @@ function assembleBackendApp(
     storyImageGenerator(modelDirectory, imageServices, mediaMaintenance, bindings, credentials, outboundNetwork), now, modelDirectory);
   const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, storyPainter,
     () => modelDirectory.list().models.filter(model => model.enabled), now);
+  const calls = config.hostToken ? new MobileCalls(
+    new MobileLiveSettings(new MobileLiveStore(appStore, cipher), credentials, () => now().getTime()), {
+      roles: roleAccess, transport: new OpenAiLiveTransport(outboundNetwork), timeZone: options.timeZone,
+      ready: roleId => !isRoleDeleting(roleId) && activity.gate.canStart(roleId),
+      afterCall: roleId => { if (!draining) conversation.reviewAfterCall(roleId); },
+    }) : undefined;
   const mobile = config.hostToken ? new MobileDevices(
     mobileAccess(appStore, roleAccess, new MobileStore(appStore, cipher), isRoleDeleting), new MobileServer(),
     undefined, undefined, new MobileChats(roleAccess, roleId => activity.gate.canStart(roleId) && conversation.assertMobileModel(roleId),
-      (roleId, windowId) => conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(rooms)),
+      (roleId, windowId) => conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(rooms)), calls,
   ) : undefined;
   if (mobile) conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
+  if (calls) {
+    conversation.setMobileCallContext(owner => calls.context(owner));
+    autonomy.setMobileCallCheck(roleId => calls.talking(roleId));
+  }
   const services: ApiServices = {
     ...(mobile && { mobile }),
     modelDirectory,

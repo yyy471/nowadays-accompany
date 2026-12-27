@@ -31,6 +31,31 @@ test("手机管理只存在于有宿主认证的桌面服务，默认关闭且�
     assert.equal((await post("config", { enabled: true, address: "0.0.0.0", port: 12345 })).status, 400);
     assert.equal((await post("pair", { roleIds: ["x"], includeHistory: false, extra: "private" })).status, 400);
     assert.equal((await post("pair", { roleIds: ["x"], includeHistory: false })).status, 409);
+    assert.equal((await fetch(url + "/live-notes")).status, 401);
+    assert.equal((await fetch(url + "/live", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true }) })).status, 401);
+    const key = "only-offline-" + randomUUID();
+    const voice = { version: 1, enabled: true, dailySeconds: 600, limitSeconds: 60 };
+    assert.equal((await post("live", voice)).status, 409);
+    assert.equal((await post("live", { ...voice, apiKey: key, clearKey: true })).status, 400);
+    const saved = await post("live", { ...voice, apiKey: key });
+    assert.equal(saved.status, 200);
+    const result = await saved.json() as { live: { credential: string; version: number; enabled: boolean } };
+    assert.equal(result.live.credential, "stored");
+    assert.equal(result.live.enabled, true);
+    assert.equal(result.live.version, 2);
+    assert.ok(!JSON.stringify(result).includes(key));
+    assert.ok(!JSON.stringify(app.appStore.db.prepare("SELECT * FROM resource_secrets").all()).includes(key));
+    assert.equal((await post("live", { ...voice, apiKey: "stale" })).status, 409);
+    const cleared = await post("live", { ...voice, version: 2, enabled: false, clearKey: true });
+    assert.equal(cleared.status, 200);
+    assert.equal((await cleared.json() as { live: { credential: string } }).live.credential, "missing");
+    const emptyNotes = { page: 1, pages: 1, notes: [] };
+    assert.deepEqual(await (await fetch(url + "/live-notes", { headers })).json(), emptyNotes);
+    assert.deepEqual(await (await fetch(url + "/live-notes?page=2", { headers })).json(), emptyNotes);
+    for (const page of ["0", "1.5", "-1", "1e2"]) {
+      assert.equal((await fetch(url + "/live-notes?page=" + page, { headers })).status, 400);
+    }
   }
 });
 

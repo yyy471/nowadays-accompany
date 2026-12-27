@@ -7,7 +7,22 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 26;
+export const APP_SCHEMA_VERSION = 27;
+// 独占槽覆盖建会前登记至最终结算。状态表不保存转写和音频，手动选中的片段另存密文。
+const APP_V27_SQL = `
+CREATE TABLE IF NOT EXISTS mobile_live_calls (
+  call_id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL, registered INTEGER NOT NULL,
+  slot INTEGER UNIQUE CHECK (slot = 1), state_json TEXT NOT NULL CHECK (json_valid(state_json)),
+  remote_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_live_owner ON mobile_live_calls(owner_key,registered);
+CREATE INDEX IF NOT EXISTS idx_mobile_live_usage ON mobile_live_calls(registered);
+CREATE TABLE IF NOT EXISTS mobile_live_notes (
+  call_id TEXT PRIMARY KEY NOT NULL REFERENCES mobile_live_calls(call_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  encrypted TEXT NOT NULL
+);
+`;
 const APP_V26_SQL = "ALTER TABLE story_project ADD COLUMN checkpoint_json TEXT;";
 // 仅创作工作区暂存试画与画风样图。开演后归入本部，草稿正文和接口不携带像素。
 const APP_V25_SQL = `
@@ -49,6 +64,7 @@ export const APP_TABLES = [
   "resources",
   "group_rooms",
   "pending_token_usage",
+  "mobile_live_calls", "mobile_live_notes",
   "story_library", "story_project", "story_resource_refs", "story_calls", "story_studio_images",
   "builtin_resource_seeds",
   "engineering_settings",
@@ -357,6 +373,8 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 `;
 
 const APP_COLUMNS: readonly RequiredColumns[] = [
+  { table: "mobile_live_calls", columns: ["call_id", "owner_key", "registered", "slot", "state_json", "remote_id"] },
+  { table: "mobile_live_notes", columns: ["call_id", "role_id", "encrypted"] },
   { table: "pending_token_usage", columns: ["source_call_id", "event_json"] },
   { table: "story_library", columns: ["story_id", "phase", "card_json", "recency"] },
   { table: "story_project", columns: ["singleton", "revision", "draft_json", "checkpoint_json"] },
@@ -414,6 +432,8 @@ CREATE TABLE IF NOT EXISTS model_test_capabilities (
 `;
 
 const APP_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_mobile_live_owner", table: "mobile_live_calls", columns: ["owner_key", "registered"], unique: false, partial: false },
+  { name: "idx_mobile_live_usage", table: "mobile_live_calls", columns: ["registered"], unique: false, partial: false },
   {
     name: "idx_app_roles_builtin_key",
     table: "roles",
@@ -470,7 +490,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL + APP_V27_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -495,6 +515,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       23: (db) => db.exec(APP_V24_SQL),
       24: (db) => db.exec(APP_V25_SQL),
       25: db => addColumnIfMissing(db, "story_project", "checkpoint_json", "TEXT"),
+      26: db => db.exec(APP_V27_SQL),
       22: db => {
         db.exec(APP_V23_SQL);
         addColumnIfMissing(db, "group_rooms", "metadataRevision", "INTEGER NOT NULL DEFAULT 0");

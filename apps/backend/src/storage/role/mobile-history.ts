@@ -219,6 +219,11 @@ function executionScope(db: Database.Database, executionId: string) {
   return { identity, grant, row };
 }
 
+export function mobileExecutionOwner(db: Database.Database, executionId: string) {
+  const scope = executionScope(db, executionId);
+  return scope && { ...scope.identity, chatId: scope.grant.chatId };
+}
+
 // 只在当前授权投影中寻找指定版本，不信任客户端摘录，也不把被引图片再次发送给模型。
 export function mobileQuotedText(db: Database.Database, executionId: string) {
   const scope = executionScope(db, executionId);

@@ -2,6 +2,7 @@ import { providerHeaders, providerPath } from "../domain/model-providers.js";
 import { catalogCapabilities, type ModelCapabilities } from "../domain/model-capabilities.js";
 import { boundedBody, catalogBody, retryDelay, safeUpstreamErrorCode } from "./response-body.js";
 import {
+  AppError,
   ModelListIncompatibleError,
   ModelRedirectBlockedError,
   ModelRequestFailedError,
@@ -52,6 +53,8 @@ export { serializeModelRequest, continuationItems };
 export { DEFAULT_MAX_RAW_RESPONSE_BYTES, RawResponseCollector, normalizeUsage };
 
 const DEFAULT_LIST_TIMEOUT_MS = 20_000;
+
+type RequestHooks = Pick<ModelRequest, "onOutboundRoute" | "beforeDispatch">;
 
 /** 流式请求从建立连接到收到响应头的等待上限。 */
 export const DEFAULT_STREAM_HEADER_TIMEOUT_MS = 90_000;
@@ -181,13 +184,15 @@ export class HttpModelAdapter implements ModelPort {
     return ids;
   }
 
-  stream(request: ModelRequest): AsyncIterable<ModelEvent> {
+  stream({ beforeDispatch, onOutboundRoute, ...request }: ModelRequest): AsyncIterable<ModelEvent> {
+    // 路由与授权回调只留给传输层，不进入任何厂商的序列化输入。
+    const hooks = { ...(beforeDispatch && { beforeDispatch }), ...(onOutboundRoute && { onOutboundRoute }) };
     if (this.config.declaredLevels) request = { ...request, declaredLevels: this.config.declaredLevels };
     if (this.config.protocol === "openai-chat") {
-      return streamOpenAiChat(request, this.streamContext(request.onOutboundRoute));
+      return streamOpenAiChat(request, this.streamContext(hooks));
     }
     if (this.config.protocol === "openai-responses") {
-      return streamOpenAiResponses(request, this.streamContext(request.onOutboundRoute));
+      return streamOpenAiResponses(request, this.streamContext(hooks));
     }
     if (this.config.protocol === "google-gemini") {
       return streamGoogleGemini({
@@ -196,30 +201,30 @@ export class HttpModelAdapter implements ModelPort {
         credential: this.credential,
         cacheRef: this.googleTokenCache,
         request,
-        transport: this.googleTransport(request.onOutboundRoute),
+        transport: this.googleTransport(hooks),
         serializedBody: serializeModelRequest("google-gemini", this.config.baseUrl, request, this.config.provider, this.config.vertexSafety),
         headerTimeoutMs: this.streamHeaderTimeoutMs,
         maxRawResponseBytes: this.maxRawResponseBytes,
         allowCustomTokenUri: this.allowCustomGoogleTokenUri,
       });
     }
-    return streamAnthropic(request, this.streamContext(request.onOutboundRoute));
+    return streamAnthropic(request, this.streamContext(hooks));
   }
 
-  private streamContext(onOutboundRoute?: ModelRequest["onOutboundRoute"]): StreamTransportContext {
+  private streamContext(hooks: RequestHooks): StreamTransportContext {
     return {
       config: this.config,
       streamHeaderTimeoutMs: this.streamHeaderTimeoutMs,
       streamIdleTimeoutMs: this.streamIdleTimeoutMs,
       maxRawResponseBytes: this.maxRawResponseBytes,
       baseHeaders: (accept) => this.baseHeaders(accept),
-      request: (url, init, options) => this.request(url, init, options, onOutboundRoute),
+      request: (url, init, options) => this.request(url, init, options, hooks),
     };
   }
 
-  private googleTransport(onOutboundRoute?: ModelRequest["onOutboundRoute"]): GoogleGeminiTransport {
+  private googleTransport(hooks?: RequestHooks): GoogleGeminiTransport {
     return {
-      request: (url, init, options) => this.request(url, init, options, onOutboundRoute),
+      request: (url, init, options) => this.request(url, init, options, hooks),
       readSse: (response, options) =>
         readSse(response, undefined, {
           idleTimeoutMs: this.streamIdleTimeoutMs,
@@ -242,7 +247,7 @@ export class HttpModelAdapter implements ModelPort {
     url: string,
     init: RequestInit,
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
-    onOutboundRoute?: ModelRequest["onOutboundRoute"],
+    hooks?: RequestHooks,
   ): Promise<Response> {
     // 这里是“响应头/首字节”超时：一旦 fetch 解析出响应头就立即清除计时器，
     // 否则长时间持续输出的流会被总时长上限误杀。
@@ -277,7 +282,7 @@ export class HttpModelAdapter implements ModelPort {
       //（undici 缺省 10 秒会把握手慢但可用的链路直接判死）。
       const route = await this.outbound.routeFor(url);
       routeDetail = outboundRouteDetail(route);
-      onOutboundRoute?.({ route: route.kind, routeSource: route.kind === "proxy" ? route.source : route.reason });
+      hooks?.onOutboundRoute?.({ route: route.kind, routeSource: route.kind === "proxy" ? route.source : route.reason });
       response = await outboundFetch(
         url,
         {
@@ -287,8 +292,11 @@ export class HttpModelAdapter implements ModelPort {
           ...(signal === undefined ? {} : { signal }),
         },
         this.outbound,
+        hooks?.beforeDispatch,
       );
     } catch (error) {
+      // 保留宿主撤权、停止等本地错误，避免误报为可重试的网络故障。
+      if (hooks?.beforeDispatch && error instanceof AppError) throw error;
       if (headerTimedOut || (options.signal?.aborted && options.signal.reason?.name === "TimeoutError")) {
         throw new ModelRequestTimeoutError(timeoutMs ?? 0, "headers");
       }

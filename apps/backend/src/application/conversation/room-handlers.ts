@@ -69,7 +69,7 @@ export function createRoomHandlers(deps: {
   }
   return {
     now,
-    async mobileActor({ roleId, stageId, history, members, signal }) {
+    async mobileActor({ roleId, stageId, history, members, signal }, beforeDispatch) {
       const { displayName, definition, builtinKey, isBuiltin } = roleService.getRole(roleId);
       // 管理员卡不走普通人物身份裁剪，不能把管理指令当作公开人物设定。
       const card = isAdminSeat(builtinKey) ? undefined : new CardRuntimeFactory().create({
@@ -84,7 +84,7 @@ export function createRoomHandlers(deps: {
       ].filter(Boolean).join("\n");
       signal.throwIfAborted();
       // roomModel 只接受完整文字，工具调用、截断和取消仍按原模型计量。
-      const text = phoneSpeech(await roomModel(roleId, system, JSON.stringify({ members, history }), "review", signal));
+      const text = phoneSpeech(await roomModel(roleId, system, JSON.stringify({ members, history }), "review", signal, beforeDispatch));
       if (!text || text.length > 4000 || text.includes("\0"))
         throw new AppError(502, "ROOM_MODEL_INCOMPLETE", "没有生成可发送的群消息");
       return text;

@@ -2,7 +2,8 @@ import { z } from "zod";
 import { readJsonBody } from "./body.js";
 import type { ApiServices } from "./api-services.js";
 import type { Router } from "./router.js";
-import { parseBody } from "./validation.js";
+import { parseBody, queryInt } from "./validation.js";
+import { liveConfig } from "../application/mobile/mobile-live-settings.js";
 
 const config = z.strictObject({ enabled: z.boolean(), address: z.string().max(64), port: z.number().int().min(1024).max(65535) });
 const room = z.strictObject({ roomId: z.string().min(1).max(128), canSend: z.boolean(),
@@ -10,6 +11,7 @@ const room = z.strictObject({ roomId: z.string().min(1).max(128), canSend: z.boo
 const scope = z.strictObject({
   roleIds: z.array(z.string().min(1).max(128)).max(20), includeHistory: z.boolean(), allowMessages: z.boolean().default(false),
   rooms: z.array(room).max(20).default([]), allowImages: z.boolean().default(false),
+  allowCalls: z.boolean().default(false),
 });
 const decision = z.strictObject({ requestId: z.string().uuid(), approved: z.boolean() });
 const device = z.strictObject({ deviceId: z.string().uuid() });
@@ -45,7 +47,27 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
   post("cancel", z.strictObject({}), () => mobile.cancel());
   post("decide", decision, data => mobile.decide(data.requestId, data.approved));
   post("revoke", device, data => mobile.revoke(data.deviceId));
-  post("add-role", device.extend({ roleId: z.string().min(1).max(128), includeHistory: z.boolean(), allowImages: z.boolean().default(false) }),
+  post("add-role", device.extend({ roleId: z.string().min(1).max(128), includeHistory: z.boolean(),
+    allowImages: z.boolean().default(false), allowCalls: z.boolean().default(false) }),
     data => mobile.addRole(data.deviceId, data.roleId, data.includeHistory, data));
   post("remove-role", device.extend({ roleId: z.string().min(1).max(128) }), data => mobile.removeRole(data.deviceId, data.roleId));
+  const calls = mobile.calls;
+  if (calls) {
+    const call = z.strictObject({ callId: z.string().uuid() });
+    post("voice-grant", device.extend({ roleId: z.string().min(1).max(128), allowCalls: z.boolean() }),
+      data => mobile.voiceGrant(data.deviceId, data.roleId, data.allowCalls));
+    post("live", liveConfig, data => {
+      calls.settings.configure(data);
+      if (!data.enabled) calls.changed();
+      return mobile.status();
+    });
+    post("live-end", call, data => { calls.end(data.callId); return mobile.status(); });
+    post("live-review", call.extend({ confirmed: z.literal(true) }),
+      data => { calls.settings.review(data.callId); return mobile.status(); });
+    router.add("GET", "/v1/mobile/live-notes", ({ url }) => {
+      const page = queryInt(url, "page", { min: 1, max: Number.MAX_SAFE_INTEGER, defaultValue: 1 });
+      return { status: 200, body: calls.notes(page) };
+    });
+    post("live-forget", call, data => { calls.forget(data.callId); return mobile.status(); });
+  }
 }

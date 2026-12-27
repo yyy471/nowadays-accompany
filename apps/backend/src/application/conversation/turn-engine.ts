@@ -153,6 +153,7 @@ export interface TurnModelLifecycle {
   sampling?: ModelSamplingParams;
   modelCalls: TurnModelCalls;
   resolveModel: () => AgentModelHandle;
+  beforeModelDispatch?: () => void;
   prepareModelMessages?: (
     messages: readonly ModelMessage[],
     options?: { visionSupported: boolean },

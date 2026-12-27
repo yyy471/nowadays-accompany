@@ -69,7 +69,7 @@ interface RoomDeps {
   idle(id: string): void;
   enrich(input: RoomActorInput): Promise<void>;
   actor(input: RoomActorInput): Promise<RoomActorResult>;
-  mobileActor(input: MobileRoomActorInput): Promise<string>;
+  mobileActor(input: MobileRoomActorInput, beforeDispatch: () => void): Promise<string>;
   recovered(turn: RoomTurn, roomId: string): RoomActorResult | null;
   taskReady(anchor: RoomTaskAnchor): "ready" | "waiting" | "closed";
   taskInvalidated(anchor: RoomTaskAnchor): void;
@@ -1203,11 +1203,14 @@ export class GroupRooms {
       return !!latest?.mobile && latest.status === "generating" && anchor(latest) === anchor(turn) &&
         sameMobileRoom(scope, latest.mobile) && this.sameAudience(room.read(), latest);
     };
+    const checkCurrent = () => {
+      if (!current()) throw conflict("手机群聊授权已变化");
+    };
     const job = Promise.resolve().then(async () => {
       let result: RoomActorResult | undefined;
       try {
-        if (!current()) return;
-        const text = await this.deps.mobileActor(mobileActorInput(seat, cast, recent, controller.signal));
+        checkCurrent();
+        const text = await this.deps.mobileActor(mobileActorInput(seat, cast, recent, controller.signal), checkCurrent);
         result = { text, directives: [] };
       } catch {
         // 收到异常模型帧时不提交半条文字，也不在此重派已计量调用。

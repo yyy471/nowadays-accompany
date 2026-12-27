@@ -560,6 +560,7 @@ export class AgentGraphRunner implements TurnEngine {
         for await (const event of current.model.stream({
           ...request,
           messages: attemptMessages,
+          ...(this.deps.beforeModelDispatch && { beforeDispatch: this.deps.beforeModelDispatch }),
           onAccepted: () => {
             headersMs ??= elapsed();
             reportModelStatus("connected", { headersMs });

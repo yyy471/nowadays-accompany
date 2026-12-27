@@ -16,8 +16,11 @@ export async function outboundFetch(
   init: RequestInit = {},
   // 普通服务用应用的网络解析器。隔离网页读取经受检代理解析，只需提供其调度器。
   network: { resolve(target: string): Promise<Pick<OutboundRequestRoute, "dispatcher">> } = fallbackOutboundNetwork(),
+  beforeDispatch?: () => void,
 ): Promise<Response> {
   const { dispatcher } = await network.resolve(url);
+  // 计费请求在异步路由解析后、实际发送前最后核对授权。
+  beforeDispatch?.();
   // undici 的 Dispatcher 与 Node 内置 fetch 的 dispatcher 类型来自不同副本，
   // 运行时接口一致，这里只做一次类型对齐。
   return fetch(url, {

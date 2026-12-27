@@ -6,6 +6,7 @@ import { directAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
 import { CharacterThreadService } from "../memory/character-thread-service.js";
 import { CoplayBatches } from "../extensions/coplay-batches.js";
+import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
 import {
@@ -69,6 +70,7 @@ export class AutonomyService {
     | ((topic: "wake" | "activity", roleId: string) => void)
     | undefined;
   private isTyping: (roleId:string) => boolean = () => false;
+  private talking: (roleId: string) => boolean = () => false;
   private wakeListener: ((roleId: string) => void) | null = null;
   private readonly shareListeners = new Set<(notice: CommittedShare) => void>();
   private proactiveMessageListener:
@@ -92,6 +94,8 @@ export class AutonomyService {
   setWakeListener(listener: ((roleId: string) => void) | null): void {
     this.wakeListener = listener;
   }
+
+  setMobileCallCheck(check: (roleId: string) => boolean) { this.talking = check; }
 
   setProactiveMessageListener(
     listener: ((notice: ProactiveMessageNotice) => void) | null,
@@ -156,6 +160,7 @@ export class AutonomyService {
       taskId?: string | null;
       kind?: "scheduled" | "budget_resume";
     },
+    source?: "desktop-user",
   ): AutonomyWakeRecord {
     const wakeAt = Date.parse(input.wakeAt);
     if (Number.isNaN(wakeAt)) {
@@ -174,6 +179,7 @@ export class AutonomyService {
     }
     const wake = this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).createWake({
+        ...(source === "desktop-user" && { wakeId: "user-reminder:" + randomUUID() }),
         kind: input.kind ?? "scheduled",
         scheduledAt: input.wakeAt,
         intent: input.intent,
@@ -446,6 +452,9 @@ export class AutonomyService {
           decision = {status:"superseded",reason:"THREAD_RESOLVED"};
         else if (!decision && channel === "phone" && !phoneSpeech(c.content))
           decision = {status:"cancelled",reason:"PROACTIVE_EMPTY_SPEECH"};
+        // 只延后普通主动闲聊，显式的桌面提醒保持原投递规则。挂断后重新复核候选。
+        else if (!decision && this.talking(roleId) && !activity?.wakeId.startsWith("user-reminder:"))
+          decision = {status:"scheduled",reason:"MOBILE_CALL_ACTIVE"};
         if (decision) {
           if (decision.status!=="scheduled") candidates.resolve(candidateId,decision.status,decision.reason,now);
           return {receipt:{candidateId,windowId,messageId:null,...decision} satisfies ShareReceipt};

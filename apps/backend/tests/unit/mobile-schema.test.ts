@@ -9,6 +9,37 @@ import { BUSINESS_SCHEMA_V75_SQL, openBusinessDatabase } from "../../src/storage
 import { nextMobileOrdinal } from "../../src/storage/role/mobile-history.js";
 import { MOBILE_MESSAGE_SCHEMA } from "../../src/storage/core/schema-mobile.js";
 import { MOBILE_SYNC_SCHEMA } from "../../src/storage/core/schema-mobile-sync.js";
+import { APP_SCHEMA_VERSION, openAppDatabase } from "../../src/storage/core/schema-app.js";
+
+test("V26 主机库增加独占通话占位，重复打开保留已有绑定，缺陷升级回滚", t => {
+  const root = mkdtempDisposableSync(join(tmpdir(), "nowadays-live-schema-"));
+  t.after(() => root.remove());
+  const file = join(root.path, "app.db");
+  const initial = openAppDatabase(file).db;
+  try {
+    initial.exec("DROP TABLE mobile_live_notes; DROP TABLE mobile_live_calls; PRAGMA user_version=26;");
+    initial.prepare("INSERT INTO app_meta(key,value) VALUES (?,?)").run("mobile-link:v1", "test-binding");
+    initial.exec("CREATE TABLE mobile_live_notes (call_id TEXT PRIMARY KEY)");
+  } finally { initial.close(); }
+  assert.throws(() => openAppDatabase(file), /SCHEMA_/);
+  const restored = new Database(file);
+  try {
+    assert.equal(restored.pragma("user_version", { simple: true }), 26);
+    assert.equal(restored.prepare("SELECT 1 FROM sqlite_master WHERE name='mobile_live_calls'").get(), undefined);
+    restored.exec("DROP TABLE mobile_live_notes");
+  } finally { restored.close(); }
+  for (let i = 0; i < 2; i++) {
+    const db = openAppDatabase(file).db;
+    try {
+      assert.equal(db.pragma("user_version", { simple: true }), APP_SCHEMA_VERSION);
+      assert.equal(db.prepare("SELECT value FROM app_meta WHERE key='mobile-link:v1'").pluck().get(), "test-binding");
+      const insert = db.prepare("INSERT INTO mobile_live_calls(call_id,owner_key,registered,slot,state_json) VALUES(?,'a',1,1,'{}')");
+      if (!i) insert.run("first");
+      assert.throws(() => insert.run("second"), /UNIQUE/);
+      assert.deepEqual(db.pragma("foreign_key_check"), []);
+    } finally { db.close(); }
+  }
+});
 
 test("V75 主库升级为手机投影建水位，保留历史原文但不猜测旧执行授权", t => {
   const root = mkdtempDisposableSync(join(tmpdir(), "nowadays-mobile-schema-"));
