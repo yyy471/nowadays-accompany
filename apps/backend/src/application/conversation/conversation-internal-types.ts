@@ -50,6 +50,8 @@ export interface RunningExecution {
   executionId: string;
   controller: AbortController;
   outputEpoch?: number;
+  /** 仅手机短信执行携带。派发和提交前重新核对原提交的设备及窗口授权。 */
+  readonly mobileAuthorized?: () => boolean;
   superseded: boolean;
   autonomous: boolean;
   promise: Promise<void>;
@@ -227,6 +229,7 @@ export interface ConversationContext {
   readonly windowCycle: WindowCyclePolicy | undefined;
   readonly windowSummaryCompactor: WindowSummaryCompactor | undefined;
   autoScenes: SceneImageService | null;
+  mobileAuthorization: ((roleId: string, windowId: string, internalSubmissionId: string) => boolean) | null;
   /** DL-232：本轮用户消息附件的图片读取；未接入时只按文字事实处理。 */
   attachments: MessageAttachmentService | null;
   readonly prompt: ConversationPromptBuilder;

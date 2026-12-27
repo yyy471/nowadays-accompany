@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../domain/conversation.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
@@ -207,6 +208,7 @@ function listCommittedPublicMessages(
        WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
          AND sequence BETWEEN ? AND ?
          AND (sender <> 'user' OR processed_by_execution_id IS NOT NULL OR sequence < ?)
+         AND ${DESKTOP_MODEL_MESSAGE_SQL}
        ORDER BY sequence ASC`,
     )
     .all(windowId, fromSequence, through, firstPending?.sequence ?? Number.MAX_SAFE_INTEGER) as CommittedMessageRow[];
@@ -450,6 +452,7 @@ export function tryCommitWindowSummary(
         `SELECT MAX(sequence) AS max_seq
          FROM messages m
          WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
+           AND ${DESKTOP_MODEL_MESSAGE_SQL}
            AND sequence >= ? AND sequence < ?`,
       )
       .get(
@@ -469,7 +472,7 @@ export function tryCommitWindowSummary(
       .prepare(
         `SELECT sender FROM messages m
          WHERE window_id = ? AND sequence = ? AND status != 'generating'
-           AND ${LIVE_MESSAGE_SQL}`,
+           AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}`,
       )
       .get(input.windowId, input.proposedLeftSequence) as
       | { sender: "user" | "assistant" }

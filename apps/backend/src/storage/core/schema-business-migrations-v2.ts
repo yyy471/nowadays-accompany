@@ -1,4 +1,5 @@
 import { engineeringPendingSql } from "./schema-engineering-pending.js";
+import { MOBILE_MESSAGE_SCHEMA } from "./schema-mobile.js";
 import type Database from "better-sqlite3";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
 import {
@@ -1600,6 +1601,10 @@ CREATE TABLE IF NOT EXISTS peer_outreach (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_peer_outreach_once ON peer_outreach(role_id,peer_id,reason,basis);
 `;
 
+export const BUSINESS_SCHEMA_V75_SQL = BUSINESS_SCHEMA_V74_SQL +
+  `ALTER TABLE peer_memories ADD COLUMN preparation_quote ${partColumn};
+   ALTER TABLE peer_memories ADD COLUMN understanding ${understandingColumn};` + BUSINESS_V75_SQL;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1607,8 +1612,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V74_SQL + `ALTER TABLE peer_memories ADD COLUMN preparation_quote ${partColumn};
-      ALTER TABLE peer_memories ADD COLUMN understanding ${understandingColumn};` + BUSINESS_V75_SQL,
+    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1744,6 +1748,7 @@ export function openBusinessDatabase(
         addColumnIfMissing(db,"peer_memories","understanding",understandingColumn);
         db.exec(BUSINESS_V75_SQL);
       },
+      75: db => db.exec(MOBILE_MESSAGE_SCHEMA),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

@@ -19,7 +19,7 @@ export interface MobileAccess {
   load(): MobileLinkState;
   save(state: MobileLinkState): void;
   roles(): { roleId: string; name: string }[];
-  select(roleId: string): MobileSelection & { nextSequence: number };
+  select(roleId: string): MobileSelection & { nextSequence: number; nextOrdinal: number };
 }
 export interface MobileLinkState {
   config: MobileConfig;

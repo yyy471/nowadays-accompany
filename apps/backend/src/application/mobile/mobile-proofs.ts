@@ -7,6 +7,7 @@ import { hashMobile, sameSecret, signInValid } from "../../infra/mobile-tls.js";
 export interface Scope {
   selections: MobileSelection[];
   includeHistory: boolean;
+  allowMessages: boolean;
 }
 interface Ticket extends Scope {
   expiresAt: number;
@@ -75,7 +76,7 @@ export class MobileProofs {
     const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
     this.pairing = {
       requestId, code, publicKey, pollHash: hashMobile(pollToken), expiresAt, status: "pending",
-      selections: ticket.selections, includeHistory: ticket.includeHistory,
+      selections: ticket.selections, includeHistory: ticket.includeHistory, allowMessages: ticket.allowMessages,
     };
     return { requestId, pollToken, expiresAt, code, hostName: mobileHostName(hostId) };
   }

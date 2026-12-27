@@ -18,9 +18,9 @@ const status = {
   enabled: true, running: true, hostName: '家中电脑 · aAbBcC', address: addresses[0].address, port: 18443, addresses,
   roles: [{ name: '小满', roleId: 'a' }, { name: '小雪', roleId: 'b' }],
 };
-const grant = { roleIds: ['a'], includeHistory: false };
+const grant = { roleIds: ['a'], includeHistory: false, allowMessages: true };
 const invitation = { ...grant, hostName: status.hostName, uri: 'nowadays://pair/one-time-secret', expiresAt: now + 20_000 };
-const pending = { roleIds: ['b'], includeHistory: true, requestId: 'request-id', expiresAt: now + 50_000, code: '017632' };
+const pending = { roleIds: ['b'], includeHistory: true, allowMessages: true, requestId: 'request-id', expiresAt: now + 50_000, code: '017632' };
 const device = { ...grant, deviceId: 'private-device-id', pairedAt: new Date(now).toISOString() };
 const actions = { blocked: false, submit: () => assert.fail('展示页面不得提交写入') };
 const host = (patch: object) => renderToStaticMarkup(createElement(HostSettings, { ...actions, status: { ...status, ...patch } }));
@@ -48,7 +48,9 @@ test('仅允许单选一位角色，首次配对没有预选历史或角色', ()
   assert.match(html, /小满/);
   assert.match(html, /小雪/);
   assert.match(html, /请选择一位角色/);
-  assert.match(html, /短信收发和历史同步将在后续版本开放/);
+  assert.match(html, /可能产生费用。手机不能调用桌面工具/);
+  assert.match(access({ device: { ...device, allowMessages: false } }), /仅查看角色/);
+  assert.match(access({ device }), /可收发短信/);
   assert.match(html, /仅允许同步配对后的新短信/);
   assert.doesNotMatch(html, /checked=""|multiple=/);
   assert.match(html, /<button[^>]*disabled[^>]*>生成配对二维码/);

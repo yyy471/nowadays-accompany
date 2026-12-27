@@ -13,6 +13,7 @@ import {
   WindowSourceReservedError,
 } from "../../domain/errors.js";
 import type { RoleActivityGate } from "../../domain/role-activity.js";
+import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
 import { resolveCredential } from "../../model/credentials.js";
 import { HttpModelAdapter } from "../../model/protocols.js";
 import type { AppStore } from "../../storage/core/app-store.js";
@@ -608,6 +609,7 @@ export class ConversationService {
       windowCycle: options.windowCycle,
       windowSummaryCompactor: options.windowSummaryCompactor,
       autoScenes: null,
+      mobileAuthorization: null,
       attachments: null,
       stageVerifier,
       // 执行与调度相互调用。构造时只登记回调，开始工作后再访问同一组实例。
@@ -655,6 +657,26 @@ export class ConversationService {
     this.scheduler.resumeRoomTask = resume;
   }
 
+  setMobileAuthorization(check: NonNullable<ConversationContext["mobileAuthorization"]>): void {
+    this.context.mobileAuthorization = check;
+  }
+
+  /** 手机不能借用桌面暂停任务保留的模型。此检查只在首次写入前执行。 */
+  assertMobileModel(roleId: string) {
+    if (!this.context.bindings.hasChatBinding(roleId)) {
+      throw new AppError(409, "MOBILE_MODEL_UNAVAILABLE", "请先在电脑上为角色启用对话模型");
+    }
+    return true;
+  }
+
+  /** 手机提交已在角色库落盘。只唤醒调度，不中断在途执行，也不解除桌面失败阻塞。 */
+  notifyMobileMessage(roleId: string, windowId: string): void {
+    if (this.state.closed || this.state.running.has(roleId)) return;
+    if (this.context.withConversationStore(roleId, store => store.pendingBatch(windowId, true))) {
+      this.scheduler.schedule(roleId);
+    }
+  }
+
   setSceneImageService(service: import("../media/scene-image-service.js").SceneImageService): void {
     this.context.autoScenes = service;
   }
@@ -671,6 +693,9 @@ export class ConversationService {
     windowId: string,
     input: SubmitMessageInput,
   ): SubmitConversationResult {
+    if (input.submissionId.startsWith(MOBILE_SUBMISSION_PREFIX)) {
+      throw new AppError(400, "SUBMISSION_ID_RESERVED", "消息提交编号使用了保留前缀");
+    }
     // DL-208：带提问消息编号时，答复写入与本次等待结算在同一事务内完成；
     // 校验失败整体回滚，普通发送路径（无 replyToMessageId）保持原行为。
     const replyToMessageId = input.replyToMessageId;
@@ -2215,13 +2240,13 @@ export class ConversationService {
     windowId: string,
     messageId: string,
   ): void {
-    const round = this.roleAccess.withStore(roleId, (storage) =>
-      new LatestMessageOperations(
-        storage.business.db,
-        roleId,
-      ).resolveLatestRound(messageId, windowId),
-    );
-    if (round.state !== "writable") {
+    const round = this.roleAccess.withStore(roleId, storage => {
+      const operations = new LatestMessageOperations(storage.business.db, roleId);
+      const latest = operations.resolveLatestRound(messageId, windowId);
+      if (latest.latestExecutionId && operations.regenerationBlock(latest.latestExecutionId)) return null;
+      return latest;
+    });
+    if (round?.state !== "writable") {
       return;
     }
     // 重新生成会以新回复替换本轮最后一条助手回复，撤回其过场图。
@@ -2358,7 +2383,7 @@ export class ConversationService {
   /** 是否还有属于该角色的执行或后台工具在跑；停止确认据此判断是否要等边界。 */
   hasPendingUserMessage(roleId: string): boolean {
     return this.context.withConversationStore(roleId, store => store.listPendingWindows()
-      .some(window => !this.state.blockedWindows.has(windowKey(roleId, window.windowId))));
+      .some(window => window.mobileCount > 0 || !this.state.blockedWindows.has(windowKey(roleId, window.windowId))));
   }
 
   isRunning(roleId: string): boolean {

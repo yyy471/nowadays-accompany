@@ -1,4 +1,5 @@
 import { ExperienceResolver } from "../memory/experience-resolver.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import { directAudience } from "../../domain/experience-visibility.js";
 import type Database from "better-sqlite3";
 import { z } from "zod";
@@ -60,7 +61,7 @@ const historyRowsSql = `
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id
-     WHERE w.role_id = @roleId AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+     WHERE w.role_id = @roleId AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
        AND (m.content <> '' OR EXISTS (
          SELECT 1 FROM message_attachments ma
          WHERE ma.message_id = m.message_id AND ma.status = 'committed'
@@ -138,6 +139,7 @@ const directHistorySql = `
          m.channel, m.created_at AS occurredAt, substr(m.content, 1, ${DIRECT_HISTORY_CONTENT_LIMIT}) AS content, m.status
     FROM messages m JOIN windows w USING (window_id)
    WHERE w.role_id = @roleId AND w.source = 'nowadays' AND m.source_platform = 'nowadays'
+     AND ${DESKTOP_MODEL_MESSAGE_SQL}
      AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND m.is_opening = 0 AND length(trim(m.content)) > 0
      AND (m.sender = 'assistant' OR EXISTS (SELECT 1 FROM evidence_records er
        WHERE er.role_id = @roleId AND er.source_kind = 'message' AND er.source_id = m.message_id))
@@ -459,6 +461,7 @@ export function lookupRecallHistory(
         FROM messages m JOIN windows w USING (window_id)
         LEFT JOIN evidence_records e ON e.role_id = w.role_id AND e.source_kind = 'message' AND e.source_id = m.message_id
        WHERE w.role_id = @roleId AND w.source = 'nowadays' AND m.source_platform = 'nowadays'
+         AND ${DESKTOP_MODEL_MESSAGE_SQL}
          AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND m.is_opening = 0 AND length(trim(m.content)) > 0
          AND (m.sender = 'user' OR ${SPOKEN_REPLY_SQL})
          AND (@windowOnly = 0 OR m.window_id = @windowId)

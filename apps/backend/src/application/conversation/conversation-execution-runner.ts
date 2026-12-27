@@ -5,6 +5,8 @@ import { isReflectionWakeId, logReflectionFailure } from "./autonomy-reflection.
 import { isContactWake, peerPrompt } from "./peer-contact.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
+import { isMobileExecution } from "../../storage/role/mobile-history.js";
+import { prepareMobileReply } from "./mobile-reply.js";
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
 import { turnCheckpoints, turnHost } from "./turn-host.js";
@@ -130,7 +132,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     const lifecycle = new TaskLifecycle(storage, roleId);
     const engineering = new EngineeringJobs(storage.business.db);
     const windowId = execution.windowId ?? running.windowId;
-    const autonomy = input.autonomy ?? null;
+    // 手机与桌面都使用 phone。恢复时重新以持久化的触发消息和领取关系判定权限。
+    const mobile = isMobileExecution(storage.business.db, execution.executionId) || running.mobileAuthorized !== undefined;
+    const autonomy = mobile ? null : input.autonomy ?? null;
     // DL-203：执行开始时固化的对话模式与故事续写意图；恢复执行同样据此重建。
     const storyContext = store.getExecutionStoryContext(execution.executionId);
     const replyChannel = input.replyChannel ?? store.getExecutionChannel(execution.executionId);
@@ -142,7 +146,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     // 续行计量按原任务来源（DL-110）：唤醒接回的用户任务仍是用户任务，
     // 不消耗自主点数；只有自主任务继续受自主额度控制。
     const taskOrigin =
-      input.taskId === null || input.taskId === undefined
+      mobile || input.taskId === null || input.taskId === undefined
         ? null
         : storage.business.getTask(roleId, input.taskId).origin;
     const purpose: "user_chat" | "autonomous" =
@@ -211,7 +215,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     let continuationQueued = false;
     /** 本段已决定收尾的原因；收尾轮据此追加「禁止再调用工具」的指令。 */
     let haltKind: AgentSegmentStopKind | null = null;
-    let taskId: string | null = input.taskId ?? null;
+    let taskId: string | null = mobile ? null : input.taskId ?? null;
     const checkRunning = (): void => {
       if (running.superseded || running.controller.signal.aborted) {
         throw new ExecutionSupersededError(execution.executionId);
@@ -296,6 +300,38 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const directDialogue = purpose === "user_chat" && autonomy === null;
       const checkpoints = turnCheckpoints(storage.checkpoint, () => output?.checkpoint(), store.outputs);
       const saved = input.resume ? checkpoints.loadLatestCheckpoint(execution.executionId) : null;
+      if (mobile) {
+        // 在任何桌面目录、任务续行、私有记忆和工具回执的读取之前分流。
+        const turn = prepareMobileReply(this.ctx, input, checkRunning, checkStopBoundary);
+        modelLease = acquireTurnModel(this.ctx, this.state.inflightResources, execution.executionId,
+          roleId, this.ctx.bindings.resolveChat(roleId));
+        const delivery = new ConversationOutputDelivery(store, {
+          executionId: execution.executionId, windowId, channel: "phone", dialogueMode: "chat",
+          roleName: turn.displayName, resume: input.resume === true, now: this.ctx.now,
+          ...(saved?.nextNode === "done" && { completedText: saved.state.text }),
+        });
+        output = delivery;
+        if (delivery.outputEpoch !== undefined) running.outputEpoch = delivery.outputEpoch;
+        const runner = this.ctx.createTurnEngine({
+          ...turn.deps, resolveModel: modelLease.resolveModel,
+          emitDelta: text => { checkRunning(); delivery.append(text, {}); },
+        }, checkpoints);
+        const result = await runner.run({
+          executionId: execution.executionId, roleId, windowId,
+          messages: turn.messages, taskId: null, resume: input.resume === true,
+        });
+        const content = turn.accept(result);
+        // 手机只发布一个完整气泡。发布和结算同事务，避免重启时遗留孤立气泡。
+        storage.business.db.transaction(() => {
+          delivery.finish(content, {});
+          return store.commitConversation({
+            ...epoch(), executionId: execution.executionId, content, statePatch: {},
+            ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
+            now: this.ctx.now().toISOString(),
+          });
+        })();
+        return;
+      }
       const resumedState = saved?.state;
       const roundNowIso = resumedState?.sceneOutput?.nowIso ?? startedAt;
       const roundLocalDate = localDateFromIso(roundNowIso, this.ctx.timeZone);
@@ -1225,7 +1261,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       if (status === "running" && !running.superseded) {
         const code = errorCodeOf(error);
         if (autonomy?.wakeId && code !== "TOOL_BACKGROUNDED") this.ctx.exchanges.finishUnanswered(roleId, autonomy.wakeId, code);
-        if (code === "TOOL_BACKGROUNDED") {
+        if (!mobile && code === "TOOL_BACKGROUNDED") {
           // 慢工具转后台：释放决策位置，工具继续在后台执行；
           // 不结束任务、不拉黑窗口、不动活动与唤醒；
           // 用户消息保持领取状态，由原任务续行接手。
@@ -1252,7 +1288,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           }
         } else if (code === "ROLE_STOP_REQUESTED") {
           // 停在可保存节点：执行与任务链都记为 paused，不判失败、不拉黑窗口。
-          // 用户消息保持领取状态，恢复后由原任务续行接手。
+          // 桌面消息由原任务续行接手。手机没有任务，释放领取后须重新鉴权。
           pausedByStop = true;
           try {
             store.interruptExecution({
@@ -1262,7 +1298,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               status: "paused",
               reason: code,
               errorCode: code,
-              keepClaimedMessages: true,
+              keepClaimedMessages: !mobile,
               ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
                 ? { inlinePerformance }
                 : {}),
@@ -1338,9 +1374,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             const retryAfter = (error as { details?: { retryAfterMs?: number } } | null)?.details?.retryAfterMs;
             const cooldown = upstreamStatus === 429 ? retryAfter ?? 1000 : 0;
             // 场记损坏只允许空白、无副作用的原轮补答一次。已派发但未返回的工具同样不可重放。
-            const continuityRetry = diagnostics?.reason?.startsWith("CONTINUITY_") &&
+            const continuityRetry = !mobile && diagnostics?.reason?.startsWith("CONTINUITY_") &&
               !input.resume && !hasExecutionDelivery() && !store.replyToolSource(execution.executionId);
-            const mayRetry = execution.triggerType === "user_message" && pendingMessages.length > 0 && !output?.cleanText &&
+            const mayRetry = !mobile && execution.triggerType === "user_message" && pendingMessages.length > 0 && !output?.cleanText &&
               !running.controller.signal.aborted && (transientFailure || !!continuityRetry) && !store.wasReplyRetry(execution.executionId);
             if (mayRetry && cooldown > 0 && cooldown <= 30_000) {
               await waitForRetry(cooldown, undefined, { signal: running.controller.signal }).catch(() => {});
@@ -1367,7 +1403,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             // 状态已由其他路径改变，保留已有事件。
           }
           // 仅阻塞仍需手工重试的失败批次。已交付系统回执时，下一批应照常领取。
-          const pendingReply = store.getFailedReply(windowId);
+          const pendingReply = mobile ? null : store.getFailedReply(windowId);
           if (pendingReply && !pendingReply.autoRetryPending && code !== "AUTONOMY_BUDGET_EXHAUSTED" &&
               !exchangeWake(autonomy?.wakeId) && !isContactWake(autonomy?.wakeId)) {
             this.state.blockedWindows.add(windowKey(roleId, windowId));

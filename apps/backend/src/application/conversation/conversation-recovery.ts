@@ -9,6 +9,7 @@ import type {
 } from "../../storage/conversation/conversation-store.js";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { LatestMessageOperations } from "../../storage/conversation/latest-message-operations.js";
+import { isMobileExecution } from "../../storage/role/mobile-history.js";
 import { TaskLifecycle } from "./task-lifecycle.js";
 import type { RoleStorageLease } from "../role/role-access.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
@@ -68,7 +69,13 @@ export class ConversationRecovery {
             index.roleId,
           );
           for (const job of jobs.listRunning()) jobs.recoverResult(job.jobId, now);
+          const interruptedMobileWindows = new Set<string>();
           for (const execution of store.listRunningExecutions()) {
+            // 手机执行不进普通任务检查点。中断结算后即使该条不能重发，仍须唤醒排在后面的来信。
+            if (execution.windowId !== null && isMobileExecution(storage.business.db, execution.executionId)) {
+              interruptedMobileWindows.add(execution.windowId);
+              continue;
+            }
             // DL-204：重新生成的替换执行不续跑，交由批量中断恢复判失败后
             // 按真实终态恢复原回复，避免重复生成或遗留隐藏标记。
             if (
@@ -138,13 +145,17 @@ export class ConversationRecovery {
             index.roleId,
             now,
           );
-          for (const { windowId } of store.listPendingWindows()) {
+          for (const { windowId, mobileCount } of store.listPendingWindows()) {
+            // 手机短信从原提交重新鉴权。桌面失败仍按原批次阻塞，允许手机在同窗单独处理。
+            if (mobileCount || interruptedMobileWindows.has(windowId)) pendingUserRecovery = true;
+            const batch = store.pendingBatch(windowId);
+            if (!batch || batch.mobileSubmissionId !== null) continue;
             const failed = store.getFailedReply(windowId);
             if (failed && failed.errorCode !== "PROCESS_INTERRUPTED") {
               if (failed.autoRetryPending) pendingUserRecovery = true;
               else this.ctx.state.blockedWindows.add(windowKey(index.roleId, windowId));
             }
-            if (store.findResumablePausedTask(windowId) !== null || store.findInterruptedUserTask(windowId) !== null) pendingUserRecovery = true;
+            if (batch.taskId !== null) pendingUserRecovery = true;
           }
         } finally {
           lease.release();
@@ -222,7 +233,7 @@ export class ConversationRecovery {
       return null;
     }
     const pending = store.listPendingWindows();
-    if (pending.some((window) => window.windowId === execution.windowId)) {
+    if (pending.some((window) => window.windowId === execution.windowId && window.messageCount > window.mobileCount)) {
       return null;
     }
     if (!storage.checkpoint.hasCompletedCheckpoint(execution.executionId)) return null;
@@ -410,7 +421,7 @@ export class ConversationRecovery {
     const triggerType = "execution" in item ? item.execution.triggerType : item.triggerType;
     // 用户已答复自主提问并被领取后崩溃。答复消息本身已能接回原任务，不再另排自主续行。
     if (triggerType === "user_message" &&
-        this.ctx.withConversationStore(roleId, store => store.findInterruptedUserTask(windowId)) === taskId) return true;
+        this.ctx.withConversationStore(roleId, store => store.pendingBatch(windowId)?.taskId) === taskId) return true;
     if (taskOrigin === "autonomous" || engineering === "claimed" || triggerType === "tool_result") {
       this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId });
       return true;

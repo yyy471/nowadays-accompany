@@ -9,8 +9,10 @@ import { ModelCredentialUnavailableError } from "../../domain/errors.js";
 import { ROLE_STOP_TASK_END_REASON } from "../../domain/role-activity.js";
 import {
   ConversationStore,
+  type PendingBatch,
   type StoryContinueIntentRecord,
 } from "../../storage/conversation/conversation-store.js";
+import { isMobileExecution } from "../../storage/role/mobile-history.js";
 import {
   isFirstActivationWake,
   type AutonomyWakeRecord,
@@ -36,7 +38,7 @@ interface SchedulerDeps extends Pick<ConversationContext,
   | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
   | "activity" | "autonomy" | "reflection" | "memoryRuntime" | "stageVerifier" | "sceneExtraction" | "inputStates"
   | "bindings" | "usesHttpModel" | "resolveModelCredential" | "isResourceUnderMaintenance"
-  | "hasExternalWork" | "foregroundGuards"> {
+  | "hasExternalWork" | "foregroundGuards" | "mobileAuthorization"> {
   readonly runner: Pick<ConversationContext["runner"], "runExecution" | "releaseTaskResources">;
 }
 
@@ -88,7 +90,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     let pendingTaskId: string | null = null;
     try {
       pendingTaskId = this.ctx.withConversationStore(roleId, (store) =>
-        store.findResumablePausedTask(target.windowId) ?? store.findInterruptedUserTask(target.windowId),
+        store.pendingBatch(target.windowId)?.taskId ?? null,
       );
     } catch {
       return "QUEUE_PENDING";
@@ -212,7 +214,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     }
     const outfit = guards.outfitPreparation;
     if (outfit.state(roleId) !== "idle") {
-      if (!pending.some(w => !this.state.blockedWindows.has(windowKey(roleId, w.windowId)))) return false;
+      if (!pending.some(w => w.messageCount > w.mobileCount &&
+          !this.state.blockedWindows.has(windowKey(roleId, w.windowId)))) return false;
       const waiting = outfit.yieldToForeground(roleId);
       if (waiting) {
         if (this.waitingForOutfit.get(roleId) !== waiting) {
@@ -227,36 +230,38 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         return false;
       }
     }
-    let target: (typeof pending)[number] | undefined;
-    let pendingTaskId: string | null = null;
+    let target: { windowId: string; batch: PendingBatch } | undefined;
     for (const window of pending) {
-      if (this.state.blockedWindows.has(windowKey(roleId, window.windowId))) {
+      const { windowId } = window;
+      const blocked = this.state.blockedWindows.has(windowKey(roleId, windowId));
+      if (blocked && !window.mobileCount) continue;
+      let batch: PendingBatch | null;
+      try {
+        batch = this.ctx.withConversationStore(roleId, store => store.pendingBatch(windowId, blocked));
+      } catch {
         continue;
       }
-      let taskId: string | null = null;
-      try {
-        taskId = this.ctx.withConversationStore(roleId, (store) =>
-          store.findResumablePausedTask(window.windowId) ?? store.findInterruptedUserTask(window.windowId),
-        );
-      } catch {
-        taskId = null;
+      if (!batch) continue;
+      // 撤权后即使模型未就绪也要结算该条，不能让后续桌面消息留在队尾。
+      if (batch.mobileSubmissionId && (!this.mobileAuthorized(roleId, windowId, batch.mobileSubmissionId) ||
+          !this.ctx.bindings.hasChatBinding(roleId))) {
+        return this.startExecution(roleId, windowId, batch, true);
       }
       // 维护中的模型服务暂缓领取；其他窗口与任务仍可继续（283 R01）。
-      if (this.chatTargetUnderMaintenance(roleId, taskId)) {
+      if (this.chatTargetUnderMaintenance(roleId, batch.taskId)) {
         continue;
       }
-      target = window;
-      pendingTaskId = taskId;
+      target = { windowId, batch };
       break;
     }
     if (target && (
       this.ctx.bindings.hasChatBinding(roleId) ||
-      (pendingTaskId !== null && this.ctx.bindings.hasChatForTask(roleId, pendingTaskId))
+      (target.batch.taskId !== null && this.ctx.bindings.hasChatForTask(roleId, target.batch.taskId))
     )) {
       if (this.ctx.inputStates.isTyping(roleId, target.windowId)) {
         return true;
       }
-      return this.startExecution(roleId, target.windowId);
+      return this.startExecution(roleId, target.windowId, target.batch);
     }
     if (outfit.state(roleId) !== "idle") return false;
     const continuation = (this.state.pendingContinuations.get(roleId) ?? []).find(
@@ -646,10 +651,12 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     windowId: string,
     input: TurnInput,
     settled?: (running: RunningExecution, resolved: boolean) => void,
+    mobileAuthorized?: () => boolean,
   ): void {
     const { roleId, executionId } = input.execution;
     const running: RunningExecution = {
       roleId, windowId, executionId, controller: new AbortController(),
+      ...(mobileAuthorized && { mobileAuthorized }),
       superseded: false, autonomous: !!input.autonomy, promise: Promise.resolve(),
     };
     this.state.running.set(roleId, running);
@@ -885,7 +892,15 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     }
   }
 
-  private startExecution(roleId: string, windowId: string): boolean {
+  private mobileAuthorized(roleId: string, windowId: string, submissionId: string): boolean {
+    try {
+      return this.ctx.mobileAuthorization?.(roleId, windowId, submissionId) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private startExecution(roleId: string, windowId: string, batch: PendingBatch, revoked = false): boolean {
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
@@ -901,16 +916,32 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         storage.business.db,
         roleId,
       );
-      const regeneration = latestMessages.findPendingRegeneration(windowId);
-      const failed = store.getFailedReply(windowId);
-      const replyToolSource = regeneration !== null
+      const { mobileSubmissionId } = batch;
+      const marker = latestMessages.findPendingRegeneration(windowId);
+      const regeneration = marker && isMobileExecution(storage.business.db, marker.previousExecutionId) ===
+        (mobileSubmissionId !== null) ? marker : null;
+      const failed = mobileSubmissionId ? null : store.getFailedReply(windowId);
+      const replyToolSource = mobileSubmissionId ? null : regeneration !== null
         ? (store.replyToolSource(regeneration.previousExecutionId) ?? regeneration.previousExecutionId)
         : failed && (failed.receiptSummary || failed.errorCode !== "PROCESS_INTERRUPTED")
           ? store.replyToolSource(failed.executionId)
           // 进程中断后结果仍未知时，原任务需要读取实际状态；已经进入补答的执行仍沿用其回执来源。
           : failed ? store.savedReplyToolSource(failed.executionId) : null;
+      let cancelled = false;
       const begun = this.claimTurn(storage, store, windowId, () => {
-        const turn = store.beginExecution({ windowId, now: this.ctx.now().toISOString() });
+        const now = this.ctx.now().toISOString();
+        const turn = store.beginExecution({ windowId, expectedBatch: batch, now });
+        if (turn && revoked) {
+          store.interruptExecution({
+            executionId: turn.execution.executionId, status: "failed",
+            reason: "MOBILE_AUTHORIZATION_REVOKED", errorCode: "MOBILE_AUTHORIZATION_REVOKED", now,
+          });
+          if (regeneration) latestMessages.finalizeRegeneration(
+            windowId, regeneration.previousExecutionId, false, now, turn.execution.executionId,
+          );
+          cancelled = true;
+          return null;
+        }
         if (turn && regeneration) {
           latestMessages.markRegenerationStarted(windowId, regeneration.previousExecutionId, this.ctx.now().toISOString());
         }
@@ -922,6 +953,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       }));
       if (!begun) {
         lease.release();
+        if (cancelled) queueMicrotask(() => this.schedule(roleId));
         return false;
       }
       this.runTurn(lease, store, windowId, {
@@ -953,7 +985,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
             now: this.ctx.now().toISOString(),
           });
         }
-      });
+      }, mobileSubmissionId ? () => this.mobileAuthorized(roleId, windowId, mobileSubmissionId) : undefined);
       return true;
     } catch {
       lease?.release();
@@ -963,7 +995,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
 
   supersedeWindow(roleId: string, windowId: string): void {
     const running = this.state.running.get(roleId);
-    if (!running || running.superseded) {
+    if (!running || running.superseded || running.mobileAuthorized) {
       return;
     }
     if (running.windowId !== windowId && !running.autonomous) {
@@ -1023,7 +1055,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         store.listPendingWindows(),
       );
       return pending.every((window) =>
-        this.state.blockedWindows.has(windowKey(roleId, window.windowId)),
+        !window.mobileCount && this.state.blockedWindows.has(windowKey(roleId, window.windowId)),
       );
     } catch {
       return true;

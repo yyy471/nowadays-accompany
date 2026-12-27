@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MOBILE_SUBMISSION_PREFIX } from "../domain/mobile.js";
 import { spritePerformanceSchema } from "../domain/appearance.js";
 import { autonomyBudgetChange } from "../domain/role-activity.js";
 import {
@@ -157,7 +158,7 @@ export const submitMessageSchema = z
     attachmentIds: z.array(z.uuid()).max(9).optional(),
     /** DL-232：对消息、已发送附件或文档位置的普通引用，与 replyToMessageId 解耦。 */
     references: z.array(messageReferenceInputSchema).max(MAX_REFERENCES_PER_MESSAGE).optional(),
-    submissionId: z.string().min(1).max(128),
+    submissionId: z.string().min(1).max(128).refine(id => !id.startsWith(MOBILE_SUBMISSION_PREFIX)),
     source: z.string().trim().min(1).max(100).optional(),
     /** DL-208：答复动态「等你回复」时携带的提问消息编号。 */
     replyToMessageId: z.uuid().optional(),

@@ -188,6 +188,9 @@ export function handleStreamEvent(ctx: SessionContext, payload: StreamEventView)
     case 'execution_started': {
       const messageIds = Array.isArray(payload.messageIds) ? payload.messageIds.filter(item => typeof item === 'string') as string[] : [];
       const triggerType = typeof payload.triggerType === 'string' ? payload.triggerType : '';
+      // 手机提交的原话不经过桌面编辑框。按主窗口事实补齐并按 ID 合并，保留桌面未发送的草稿。
+      if (triggerType === 'user_message' && !current.pending?.awaitingSubmission
+        && messageIds.some(id => !current.messages.has(id) && !current.historyEntries.has(id))) ctx.refresh();
       // DL-203：无用户消息的故事续写没有 messageIds，只能按意图编号认领执行。
       const storyIntentId = typeof payload.storyIntentId === 'string' ? payload.storyIntentId : null;
       const storyTrigger = payload.triggerKind === 'story_continue' || storyIntentId !== null;

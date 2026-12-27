@@ -6,7 +6,7 @@ import { Button, Checkbox, Field, Input, Select, StatusDot, Switch, copyText, us
 import { useWrite } from './write-runner';
 import './mobile-devices.css';
 
-type Grant = { roleIds: string[]; includeHistory: boolean };
+type Grant = { roleIds: string[]; includeHistory: boolean; allowMessages?: boolean };
 type Invitation = Grant & { uri: string; expiresAt: number; hostName?: string };
 type MobileStatus = {
   enabled: boolean;
@@ -85,7 +85,7 @@ function SelectGrant({ roles, blocked, busy, submit }: Actions & { roles: Mobile
   const roleId = roles.some(role => role.roleId === selection) ? selection : '';
   if (!roles.length) return <p className="nd-usage-caption">暂无可授权的单聊。请先在「角色管理」中添加角色。</p>;
   return <>
-    <Field label="允许手机查看的单聊角色" hint="当前只可查看一位角色。短信收发和历史同步将在后续版本开放。">
+    <Field label="允许手机收发短信的角色" hint="手机发信会使用电脑配置的对话模型，可能产生费用。手机不能调用桌面工具。">
       <Select truncateLabel required disabled={blocked} value={roleId} onChange={event => setSelection(event.target.value)}>
         <option value="">请选择一位角色</option>
         {roles.map(({ roleId, name }) => <option key={roleId} value={roleId}>{name}</option>)}
@@ -93,12 +93,12 @@ function SelectGrant({ roles, blocked, busy, submit }: Actions & { roles: Mobile
     </Field>
     <label className="config-checkbox-row">
       <Checkbox checked={includeHistory} disabled={blocked} onChange={event => setIncludeHistory(event.target.checked)}/>
-      <span>允许以后同步这位角色已有的可见短信</span>
+      <span>允许同步这位角色已有的可见短信</span>
     </label>
     <p className="nd-usage-caption">默认仅允许同步配对后的新短信。即使不传历史，角色也可能根据以往的经历回复。</p>
     <div className="config-mobile-row">
       <Button size="sm" variant="primary" disabled={blocked || !roleId} busy={busy === 'pair'}
-        onClick={() => submit({ action: 'pair', body: { roleIds: [roleId], includeHistory } })}>生成配对二维码</Button>
+        onClick={() => submit({ action: 'pair', body: { roleIds: [roleId], includeHistory, allowMessages: true } })}>生成配对二维码</Button>
     </div>
   </>;
 }
@@ -106,8 +106,10 @@ function SelectGrant({ roles, blocked, busy, submit }: Actions & { roles: Mobile
 function Scope({ grant, roles }: { grant: Grant; roles: MobileStatus['roles'] }) {
   const names = grant.roleIds.map(id => roles.find(role => role.roleId === id)?.name ?? '角色已不可用');
   return <div className="config-mobile-scope">
-    <span>仅查看角色 · {names.join('、')}</span>
-    <span>后续短信授权 · {grant.includeHistory ? '包括已有的可见短信' : '仅配对后的新短信'}</span>
+    <span>{grant.allowMessages ? '可收发短信' : '仅查看角色'} · {names.join('、')}</span>
+    {grant.allowMessages
+      ? <span>{grant.includeHistory ? '包括已有的可见短信' : '仅配对后的新短信'}，按电脑配置调用模型</span>
+      : <span>如需收发短信，请撤销后重新授权。</span>}
   </div>;
 }
 
@@ -223,6 +225,8 @@ export function MobileDevicesGroup() {
   }, []);
 
   const receive = useCallback((next: MobileStatus) => {
+    // 旧宿主可能只返回空对象。沿用离线提示，避免本机设置页和其他对话入口一起卸载。
+    if (!Array.isArray(next?.addresses) || !Array.isArray(next?.roles)) throw new Error('无法读取手机连接状态');
     const current = Date.now();
     setInvitation(previous => next.pending || next.device || !next.running || previous?.hostName !== next.hostName?.trim()
       ? undefined : previous);
@@ -334,7 +338,7 @@ export function MobileDevicesGroup() {
         if (change.action === 'revoke') write.reportResult('已撤销手机授权');
         if (change.action === 'decide') {
           if (!change.body.approved) write.reportResult('已拒绝配对');
-          else if (next.device?.awaitingFirstSession) write.reportResult('已批准，等待手机连接', 'neutral');
+          else if (next.device?.awaitingFirstSession) write.reportResult('已批准配对', 'neutral');
           else if (next.device) write.reportResult('手机已配对');
         }
         if (change.action === 'cancel') write.reportResult('已取消配对');

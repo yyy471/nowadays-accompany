@@ -25,6 +25,7 @@ const SUITE = [
   "backend-recovery.e2e.cjs",
   "startup-flow-fixes.e2e.cjs",
   "settings-workspace.e2e.cjs",
+  "mobile-devices.e2e.cjs",
   "settings-real-backend.e2e.cjs",
   "user-profile.e2e.cjs",
   "module-export.e2e.cjs",

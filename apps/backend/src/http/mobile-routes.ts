@@ -5,7 +5,9 @@ import type { Router } from "./router.js";
 import { parseBody } from "./validation.js";
 
 const config = z.strictObject({ enabled: z.boolean(), address: z.string().max(64), port: z.number().int().min(1024).max(65535) });
-const scope = z.strictObject({ roleIds: z.array(z.string().min(1).max(128)).length(1), includeHistory: z.boolean() });
+const scope = z.strictObject({
+  roleIds: z.array(z.string().min(1).max(128)).length(1), includeHistory: z.boolean(), allowMessages: z.boolean().default(false),
+});
 const decision = z.strictObject({ requestId: z.string().uuid(), approved: z.boolean() });
 const device = z.strictObject({ deviceId: z.string().uuid() });
 
@@ -21,7 +23,7 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
     });
   }
   post("config", config, data => mobile.configure(data));
-  post("pair", scope, data => mobile.issue(data.roleIds, data.includeHistory));
+  post("pair", scope, data => mobile.issue(data.roleIds, data.includeHistory, data.allowMessages));
   post("cancel", z.strictObject({}), () => mobile.cancel());
   post("decide", decision, data => mobile.decide(data.requestId, data.approved));
   post("revoke", device, data => mobile.revoke(data.deviceId));

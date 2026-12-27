@@ -2,6 +2,9 @@ import type { MessageChannel, MessageRecord } from "./conversation-records.js";
 import { AppError } from "./errors.js";
 import type { RoomTurn } from "./room-turn.js";
 
+// 仅由受信任的手机提交路径生成。映射缺失也不能降级成普通桌面消息。
+export const MOBILE_SUBMISSION_PREFIX = "mobile:v1:";
+
 // /mobile/v1 的公开字段。会话、成员编号由主机分配，成员编号只在本会话内有效。
 export interface MobileMember {
   memberId: string;
@@ -63,6 +66,8 @@ export type MobileGrant = {
   canSend: boolean;
   /** 允许同步的最早消息序号，含该条。 */
   fromSequence: number;
+  /** 授权时的稳定插入水位，避免旧消息重排后越过界线。 */
+  fromOrdinal?: number;
 } & (
   | { kind: "direct"; windowId: string; peer: MobilePeer; canCall?: boolean }
   | { kind: "group"; roomId: string; title: string; seats: readonly (MobilePeer & { phonePresent: boolean })[];
@@ -120,7 +125,7 @@ function authorize(binding: MobileBinding, client: MobileClient) {
   if (new Set(binding.grants.map(g => g.chatId)).size !== binding.grants.length) deny();
 }
 
-function authorizeChat(binding: MobileBinding, request: MobileChatRequest) {
+export function authorizeChat(binding: MobileBinding, request: MobileChatRequest) {
   authorize(binding, request);
   if (request.scopeVersion !== binding.scopeVersion) {
     throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权范围已变更，请重新同步");

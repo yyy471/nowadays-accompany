@@ -1,4 +1,5 @@
 import { replaceRevisedEvidence } from "../memory/evidence.js";
+import { isMobileExecution } from "../role/mobile-history.js";
 import type Database from "better-sqlite3";
 import type { TurnMutationOperation } from "../../domain/conversation.js";
 import { AppError, WindowNotFoundError } from "../../domain/errors.js";
@@ -550,6 +551,7 @@ export class LatestMessageOperations {
 
   /** 写保护和桌面按钮共用同一份执行资格。 */
   regenerationBlock(executionId: string): { message: string; details?: Record<string, unknown> } | null {
+    if (isMobileExecution(this.db, executionId)) return { message: "手机发起的短信不能从桌面重新生成" };
     const execution = this.db.prepare(`SELECT trigger_type, status, story_intent_id FROM executions
       WHERE execution_id = ? AND role_id = ?`).get(executionId, this.roleId) as RegenerateExecutionRow | undefined;
     if (!execution || execution.trigger_type !== "user_message" || execution.story_intent_id !== null) {

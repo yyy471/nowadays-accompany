@@ -1,0 +1,192 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { button, configControls, element, setValue } = require('../helpers/config-page-controls.cjs');
+const { testResultsDir } = require('../helpers/paths.cjs');
+const { check } = require('./settings-media-sheet.e2e.cjs');
+
+// 复用临时桌面目录和回环 HTTP 服务。地址、手机和扫码结果都是内存数据，不启动局域网监听。
+const address = '192.0.2.20';
+const port = 18444;
+const hostName = '书房电脑 · aAbBcC';
+const requestId = '04053c00-b823-4f3c-8193-5cffd8873072';
+const deviceId = 'b55b776c-7832-473b-97c4-c28b3300bcb1';
+const host = {
+  enabled: false, running: false, address: '', port: 18443,
+  addresses: [{ address, name: '离线样例' }],
+  roles: [{ roleId: 'a', name: '甲角色' }, { roleId: 'b', name: '乙角色' }],
+};
+const writes = [];
+let grant;
+
+function route(url, req, res) {
+  if (url !== '/v1/mobile' && !url.startsWith('/v1/mobile/')) return false;
+  const send = (data, status = 200) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(data));
+  };
+  if (req.method === 'GET' && url === '/v1/mobile') send(host);
+  else if (req.method === 'POST') {
+    let raw = '';
+    req.on('data', chunk => raw += chunk);
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      writes.push([url, body]);
+      if (url === '/v1/mobile/config') Object.assign(host, body, { running: body.enabled, hostName });
+      else if (url === '/v1/mobile/pair') {
+        grant = body;
+        return send({ uri: 'nowadays://pair?v=1&ticket=offline-fixture-' + writes.length, expiresAt: Date.now() + 120_000 });
+      } else if (url === '/v1/mobile/decide' && host.pending?.requestId === body.requestId) {
+        delete host.pending;
+        if (body.approved) host.device = {
+          ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
+        };
+      } else if (url === '/v1/mobile/revoke' && host.device?.deviceId === body.deviceId) delete host.device;
+      else return send({ error: { message: '未预期的移动设备操作' } }, 409);
+      send(host);
+    });
+  } else send({}, 405);
+  return true;
+}
+
+check(async ({ cmd, ev, until, nav, errors }) => {
+  const { click, clickLocalAnchor } = configControls(ev, until);
+  const group = '#config-local-mobile';
+  const panel = element(group);
+  const toggle = element(group + ' [role=switch]');
+  const select = element(group + ' select');
+  const history = element(group + ' input[type=checkbox]');
+  const generate = button('生成配对二维码', group);
+  const qr = element(group + ' svg[role=img][aria-label="Android 手机配对二维码"]');
+  const dialog = '[role=alertdialog]';
+  const output = path.join(testResultsDir, 'mobile-devices');
+  fs.mkdirSync(output, { recursive: true });
+  const wait = (expression, label) => until(() => ev(expression), label);
+  const screen = () => ev(`${panel}.innerText`);
+  const expectWrite = (action, body) => assert.deepEqual(writes.splice(0), [['/v1/mobile/' + action, body]]);
+
+  // 检查可点击位置，避免跳过吸顶导航或窄窗口中的遮挡。
+  async function press(target, label) {
+    const point = await until(() => ev(`(() => {
+      const el = ${target};
+      if (!el || el.disabled || el.closest('[inert]') || el.matches('[aria-disabled=true]')) return false;
+      el.scrollIntoView({block: 'center', behavior: 'instant'});
+      const box = el.getBoundingClientRect();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      return el.contains(document.elementFromPoint(x, y)) && {x, y};
+    })()`), label);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cmd('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
+    }
+  }
+
+  async function layout(stage, target = panel) {
+    const result = await ev(`(() => {
+      const group = ${panel}, focus = ${target};
+      focus.scrollIntoView({block: 'center', behavior: 'instant'});
+      const box = group.getBoundingClientRect();
+      const overflow = [group, group.closest('.config-leaf-body'), document.documentElement]
+        .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => [node.tagName, node.clientWidth, node.scrollWidth]);
+      const outside = [...group.querySelectorAll('button, input, select, [role=img]')].filter(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.width && (rect.left < box.left - 1 || rect.right > box.right + 1);
+      }).map(node => node.tagName);
+      return { overflow, outside, visible: box.width > 0 && box.left >= 0 && box.right <= innerWidth };
+    })()`);
+    assert.deepEqual(result, { overflow: [], outside: [], visible: true }, stage);
+    const { data } = await cmd('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    fs.writeFileSync(path.join(output, stage + '.png'), Buffer.from(data, 'base64'));
+  }
+
+  await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await click(element('.ui-page-dock .ui-menu-trigger'));
+  await click(button('设置', '.ui-menu-panel:not([inert])'));
+  await nav('本机');
+  await wait(`!!${toggle}`, '读取本机地址');
+  await clickLocalAnchor('移动设备');
+  // 宽窗可能已滚到页底，导航此时按约定高亮最后一组。检查实际控件是否完整可见。
+  await wait(`${select}.getBoundingClientRect().top >= ${element('[aria-label=本机设置分类]')}.getBoundingClientRect().bottom
+    && ${toggle}.getBoundingClientRect().bottom <= ${panel}.closest('.config-leaf-body').getBoundingClientRect().bottom`, '移动设备分组滚入视野');
+  assert.equal(await ev('document.documentElement.dataset.uiPreset'), 'daylight');
+  assert.ok(await ev(`${toggle}.disabled && ${toggle}.getAttribute('aria-checked') === 'false'`));
+  await ev(setValue(select, address));
+  const portInput = element(group + ' input[inputmode=numeric]');
+  await ev(setValue(portInput, '1023'));
+  await wait(`${toggle}.disabled && ${portInput}.matches('[aria-invalid=true]')`, '非法端口不可启用');
+  await ev(setValue(portInput, String(port)));
+  await press(toggle, '开启模拟局域网');
+  await wait(`!!${generate}`, '显示角色授权选项');
+  expectWrite('config', { enabled: true, address, port });
+  assert.ok((await screen()).includes(address + ':' + port));
+  assert.match(await screen(), /可能产生费用。手机不能调用桌面工具/);
+  assert.ok(await ev(`${generate}.disabled && !${history}.checked && !${select}.value`));
+
+  await ev(setValue(select, 'b'));
+  await press(generate, '生成单角色配对码');
+  await wait(`!!${qr}?.querySelector('path')`, '本地绘制带无障碍标记的二维码');
+  expectWrite('pair', { roleIds: ['b'], includeHistory: false, allowMessages: true });
+  const verifyScope = async () => {
+    const text = await screen();
+    assert.match(text, /可收发短信 · 乙角色/);
+    assert.match(text, /仅配对后的新短信，按电脑配置调用模型/);
+    assert.doesNotMatch(text, /甲角色|offline-fixture|nowadays:\/\/pair/);
+    assert.ok(!text.includes(deviceId) && !text.includes(requestId));
+  };
+  await verifyScope();
+  assert.ok((await screen()).includes(hostName));
+  assert.match(await screen(), /请勿分享，\d+ 秒后失效/);
+  assert.ok(await ev(`!!${button('复制一次性链接', group)}`));
+  await layout('daylight-qr', qr);
+
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
+  await click(element('.ui-theme-switcher [data-theme-choice=nightwave]'));
+  await wait("innerWidth === 720 && document.documentElement.dataset.uiPreset === 'nightwave' && !document.querySelector('html[data-theme-scene],html[data-switching]')", '窄窗夜间主题');
+  await layout('nightwave-qr', qr);
+  assert.ok(await ev(`(() => {
+    const box = ${qr}.getBoundingClientRect();
+    return box.width > 0 && box.width === box.height && box.top >= 0 && box.bottom <= innerHeight;
+  })()`), '窄窗显示完整方形二维码');
+
+  // 由正常轮询读取扫码和首次连接，避免绕过页面内的状态切换。
+  host.pending = { ...grant, requestId, code: '017632', expiresAt: Date.now() + 60_000 };
+  const code = element(group + ' [aria-label="0 1 7 6 3 2"]');
+  await wait(`${code}?.textContent === '017632'`, '显示带前导零的确认码');
+  await verifyScope();
+  assert.ok((await screen()).includes(hostName));
+  assert.doesNotMatch(await screen(), /复制一次性链接|取消配对/);
+  assert.ok(await ev(`!${qr} && !!${button('拒绝', group)}`));
+  await layout('nightwave-approval', code);
+  await press(button('名称和确认码一致，批准配对', group), '批准扫码请求');
+  await wait(`${panel}.innerText.includes('等待手机连接')`, '等待手机首次连接');
+  expectWrite('decide', { requestId, approved: true });
+  await verifyScope();
+  assert.match(await screen(), /两分钟内未连接，配对会自动取消/);
+  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对/);
+  delete host.device.awaitingFirstSession;
+  delete host.device.claimExpiresAt;
+  await wait(`${panel}.innerText.includes('已绑定一部 Android 手机')`, '手机首次连接成功');
+  await verifyScope();
+  await layout('nightwave-bound');
+
+  await press(toggle, '关闭模拟局域网');
+  await wait(`${toggle}.getAttribute('aria-checked') === 'false'`, '关闭连接保留绑定');
+  expectWrite('config', { enabled: false, address, port });
+  await verifyScope();
+  await layout('nightwave-disabled');
+  const revoke = button('撤销设备', group);
+  await press(revoke, '打开撤销确认');
+  await wait(`document.activeElement === ${button('取消', dialog)}`, '默认聚焦取消');
+  assert.match(await ev(`${element(dialog)}.innerText`), /离线手机上已保存的内容可能仍然可见/);
+  await press(button('取消', dialog), '取消撤销');
+  await wait(`!${element(dialog)} && document.activeElement === ${revoke}`, '取消后恢复焦点');
+  assert.deepEqual(writes, []);
+  await press(revoke, '再次撤销');
+  await press(button('撤销设备', dialog), '确认撤销');
+  await wait(`!${element(dialog)} && !${revoke}`, '失去绑定后隐藏授权');
+  expectWrite('revoke', { deviceId });
+  assert.doesNotMatch(await screen(), /乙角色|已绑定|收发短信/);
+  assert.deepEqual(errors, []);
+  console.log('MOBILE_DEVICES_VERIFIED');
+}, route);

@@ -1,0 +1,116 @@
+import type { AgentRunResult } from "../../domain/conversation.js";
+import { AppError, ModelRequestFailedError } from "../../domain/errors.js";
+import type { ModelMessage } from "../../domain/model.js";
+import { phoneSpeech } from "../../domain/phone-speech.js";
+import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
+import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
+import { mobileReplyHistory } from "../../storage/role/mobile-history.js";
+import type { ConversationContext, RunExecutionInput } from "./conversation-internal-types.js";
+import { prepareRoleplayTurn } from "./conversation-roleplay-turn.js";
+import type { TurnEngineDeps } from "./turn-engine.js";
+import { turnHost } from "./turn-host.js";
+
+function forbidden(): never {
+  throw new AppError(403, "MOBILE_REPLY_ONLY", "手机会话只能回复文字");
+}
+
+/** 独立组装手机出站内容。普通短信的窗口摘要、角色状态和工具证据可能来自其他渠道。 */
+export function prepareMobileReply(
+  ctx: Pick<ConversationContext, "prompt" | "now" | "timeZone" | "tokenCountCache" | "onModelCallFinished">,
+  input: RunExecutionInput,
+  checkRunning: () => void,
+  checkStopBoundary: () => void,
+) {
+  const { storage, store, execution, running } = input;
+  const { executionId, roleId, windowId } = execution;
+  if (!windowId || execution.triggerType !== "user_message" || input.taskId != null || input.autonomy ||
+      running.autonomous || running.roleId !== roleId || running.windowId !== windowId ||
+      running.executionId !== executionId || store.getPrimaryExecutionTask(executionId)) forbidden();
+
+  function authorize() {
+    checkRunning();
+    if (running.mobileAuthorized?.() !== true) {
+      throw new AppError(403, "MOBILE_AUTHORIZATION_REVOKED", "手机会话授权已失效");
+    }
+    const claimed = store.listClaimedMessages(executionId);
+    const message = claimed[0];
+    if (claimed.length !== 1 || !message || message.messageId !== execution.triggerMessageId ||
+        message.windowId !== windowId || message.channel !== "phone" || message.sourcePlatform !== "nowadays" ||
+        message.attachments?.length || message.references?.length || store.hasAssistantAttachment(executionId)) forbidden();
+    return message;
+  }
+
+  const current = authorize();
+  checkStopBoundary();
+  const { initialRoleMeta, cardRuntime, resolvedPreset } = prepareRoleplayTurn({
+    db: storage.business.db, store, execution, windowId, directDialogue: true,
+    dialogueMode: "chat", replyChannel: "phone", cards: ctx.prompt.runtime.cards, resumedStage: undefined,
+  });
+  const { displayName, definitionPayload } = initialRoleMeta;
+  const clock = localDateTimeLabelFromIso(ctx.now().toISOString(), ctx.timeZone);
+  const card = cardRuntime.project({
+    ...clock, channel: "phone", displayName, userMessages: [], personaOnly: true,
+    userCallName: typeof definitionPayload.userCallName === "string" ? definitionPayload.userCallName : undefined,
+  });
+  const system = [
+    `你是角色「${displayName}」，正在与对方单独发短信。`,
+    card.coreText, card.corePayloadJson, card.clockCore, card.phoneVoiceHint,
+    "只接这段短信里能知道的事。沿用自己的称呼和口吻，直接发简短口语，不写动作、旁白、心理、渠道标签或演出标记。",
+    "本次只能回复文字，不能查其他会话、操作电脑、修改状态或代发消息。不要声称完成了这些操作。",
+  ].filter(Boolean).join("\n");
+  const messages: ModelMessage[] = mobileReplyHistory(storage.business.db, executionId).map(message => ({
+    role: message.sender === "role" ? "assistant" : "user", content: message.text,
+    source: { messageChannel: "phone", sentAt: message.createdAt },
+  }));
+  messages.push({
+    role: "user", content: current.content,
+    source: { messageChannel: "phone", sentAt: current.createdAt, currentUserRequest: true },
+  });
+
+  // 只借用原有模型计量端口。工具和任务端口不交付真实写入能力。
+  const { modelCalls } = turnHost(store, storage.business);
+  const deps: Omit<TurnEngineDeps, "resolveModel" | "emitDelta"> = {
+    replyOnly: true, tools: [], selectEvidence: () => [], purpose: "user_chat",
+    ensureTask: forbidden, checkDispatch: forbidden, markToolDispatched: forbidden,
+    taskSteps: {
+      checkActive: (_, taskId) => { if (taskId !== null) forbidden(); },
+      bind: forbidden, hasUnsettledAction: forbidden, failureStreak: forbidden,
+    },
+    toolCalls: {
+      recover: forbidden, begin: forbidden, started: forbidden, dispatched: forbidden, background: forbidden,
+      settle: forbidden, beginInternal: forbidden, settleInternal: forbidden,
+    },
+    modelCalls: {
+      ...modelCalls, attachWireCallIds: forbidden,
+      start(call) {
+        if (call.executionId !== executionId || call.taskId !== null || call.purpose !== "user_chat") forbidden();
+        if (authorize().content !== current.content) forbidden();
+        checkStopBoundary();
+        return modelCalls.start(call);
+      },
+    },
+    checkRunning, checkStopBoundary, signal: running.controller.signal, now: ctx.now,
+    tokenCountCache: ctx.tokenCountCache,
+    ...(ctx.onModelCallFinished && { onModelCallFinished: ctx.onModelCallFinished }),
+    ...(resolvedPreset?.sampling && { sampling: resolvedPreset.sampling }),
+    systemPrompt: () => ({
+      required: system, optional: [], stripContinuityTags: true,
+      dialogueClock: { today: clock.localDate, timeZone: ctx.timeZone },
+    }),
+    stripReplyChannelHeader: !mentionsReplyChannelLabel(current.content),
+    inlinePerformanceTags: { spriteWhitelist: new Set() },
+    inlineSceneTags: {},
+    ...(resolvedPreset?.captureSpecs.length && { inlineCaptureTags: { specs: resolvedPreset.captureSpecs } }),
+  };
+  return {
+    displayName, messages, deps,
+    accept(result: AgentRunResult) {
+      if (authorize().content !== current.content || result.taskId !== null || result.taskAction !== null ||
+          result.rounds.length || Object.keys(result.statePatch).length || result.segment.stopKind !== null ||
+          result.segment.successfulToolCalls || result.segment.progressNotes) forbidden();
+      const text = phoneSpeech(result.text, { preserveChannelLabels: true });
+      if (!text) throw new ModelRequestFailedError("模型没有产生可保存的短信文字", { reason: "EMPTY_RESPONSE" });
+      return text;
+    },
+  };
+}

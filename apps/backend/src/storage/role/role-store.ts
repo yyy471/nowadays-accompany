@@ -1,4 +1,5 @@
 import { cancelQueuedStory } from "../conversation/story-intent.js";
+import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
 import { LearnedPreferenceStore } from "../memory/learned-preference-store.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { EngineeringJobs } from "../conversation/engineering-jobs.js";
@@ -775,7 +776,7 @@ export class RoleStore {
         attachmentIds,
         now,
       });
-      cancelQueuedStory(this.db,roleId,windowId,now);
+      if (!input.submissionId.startsWith(MOBILE_SUBMISSION_PREFIX)) cancelQueuedStory(this.db,roleId,windowId,now);
       const references = new MessageReferenceStore(this.db, roleId).commitReferences({
         roleId,
         sourceMessageId: messageId,

@@ -40,6 +40,8 @@ import {
   WindowNotFoundError,
 } from "../../domain/errors.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
+import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
+import { isMobileExecution } from "../role/mobile-history.js";
 import { SceneLedgerStore, type WindowSceneStateRecord } from "./scene-ledger-store.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
@@ -90,25 +92,47 @@ interface MessageRow {
   updated_at: string;
 }
 
-// 领取和失败重试必须对准同一批。后续不同渠道或不同提问的答复不能遮住队首失败。
-const firstPendingBatchSql = `
+const mobileSubmissionSql = `(m.submission_id GLOB '${MOBILE_SUBMISSION_PREFIX}*'
+  OR EXISTS (SELECT 1 FROM mobile_submissions s WHERE s.message_id = m.message_id))`;
+
+// 预判、领取和失败重试对准同一批。手机每条单独领取，桌面失败阻塞时只准越过它领取手机消息。
+const firstPendingBatchSql = (mobileOnly = false) => `
   WITH pending AS MATERIALIZED (
-    SELECT m.message_id, m.sequence, m.channel, r.request_id
+    SELECT m.message_id, m.sequence, m.channel, m.source_platform, r.request_id,
+           CASE WHEN ${mobileSubmissionSql} THEN COALESCE(NULLIF(m.submission_id,''), '${MOBILE_SUBMISSION_PREFIX}') END AS mobile_submission_id
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN task_reply_requests r ON r.window_id = m.window_id
        AND r.reply_message_id = m.message_id AND r.status = 'settled'
      WHERE m.window_id = @windowId AND w.role_id = @roleId AND m.sender = 'user'
        AND m.status <> 'transfer_interrupted' AND m.deleted_at IS NULL
        AND m.processed_by_execution_id IS NULL AND m.claimed_by_execution_id IS NULL
+       ${mobileOnly ? `AND ${mobileSubmissionSql}` : ""}
   ), head AS (
-    SELECT channel, request_id FROM pending ORDER BY sequence LIMIT 1
+    SELECT * FROM pending ORDER BY sequence LIMIT 1
   ), boundary AS (
     SELECT MIN(p.sequence) AS next_sequence FROM pending p CROSS JOIN head h
-     WHERE p.channel <> h.channel OR p.request_id IS NOT h.request_id
+     WHERE p.channel <> h.channel OR p.source_platform <> h.source_platform
+        OR p.request_id IS NOT h.request_id OR p.mobile_submission_id IS NOT h.mobile_submission_id
+        OR (h.mobile_submission_id IS NOT NULL AND p.message_id <> h.message_id)
   ), batch AS (
     SELECT p.* FROM pending p CROSS JOIN boundary b
      WHERE b.next_sequence IS NULL OR p.sequence < b.next_sequence
   )`;
+
+interface PendingMessage {
+  message_id: string;
+  sequence: number;
+  channel: MessageChannel;
+  source_platform: string;
+  request_id: string | null;
+  mobile_submission_id: string | null;
+}
+
+export interface PendingBatch {
+  messageId: string;
+  mobileSubmissionId: string | null;
+  taskId: string | null;
+}
 
 interface StoryIntentRow {
   intent_id: string;
@@ -291,11 +315,12 @@ export class ConversationStore {
     });
   }
 
-  listPendingWindows(): PendingWindow[] {
+  listPendingWindows(): (PendingWindow & { mobileCount: number })[] {
     const rows = this.db
       .prepare(
         `SELECT m.window_id, MIN(m.sequence) AS first_sequence,
-                MAX(m.created_at) AS last_created_at, COUNT(*) AS message_count
+                MAX(m.created_at) AS last_created_at, COUNT(*) AS message_count,
+                COUNT(*) FILTER (WHERE ${mobileSubmissionSql}) AS mobile_count
            FROM messages m JOIN windows w ON w.window_id = m.window_id
           WHERE w.role_id = ? AND m.sender = 'user'
             AND m.status <> 'transfer_interrupted'
@@ -310,12 +335,14 @@ export class ConversationStore {
       first_sequence: number;
       last_created_at: string;
       message_count: number;
+      mobile_count: number;
     }>;
     return rows.map((row) => ({
       windowId: row.window_id,
       firstSequence: row.first_sequence,
       lastCreatedAt: row.last_created_at,
       messageCount: row.message_count,
+      mobileCount: row.mobile_count,
     }));
   }
 
@@ -346,14 +373,19 @@ export class ConversationStore {
     return row ? mapExecution(row) : null;
   }
 
-  findInterruptedUserTask(windowId: string, through = Number.MAX_SAFE_INTEGER): string | null {
-    return this.recovery.findInterruptedUserTask(windowId, through);
+  /** 旧库若存在跨来源的任务关联，禁止通过续行路径取得未授权的输入或资源。 */
+  private isMobileTask(taskId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM execution_tasks et JOIN executions e USING(execution_id)
+      JOIN messages m ON m.message_id = e.trigger_message_id OR m.claimed_by_execution_id = e.execution_id
+        OR m.message_id IN (SELECT message_id FROM mobile_execution_inputs WHERE execution_id = e.execution_id)
+      WHERE et.task_id = ? AND e.role_id = ? AND m.sender = 'user' AND ${mobileSubmissionSql}
+      LIMIT 1`).get(taskId, this.roleId) !== undefined;
   }
 
   listStoppedTaskContinuations(
     endReason: string,
   ): Array<{ taskId: string; windowId: string }> {
-    return this.recovery.listStoppedTaskContinuations(endReason);
+    return this.recovery.listStoppedTaskContinuations(endReason).filter(row => !this.isMobileTask(row.taskId));
   }
 
   /** 按提交标识找回已接收的故事续写意图（幂等与活动停止后确认）。 */
@@ -726,21 +758,34 @@ export class ConversationStore {
     return row?.story_intent_id ?? null;
   }
 
-  findResumablePausedTask(
-    windowId: string,
-    first?: { channel: MessageChannel; sequence: number; request_id: string | null },
-  ) {
-    return new TaskReplyRequests(this.db, this.roleId).findResumablePausedTask(windowId, first);
+  private batchTask(windowId: string, first: PendingMessage, through: number) {
+    if (first.mobile_submission_id !== null) return null;
+    const paused = new TaskReplyRequests(this.db, this.roleId).findResumablePausedTask(windowId, first);
+    const taskId = paused ?? this.recovery.findInterruptedUserTask(windowId, through);
+    return taskId && !this.isMobileTask(taskId) ? { taskId, paused: paused !== null } : null;
+  }
+
+  pendingBatch(windowId: string, mobileOnly = false): PendingBatch | null {
+    const head = this.db.prepare(`${firstPendingBatchSql(mobileOnly)}
+      SELECT *, (SELECT MAX(sequence) FROM batch) AS through FROM batch ORDER BY sequence LIMIT 1`)
+      .get({ roleId: this.roleId, windowId }) as (PendingMessage & { through: number }) | undefined;
+    if (!head) return null;
+    return {
+      messageId: head.message_id,
+      mobileSubmissionId: head.mobile_submission_id,
+      taskId: this.batchTask(windowId, head, head.through)?.taskId ?? null,
+    };
   }
 
   isInFirstPendingBatch(windowId: string, messageId: string): boolean {
-    return this.db.prepare(`${firstPendingBatchSql}
+    return this.db.prepare(`${firstPendingBatchSql()}
       SELECT 1 FROM batch WHERE message_id = @messageId`
     ).get({ roleId: this.roleId, windowId, messageId }) !== undefined;
   }
 
   beginExecution(input: {
     windowId: string;
+    expectedBatch?: PendingBatch;
     triggerType?: ExecutionTriggerType;
     now?: string;
   }): BeginExecutionResult | null {
@@ -752,29 +797,24 @@ export class ConversationStore {
       }
       const messages = this.db
         .prepare(
-          `${firstPendingBatchSql}
-           SELECT m.message_id, m.window_id, m.content, m.sequence, m.created_at, m.channel, m.source_platform, b.request_id
+          `${firstPendingBatchSql(input.expectedBatch?.mobileSubmissionId != null)}
+           SELECT b.*, m.window_id, m.content, m.created_at
              FROM batch b JOIN messages m ON m.message_id = b.message_id
             ORDER BY m.sequence ASC`,
         )
-        .all({ windowId: input.windowId, roleId: this.roleId }) as Array<{
-        message_id: string;
+        .all({ windowId: input.windowId, roleId: this.roleId }) as Array<PendingMessage & {
         window_id: string;
         content: string;
-        sequence: number;
         created_at: string;
-        channel: MessageChannel;
-        source_platform: string;
-        request_id: string | null;
       }>;
       const first = messages[0];
       if (first === undefined) return null;
-      const through = messages.at(-1)!.sequence;
-      // 暂停等待用户澄清／熔断的任务优先接回；其次才是中断执行的原任务。
-      const pausedTaskId = this.findResumablePausedTask(input.windowId, first);
-      const taskId =
-        pausedTaskId ?? this.findInterruptedUserTask(input.windowId, through);
-      if (pausedTaskId !== null) {
+      const task = this.batchTask(input.windowId, first, messages.at(-1)!.sequence);
+      const taskId = task?.taskId ?? null;
+      const expected = input.expectedBatch;
+      if (expected && (first.message_id !== expected.messageId ||
+          first.mobile_submission_id !== expected.mobileSubmissionId || taskId !== expected.taskId)) return null;
+      if (task?.paused) {
         // 用户回复即是接回信号：与原任务续行同一语义，保留进度与资源延续。
         this.db
           .prepare(
@@ -783,10 +823,10 @@ export class ConversationStore {
                     wait_reason = NULL, continuable = 0, updated_at = ?
               WHERE task_id = ? AND role_id = ? AND status = 'paused'`,
           )
-          .run(now, pausedTaskId, this.roleId);
+          .run(now, task.taskId, this.roleId);
         // 已经接回原任务：没被本次答复结算的陈旧待回复不再展示（DL-208）。
         new TaskReplyRequests(this.db, this.roleId).closePendingForTask(
-          pausedTaskId,
+          task.taskId,
           now,
         );
       }
@@ -853,13 +893,13 @@ export class ConversationStore {
         .prepare(
           `UPDATE messages
               SET execution_id = ?, claimed_by_execution_id = ?
-            WHERE window_id = ? AND sender = 'user' AND sequence <= ?
+            WHERE window_id = ? AND sender = 'user' AND message_id IN (SELECT value FROM json_each(?))
               AND status <> 'transfer_interrupted'
               AND deleted_at IS NULL
               AND processed_by_execution_id IS NULL
               AND claimed_by_execution_id IS NULL`,
         )
-        .run(executionId, executionId, input.windowId, through);
+        .run(executionId, executionId, input.windowId, JSON.stringify(messages.map(row => row.message_id)));
       return {
         execution: this.getExecution(executionId),
         taskId,
@@ -892,7 +932,7 @@ export class ConversationStore {
           "SELECT status FROM tasks WHERE task_id = ? AND role_id = ?",
         )
         .get(input.taskId, this.roleId) as { status: string } | undefined;
-      if (!task || task.status !== "active") {
+      if (!task || task.status !== "active" || this.isMobileTask(input.taskId)) {
         return null;
       }
       // 在建立续行的同一事务核对原执行。重复通知和过期回调都不能领取下一段。
@@ -1193,7 +1233,7 @@ export class ConversationStore {
   getFailedReply(windowId: string, includeDelivered = false): FailedReply | null {
     // 同批新消息会取代旧重试目标。没有待领取消息时，仅允许显式重试末条已交付的回执。
     const stored = this.db.prepare(`
-      ${firstPendingBatchSql}, target AS (
+      ${firstPendingBatchSql()}, target AS (
         SELECT COALESCE(
           (SELECT message_id FROM batch ORDER BY sequence DESC LIMIT 1),
           (SELECT message_id FROM messages WHERE @includeDelivered AND window_id = @windowId AND sender = 'user'
@@ -1214,7 +1254,7 @@ export class ConversationStore {
        WHERE e.role_id = @roleId AND e.window_id = m.window_id AND e.status = 'failed'
          AND (m.processed_by_execution_id IS NULL OR (@includeDelivered AND m.status='receipt_delivered'))
          AND m.claimed_by_execution_id IS NULL
-         AND m.status <> 'transfer_interrupted' AND m.submission_id IS NOT NULL
+         AND m.status <> 'transfer_interrupted' AND m.submission_id IS NOT NULL AND NOT ${mobileSubmissionSql}
     `).get({ windowId, roleId: this.roleId, includeDelivered: includeDelivered ? 1 : 0 }) as
       (Omit<FailedReply, "autoRetryPending"> & { autoRetryPending?: number | null }) | undefined;
     if (!stored) return null;
@@ -2092,7 +2132,8 @@ export class ConversationStore {
         .all(input.executionId, windowId) as Array<{ message_id: string; sequence: number }>;
       // 故事自动续写没有用户消息，但仍是用户直窗的一次成功回复，同样登记观察批次。
       const storyIntentId = this.storyIntentIdOf(input.executionId);
-      const observedBatch = round !== null && execution.triggerType !== "autonomous" &&
+      const mobileReply = isMobileExecution(this.db, input.executionId);
+      const observedBatch = !mobileReply && round !== null && execution.triggerType !== "autonomous" &&
         (userMessages.length > 0 || storyIntentId !== null) &&
         !isAdminSeat(role.builtin_key);
       if (observedBatch) {
@@ -2167,7 +2208,7 @@ export class ConversationStore {
           now,
         });
       }
-      registerMessageEvidence(this.db, {
+      if (!mobileReply) registerMessageEvidence(this.db, {
         roleId: this.roleId,
         messageIds: [
           ...userMessages.map((message) => message.message_id),
@@ -2383,6 +2424,19 @@ export class ConversationStore {
           now,
           input.executionId,
         );
+      // 手机短信仅在停止或重启且确定未派发时重新排队。其余失败保留在原执行下，
+      // 不让桌面新消息、重试按钮或恢复调度再次派发结果未知的调用。
+      const mobile = isMobileExecution(this.db, input.executionId);
+      const mayRequeue = mobile && (input.status === "paused" || input.reason === "PROCESS_INTERRUPTED") &&
+        !this.db.prepare("SELECT 1 FROM model_calls WHERE role_id = ? AND execution_id = ? LIMIT 1")
+          .get(this.roleId, input.executionId);
+      if (mobile) {
+        this.db.prepare(`UPDATE messages AS m SET processed_by_execution_id =
+          CASE WHEN ? THEN NULL ELSE claimed_by_execution_id END,
+          claimed_by_execution_id = NULL, updated_at = ?
+          WHERE claimed_by_execution_id = ? AND processed_by_execution_id IS NULL
+            AND sender = 'user' AND ${mobileSubmissionSql}`).run(Number(mayRequeue), now, input.executionId);
+      }
       // 已委派的工程保留原消息领取，交给工程续行结算，避免重启把原交办当成新指令。
       const recoveringEngineering = (input.reason === "PROCESS_INTERRUPTED" || input.reason === "RECOVERY_RESUME_FAILED") && this.db.prepare(`
         SELECT 1 FROM execution_tasks et JOIN engineering_jobs j USING(task_id) JOIN tasks t USING(task_id)
@@ -2424,7 +2478,7 @@ export class ConversationStore {
             storyIntentId,
           );
       }
-      const failedReply = input.status === "failed" && execution.windowId !== null ? this.getFailedReply(execution.windowId) : null;
+      const failedReply = !mobile && input.status === "failed" && execution.windowId !== null ? this.getFailedReply(execution.windowId) : null;
       // 补答失败或遇到不能重试的错误时，保留模型失败与半句，系统回执附在用户原消息下。
       const deliveredReceipt = failedReply?.executionId === input.executionId &&
         (input.autoRetryPending === false ||
@@ -2586,7 +2640,7 @@ export class ConversationStore {
         now,
       });
       this.modelCalls.markRunningFailed(row.execution_id, now, "PROCESS_INTERRUPTED");
-      const task = this.recovery.getInterruptedTask(row.execution_id);
+      const task = isMobileExecution(this.db, row.execution_id) ? undefined : this.recovery.getInterruptedTask(row.execution_id);
       recovered.push({
         executionId: row.execution_id,
         windowId: row.window_id,
@@ -2600,7 +2654,7 @@ export class ConversationStore {
   }
 
   listSupersededTaskContinuations(): RecoverableTaskContinuation[] {
-    return this.recovery.listSupersededTaskContinuations();
+    return this.recovery.listSupersededTaskContinuations().filter(row => !this.isMobileTask(row.taskId));
   }
 
   failOrphanedModelCalls(now = new Date().toISOString()): number {
@@ -2718,7 +2772,7 @@ export class ConversationStore {
   }
 
   listCommittedExecutionGaps(): CommittedExecutionGap[] {
-    return this.recovery.listCommittedExecutionGaps();
+    return this.recovery.listCommittedExecutionGaps().filter(row => !this.isMobileTask(row.taskId));
   }
 
   hasInterruptedOutput(executionId: string): boolean {

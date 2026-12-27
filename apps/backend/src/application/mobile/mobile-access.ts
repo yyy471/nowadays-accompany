@@ -2,7 +2,7 @@ import { AppError } from "../../domain/errors.js";
 import type { MobileAccess } from "../../domain/mobile-link.js";
 import type { AppStore } from "../../storage/core/app-store.js";
 import type { MobileStore } from "../../storage/core/mobile-store.js";
-import { nextMobileSequence } from "../../storage/role/mobile-history.js";
+import { nextMobileSequence, nextMobileOrdinal } from "../../storage/role/mobile-history.js";
 import type { RoleAccess } from "../role/role-access.js";
 
 export function mobileAccess(app: AppStore, access: RoleAccess, storage: MobileStore,
@@ -18,6 +18,7 @@ export function mobileAccess(app: AppStore, access: RoleAccess, storage: MobileS
           roleId, name: role.displayName, windowId: window.windowId,
           generation: JSON.stringify([index.createdAt, role.createdAt, window.createdAt]),
           nextSequence: nextMobileSequence(business, window.windowId),
+          nextOrdinal: nextMobileOrdinal(business.db),
         };
       });
     } catch { /* 隔离无法打开、正在删除或授权范围外的角色。 */ }

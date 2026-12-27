@@ -9,6 +9,7 @@ import { uniqueToolMap } from "../../mcp/tool-catalog.js";
 import { legacyEngineeringTool } from "../../mcp/engineering-tools.js";
 import { legacyMcpTool, toolDispatchPolicy } from "./tool-dispatcher.js";
 import {
+  AppError,
   AutonomyBudgetExhaustedError,
   ExecutionSupersededError,
   ModelRequestFailedError,
@@ -105,7 +106,7 @@ export class AgentGraphRunner implements TurnEngine {
     private readonly deps: AgentGraphDeps,
     private readonly checkpoints: TurnCheckpoints,
   ) {
-    this.toolMap = uniqueToolMap(deps.tools);
+    this.toolMap = uniqueToolMap(deps.replyOnly ? [] : deps.tools);
     this.maxToolRounds = deps.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
   }
 
@@ -144,6 +145,17 @@ export class AgentGraphRunner implements TurnEngine {
     }
     let step = saved?.step ?? 0;
     let nextNode: ExecutionNode = saved?.nextNode ?? "model";
+    // 只读回复只有一个模型节点，唯一合法的持久化边界是已完成的纯文字。
+    // 不从旧检查点恢复任务、工具节点、调用上下文或待提交的状态。
+    if (this.deps.replyOnly && (
+      input.taskId != null || state.taskId !== null || state.taskAction !== null ||
+      state.executionId !== input.executionId || state.roleId !== input.roleId || state.windowId !== input.windowId ||
+      (saved && (nextNode !== "done" || state.round !== 1 || !state.modelCallId)) ||
+      state.pendingCalls.length || state.rounds.length || Object.keys(state.wireMapping).length ||
+      Object.keys(state.statePatch).length || state.stopKind !== null || state.successfulToolCalls || state.progressNotes ||
+      state.messages.some(message => message.role === "tool" ||
+        (message.role === "assistant" && (message.toolCalls?.length || message.continuation)))
+    )) throw new AppError(409, "REPLY_ONLY_STATE_INVALID", "只读回复无法接续任务或工具状态");
     if (saved?.state.stopKind && nextNode !== "done") this.deps.onSegmentHalt?.(saved.state.stopKind);
     while (nextNode !== "done") {
       if (nextNode === "model") {
@@ -569,6 +581,8 @@ export class AgentGraphRunner implements TurnEngine {
             continue;
           }
           if (event.type === "tool_call") {
+            // 未声明工具的只读请求只接受文字。忽略上游越界的调用及其原生续轮材料。
+            if (this.deps.replyOnly) continue;
             // 拦截后仅留下拒绝标记，避免敏感入参进入后续轮次和执行检查点。
             const protectedInput = needsCredentialEntry(event.name, event.arguments);
             if (calls.some(call => call.wireCallId === event.callId)) {
@@ -591,11 +605,11 @@ export class AgentGraphRunner implements TurnEngine {
             ...(event.incomplete === undefined
               ? {}
               : { incomplete: event.incomplete }),
-            ...(event.continuation === undefined || calls.some(c => needsCredentialEntry(c.name, c.arguments))
+            ...(this.deps.replyOnly || event.continuation === undefined || calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
             // 原始协议分片可能包含临时场记。该轮只保存净化过的续轮材料及计量。
-            ...(event.rawResponse === undefined || hasPrivateRecord() ||
+            ...(this.deps.replyOnly || event.rawResponse === undefined || hasPrivateRecord() ||
               calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { rawResponse: event.rawResponse }),
@@ -778,6 +792,7 @@ export class AgentGraphRunner implements TurnEngine {
   }
 
   async toolsNode(state: AgentExecutionState): Promise<Partial<AgentExecutionState>> {
+    if (this.deps.replyOnly) throw new AppError(403, "REPLY_ONLY_TOOL_FORBIDDEN", "只读回复不能调用工具");
     this.deps.checkStopBoundary?.();
     this.deps.checkRunning();
     this.deps.taskSteps.checkActive(state.roleId, state.taskId);
@@ -1179,6 +1194,7 @@ export class AgentGraphRunner implements TurnEngine {
   }
 
   private toolSpecs(): ModelToolSpec[] {
+    if (this.deps.replyOnly) return [];
     const tools = [...this.deps.tools].sort((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );

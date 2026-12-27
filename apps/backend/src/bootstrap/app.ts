@@ -77,6 +77,7 @@ import { AppStore } from "../storage/core/app-store.js";
 import { SecretStore } from "../storage/core/secret-store.js";
 import { SecretCipher } from "../security/secret-cipher.js";
 import { mobileAccess } from "../application/mobile/mobile-access.js";
+import { MobileChats } from "../application/mobile/mobile-chats.js";
 import { MobileDevices } from "../application/mobile/mobile-devices.js";
 import { MobileServer } from "../http/mobile-server.js";
 import { MobileStore } from "../storage/core/mobile-store.js";
@@ -779,7 +780,10 @@ function assembleBackendApp(
     () => modelDirectory.list().models.filter(model => model.enabled), now);
   const mobile = config.hostToken ? new MobileDevices(
     mobileAccess(appStore, roleAccess, new MobileStore(appStore, cipher), isRoleDeleting), new MobileServer(),
+    undefined, undefined, new MobileChats(roleAccess, roleId => activity.gate.canStart(roleId) && conversation.assertMobileModel(roleId),
+      (roleId, windowId) => conversation.notifyMobileMessage(roleId, windowId)),
   ) : undefined;
+  if (mobile) conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
   const services: ApiServices = {
     ...(mobile && { mobile }),
     modelDirectory,

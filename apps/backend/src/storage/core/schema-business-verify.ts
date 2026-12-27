@@ -2,6 +2,7 @@ import type { RequiredColumns, RequiredIndex } from "./schema-verify.js";
 
 // 撤回与下游入队依赖这些触发器，残缺库不能继续接受写入。
 export const BUSINESS_TRIGGERS = [
+  "mobile_message_insert", "mobile_message_change", "mobile_capture_input",
   "main_stage_source_revoked", "main_stage_source_deleted", "main_stage_card_changed",
   "experience_link_thread", "experience_link_preference",
   "experience_link_event", "experience_link_summary", "experience_link_diary", "experience_link_fact",
@@ -11,6 +12,10 @@ export const BUSINESS_TRIGGERS = [
 
 const stageEvidenceKey = ["role_id", "target_scope", "stage_entry_id", "card_revision", "rule_id", "evidence_fingerprint"];
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "mobile_message_versions", primaryKey: ["ordinal"], columns: ["ordinal", "message_id", "revision"] },
+  { table: "mobile_execution_inputs", primaryKey: ["execution_id", "message_id"], columns: ["execution_id", "message_id", "revision"] },
+  { table: "mobile_submissions", primaryKey: ["message_id"],
+    columns: ["message_id", "host_id", "device_id", "chat_id", "submission_id", "submission_hash", "from_sequence", "from_ordinal"] },
   { table: "worldbook_activation_states", primaryKey: ["role_id","scope_key","entry_version","entry_id"],
     columns: ["role_id","scope_key","entry_version","entry_id","last_matched_turn","last_injected_turn",
       "sticky_until_turn","cooldown_until_turn","delay_until_turn","activated_count","updated_at"] },

@@ -5,6 +5,7 @@ import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileLin
   MobileListener, MobilePacket, MobileSelection } from "../../domain/mobile-link.js";
 import { mobileAddresses, mobileCertificate, mobilePin, newHostIdentity } from "../../infra/mobile-tls.js";
 import { mobileHostName, MobileProofs, type Scope } from "./mobile-proofs.js";
+import type { MobileChats } from "./mobile-chats.js";
 
 const offline = () => new AppError(409, "MOBILE_OFFLINE", "请先启用手机连接");
 const unavailable = () => new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "角色或主会话已变更，请重新授权");
@@ -20,7 +21,8 @@ export class MobileDevices {
   private barrier = Promise.resolve();
 
   constructor(private readonly access: MobileAccess, private readonly listener: MobileListener,
-    private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now) {
+    private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now,
+    private readonly chats?: MobileChats) {
     this.proofs = new MobileProofs(now);
   }
 
@@ -55,11 +57,13 @@ export class MobileDevices {
       ...(device && { device: {
         deviceId: device.binding.deviceId, roleIds: device.snapshots.map(r => r.roleId),
         includeHistory: device.includeHistory, pairedAt: device.pairedAt,
+        allowMessages: device.binding.grants.some(g => g.canSend),
         ...(this.claim && { awaitingFirstSession: true, claimExpiresAt: this.claim.expires }),
       } }),
       ...(pending && { pending: {
         requestId: pending.requestId, code: pending.code, expiresAt: pending.expiresAt,
         roleIds: roleIds(pending), includeHistory: pending.includeHistory,
+        allowMessages: pending.allowMessages,
       } }),
     };
   }
@@ -125,7 +129,7 @@ export class MobileDevices {
     return this.queued(() => this.stop());
   }
 
-  issue(ids: string[], includeHistory: boolean) {
+  issue(ids: string[], includeHistory: boolean, allowMessages = false) {
     if (!this.running) throw offline();
     if (this.current) throw new AppError(409, "MOBILE_ALREADY_PAIRED", "请先撤销已配对设备");
     if (ids.length !== 1) throw unavailable();
@@ -133,7 +137,7 @@ export class MobileDevices {
       const { name, windowId, generation } = this.access.select(roleId);
       return { roleId, name, windowId, generation };
     });
-    const { ticket, expiresAt } = this.proofs.issue({ selections, includeHistory });
+    const { ticket, expiresAt } = this.proofs.issue({ selections, includeHistory, allowMessages });
     const { address, port } = this.state.config;
     const params = new URLSearchParams({ v: "1", address, port: String(port), pin: this.pin, ticket });
     return { uri: "nowadays://pair?" + params.toString(), expiresAt };
@@ -153,9 +157,10 @@ export class MobileDevices {
   private approve(scope: Scope, publicKey: string) {
     if (!this.running || this.current) throw offline();
     const grants: MobileGrant[] = scope.selections.map(snapshot => {
-      const { roleId, name, windowId, nextSequence } = this.revalidate(snapshot);
+      const { roleId, name, windowId, nextSequence, nextOrdinal } = this.revalidate(snapshot);
       if (name !== snapshot.name) throw unavailable();
-      return { kind: "direct", chatId: randomUUID(), canSend: false, windowId,
+      return { kind: "direct", chatId: randomUUID(), canSend: scope.allowMessages && !!this.chats, windowId,
+        fromOrdinal: scope.includeHistory ? 1 : nextOrdinal,
         fromSequence: scope.includeHistory ? 1 : nextSequence, peer: { memberId: randomUUID(), roleId, name } };
     });
     const deviceId = randomUUID();
@@ -187,6 +192,15 @@ export class MobileDevices {
     return device.binding;
   }
 
+  mayReply(roleId: string, windowId: string, internalId: string) {
+    try {
+      const { device, config } = this.state;
+      if (this.closing || !this.chats || !config.enabled || !device || device.binding.hostId !== this.pin) return false;
+      for (const snapshot of device.snapshots) this.revalidate(snapshot);
+      return this.chats.mayReply(device.binding, roleId, windowId, internalId);
+    } catch { return false; }
+  }
+
   private async receive(data: MobilePacket): Promise<unknown> {
     if (!this.running) throw offline();
     const { method, path, body } = data;
@@ -210,6 +224,7 @@ export class MobileDevices {
       return { ...session, hostName: mobileHostName(binding.hostId) };
     }
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
+    if (this.chats) return this.chats.receive(binding, data);
     throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
   }
 }
