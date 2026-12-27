@@ -1,0 +1,108 @@
+{
+  "session": {
+    "protocolVersion": 1,
+    "hostId": "host-demo",
+    "deviceId": "phone-demo",
+    "scopeVersion": 1,
+    "chats": [
+      {
+        "chatId": "chat-1",
+        "kind": "direct",
+        "title": "小满",
+        "canSend": true,
+        "canCall": true,
+        "members": [
+          { "memberId": "m1", "name": "小满" }
+        ]
+      },
+      {
+        "chatId": "chat-2",
+        "kind": "group",
+        "title": "周末小队",
+        "canSend": true,
+        "canNominate": true,
+        "canContinue": true,
+        "members": [
+          { "memberId": "m2", "name": "小满" },
+          { "memberId": "m3", "name": "阿澈" },
+          { "memberId": "m4", "name": "南星" }
+        ]
+      }
+    ]
+  },
+  "messages": [
+    {
+      "chatId": "chat-1",
+      "messageId": "msg-1",
+      "revision": 1,
+      "sender": "role",
+      "memberId": "m1",
+      "senderName": "小满",
+      "text": "刚才说好下班再聊，今天顺利吗？",
+      "createdAt": "2026-12-25T10:20:00.000Z"
+    },
+    {
+      "chatId": "chat-1",
+      "messageId": "msg-2",
+      "revision": 1,
+      "sender": "user",
+      "senderName": "我",
+      "text": "顺利，刚走到车站。",
+      "createdAt": "2026-12-25T10:22:00.000Z"
+    },
+    {
+      "chatId": "chat-1",
+      "messageId": "msg-3",
+      "revision": 1,
+      "sender": "role",
+      "memberId": "m1",
+      "senderName": "小满",
+      "text": "那正好，陪你等会儿车。",
+      "createdAt": "2026-12-25T10:23:00.000Z",
+      "replyTo": { "messageId": "msg-2", "revision": 1 }
+    },
+    {
+      "chatId": "chat-2",
+      "messageId": "msg-4",
+      "revision": 1,
+      "sender": "user",
+      "senderName": "我",
+      "text": "明天几点在公园门口集合？",
+      "createdAt": "2026-12-25T10:25:00.000Z"
+    },
+    {
+      "chatId": "chat-2",
+      "messageId": "msg-5",
+      "revision": 2,
+      "sender": "role",
+      "memberId": "m3",
+      "senderName": "阿澈",
+      "text": "十点吧，我带相机。",
+      "createdAt": "2026-12-25T10:26:00.000Z",
+      "replyTo": { "messageId": "msg-4", "revision": 1 }
+    },
+    {
+      "chatId": "chat-2",
+      "messageId": "msg-6",
+      "revision": 1,
+      "sender": "role",
+      "memberId": "m2",
+      "senderName": "小满",
+      "text": "好呀，我带热茶。",
+      "createdAt": "2026-12-25T10:27:00.000Z",
+      "replyTo": { "messageId": "msg-5", "revision": 2 }
+    }
+  ],
+  "receipt": {
+    "chatId": "chat-1",
+    "submissionId": "send-1",
+    "messageId": "msg-2",
+    "status": "accepted"
+  },
+  "revocation": {
+    "hostId": "host-demo",
+    "deviceId": "phone-demo",
+    "scopeVersion": 2,
+    "revokedChatIds": ["chat-2"]
+  }
+}
