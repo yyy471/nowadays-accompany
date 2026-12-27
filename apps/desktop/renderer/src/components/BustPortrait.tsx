@@ -63,16 +63,6 @@ export function headRatioFor(aspect: number): number {
 const measured = new Map<string, BustMetrics>();
 const cache = new Map<string, Promise<BustMetrics>>();
 
-/** 量不出透明边界时，用原图尺寸走等比放大。 */
-function loadSize(src: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
-    image.onerror = () => reject(new Error('image'));
-    image.src = src;
-  });
-}
-
 /** 兜底度量：整张图当作人物，头部按纵横比推算。 */
 function opaqueMetrics(width: number, height: number): BustMetrics {
   return {
@@ -88,25 +78,19 @@ function opaqueMetrics(width: number, height: number): BustMetrics {
   };
 }
 
+/** 头像、房间封面和舞台经常同时引用同一张立绘。沿用 img 的加载和解码缓存，
+ * 避免为取景再 fetch 原图、创建整幅位图并从显存读回。 */
 async function measure(src: string): Promise<BustMetrics> {
-  let bitmap: ImageBitmap | null = null;
-  let width = 0;
-  let height = 0;
+  const image = new Image();
+  image.decoding = 'async';
+  image.src = src;
   try {
-    const response = await fetch(src);
-    if (!response.ok) throw new Error('image');
-    bitmap = await createImageBitmap(await response.blob());
-    width = bitmap.width;
-    height = bitmap.height;
+    await image.decode();
   } catch {
-    const size = await loadSize(src);
-    return opaqueMetrics(size.width, size.height);
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('image');
+    return opaqueMetrics(image.naturalWidth, image.naturalHeight);
   }
-  try {
-    return measureFigure(bitmap, width, height);
-  } finally {
-    bitmap.close();
-  }
+  return measured.get(src) ?? measureFigure(image, image.naturalWidth, image.naturalHeight);
 }
 
 /** 选角时已有解码完成的同源图片，直接复用它取景，避免再次请求、解码整张立绘。 */
@@ -119,7 +103,7 @@ export function decodedPortraitMetrics(src: string, image: HTMLImageElement): Bu
   return metrics;
 }
 
-function measureFigure(source: HTMLImageElement | ImageBitmap, width: number, height: number): BustMetrics {
+function measureFigure(source: HTMLImageElement, width: number, height: number): BustMetrics {
   const scale = Math.min(1, MEASURE_MAX / Math.max(width, height));
   const canvasWidth = Math.max(1, Math.round(width * scale));
   const canvasHeight = Math.max(1, Math.round(height * scale));
@@ -306,14 +290,16 @@ type BustImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
  * 自带画框的取景图片：画框尺寸由外部 CSS 决定，这里只负责量它并按模式取景。
  * 用于左侧身份栏、《换一位》列表这类「框是布局的一部分」的位置。
  */
-export function BustPicture({ src, alt = '', mode = 'head', className }: {
+export function BustPicture({ src, alt = '', mode = 'head', className, onError, waitForFraming }: {
   src: string;
   alt?: string;
   mode?: BustMode;
   className?: string;
+  onError?: () => void;
+  waitForFraming?: boolean;
 }) {
   const [ref, size] = useFrameSize<HTMLSpanElement>();
-  return <span className={className} ref={ref}><BustImage src={src} alt={alt} size={size} mode={mode}/></span>;
+  return <span className={className} ref={ref}><BustImage src={src} alt={alt} size={size} mode={mode} onError={onError} waitForFraming={waitForFraming}/></span>;
 }
 
 /** 按取景模式渲染的图片；量不出来时退回 CSS 的 cover 取景。 */

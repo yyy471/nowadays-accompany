@@ -30,6 +30,7 @@ type Props = {
 const chapters = ['experiences', 'diary', 'profile'] as const;
 const views = ['home', ...chapters] as const;
 const viewTitle = { experiences: '经历', diary: '日记', profile: '角色介绍' } as const;
+const viewCaption = { experiences: '经历与相处偏好', diary: '纸上的心绪', profile: '关于这个人' } as const;
 const viewEyebrow = { experiences: '经历 · 回看', diary: '日记 · 随笔', profile: '眼前这个人' } as const;
 const creationDateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' });
 
@@ -89,6 +90,7 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
   const sheetRef = useRef<HTMLDivElement>(null);
   const evidenceButton = useRef<HTMLButtonElement>(null);
   const evidencePanelId = useId();
+  const previewId = useId();
   const switchButtonRef = useRef<HTMLButtonElement>(null);
   const selectorRef = useRef<HTMLDivElement>(null);
   const selectorTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -337,22 +339,24 @@ export function Relations({ roles, loading, error, retrying, onRetry, currentId,
               </div>
               <div className="plate-reverse" aria-hidden="true"><FoldIcon /></div>
             </article>
-          </div>
-          <div className="home-copy">
-            <header className="index-heading">
-              <h1>相处手记</h1>
-              <div className="postmark" aria-hidden="true"><div>日常<br /><b>藏本</b></div><svg viewBox="0 0 160 50"><path d="M0 14c25-18 35 18 65 0s40 18 90 0M0 26c25-18 35 18 65 0s40 18 90 0M0 38c25-18 35 18 65 0s40 18 90 0" /></svg></div>
-            </header>
             <nav className="leaves" aria-label={profile.name ? `${profile.name}的藏页` : '藏页目录'}>
               {chapters.map((view, index) => <ControlButton key={view} className={`paper-tab tab-${view}`}
+                aria-label={viewTitle[view]} aria-describedby={previews ? `${previewId}-${view}` : undefined}
                 ref={element => { if (element) homeTabs.current[view] = element; else delete homeTabs.current[view]; }}
                 onClick={event => openView(view, event.currentTarget)}>
                 <span className="tab-number" aria-hidden="true">0{index + 1}</span>
                 <span className="tab-title">{viewTitle[view]}</span>
-                {previews && <span className="tab-preview" title={previews[view]}>{previews[view]}</span>}
+                <span className="tab-caption">{viewCaption[view]}</span>
+                {previews && <span className="tab-preview" id={`${previewId}-${view}`} title={previews[view]}>{previews[view]}</span>}
                 <Arrow />
               </ControlButton>)}
             </nav>
+          </div>
+          <div className="home-copy">
+            <div className="home-eyebrow" aria-hidden="true">{night ? 'STAY A LITTLE, LISTEN A LITTLE' : 'A NOTE FOR OUR DAYS'}</div>
+            <h1>关系</h1>
+            <p>一张人物藏书票，几页一起走过的日常。</p>
+            <div className="postmark" aria-hidden="true"><div>日常<br /><b>藏本</b></div><svg viewBox="0 0 160 50"><path d="M0 14c25-18 35 18 65 0s40 18 90 0M0 26c25-18 35 18 65 0s40 18 90 0M0 38c25-18 35 18 65 0s40 18 90 0" /></svg></div>
           </div>
         </div> : <section className={'inner-view view' + (enter && enter !== 'home' ? ` enter-${enter}` : '')} aria-labelledby="inner-title">
           <div className="inner-rail">

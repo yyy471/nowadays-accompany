@@ -42,7 +42,7 @@ let resumeResponse;
 let closingState;
 let failStatusOnce = false;
 const voiceLines = ['这句**可以**播放。', '这句暂时无法播放。'];
-const prefetchedSpeechPath = '/v1/roles/b/windows/w2/segments/s2/speech';
+const prefetchedSpeechPath = '/v1/roles/b/windows/w1/segments/s2/speech';
 let speechResponse;
 let prefetchedSpeechResponse;
 function silentWav() {
@@ -341,16 +341,16 @@ const server = http.createServer((req, res) => {
   });
   if (p === '/v1/roles/a/windows/w1/events') directStream = res;
   if (p.endsWith('/events')) { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' }); res.write(': connected\n\n'); streams.add(res); res.on('close', () => streams.delete(res)); return; }
-  if (p === '/v1/roles/b/windows/w2/segments/s1/speech') { speechResponse = res; return; }
+  if (p === '/v1/roles/b/windows/w1/segments/s1/speech') { speechResponse = res; return; }
   if (p === prefetchedSpeechPath) { prefetchedSpeechResponse = res; return; }
-  if (p === '/v1/roles/b/windows/w2/messages/r1/scene-image-options') return json(res, { layers: [], reason: '生图服务已停用' });
+  if (p === '/v1/roles/b/windows/w1/messages/r1/scene-image-options') return json(res, { layers: [], reason: '生图服务已停用' });
   if (p === '/v1/roles/b/scene-image') return json(res, { service: { serviceId: 'paint', enabled: false, name: '离线绘图' } });
   if (p === '/v1/image-services') return json(res, { items: [{ serviceId: 'paint', enabled: false, name: '离线绘图',
     credential: { status: 'missing' },
     config: { protocol: 'comfyui', baseUrl: 'http://127.0.0.1:1', timeoutMs: 180000 } }] });
-  if (p === '/v1/roles/b/windows/w2/messages') {
+  if (p === '/v1/roles/b/windows/w1/messages') {
     return json(res, {
-      items: [{ messageId: 'r1', windowId: 'w2', sender: 'assistant', content: voiceLines.join('\n'), sequence: 1, status: 'interrupted', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }],
+      items: [{ messageId: 'r1', windowId: 'w1', sender: 'assistant', content: voiceLines.join('\n'), sequence: 1, status: 'interrupted', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }],
       segments: voiceLines.map((text, ordinal) => ({ messageId: 'r1', segmentId: `s${ordinal + 1}`, ordinal, kind: 'speech', text, createdAt: date })),
       sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0,
     });
@@ -445,6 +445,8 @@ async function verifyOfflineRecovery() {
   const enter = await ev(`(async () => {
     const body = document.querySelector('.studio-home-content');
     [...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    document.querySelector('[data-menu-value=single]').click();
     await new Promise(resolve => requestAnimationFrame(resolve));
     return [body.className, body.getAnimations().length];
   })()`);
@@ -1229,6 +1231,18 @@ async function run() {
   const compactHidden = await layoutAt(720, 540);
   assert.ok(compactHidden.messages.height >= layouts.get(720).messages.height + 54, '窄窗隐藏导航后没有扩展消息区');
   await shot('desktop-720-dock-hidden.png');
+  await ev("document.querySelector('.studio-dock-handle').click()");
+  await until(() => ev("document.activeElement?.matches('.ui-dock-item[aria-current=page]')"));
+  await pressKey('Enter', 13);
+  await until(() => ev("document.activeElement?.dataset.menuValue==='single'"));
+  await pressKey('ArrowRight', 39);
+  await until(() => ev("document.activeElement?.dataset.menuValue==='group'"));
+  await pressKey('ArrowLeft', 37);
+  await until(() => ev("document.activeElement?.dataset.menuValue==='single'"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.ui-page-dock [role=menu]') && document.activeElement?.matches('.ui-dock-item[aria-current=page]')"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.ui-page-dock') && !!document.querySelector('.studio-dock-handle')"));
   await layoutAt(1280, 800);
   await ev("document.querySelector('.ui-studio-brand').click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='home' && !!document.querySelector('.ui-page-dock')"));
@@ -1288,33 +1302,34 @@ async function run() {
   await until(() => discarded.includes('/v1/roles/a/attachments/late'));
   assert.equal(discarded.length, 3, '收起手机保留附件，切角色仅回收未提交及晚到的附件');
   await ev("document.querySelector('.dialogue-history-button').click()");
-  const source = "document.querySelector('.dialogue-history-filters select')";
-  await until(() => ev(source+"?.options.length===2 && !!document.querySelector('.dialogue-history-list')"));
+  await until(() => ev("!!document.querySelector('.dialogue-history-list')"));
+  assert.equal(await ev("!!document.querySelector('.dialogue-history-filters select') || document.querySelector('.dialogue-history').textContent.includes('记录来源')"), false);
   await ev("[...document.querySelectorAll('.dialogue-history-filter button')].find(button => button.innerText==='图片').click()");
   await until(() => ev("document.querySelector('.dialogue-history-empty')?.textContent.includes('现场还没有图片')"));
   await ev("document.querySelector('.dialogue-history-empty button').click()");
   await until(() => ev("!!document.querySelector('.dialogue-history-list')"));
-  await ev(source + ".focus()");
-  assert.equal(await ev(source + "===document.activeElement"), true);
-  assert.equal(await ev(source + ".value"), 'w1');
-  await pressKey(' ', 32);
-  await until(() => ev(source + ".matches(':open')"));
-  await pressKey('ArrowDown', 40);
-  await pressKey('Enter', 13);
-  await until(() => ev(source + "?.value==='w2'"));
-  await until(() => requests.some(p => p.includes('/roles/b/windows/w2/messages')));
-  await until(() => ev(source + "?.value==='w2' && !!document.querySelector('.dialogue-history-list')"));
+  assert.ok(!requests.some(p => p.includes('/roles/b/windows/w2/messages')), '打开历史不读取其它会话');
   await ev("document.querySelector('.dialogue-history-close').click()");
   await until(() => ev("!document.querySelector('.dialogue-history')"));
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
-  // 刚在历史中切到子窗口，离开再点对话时保留同一角色和窗口。
+  await ev("document.querySelector('[aria-label=演出设置]').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-settings-options')"));
+  await ev("[...document.querySelectorAll('.dialogue-settings-options button')].find(button=>button.textContent.includes('查看旧记录')).click()");
+  await until(() => ev("document.querySelector('.dialogue-archives')?.textContent.includes('一条历史消息')"));
+  assert.ok(requests.some(path => path.includes('/roles/b/windows/w2/messages')), '旧记录可单独回看');
+  assert.ok(!requests.some(path => path.includes('/roles/b/windows/w2/events')), '旧记录不接管会话');
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-archives')"));
+  await pressKey('Escape', 27);
+  await until(() => ev("!document.querySelector('.dialogue-settings-options')"));
+  // 退出只读记录后，普通入口仍进入同一角色的主窗。
   await ev("document.querySelector('[aria-label=返回桌面]').click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='home'"));
   const reopened = requests.length;
   await ev("[...document.querySelectorAll('.ui-dock-item')].find(item=>item.textContent.includes('对话')).click()");
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open'"));
-  assert.ok(requests.slice(reopened).some(path => path.includes('/roles/b/windows/w2/messages')), '返回后仍打开刚才的子窗口');
-  assert.ok(!requests.slice(reopened).some(path => path.includes('/roles/b/windows/w1/messages')), '避免先打开错误窗口再跳转');
+  assert.ok(requests.slice(reopened).some(path => path.includes('/roles/b/windows/w1/messages')), '返回主会话');
+  assert.ok(!requests.slice(reopened).some(path => path.includes('/roles/b/windows/w2/messages')), '普通入口不切往旧窗口');
   await verifyVoiceFeedback();
   await ev("document.querySelector('.dialogue-message [aria-label=生成过场图]').click()");
   const imageSetup = "[...document.querySelectorAll('.dialogue-message .photo-development button')].find(el => el.innerText === '去生图设置')";
@@ -1334,7 +1349,7 @@ async function run() {
   await until(() => ev("[...document.querySelectorAll('.ui-menu-item')].some(x=>x.textContent.includes('设置'))"));
   await ev("[...document.querySelectorAll('.ui-menu-item')].find(x=>x.textContent.includes('设置')).click()");
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
-  assert.deepEqual(errors, []); console.log(JSON.stringify({ stoppedMessageHeight, windowSizes: [...layouts.keys()], dockPreference: true, otherPagesKeepDock: true, historyFocus: true, historyLocation: true, voiceFeedback: true, phoneChannel: true, roleSwitch: true, windowSwitch: true, mobile: true, settingsMenu: true, errors }, null, 2));
+  assert.deepEqual(errors, []); console.log(JSON.stringify({ stoppedMessageHeight, windowSizes: [...layouts.keys()], dockPreference: true, otherPagesKeepDock: true, historyFocus: true, historyLocation: true, voiceFeedback: true, phoneChannel: true, roleSwitch: true, archiveIsolation: true, mobile: true, settingsMenu: true, errors }, null, 2));
 }
 run().catch(error => { console.error(error, logs.slice(-1000)); process.exitCode = 1; }).finally(async () => {
   try { if (ws?.readyState === 1) { ws.send(JSON.stringify({ id: 99999, method: 'Browser.close' })); ws.close(); } } catch {}

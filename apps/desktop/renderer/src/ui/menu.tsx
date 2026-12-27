@@ -27,12 +27,13 @@ export function menuKeyIndex(key: string, index: number, count: number) {
 }
 
 /** Action menu; account selection and page navigation have separate semantics. */
-export function DropdownMenu({ label, items, currentLabel, selectedPage, triggerAriaLabel, boundaryRef, triggerIcon, triggerRef, triggerClassName, triggerLayout = 'inline', triggerDecoration }: {
+export function DropdownMenu({ label, items, currentLabel, selectedPage, triggerAriaLabel, boundaryRef, triggerIcon, triggerRef, triggerClassName, triggerLayout = 'inline', triggerDecoration, horizontal, onActivate, onOpenChange, active }: {
   label: string; items: MenuItem[]; currentLabel?: string;
   selectedPage?: string; triggerAriaLabel?: string; boundaryRef?: RefObject<HTMLElement | null>;
   /** 公共触发器扩展：Dock等场景可提供图标、布局与装饰，不复制菜单。 */
   triggerIcon?: IconName; triggerRef?: Ref<HTMLButtonElement>; triggerClassName?: string;
   triggerLayout?: 'inline' | 'stacked' | 'icon'; triggerDecoration?: ReactNode;
+  horizontal?: boolean; active?: boolean; onActivate?: () => void; onOpenChange?: (value: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [present, setPresent] = useState(false);
@@ -57,6 +58,12 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
   const id = useId();
   const controls = () => Array.from(panel.current?.querySelectorAll<HTMLButtonElement>(':is([role="menuitem"],[role="menuitemradio"]):not(:disabled)') ?? []);
 
+  useLayoutEffect(() => {
+    if (!open || !onOpenChange) return;
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [open, onOpenChange]);
+
   const finishClose = useCallback(() => {
     generation.current += 1;
     scope.cancelAll();
@@ -68,7 +75,7 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     setOpen(false);
     if (restore) trigger.current?.focus({ preventScroll: true });
     if (!presentRef.current) return;
-    if (selectedPage || skipsMotion(reduced.current) || !panel.current) { finishClose(); return; }
+    if ((!horizontal && selectedPage) || skipsMotion(reduced.current) || !panel.current) { finishClose(); return; }
     setClosing(true);
   }, [finishClose, selectedPage]);
   const requestOpen = useCallback((focus: 'first' | 'last' | 'selected') => {
@@ -99,7 +106,8 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
       if (!trigger.current || !panel.current || !root.current) return;
       const anchor = trigger.current.getBoundingClientRect(), container = root.current.getBoundingClientRect();
       const bounds = boundaryRef?.current?.getBoundingClientRect();
-      const left = Math.max((bounds?.left ?? 0) + 16, Math.min(anchor.right - panel.current.offsetWidth, (bounds?.right ?? innerWidth) - panel.current.offsetWidth - 16)) - container.left;
+      const start = horizontal ? (anchor.left + anchor.right - panel.current.offsetWidth) / 2 : anchor.right - panel.current.offsetWidth;
+      const left = Math.max((bounds?.left ?? 0) + 16, Math.min(start, (bounds?.right ?? innerWidth) - panel.current.offsetWidth - 16)) - container.left;
       const height = panel.current.scrollHeight + panel.current.offsetHeight - panel.current.clientHeight;
       const placement = menuPlacement(anchor, container, bounds?.bottom ?? innerHeight, height, bounds?.top);
       opensUp.current = placement.top === 'auto';
@@ -109,7 +117,7 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     const scrolled = (event: Event) => { if (!(event.target instanceof Node) || !panel.current?.contains(event.target)) requestClose(); };
     document.addEventListener('scroll', scrolled, true);
     return () => { window.removeEventListener('resize', place); document.removeEventListener('scroll', scrolled, true); };
-  }, [open, requestClose, boundaryRef]);
+  }, [open, requestClose, boundaryRef, horizontal]);
 
   useLayoutEffect(() => {
     if (!present || !open) return;
@@ -185,7 +193,9 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
     const entries = controls();
     const index = entries.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === 'Tab') { requestClose(); return; }
-    const target = menuKeyIndex(event.key, index, entries.length);
+    const key = horizontal && event.key === 'ArrowLeft' ? 'ArrowUp'
+      : horizontal && event.key === 'ArrowRight' ? 'ArrowDown' : event.key;
+    const target = menuKeyIndex(key, index, entries.length);
     if (target !== undefined) { event.preventDefault(); entries[target]?.focus(); }
     else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && event.key !== ' ') {
       const now = Date.now();
@@ -202,20 +212,20 @@ export function DropdownMenu({ label, items, currentLabel, selectedPage, trigger
   const iconOnly = triggerLayout === 'icon';
   const icon = triggerIcon ?? (iconOnly ? 'more' : undefined);
   return <div className="ui-menu" data-icon-only={iconOnly || undefined} ref={root}>
-    <ControlButton className={`ui-menu-trigger${triggerClassName ? ` ${triggerClassName}` : ''}`} ref={setTrigger} title={iconOnly ? triggerAriaLabel ?? label : undefined} data-current={currentLabel ? true : undefined} aria-label={triggerAriaLabel ?? (currentLabel ? `${label}，当前页面：${currentLabel}` : iconOnly ? label : undefined)} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
-      onClick={() => { if (open) requestClose(); else requestOpen('selected'); }}
+    <ControlButton aria-current={active ? 'page' : undefined} className={`${horizontal ? '' : 'ui-menu-trigger'}${triggerClassName ? ` ${triggerClassName}` : ''}`} ref={setTrigger} title={iconOnly ? triggerAriaLabel ?? label : undefined} data-current={currentLabel ? true : undefined} aria-label={triggerAriaLabel ?? (currentLabel ? `${label}，当前页面：${currentLabel}` : iconOnly ? label : undefined)} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
+      onClick={() => { if (open) requestClose(); else if (onActivate) onActivate(); else requestOpen('selected'); }}
       onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); requestOpen(event.key === 'ArrowUp' ? 'last' : 'first'); } }}>
       {icon ? <span className="ui-menu-trigger-icon" aria-hidden="true"><Icon name={icon} size={iconOnly ? 32 : 20} /></span> : null}
       {!iconOnly && <span className="ui-menu-trigger-label">{triggerLayout !== 'stacked' && selectedPage && currentLabel ? currentLabel : label}</span>}
       {icon || triggerLayout === 'stacked' ? null : <Icon name="chevron" size={16} />}
       {triggerDecoration}
     </ControlButton>
-    {present ? <div className="ui-menu-panel" role="menu" tabIndex={-1} aria-label={label} id={id} ref={panel} style={position} onKeyDown={keyboard}
+    {present ? <div className="ui-menu-panel" role="menu" aria-orientation={horizontal ? 'horizontal' : undefined} tabIndex={-1} aria-label={label} id={id} ref={panel} style={position} onKeyDown={keyboard}
       data-closing={closing || undefined} inert={closing || undefined} aria-hidden={closing || undefined}
       onBlur={event => { if (event.relatedTarget instanceof Node && !root.current?.contains(event.relatedTarget)) requestClose(); }}>
       {items.map(item => <div key={item.id} className="ui-menu-entry">
         {item.separatorBefore && <div className="ui-menu-separator" role="separator" />}
-        <ControlButton role={selectedPage ? 'menuitemradio' : 'menuitem'} aria-checked={selectedPage ? selectedPage === item.id : undefined} tabIndex={-1} disabled={item.disabled} data-tone={item.tone} className="ui-menu-item"
+        <ControlButton data-menu-value={item.id} role={selectedPage ? 'menuitemradio' : 'menuitem'} aria-checked={selectedPage ? selectedPage === item.id : undefined} tabIndex={-1} disabled={item.disabled} data-tone={item.tone} className="ui-menu-item"
           onClick={() => { requestClose(true); item.onSelect(); }}>{item.icon ? <Icon name={item.icon} size={20} /> : null}{item.label}</ControlButton>
       </div>)}
     </div> : null}

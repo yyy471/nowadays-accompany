@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { replyTarget, roomPerformance, roomPersonName } from '../src/conversation/room-performance';
+import { bookCast, replyTarget, roomPerformance, roomPersonName, roomPortrait } from '../src/conversation/room-performance';
+import { createDialogueNavigation } from '../src/conversation/dialogue-navigation';
 import { createRoomSync, mergeMetadata, mergeRoom, type Snapshot, type Turn } from '../src/conversation/room-sync';
 
 function turn(seq: number, revision = 1): Turn {
@@ -10,6 +11,52 @@ function turn(seq: number, revision = 1): Turn {
 const initial: Snapshot = { roomId: 'room', name: '初名', metadataRevision: 0, directorResourceId: null, directorModelName: null,
   version: 40, seats: [], turns: Array.from({ length: 40 }, (_, i) => turn(i + 1)), used: 0,
   nextBefore: null, pending: null, presented: null, waitReason: null };
+
+test('在场立绘按身份与句内服饰取图，不借用同名成员、旧发言或末段换装图', () => {
+  const a = { roleId: 'a', name: '甲', present: true, available: true, outfitId: 'day', assetId: 'smile', homeAssetId: 'day-home' };
+  const b = { ...a, roleId: 'b', assetId: 'quiet', homeAssetId: 'my-home' };
+  const actor: Turn = { ...turn(2), kind: 'role', speakerRoleId: a.roleId, assetId: 'last',
+    seatSnapshot: { ...a, outfitId: 'night', assetId: 'last', homeAssetId: 'night-home' } };
+  const row = { segmentId: '1', text: '你好', outfitId: 'day', assetId: 'wave' };
+  assert.deepEqual(roomPortrait(a, actor, row), { roleId: 'a', asset: 'wave', home: 'day-home' });
+  assert.deepEqual(roomPortrait(b, actor, row), { roleId: 'b', asset: 'quiet', home: 'my-home' });
+  assert.deepEqual(roomPortrait(a, actor, { ...row, outfitId: 'other', assetId: undefined }), { roleId: 'a', asset: null, home: null });
+  assert.equal(roomPortrait(a, { ...actor, seatSnapshot: b }, undefined).asset, 'smile');
+});
+
+test('Dock 只记主动选择的模式和房间渠道，退出到目录后不重开，逐句位置和编辑状态不落盘', () => {
+  let value = '';
+  const storage = { getItem: () => value, setItem: (_: string, next: string) => { value = next; } };
+  const session = createDialogueNavigation(storage);
+  assert.equal(session.mode, null);
+  session.choose('group');
+  const one = session.enter('first', 'scene');
+  one.editing = true;
+  one.read = { key: 'line-private', index: 2, chars: 3 };
+  session.enter('second', 'scene');
+  assert.equal(session.enter('first'), one);
+  session.rememberChannel('first', 'phone');
+  assert.doesNotMatch(value, /line-private|editing|chars/);
+  const reopened = createDialogueNavigation(storage);
+  assert.equal(reopened.mode, 'group');
+  assert.equal(reopened.roomId, 'first');
+  assert.deepEqual(reopened.enter('first', 'scene'), { channel: 'phone' });
+  reopened.directory();
+  assert.equal(createDialogueNavigation(storage).roomId, '');
+  value = 'bad';
+  assert.equal(createDialogueNavigation(storage).mode, null);
+});
+
+test('多人书页按画布裁定人数，保留同伴的站位且旁白不换人', () => {
+  const seats = ['a', 'b', 'c', 'd'].map(roleId => ({ roleId, name: '甲', assetId: null, present: true, available: true }));
+  const cast = (lead: string | undefined, to: string[], prev: string[], width: number) =>
+    bookCast(seats, lead, to, ['b', 'a'], prev, width).map(s => s.roleId);
+  assert.deepEqual(cast('d', ['c'], ['a', 'c'], 526), ['d', 'c']);
+  assert.deepEqual(cast('c', ['d'], ['d', 'c'], 526), ['d', 'c']);
+  assert.deepEqual(cast(undefined, [], ['d', 'c'], 526), ['d', 'c']);
+  assert.deepEqual(cast('d', ['c'], ['a', 'c'], 250), ['d']);
+  assert.deepEqual(cast('c', ['gone'], ['a', 'c'], 526), ['b', 'c']);
+});
 
 function apply(current: Snapshot | null, incoming: Snapshot) {
   const result = mergeRoom(current, incoming);

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { BustPicture } from '../components/BustPortrait';
+import { RoomFace } from './RoomDirectory';
 import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
 import { useRoleFaces } from '../components/use-role-faces';
-import type { RoleListItem } from '../types';
-import { Checkbox, Icon, Modal } from '../ui';
+import { appearanceAssetUrl, type RoleListItem } from '../types';
+import { Checkbox, IconButton, Modal } from '../ui';
 import { roomChannelLabels, seatPresent } from './room-performance';
 import type { RoomChannel, Snapshot } from './room-sync';
 
-function useRoomRoles(roles: RoleListItem[]) {
+function useRoomRoles(roles: RoleListItem[], room?: Snapshot) {
   const available = roles.filter(role => role.status === 'ready');
   const unavailable = roles.filter(role => role.status !== 'ready');
-  const faces = useRoleFaces(available.map(role => role.roleId), true);
+  const seated = new Set(room?.seats.filter(seat => seat.homeAssetId || seat.assetId).map(seat => seat.roleId));
+  const faces = useRoleFaces(available.map(role => role.roleId).filter(id => !seated.has(id)), true, true);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   useEffect(() => {
     const request = new AbortController();
@@ -35,11 +36,6 @@ function useRoomRoles(roles: RoleListItem[]) {
   return { available, unavailable, faces, reasons };
 }
 
-function MemberFace({ url }: { url?: string }) {
-  return url ? <BustPicture className="room-member-face" src={url} mode="head"/>
-    : <span className="room-member-face" aria-hidden="true"><Icon name="person" size={18}/></span>;
-}
-
 export function RoomMembers({ roles, checked, onChange, disabled = false }: {
   roles: RoleListItem[];
   disabled?: boolean;
@@ -50,7 +46,7 @@ export function RoomMembers({ roles, checked, onChange, disabled = false }: {
   if (!roles.length) return <p>还没有可以加入房间的角色。</p>;
   return <div className="room-members">
     {available.map(role => <label key={role.roleId}>
-      <MemberFace url={faces[role.roleId]?.url}/>
+      <RoomFace url={faces[role.roleId]?.url}/>
       <span>{role.displayName}{reasons[role.roleId] && <small>{reasons[role.roleId]}</small>}</span>
       <Checkbox checked={checked(role.roleId)} disabled={disabled} onChange={event => onChange(role.roleId, event.target.checked)}/>
     </label>)}
@@ -60,12 +56,13 @@ export function RoomMembers({ roles, checked, onChange, disabled = false }: {
 
 const channels = ['scene', 'phone'] as const;
 
-export function RoomPresence({ room, roles, channel, locked, save, close }: {
+export function RoomPresence({ room, roles, channel, locked, save, close, onDirect }: {
   room: Snapshot; roles: RoleListItem[]; channel: RoomChannel; locked: boolean;
   save: (body: { idempotencyKey: string; roleId: string; channel: RoomChannel; present: boolean }) => Promise<void>;
   close: () => void;
+  onDirect: (roleId: string) => void;
 }) {
-  const { available, unavailable, faces, reasons } = useRoomRoles(roles);
+  const { available, unavailable, faces, reasons } = useRoomRoles(roles, room);
   const [open, setOpen] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -102,9 +99,12 @@ export function RoomPresence({ room, roles, channel, locked, save, close }: {
             const status = !ready ? role.initError ? '初始化失败' : '正在准备'
               : reasons[role.roleId] || (seat && !seat.available ? '暂不可用' : '');
             const note = [!seat ? '未邀请' : !seat.present ? '暂离' : '', status].filter(Boolean).join(' · ');
+            const asset = seat?.homeAssetId ?? seat?.assetId;
             return <tr key={role.roleId}>
-              <th scope="row"><div><MemberFace url={faces[role.roleId]?.url}/>
+              <th scope="row"><div><RoomFace name={role.displayName} url={asset ? appearanceAssetUrl(role.roleId, asset) : faces[role.roleId]?.url}/>
                 <span>{role.displayName}{note && <small>{note}</small>}</span>
+                {ready && seat && <IconButton icon="messages" variant="ghost" label={'和' + role.displayName + '单聊'}
+                  disabled={saving} onClick={() => onDirect(role.roleId)}/>}
               </div></th>
               {channels.map(column => {
                 const checked = !!seat && seatPresent(seat, column);

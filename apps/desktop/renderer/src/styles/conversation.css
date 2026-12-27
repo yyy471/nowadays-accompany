@@ -640,11 +640,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 }
 [data-ui-theme="xiacheng"] .dialogue-preset-switch.ui-switch { width: auto; flex: none; padding: 0; }
 .dialogue-preset-switch :is(.ui-switch-label, .ui-switch-value) { display: none; }
-.dialogue-setting-hint { margin: 0; font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--nd-semantic-color-text-muted); }
 .dialogue-story-continue { background: var(--dlg-entry); }
 .dialogue-story-continue:hover:not(:disabled) { background: color-mix(in srgb, var(--dlg-entry) 86%, var(--dlg-ink)); }
-.dialogue-scene-options { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px 22px; }
-.dialogue-scene-options .btn { min-height: 44px; }
 .dialogue-regenerate-body { display: grid; gap: var(--nd-semantic-space-field-group); min-width: 0; }
 .dialogue-regenerate-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nd-semantic-space-icon-label); }
 .dialogue-toast[data-error] { pointer-events: auto; overscroll-behavior: contain; }

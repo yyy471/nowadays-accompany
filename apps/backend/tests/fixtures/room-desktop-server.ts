@@ -40,7 +40,8 @@ const f=createRoomFixture({async *stream(req){
   return images.generate(input);
 } });
 let delayedSprite="",coatHome="";
-const wave = Buffer.alloc(44 + 16000 * 2 * 3);
+// 窗口测试会在两句之间操作多个弹窗。测试音轨须覆盖交互过程，才能验证新语音开始后旧语音才停。
+const wave = Buffer.alloc(44 + 16000 * 2 * 15);
 wave.write("RIFF");
 wave.writeUInt32LE(wave.length - 8, 4);
 wave.write("WAVEfmt ", 8);
@@ -89,7 +90,8 @@ try {
   for (const [i, id] of people.entries()) {
     const pose=["speaking","listen","wave","thinking"][i];
     const art=new URL("../../assets/presets/xiacheng/outfits/default/sprites/"+pose+".png",import.meta.url);
-    const png=await sharp(fileURLToPath(art)).resize({height:640}).png().toBuffer();
+    const portrait = i % 2 && process.argv[2] ? process.argv[2] : fileURLToPath(art);
+    const png=await sharp(portrait).resize({height:640}).png().toBuffer();
     const day=await f.app.services.appearance.importOutfit(id, { name: "日常", home: { fileName: "主页.png", data: png }, sprites: [{ fileName: "平静.png", data: png }, { fileName: "微笑.png", data: png }] });
     await f.app.services.appearance.renameOutfit(id, day.outfitId, { spritePerformances: {
       [day.sprites[1]!.assetId]: i === 0 ? { voice: "带笑轻声", motion: "lean" } : { voice: "小声回应", motion: "back" },
@@ -108,11 +110,21 @@ try {
     }
   }
   const port = await listen(f.app.server, 0, "127.0.0.1");
+  async function addUnillustratedRoom() {
+    const { roleId } = createLegacyRole(f.app, { displayName: "迟来的成员", definition: { text: "迟来的成员" } });
+    const room = f.app.services.rooms.create("很长的房间名称".repeat(12), [roleId, f.roleId]);
+    const data = await sharp(process.argv[2]!).resize({ height: 640 }).png().toBuffer();
+    const outfit = await f.app.services.appearance.importOutfit(roleId, {
+      name: "日常", home: { fileName: "立绘.png", data }, sprites: [],
+    });
+    process.send?.({ name: room.name, roleId, asset: outfit.home!.assetId, original: room.seats[0]!.assetId });
+  }
   process.send?.({ base: "http://127.0.0.1:" + port, roleId: f.roleId, secondId: f.secondId, delayedSprite,coatHome });
   await new Promise<void>(resolve => {
     process.on("message", message => {
       if (message === "finish-actor") actorTail.resolve();
       if (message === "finish-image") imageReturn.resolve();
+      if (message === "old-room") void addUnillustratedRoom().catch(error => process.send?.({ error: String(error) }));
       if (message === "close") resolve();
     });
     process.once("disconnect", () => resolve());

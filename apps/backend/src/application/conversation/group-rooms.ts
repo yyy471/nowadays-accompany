@@ -288,6 +288,31 @@ export class GroupRooms {
       return failure ? { ...item, unavailable: failure.code } : item;
     });
   }
+  /** 目录只读公开棒次，不走玩家回看原稿，也不投影角色记忆、幕后往来或未读台词。 */
+  summaries() {
+    return this.list().map(item => {
+      if (this.unavailable.has(item.roomId)) return item;
+      try {
+        const room = this.get(item.roomId);
+        const state = room.read();
+        const recent = room.recent(undefined, 2);
+        const last = recent.at(-1);
+        const shown = recent.reverse().find(turn => turn.kind === "user" || turn.sealed ||
+          state.presented === turn.turnId + "/" + turn.revision);
+        const members = state.seats.filter(seat => seat.present && this.deps.exists(seat.roleId))
+          .map(seat => ({ roleId: seat.roleId, name: seat.name, assetId: seat.homeAssetId ?? seat.assetId }));
+        return { ...item, summary: {
+          members, premise: Array.from(state.premise ?? "").slice(0, 120).join(""),
+          channel: state.channel ?? "scene", activityAt: last?.createdAt ?? item.createdAt,
+          preview: shown ? Array.from(shown.name + " · " + shown.content.replace(/\s+/gu, " ").trim()).slice(0, 120).join("") : "",
+          unread: !!last && shown !== last,
+        } };
+      } catch {
+        // 个别房间损坏不能拦住其它房间。沿用目录的单房间重试入口。
+        return { ...item, unavailable: "ROOM_PREVIEW_UNAVAILABLE" };
+      }
+    });
+  }
   worldbooks(ids: string[]) {
     return { items: this.deps.worldbooks([...new Set(ids)].filter(id => this.deps.exists(id))) };
   }

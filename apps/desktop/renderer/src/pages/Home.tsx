@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { RoleListItem } from '../types';
 import { api } from '../api';
-import { Button, ErrorNote, Icon, IconButton, LoadingNote } from '../ui';
+import { Button, ErrorNote, Icon, LoadingNote } from '../ui';
 import { HomeScene } from '../components/home/HomeScene';
 import { HomeRoleName } from '../components/home/HomeRoleName';
 import { deriveOnboardingState, modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
@@ -155,7 +155,7 @@ export function HomePage({
                     className="home-letter-primary" onClick={start} busy={onboardingResuming} disabled={locked || action === 'wait'}>
                     {action ? onboarding?.label : '进入对话'}
                   </Button>
-                  {onOpenRooms && <IconButton icon="accounts" label="群聊" className="home-rooms" disabled={locked} onClick={onOpenRooms}/>}
+                  {onOpenRooms && <Button icon="accounts" className="home-rooms" aria-label="群聊" disabled={locked} onClick={onOpenRooms}>群聊</Button>}
                 </div>
                 {onboardingError && <p className="home-onboarding-error" role="alert">{onboardingError}</p>}
                 <div className="home-link-row">

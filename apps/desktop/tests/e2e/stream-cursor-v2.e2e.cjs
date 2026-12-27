@@ -33,6 +33,7 @@ async function run(loader) {
       await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
       await wait("!!document.querySelector('.ui-dock-item')", '桌面就绪');
       await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click()");
+      await require('../helpers/open-direct-chat.cjs').chooseSingle(ev);
       const opened = "document.querySelector('.dialogue-connection')?.dataset.state === 'open'";
       const lines = "[...document.querySelectorAll('.dialogue-message.assistant .dialogue-bubble')].map(node => node.innerText.trim())";
       await wait(`${opened} && ${lines}.length === 1`, '首次只显示首句');

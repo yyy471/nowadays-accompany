@@ -620,6 +620,98 @@ test("导入的记忆和日记能全文检索，现场和手机历史可读且�
   });
 });
 
+function conversationImportInput(source: string) {
+  return {
+    source, entry: "create" as const, target: { kind: "new" as const },
+    selection: [{ module: "conversations" as const, id: "conversations" }],
+    options: { createDefinition: { displayName: "温室角色", profile: "负责照料植物。" } },
+  };
+}
+
+test("对话模块排除内部窗口，空主窗和有内容的主窗都按身份恢复，次窗保持独立", async t => {
+  const { app, root, transfer } = setup(t);
+  const { roles, messages } = app.services;
+  const { roleId, defaultWindowId } = roles.createRole({ displayName: "原角色", definition: { text: "园艺师" } });
+  function add(windowId: string, content: string, channel: "phone" | "scene") {
+    app.roleAccess.withStore(roleId, ({ business }) => {
+      const at = new Date().toISOString();
+      business.db.prepare(`INSERT INTO messages
+        (message_id, window_id, sender, content, source_platform, channel, status, sequence, created_at, updated_at)
+        VALUES (?, ?, 'assistant', ?, 'nowadays', ?, 'completed', 1, ?, ?)`)
+        .run(randomUUID(), windowId, content, channel, at, at);
+    });
+  }
+  const internal = app.roleAccess.withStore(roleId, ({ business }) =>
+    business.createWindow({ roleId, kind: "custom", source: "nowadays-autonomy" }).windowId);
+  add(internal, "仅内部收尾", "scene");
+  const empty = await transfer.previewModuleExport(roleId, ["conversations"]);
+  assert.deepEqual(empty.emptyModules, ["conversations"]);
+  assert.deepEqual(empty.paths, ["nowadays-files/manifest.json"]);
+  add(roles.createWindow(roleId, { kind: "custom", source: "qq" }).windowId, "第一份记录", "phone");
+  add(roles.createWindow(roleId, { kind: "custom", source: "nowadays" }).windowId, "第二份记录", "scene");
+  for (const withMain of [false, true]) {
+    if (withMain) add(defaultWindowId, "主窗消息", "phone");
+    const preview = await transfer.previewModuleExport(roleId, ["conversations"]);
+    const destination = path.join(root, withMain ? "filled" : "empty");
+    fs.mkdirSync(destination);
+    const { directory } = await transfer.confirmModuleExport(roleId, preview.previewId, destination);
+    const recordFile = path.join(directory, "conversations/records.json");
+    const indexFile = path.join(directory, "conversations/windows.json");
+    const records = fs.readFileSync(recordFile, "utf8");
+    const index = fs.readFileSync(indexFile, "utf8");
+    assert.doesNotMatch(records + index, /仅内部收尾|nowadays-autonomy/);
+    assert.equal((records + index).includes(internal), false);
+    assert.equal(JSON.parse(index).defaultWindowId, defaultWindowId);
+    fs.writeFileSync(recordFile, JSON.stringify(JSON.parse(records).reverse()));
+    await readRoleModuleDirectoryForValidation(directory);
+    const input = conversationImportInput(directory);
+    const checked = await transfer.previewModuleImport(input);
+    assert.ok(checked.previewId);
+    assert.equal(JSON.stringify(checked).includes(defaultWindowId), false);
+    const imported = await transfer.confirmModuleImport(checked.previewId);
+    const windows = roles.listWindows(imported.roleId);
+    assert.equal(windows.length, 3);
+    const primary = roles.getRole(imported.roleId).defaultWindowId;
+    assert.notEqual(primary, defaultWindowId);
+    const read = (id: string) => messages.list(imported.roleId, id, null, 10).items.map(m => [m.content, m.channel]);
+    assert.deepEqual(read(primary), withMain ? [["主窗消息", "phone"]] : []);
+    assert.deepEqual(windows.filter(w => w.kind === "custom").map(w => [w.source, read(w.windowId)]), [
+      ["qq", [["第一份记录", "phone"]]], ["nowadays", [["第二份记录", "scene"]]],
+    ]);
+  }
+});
+
+test("无索引的旧多窗对话逐窗保留，伪造内部来源、索引缺项和确认前换窗均被拦截", async t => {
+  const { app, root, transfer } = setup(t);
+  const source = path.join(root, "legacy");
+  fs.mkdirSync(path.join(source, "conversations"), { recursive: true });
+  fs.writeFileSync(path.join(source, "manifest.json"), JSON.stringify({ spec: "nowadays.files/v2", id: "legacy",
+    revision: 1, modules: { conversations: "conversations/records.json" } }));
+  const windows = ["a", "b"].map(windowId => ({ windowId, source: "nowadays" }));
+  fs.writeFileSync(path.join(source, "conversations/records.json"), JSON.stringify(windows.map(({ windowId }) => ({
+    id: windowId, windowId, sequence: 1, sender: "assistant", channel: "scene", content: windowId, createdAt: "2026-12-01T18:00:00Z",
+  }))));
+  const input = conversationImportInput(source);
+  const preview = await transfer.previewModuleImport(input);
+  assert.ok(preview.previewId);
+  assert.match(preview.items[0]!.warnings![0]!, /未标明主对话/);
+  const { roleId } = await transfer.confirmModuleImport(preview.previewId);
+  const restored = app.services.roles.listWindows(roleId).map(w => [w.kind,
+    app.services.messages.list(roleId, w.windowId, null, 10).items.map(m => m.content)]);
+  assert.deepEqual(restored, [["main", []], ["custom", ["a"]], ["custom", ["b"]]]);
+  const save = (items: typeof windows, main = "a") => fs.writeFileSync(path.join(source, "conversations/windows.json"),
+    JSON.stringify({ version: 1, defaultWindowId: main, windows: items }));
+  for (const invalid of [windows.slice(1), [...windows, windows[0]!], [{ windowId: "a", source: " nowadays-autonomy " }, windows[1]!]]) {
+    save(invalid);
+    await assert.rejects(transfer.previewModuleImport(input), { code: "ROLE_MODULE_IMPORT_INVALID_SOURCE" });
+  }
+  save(windows);
+  const current = await transfer.previewModuleImport(input);
+  assert.ok(current.previewId);
+  save(windows, "b");
+  await assert.rejects(transfer.confirmModuleImport(current.previewId), { code: "ROLE_MODULE_IMPORT_PREFLIGHT_STALE" });
+});
+
 test("批次按角色和来源恢复，改名与重启不重复写入已提交的套装", async t => {
   const results = process.env.P1_REVIEW_TMP_ROOT ?? path.resolve(backend, "../../test-results/backend-acceptance");
   fs.mkdirSync(results, { recursive: true });

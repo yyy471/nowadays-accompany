@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { ControlButton, Icon, createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from '../../ui';
+import { ControlButton, DropdownMenu, Icon, createMotionScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from '../../ui';
+import type { ConversationMode } from '../../conversation/dialogue-navigation';
 import { MoreMenu } from './MoreMenu';
 import { dockDestinations, moreDestinations } from '../../lib/navigation';
 
@@ -19,7 +20,11 @@ function itemFrom(target: EventTarget | null): HTMLElement | null {
  * 全局手账Dock：结构沿用真实导航，只增加共享选中签、项内跟随与按压层。
  * 选中始终跟随已提交路由；草稿准入取消时页面与选中都不移动。
  */
-export function PageDock({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
+
+export function PageDock({ page, onNavigate, dialogue, onDialogue, onChooser }: {
+  page: string; onNavigate: (page: string) => void; dialogue: ConversationMode | null;
+  onDialogue: (mode: ConversationMode) => void; onChooser: (open: boolean) => void;
+}) {
   const policy = useMotionPolicy();
   const reduced = useRef(policy.reduced);
   reduced.current = policy.reduced;
@@ -212,7 +217,17 @@ export function PageDock({ page, onNavigate }: { page: string; onNavigate: (page
       item?.removeAttribute('data-pressed');
     }}>
     <span className="ui-dock-marker" aria-hidden="true" ref={markerRef} />
-    {dockDestinations.map(item => <ControlButton key={item.id}
+    {dockDestinations.map(item => item.id === 'conversation' ? <DropdownMenu key={item.id}
+      triggerRef={element => { if (element) itemRefs.current.set(item.id, element); else itemRefs.current.delete(item.id); }}
+      triggerIcon={item.icon} triggerLayout="stacked" triggerClassName="ui-dock-item"
+      triggerDecoration={<span className="ui-dock-surface" aria-hidden="true"/>}
+      label={item.label} horizontal active={page === item.id}
+      selectedPage={page === item.id ? dialogue ?? undefined : undefined}
+      onOpenChange={onChooser} onActivate={page !== item.id && dialogue ? () => onDialogue(dialogue) : undefined}
+      items={[
+        { id: 'single', label: '单聊', onSelect: () => onDialogue('single') },
+        { id: 'group', label: '群聊', onSelect: () => onDialogue('group') }
+      ]}/> : <ControlButton key={item.id}
       ref={(element) => { if (element) itemRefs.current.set(item.id, element); else itemRefs.current.delete(item.id); }}
       className="ui-dock-item" aria-current={page === item.id ? 'page' : undefined}
       onClick={() => onNavigate(item.id)}>

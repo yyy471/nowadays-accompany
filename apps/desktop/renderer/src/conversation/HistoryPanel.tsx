@@ -72,7 +72,6 @@ function entryJumpLabel(entry: HistoryMessageEntry, roleName: string): string {
 export function HistoryPanel({
   open,
   feedback,
-  sources,
   messages,
   roleName,
   story,
@@ -88,7 +87,6 @@ export function HistoryPanel({
 }: {
   open: boolean;
   feedback?: ReactNode;
-  sources?: ReactNode;
   messages: PerfRow[];
   roleName: string;
   story: boolean;
@@ -420,7 +418,6 @@ export function HistoryPanel({
     {feedback}
     {error && <div role="alert">{error} <Button size="sm" onClick={onRetry}>重试读取</Button></div>}
     <div className="dialogue-history-filters" role="group" aria-label="按附件与交付筛选">
-      {sources}
       {([
         ['all', '全部'],
         ['image', '图片'],

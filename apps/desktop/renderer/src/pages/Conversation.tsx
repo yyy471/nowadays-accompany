@@ -1,6 +1,9 @@
+import { ArchivedMessages } from '../conversation/ArchivedMessages';
+import { resolveDirectWindow } from '../conversation/window-memory';
+import type { DialogueNavigation } from '../conversation/dialogue-navigation';
 import { portraitMetrics } from '../components/BustPortrait';
 import { PaperSkeleton } from '../components/PaperSkeleton';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
@@ -53,12 +56,6 @@ const categoryScenes: Record<SegmentBackground['category'], string> = {
 
 import {readPreference, savePreference} from '../conversation/dialogue-preference';
 
-function windowLabel(windowItem: { kind: string; source: string }, index: number): string {
-  if (windowItem.kind === 'main') return '主对话';
-  const source = windowItem.source === 'nowadays' ? '页面窗口' : windowItem.source === 'qq' ? 'QQ 窗口' : (windowItem.source || '自定义窗口');
-  return `${source} ${index + 1}`;
-}
-
 type RoleTaskItem = CancelableTask & TaskReplyProjection;
 
 export interface ConversationReturn {
@@ -72,17 +69,25 @@ export interface ConversationReturn {
   replyTarget?: string | null;
   replySettled?: boolean;
   waiting: SessionState['wait'];
+  fromRooms?: boolean;
   discard?: () => void;
 }
 
-export function ConversationPage(props: React.ComponentProps<typeof DirectConversation> & { rooms?: boolean; roomDrafts: RoomDrafts; onExitRooms: () => void }) {
-  if (props.rooms) return <RoomPage roles={props.roles} drafts={props.roomDrafts} onBack={props.onExitRooms}/>;
-  return <DirectConversation {...props}/>;
+export function ConversationPage({ rooms, roomDrafts, onExitRooms, onDirect, navigation, ...direct }: React.ComponentProps<typeof DirectConversation> & {
+  rooms: boolean; navigation: DialogueNavigation; roomDrafts: RoomDrafts; onExitRooms: () => void; onDirect: (roleId: string) => void;
+}) {
+  // 保留建房表单和房间位置。只有正在看的会话可以订阅事件、播放或确认已读。
+  return <>
+    {!rooms && <DirectConversation {...direct}/>}
+    <RoomPage active={rooms} navigation={navigation} menuOpen={direct.dialogueMenu} currentId={direct.currentId} roles={direct.roles} drafts={roomDrafts} onBack={onExitRooms} onDirect={onDirect}/>
+  </>;
 }
 
 function DirectConversation({
   firstVisit,
   returnMemory,
+  captureDirect,
+  dialogueMenu,
   onConfigureImage,
   roles,
   currentId,
@@ -104,8 +109,7 @@ function DirectConversation({
   onCreateRole,
   onRoleStateChanged,
   initialTarget,
-  rememberedWindowId,
-  onRememberWindow,
+  onVisitMain,
   onTargetHandled,
   onVisibleWindow,
   onReturnFeed,
@@ -113,6 +117,8 @@ function DirectConversation({
 }: {
   roles: RoleListItem[];
   returnMemory?: React.RefObject<ConversationReturn | null>;
+  dialogueMenu: boolean;
+  captureDirect: React.RefObject<(() => void) | null>;
   onConfigureImage: (serviceId?: string) => void;
   firstVisit?: boolean;
   currentId: string;
@@ -135,8 +141,7 @@ function DirectConversation({
   onCreateRole: () => void;
   onRoleStateChanged?: () => void;
   initialTarget?: { roleId: string; windowId: string; messageId?: string } | null;
-  rememberedWindowId?: string | null;
-  onRememberWindow?: (roleId: string, windowId: string) => void;
+  onVisitMain?: (roleId: string) => void;
   onTargetHandled?: () => void;
   onVisibleWindow: (id: string | null) => void;
   onReturnDesk?: () => void;
@@ -152,7 +157,6 @@ function DirectConversation({
   const restored = useRef(false);
   const composerCapture = useRef<(() => ComposerMemory) | null>(null);
   const phoneCapture = useRef<(() => PhoneMemory) | null>(null);
-  const historySource = useRef<string | null>(null);
   const [binding, setBinding] = useState<{ roleId: string; setup: ReturnType<typeof modelSetup> } | null>(null);
   const setup = binding?.roleId === currentId ? binding.setup : null;
   useEffect(() => {
@@ -292,7 +296,8 @@ function DirectConversation({
   const session = useWindowSession({
     roleId: currentId,
     preferredWindowId: initialTarget?.roleId === currentId ? initialTarget.windowId
-      : back?.roleId === currentId ? back.windowId : rememberedWindowId ?? role?.defaultWindowId ?? null,
+      : back?.roleId === currentId ? back.windowId : null,
+    defaultWindowId: role?.defaultWindowId,
     onEvent: (snapshot, event) => handleEventRef.current(snapshot, event),
     stageFrameGate: stageGate,
     cancelPendingVoice: id => cancelPendingVoice.current(id),
@@ -378,10 +383,11 @@ function DirectConversation({
     onVisibleWindow(visibleWindow);
     return () => onVisibleWindow(null);
   }, [onVisibleWindow, visibleWindow]);
-  // 记住当前角色停留的自定义子窗口，切去设置等页面返回时可直接恢复。
+  // 只有日常主窗完成首次进入。任务和分享定位的窗口不覆盖普通入口。
+  const mainWindow = resolveDirectWindow(snapshot?.windows ?? [], null, role?.defaultWindowId);
   useEffect(() => {
-    if (visibleWindow && currentId) onRememberWindow?.(currentId, visibleWindow);
-  }, [onRememberWindow, currentId, visibleWindow]);
+    if (visibleWindow && currentId && visibleWindow === mainWindow) onVisitMain?.(currentId);
+  }, [onVisitMain, currentId, visibleWindow, mainWindow]);
   const targetRequest = useRef(false);
   useEffect(() => {
     if (!initialTarget || initialTarget.roleId !== currentId || !snapshot || snapshot.roleId !== currentId || snapshot.loading || snapshot.loadError || targetRequest.current) return;
@@ -506,7 +512,7 @@ function DirectConversation({
     document.addEventListener('visibilitychange', visibility);
     return () => document.removeEventListener('visibilitychange', visibility);
   }, []);
-  const stageLive = follow && !historyLock && !historyOpen && !phoneOpen && !expandedScene && !documentRow && !hidden;
+  const stageLive = !dialogueMenu && follow && !historyLock && !historyOpen && !phoneOpen && !expandedScene && !documentRow && !hidden;
   useLayoutEffect(() => {
     if (!stageLive) voice.cancelPending();
   }, [stageLive, voice.cancelPending]);
@@ -530,7 +536,7 @@ function DirectConversation({
     setFollow(true);
     setHasNew(false);
     setHistoryLock(false);
-    setHistoryOpen(historySource.current !== null && historySource.current === session.windowId);
+    setHistoryOpen(false);
     setDocumentRow(null);
     setReading(null);
     setPhoneOpen(false);
@@ -1090,6 +1096,12 @@ function DirectConversation({
       discard: () => { phone?.discard(); composer?.discard(); }, waiting: session.captureWaiting(),
     };
   };
+  useImperativeHandle(captureDirect, () => () => {
+    if (back && !restored.current) return;
+    const row = !follow && location ? snapshot?.messages.find(item => item.id === location.rowId) : undefined;
+    remember(row?.messageId, row?.segmentId);
+    if (returnMemory?.current) returnMemory.current.fromRooms = true;
+  });
   const configureModel = () => {
     remember();
     onConfigureModel(setup?.disabledServiceId ? 'enable' : setup && !setup.hasEnabledModelService ? 'create' : 'bind', setup?.disabledServiceId);
@@ -1109,11 +1121,6 @@ function DirectConversation({
   useEffect(() => {
     if (!snapshot || snapshot.loading || snapshot.loadError || snapshot.roleId !== currentId ||
         snapshot.windowId !== session.windowId || !session.windowId) return;
-    if (historySource.current === session.windowId) {
-      historySource.current = null;
-      setHistoryOpen(true);
-      void session.loadHistory();
-    }
     if (!back || restored.current || back.windowId !== session.windowId || back.roleId !== currentId) return;
     restored.current = true;
     if (returnMemory?.current === back) returnMemory.current = null;
@@ -1130,7 +1137,7 @@ function DirectConversation({
   // 只续接来自配置前已受理的原始请求，未送达的草稿始终由用户发送。
   const resumed = useRef(false);
   useEffect(() => {
-    if (!back?.waiting || resumed.current || !restored.current || !setup?.hasChatBinding ||
+    if (!back?.waiting || back.fromRooms || resumed.current || !restored.current || !setup?.hasChatBinding ||
         roleActivity?.state !== 'active' || back.windowId !== session.windowId ||
         session.captureWaiting() !== back.waiting || back.waiting.reason === 'WINDOW_BLOCKED') return;
     resumed.current = true;
@@ -1144,7 +1151,7 @@ function DirectConversation({
   });
   keyAdvanceState.current = {
     canAdvance: !!nextReadRow || revealing || Boolean(snapshot?.canAdvance && !snapshot?.awaiting),
-    blocked: historyOpen || expanded !== null || cancelOpen || performanceOpen || sceneStateOpen || regenerateModal !== null,
+    blocked: dialogueMenu || historyOpen || expanded !== null || cancelOpen || performanceOpen || sceneStateOpen || regenerateModal !== null,
     advance,
   };
   useEffect(() => {
@@ -1360,13 +1367,6 @@ function DirectConversation({
         <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
             loading={snapshot.historyLoading} locating={locatingHistory} complete={snapshot.historyComplete} error={snapshot.historyError}
-            sources={snapshot.windows.length > 1 && <Field label="记录来源"><Select value={session.windowId ?? ''} onChange={event => {
-              const id = event.target.value;
-              if (id === session.windowId) return;
-              historySource.current = id;
-              session.cancelHistory();
-              session.selectWindow(id);
-            }}>{snapshot.windows.map((item, index) => <option key={item.windowId} value={item.windowId}>{windowLabel(item, index)}</option>)}</Select></Field>}
             openerRef={historyButton}
             onRetry={() => void session.loadHistory()} onLocate={id => void locate(id)}
             onClose={() => { historyLocationRequest.current += 1; setLocatingHistory(false); session.cancelHistory(); setHistoryOpen(false); }} />
@@ -1418,6 +1418,8 @@ function DirectConversation({
             setSceneAuto(next); savePreference('scene', next);
           }} /></SettingRow>}
         </div>
+        {snapshot && <ArchivedMessages key={currentId} roleId={currentId} roleName={roleName}
+          items={snapshot.windows.filter(item => item.windowId !== mainWindow)}/>}
         <DialoguePresetSettings
           open={performanceOpen}
           roleId={currentId}

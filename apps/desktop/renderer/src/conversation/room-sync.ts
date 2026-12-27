@@ -12,14 +12,18 @@ type Place={roleId:string;location?:string;assetId?:string;category:'indoor'|'st
 
 export type Seat = {
   roleId: string; name: string; present: boolean; scenePresent?: boolean; phonePresent?: boolean;
-  available: boolean; homeAssetId?: string | null; assetId: string | null;
+  available: boolean; outfitId?: string | null; homeAssetId?: string | null; assetId: string | null;
 };
 export type Turn = {seq:number;turnId:string; revision:number; addressedTo?:string[]; speakerRoleId:string|null; name:string; content:string; seatSnapshot?:Seat; before?:{background?:Place|null}; scene?:{assetId:string;layer:'background'|'full_scene'}|null; assetId:string|null;
   channel?: RoomChannel; replyToTurnId?: string | null; replyToRevision?: number; createdAt?: string;
   boundary?: { declaredPlace?: boolean }; afterLedger?: Ledger;
-  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;voice?:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
+  kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;voice?:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;outfitId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
 export type RoomName = {roomId:string; name:string; metadataRevision:number};
-export type Index = RoomName & {directorResourceId:string|null; directorModelName:string|null; unavailable?:string};
+export type RoomSummary = {
+  members: Pick<Seat, 'roleId' | 'name' | 'assetId'>[];
+  premise?: string; channel: RoomChannel; activityAt: string; preview: string; unread: boolean;
+};
+export type Index = RoomName & {directorResourceId:string|null; directorModelName:string|null; unavailable?:string; summary?:RoomSummary; createdAt?:string};
 export type Page = {turns:Turn[]; nextBefore:number|null};
 export type Snapshot = Index & Page & {version:number; baseVersion?:number; seats:Seat[]; used:number; pending:string|null; presented:string|null; waitReason:string|null;
   ready?: boolean; channel?: RoomChannel; pendingChannel?: RoomChannel | null; premise?: string; ledger?: Ledger;

@@ -15,6 +15,34 @@ export function roomHistoryLine(turn: Turn) {
   return !turn.deleted && (turn.status === 'completed' || (turn.status === 'interrupted' && turn.segments.length > 0));
 }
 
+/** 只有本句演员可以使用分段立绘。其他人在场外观以房间席位为准，不倒查过往台词。 */
+export function roomPortrait(seat: Seat, turn: Turn | undefined, segment: Turn['segments'][number] | undefined) {
+  const acting = turn?.kind === 'role' && turn.speakerRoleId === seat.roleId;
+  const row = acting ? segment : undefined;
+  const snapshot = acting && turn.seatSnapshot?.roleId === seat.roleId ? turn.seatSnapshot : undefined;
+  // 一次回复可能换装多次，最终快照不能提前用到更早的句子。
+  const matches = (source: Seat) => (!row?.outfitId || row.outfitId === source.outfitId) &&
+    (!row?.homeAssetId || row.homeAssetId === source.homeAssetId);
+  const base = snapshot && matches(snapshot) ? snapshot : matches(seat) ? seat : undefined;
+  const home = row?.homeAssetId || base?.homeAssetId || null;
+  const asset = row?.assetId || (row?.homeAssetId ? home : base?.assetId) || home;
+  return { roleId: seat.roleId, asset, home };
+}
+
+/** 书页保留一到两位，按画布本身而非窗口大小安排。换人时不挪动仍在场的另一位。 */
+export function bookCast(seats: Seat[], speaker: string | undefined, partners: string[], previous: string[],
+  standing: readonly string[], width: number) {
+  const people = new Map(seats.map(seat => [seat.roleId, seat]));
+  // 两人各有一张半身像的宽度，较小的左页只留一位。
+  const capacity = width >= 384 ? 2 : 1;
+  const focus = speaker && people.has(speaker) ? [speaker, ...partners] : [];
+  const chosen = [...new Set([...focus, ...(focus.length ? previous : standing), ...standing, ...previous, ...people.keys()])]
+    .filter(id => people.has(id)).slice(0, capacity);
+  const order = chosen.map((_, index) => standing[index] && chosen.includes(standing[index]) ? standing[index] : null);
+  const replacements = chosen.filter(id => !order.includes(id));
+  return order.map(id => people.get(id ?? replacements.shift()!)!);
+}
+
 /** 账本按稳定编号区分同名成员，手记只显示玩家认识的名字。 */
 export function roomPersonName(name: string, seats: readonly Seat[]) {
   if (name === 'player') return '我';
@@ -38,7 +66,8 @@ export function roomPerformance(room: Snapshot | null, read: {key: string; index
     (current.status === 'generating' || (current.status === 'completed' && room?.presented !== current.turnId + '/' + current.revision));
   const live = unread && current === display;
   // 手机整条展示已公开的消息，现场仍按句阅读。切到另一个视图不能替原渠道交棒。
-  const index = live && !phone ? (key === read.key ? read.index : 0) : Math.max(0, (display?.segments.length ?? 1) - 1);
+  const lastIndex = Math.max(0, (display?.segments.length ?? 1) - 1);
+  const index = live && !phone ? (key === read.key ? Math.min(read.index, lastIndex) : 0) : lastIndex;
   const segment = display?.segments[index];
   const charsTotal = segment ? Array.from(segment.text).length : 0;
   const chars = phone ? charsTotal : key === read.key ? read.chars : 0;

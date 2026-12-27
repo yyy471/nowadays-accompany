@@ -27,7 +27,6 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, to,
 
   const page = shell.dataset.page;
   const weather = page === 'home' ? createThemeWeather(shell, to) : undefined;
-  const stage = page === 'conversation' ? shell.querySelector('.dialogue-stage')?.getBoundingClientRect() : null;
   const animations: Animation[] = [];
   let view: ViewTransition | undefined;
   let timer = 0;
@@ -42,7 +41,6 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, to,
     for (const animation of animations) animation.cancel();
     weather?.element.remove();
     root.style.removeProperty('--theme-height');
-    root.style.removeProperty('--theme-spot-x');
     delete root.dataset.themeScene;
     delete root.dataset.themeSweep;
     delete root.dataset.themeReady;
@@ -56,7 +54,6 @@ export const featherThemeTransition: ThemeTransitionStrategy = ({ startedAt, to,
     // 多出的高度容纳弧面和柔边，无需每帧重算或重绘渐变。
     const height = page === 'home' ? 164 : page === 'conversation' ? 166 : 116;
     root.style.setProperty('--theme-height', `${height}vh`);
-    if (stage?.width) root.style.setProperty('--theme-spot-x', `${stage.left + stage.width / 2}px`);
 
     view = document.startViewTransition(() => {
       if (!isCurrent()) return;

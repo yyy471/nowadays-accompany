@@ -8,6 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
 const { resolveElectronExecutable } = require('../helpers/electron-executable.cjs');
+const { measureThemeCadence } = require('../helpers/theme-cadence.cjs');
 
 const { repoRoot: root, desktopDir, xiachengPortraitFixture, testResultsDir } = require('../helpers/paths.cjs');
 const results = path.join(testResultsDir, 'frontend-refinement-stage2');
@@ -222,7 +223,6 @@ function observeSwitch(to, fold) {
           result.frames.push(edge);
           result.sweep = root.dataset.themeSweep;
           result.scene = root.dataset.themeScene;
-          result.spot = style.getPropertyValue('--theme-spot-x').trim();
           const offset = id => new DOMMatrixReadOnly(getComputedStyle(root, id).transform).m42;
           result.drift = Math.max(result.drift || 0, Math.abs(offset('::view-transition-group(root)') + offset('::view-transition-old(root)')));
           result.staticMask ??= style.maskImage;
@@ -283,7 +283,7 @@ async function measure(page, to, count) {
     assert.equal(v.scene, home ? 'home' : page.startsWith('对话') ? 'conversation' : 'paper');
     if (home) assert.equal(v.origin, to === 'daylight' ? '-35vw 229vh' : '135vw -65vh');
     assert.ok(!v.redraw && v.drift < .1, '柔边固定图案，文字位移相互抵消 ' + JSON.stringify(v));
-    if (v.scene === 'conversation') assert.match(v.spot, /^[\d.]+px$/);
+    if (v.scene === 'conversation') assert.match(v.mask, / at (?:50% 0%|center top|top),/, '书页和历史视图使用群聊同款居中柔边');
     assert.match(v.mask, v.scene === 'paper' ? /linear-gradient/ : /radial-gradient/);
     assert.ok(v.canvasMatch && v.singleShell && v.historyDuring && v.iframes === 0, JSON.stringify(v));
     if (page.startsWith('桌面') || page === 'Windows 原生窗口') {
@@ -312,6 +312,16 @@ async function measureFeed(page, to) {
   assert.equal(v.scene, 'paper');
   assert.match(v.mask, /linear-gradient/);
   assert.equal(v.iframes, 0, JSON.stringify(v));
+}
+
+// 与逐帧样式校验分开，避免观测开销被计为切换卡顿。来回切换后保留原主题。
+async function measureDialogueCadence(page) {
+  const initial = await ev('document.documentElement.dataset.uiPreset');
+  for (const target of [initial === 'daylight' ? 'nightwave' : 'daylight', initial]) {
+    const timing = await measureThemeCadence(ev, target);
+    timeline.push(page + ' 帧间隔 ' + JSON.stringify(timing));
+    await until(() => ev("matchMedia('(prefers-color-scheme: dark)').matches === " + (target === 'nightwave')), 1500);
+  }
 }
 
 // 截图单独走一次切换，截图编码和 CDP 往返均不进入时限断言。
@@ -500,15 +510,19 @@ async function run() {
   await until(() => ev("document.querySelector('.feed-scope')?.dataset.motion==='full'"));
 
   await direct('对话');
+  await until(() => ev("!!document.querySelector('[data-menu-value=single]')"));
+  await ev("document.querySelector('[data-menu-value=single]').click()");
   await until(() => ev("document.querySelectorAll('.dialogue-message').length >= 4"));
   await delay(500);
   await measure('对话窄屏', 'daylight');
+  await measureDialogueCadence('对话窄屏');
   await shot('dialogue-720x540-daylight.png');
   await pictureSwitch('nightwave', 'dialogue-720x540-dusk.png');
   await shot('dialogue-720x540-nightwave.png');
   await resize(1280, 800);
   await pictureSwitch('daylight', 'dialogue-1280x800-dawn.png');
   await measure('对话宽屏', 'nightwave');
+  await measureDialogueCadence('对话宽屏');
   await ev("document.querySelector('.dialogue-history-button').click()");
   await until(() => ev("!!document.querySelector('.dialogue-history[data-open]')"));
   await delay(400);
@@ -516,6 +530,7 @@ async function run() {
   await verifyReversal('对话历史');
   await resize(1280, 800, 1.25);
   await measure('对话历史 125% DPI', 'nightwave');
+  await measureDialogueCadence('对话历史 125% DPI');
   await pictureSwitch('daylight', 'history-125pct-dawn.png');
   await ev("document.querySelector('.dialogue-history-button').click()");
   await ev(`${themeButton('晚风电台')}.click();document.documentElement.dataset.motion='reduced'`);

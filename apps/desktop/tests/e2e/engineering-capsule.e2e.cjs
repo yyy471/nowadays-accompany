@@ -49,6 +49,7 @@ async function run() {
       const dock = label => ev("[...document.querySelectorAll('.ui-dock-item')].find(b=>b.textContent.includes(" + JSON.stringify(label) + ")).click()");
       const choose = name => require('../helpers/open-direct-chat.cjs').openDirectChat(ev, name);
       await dock('对话');
+      await require('../helpers/open-direct-chat.cjs').chooseSingle(ev);
       await choose('阿澄');
       await wait("!!document.querySelector('#dialogue-draft')",'普通角色可输入');
       await ev("document.querySelector('#dialogue-draft').focus()");

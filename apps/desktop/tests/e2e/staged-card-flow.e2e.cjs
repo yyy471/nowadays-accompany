@@ -427,6 +427,7 @@ async function run() {
 
   // 3. 通过 Dock 进入对话页 -> 切到林栖 -> 验证开场白切换栏位于首条开场白下方 + 切换开场白
   await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
+  await require('../helpers/open-direct-chat.cjs').chooseSingle(ev);
   await until(() => ev("!!document.querySelector('.dialogue-pane')"), 'dialogue-pane-mounted');
   if (!(await ev("document.querySelector('.dialogue-pane')?.getAttribute('aria-label')?.includes('林栖')"))) {
     await require('../helpers/open-direct-chat.cjs').openDirectChat(ev, '林栖（旧书店）');

@@ -12,7 +12,7 @@ export function RoomMemoryNote() {
 }
 
 export function RoomChannels(props: {
-  label: string; disabled?: boolean; draft?: RoomChannel; compact?: boolean;
+  label: string; disabled?: boolean;
 } & ({ all?: false; value: RoomChannel; change: (value: RoomChannel) => void } |
      { all: true; value: RoomChannel | 'all'; change: (value: RoomChannel | 'all') => void })) {
   const name = useId();
@@ -20,14 +20,13 @@ export function RoomChannels(props: {
   return <div className="room-channels" role="radiogroup" aria-label={props.label}>
     {options.map(value => <label key={value} title={value === 'all' ? '全部' : roomChannelLabels[value]}>
       <Input className="sr-only" type="radio" name={name} value={value} checked={props.value === value} disabled={props.disabled}
-        aria-label={(value === 'all' ? '全部' : roomChannelLabels[value]) + (value === props.draft ? '，有草稿' : '')}
+        aria-label={value === 'all' ? '全部' : roomChannelLabels[value]}
         onChange={() => {
           if (value !== 'all') props.change(value);
           else if (props.all) props.change(value);
         }}/>
-      {!props.compact && <Icon name={value === 'all' ? 'history' : value === 'scene' ? 'accounts' : 'phone'} size={16}/>}
-      {value === 'all' ? '全部' : props.compact ? value === 'scene' ? '同场' : '群聊' : roomChannelLabels[value]}
-      {value === props.draft && <Icon name="pen" size={14}/>}
+      <Icon name={value === 'all' ? 'history' : value === 'scene' ? 'accounts' : 'phone'} size={16}/>
+      {value === 'all' ? '全部' : roomChannelLabels[value]}
     </label>)}
   </div>;
 }

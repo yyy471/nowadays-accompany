@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
+import { directWindows, resolveDirectWindow } from './window-memory';
 import { errorText } from '../lib/error-text';
 import type {
   DeleteLatestMessageView,
@@ -97,6 +98,7 @@ export function presentationClientId(): string {
 export function useWindowSession({
   roleId,
   preferredWindowId,
+  defaultWindowId,
   onEvent,
   stageFrameGate,
   cancelPendingVoice,
@@ -106,6 +108,7 @@ export function useWindowSession({
 }: {
   roleId: string;
   preferredWindowId?: string | null;
+  defaultWindowId?: string | null;
   onEvent: (snapshot: ConversationSnapshot, event: SessionEvent) => void;
   /** DL-206：与舞台预览共享的解码门；首句/推进前用它做短时有界等待。 */
   stageFrameGate?: StageFrameGate;
@@ -134,7 +137,6 @@ export function useWindowSession({
   onEventRef.current = onEvent;
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [windowId, setWindowId] = useState<string | null>(null);
-  const [windows, setWindows] = useState<WindowView[]>([]);
   const [reloadToken, setReloadToken] = useState(0);
   const queueRefresh = useRef<SessionState | null>(null);
   // 现场和短信共用提交队列。回执或同窗快照未到时只暂停发送，输入仍可编辑。
@@ -148,8 +150,8 @@ export function useWindowSession({
     setReloadToken(value => value + 1);
   }, []);
   const [windowsToken, setWindowsToken] = useState(0);
-  const preferred = useRef(preferredWindowId);
-  preferred.current = preferredWindowId;
+  const preferred = useRef({ preferredWindowId, defaultWindowId });
+  preferred.current = { preferredWindowId, defaultWindowId };
   const roleRef = useRef(roleId);
   roleRef.current = roleId;
 
@@ -223,7 +225,6 @@ export function useWindowSession({
     if (!targetRole) {
       state.current = createEmptyState();
       state.current.generation = ++generationCounter.current;
-      setWindows([]);
       setWindowId(null);
       setSnapshot(null);
       return;
@@ -232,20 +233,18 @@ export function useWindowSession({
     state.current = createEmptyState();
     state.current.generation = ++generationCounter.current;
     state.current.loading = true;
-    setWindows([]);
     setWindowId(null);
     void api<{ items: WindowView[] }>(`/v1/roles/${encodeURIComponent(targetRole)}/windows`).then(result => {
       if (!active) return;
-      state.current.windows = result.items;
-      setWindows(result.items);
-      if (result.items.length === 0) {
+      const items = directWindows(result.items, targetRole);
+      state.current.windows = items;
+      const wanted = resolveDirectWindow(items, preferred.current.preferredWindowId, preferred.current.defaultWindowId);
+      if (!wanted) {
         state.current.loading = false;
-        state.current.loadError = '这个角色还没有对话窗口。';
+        state.current.loadError = '这个角色还没有主对话窗口。';
         emit({ reason: 'error', message: state.current.loadError });
         return;
       }
-      const wanted = result.items.find(item => item.windowId === preferred.current)?.windowId
-        || result.items.find(item => item.kind === 'main')?.windowId || result.items[0]?.windowId || null;
       setWindowId(wanted);
     }).catch(error => {
       if (!active) return;
@@ -653,9 +652,7 @@ export function useWindowSession({
         body: input
       });
       if (roleRef.current !== targetRole || state.current.windowId !== targetWindow) return null;
-      const apply = (list: WindowView[]) => list.map(item => item.windowId === updated.windowId ? updated : item);
-      state.current.windows = apply(state.current.windows);
-      setWindows(apply);
+      state.current.windows = state.current.windows.map(item => item.windowId === updated.windowId ? updated : item);
       // 切回普通模式后，尚未开始执行的续写意图不会再被领取，释放输入区。
       if (updated.dialogueMode !== 'story' && state.current.pending?.submissionKind === 'story'
         && state.current.pending.executionId === null) {
@@ -1192,9 +1189,9 @@ export function useWindowSession({
       subscribeEvents(ctx, roleRef.current, state.current.windowId);
       return;
     }
-    if (windows.length === 0) setWindowsToken(value => value + 1);
+    if (!state.current.windowId) setWindowsToken(value => value + 1);
     else setReloadToken(value => value + 1);
-  }, [windows.length]);
+  }, []);
 
   const noteTyping = useCallback(() => typing.current?.input(), []);
   const capture = useCallback((row: PerfRow) => ctx.performance?.capture(row), [ctx]);
@@ -1203,5 +1200,5 @@ export function useWindowSession({
   }, [ctx]);
   const audioEnded = useCallback((anchor: PerformanceAnchor) => ctx.performance?.audioEnded(anchor), [ctx]);
   const canAutoPlay = useCallback((row: PerfRow) => ctx.presentation?.canAutoPlay(row) ?? true, [ctx]);
-  return { snapshot, windows, windowId, captureWaiting, restoreWaiting, sceneUnavailable, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
+  return { snapshot, windowId, captureWaiting, restoreWaiting, sceneUnavailable, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
 }

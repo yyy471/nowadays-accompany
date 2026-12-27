@@ -7,6 +7,12 @@ const { until } = require('./live-desktop.cjs');
 
 async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, closeDialog, press }) {
   const switchTo = async (scope, value) => {
+    if (scope === '.room-toolbar') {
+      const target = value === 'phone' ? 'phone' : 'split';
+      await ev("document.querySelector('.room-channel-action').click()");
+      await wait("document.querySelector('.room-session')?.dataset.layout === " + JSON.stringify(target), '一键切换参与方式');
+      return;
+    }
     const group = scope + ' [role=radiogroup]';
     await ev(`document.querySelector('${group} input:checked').focus()`);
     await press(value === 'phone' ? 'ArrowRight' : 'ArrowLeft', value === 'phone' ? 39 : 37);
@@ -33,6 +39,26 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await input('[aria-label=房间名称]', '雨城相约');
   const premise = '我们是老同学。十年后，约好在雨棚下见面。';
   await input('[aria-label=故事起点]', premise);
+  await click('单聊');
+  await wait("!!document.querySelector('.dialogue-layout') && !document.querySelector('.room-library')", '切到单聊');
+  await click('群聊');
+  await wait("document.querySelector('[aria-label=故事起点]')?.value === " + JSON.stringify(premise), '回到群聊保留建房草稿');
+  await ev("document.querySelector('.room-heading [aria-label=返回房间列表]').click()");
+  await wait("!!document.querySelector('.room-entry') && !document.querySelector('#room-create')", '收起建房草稿');
+  await ev(`window.roomBookRequests = 0;
+    window.beforeRoomFetch = window.fetch;
+    window.fetch = (url, init) => {
+      if (String(url).includes('/v1/rooms/worldbooks')) window.roomBookRequests++;
+      return window.beforeRoomFetch(url, init);
+    };`);
+  await click('单聊');
+  await wait("!!document.querySelector('.dialogue-layout')", '暂离群聊目录');
+  await click('群聊');
+  await wait("!!document.querySelector('.room-entry') && !document.querySelector('#room-create')", '重新进入目录');
+  assert.equal(await ev('window.roomBookRequests'), 0, '房间列表不查询未提交草稿的世界书');
+  await click('新建群聊');
+  await wait("document.querySelector('[aria-label=故事起点]')?.value === " + JSON.stringify(premise) + " && window.roomBookRequests > 0", '展开草稿时再加载世界书');
+  await ev('window.fetch = window.beforeRoomFetch; delete window.beforeRoomFetch; delete window.roomBookRequests;');
   await switchTo('#room-create', 'phone');
   await chooseBook('#room-create', true);
   await wait("document.querySelector('#room-create').textContent.includes('隐藏条目')", '选择时说明共享范围');
@@ -124,6 +150,14 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await input('textarea[aria-label=房间消息]', '我合起伞。');
   await switchTo('.room-toolbar', 'phone');
   assert.equal(await ev("document.querySelector('textarea[aria-label=群消息]').value"), '我在雨棚下。');
+  await openMembers();
+  await ev("document.querySelector('[aria-label=和晓枫单聊]').click()");
+  await wait("!!document.querySelector('.dialogue-pane[aria-label*=晓枫]') && !document.querySelector('.room-session')", '从成员打开对应角色的单聊');
+  await click('群聊');
+  await wait("document.querySelector('textarea[aria-label=群消息]:not(:disabled)')?.value==='我在雨棚下。'", '从单聊直接回原房间、原渠道和草稿');
+  await switchTo('.room-toolbar', 'scene');
+  assert.equal(await ev("document.querySelector('textarea[aria-label=房间消息]').value"), '我合起伞。');
+  await switchTo('.room-toolbar', 'phone');
   assert.deepEqual(await ev('storyCommands'), [], '创建、选书、切换和写草稿都不能自动开场');
   await click('让他们开场');
   await wait("document.querySelector('.room-thread')?.textContent.includes('我把站牌发群里了')", '成员先发消息');
@@ -153,13 +187,13 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   assert.ok(await ev("document.querySelector('.room-presence th[aria-current=true]').textContent.includes('手机群聊')"));
   await toggleMember('阿澄', '同场对话', false);
   await closeDialog();
-  assert.equal(await ev("document.querySelectorAll('.room-seats button').length"), 2, '提前调整现场名单，群聊两人仍在');
+  assert.equal(await ev("Number(document.querySelector('.room-where').textContent.match(/[0-9]+/)[0])"), 2, '提前调整现场名单，群聊两人仍在');
   const seats = (await read()).seats;
   assert.ok(seats.every(seat => !seat.scenePresent));
   assert.deepEqual(seats.filter(seat => seat.phonePresent).map(seat => seat.name), ['阿澄', '晓枫']);
   await switchTo('.room-toolbar', 'scene');
   assert.equal(await ev("document.querySelector('textarea[aria-label=房间消息]').value"), '我合起伞。');
-  assert.ok(await ev("!document.querySelector('.room-portrait,.room-seats button') && document.querySelector('.room-reply button[type=submit]').disabled"),
+  assert.ok(await ev("!document.querySelector('.room-portrait,.room-nominate') && document.querySelector('.room-reply button[type=submit]').disabled"),
     '现场无人时没有立绘和席签，不能误发草稿');
   await ev("document.querySelector('.room-reply form').requestSubmit()");
   assert.equal(await ev('storyCommands.length'), commandsBefore, '空名单禁止表单和快捷键误发');
@@ -170,8 +204,8 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
     "document.querySelector('.room-presence-list').scrollWidth <= document.querySelector('.room-presence-list').clientWidth + 1", '窄窗可并排查看两边名单');
   await capture('members-720');
   await closeDialog();
-  await wait("document.querySelectorAll('.room-portrait').length === 1 && document.querySelectorAll('.room-seats button').length === 1 && " +
-    "document.querySelector('.room-seat')?.textContent === '阿澄' && !document.querySelector('.room-reply button[type=submit]').disabled",
+  await wait("document.querySelectorAll('.room-portrait').length === 1 && document.querySelector('.room-where').textContent.includes('1 人') && " +
+    "document.querySelector('.room-portrait')?.getAttribute('aria-label') === '点名阿澄' && !document.querySelector('.room-reply button[type=submit]').disabled",
     '只展示约好见面的一人，保留发送草稿的能力');
   assert.equal(await ev('storyCommands.length'), commandsBefore, '改变名单不代发或自动续写');
   assert.equal(await ev("document.querySelector('.room-log').textContent.includes('我把站牌发群里了')"), false);
@@ -199,14 +233,57 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await closeDialog();
   await click('返回房间列表');
   await wait("!!document.querySelector('.room-list-row')", '已退出未读现场');
+  await wait("document.querySelectorAll('.room-entry').length === 2 && document.querySelector('.room-name')?.textContent==='雨城相约' && document.querySelector('.room-preview')?.textContent.includes('待续')", '最近活跃房间排在首位且未读内容不剧透');
+  assert.equal(await ev("document.querySelector('.room-preview').textContent.includes('听见了')"), false);
+  await capture('directory-720');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 840, deviceScaleFactor: 1, mobile: false });
+  await ev("document.querySelector('.ui-theme-switcher button[data-theme-choice=daylight]').click()");
+  await wait("innerWidth === 1440 && !document.documentElement.hasAttribute('data-switching')", '切换白昼房间目录');
+  await wait("document.querySelectorAll('.room-cover-scene img').length===2 && [...document.querySelectorAll('.room-cover-scene img')].every(img=>img.naturalWidth && img.style.width)", '房间合照按成员取景');
+  await capture('directory-1440');
+  await input('[aria-label=搜索群聊]', '雨城');
+  await wait("document.querySelectorAll('.room-entry').length === 1", '按房间名筛选');
+  await input('[aria-label=搜索群聊]', '远山');
+  await wait("document.querySelector('.room-name')?.textContent === '新的候车室'", '按成员筛选');
+  await input('[aria-label=搜索群聊]', '');
+  await wait("document.querySelectorAll('.room-entry').length === 2", '清空筛选恢复列表');
   await ev("window.storyCommands = []");
   await click('雨城相约');
   await wait("document.querySelector('.room-line')?.textContent.includes('听见了') && document.querySelector('.room-reply')?.textContent.includes('接着读')", '重进未读现场等待用户确认');
   await switchTo('.room-toolbar', 'phone');
-  assert.equal(await ev("document.querySelectorAll('.room-seats button').length"), 2, '重新进房仍保留独立群聊名单');
+  assert.equal(await ev("Number(document.querySelector('.room-where').textContent.match(/[0-9]+/)[0])"), 2, '重新进房仍保留独立群聊名单');
   await switchTo('.room-toolbar', 'scene');
   await wait("document.querySelector('.room-line')?.textContent.includes('听见了')", '恢复未读现场');
   assert.deepEqual(await ev('storyCommands'), [], '重新进房和浏览不同渠道不自动确认、代发或配音');
+  await click('单聊');
+  await wait("!!document.querySelector('.dialogue-pane:not([aria-busy])')", '返回单聊');
+  await input('#dialogue-draft', '只留在单聊的草稿');
+  await click('群聊');
+  await wait("document.querySelector('.room-line')?.textContent.includes('听见了') && !!document.querySelector('.room-portrait img')", '回到同一条未读现场对白');
+  assert.deepEqual(await ev('storyCommands'), [], '跨单聊返回仍然保留未读');
+  assert.equal(await ev("document.querySelector('[aria-label=房间消息]').value"), '我合起伞。');
+  await click('单聊');
+  await wait("document.querySelector('#dialogue-draft')?.value==='只留在单聊的草稿'", '保留单聊草稿');
+  await ev("document.querySelector('.dialogue-phone-trigger button').click()");
+  await wait("!!document.querySelector('.dialogue-phone textarea')", '打开晓枫的手机');
+  await input('.dialogue-phone textarea', '晓枫的短信草稿');
+  await closeDialog();
+  await click('群聊');
+  await wait("document.querySelector('.room-reply')?.textContent.includes('接着读')", '恢复现场进度');
+  await switchTo('.room-toolbar', 'phone');
+  for (const [name, expected] of [['阿澄', ''], ['晓枫', '晓枫的短信草稿']]) {
+    const face = ".room-thread [aria-label=和" + name + "单聊]";
+    await wait(`!!document.querySelector('${face}')`, name + '的消息头像');
+    await ev(`document.querySelector('${face}').click()`);
+    await wait(`!!document.querySelector('.dialogue-pane[aria-label*=${name}]:not([aria-busy])')`, '头像跳转到' + name);
+    await ev("document.querySelector('.dialogue-phone-trigger button').click()");
+    await wait(`document.querySelector('.dialogue-phone textarea')?.value===${JSON.stringify(expected)}`, '短信草稿按成员隔离和恢复');
+    await closeDialog();
+    await click('群聊');
+    await wait("!!document.querySelector('.room-thread')", '回到手机群聊');
+  }
+  await switchTo('.room-toolbar', 'scene');
+  assert.deepEqual(await ev('storyCommands'), [], '切换不同成员未触发发送、语音、阅读回执或生成');
   await click('接着读');
   await wait("storyCommands.some(c => c.route==='presented' && c.body.throughOrdinal===0)", '主动接着读才允许上报阅读进度');
 }

@@ -6,12 +6,13 @@ import { flushSync } from 'react-dom';
 import { api } from './api';
 import type { Outfit, RoleListItem, RoleStateResponse } from './types';
 import { appearanceAssetUrl } from './types';
-import { LoadingNote, UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
+import { ControlButton, LoadingNote, UiThemeProvider, UiThemeScope, readMotionPx, readMotionTime, readMotionValue, useMotionPolicy } from './ui';
 import { StudioBrand } from './components/shell/StudioBrand';
 import { useThemePreset } from './ui/presets';
 import { ThemeSwitcher } from './components/shell/ThemeSwitcher';
 import { EngineeringCapsule } from './components/shell/EngineeringCapsule';
 import { BackendConnection } from './components/shell/BackendConnection';
+import { createDialogueNavigation, type ConversationMode } from './conversation/dialogue-navigation';
 import { PageDock } from './components/shell/PageDock';
 import { ExtensionsPage, ExtensionOverlays } from './extensions/ExtensionViews';
 import type { DeskPosition } from './extensions/desk';
@@ -23,7 +24,6 @@ import type { FeedReplyDraft } from './pages/Feed';
 import type { ConversationReturn } from './pages/Conversation';
 import dialogueDay from './assets/themes/study/dialogue-day.webp';
 import dialogueNight from './assets/themes/study/dialogue-night.webp';
-import { createRoleWindowMemory } from './conversation/window-memory';
 import { createRoomDrafts } from './conversation/room-drafts';
 import { RoleEntry } from './pages/RoleEntry';
 import { needsEntryPick } from './entry/role-entry';
@@ -61,23 +61,30 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   const pageBody = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState('home');
   const [rooms, setRooms] = useState(false);
+  const [dialogue] = useState(() => createDialogueNavigation());
+  const [dialogueMenu, setDialogueMenu] = useState(false);
+  const [peekDock, setPeekDock] = useState(false);
+  const captureDirect = useRef<(() => void) | null>(null);
   const conversationReturn = useRef<ConversationReturn | null>(null);
+  // 从同一群聊分别找多位成员说话时，手机草稿、附件及阅读位置仍属于各自的原窗口。
+  const memberReturns = useRef(new Map<string, ConversationReturn>());
   const discardConversationReturn = () => {
     conversationReturn.current?.discard?.();
     conversationReturn.current = null;
+    for (const saved of memberReturns.current.values()) saved.discard?.();
+    memberReturns.current.clear();
   };
   const [conversationTarget, setConversationTarget] = useState<{ roleId: string; windowId: string; messageId?: string } | null>(null);
   const deskPosition = useRef<DeskPosition>({ view: 'desk' });
   const rememberDesk = useCallback((position: DeskPosition) => { deskPosition.current = position; }, []);
-  // 壳层按角色记忆最近活跃的对话子窗口，切页返回时不丢失。
   // 页面切换会卸载对话，文字只在这次应用会话内按角色和窗口暂存。
   const messageDrafts = useRef(new Map<string, string>());
   const [roomDrafts] = useState(createRoomDrafts);
   // 打开选角或故事会卸载动态页。按原事件保留未发文字与重试编号，角色删除时同步清理。
   const [feedReplies] = useState(() => new Map<string, FeedReplyDraft>());
   const openingDrafts = useRef(new Map<string, { text: string; stageId: string }>());
-  const roleWindowMemory = useRef(createRoleWindowMemory());
-  const rememberWindow = useCallback((roleId: string, windowId: string, source?: string | null) => { roleWindowMemory.current.remember(roleId, windowId, source); }, []);
+  const visitedMain = useRef(new Set<string>());
+  const markMainVisited = useCallback((roleId: string) => { visitedMain.current.add(roleId); }, []);
   const [deskBookmark, setDeskBookmark] = useState<DeskPosition>();
   const [returnPosition, setReturnPosition] = useState<DeskPosition>();
   const [conversationFromFeed, setConversationFromFeed] = useState(false);
@@ -354,7 +361,13 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     setRevision(value => value + 1);
   }, [currentId, roleListError, retryRoles]);
   const removeRoleLocally = useCallback((roleId: string) => {
-    roleWindowMemory.current.forget(roleId);
+    visitedMain.current.delete(roleId);
+    if (conversationReturn.current?.roleId === roleId) {
+      conversationReturn.current.discard?.();
+      conversationReturn.current = null;
+    }
+    memberReturns.current.get(roleId)?.discard?.();
+    memberReturns.current.delete(roleId);
     for (const [id, draft] of feedReplies) if (draft.roleId === roleId) feedReplies.delete(id);
     for (const cache of [messageDrafts.current, openingDrafts.current]) {
       for (const key of cache.keys()) if (key.startsWith(roleId + ':')) cache.delete(key);
@@ -591,6 +604,43 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   useEffect(() => window.nowadaysDesk?.onOpenShare(target => onNativeShare(target)), []);
 
   const dockHidden = page === 'conversation' && hideConversationDock;
+  useEffect(() => {
+    if (!peekDock || !dockHidden) { setPeekDock(false); return; }
+    const close = (event: PointerEvent) => {
+      if (!(event.target instanceof Element && event.target.closest('.ui-page-dock'))) setPeekDock(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !document.querySelector('.ui-page-dock [role="menu"]')) setPeekDock(false);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); };
+  }, [peekDock, dockHidden]);
+  function chooseDialogue(mode: ConversationMode) {
+    setPeekDock(false);
+    if (page === 'conversation') return switchConversation(mode === 'group');
+    navigate('conversation', () => {
+      dialogue.choose(mode);
+      setRooms(mode === 'group');
+    });
+  }
+  function switchConversation(group: boolean, roleId = currentId) {
+    dialogue.choose(group ? 'group' : 'single');
+    if (group === rooms) return;
+    if (group) {
+      captureDirect.current?.();
+      setConversationTarget(null);
+    } else if (roleId !== currentId) {
+      const saved = conversationReturn.current;
+      if (saved) memberReturns.current.set(saved.roleId, saved);
+      conversationReturn.current = memberReturns.current.get(roleId) ?? null;
+      memberReturns.current.delete(roleId);
+      setDeskBookmark(undefined);
+      setConversationFromFeed(false);
+      setCurrentId(roleId);
+    }
+    setRooms(group);
+  }
   const setConversationDockHidden = (hidden: boolean) => {
     setHideConversationDock(hidden);
     try { localStorage.setItem('nowadays-dialogue-hide-dock', hidden ? '1' : '0'); } catch { /* 本地偏好不可写时仅保留本次设置。 */ }
@@ -604,6 +654,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     }
   };
   const openChat = (roleId: string) => navigate('conversation', () => {
+    dialogue.choose('single');
     discardConversationReturn();
     setConversationFromFeed(false);
     setDeskBookmark(undefined);
@@ -647,7 +698,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
           onGoWorkbench={() => navigate('roles')}
           onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))}
           onOpenModelSettings={id => configureChat('enable', id)}
-          onOpenRooms={() => navigate('conversation', () => setRooms(true))}
+          onOpenRooms={() => navigate('conversation', () => { dialogue.choose('group'); dialogue.directory(); setRooms(true); })}
           onOpenStatus={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'roles', roleId: currentId }))}
           onConfigureRoleModel={() => configureChat()}
           onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look' }))}
@@ -673,15 +724,16 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
           <Relations roles={roles || []} loading={!roles && !error} retrying={retryingRoles} onRetry={retryRoles} error={error} currentId={currentId} visit={rolesVisit} onSelect={setCurrentId} activities={entryActivities}/>
         </Suspense>}
         {page === 'conversation' && <Suspense fallback={<LoadingNote label="正在打开对话…"/>}>
-          <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !roleWindowMemory.current.get(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden}
-          rooms={rooms} roomDrafts={roomDrafts} onExitRooms={() => navigate('home')} returnMemory={conversationReturn}
+          <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !visitedMain.current.has(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden}
+          dialogueMenu={dialogueMenu} navigation={dialogue} rooms={rooms} roomDrafts={roomDrafts} onExitRooms={() => navigate('home')} returnMemory={conversationReturn}
+          captureDirect={captureDirect} onDirect={roleId => switchConversation(false, roleId)}
           onOpenRelations={() => navigate('roles')} onConfigureModel={configureChat}
           onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look', fromConversation: true }))}
           onConfigureImage={serviceId => serviceId
             ? navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model', modelKind: 'image', resourceId: serviceId, fromConversation: true }))
             : navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'models', editor: 'image', fromConversation: true }))}
           onConfigureDialoguePreset={scene => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'presets', scene, fromConversation: true }))}
-          onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} rememberedWindowId={roleWindowMemory.current.resolvePreferredWindow(currentId, { defaultWindowId: roles?.find(role => role.roleId === currentId)?.defaultWindowId ?? null })} onRememberWindow={rememberWindow} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>
+          onCreateRole={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'create' }))} onRoleStateChanged={handleRoleStateChanged} initialTarget={conversationTarget} onVisitMain={markMainVisited} onVisibleWindow={setVisibleWindow} onTargetHandled={handleConversationTarget} onReturnDesk={deskBookmark ? () => navigate('extensions', () => setReturnPosition(deskBookmark)) : undefined} onReturnFeed={conversationFromFeed ? () => navigateFeedChat('feed') : undefined}/>
         </Suspense>}
         {(page === 'feed' || feedVisited) && <div className="feed-mounted" hidden={page !== 'feed'}>
           <Suspense fallback={<LoadingNote label="正在打开动态…"/>}><FeedPage replies={feedReplies} update={feedChanges} active={page === 'feed'} roles={roles || []} rolesLoading={!roles && !roleListError} roleError={roleListError} retryingRoles={retryingRoles} onRetryRoles={() => void retryRoles()} onOpenChat={target => navigateFeedChat('conversation', target)}/></Suspense>
@@ -697,11 +749,13 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     </div>
     {shares.notice && shares.sender && <ShareSlip key={shares.notice.messageId} sender={shares.sender} notice={shares.notice} onDismiss={shares.dismiss}
       onOpen={openShare}/>}
-    {!dockHidden && <UiThemeScope theme="xiacheng" className="studio-footer-scope"><footer className="studio-footer">
+    {dockHidden && !peekDock && <ControlButton className="studio-dock-handle" aria-label="临时显示底部导航栏"
+      title="显示底部导航栏" onClick={() => { setPeekDock(true); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.ui-page-dock [aria-current="page"]')?.focus({ preventScroll: true })); }}/>}
+    {(!dockHidden || peekDock) && <UiThemeScope theme="xiacheng" className="studio-footer-scope"><footer className="studio-footer">
       <div className="studio-footer-info"><BackendConnection/>
         {page === 'role-config' ? <div ref={setConfigFooterLeft} id="config-footer-left" className="config-footer-left"/> : <span className="studio-runtime">{roles ? `${roles.length} 位角色` : error ? '资料暂时无法更新' : '正在读取角色…'}</span>}
       </div>
-      <PageDock page={page} onNavigate={next => navigate(next, () => { if (next === 'roles') setRolesVisit(value => value + 1); })}/>{page === 'role-config' || page === 'settings' ? <div ref={setConfigFooterRight} id="config-footer-right" className="config-footer-right"/> : page === 'feed' || window.nowadaysDesk?.isPackaged ? <span/> : <span className="studio-edition">开发版</span>}
+      <PageDock page={page} dialogue={page === 'conversation' ? rooms ? 'group' : 'single' : dialogue.mode} onDialogue={chooseDialogue} onChooser={setDialogueMenu} onNavigate={next => navigate(next, () => { if (next === 'roles') setRolesVisit(value => value + 1); })}/>{page === 'role-config' || page === 'settings' ? <div ref={setConfigFooterRight} id="config-footer-right" className="config-footer-right"/> : page === 'feed' || window.nowadaysDesk?.isPackaged ? <span/> : <span className="studio-edition">开发版</span>}
     </footer></UiThemeScope>}
   </div>}
   </>;

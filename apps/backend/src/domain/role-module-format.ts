@@ -52,6 +52,16 @@ export const roleModuleOutfitSchema = z.strictObject({
 export { key as roleModuleMaterialKey };
 
 const recordId = z.string().min(1).max(128);
+
+// 对话模块的可选索引独立于 v2 记录数组。主窗即使没有可导出的消息，也保留其身份。
+export const conversationWindowIndexFile = "conversations/windows.json";
+export const conversationWindowIndexSchema = z.strictObject({
+  version: z.literal(1),
+  defaultWindowId: recordId.nullable(),
+  windows: z.array(z.strictObject({ windowId: recordId, source: z.string().trim().min(1).max(100) })).min(1),
+});
+export type ConversationWindowIndex = z.infer<typeof conversationWindowIndexSchema>;
+
 function records<T extends { id: string }>(schema: z.ZodType<T>) {
   return z.array(schema).min(1).refine(rows => new Set(rows.map(row => row.id)).size === rows.length, "记录 ID 重复");
 }

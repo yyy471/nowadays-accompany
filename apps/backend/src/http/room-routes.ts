@@ -18,7 +18,7 @@ const stageEvidencePolicy = z.enum(STAGE_EVIDENCE_POLICIES);
 const key = z.object({ idempotencyKey: id });
 export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
   const path = "/v1/rooms/:roomId";
-  router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.list() } }));
+  router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.summaries() } }));
   router.add("POST", "/v1/rooms/worldbooks", async ({ request }) => {
     const { roleIds } = parseBody(z.object({ roleIds: members }).strict(), await readJsonBody(request));
     return { status: 200, body: rooms.worldbooks(roleIds) };

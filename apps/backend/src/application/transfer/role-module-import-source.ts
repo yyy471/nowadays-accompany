@@ -22,8 +22,10 @@ import { extractSillyTavernJsonFromPng, parseRoleCardFiles, type RoleCardUploadF
 import { type RoleExportModuleKey, ROLE_EXPORT_MODULE_KEYS } from "./role-module-export-catalog.js";
 import { MIB } from "./role-module-export-source.js";
 import {
+  conversationWindowIndexFile, conversationWindowIndexSchema, type ConversationWindowIndex,
   legacyRoleModuleManifestSchema, roleModuleManifestSchema, roleModuleMaterialKey, roleModuleOutfitSchema, roleModuleRecordSchemas,
 } from "../../domain/role-module-format.js";
+import { INTERNAL_WINDOW_SOURCE } from "../../storage/memory/evidence.js";
 import { assertRegularPath, readBoundedFile } from "./role-transfer-files.js";
 import { assertRoleTransferDestinationOutsideManagedDirs } from "./role-transfer.js";
 
@@ -139,6 +141,32 @@ function parseMaterial<T>(schema: z.ZodType<T>, data: unknown, file: string): T 
 function material(module: RoleExportModuleKey, id: string, label: string, data: unknown,
   files: ReadonlyMap<string, Buffer> = new Map()): RoleModuleImportMaterial {
   return { module, id, label, data, files };
+}
+
+function conversationMaterial(reader: MaterialReader, records: z.infer<typeof roleModuleRecordSchemas.conversations>) {
+  const item = material("conversations", "conversations", `${records.length} 条记录`, records);
+  const ids = new Set(records.map(row => row.windowId));
+  const file = conversationWindowIndexFile;
+  if (!fs.lstatSync(path.join(reader.directory, file), { throwIfNoEntry: false })) {
+    // 旧包没有来源信息。单窗仍可接续，多窗不凭记录顺序猜哪个是主窗。
+    if (ids.size > 1) item.warnings = ["旧包未标明主对话。各段对话会分别保留在旧记录中，新角色从空白主对话开始。"];
+    item.conversationWindows = {
+      version: 1, defaultWindowId: ids.size === 1 ? records[0]!.windowId : null,
+      windows: Array.from(ids, windowId => ({ windowId, source: "nowadays" })),
+    };
+    return item;
+  }
+  // 索引与正文同属对话模块，二者都计入预检摘要。损坏时不能静默按旧包降级。
+  const index: ConversationWindowIndex = parseMaterial(conversationWindowIndexSchema, reader.json(file, MIB), file);
+  if (index.defaultWindowId !== null) ids.add(index.defaultWindowId);
+  for (const row of index.windows) {
+    if (row.source === INTERNAL_WINDOW_SOURCE || !ids.delete(row.windowId)) {
+      throw invalid("对话窗口来源无效、重复或与记录不符", { file });
+    }
+  }
+  if (ids.size) throw invalid("对话窗口索引不完整", { file });
+  item.conversationWindows = index;
+  return item;
 }
 
 async function readBooks(reader: MaterialReader, ids: readonly string[], metadataOnly: boolean) {
@@ -273,9 +301,13 @@ async function readDirectory(
           break;
         }
         const rawData = reader.json(file, MAX_SOURCE_BYTES);
-        const result = roleModuleRecordSchemas[key].safeParse(rawData);
-        if (!result.success) throw invalid("经历记录格式错误，或记录 ID／对话顺序重复", { file });
-        materials.push(material(key, key, `${result.data.length} 条记录`, result.data));
+        if (key === "conversations") {
+          materials.push(conversationMaterial(reader, parseMaterial(roleModuleRecordSchemas.conversations, rawData, file)));
+        } else {
+          const result = roleModuleRecordSchemas[key].safeParse(rawData);
+          if (!result.success) throw invalid("经历记录格式错误，或记录 ID／对话顺序重复", { file });
+          materials.push(material(key, key, `${result.data.length} 条记录`, result.data));
+        }
         break;
       }
     }

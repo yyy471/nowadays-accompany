@@ -20,7 +20,8 @@ html[data-theme-scene="paper"][data-theme-sweep="dusk"]::view-transition-group(r
   mask-image: linear-gradient(to bottom, transparent, currentColor 16vh);
 }
 html[data-theme-scene="conversation"]::view-transition-group(root) {
-  --theme-light: ellipse 126vw 165vh at clamp(15vw, var(--theme-spot-x, 50vw), 85vw) 0%;
+  /* 单聊与群聊共用视口中央的柔边，切换时不再同步量取舞台，也不改动正文的继承样式。 */
+  --theme-light: ellipse 126vw 165vh at 50% 0%;
   mask-image: radial-gradient(var(--theme-light), transparent 92%, currentColor 100%);
 }
 html[data-theme-scene="conversation"][data-theme-sweep="dusk"]::view-transition-group(root) {

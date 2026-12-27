@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { shouldAdvanceFromGlobalKey } from './advance';
+import type { DialogueNavigation, RoomPosition } from './dialogue-navigation';
 import type { RoomDrafts } from './room-drafts';
 import { segmentSpeechKey } from './segment-voice-key';
 import { AUTO_DEBOUNCE_MS } from './segment-voice-player';
@@ -6,13 +8,15 @@ import { createTypingState } from './typing-state';
 import { openEventStream } from './event-stream';
 import { api, apiBinary } from '../api';
 import { appearanceAssetUrl, type RoleListItem } from '../types';
-import { BustPicture, useFrameSize, portraitMetrics } from '../components/BustPortrait';
+import { BustPicture, useFrameSize } from '../components/BustPortrait';
+import { useRoomFrame } from './use-room-frame';
 import { Button, ControlButton, Field, Icon, IconButton, Input, Modal, useConfirm, Switch, Textarea, UiThemeScope, useMotionPolicy } from '../ui';
 import { RoomMembers, RoomPresence } from './RoomMembers';
 import { TheaterLine, TheaterReply } from './TheaterLine';
 import { decodeStageFrame } from './stage-frame';
 import { useSpriteMotion } from './sprite-motion';
-import { AsyncBoundary, Disclosure, DropdownMenu, Select } from '../ui';
+import { AsyncBoundary, Disclosure, DropdownMenu, SearchInput, Select } from '../ui';
+import { filterRooms, RoomCover, RoomEntry, RoomFace } from './RoomDirectory';
 import { useStudyAmbience } from './StudyAmbience';
 import { useThemePreset } from '../ui/presets';
 import { sendOnEnter } from './composer-keys';
@@ -27,12 +31,12 @@ import cafe from '../assets/scene-backgrounds/cafe.webp';
 import neutral from '../assets/scene-backgrounds/neutral.webp';
 import './rooms.css';
 const sceneCategories={indoor,street,outdoor,cafe,neutral};
-import { channelOf, roomChannelLabels, roomHistoryLine, roomPerformance } from './room-performance';
+import { bookCast, channelOf, roomChannelLabels, roomHistoryLine, roomPerformance } from './room-performance';
 import { RoomBookField, RoomChannels, RoomMemoryNote, RoomOpening, RoomStory, useRoomBooks } from './RoomStory';
 import { RoomHistory, RoomPhone, SceneLog } from './RoomTranscript';
 import { RoomStageDialog, StagePolicyField } from './RoomStageSettings';
 import { stagePolicies, type StageEvidencePolicy } from './room-stage-policy';
-import { createRoomSync, mergeMetadata, type Index, type RoomChannel, type RoomName, type Seat, type Snapshot, type WorldbookRef } from './room-sync';
+import { createRoomSync, mergeMetadata, type Index, type RoomChannel, type RoomName, type Snapshot, type WorldbookRef } from './room-sync';
 const roomsPath='/v1/rooms';
 import {readPreference as pref,savePreference as savePref} from './dialogue-preference';
 function errorText(e:unknown){return e instanceof Error?e.message:'房间请求失败';}
@@ -122,10 +126,22 @@ function ChangeDirector({ room, close, onSaved, resume = false }: { room: Index;
   </Modal>;
 }
 
-export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>void;drafts:RoomDrafts}){
+export function RoomPage({ active, navigation, menuOpen, currentId, roles, onBack, drafts, onDirect }: {
+  navigation: DialogueNavigation; menuOpen: boolean; active: boolean; currentId: string; roles: RoleListItem[]; onBack: () => void; drafts: RoomDrafts; onDirect: (id: string) => void;
+}){
   const confirm = useConfirm();
   const [showCreate, setShowCreate] = useState(false);
-  const [list,setList]=useState<Index[]>([]), [selected,setSelected]=useState('');
+  const [list,setList]=useState<Index[]>([]);
+  const [selected, setSelected] = useState<{ id: string; position: RoomPosition } | null>(null);
+  const [query, setQuery] = useState('');
+  const [filterId, setFilterId] = useState('');
+  const role = roles.find(person => person.roleId === currentId && person.status === 'ready');
+  const member = role && filterId === currentId ? currentId : '';
+  const [previewId, setPreviewId] = useState('');
+  const recentId = navigation.recentId;
+  const background = useRoomBackground();
+  const scroll = useRef(0);
+  const listRef = useRef<HTMLDivElement>(null);
   const [renaming, setRenaming] = useState<Index | null>(null);
   const [changingDirector, setChangingDirector] = useState<Index | null>(null);
   const [stageRoom, setStageRoom] = useState<Index | null>(null);
@@ -142,7 +158,7 @@ export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>
   const [channel, setChannel] = useState<RoomChannel>('scene');
   const [premise, setPremise] = useState('');
   const [sharedWorldbook, setBook] = useState<WorldbookRef | null>(null);
-  const books = useRoomBooks(members);
+  const books = useRoomBooks(active && showCreate && !selected ? members : []);
   const cast = members.flatMap(roleId => {
     const role = roles.find(role => role.roleId === roleId && role.status === 'ready');
     return role ? [{ roleId, name: role.displayName }] : [];
@@ -152,23 +168,36 @@ export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>
     (!service || model.trim()) && books.valid(sharedWorldbook);
   const [error,setError]=useState(''),[creating,setCreating]=useState(false);
   useEffect(() => {
-    if (selected) return;
+    if (!active || selected) return;
     const c = new AbortController();
     setListError('');
     setLoading(true);
     void api<{items: Index[]}>(roomsPath, { signal: c.signal })
-      .then(result => { if (!c.signal.aborted) setList(result.items); })
+      .then(result => {
+        if (c.signal.aborted) return;
+        setList(result.items);
+        if (navigation.roomId) {
+          const latest = result.items.find(room => room.roomId === navigation.roomId && !room.unavailable);
+          if (latest) openRoom(latest.roomId, latest.summary?.channel);
+          else navigation.directory();
+        }
+        if (!result.items.length) setShowCreate(true);
+      })
       .catch(reason => { if (!c.signal.aborted) setListError(errorText(reason)); })
       .finally(() => { if (!c.signal.aborted) setLoading(false); });
     return () => c.abort();
-  }, [selected, retry]);
+  }, [active, selected, retry]);
+  function openRoom(roomId: string, channel?: RoomChannel) {
+    setPreviewId('');
+    setSelected({ id: roomId, position: navigation.enter(roomId, channel) });
+  }
   async function enter(room: Index) {
-    if (!room.unavailable) return setSelected(room.roomId);
+    if (!room.unavailable) return openRoom(room.roomId, room.summary?.channel);
     setRepairing(room.roomId);
     setListError('');
     try {
       await api(roomsPath + '/' + encodeURIComponent(room.roomId) + '/retry', { method: 'POST' });
-      setSelected(room.roomId);
+      openRoom(room.roomId);
     } catch (reason) { setListError(errorText(reason)); }
     finally { setRepairing(''); }
   }
@@ -179,38 +208,72 @@ export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>
       const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name:name.trim(),roleIds:members,stageEvidencePolicy:policy,
         channel, premise: premise.trim(), sharedWorldbook,
         ...(service ? { directorModelBinding: { resourceId: service, modelName: model.trim() } } : {})}});
-      setSelected(room.roomId);setShowCreate(false);setName(null);setMembers([]);setAdvanced(false);setService('');setModel('');
+      openRoom(room.roomId, channel);setShowCreate(false);setName(null);setMembers([]);setAdvanced(false);setService('');setModel('');
+      setQuery(''); setFilterId(''); scroll.current = 0;
       setPolicy('isolated');
       setChannel('scene'); setPremise(''); setBook(null);
     } catch(e){setError(errorText(e)); if (sharedWorldbook) books.refresh();}finally{setCreating(false);}
   }
-  const formOpen = showCreate || (!loading && !listError && list.length === 0);
+  useLayoutEffect(() => {
+    if (listRef.current && !loading) listRef.current.scrollTop = scroll.current;
+  }, [active, selected, showCreate, loading]);
+  if (!active) return null;
+  const rooms = selected || showCreate ? [] : filterRooms(list, query, member);
+  const cover = rooms.find(room => room.roomId === previewId && !room.unavailable) ?? rooms.find(room => room.roomId === recentId && !room.unavailable) ?? rooms.find(room => !room.unavailable);
+  function directory() {
+    navigation.directory();
+    setLoading(true);
+    setSelected(null);
+  }
   async function back() {
-    if (formOpen && list.length) return setShowCreate(false);
+    if (showCreate && list.length) return setShowCreate(false);
     if ((members.length || customName || premise || service || policy !== 'isolated') &&
       !await confirm({ title: '放弃新建群聊？', description: '尚未创建的房间和故事起点将不会保存。', confirmLabel: '放弃创建', cancelLabel: '继续编辑' })) return;
     onBack();
   }
   return <UiThemeScope theme="xiacheng" className="dialogue-host">
-    {selected?<RoomSession drafts={drafts} key={selected} id={selected} roles={roles} onBack={()=>{setLoading(true);setList([]);setSelected('');}}/>:<section className="room-library">
+    {selected ? <RoomSession drafts={drafts} key={selected.id} id={selected.id} roles={roles} position={selected.position} onDirect={onDirect}
+      navigation={navigation} menuOpen={menuOpen} rooms={list} onRoom={openRoom}
+      onNew={() => { directory(); setShowCreate(true); }} onBack={directory}/> : <section className="room-library" aria-label="群聊">
       <header className="room-heading">
-        <IconButton icon="chev-left" variant="ghost" label={formOpen && list.length ? '返回房间列表' : '返回桌面'}
+        <IconButton icon="chev-left" variant="ghost" label={showCreate && list.length ? '返回房间列表' : '返回桌面'}
           disabled={creating} onClick={() => void back()}/>
-        <h2>{formOpen ? '新建群聊' : '群聊房间'}</h2>
-        {!formOpen && list.length > 0 && <Button icon="plus" size="sm" variant="primary" onClick={() => setShowCreate(true)}>新建群聊</Button>}
+        <h2>{showCreate ? '新建群聊' : '群聊房间'}</h2>
+        {!showCreate && list.length > 0 && <>
+          <SearchInput label="搜索群聊" placeholder="搜索房间或成员" value={query}
+            clear={{ label: '清除搜索', onClear: () => setQuery('') }}
+            onChange={event => { scroll.current = 0; setQuery(event.target.value); }}/>
+          {role && <Button className="room-with" icon="person" size="sm" variant={member ? 'default' : 'ghost'}
+            aria-pressed={!!member} title={'只看与' + role.displayName + '的共同群聊'}
+            onClick={() => { scroll.current = 0; setFilterId(member ? '' : currentId); }}>
+            <span>与{role.displayName}的群聊</span>
+          </Button>}
+          <Button icon="plus" size="sm" variant="primary" onClick={() => {
+            if (member && !members.length) setMembers([member]);
+            setShowCreate(true);
+          }}>新建群聊</Button>
+        </>}
       </header>
-      {!formOpen ? <div className="room-directory room-list">
+      {!showCreate ? <div className="room-directory room-shelf">
+        {cover && <RoomCover room={cover} lastVisit={cover.roomId === recentId} background={background}
+          disabled={!!repairing} enter={() => void enter(cover)}/>}
+        <div className="room-list" ref={listRef} onScroll={event => { scroll.current = event.currentTarget.scrollTop; }}>
           <AsyncBoundary hasData={!!list.length} loading={loading} loadingText="正在读取群聊房间…" error={listError}
             onRetry={() => setRetry(value => value + 1)}
             empty={null}>
-            {list.map(room => <div className="room-list-row" key={room.roomId}>
-              <Button variant="entry" icon="messages" busy={repairing === room.roomId} disabled={!!repairing} onClick={() => void enter(room)}><span className="room-name">{room.name}{room.unavailable && " · 无法读取，点击重试"}</span></Button>
-              <DropdownMenu label="操作" triggerAriaLabel={room.name + '的房间操作'}
+            {rooms.length === 0 && <div className="room-no-match" role="status">没有匹配的群聊
+              <Button size="sm" variant="ghost" onClick={() => { setQuery(''); setFilterId(''); }}>查看全部</Button>
+            </div>}
+            {rooms.map(room => <div className="room-list-row" key={room.roomId} onFocus={() => setPreviewId(room.roomId)}
+              onPointerEnter={() => setPreviewId(room.roomId)}>
+              <RoomEntry room={room} repairing={repairing} enter={() => void enter(room)}/>
+              <DropdownMenu label="操作" triggerIcon="more" triggerLayout="icon" triggerAriaLabel={room.name + '的房间操作'}
                 items={[{ id: 'rename', label: '重命名', onSelect: () => setRenaming(room) },
                   { id: 'stage', label: '群聊经历如何影响单人剧情', onSelect: () => setStageRoom(room) },
                   { id: 'director', label: '更换导演模型', onSelect: () => setChangingDirector(room) }]}/>
             </div>)}
           </AsyncBoundary>
+        </div>
         </div> : <div className="room-directory room-new">
           <form id="room-create" onSubmit={event => { event.preventDefault(); void create(); }}>
             <div className="room-new-cast">
@@ -257,7 +320,10 @@ export function RoomPage({roles,onBack,drafts}:{roles:RoleListItem[];onBack:()=>
   </UiThemeScope>;
 }
 
-function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:RoleListItem[];drafts:RoomDrafts}){
+function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation, menuOpen, rooms, onRoom, onNew }: {
+  navigation: DialogueNavigation; menuOpen: boolean; rooms: Index[]; onRoom: (id: string, channel?: RoomChannel) => void; onNew: () => void;
+  id: string; onBack: () => void; roles: RoleListItem[]; drafts: RoomDrafts; position: RoomPosition; onDirect: (id: string) => void;
+}){
   const confirm = useConfirm();
   const [directorOpen, setDirectorOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -266,7 +332,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
   const motion=useMotionPolicy();
   const [membersOpen,setMembersOpen]=useState(false);
   const [panel,setPanel]=useState<'settings'|'turn'|'stage'|'story'|null>(null);
-  const [inputOpen,setInputOpen]=useState(false);
+  const [inputOpen,setInputOpen]=useState(() => !!position.editing);
   const inputRef=useRef<HTMLTextAreaElement>(null);
   const path=roomsPath+'/'+encodeURIComponent(id);
   const [room,setRoom]=useState<Snapshot|null>(null),[error,setError]=useState('');
@@ -274,7 +340,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
   const [clientId] = useState(() => crypto.randomUUID());
   const [avgSetting,setAvg]=useState(()=>pref('avg'));
   const [history, setHistory] = useState<'all' | 'phone' | null>(null);
-  const [choice, setChoice] = useState<RoomChannel>();
+  const [choice, setChoice] = useState<RoomChannel | undefined>(() => position.channel);
   const channel = choice ?? room?.channel ?? 'scene';
   const phone = channel === 'phone';
   const avg = avgSetting && !phone;
@@ -324,15 +390,33 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
       void state.close();
     };
   }, [path]);
-  const [imageMenu,setImageMenu]=useState(false),[expanded,setExpanded]=useState(false);
+  const [choosingRoom, setChoosingRoom] = useState(false);
+  const [recentRooms, setRecentRooms] = useState(rooms);
+  const recent = useMemo(() => filterRooms(recentRooms, '', '')
+    .filter(item => !item.unavailable && item.roomId !== id).slice(0, 5), [recentRooms, id]);
+  useEffect(() => {
+    if (!choosingRoom) return;
+    const controller = new AbortController();
+    void api<{items: Index[]}>(roomsPath, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setRecentRooms(result.items); })
+      .catch(() => { /* 目录暂时不可用时仍可回到完整列表重试。 */ });
+    return () => controller.abort();
+  }, [choosingRoom]);
+  const [choosingSpeaker, setChoosingSpeaker] = useState(false);
+  const [imageMenu,setImageMenu]=useState(false);
+  const [expandedUrl, setExpandedUrl] = useState<string | null>(null);
   const [sceneOptions,setSceneOptions]=useState<{layers:('background'|'full_scene')[];reason?:string}|null>(null);
   const [showImages, setShowImages] = useState(() => pref('scene'));
   const [manualScene, setManualScene] = useState('');
   const [frame,size]=useFrameSize<HTMLDivElement>();
   const leadPortrait = useRef<HTMLButtonElement>(null);
   const restored = useRef<string | null>(null);
-  const [readyImages,setReadyImages]=useState<Set<string>>(new Set());
-  const [frameKey,setFrameKey]=useState(''), [read,setRead]=useState({key:'',index:0,chars:0});
+  const [read,setRead]=useState(() => position.read ?? {key:'',index:0,chars:0});
+  useLayoutEffect(() => {
+    if (!room) return;
+    navigation.rememberChannel(id, channel);
+    Object.assign(position, { read, editing: inputOpen });
+  }, [position, channel, read, inputOpen, !!room]);
   const ack=useRef(''),[retry,setRetry]=useState(0);
   const [progressError, setProgressError] = useState<{ turn: string; text: string }>();
   const spoken=useRef('');
@@ -353,21 +437,23 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
   const previous=newest?.find(t=>t.speakerRoleId&&t.speakerRoleId!==lead&&t.status==='completed')?.speakerRoleId;
   const recipients = display?.addressedTo?.filter(id => seats.some(s => s.roleId === id && s.available)) ?? [];
   const focused=[lead,...recipients,previous,...seats.map(s=>s.roleId)].filter((v,i,a)=>v&&a.indexOf(v)===i&&seats.some(s=>s.roleId===v));
-  const visible = phone ? [] : seats.length>3||size.width<=720?seats.filter(s=>focused.slice(0,2).includes(s.roleId)):seats;
-  function imageFor(s:Seat){
-    const segmentAsset=s.roleId===lead?(segment?.assetId??display?.seatSnapshot?.assetId):null;
-    const asset=segmentAsset??newest?.find(t=>t.status==='completed'&&t.speakerRoleId===s.roleId)?.assetId??s.assetId;
-    return asset?appearanceAssetUrl(s.roleId,asset):null;
-  }
-  function homeFor(s:Seat){
-    const asset=s.roleId===lead?(segment?.homeAssetId??display?.seatSnapshot?.homeAssetId):s.homeAssetId;
-    return asset?appearanceAssetUrl(s.roleId,asset):null;
-  }
-  const sources=visible.flatMap(s=>[imageFor(s),homeFor(s)]).filter((v):v is string=>!!v);
+  const [stage, stageSize] = useFrameSize<HTMLElement>(!phone);
+  const [standing, setStanding] = useState<string[]>([]);
+  const actors = newest?.filter(t => t.kind === 'role' && t.speakerRoleId && roomHistoryLine(t)).map(t => t.speakerRoleId!) ?? [];
+  const visible = phone ? [] : avg
+    ? seats.length > 3 || size.width <= 720 ? seats.filter(s => focused.slice(0, 2).includes(s.roleId)) : seats
+    : bookCast(seats, display?.kind === 'role' && segment?.kind !== 'narration' && !segment?.otherSpeaker
+      ? lead ?? undefined : undefined, recipients, actors, standing, stageSize.width);
+  useLayoutEffect(() => {
+    if (phone || avg || !room || !stageSize.width) return;
+    if (visible.length !== standing.length || visible.some((seat, index) => seat.roleId !== standing[index])) {
+      setStanding(visible.map(seat => seat.roleId));
+    }
+  }, [visible, phone, avg, room, stageSize.width, standing]);
   const sceneUrl=scene?path+'/images/'+encodeURIComponent(scene.assetId):null;
   const placeUrl=place?.assetId?'/v1/roles/'+encodeURIComponent(place.roleId)+'/worldbook-images/'+encodeURIComponent(place.assetId):null;
-  const backdrop=placeUrl&&readyImages.has(placeUrl)?placeUrl:place?sceneCategories[place.category]:background;
-  if(placeUrl)sources.push(placeUrl);
+  const frameArt = useRoomFrame(visible, display, segment, placeUrl);
+  const backdrop = frameArt.backdrop ?? (place ? sceneCategories[place.category] : background);
   const [readyScene, setReadyScene] = useState<string | null>(null);
   useEffect(() => {
     if (!sceneUrl) return;
@@ -378,17 +464,17 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
     return () => controller.abort();
   }, [sceneUrl]);
   const loadedScene = sceneUrl === readyScene ? sceneUrl : null;
+  const expanded = !!expandedUrl && expandedUrl === loadedScene;
+  useEffect(() => { if (!expanded) setExpandedUrl(null); }, [expanded]);
   const visibleScene = showImages || manualScene === key ? loadedScene : null;
   const fullScene = !!visibleScene && scene?.layer === 'full_scene';
-  const paused=hidden||renaming||directorOpen||confirming||panel!==null||history||membersOpen||imageMenu||expanded||
+  const paused=hidden||choosingRoom||choosingSpeaker||menuOpen||renaming||directorOpen||confirming||panel!==null||history||membersOpen||imageMenu||expanded||
     waitingToRead || (phone && !atEnd);
-  const signature=JSON.stringify(sources);
-  const visualKey=key+'/'+index+'/'+signature;
   const poseUrl = lead && segment?.assetId ? appearanceAssetUrl(lead, segment.assetId) : null;
   useSpriteMotion({
     host: leadPortrait, actor: lead ?? '', segmentId: segment?.segmentId,
-    sprite: poseUrl && readyImages.has(poseUrl) ? segment?.assetId : null,
-    motion: segment?.spriteMotion, ready: frameKey === visualKey,
+    sprite: lead && poseUrl && frameArt.portraits.get(lead) === poseUrl ? segment?.assetId : null,
+    motion: segment?.spriteMotion, ready: frameArt.ready,
     live: !phone && current === display && !paused && !fullScene && !segment?.otherSpeaker &&
       display?.kind === 'role' && segment?.segmentId !== restored.current,
   });
@@ -401,7 +487,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
   },[imageMenu,key,path]);
   useEffect(()=>{
     if(!expanded)return;
-    const esc=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setExpanded(false);}};
+    const esc=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setExpandedUrl(null);}};
     window.addEventListener('keydown',esc,true);return ()=>window.removeEventListener('keydown',esc,true);
   },[expanded]);
   useEffect(()=>{
@@ -412,7 +498,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
       apply(snapshot) {
         if (restored.current === null) {
           // 只在进房时采用房间上次使用的方式，别处发来的新消息不能替用户切换输入框。
-          setChoice(snapshot.channel ?? 'scene');
+          setChoice(position.channel ?? snapshot.channel ?? 'scene');
           const last = snapshot.turns.at(-1);
           const shown = last && snapshot.presented === last.turnId + '/' + last.revision;
           restored.current = (shown ? last.segments.at(-1) : last?.segments[0])?.segmentId ?? '';
@@ -439,26 +525,12 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
     return () => { session.close(); sync.current = null; stream.close(); };
   },[path]);
   useEffect(()=>{
-    let active=true;
-    const urls=JSON.parse(signature) as string[];
-    void Promise.all(urls.map(async url=>{
-      const portrait=url.includes('/appearance/assets/');
-      const ready=Promise.all([decodeStageFrame(url,200),portrait?portraitMetrics(url).catch(()=>null):null]).then(([ok])=>ok);
-      let timer:ReturnType<typeof setTimeout>|undefined;
-      try{return {url,ok:await Promise.race([ready,new Promise<boolean>(r=>{timer=setTimeout(()=>r(false),200);})])};}
-      finally{clearTimeout(timer);}
-    })).then(results=>{
-      if(active){setReadyImages(new Set(results.filter(r=>r.ok).map(r=>r.url)));setFrameKey(visualKey);}
-    });
-    return ()=>{active=false;};
-  },[visualKey]);
-  useEffect(()=>{
-    if(paused||!live||!segment||frameKey!==visualKey||chars>=charsTotal)return;
+    if(paused||!live||!segment||!frameArt.ready||chars>=charsTotal)return;
     const timer=setTimeout(()=>{if(!document.hidden)setRead({key,index,chars:motion.reduced?charsTotal:Math.min(chars+2,charsTotal)});},28);
     return ()=>clearTimeout(timer);
-  },[paused,live,segment?.segmentId,frameKey,visualKey,index,chars,charsTotal,motion.reduced]);
+  },[paused,live,segment?.segmentId,frameArt.ready,index,chars,charsTotal,motion.reduced]);
   useEffect(()=>{
-    if (document.hidden || paused || frameKey !== visualKey || !progress || !segment) return;
+    if (document.hidden || paused || !frameArt.ready || !progress || !segment) return;
     // 生成中已读和完成后交棒是两次不同的确认，即使两次都是同一末段。
     const token = segment.segmentId + '/' + (progress.finalSegmentId ? progress.expectedVersion : 'read');
     if (ack.current === token) return;
@@ -469,7 +541,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
       if (active) setProgressError({ turn: key, text: errorText(e) });
     });
     return () => { active = false; };
-  }, [live, paused, frameKey, visualKey, segment?.segmentId, index, chars, charsTotal, path, retry,
+  }, [live, paused, frameArt.ready, segment?.segmentId, index, chars, charsTotal, path, retry,
     progress?.expectedVersion, progress?.finalSegmentId, clientId]);
   // 群聊由服务端读取对应修订的台词与语气。补标只替换尚未开始的请求。
   const speechKey = speech ? segmentSpeechKey(speech) : null;
@@ -480,7 +552,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
     if (!source || source.deleted || source.revision !== playing.revision || source.status === 'interrupted') playing.release();
   }, [room]);
   useLayoutEffect(() => {
-    if (!speechKey || !voice || paused || !live || frameKey !== visualKey || !display || !segment ||
+    if (!speechKey || !voice || paused || !live || !frameArt.ready || !display || !segment ||
         spoken.current === segment.segmentId) return;
     const controller = new AbortController();
     let cancelCandidate: (() => void) | undefined;
@@ -517,7 +589,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
         }).catch(() => cancelCandidate?.());
     }, AUTO_DEBOUNCE_MS);
     return () => { window.clearTimeout(timer); controller.abort(); cancelCandidate?.(); };
-  }, [voice, paused, frameKey, visualKey, speechKey, path]);
+  }, [voice, paused, frameArt.ready, speechKey, path]);
   useEffect(() => {
     const player = audio.current?.player;
     if (!player || player.ended || spoken.current !== segment?.segmentId) return;
@@ -551,11 +623,22 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
       setPerforming(channel);
       return;
     }
-    if(document.hidden||!live||paused||frameKey!==visualKey||!display)return;
+    if(document.hidden||!live||paused||!frameArt.ready||!display)return;
     if(chars<charsTotal)setRead({key,index,chars:charsTotal});
     else if(index<display.segments.length-1)setRead({key,index:index+1,chars:0});
     else setRetry(n=>n+1);
   }
+  const onAdvanceKey = useEffectEvent((event: KeyboardEvent) => {
+    if (phone || !live || paused || !frameArt.ready || composing.current !== null ||
+        document.querySelector('[aria-modal="true"], [role="menu"]') || !shouldAdvanceFromGlobalKey(event)) return;
+    event.preventDefault();
+    advance();
+  });
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => onAdvanceKey(event);
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, []);
   async function send(){
     const text = draft.trim();
     if (!room || !hasAudience || !text || sending || otherDraft.sending || requestLock.current || composing.current !== null) return;
@@ -577,26 +660,15 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
     }
     if (await drafts.send(id, body => command('messages', body), channel) && !phone) setInputOpen(false);
   }
-  const visibleText=frameKey!==visualKey?'':live ? (waitingToRead ? segment?.text : Array.from(segment?.text??'').slice(0,chars).join('')) :display?.content;
+  const visibleText=live ? (waitingToRead ? segment?.text : Array.from(segment?.text??'').slice(0,chars).join('')) :display?.content;
   const roomLine = segment?.text ?? display?.content ?? '';
-  const revealed = frameKey !== visualKey ? '' : live && segment ? visibleText ?? '' : roomLine;
+  const directMember = (roleId: string) => roles.some(role => role.roleId === roleId && role.status === 'ready')
+    ? () => onDirect(roleId) : undefined;
+  const revealed = live && segment ? visibleText ?? '' : roomLine;
   const showTurnTools = !elsewhere && current && !current.deleted && current.status !== 'generating' &&
     (!current.sealed || (!phone && current.kind === 'role' && current.status === 'completed'));
-  const seatStrip = <div className="room-seats" role="group" aria-label={phone ? '群聊席签' : '在场席签'}>
-    {empty ? <span className="room-seat-label">{phone ? '群里还没有人' : '现场还没有人'}</span>
-      : !avg && <span className="room-seat-label">点名</span>}
-    {seats.map(seat => {
-      const speaking = seat.roleId === lead;
-      const nominated = seat === nextSpeaker;
-      return <ControlButton key={seat.roleId} className="room-seat" data-no-advance disabled={!seat.available || requesting || sending || otherDraft.sending}
-        data-speaking={speaking || undefined} aria-pressed={nominated} aria-label={nominated ? seat.name + "，下一位发言" : "点名" + seat.name}
-        title={nominated ? '下一位发言 · ' + seat.name : '点名' + seat.name}
-        onClick={() => nominate(seat.roleId)}>
-        {nominated ? <Icon name="check" size={15}/> : speaking && <Icon name={phone ? 'messages' : 'speaker'} size={15}/>}
-        <span>{seat.name}</span>
-      </ControlButton>;
-    })}
-  </div>;
+  const callMember = !empty && <Button className="room-nominate" size="sm" variant="ghost"
+    icon="person" aria-label="点名" title="选择一位成员接话" onClick={() => setChoosingSpeaker(true)}>点名</Button>;
   const opening = !current;
   const canContinue = room && !room.ready && !unread && room.waitReason !== 'ROOM_DIRECTOR_UNAVAILABLE' && current?.status !== 'generating';
   const continueAction = unread && elsewhere
@@ -625,23 +697,24 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
     setPanel(null);
     action(kind, { idempotencyKey: crypto.randomUUID(), turnId: active.turnId, revision: active.revision });
   }
-  const titleWidth = size.width < 960 ? 6 : 12;
-  const roomMenu = room && <DropdownMenu label={room.name.length > titleWidth ? room.name.slice(0, titleWidth - 1) + '…' : room.name} triggerAriaLabel={room.name + '的房间操作'}
+  const roomMenu = room && <DropdownMenu label={room.name} triggerClassName="room-menu-title"
+    triggerAriaLabel={'切换房间，当前是' + room.name} onOpenChange={setChoosingRoom}
     items={[
-      { id: 'rename', label: '重命名房间', onSelect: () => setRenaming(true) },
-      { id: 'director', label: '更换导演模型', onSelect: () => setDirectorOpen(true) },
-      { id: 'stage', label: '群聊经历如何影响单人剧情', onSelect: () => setPanel('stage') },
-      { id: 'end', label: '结束本场并封存', disabled: !current || current.sealed || current.status === 'generating',
-        onSelect: () => void confirmTurn('end') },
+      { id: 'current', label: room.name, icon: 'check', disabled: true, onSelect: () => {} },
+      ...recent.map(item => ({
+        id: 'room-' + item.roomId, label: item.name, onSelect: () => onRoom(item.roomId, item.summary?.channel)
+      })),
+      { id: 'all', label: '全部房间', separatorBefore: true, icon: 'messages', onSelect: onBack },
+      { id: 'new', label: '新建群聊', icon: 'plus', onSelect: onNew }
     ]}/>;
   const short = size.width > 0 && size.width < 960;
-  const compactTools = short && !phone && !avg;
+  const compactTools = !phone && !avg;
   const toggleVoice=()=>{savePref('voice',!voice);setVoice(!voice);};
   const draw = !phone && current?.kind === 'role' && current.status === 'completed' && !current.deleted &&
     <Button size="sm" icon="image" busy={drawing} onClick={() => { setPanel(null); setImageMenu(true); }}>过场图</Button>;
   const turnTools=<div className="room-turn-tools">
     {!compactTools && draw}
-    {loadedScene&&<Button size="sm" icon="expand" onClick={()=>{setPanel(null);setExpanded(true);}}>欣赏画面</Button>}
+    {loadedScene&&<Button size="sm" icon="expand" onClick={()=>{setPanel(null);setExpandedUrl(loadedScene);}}>欣赏画面</Button>}
     {current&&!current.sealed&&!current.deleted&&current.status!=='generating'&&<>
       {current.speakerRoleId&&<Button size="sm" icon="refresh" onClick={()=>void confirmTurn('regenerate')}>让这位角色重新回答</Button>}
       <Button size="sm" icon="reset" onClick={()=>void confirmTurn('retract')}>撤回整段发言</Button></>}
@@ -652,16 +725,24 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
   const tools = showTurnTools && (!compactTools || !current.sealed || loadedScene) && <ControlButton className="theater-turn-tools" onClick={() => setPanel('turn')}>
     <Icon name="more" size={16}/>这次发言
   </ControlButton>;
+  const activity = current?.status === 'generating'
+    ? current.name + (channelOf(current) === 'phone' ? ' 正在输入…' : ' 正在发言…')
+    : room?.ready && !room.waitReason ? '正在等成员接话…'
+    : hasAudience && room?.waitReason === 'PLAYER' && current?.status === 'completed' ? '等你接话' : '';
   return <div className="room-session" data-layout={avg ? 'avg' : phone ? 'phone' : 'split'} ref={frame}>
     <header className="room-toolbar" inert={expanded}>
       <div className="theater-strip room-title">
         {avg ? <IconButton variant="ghost" icon="chev-left" label="返回房间列表" onClick={onBack}/>
           : <Button variant="ghost" size="sm" icon="chev-left" title="返回房间列表" onClick={onBack}><span className={short ? 'sr-only' : undefined}>返回房间列表</span></Button>}
         {roomMenu}
+        {room && <span className="room-where">{phone ? '手机' : '现场'} · {seats.length} 人</span>}
       </div>
-      <RoomChannels label="参与方式" value={channel} change={switchChannel} disabled={!room} compact={avg && short} draft={otherDraft.text ? other : undefined}/>
-      {avg && seatStrip}
       <div className="theater-strip room-nav">
+        <Button className="room-channel-action" variant="ghost" size="sm" icon={phone ? 'accounts' : 'phone'}
+          aria-label={(phone ? '回到现场' : '手机群聊') + (otherDraft.text ? '，有草稿' : '')}
+          title={phone ? '回到现场' : '打开手机群聊'} disabled={!room} onClick={() => switchChannel(other)}>
+          {phone ? '回到现场' : '手机'}{otherDraft.text && <Icon name="pen" size={14}/>}
+        </Button>
         {avg ? <>
           <IconButton variant="ghost" icon="accounts" label="房间成员" disabled={!room} onClick={() => setMembersOpen(true)}/>
           <IconButton variant="ghost" icon="notebook" label="故事手记" disabled={!room} onClick={() => setPanel('story')}/>
@@ -683,38 +764,44 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
         {recentScene ? <><h3>上次见面 · {recentScene.name}</h3><p>{recentScene.content}</p></>
           : room?.premise ? <><h3>故事起点</h3><p>{room.premise}</p></> : <p>群里的约定，见面时也可以接着聊。</p>}
       </div>
-    </aside> : <section className="room-stage" aria-label="房间舞台" inert={expanded} style={{backgroundImage:'url('+(visibleScene||backdrop)+')'}}>
+    </aside> : <section ref={stage} className="room-stage" aria-label="房间舞台" inert={expanded} style={{backgroundImage:'url('+(visibleScene||backdrop)+')'}}>
       <ControlButton className="room-stage-advance" aria-label="从舞台推进对白" disabled={!live} onClick={advance}/>
-      {!fullScene&&visible.map(s=>{const target=imageFor(s);const url=target&&readyImages.has(target)?target:homeFor(s);return <ControlButton key={s.roleId} className="room-portrait" data-no-advance
+      {!fullScene&&visible.map(s=>{const url = frameArt.portraits.get(s.roleId); return <ControlButton key={s.roleId} className="room-portrait" data-no-advance
         ref={s.roleId === lead ? leadPortrait : undefined}
-        data-speaker={s.roleId===lead} aria-label={'点名'+s.name} disabled={!s.available || requesting || sending || otherDraft.sending} onClick={()=>nominate(s.roleId)}>
-        {url&&readyImages.has(url)&&<BustPicture src={url} mode={avg || visible.length > 1 ? "theater" : "bust"} className="room-bust"/>}<span className="room-face-target" aria-hidden="true"/><span>{s.name}</span></ControlButton>;})}
+        data-speaker={s.roleId===lead} aria-label={'点名'+s.name} aria-busy={!url && !frameArt.ready} title={'点名' + s.name + '接话，会使用模型'}
+        disabled={!s.available || requesting || sending || otherDraft.sending} onClick={()=>nominate(s.roleId)}>
+        {url && <BustPicture src={url} waitForFraming mode={avg || visible.length > 1 ? "theater" : "bust"} className="room-bust"/>}
+        <span className="room-face-target" aria-hidden="true"/><span>{s.name}</span></ControlButton>;})}
     </section>}
     <section className={avg ? "room-dialogue theater-panel" : "room-dialogue"} inert={expanded} aria-label={phone ? '手机群聊' : '房间对白'}>
-      {!avg && seatStrip}
-      {phone ? room && <RoomPhone room={room} atEnd={atEnd} onEnd={setAtEnd} history={() => setHistory('phone')}/> : <>
-        {!avg && room && <SceneLog room={room} display={recentMessage ? undefined : display} nominate={nominate}/>}
+      {phone ? room && <RoomPhone room={room} atEnd={atEnd} onEnd={setAtEnd} position={position} directMember={directMember} history={() => setHistory('phone')}/> : <>
+        {!avg && room && (opening && !room.premise && !empty ?
+          <div className="room-intro">
+            <span className="room-intro-mark" aria-hidden="true"><Icon name="notebook" size={24}/></span>
+            <h2 title={room.name}>{room.name}</h2>
+            <p>{seats.map(seat => seat.name).join('、')} 和你</p>
+          </div> :
+          <SceneLog room={room} position={position} directMember={directMember} display={recentMessage ? undefined : display} nominate={nominate}/>)}
         {recentMessage ? <ControlButton className="room-line room-transition" onClick={() => switchChannel('phone')} title="查看群消息">
           <strong><Icon name="phone" size={16}/>刚才在群里 · {recentMessage.name}<Icon name="chev-right" size={16}/></strong>
           <span>{recentMessage.content}</span>
         </ControlButton> : <ControlButton className="room-line" data-theater-scroll={avg || undefined} onClick={advance} aria-label={live ? '推进当前对白' : undefined}>
           {!display ? <span className="room-welcome">{room ? avg && room.premise ? room.premise : welcome : '正在打开房间…'}</span>
-            : !avg ? <><strong>{live ? lineSpeaker ?? '旁白' : display.name}</strong><span>{visibleText}</span></>
+            : !avg ? <><strong>{live ? lineSpeaker ?? '旁白' : display.name}</strong><span>{visibleText}</span>
+              {live && <span className="room-line-measure" aria-hidden="true" data-line={roomLine}/>}</>
             : <TheaterLine key={key + '/' + index} speaker={lineSpeaker} text={roomLine} visible={revealed}
                 next={live && index < display.segments.length - 1}/>}
         </ControlButton>}
       </>}
-      {!avg && !phone && !short && showTurnTools && turnTools}
       {avg && <div className="room-line-tools">
-        {nextSpeaker && <span className="room-pending" role="status">下一位 · {nextSpeaker.name}</span>}
+        {nextSpeaker ? <span className="room-pending" role="status">下一位 · {nextSpeaker.name}</span>
+          : activity && <span className="room-activity" role="status" title={activity}>{activity}</span>}
         {tools}
       </div>}
       <div className="room-reply">
         <div className="room-feedback">
-        {current?.status==='generating'&&<small role="status">{current.name} {channelOf(current) === 'phone' ? '正在输入…' : '正在发言…'}</small>}
-        {room?.ready && !room.waitReason && current?.status !== 'generating' && <small role="status">正在等成员接话…</small>}
+        {!avg && activity && <small role="status">{activity}</small>}
         {room && !hasAudience && !empty && <small role="status">选中的成员暂时都收不到消息。</small>}
-        {hasAudience && room?.waitReason==='PLAYER' && current?.status === 'completed' && <small role="status">等你接话</small>}
         {room?.waitReason==='ROLE_UNAVAILABLE'&&<small role="status">这位成员暂时无法发言，可以改点其他人。</small>}
         {room?.sharedWorldbook?.stale && <Button size="sm" variant="ghost" icon="warning"
           onClick={() => setPanel('story')}>世界书暂停共享，重新选择</Button>}
@@ -731,14 +818,16 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
           <span role="alert">{progressError.text}</span>
           <Button size="sm" onClick={() => { setProgressError(undefined); setRetry(value => value + 1); }}>重试阅读确认</Button>
         </>}
+        {!avg && callMember}
         {!avg && nextSpeaker && <small role="status">下一位 · {nextSpeaker.name}</small>}
         {compactTools && showTurnTools && draw}
         {(phone || compactTools) && tools}
         {!avg && continueAction}
         </div>
         <TheaterReply theater={avg} open={inputOpen} hasDraft={!!draft} input={inputRef}
-          onOpenChange={setInputOpen} secondary={avg ? advanceAction ?? continueAction : null}>
+          onOpenChange={setInputOpen} secondary={avg ? <>{callMember}{advanceAction ?? continueAction}</> : null}>
           <form onSubmit={event => { event.preventDefault(); void send(); }}>
+            {avg && inputOpen && callMember}
             <Textarea ref={inputRef} aria-label={phone ? '群消息' : '房间消息'} maxLength={32000} disabled={!room}
               placeholder={!hasAudience ? '可以先写草稿，选好成员后再发送…' : phone ? '发一条群消息…' : '说点什么，或写下动作…（心声：只有自己可见）'} variant={avg ? 'inline' : 'default'}
               onKeyDown={event => sendOnEnter(event, composing.current !== null, () => event.currentTarget.form?.requestSubmit())}
@@ -759,7 +848,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
         </TheaterReply>
       </div>
     </section>
-    {expanded&&loadedScene&&<ControlButton autoFocus className="room-expanded" aria-label="返回当前对白" onClick={()=>setExpanded(false)}><img src={loadedScene} alt="过场图"/></ControlButton>}
+    {expanded&&loadedScene&&<ControlButton autoFocus className="room-expanded" aria-label="返回当前对白" onClick={()=>setExpandedUrl(null)}><img src={loadedScene} alt="过场图"/></ControlButton>}
     <Modal className="room-options-modal" open={panel==='settings'} title="演出设置" onClose={()=>setPanel(null)}>
       <div className="room-options room-modal-content">
         <Field label="同场对话布局"><Select value={avgSetting ? 'avg' : 'book'} onChange={event => {
@@ -774,6 +863,29 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
         <div className="room-setting"><span>{seats.length} 位{phone ? '在群里' : '在场'}</span>
           <Button icon="accounts" size="sm" disabled={!room} onClick={()=>{setPanel(null);setMembersOpen(true);}}>管理成员</Button>
         </div>
+        {room && <div className="room-management">
+          <Button size="sm" onClick={() => { setPanel(null); setRenaming(true); }}>重命名房间</Button>
+          <Button size="sm" onClick={() => { setPanel(null); setDirectorOpen(true); }}>更换导演模型</Button>
+          <Button size="sm" onClick={() => setPanel('stage')}>群聊经历如何影响单人剧情</Button>
+          <Button size="sm" variant="ghost" disabled={!current || current.sealed || current.status === 'generating'}
+            onClick={() => void confirmTurn('end')}>结束本场并封存</Button>
+        </div>}
+      </div>
+    </Modal>
+    <Modal open={choosingSpeaker} title="请谁接话" onClose={() => setChoosingSpeaker(false)}>
+      <div className="room-modal-content">
+        <p>选择后会邀请这位成员在{phone ? '手机群聊' : '现场'}发言，并使用模型。</p>
+        <div className="room-seats">
+          {seats.map(seat => {
+            const asset = seat.homeAssetId ?? seat.assetId;
+            return <ControlButton key={seat.roleId} className="room-seat" aria-label={'点名' + seat.name}
+              aria-pressed={seat === nextSpeaker} disabled={!seat.available || requesting || sending || otherDraft.sending}
+              onClick={() => { setChoosingSpeaker(false); nominate(seat.roleId); }}>
+              <RoomFace name={seat.name} url={asset ? appearanceAssetUrl(seat.roleId, asset) : undefined}/>
+              <span>{seat.name}</span>{seat === nextSpeaker && <Icon name="check" size={16}/>}
+            </ControlButton>;
+          })}
+        </div>
       </div>
     </Modal>
     {panel === 'stage' && room && <RoomStageDialog roomId={id} name={room.name} close={() => setPanel(null)}/>}
@@ -787,7 +899,7 @@ function RoomSession({id,onBack,roles,drafts}:{id:string;onBack:()=>void;roles:R
       }}/>}
     {renaming && room && <RenameRoom room={room} close={() => setRenaming(false)}
       onSaved={saved => sync.current?.metadata(saved)}/>}
-    {membersOpen && room && <RoomPresence room={room} roles={roles} channel={channel} close={() => setMembersOpen(false)}
+    {membersOpen && room && <RoomPresence room={room} roles={roles} channel={channel} onDirect={onDirect} close={() => setMembersOpen(false)}
       locked={requesting || sending || otherDraft.sending || current?.status === 'generating' || (!!room.ready && !room.waitReason)}
       save={body => command('presence', body)}/>}
     <Modal className="room-options-modal" open={imageMenu} title="房间过场图" onClose={()=>setImageMenu(false)}>

@@ -486,20 +486,25 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
   .exlibris .sheet-grain { display:none; }
 }
 
-/* 左页收好人物票，右页的三张纸签同时是预览和唯一的章节入口。 */
+/* 三张题签从人物票右沿探出，扉页独占余下的版心。换人菜单在题签上方展开。 */
 .exlibris .letter-strip > i { margin-inline-start: auto; }
 .exlibris .page-home {
+  --ticket-width: clamp(218px, 24vw, 266px);
+  --ticket-height: clamp(244px, calc(100dvh - 266px), 396px);
+  --tab-width: clamp(158px, 16vw, 188px);
+  --tab-overlap: 16px;
+  --tab-shift: 12px;
   display: grid;
-  grid-template-columns: var(--exlibris-left-leaf, 39%) minmax(0, 1fr);
+  grid-template-columns: 54% minmax(0, 1fr);
   align-items: center;
   padding-block: 62px 46px;
-  --ticket-height: clamp(244px, calc(100dvh - 275px), 396px);
 }
 .exlibris .page-home .bookplate-stage {
   position: relative;
   justify-self: center;
   perspective: 1400px;
-  width: min(80%, 266px);
+  width: min(var(--ticket-width), calc(100% - var(--tab-width) - 12px));
+  margin-inline-end: calc(var(--tab-width) - var(--tab-overlap));
   height: var(--ticket-height);
   z-index: 3;
 }
@@ -523,59 +528,78 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
   font-size: clamp(34px, 6vh, 54px);
 }
 .exlibris .page-home .home-copy {
-  justify-self: center;
-  width: min(80%, 616px);
+  width: min(84%, 380px);
   min-width: 0;
-  margin-inline-start: 26px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  height: var(--ticket-height);
-  gap: clamp(10px, 2vh, 20px);
+  margin-inline-start: 10%;
 }
-.exlibris .index-heading { display: flex; align-items: center; justify-content: space-between; }
-.exlibris .index-heading h1 { margin: 0; font: 400 clamp(28px, 3vw, 42px)/1.35 var(--nd-semantic-font-title); }
-.exlibris .index-heading .postmark { margin: 0; }
+.exlibris .home-eyebrow {
+  font: var(--nd-semantic-type-caption-size)/1.6 var(--nd-semantic-font-code);
+  color: var(--muted);
+}
+.exlibris .home-copy h1 {
+  margin: var(--nd-primitive-space-3) 0;
+  font: 400 clamp(36px, 3.6vw, 56px)/1.35 var(--nd-semantic-font-title);
+}
+.exlibris .home-copy > p {
+  margin: 0;
+  text-wrap: balance;
+  font-size: var(--nd-semantic-type-body-size);
+  line-height: 2;
+  color: var(--muted);
+}
+.exlibris .home-copy .postmark { margin-top: var(--nd-primitive-space-5); }
 .exlibris .page-home .leaves {
+  position: absolute;
+  inset-inline-start: calc(100% - var(--tab-overlap));
+  inset-block: clamp(10px, calc((var(--ticket-height) - 338px) / 2), 29px);
+  width: var(--tab-width);
   z-index: 2;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: repeat(3, minmax(0, 1fr));
-  gap: clamp(8px, 1.7vh, 16px);
+  gap: clamp(8px, 1.4vh, 10px);
 }
 .exlibris .leaves .paper-tab {
   display: grid;
   position: relative;
   width: 100%;
-  height: auto;
   min-width: 0;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
-  column-gap: clamp(10px, 1.6vw, 24px);
-  row-gap: 4px;
-  padding: 5px clamp(12px, 2vw, 26px);
-  border-radius: var(--nd-semantic-radius-chip) var(--nd-semantic-radius-field) var(--nd-semantic-radius-field) var(--nd-semantic-radius-chip);
-  border-inline-start-width: 4px;
+  row-gap: var(--nd-primitive-space-1);
+  padding: 0 30px 0 calc(var(--tab-overlap) + 14px);
+  border-radius: 0 var(--nd-semantic-radius-field) var(--nd-semantic-radius-field) 0;
 }
-.exlibris .leaves .paper-tab:is(:hover, :focus-visible) { transform: translateX(4px); border-color: var(--entry); }
-.exlibris .leaves .tab-number, .exlibris .leaves .paper-tab svg {
-  align-self: center;
-  grid-row: 1 / 3;
+.exlibris .leaves .tab-number {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font: var(--nd-semantic-type-caption-size) var(--nd-semantic-font-code);
+  color: var(--entry);
 }
-.exlibris .leaves .tab-number { grid-column: 1; font: var(--nd-semantic-type-control-size) var(--nd-semantic-font-code); color: var(--entry); opacity: .9; }
-.exlibris .leaves .tab-title { grid-column: 2; color: var(--ink); font: 22px/28px var(--nd-semantic-font-hand); }
-.exlibris .leaves .paper-tab svg { grid-column: 3; }
-.exlibris .leaves .tab-preview {
-  grid-column: 2;
+.exlibris .leaves .tab-title { color: var(--ink); font: 19px/26px var(--nd-semantic-font-hand); }
+.exlibris .leaves .paper-tab svg { position: absolute; right: 12px; bottom: 14px; width: 16px; height: 16px; }
+.exlibris .leaves :is(.tab-caption, .tab-preview) {
+  grid-area: 2 / 1;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--muted);
-  font: var(--nd-semantic-type-body-size)/20px var(--nd-semantic-font-body);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  font: var(--nd-semantic-type-caption-size)/20px var(--nd-semantic-font-body);
+  white-space: nowrap;
+  transition: opacity var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out);
+}
+.exlibris .leaves .tab-preview { opacity: 0; }
+.exlibris .paper-tab:is(:hover, :focus-visible) .tab-preview { opacity: 1; }
+.exlibris .paper-tab:is(:hover, :focus-visible):has(.tab-preview) .tab-caption { opacity: 0; }
+.exlibris[data-motion="full"] .paper-tab:is(:hover, :focus-visible) { transform: translateX(var(--tab-shift)); }
+.exlibris[data-motion="reduced"] .paper-tab:hover svg { transform: none; }
+@media (min-width: 700px) and (max-width: 959px) {
+  .exlibris .page-home {
+    grid-template-columns: 60% minmax(0, 1fr);
+    --ticket-width: clamp(210px, 30vw, 252px);
+    --tab-shift: 8px;
+  }
 }
 .exlibris .rail-initial { display: grid; place-items: center; font: 30px var(--nd-semantic-font-title); color: var(--entry); }
 .exlibris .rail-identity h2 { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
@@ -585,15 +609,10 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
 .exlibris .profile-created { color: var(--muted); font-size: var(--nd-semantic-type-control-size); margin-bottom: 16px; }
 @media (max-height: 635px), (max-width: 959px) {
   .exlibris .page-home .portrait-name { margin-block: 6px 4px; }
-  .exlibris .index-heading .postmark svg { display: none; }
-  .exlibris .index-heading .postmark div { width: 40px; height: 40px; font-size: var(--nd-semantic-type-caption-size); line-height: 14px; }
-  .exlibris .leaves .tab-preview { -webkit-line-clamp: 1; font-size: var(--nd-semantic-type-control-size); }
-  .exlibris .leaves .tab-title { font-size: 19px; line-height: 23px; }
+  .exlibris .home-copy .postmark { margin-top: var(--nd-primitive-space-2); }
+  .exlibris .leaves .tab-title { line-height: 23px; }
   .exlibris .ticket-initial { max-width: 66px; }
   .exlibris .plate-switch.in-rail { margin-top: 0; }
-}
-@media (max-width: 959px) {
-  .exlibris .page-home .home-copy { width: 89%; margin-inline-start: 0; }
 }
 @media (min-width: 960px) and (max-height: 665px) {
   .exlibris .rail-identity .rail-face { width: 48px; height: 54px; margin-bottom: 4px; }
@@ -603,9 +622,26 @@ html[data-theme-transition="relationship-journal"] .exlibris[data-motion="full"]
   .exlibris .plate-switch.in-rail { margin-top: 6px; }
 }
 @media (max-width: 699px) {
-  .exlibris .page-home { grid-template-columns: minmax(0, 1fr); padding-block: 70px 60px; gap: 24px; --ticket-height: 280px; }
+  .exlibris .page-home {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    height: auto;
+    padding-block: 76px 64px;
+    gap: 42px;
+    --ticket-width: clamp(166px, 55vw, 216px);
+    --ticket-height: clamp(286px, 44vh, 342px);
+    --tab-width: clamp(112px, 32vw, 158px);
+    --tab-overlap: 12px;
+    --tab-shift: 4px;
+  }
+  .exlibris .page-home .home-copy { grid-row: 1; position: relative; width: 83%; margin-inline-start: 8%; }
+  .exlibris .home-copy h1 { font-size: 30px; margin-block: var(--nd-primitive-space-2); }
+  .exlibris .home-copy .postmark { position: absolute; top: 18px; right: 0; }
+  .exlibris .home-copy .postmark svg { display: none; }
+  .exlibris .leaves .paper-tab { padding-inline: 18px 6px; }
+  .exlibris .leaves .tab-number { right: 8px; top: 4px; }
+  .exlibris .leaves .paper-tab svg { right: 7px; bottom: 5px; width: 13px; height: 13px; }
+  .exlibris .leaves .tab-title { font-size: 17px; }
+  .exlibris .leaves :is(.tab-caption, .tab-preview) { line-height: 18px; }
   .exlibris .inner-rail .plate-switch { display: inline-flex; margin-inline-start: 12px; }
-}
-@media (max-width: 599px) {
-  .exlibris .leaves .tab-preview { line-height: 18px; }
 }

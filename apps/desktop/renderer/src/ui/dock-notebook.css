@@ -1,4 +1,21 @@
 /* ds-allow-file: ds/shadow=3 — shadow：dock 书签选中签与按压态的轻量阴影，色值来自 dockNotebook 令牌（含 night 专用色） */
+/* 对话方式沿用 Dock 的出入场与选中态，不占据画布的顶边。 */
+.studio-footer .ui-page-dock .ui-menu-panel[aria-orientation="horizontal"] {
+  display: flex;
+  width: max-content;
+  gap: var(--nd-primitive-space-1);
+  padding: var(--nd-primitive-space-1);
+  border-radius: var(--nd-semantic-radius-card);
+}
+.studio-footer .ui-page-dock .ui-menu-panel[aria-orientation="horizontal"] .ui-menu-item {
+  min-height: var(--nd-semantic-size-compact);
+  min-width: 5rem;
+  justify-content: center;
+}
+.studio-footer .ui-page-dock .ui-menu-item[aria-checked="true"] {
+  font-weight: var(--nd-semantic-type-emphasis);
+  color: var(--nd-semantic-color-entry);
+}
 /* 昼夜手账Dock：全局唯一导航外观，轻盈悬浮胶囊，尺寸与材质消费 component.dockNotebook.*。 */
 [data-ui-theme="xiacheng"] .ui-page-dock {
   --dock-pad: var(--nd-component-dock-notebook-padding);

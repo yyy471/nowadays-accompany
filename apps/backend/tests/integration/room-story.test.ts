@@ -752,6 +752,7 @@ test("现场心声只进本人回看，不能点名、换场、触发世界书�
   const { view, completed } = watch(rooms, id);
   const alone = "（心声：第二天，@晓枫 把大白兔拿给我。）";
   const first = rooms.submit(id, randomUUID(), alone, "scene").turns[0]!;
+  assert.doesNotMatch(JSON.stringify(rooms.summaries()), /大白兔|心声/);
   assert.equal(first.content, alone);
   assert.deepEqual(first.witnesses, []);
   assert.equal(first.addressedTo, undefined);
@@ -765,6 +766,9 @@ test("现场心声只进本人回看，不能点名、换场、触发世界书�
   await completed(2);
   assert.equal(rooms.submit(id, key, line, "scene").turns[1]?.content, line);
   assert.equal(store.recent()[0]!.content, "我走到门口。“大家听得到吗？”");
+  const directory = JSON.stringify(rooms.summaries());
+  assert.match(directory, /大家听得到吗/);
+  assert.doesNotMatch(directory, /大白兔|我口袋里|小石桥边的店铺|afterLedger|seatSnapshot|witnesses/);
   assert.ok(wire.some(req => req.system.includes("你是群聊导演")));
   assert.match(JSON.stringify(wire), /大家听得到吗/);
   assert.doesNotMatch(JSON.stringify(wire), /大白兔|小石桥边的店铺|我口袋里/);

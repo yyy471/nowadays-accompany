@@ -1,6 +1,12 @@
 'use strict';
 const { until } = require('./live-desktop.cjs');
 
+// 初次进入时显式选择。已有记忆时，同一次点击应直接进入上次的对话。
+async function chooseSingle(ev) {
+  await until(() => ev("!!document.querySelector('.ui-page-dock [data-menu-value=single], .studio-shell[data-page=conversation]')"), '对话入口');
+  await ev("document.querySelector('.ui-page-dock [data-menu-value=single]')?.click()");
+}
+
 // 走正式的桌面选角和底栏入口，停机角色也可查看历史。
 async function openDirectChat(ev, name) {
   const expected = JSON.stringify(name);
@@ -18,6 +24,7 @@ async function openDirectChat(ev, name) {
     await until(() => ev("document.querySelector('.home-account h2')?.textContent.trim()===" + expected), '进入桌面 ' + name);
   }
   await ev("[...document.querySelectorAll('.ui-dock-item')].find(el=>el.textContent.trim()==='对话').click()");
+  await chooseSingle(ev);
   await until(() => ev(matches), '进入对话 ' + name);
 }
-module.exports = { openDirectChat };
+module.exports = { openDirectChat, chooseSingle };

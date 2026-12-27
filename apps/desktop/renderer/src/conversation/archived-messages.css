@@ -1,0 +1,8 @@
+.dialogue-archives { overflow-wrap: anywhere; }
+.dialogue-archive ~ .dialogue-no-archives { display: none; }
+.dialogue-archive article {
+  border-top: 1px solid var(--nd-semantic-color-line-decorative);
+  padding-block: var(--nd-primitive-space-3);
+}
+.dialogue-archive small { color: var(--nd-semantic-color-text-muted); }
+.dialogue-archive p { white-space: pre-wrap; margin: var(--nd-primitive-space-1) 0; }

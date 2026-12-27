@@ -1,10 +1,12 @@
 import { rolePaths, type BackendConfig } from "../../infra/backend-paths.js";
 import { importDialoguePreset, resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
 import { AppError, RoleNotFoundError } from "../../domain/errors.js";
+import { conversationWindowIndexFile, type ConversationWindowIndex } from "../../domain/role-module-format.js";
 import { nowadaysStageCardSetSchema, readStageCardSetFromPayload, STAGE_CARD_BUNDLE_SPEC } from "../../domain/stage-card.js";
 import { worldbooksSchema } from "../../domain/worldbook.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { readWorldbooks } from "../../storage/role/worldbook-store.js";
+import { INTERNAL_WINDOW_SOURCE } from "../../storage/memory/evidence.js";
 import { inspectAudio } from "../media/audio-inspect.js";
 import { validateWorldbookImages } from "../../infra/worldbook-images.js";
 import { captureModuleOutfits } from "./role-module-export-outfits.js";
@@ -138,6 +140,32 @@ function recordReader(file: string, sql: string): (source: ModuleSource) => Capt
   };
 }
 
+function captureConversations({ db, roleId }: ModuleSource): CapturedModule {
+  // 全量备份保留内部执行数据。可选文字经历只能包含用户能打开的窗口。
+  const rows = db.prepare(`SELECT window_id AS windowId, kind, source FROM windows
+    WHERE role_id = ? ORDER BY rowid`).all(roleId) as { windowId: string; kind: string; source: string }[];
+  const visible = rows.filter(row => row.source.trim() !== INTERNAL_WINDOW_SOURCE);
+  const main = visible.find(row => row.kind === "main");
+  const messages = db.prepare(`SELECT message_id AS id, window_id AS windowId,
+      sequence, channel, sender, created_at AS createdAt, content
+    FROM messages WHERE window_id = ? AND deleted_at IS NULL AND status <> 'generating'
+    ORDER BY sequence`);
+  const records: unknown[] = [];
+  const index: ConversationWindowIndex = { version: 1, defaultWindowId: main?.windowId ?? null, windows: [] };
+  for (const window of visible) {
+    const { windowId, source } = window;
+    const start = records.length;
+    for (const message of messages.iterate(windowId)) records.push(message);
+    if (records.length !== start || window === main) index.windows.push({ windowId, source });
+  }
+  return { finish: () => {
+    if (!records.length) return emptyModule();
+    const result = jsonModule("conversations/records.json", records, 256 * MIB);
+    result.files.push([conversationWindowIndexFile, exportJson(index)]);
+    return result;
+  } };
+}
+
 const moduleReaders: Record<RoleExportModuleKey, (source: ModuleSource) => CapturedModule> = {
   card: captureCard,
   worldbooks: captureWorldbooks,
@@ -147,11 +175,7 @@ const moduleReaders: Record<RoleExportModuleKey, (source: ModuleSource) => Captu
   memory: recordReader("memory/records.json", `SELECT event_id AS id, title, summary, experience_date AS date,
       subjective_experience AS subjectiveExperience
     FROM memory_events WHERE role_id = ? ORDER BY created_at ASC, event_id ASC`),
-  conversations: recordReader("conversations/records.json", `SELECT m.message_id AS id, m.window_id AS windowId,
-      m.sequence, m.channel, m.sender, m.created_at AS createdAt, m.content
-    FROM messages m JOIN windows w ON w.window_id = m.window_id
-    WHERE w.role_id = ? AND m.deleted_at IS NULL AND m.status <> 'generating'
-    ORDER BY w.created_at ASC, w.rowid ASC, m.sequence ASC`),
+  conversations: captureConversations,
   diaries: recordReader("diaries/records.json", `SELECT diary_id AS id, experience_date AS date, content
     FROM diaries WHERE role_id = ? ORDER BY experience_date DESC, occurred_at DESC, diary_id ASC`),
 };

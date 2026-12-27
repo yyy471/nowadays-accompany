@@ -5,7 +5,7 @@ import type { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
-import { roleModuleRecordSchemas } from "../../domain/role-module-format.js";
+import { roleModuleRecordSchemas, type ConversationWindowIndex } from "../../domain/role-module-format.js";
 import { sha256, TRANSFER_INTERRUPTED_MESSAGE } from "./role-transfer-data.js";
 import type { ImportFileTracker } from "./material-import-host.js";
 import type { RoleModuleImportMaterial } from "./import-material.js";
@@ -16,7 +16,8 @@ type ExperienceOf<Module extends ExperienceModule> = {
   records: z.infer<typeof roleModuleRecordSchemas[Module]>;
 };
 
-export type PreparedExperience = { [Module in ExperienceModule]: ExperienceOf<Module> }[ExperienceModule];
+export type PreparedExperience = ExperienceOf<"memory"> | ExperienceOf<"diaries"> |
+  (ExperienceOf<"conversations"> & { index: ConversationWindowIndex });
 
 function validateRows<Module extends ExperienceModule>(
   material: RoleModuleImportMaterial, module: Module,
@@ -31,7 +32,10 @@ function validateRows<Module extends ExperienceModule>(
 export function prepareExperience(material: RoleModuleImportMaterial, module: ExperienceModule): PreparedExperience {
   switch (module) {
     case "memory": return validateRows(material, module);
-    case "conversations": return validateRows(material, module);
+    case "conversations": {
+      if (!material.conversationWindows) throw new AppError(400, "ROLE_MODULE_IMPORT_RECORDS_INVALID", "缺少对话窗口信息");
+      return { ...validateRows(material, module), index: material.conversationWindows };
+    }
     case "diaries": return validateRows(material, module);
   }
 }
@@ -57,17 +61,17 @@ export function writeExperience(
     }
     case "conversations": {
       const windows = new Map<string, string>();
+      // 消息顺序不决定归属。各窗口重新分配本地标识，空主窗也不接收次窗消息。
+      for (const { windowId, source } of experience.index.windows) {
+        windows.set(windowId, windowId === experience.index.defaultWindowId
+          ? defaultWindowId
+          : storage.business.createWindow({ roleId, kind: "custom", source }).windowId);
+      }
       const insert = db.prepare(`INSERT INTO messages (
         message_id, window_id, sender, content, source_platform, channel, status, sequence, created_at, updated_at)
         VALUES (?, ?, ?, ?, 'nowadays', ?, ?, ?, ?, ?)`);
       for (const row of experience.records) {
-        let windowId = windows.get(row.windowId);
-        if (windowId === undefined) {
-          windowId = windows.size === 0
-            ? defaultWindowId
-            : storage.business.createWindow({ roleId, kind: "custom", source: "nowadays" }).windowId;
-          windows.set(row.windowId, windowId);
-        }
+        const windowId = windows.get(row.windowId)!;
         const at = new Date(row.createdAt).toISOString();
         // 只有文字记录，使用现行迁移状态让历史用户消息保持可读且不进入待处理队列。
         const status = row.sender === "user" ? TRANSFER_INTERRUPTED_MESSAGE : "completed";

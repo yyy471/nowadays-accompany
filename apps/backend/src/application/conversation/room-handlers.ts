@@ -74,7 +74,7 @@ export function createRoomHandlers(deps: {
       const role = roleService.getRole(id);
       const outfitId = roleService.getState(id).state.outfitId;
       const outfits = appearanceService.list(id).items;
-      const outfit = outfits.find(item => item.outfitId === outfitId) ?? outfits[0];
+      const outfit = outfits.find(item => item.outfitId === outfitId) ?? outfits.find(item => item.home) ?? outfits[0];
       // 只沿用阶段和衣柜里的套装。单聊的临时衣着、身体变化等描述可能包含仅两人知道的经历。
       const { progression } = conversation.getWindowSceneState(id, role.defaultWindowId).state;
       return {

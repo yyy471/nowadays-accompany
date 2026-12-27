@@ -374,6 +374,7 @@ async function main() {
       await require("../helpers/sprite-motion.cjs").observeSpriteMotion(ev);
       await ev("localStorage.setItem('nowadays-dialogue-scene', '1')");
       await ev("[...document.querySelectorAll('.ui-dock-item')].find(item => item.textContent.includes('对话')).click()");
+      await require('../helpers/open-direct-chat.cjs').chooseSingle(ev);
       await wait("document.querySelector('.studio-shell')?.dataset.page==='conversation'", "对话页");
       await wait("document.querySelector('.dialogue-connection')?.dataset.state==='open'", "对话事件流");
       // 等衣柜主页立绘就绪，确保舞台作用域已固定为角色/窗口/服饰组合，解码门不会中途重置。
@@ -690,12 +691,28 @@ async function main() {
       await wait("!!document.querySelector('.dialogue-stage[data-full-scene-ready] img[src$=cold-scene]')", "首屏显示已有成图");
 
       await ev("document.querySelector('.dialogue-history-button').click()");
-      await wait("document.querySelector('.dialogue-history-filters select')?.options.length===2", "历史中按来源查阅");
-      await ev("(() => { const field = document.querySelector('.dialogue-history-filters select'); field.selectedIndex=1; field.dispatchEvent(new Event('change',{bubbles:true})); })()");
-      await wait("document.querySelector('.dialogue-history-filters select')?.selectedIndex===1 && !!document.querySelector('.dialogue-history-list')", "读取另一来源");
+      await wait("!!document.querySelector('.dialogue-history-close')?.closest('[data-open]')", "打开当前会话的历史");
+      assert.equal(await ev("!!document.querySelector('.dialogue-history-filters select')"), false, "历史页没有来源切换");
       await ev("document.querySelector('.dialogue-history-close').click()");
-      await wait("!document.querySelector('.dialogue-history')", "关闭来源历史");
-      await wait(visibleExpression("这里是户外的另一段对话。"), "打开另一窗口");
+      await wait("!document.querySelector('.dialogue-history-close')?.closest('[data-open]')", "关闭历史");
+      await ev("document.querySelector('[aria-label=演出设置]').click()");
+      await wait("!!document.querySelector('.dialogue-settings-options')", "进入演出设置");
+      await ev("[...document.querySelectorAll('button')].find(b=>b.textContent==='查看旧记录').click()");
+      await wait("document.querySelector('.dialogue-archives')?.textContent.includes('这里是户外的另一段对话。')", "旧窗口只供回看");
+      await ev("document.querySelector('.dialogue-archives').closest('[role=dialog]').querySelector('[aria-label=关闭弹窗]').click()");
+      await wait("!document.querySelector('.dialogue-archives')", "关闭旧记录");
+      await ev("document.querySelector('.dialogue-settings-options').closest('[role=dialog]').querySelector('[aria-label=关闭弹窗]').click()");
+      await wait("!document.querySelector('[role=dialog]')", "退出演出设置");
+      assert.ok(await ev("!!document.querySelector('.dialogue-stage[data-full-scene-ready] img[src$=cold-scene]')"), "旧记录不接管主窗画面");
+
+      // 模拟重新导入后主窗发生变化，仍覆盖跨窗口的背景失效与降级。
+      await ev("[...document.querySelectorAll('.ui-dock-item')].find(item=>item.textContent.includes('桌面')).click()");
+      await wait("!!document.querySelector('.studio-shell[data-page=home]')", "回到桌面");
+      role.defaultWindowId = otherWindow.windowId;
+      windowView.kind = "custom";
+      otherWindow.kind = "main";
+      await ev("[...document.querySelectorAll('.ui-dock-item')].find(item=>item.textContent.includes('对话')).click()");
+      await wait(visibleExpression("这里是户外的另一段对话。"), "打开新的主窗");
       await wait("[...document.querySelectorAll('[data-location-background][data-background-category=outdoor] img.active')].some(img => img.src.includes('/outdoor-') && img.complete && img.naturalWidth > 0)", "专属图损坏时使用户外通用背景");
       assert.equal(await ev(cafeRemains), false, "另一个窗口不会沿用咖啡馆背景");
 

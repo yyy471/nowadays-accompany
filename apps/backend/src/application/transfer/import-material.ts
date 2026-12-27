@@ -4,6 +4,7 @@ import type { AppError } from "../../domain/errors.js";
 import type { NowadaysStageCardSet } from "../../domain/stage-card.js";
 import type { RoleCardParsePreview } from "../../domain/stage-card-markdown.js";
 import type { Worldbook } from "../../domain/worldbook.js";
+import type { ConversationWindowIndex } from "../../domain/role-module-format.js";
 import type { RoleExportModuleKey } from "./role-module-export-catalog.js";
 
 // 材料含本地路径、原始文件和加载函数。HTTP 仅返回预览投影。
@@ -17,6 +18,7 @@ export type RoleModuleImportMaterial = {
   files: ReadonlyMap<string, Buffer>;
   fileName?: string;
   warnings?: string[];
+  conversationWindows?: ConversationWindowIndex;
   bookDisabledRules?: { entryIndex: number; reasons: string[] }[];
   cardPreview?: RoleCardParsePreview;
   parentCardId?: string;

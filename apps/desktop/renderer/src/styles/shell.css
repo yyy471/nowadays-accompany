@@ -2,6 +2,32 @@
 .studio-shell { --studio-inset: var(--nd-semantic-space-page-inset); --studio-header-height: var(--nd-semantic-size-shell-header); --studio-footer-height: var(--nd-semantic-size-shell-footer); --studio-dock-height: var(--nd-semantic-size-shell-dock); --studio-bottom-clearance: calc(var(--studio-footer-height) + var(--nd-primitive-space-5)); display: grid; grid-template-rows: auto minmax(0,1fr) auto; width: 100%; height: 100dvh; min-width: 0; background: var(--nd-semantic-color-canvas); color: var(--nd-semantic-color-text); font-family: var(--nd-semantic-font-body); font-size: var(--nd-semantic-type-body-size); line-height: var(--nd-semantic-type-body-line); }
 .studio-shell[data-page="conversation"][data-dialogue-dock-hidden] { --studio-footer-height: 0px; --studio-bottom-clearance: var(--nd-primitive-space-4); grid-template-rows: auto minmax(0,1fr); }
 .studio-header-scope { z-index: var(--nd-semantic-layer-shell); min-width: 0; }
+.studio-shell[data-dialogue-dock-hidden] .studio-footer-scope {
+  position: absolute;
+  inset: auto 0 var(--nd-primitive-space-2);
+  --studio-footer-height: var(--studio-dock-height);
+  pointer-events: none;
+}
+.studio-shell[data-dialogue-dock-hidden] .ui-page-dock { pointer-events: auto; }
+.studio-dock-handle {
+  position: absolute;
+  z-index: var(--nd-semantic-layer-shell);
+  inset: auto 0 0;
+  margin: auto;
+  width: 6rem;
+  padding: var(--nd-primitive-space-3);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.studio-dock-handle::before {
+  content: '';
+  display: block;
+  height: var(--nd-primitive-space-1);
+  border-radius: var(--nd-semantic-radius-round);
+  background: var(--nd-semantic-color-line-control);
+}
+.studio-dock-handle:hover::before { background: var(--nd-semantic-color-entry); }
 .studio-header { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 24px; height: var(--studio-header-height); margin-inline: 24px; }
 :is(.studio-header,.role-entry-header) .ui-studio-brand { gap:10px; font-size:19px; line-height:20px; letter-spacing:-.01em; }
 :is(.studio-header,.role-entry-header) .ui-studio-brand small { margin-top:2px; font-size:var(--nd-semantic-type-caption-size); line-height:14px; letter-spacing:.06em; }

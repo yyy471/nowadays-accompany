@@ -119,10 +119,17 @@ async function checkCompactCover(mode) {
       const viewport = document.querySelector('.studio-content');
       const bounds = viewport.getBoundingClientRect();
       const tabs = [...document.querySelectorAll('.leaves .paper-tab')];
-      const nodes = [...tabs, document.querySelector('.ticket-namebutton'), document.querySelector('.plate-baseline')];
+      const ticket = document.querySelector('.portrait-plate').getBoundingClientRect();
+      const titlePage = document.querySelector('.page-home .home-copy');
+      const nodes = [...tabs, titlePage, document.querySelector('.ticket-namebutton'), document.querySelector('.plate-baseline')];
       return {
         scroll: viewport.scrollHeight - viewport.clientHeight,
-        entries: tabs.length,
+        title: titlePage.querySelector('h1').textContent,
+        entries: tabs.map(tab => tab.getAttribute('aria-label')),
+        attached: tabs.every(tab => {
+          const rect = tab.getBoundingClientRect();
+          return rect.left <= ticket.right && rect.right > ticket.right && rect.right < titlePage.getBoundingClientRect().left;
+        }),
         clipped: nodes.filter(node => {
           const rect = node.getBoundingClientRect();
           return !rect.height || rect.top < bounds.top || rect.bottom > bounds.bottom
@@ -134,7 +141,8 @@ async function checkCompactCover(mode) {
         }),
       };
     })()`);
-    assert.deepEqual(layout, { scroll: 0, entries: 3, clipped: [], covered: false }, mode + ' ' + width + ' 首屏可打开三张藏页');
+    assert.deepEqual(layout, { scroll: 0, title: '关系', entries: ['经历', '日记', '角色介绍'], attached: true,
+      clipped: [], covered: false }, mode + ' ' + width + ' 首屏三张题签与人物票相连，右侧扉页独立');
     if (width === 720) await screenshot('compact-cover-' + mode + '.png');
   }
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -367,6 +375,17 @@ async function run() {
   assert.ok(Math.abs(leftRatio - .34) < .01, `左页比例意外改变: ${leftRatio}`);
   await screenshot('desktop-day.png');
   await checkCompactCover('day');
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await until(() => ev("getComputedStyle(document.querySelector('.tab-experiences .tab-caption')).opacity === '1'"));
+  await ev("document.querySelector('.ticket-namebutton').focus()");
+  for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  await until(() => ev(`(() => {
+    const tab = document.querySelector('.tab-experiences:focus-visible');
+    const preview = tab && document.getElementById(tab.getAttribute('aria-describedby'));
+    return preview?.textContent.includes('甲角色的经历') && getComputedStyle(preview).opacity === '1' &&
+      getComputedStyle(tab.querySelector('.tab-caption')).opacity === '0';
+  })()`));
+  await ev("document.querySelector('.ticket-namebutton').focus()");
   await ev("document.querySelector('.ticket-namebutton').click()");
   const selector = await ev("(()=>{const p=document.querySelector('.ticket-menu').getBoundingClientRect(),b=document.querySelector('.collection').getBoundingClientRect();return {top:p.top,bottom:p.bottom,bookTop:b.top,bookBottom:b.bottom}})()");
   assert.ok(selector.top >= selector.bookTop && selector.bottom <= selector.bookBottom, `角色选择器被裁切: ${JSON.stringify(selector)}`);

@@ -164,6 +164,9 @@
   gap: var(--nd-primitive-space-2);
 }
 .theater-writing:has(.dialogue-composer-references) { grid-template-columns: auto minmax(0, 1fr) auto; }
+.room-session[data-layout="avg"] .theater-editor form:has(.room-nominate) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
 .theater-writing > :is(.dialogue-composer-references, .dialogue-composer-attachments) {
   margin: 0;
   padding: 0;
@@ -188,7 +191,7 @@
 [data-motion="reduced"] .theater-editor { transition: none; }
 
 /* 顶部工具之间的空白仍可点击舞台。 */
-[data-layout="avg"] :is(.theater-strip, .room-seats, .dialogue-pane-actions, .dialogue-pane-switches) {
+[data-layout="avg"] :is(.theater-strip, .dialogue-pane-actions, .dialogue-pane-switches) {
   display: flex;
   align-items: center;
   gap: var(--nd-primitive-space-1);
@@ -208,17 +211,12 @@
 .room-session[data-layout="avg"] .room-portrait:has(img):is(:focus-visible, :has(.room-face-target:hover)) > span:last-child { visibility: visible; }
 .room-session[data-layout="avg"] .room-toolbar {
   grid-area: 1 / 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, 1fr);
   align-items: start;
   gap: var(--nd-primitive-space-2);
   padding: var(--theater-top-gap);
   pointer-events: none;
 }
 .theater-strip:first-child { justify-self: start; min-width: 0; max-width: 100%; padding-inline-end: var(--nd-primitive-space-3); }
-.theater-strip strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 16ch; }
-.theater-strip:last-child { justify-self: end; }
-.room-session[data-layout="avg"] .room-seats { max-width: min(49vw, 42rem); }
 .room-session[data-layout="avg"] .room-dialogue { grid-area: 3 / 1; overflow: visible; }
 .room-session[data-layout="avg"] .room-line { grid-auto-rows: max-content; align-items: start; align-content: start; padding: 0; }
 .room-line-tools { inset: var(--theater-top-gap) var(--theater-pad) auto auto; max-width: 50%; }
@@ -237,6 +235,6 @@
   .theater-type { max-height: min(calc(var(--theater-caption-height) + var(--nd-primitive-space-1)), 2lh); }
 }
 @media (forced-colors: active) {
-  [data-layout="avg"] .theater-panel, .theater-strip, .room-seats { border: 1px solid CanvasText; }
+  [data-layout="avg"] .theater-panel, .theater-strip { border: 1px solid CanvasText; }
   .theater-next { border-top-color: CanvasText; }
 }

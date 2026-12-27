@@ -278,6 +278,7 @@ async function run() {
   for (const [page, label, menu] of [['roles','关系'], ['conversation','对话'], ['feed','动态',true], ['extensions','扩展',true], ['settings','设置',true], ['role-config','角色配置',true]]) {
     if (menu) await click(element('.ui-page-dock .ui-menu-trigger'));
     await click(button(label, menu ? '.ui-menu-panel:not([inert])' : '.ui-page-dock'));
+    if (page === 'conversation') await require('../helpers/open-direct-chat.cjs').chooseSingle(ev);
     await until(() => ev(`document.querySelector('.studio-shell').dataset.page === ${JSON.stringify(page)}`), page);
     await delay(350);
     if (page === 'feed') {
