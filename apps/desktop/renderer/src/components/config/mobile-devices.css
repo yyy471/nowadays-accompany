@@ -49,6 +49,7 @@
   min-width: 0;
 }
 .config-mobile-roles,
+.config-mobile-rooms,
 .config-mobile-authorized {
   display: grid;
   min-width: 0;
@@ -63,6 +64,17 @@
 }
 .config-mobile-roles > p {
   grid-column: 1 / -1;
+}
+.config-mobile-rooms > .config-mobile-row {
+  justify-content: space-between;
+  row-gap: var(--nd-primitive-space-1);
+}
+.config-mobile-rooms [role="group"] {
+  padding-inline-start: var(--nd-primitive-space-3);
+}
+.config-mobile-rooms .config-checkbox-row,
+.config-mobile-authorized .config-mobile-scope {
+  min-width: 0;
 }
 .config-mobile-authorized > div {
   display: grid;
@@ -85,6 +97,10 @@
   }
 }
 @container (max-width: 410px) {
+  .config-mobile-rooms [role="group"] {
+    flex-basis: 100%;
+    gap: var(--nd-primitive-space-2);
+  }
   .config-mobile-endpoint {
     grid-template-columns: minmax(0, 1fr) auto;
   }

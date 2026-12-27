@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
@@ -8,10 +8,16 @@ import './mobile-devices.css';
 
 type Grant = { roleIds: string[]; includeHistory: boolean; allowMessages?: boolean };
 type RoleGrant = { roleId: string; title?: string; includeHistory: boolean; allowMessages: boolean };
+type Room = { roomId: string; title: string; memberCount: number };
+type RoomOptions = { roomId: string; canSend: boolean; canNominate: boolean; canContinue: boolean };
+type RoomPreview = RoomOptions & { title: string };
+type RoomGrant = RoomPreview & { includeHistory: boolean };
+type Preview = Grant & { rooms?: RoomPreview[] };
 type MobileDevice = Grant & {
-  deviceId: string; pairedAt: string; roleGrants?: RoleGrant[]; awaitingFirstSession?: boolean; claimExpiresAt?: number;
+  deviceId: string; pairedAt: string; roleGrants?: RoleGrant[]; roomGrants?: RoomGrant[];
+  awaitingFirstSession?: boolean; claimExpiresAt?: number;
 };
-type Invitation = Grant & { uri: string; expiresAt: number; hostName?: string };
+type Invitation = Preview & { uri: string; expiresAt: number; hostName?: string };
 type MobileStatus = {
   enabled: boolean;
   running: boolean;
@@ -20,21 +26,32 @@ type MobileStatus = {
   port: number;
   addresses: { name: string; address: string }[];
   roles: { roleId: string; name: string; originalName?: string }[];
+  rooms?: Room[];
   device?: MobileDevice;
-  pending?: Grant & { requestId: string; code: string; expiresAt: number };
+  pending?: Preview & { requestId: string; code: string; expiresAt: number };
   error?: string;
 };
 type Change =
   | { action: 'config'; body: { enabled: boolean; address: string; port: number } }
-  | { action: 'pair'; body: Grant }
+  | { action: 'pair'; body: Grant & { rooms?: RoomOptions[] } }
   | { action: 'decide'; body: { requestId: string; approved: boolean } }
   | { action: 'revoke'; body: { deviceId: string } }
   | { action: 'add-role'; body: { deviceId: string; roleId: string; includeHistory: boolean } }
   | { action: 'remove-role'; body: { deviceId: string; roleId: string } }
+  | { action: 'add-room'; body: RoomOptions & { deviceId: string; includeHistory: boolean } }
+  | { action: 'remove-room'; body: { deviceId: string; roomId: string } }
   | { action: 'cancel'; body: Record<string, never> };
 type Actions = { blocked: boolean; busy?: Change['action']; submit: (change: Change) => void };
 const endpoint = '/v1/mobile';
 const maxRoles = 20;
+const maxRooms = 20;
+const roomActions = [
+  { key: 'canSend', name: 'mobile-room-send', label: '发消息' },
+  { key: 'canNominate', name: 'mobile-room-nominate', label: '点名' },
+  { key: 'canContinue', name: 'mobile-room-continue', label: '继续接话' },
+] as const;
+const roomBoundary = '群聊授权不包含成员单聊。';
+const roomCost = '发消息、点名或继续接话可能调用模型并产生费用。';
 
 export function mobileEndpointReady(addresses: MobileStatus['addresses'], address: string, port: string) {
   return !!address && addresses.some(item => item.address === address)
@@ -87,8 +104,37 @@ function distinguishRoles(roles: MobileStatus['roles']) {
 }
 
 function validRoleIds(ids: string[], roles: MobileStatus['roles']) {
-  return Array.isArray(ids) && ids.length > 0 && ids.length <= maxRoles && new Set(ids).size === ids.length
+  return Array.isArray(ids) && ids.length <= maxRoles && new Set(ids).size === ids.length
     && ids.every(id => !!id && roles.some(role => role.roleId === id));
+}
+
+function readOnlyRoom(roomId: string): RoomOptions {
+  return { roomId, canSend: false, canNominate: false, canContinue: false };
+}
+
+function roomName(room: Pick<Room, 'roomId' | 'title'>, rooms: Room[]) {
+  return room.title + (rooms.some(item => item.roomId !== room.roomId && item.title === room.title)
+    ? ' · #' + room.roomId.slice(-6) : '');
+}
+
+function roomAccess(room: RoomOptions) {
+  const labels = roomActions.filter(action => room[action.key]).map(action => action.label);
+  return labels.length ? '可' + labels.join('、') : '只读';
+}
+
+function validRooms(selection: RoomOptions[], rooms: Room[]) {
+  return Array.isArray(selection) && selection.length <= maxRooms
+    && selection.every(item => !!item?.roomId && roomActions.every(action => typeof item[action.key] === 'boolean')
+      && rooms.some(room => room.roomId === item.roomId && room.memberCount > 0))
+    && new Set(selection.map(item => item.roomId)).size === selection.length;
+}
+
+function validSelection(ids: string[], roles: MobileStatus['roles'], selection: RoomOptions[] = [], rooms: Room[]) {
+  return validRoleIds(ids, roles) && validRooms(selection, rooms) && ids.length + selection.length > 0;
+}
+
+function grantCount(device: MobileDevice) {
+  return device.roleIds.length + (device.roomGrants?.length ?? 0);
 }
 
 export function MobileRolePicker({ roles, selection, query, blocked, onQuery, onSelect }: {
@@ -125,22 +171,97 @@ export function MobileRolePicker({ roles, selection, query, blocked, onQuery, on
   </div>;
 }
 
-function SelectGrant({ roles, blocked, busy, submit }: Actions & { roles: MobileStatus['roles'] }) {
+function RoomPermissions({ value, title, blocked, onChange }: {
+  value: RoomOptions; title: string; blocked: boolean; onChange: (next: RoomOptions) => void;
+}) {
+  return <div className="config-mobile-row" role="group" aria-label={'「' + title + '」的额外权限'}>
+    {roomActions.map(({ key, name, label }) => <label className="config-checkbox-row" key={key}>
+      <Checkbox name={name} value={value.roomId} checked={value[key]} disabled={blocked}
+        onChange={event => onChange({ ...value, [key]: event.target.checked })}/>
+      <span>{label}</span>
+    </label>)}
+  </div>;
+}
+
+export function MobileRoomPicker({ rooms, selection, blocked, onSelect }: {
+  rooms: Room[]; selection: RoomOptions[]; blocked: boolean; onSelect: (items: RoomOptions[]) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLocaleLowerCase();
+  const matching = rooms.filter(room => roomName(room, rooms).toLocaleLowerCase().includes(term));
+  const full = selection.length >= maxRooms;
+  return <div className="config-mobile-grant" role="group" aria-label="允许手机查看的群聊">
+    <div className="config-mobile-row">
+      <b>允许手机查看的群聊</b>
+      <span className="nd-usage-caption" role="status">已选 {selection.length} / {maxRooms} 个</span>
+      {!!selection.length && <Button size="sm" variant="ghost" disabled={blocked} onClick={() => onSelect([])}>清空选择</Button>}
+    </div>
+    <SearchInput label="筛选群聊" placeholder="按群名或同名编号筛选" value={query} disabled={blocked}
+      onChange={event => setQuery(event.target.value)}
+      clear={query ? { label: '清空筛选', onClear: () => setQuery('') } : undefined}/>
+    <div className="config-mobile-rooms">
+      {matching.map(room => {
+        const { roomId, memberCount } = room;
+        const name = roomName(room, rooms);
+        const item = selection.find(entry => entry.roomId === roomId);
+        return <div className="config-mobile-row" key={roomId}>
+          <label className="config-checkbox-row">
+            <Checkbox name="mobile-room" value={roomId} checked={!!item} disabled={blocked || (full && !item)}
+              onChange={event => onSelect(event.target.checked ? [...selection, readOnlyRoom(roomId)]
+                : selection.filter(entry => entry.roomId !== roomId))}/>
+            <span>{name} · {memberCount} 人</span>
+          </label>
+          {item && <RoomPermissions value={item} title={name} blocked={blocked}
+            onChange={next => onSelect(selection.map(entry => entry.roomId === roomId ? next : entry))}/>}
+        </div>;
+      })}
+      {!matching.length && <p className="nd-usage-caption">没有匹配的群聊，请调整筛选条件。</p>}
+    </div>
+    {full && <span className="nd-usage-caption">已选满 {maxRooms} 个群聊，请先取消一项再添加。</span>}
+    {!!selection.length && !validRooms(selection, rooms) && <p role="alert">已选群聊有变化，请清空选择后重新勾选。</p>}
+    <p className="nd-usage-caption">每个群默认只读。{roomBoundary}{roomCost}</p>
+  </div>;
+}
+
+function ChatChoice({ roles, rooms, roleLabel, roomLabel }: {
+  roles: ReactNode; rooms: ReactNode; roleLabel: string; roomLabel: string;
+}) {
+  const [groups, setGroups] = useState(false);
+  if (!roles || !rooms) return roles || rooms;
+  return <div className="config-mobile-grant">
+    <div className="config-mobile-row" role="group" aria-label="授权类型">
+      <Button size="sm" variant={groups ? 'ghost' : 'primary'} aria-pressed={!groups} onClick={() => setGroups(false)}>{roleLabel}</Button>
+      <Button size="sm" variant={groups ? 'primary' : 'ghost'} aria-pressed={groups} onClick={() => setGroups(true)}>{roomLabel}</Button>
+    </div>
+    {groups ? rooms : roles}
+  </div>;
+}
+
+function SelectGrant({ roles, rooms, blocked, busy, submit }: Actions & { roles: MobileStatus['roles']; rooms: Room[] }) {
   const [roleIds, setRoleIds] = useState<string[]>([]);
   const [query, setQuery] = useState('');
+  const [selectedRooms, setSelectedRooms] = useState<RoomOptions[]>([]);
   const [includeHistory, setIncludeHistory] = useState(false);
-  if (!roles.length) return <p className="nd-usage-caption">暂无可授权的单聊。请先在「角色管理」中添加角色。</p>;
+  const hasRoles = roles.length + roleIds.length > 0;
+  const hasRooms = rooms.length + selectedRooms.length > 0;
+  if (!hasRoles && !hasRooms) return <p className="nd-usage-caption">暂无可授权的单聊或群聊。请先添加角色或创建群聊。</p>;
+  const pair = () => submit({ action: 'pair', body: {
+    roleIds, includeHistory, allowMessages: roleIds.length > 0, ...(selectedRooms.length ? { rooms: selectedRooms } : {}),
+  } });
   return <>
-    <MobileRolePicker roles={roles} selection={roleIds} query={query} blocked={blocked} onQuery={setQuery} onSelect={setRoleIds}/>
-    <p className="nd-usage-caption">请选择 1 至 {maxRoles} 位角色。手机发信会使用电脑配置的对话模型，可能产生费用。手机不能调用桌面工具。</p>
+    <ChatChoice roleLabel={'单聊 · ' + roleIds.length} roomLabel={'群聊 · ' + selectedRooms.length}
+      roles={hasRoles && <MobileRolePicker roles={roles} selection={roleIds} query={query} blocked={blocked} onQuery={setQuery} onSelect={setRoleIds}/>}
+      rooms={hasRooms && <MobileRoomPicker rooms={rooms} selection={selectedRooms} blocked={blocked} onSelect={setSelectedRooms}/>}/>
+    {hasRoles && <p className="nd-usage-caption">{hasRooms ? '至少选择一项，可以只选群聊。' : '请选择 1 至 ' + maxRoles + ' 位角色。'}
+      手机发信会使用电脑配置的对话模型，可能产生费用。手机不能调用桌面工具。</p>}
     <label className="config-checkbox-row">
       <Checkbox name="mobile-history" checked={includeHistory} disabled={blocked} onChange={event => setIncludeHistory(event.target.checked)}/>
-      <span>允许同步所选角色已有的可见短信</span>
+      <span>{hasRooms ? '同步本次所选会话已有的可见消息' : '允许同步所选角色已有的可见短信'}</span>
     </label>
-    <p className="nd-usage-caption">默认仅允许同步配对后的新短信。即使不传历史，角色也可能根据以往的经历回复。</p>
+    <p className="nd-usage-caption">默认仅允许同步配对后的新{hasRooms ? '消息' : '短信'}。即使不传历史，角色也可能根据以往的经历回复。</p>
     <div className="config-mobile-row">
-      <Button size="sm" variant="primary" disabled={blocked || !validRoleIds(roleIds, roles)} busy={busy === 'pair'}
-        onClick={() => submit({ action: 'pair', body: { roleIds, includeHistory, allowMessages: true } })}>生成配对二维码</Button>
+      <Button size="sm" variant="primary" disabled={blocked || !validSelection(roleIds, roles, selectedRooms, rooms)} busy={busy === 'pair'}
+        onClick={pair}>生成配对二维码</Button>
     </div>
   </>;
 }
@@ -162,7 +283,7 @@ function Scope({ grant, roles, roleGrants, remove, blocked }: {
     };
   });
   const first = entries[0];
-  if (!first) return <p role="alert">没有可用的单聊授权。</p>;
+  if (!first) return null;
   return <div className="config-mobile-scope">
     {remove ? <>
       <b>已授权 · {entries.length} 位角色</b>
@@ -188,13 +309,42 @@ function Scope({ grant, roles, roleGrants, remove, blocked }: {
   </div>;
 }
 
+function RoomScope({ entries, rooms, blocked, remove }: {
+  entries: RoomGrant[]; rooms: Room[]; blocked?: boolean; remove?: (roomId: string) => void;
+}) {
+  if (!entries.length) return null;
+  return <div className="config-mobile-scope">
+    <b>群聊 · {entries.length} 个</b>
+    <div className="config-mobile-authorized">
+      {entries.map(item => {
+        const source = rooms.find(room => room.roomId === item.roomId);
+        const title = roomName(source ?? item, rooms);
+        return <div key={item.roomId}>
+          <div className="config-mobile-scope">
+            <span>{title} · {roomAccess(item)}</span>
+            {title !== item.title && <span className="nd-usage-caption">手机显示为「{item.title}」</span>}
+            <span className="nd-usage-caption">{item.includeHistory ? '包括已有的可见群消息' : '仅授权后的新群消息'}</span>
+          </div>
+          {remove && <Button size="sm" variant="ghost" aria-label={'移除群聊「' + title + '」的授权'}
+            disabled={blocked} onClick={() => remove(item.roomId)}>移除授权</Button>}
+        </div>;
+      })}
+    </div>
+    <span className="nd-usage-caption">{roomBoundary}{entries.some(room => roomActions.some(action => room[action.key])) && roomCost}</span>
+  </div>;
+}
+
+function PreviewScope({ grant, roles, rooms }: { grant: Preview; roles: MobileStatus['roles']; rooms: Room[] }) {
+  return <>
+    <Scope grant={grant} roles={roles}/>
+    <RoomScope entries={(grant.rooms ?? []).map(item => ({ ...item, includeHistory: grant.includeHistory }))} rooms={rooms}/>
+  </>;
+}
+
 function AddRole({ device, roles, submit, blocked, busy }: Actions & { device: MobileDevice; roles: MobileStatus['roles'] }) {
   const [selection, setSelection] = useState('');
   const [history, setHistory] = useState(false);
-  const candidates = roles.filter(role => !device.roleIds.includes(role.roleId));
-  const roleId = candidates.some(role => role.roleId === selection) ? selection : '';
-  if (device.roleIds.length >= maxRoles) return <p className="nd-usage-caption">已授权 {maxRoles} 位角色，请先移除一项再添加。</p>;
-  if (!candidates.length) return null;
+  const roleId = roles.some(role => role.roleId === selection) ? selection : '';
   return <div className="config-mobile-grant">
     <Field label="添加单聊角色">
       <Select truncateLabel name="mobile-add-role" value={roleId} disabled={blocked} onChange={event => {
@@ -202,7 +352,7 @@ function AddRole({ device, roles, submit, blocked, busy }: Actions & { device: M
         setHistory(false);
       }}>
         <option value="">请选择一位未授权角色</option>
-        {candidates.map(role => <option key={role.roleId} value={role.roleId}>{role.name}</option>)}
+        {roles.map(role => <option key={role.roleId} value={role.roleId}>{role.name}</option>)}
       </Select>
     </Field>
     <div className="config-mobile-row">
@@ -217,8 +367,57 @@ function AddRole({ device, roles, submit, blocked, busy }: Actions & { device: M
   </div>;
 }
 
+function AddRoom({ device, rooms, candidates, submit, blocked, busy }: Actions & {
+  device: MobileDevice; rooms: Room[]; candidates: Room[];
+}) {
+  const [selection, setSelection] = useState(() => readOnlyRoom(''));
+  const [history, setHistory] = useState(false);
+  const chosen = candidates.find(room => room.roomId === selection.roomId);
+  return <div className="config-mobile-grant">
+    <Field label="添加群聊">
+      <Select truncateLabel name="mobile-add-room" value={chosen?.roomId ?? ''} disabled={blocked} onChange={event => {
+        setSelection(readOnlyRoom(event.target.value));
+        setHistory(false);
+      }}>
+        <option value="">请选择一个未授权群聊</option>
+        {candidates.map(room => <option key={room.roomId} value={room.roomId}>{roomName(room, rooms)} · {room.memberCount} 人</option>)}
+      </Select>
+    </Field>
+    {chosen && <>
+      <RoomPermissions value={selection} title={roomName(chosen, rooms)} blocked={blocked} onChange={setSelection}/>
+      <p className="nd-usage-caption">默认只读。{roomBoundary}{roomCost}</p>
+    </>}
+    <div className="config-mobile-row">
+      <label className="config-checkbox-row">
+        <Checkbox name="mobile-add-room-history" checked={!!chosen && history} disabled={!chosen || blocked}
+          onChange={event => setHistory(event.target.checked)}/>
+        <span>同步这个群已有的可见消息</span>
+      </label>
+      <Button size="sm" disabled={!chosen || blocked} busy={busy === 'add-room'}
+        onClick={() => submit({ action: 'add-room', body: { ...selection, deviceId: device.deviceId, includeHistory: history } })}>添加群聊</Button>
+    </div>
+  </div>;
+}
+
+function AddGrant({ device, rooms, roles, ...actions }: Actions & {
+  device: MobileDevice; roles: MobileStatus['roles']; rooms: Room[];
+}) {
+  const granted = device.roomGrants ?? [];
+  const people = roles.filter(role => !device.roleIds.includes(role.roleId));
+  const groups = rooms.filter(room => !granted.some(item => item.roomId === room.roomId));
+  const rolesFull = device.roleIds.length >= maxRoles;
+  const roomsFull = granted.length >= maxRooms;
+  return <>
+    {rolesFull && <p className="nd-usage-caption">已授权 {maxRoles} 位角色，请先移除一项再添加。</p>}
+    {roomsFull && <p className="nd-usage-caption">已授权 {maxRooms} 个群聊，请先移除一项再添加。</p>}
+    <ChatChoice roleLabel="新增单聊" roomLabel="新增群聊"
+      roles={!rolesFull && !!people.length && <AddRole device={device} roles={people} {...actions}/>}
+      rooms={!roomsFull && !!groups.length && <AddRoom device={device} rooms={rooms} candidates={groups} {...actions}/>}/>
+  </>;
+}
+
 export function mobileConfirmation(status: MobileStatus,
-  change: Extract<Change, { action: 'add-role' | 'remove-role' | 'revoke' }>): ConfirmOptions | null {
+  change: Extract<Change, { action: 'add-role' | 'remove-role' | 'add-room' | 'remove-room' | 'revoke' }>): ConfirmOptions | null {
   const device = status.device;
   if (!device || device.deviceId !== change.body.deviceId) return null;
   if (change.action === 'revoke') return {
@@ -226,6 +425,26 @@ export function mobileConfirmation(status: MobileStatus,
     description: '手机将无法继续收发消息，再次连接需要重新配对。离线手机上已保存的内容可能仍然可见。',
   };
   if (device.awaitingFirstSession) return null;
+  if (change.action === 'add-room' || change.action === 'remove-room') {
+    const { roomId } = change.body;
+    const rooms = status.rooms ?? [];
+    const room = rooms.find(item => item.roomId === roomId);
+    const granted = device.roomGrants ?? [];
+    const current = granted.find(item => item.roomId === roomId);
+    if (change.action === 'add-room') {
+      if (current || !room || granted.length >= maxRooms || !validRooms([change.body], rooms)) return null;
+      return {
+        title: '允许手机访问群聊「' + roomName(room, rooms) + '」？', confirmLabel: '确认添加',
+        description: roomAccess(change.body) + '。' + (change.body.includeHistory ? '包括已有的可见群消息。' : '仅同步本次授权后的新群消息。')
+          + roomBoundary + (roomActions.some(action => change.body[action.key]) ? roomCost : ''),
+      };
+    }
+    if (!current || grantCount(device) <= 1) return null;
+    return {
+      title: '移除群聊「' + roomName(room ?? current, rooms) + '」的手机授权？', confirmLabel: '移除授权', tone: 'danger',
+      description: '手机将无法再访问这个群聊，其他会话的授权保留。离线手机上已保存的内容可能仍然可见。',
+    };
+  }
   const { roleId } = change.body;
   const name = distinguishRoles(status.roles).find(role => role.roleId === roleId)?.name;
   if (change.action === 'add-role') {
@@ -236,10 +455,10 @@ export function mobileConfirmation(status: MobileStatus,
         + '手机发信会调用电脑配置的模型，可能产生费用。其他角色的授权保持不变。',
     };
   }
-  if (device.roleIds.length <= 1 || !device.roleIds.includes(roleId)) return null;
+  if (grantCount(device) <= 1 || !device.roleIds.includes(roleId)) return null;
   return {
     title: '移除「' + (name ?? '角色已不可用 · #' + roleId.slice(-6)) + '」的手机授权？', confirmLabel: '移除授权', tone: 'danger',
-    description: '手机将无法再访问这段单聊，其他角色的授权保留。离线手机上已保存的内容可能仍然可见。',
+    description: '手机将无法再访问这段单聊，其他会话的授权保留。离线手机上已保存的内容可能仍然可见。',
   };
 }
 
@@ -251,8 +470,8 @@ export async function copyMobileInvitation(invitation: Invitation) {
   if (active()) return copied ? 'copied' : 'failed';
 }
 
-function InvitationPanel({ invitation, hostName, roles, remaining, blocked, submit }: Actions & {
-  invitation: Invitation; hostName: string; roles: MobileStatus['roles']; remaining: number;
+function InvitationPanel({ invitation, hostName, roles, rooms, remaining, blocked, submit }: Actions & {
+  invitation: Invitation; hostName: string; roles: MobileStatus['roles']; rooms: Room[]; remaining: number;
 }) {
   const [result, setResult] = useState<'copying' | 'copied' | 'failed'>();
   const copy = async () => {
@@ -266,7 +485,7 @@ function InvitationPanel({ invitation, hostName, roles, remaining, blocked, subm
     <div className="config-mobile-grant">
       <b role="status">用 Android 伴侣端扫码</b>
       <span>电脑名称 · <b>{hostName}</b></span>
-      <Scope grant={invitation} roles={roles}/>
+      <PreviewScope grant={invitation} roles={roles} rooms={rooms}/>
       <p className="nd-usage-caption">也可以在手机上粘贴一次性链接。二维码和链接含配对凭据，请勿分享，{remaining} 秒后失效。</p>
       <div className="config-mobile-row">
         <Button size="sm" disabled={blocked} busy={result === 'copying'} onClick={copy}>复制一次性链接</Button>
@@ -281,10 +500,11 @@ function InvitationPanel({ invitation, hostName, roles, remaining, blocked, subm
 export function MobileAccess({ status, invitation, now, blocked, busy, submit }: Actions & {
   status: MobileStatus; invitation?: Invitation; now: number;
 }) {
-  const { device, pending } = status;
+  const { device, pending, rooms = [] } = status;
   const roles = distinguishRoles(status.roles);
   const hostName = status.hostName?.trim();
   const waiting = device?.awaitingFirstSession;
+  const removable = device && !waiting && grantCount(device) > 1;
   const seconds = device?.claimExpiresAt && Math.ceil((device.claimExpiresAt - now) / 1000);
   if (device) return <>
     <div className="config-mobile-row" role="status">
@@ -296,14 +516,16 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
       {seconds !== undefined && (seconds > 0 ? '还剩 ' + seconds + ' 秒。' : '正在核对连接结果…')}
     </p>}
     <Scope grant={device} roles={roles} roleGrants={waiting ? undefined : device.roleGrants}
-      blocked={blocked} remove={!waiting && device.roleIds.length > 1
+      blocked={blocked} remove={removable
       ? roleId => submit({ action: 'remove-role', body: { deviceId: device.deviceId, roleId } }) : undefined}/>
-    {!waiting && <AddRole key={[device.deviceId, ...device.roleIds].join('/')} device={device} roles={roles}
-      submit={submit} blocked={blocked} busy={busy}/>}
+    <RoomScope entries={device.roomGrants ?? []} rooms={rooms} blocked={blocked} remove={removable
+      ? roomId => submit({ action: 'remove-room', body: { deviceId: device.deviceId, roomId } }) : undefined}/>
+    {!waiting && <AddGrant key={JSON.stringify([device.deviceId, device.roleIds, device.roomGrants?.map(room => room.roomId)])}
+      device={device} roles={roles} rooms={rooms} submit={submit} blocked={blocked} busy={busy}/>}
     <div className="config-mobile-row">
       <Button size="sm" variant="danger" disabled={blocked} busy={busy === 'revoke'}
         onClick={() => submit({ action: 'revoke', body: { deviceId: device.deviceId } })}>撤销设备</Button>
-      <span className="nd-usage-caption">{waiting ? '等待期间也可以手动撤销授权。' : '关闭局域网连接会保留绑定。更改已有角色的历史范围需重新授权。'}</span>
+      <span className="nd-usage-caption">{waiting ? '等待期间也可以手动撤销授权。' : '关闭局域网连接会保留绑定。更改权限或历史范围需重新授权。'}</span>
     </div>
   </>;
   if (!status.running) return null;
@@ -311,7 +533,8 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
   if (pending && remaining > 0) {
     // 只按本次请求中已冻结的授权审批，不能拿页面上的新勾选替换它。
     const valid = !!hostName && typeof pending.code === 'string' && /^\d{6}$/.test(pending.code) && !!pending.requestId
-      && validRoleIds(pending.roleIds, roles) && typeof pending.includeHistory === 'boolean'
+      && validSelection(pending.roleIds, roles, pending.rooms, rooms) && typeof pending.includeHistory === 'boolean'
+      && (pending.rooms ?? []).every(item => !!item.title && rooms.some(room => room.roomId === item.roomId && room.title === item.title))
       && (pending.allowMessages === undefined || typeof pending.allowMessages === 'boolean');
     const decide = (approved: boolean) => submit({ action: 'decide', body: { requestId: pending.requestId, approved } });
     return <div className="config-mobile-grant" key={pending.requestId}>
@@ -322,7 +545,7 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
           <strong className="config-mobile-code" aria-label={pending.code.split('').join(' ')}>{pending.code}</strong>
           <span className="nd-usage-caption">{remaining} 秒后失效</span>
         </div>
-        <Scope grant={pending} roles={roles}/>
+        <PreviewScope grant={pending} roles={roles} rooms={rooms}/>
         <p className="nd-usage-caption">如果名称或数字不同，或你没有发起配对，请拒绝。</p>
       </> : <p role="alert">无法核对电脑名称、确认码或授权范围，请拒绝并重新配对。</p>}
       <div className="config-mobile-row">
@@ -332,11 +555,11 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
     </div>;
   }
   if (invitation && !pending && remaining > 0 && hostName && invitation.hostName === hostName) {
-    return <InvitationPanel invitation={invitation} hostName={hostName} roles={roles} remaining={remaining}
+    return <InvitationPanel invitation={invitation} hostName={hostName} roles={roles} rooms={rooms} remaining={remaining}
       blocked={blocked} submit={submit}/>;
   }
   if (!hostName) return <p role="alert">未能读取电脑名称，请检查本机服务后再配对。</p>;
-  return <SelectGrant roles={roles} blocked={blocked} busy={busy} submit={submit}/>;
+  return <SelectGrant roles={roles} rooms={rooms} blocked={blocked} busy={busy} submit={submit}/>;
 }
 
 export function MobileDevicesGroup() {
@@ -438,6 +661,7 @@ export function MobileDevicesGroup() {
       return;
     }
     const confirmation = change.action === 'add-role' || change.action === 'remove-role' || change.action === 'revoke'
+      || change.action === 'add-room' || change.action === 'remove-room'
       ? mobileConfirmation(status, change) : undefined;
     if (confirmation === null) {
       void refresh();
@@ -470,7 +694,10 @@ export function MobileDevicesGroup() {
         const code = await api<{ uri: string; expiresAt: number }>(endpoint + '/pair', options);
         if (request.signal.aborted) return;
         setNow(Date.now());
-        setInvitation({ ...code, ...change.body, hostName: status.hostName?.trim() });
+        const rooms = change.body.rooms?.map(item => ({
+          ...item, title: status.rooms?.find(room => room.roomId === item.roomId)?.title ?? '',
+        }));
+        setInvitation({ ...code, ...change.body, rooms, hostName: status.hostName?.trim() });
       } else {
         const next = await api<MobileStatus>(endpoint + '/' + change.action, options);
         if (request.signal.aborted) return;
@@ -478,6 +705,8 @@ export function MobileDevicesGroup() {
         if (change.action === 'revoke') write.reportResult('已撤销手机授权');
         if (change.action === 'add-role') write.reportResult('已添加单聊角色');
         if (change.action === 'remove-role') write.reportResult('已移除这位角色的手机授权');
+        if (change.action === 'add-room') write.reportResult('已添加群聊');
+        if (change.action === 'remove-room') write.reportResult('已移除这个群聊的手机授权');
         if (change.action === 'decide') {
           if (!change.body.approved) write.reportResult('已拒绝配对');
           else if (next.device?.awaitingFirstSession) write.reportResult('已批准配对', 'neutral');

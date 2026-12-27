@@ -1,4 +1,7 @@
 import { sharedWith } from "../../domain/experience-visibility.js";
+import { isAdminSeat } from "../../domain/admin-seat.js";
+import { phoneSpeech } from "../../domain/phone-speech.js";
+import { CardRuntimeFactory } from "./roleplay/card-runtime.js";
 import { MemoryInvalidationService } from "../memory/memory-invalidation-service.js";
 import { AppError } from "../../domain/errors.js";
 import { interruptedObservations } from "../../domain/execution-output.js";
@@ -66,6 +69,26 @@ export function createRoomHandlers(deps: {
   }
   return {
     now,
+    async mobileActor({ roleId, stageId, history, members, signal }) {
+      const { displayName, definition, builtinKey, isBuiltin } = roleService.getRole(roleId);
+      // 管理员卡不走普通人物身份裁剪，不能把管理指令当作公开人物设定。
+      const card = isAdminSeat(builtinKey) ? undefined : new CardRuntimeFactory().create({
+        displayName, builtinKey, isBuiltin, bioText: "", state: {}, stateVersion: 0,
+        definitionText: definition.text, definitionPayload: definition.payload,
+      }, stageId).project({ displayName, channel: "phone", userMessages: [], personaOnly: true });
+      const system = [
+        `你是「${displayName}」，正在手机群聊里发一条短消息。`,
+        card?.coreText, card?.corePayloadJson, card?.phoneVoiceHint,
+        "根据群内公开文字接话。self 是你，peer 是其他成员，user 是用户，replyTo 是本组从 1 开始的消息序号。",
+        "只发自己的口语正文。不要旁白、动作、心理、代他人发言或添加标签。不能查阅其他会话、调用工具或操作电脑。",
+      ].filter(Boolean).join("\n");
+      signal.throwIfAborted();
+      // roomModel 只接受完整文字，工具调用、截断和取消仍按原模型计量。
+      const text = phoneSpeech(await roomModel(roleId, system, JSON.stringify({ members, history }), "review", signal));
+      if (!text || text.length > 4000 || text.includes("\0"))
+        throw new AppError(502, "ROOM_MODEL_INCOMPLETE", "没有生成可发送的群消息");
+      return text;
+    },
     worldbooks: ids => listRoomWorldbooks(roleAccess, ids),
     resolveWorldbook: (ids, ref) => validateRoomWorldbook(roleAccess, ids, ref),
     worldbookCurrent: ref => deps.exists(ref.roleId) && isRoomWorldbookCurrent(roleAccess, ref),

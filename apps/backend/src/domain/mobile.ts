@@ -71,6 +71,7 @@ export type MobileGrant = {
 } & (
   | { kind: "direct"; windowId: string; peer: MobilePeer; title?: string; canCall?: boolean }
   | { kind: "group"; roomId: string; title: string; seats: readonly (MobilePeer & { phonePresent: boolean })[];
+      name?: string; generation?: string; includeHistory?: boolean; audienceVersion?: string;
       canNominate?: boolean; canContinue?: boolean }
 );
 

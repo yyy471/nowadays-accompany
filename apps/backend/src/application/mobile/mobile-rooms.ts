@@ -1,0 +1,126 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { AppError } from "../../domain/errors.js";
+import type { MobileBinding, MobileReference } from "../../domain/mobile.js";
+import type { MobileRoomScope } from "../../domain/room-turn.js";
+import { recordRoomRequest, roomRequest } from "../../storage/conversation/mobile-room-data.js";
+import type { RoomStore } from "../../storage/conversation/room-store.js";
+import type { MobileRoomCommand } from "../conversation/mobile-room-engine.js";
+import { type GroupGrant, MobileRoomGrants, permits, roomChanged, roomDenied, roomScope } from "./mobile-room-grants.js";
+import { roomHistory, roomPage, roomRead, roomSummary } from "./mobile-room-history.js";
+
+const token = z.string().min(1).max(128);
+const version = z.number().int().positive();
+const ref = z.strictObject({ messageId: token, revision: version });
+const request = z.strictObject({ scopeVersion: version, roomVersion: z.number().int().nonnegative() });
+const command = request.extend({ submissionId: z.string().uuid() });
+const text = command.extend({
+  text: z.string().trim().min(1).max(2000).refine(v => !v.includes("\0")),
+  replyTo: ref.optional(), mentions: z.array(z.string().uuid()).max(40).default([]),
+});
+const next = command.extend({ expected: ref.nullable() });
+const nominate = next.extend({ memberId: z.string().uuid() });
+const present = request.extend({ ...ref.shape, segmentId: token });
+const read = ref.extend({ scopeVersion: version, cursor: token });
+const malformed = () => new AppError(400, "MOBILE_INVALID_REQUEST", "请检查群聊操作");
+const missing = () => new AppError(409, "MOBILE_REFERENCE_CHANGED", "被引用的消息已经失效");
+
+function parse<T>(schema: z.ZodType<T>, input: unknown) {
+  const item = schema.safeParse(input);
+  if (!item.success) throw malformed();
+  return item.data;
+}
+
+function reference(item: MobileReference) {
+  return { turnId: item.messageId, revision: item.revision };
+}
+
+function role(grant: GroupGrant, memberId: string) {
+  const member = grant.seats.find(seat => seat.phonePresent && seat.memberId === memberId);
+  if (!member) throw roomDenied();
+  return member.roleId;
+}
+
+function visible(room: RoomStore, binding: MobileBinding, grant: GroupGrant, target: MobileReference) {
+  return roomHistory(room, binding, grant).entries.some(m => m.messageId === target.messageId && m.revision === target.revision);
+}
+
+function receipt(binding: MobileBinding, grant: GroupGrant, room: RoomStore, scope: MobileRoomScope,
+    submissionId: string, digest?: string) {
+  const row = roomRequest(room, scope, submissionId);
+  if (!row) return;
+  if (!permits(grant, row.operation)) throw roomDenied();
+  if (digest && (digest !== row.requestHash || scope.action !== row.operation))
+    throw new AppError(409, "MOBILE_SUBMISSION_CONFLICT", "该编号已用于不同群聊操作");
+  const base = { chatId: grant.chatId, submissionId, status: "accepted" as const };
+  if (row.operation !== "send") return { ...base, operation: row.operation };
+  const entry = roomHistory(room, binding, grant).entries.find(m => m.sender === "user" && m.messageId === row.turnId);
+  if (!entry) {
+    if (digest) throw missing();
+    return;
+  }
+  return { ...base, messageId: entry.messageId };
+}
+
+export class MobileRooms extends MobileRoomGrants {
+  summary(binding: MobileBinding, grant: GroupGrant) {
+    return roomSummary(this.rooms.mobileStore(grant.roomId), binding, grant);
+  }
+
+  read(binding: MobileBinding, grant: GroupGrant, action: string, submissionId?: string, key?: string, value?: string) {
+    const room = this.rooms.mobileStore(grant.roomId);
+    if (action === "messages")
+      return roomPage(room, binding, grant, key === "cursor" ? value : undefined, key === "before" ? value : undefined);
+    if (action === "members") return { chatId: grant.chatId, scopeVersion: binding.scopeVersion,
+      members: grant.seats.filter(s => s.phonePresent).map(({ memberId, name }) => ({ memberId, name })) };
+    if (!submissionId) throw malformed();
+    const original = receipt(binding, grant, room, roomScope(binding, grant, "send"), submissionId);
+    return original ? { found: true, receipt: original } : { found: false };
+  }
+
+  act(binding: MobileBinding, grant: GroupGrant, action: string, input: unknown) {
+    const room = this.rooms.mobileStore(grant.roomId);
+    if (action === "read") return roomRead(room, binding, grant, parse(read, input));
+    if (action === "present") {
+      if (!grant.canContinue) throw roomDenied();
+      const target = parse(present, input);
+      if (!visible(room, binding, grant, target)) throw missing();
+      return { ok: true, advanced: this.rooms.mobilePresented(roomScope(binding, grant, "continue"),
+        target.messageId, target.revision, target.segmentId, target.roomVersion) };
+    }
+    let change: MobileRoomCommand;
+    let id: string;
+    if (action === "messages") {
+      const payload = parse(text, input);
+      id = payload.submissionId;
+      change = { kind: "send", text: payload.text, expectedVersion: payload.roomVersion,
+        mentions: payload.mentions.map(m => role(grant, m)),
+        ...(payload.replyTo && { replyTo: reference(payload.replyTo) }) };
+    } else if (action === "nominate" || action === "continue") {
+      const payload = action === "nominate" ? parse(nominate, input) : parse(next, input);
+      id = payload.submissionId;
+      const check = { expectedVersion: payload.roomVersion, expected: payload.expected ? reference(payload.expected) : null };
+      change = "memberId" in payload && typeof payload.memberId === "string"
+        ? { kind: "nominate", ...check, roleId: role(grant, payload.memberId) }
+        : { kind: "continue", ...check };
+    } else throw malformed();
+    if (!permits(grant, change.kind)) throw roomDenied();
+    const scope = roomScope(binding, grant, change.kind);
+    const digest = createHash("sha256").update(JSON.stringify(change)).digest("hex");
+    const accepted = (store: RoomStore) => receipt(binding, grant, store, scope, id, digest);
+    // 查重、核对原文、房间状态变更与写回执位于同一事务中。重试不再唤醒调度。
+    return this.rooms.mobileCommand(scope, change, {
+      replay: accepted,
+      validate: store => {
+        const target = change.kind === "send" ? change.replyTo : change.expected;
+        if (target && !visible(store, binding, grant, { messageId: target.turnId, revision: target.revision })) throw missing();
+      },
+      record: (store, turn) => {
+        recordRoomRequest(store, scope, id, digest, turn?.turnId);
+        const saved = accepted(store);
+        if (!saved) throw roomChanged();
+        return saved;
+      },
+    });
+  }
+}

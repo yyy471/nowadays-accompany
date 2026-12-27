@@ -1,11 +1,12 @@
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
-import type { MobileDevice, MobilePacket, MobileSelection } from "../../domain/mobile-link.js";
+import type { MobileDevice, MobilePacket, MobileRoomSelection, MobileSelection } from "../../domain/mobile-link.js";
 import { hashMobile, sameSecret, signInValid } from "../../infra/mobile-tls.js";
 
 export interface Scope {
   selections: MobileSelection[];
+  rooms: MobileRoomSelection[];
   includeHistory: boolean;
   allowMessages: boolean;
 }
@@ -76,7 +77,7 @@ export class MobileProofs {
     const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
     this.pairing = {
       requestId, code, publicKey, pollHash: hashMobile(pollToken), expiresAt, status: "pending",
-      selections: ticket.selections, includeHistory: ticket.includeHistory, allowMessages: ticket.allowMessages,
+      selections: ticket.selections, rooms: ticket.rooms, includeHistory: ticket.includeHistory, allowMessages: ticket.allowMessages,
     };
     return { requestId, pollToken, expiresAt, code, hostName: mobileHostName(hostId) };
   }

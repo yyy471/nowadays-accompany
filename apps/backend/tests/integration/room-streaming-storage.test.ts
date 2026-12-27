@@ -32,6 +32,7 @@ function fixture(t: TestContext) {
     room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
       name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
       deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 7) room.db.exec("DROP TABLE room_mobile_requests; DROP TABLE room_mobile_reads");
     if (version < 6) room.db.exec("DROP TABLE room_player_inputs");
     if (version < 5) for (const table of interactionTables) room.db.exec("DROP TABLE " + table);
     if (version < 4) room.db.exec("DROP TABLE room_stage_policy; DROP TABLE room_stage_evidence_outbox");
@@ -46,12 +47,14 @@ function fixture(t: TestContext) {
   return { open, prepare, path };
 }
 
-for (const version of [0,1,2,3,4,5,6]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+for (const version of [0,1,2,3,4,5,6,7]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
   const { open, prepare } = fixture(t);
   prepare(version);
   for (let i = 0; i < 2; i++) {
     const room = open();
-    assert.equal(room.db.pragma("user_version", { simple: true }), 6);
+    assert.equal(room.db.pragma("user_version", { simple: true }), 7);
+    assert.ok(room.db.prepare("SELECT turn_id,revision FROM room_mobile_reads"));
+    assert.ok(room.db.prepare("SELECT chat_id,host_id,device_id,submission_id,request_hash FROM room_mobile_requests"));
     assert.ok(room.db.prepare("SELECT turn_id,original_text FROM room_player_inputs"));
     for (const table of interactionTables) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
     assert.equal(room.stagePolicy().policy, "isolated");
@@ -84,9 +87,9 @@ test("旧房间重开忽略手选单聊引用，正常保存时只清理过期�
   assert.equal(room.latest()?.content, "等车");
 });
 
-test("新建 V6 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
+test("新建 V7 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
-  assert.equal(room.db.pragma("user_version", { simple: true }), 6);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 7);
   for (const update of ["id=2", "policy='other'", "revision=0", "revision=1.5"])
     assert.throws(() => room.db.exec("UPDATE room_stage_policy SET " + update), /CHECK/);
   const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
@@ -137,11 +140,13 @@ for (const [version, damage] of [
   [5, "DROP INDEX room_interaction_target; CREATE INDEX room_interaction_target ON room_open_interactions(status,target_role_id)"],
   [6, "DROP TABLE room_player_inputs"],
   [6, "ALTER TABLE room_player_inputs RENAME COLUMN original_text TO broken"],
-  [7, ""],
+  [7, "DROP TABLE room_mobile_reads"],
+  [7, "ALTER TABLE room_mobile_requests RENAME COLUMN request_hash TO broken"],
+  [8, ""],
 ] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
   const { open, prepare } = fixture(t);
   prepare(version, damage);
-  assert.throws(() => open(), { code: version > 6 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+  assert.throws(() => open(), { code: version > 7 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
 });
 
 test("V4 升级冲突回滚，保留既有策略和修订，排障后可重开", t => {

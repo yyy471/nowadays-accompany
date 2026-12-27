@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { mobileSession, revokeMobileChats, type MobileBinding, type MobileGrant } from "../../domain/mobile.js";
 import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileLinkState,
-  MobileListener, MobilePacket, MobileSelection } from "../../domain/mobile-link.js";
+  MobileListener, MobilePacket, MobileRoomPermission, MobileSelection } from "../../domain/mobile-link.js";
+import { roomChanged } from "./mobile-room-grants.js";
 import { mobileAddresses, mobileCertificate, mobilePin, newHostIdentity } from "../../infra/mobile-tls.js";
 import { mobileHostName, MobileProofs, type Scope } from "./mobile-proofs.js";
 import type { MobileChats } from "./mobile-chats.js";
@@ -37,6 +38,13 @@ export class MobileDevices {
     private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now,
     private readonly chats?: MobileChats) {
     this.proofs = new MobileProofs(now);
+    this.chats?.rooms?.bind(scope => {
+      try {
+        const device = this.state.device;
+        return !!(device && this.running && !this.closing && this.state.config.enabled &&
+          device.binding.hostId === this.pin && this.chats?.rooms?.authorized(device.binding, scope));
+      } catch { return false; }
+    });
   }
 
   private get state() { return this.cache ??= this.access.load(); }
@@ -66,9 +74,11 @@ export class MobileDevices {
     return {
       ...config, running: this.running, addresses: this.addresses().map(({ address, name }) => ({ address, name })),
       ...(this.state.identity && { hostName: mobileHostName(this.pin) }),
-      roles: this.access.roles(), ...(this.failure && { error: this.failure }),
+      roles: this.access.roles(), rooms: this.chats?.rooms?.list() ?? [], ...(this.failure && { error: this.failure }),
       ...(device && { device: {
         deviceId: device.binding.deviceId, roleIds: device.snapshots.map(r => r.roleId),
+        roomGrants: device.binding.grants.flatMap(g => g.kind === "group" ? [{ roomId: g.roomId, title: g.title,
+          canSend: g.canSend, canNominate: !!g.canNominate, canContinue: !!g.canContinue, includeHistory: !!g.includeHistory }] : []),
         roleGrants: device.binding.grants.flatMap(g => g.kind === "direct" ? [{
           roleId: g.peer.roleId, title: g.title ?? g.peer.name, allowMessages: g.canSend,
           includeHistory: device.snapshots.find(s => s.roleId === g.peer.roleId)?.includeHistory ?? device.includeHistory,
@@ -80,6 +90,8 @@ export class MobileDevices {
       ...(pending && { pending: {
         requestId: pending.requestId, code: pending.code, expiresAt: pending.expiresAt,
         roleIds: roleIds(pending), includeHistory: pending.includeHistory,
+        rooms: pending.rooms.map(({ roomId, title, canSend, canNominate, canContinue }) =>
+          ({ roomId, title, canSend, canNominate, canContinue })),
         allowMessages: pending.allowMessages,
       } }),
     };
@@ -146,15 +158,18 @@ export class MobileDevices {
     return this.queued(() => this.stop());
   }
 
-  issue(ids: string[], includeHistory: boolean, allowMessages = false) {
+  issue(ids: string[], includeHistory: boolean, allowMessages = false, permissions: MobileRoomPermission[] = []) {
     if (!this.running) throw offline();
     if (this.current) throw new AppError(409, "MOBILE_ALREADY_PAIRED", "请先撤销已配对设备");
-    if (ids.length < 1 || ids.length > 20 || new Set(ids).size !== ids.length) throw unavailable();
+    if (ids.length + permissions.length < 1 || ids.length > 20 || new Set(ids).size !== ids.length) throw unavailable();
+    if (permissions.length > 20 || new Set(permissions.map(p => p.roomId)).size !== permissions.length ||
+        (permissions.length && !this.chats?.rooms)) throw roomChanged();
+    const rooms = permissions.map(p => this.chats!.rooms!.select(p));
     const selections = ids.map(roleId => {
       const { name, windowId, generation } = this.access.select(roleId);
       return { roleId, name, windowId, generation };
     });
-    const { ticket, expiresAt } = this.proofs.issue({ selections, includeHistory, allowMessages });
+    const { ticket, expiresAt } = this.proofs.issue({ selections, rooms, includeHistory, allowMessages });
     const { address, port } = this.state.config;
     const params = new URLSearchParams({ v: "1", address, port: String(port), pin: this.pin, ticket });
     return { uri: "nowadays://pair?" + params.toString(), expiresAt };
@@ -181,7 +196,10 @@ export class MobileDevices {
 
   private approve(scope: Scope, publicKey: string) {
     if (!this.running || this.current) throw offline();
-    const grants = distinguish(scope.selections.map(item => this.directGrant(item, scope.includeHistory, scope.allowMessages)));
+    const grants = distinguish([
+      ...scope.selections.map(item => this.directGrant(item, scope.includeHistory, scope.allowMessages)),
+      ...scope.rooms.map(item => this.chats!.rooms!.grant(item, scope.includeHistory)),
+    ]);
     const deviceId = randomUUID();
     const binding: MobileBinding = { hostId: this.pin, deviceId, grants, active: true, scopeVersion: 1 };
     this.claim = { expires: this.now() + 120_000, device: { publicKey, binding, pairedAt: new Date(this.now()).toISOString(),
@@ -221,15 +239,36 @@ export class MobileDevices {
 
   removeRole(deviceId: string, roleId: string) {
     const device = this.state.device;
-    if (!device || device.binding.deviceId !== deviceId || device.snapshots.length < 2 ||
+    if (!device || device.binding.deviceId !== deviceId || device.binding.grants.length < 2 ||
         !device.snapshots.some(s => s.roleId === roleId)) throw unavailable();
     this.dropRoles(device, new Set([roleId]));
     return this.status();
   }
 
+  addRoom(deviceId: string, choice: MobileRoomPermission, history: boolean) {
+    const device = this.state.device;
+    const rooms = this.chats?.rooms;
+    if (!device || device.binding.deviceId !== deviceId || !rooms ||
+        device.binding.grants.filter(g => g.kind === "group").length >= 20 ||
+        device.binding.grants.some(g => g.kind === "group" && g.roomId === choice.roomId)) throw roomChanged();
+    const grant = rooms.grant(rooms.select(choice), history);
+    const binding = { ...device.binding, scopeVersion: device.binding.scopeVersion + 1,
+      grants: distinguish([...device.binding.grants, grant]) };
+    this.save({ ...this.state, device: { ...device, binding } });
+    return this.status();
+  }
+
+  removeRoom(deviceId: string, roomId: string) {
+    const device = this.state.device;
+    const grant = device?.binding.grants.find(g => g.kind === "group" && g.roomId === roomId);
+    if (!device || device.binding.deviceId !== deviceId || !grant || device.binding.grants.length < 2) throw roomChanged();
+    const { binding } = revokeMobileChats(device.binding, [grant.chatId]);
+    this.save({ ...this.state, device: { ...device, binding } });
+    return this.status();
+  }
+
   private dropRoles(device: MobileDevice, lost: Set<string>) {
-    const chatIds = device.binding.grants.filter(g => g.kind === "direct" ? lost.has(g.peer.roleId)
-      : g.seats.some(member => lost.has(member.roleId))).map(g => g.chatId);
+    const chatIds = device.binding.grants.filter(g => g.kind === "direct" && lost.has(g.peer.roleId)).map(g => g.chatId);
     const { binding } = revokeMobileChats(device.binding, chatIds);
     const reduced = { ...device, binding, snapshots: device.snapshots.filter(s => !lost.has(s.roleId)) };
     this.save({ ...this.state, device: reduced });
@@ -255,9 +294,28 @@ export class MobileDevices {
         paused.add(item.roleId);
       }
     }
-    if (lost.size) {
+    const grants: MobileGrant[] = [];
+    let changed = false;
+    for (const grant of device.binding.grants) {
+      if (grant.kind === "direct") {
+        if (!lost.has(grant.peer.roleId)) grants.push(grant);
+        continue;
+      }
+      try {
+        const live = this.chats?.rooms?.refresh(grant);
+        if (live !== grant) changed = true;
+        if (live) grants.push(live);
+      } catch {
+        if (this.claim) throw roomChanged();
+        paused.add(grant.chatId);
+        grants.push(grant);
+      }
+    }
+    if (lost.size || changed) {
       if (this.claim) throw unavailable();
-      return this.dropRoles(device, lost);
+      const binding = { ...device.binding, grants: distinguish(grants), scopeVersion: device.binding.scopeVersion + 1 };
+      this.save({ ...this.state, device: { ...device, binding, snapshots: device.snapshots.filter(s => !lost.has(s.roleId)) } });
+      return binding;
     }
     return device.binding;
   }

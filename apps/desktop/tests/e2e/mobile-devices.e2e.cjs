@@ -20,6 +20,8 @@ const host = {
 };
 const writes = [];
 let grant;
+const roomTitle = id => host.rooms.find(item => item.roomId === id).title;
+const grantCount = () => host.device.roleIds.length + host.device.roomGrants.length;
 
 function route(url, req, res) {
   if (url !== '/v1/mobile' && !url.startsWith('/v1/mobile/')) return false;
@@ -43,18 +45,26 @@ function route(url, req, res) {
         if (body.approved) host.device = {
           ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
           roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory, allowMessages: grant.allowMessages })),
+          roomGrants: (grant.rooms ?? []).map(item => ({ ...item, title: roomTitle(item.roomId), includeHistory: grant.includeHistory })),
         };
       } else if (url === '/v1/mobile/cancel') {
         grant = undefined;
         delete host.pending;
       } else if (url === '/v1/mobile/remove-role' && host.device?.deviceId === body.deviceId
-          && !host.device.awaitingFirstSession && host.device.roleIds.length > 1 && host.device.roleIds.includes(body.roleId)) {
+          && !host.device.awaitingFirstSession && grantCount() > 1 && host.device.roleIds.includes(body.roleId)) {
         host.device.roleIds = host.device.roleIds.filter(id => id !== body.roleId);
         host.device.roleGrants = host.device.roleGrants.filter(item => item.roleId !== body.roleId);
       } else if (url === '/v1/mobile/add-role' && host.device?.deviceId === body.deviceId
           && !host.device.awaitingFirstSession && host.device.roleIds.length < 20 && !host.device.roleIds.includes(body.roleId)) {
         host.device.roleIds.push(body.roleId);
         host.device.roleGrants.push({ roleId: body.roleId, includeHistory: body.includeHistory, allowMessages: true, title: '甲角色（书房）' });
+      } else if (url === '/v1/mobile/add-room' && host.device?.deviceId === body.deviceId
+          && !host.device.awaitingFirstSession && !host.device.roomGrants.some(item => item.roomId === body.roomId)) {
+        const { roomId, canSend, canNominate, canContinue, includeHistory } = body;
+        host.device.roomGrants.push({ roomId, title: roomTitle(roomId), canSend, canNominate, canContinue, includeHistory });
+      } else if (url === '/v1/mobile/remove-room' && host.device?.deviceId === body.deviceId
+          && !host.device.awaitingFirstSession && grantCount() > 1 && host.device.roomGrants.some(item => item.roomId === body.roomId)) {
+        host.device.roomGrants = host.device.roomGrants.filter(item => item.roomId !== body.roomId);
       } else if (url === '/v1/mobile/revoke' && host.device?.deviceId === body.deviceId) delete host.device;
       else return send({ error: { message: '未预期的移动设备操作' } }, 409);
       send(host);
@@ -212,7 +222,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   const remove = element(group + ' [aria-label=移除甲角色的授权]');
   await press(remove, '移除第一位角色的手机授权');
   await wait(`!!${element(dialog)}`, '移除授权需要确认');
-  assert.match(await ev(`${element(dialog)}.innerText`), /其他角色的授权保留/);
+  assert.match(await ev(`${element(dialog)}.innerText`), /其他会话的授权保留/);
   await press(button('移除授权', dialog), '确认移除单项授权');
   await wait(`!${element(dialog)} && !${remove} && !${panel}.innerText.includes('移除授权')`, '最后一项只能撤销整机');
   expectWrite('remove-role', { deviceId, roleId: 'a' });
@@ -260,6 +270,90 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`!${element(dialog)} && !${revoke}`, '失去绑定后隐藏授权');
   expectWrite('revoke', { deviceId });
   assert.doesNotMatch(await screen(), /乙角色|已绑定|收发短信/);
+
+  // 纯群与同名混合授权复用同一设备。保持窄窗，覆盖局域网暂停时的管理。
+  host.rooms = [
+    { roomId: 'book', title: '甲角色', memberCount: 3 },
+    { roomId: 'town', title: '小镇', memberCount: 5 },
+    { roomId: 'lake', title: '湖边', memberCount: 4 },
+  ];
+  const room = (id, suffix = '') => element(group + ' [name=mobile-room' + suffix + '][value=' + id + ']');
+  const readOnly = { roomId: 'book', canSend: false, canNominate: false, canContinue: false };
+  await press(toggle, '再次启动连接');
+  await press(button('群聊 · 0', group), '切换到未选的群聊');
+  expectWrite('config', { enabled: true, address, port });
+  await wait(`${generate}.disabled && !${room('book')}.checked`, '初始群聊空选');
+  await press(room('book'), '只授权一个群聊');
+  await wait(`!${room('book', '-send')}.checked && !${room('book', '-nominate')}.checked
+    && !${room('book', '-continue')}.checked && !${history}.checked`, '每个群默认只读新消息');
+  await press(generate, '生成纯群配对码');
+  await wait(`!!${qr}`, '纯群配对码就绪');
+  expectWrite('pair', { roleIds: [], rooms: [readOnly], includeHistory: false, allowMessages: false });
+  assert.match(await screen(), /甲角色 · 只读/);
+  assert.doesNotMatch(await screen(), /可收发短信|没有可用的单聊授权/);
+  await press(button('取消配对', group), '取消纯群配对');
+  await press(role('a'), '选择与群聊同名的角色');
+  expectWrite('cancel', {});
+  await press(button('群聊 · 0', group), '在单聊之外授权群聊');
+  await press(room('book'), '勾选同名群聊');
+  await press(room('book', '-send'), '允许在这个群发消息');
+  await press(room('book', '-continue'), '允许继续接话');
+  await press(button('单聊 · 1', group), '返回查看单聊选项');
+  await wait(`${role('a')}?.checked`, '切换后保留同名单聊');
+  await press(button('群聊 · 1', group), '返回查看群聊权限');
+  await wait(`${room('book', '-send')}?.checked && !${room('book', '-nominate')}.checked
+    && ${room('book', '-continue')}.checked`, '权限按群保留');
+  await layout('nightwave-room-picker', room('book'));
+  await press(generate, '生成混合授权配对码');
+  await wait(`!!${qr}`, '混合授权配对码就绪');
+  const book = { ...readOnly, canSend: true, canContinue: true };
+  expectWrite('pair', { roleIds: ['a'], rooms: [book], includeHistory: false, allowMessages: true });
+  host.pending = { ...grant, rooms: [{ ...book, title: '甲角色' }], requestId, code: '017632', expiresAt: Date.now() + 60_000 };
+  await wait(`!!${code}`, '核对混合授权六位码');
+  assert.match(await screen(), /可收发短信 · 甲角色[\s\S]*甲角色 · 可发消息、继续接话[\s\S]*不包含成员单聊[\s\S]*产生费用/);
+  await press(button('名称和确认码一致，批准配对', group), '批准两类会话授权');
+  await wait(`${panel}.innerText.includes('等待手机连接')`, '混合授权等待手机领取');
+  expectWrite('decide', { requestId, approved: true });
+  assert.doesNotMatch(await screen(), /移除授权|新增群聊/);
+  delete host.device.awaitingFirstSession;
+  delete host.device.claimExpiresAt;
+  await wait(`!!${remove}`, '一位角色与一个群也能单独移除');
+  await press(toggle, '暂停连接后继续管理授权');
+  await wait(`${toggle}.getAttribute('aria-checked') === 'false'`, '连接已暂停');
+  expectWrite('config', { enabled: false, address, port });
+  await press(button('新增群聊', group), '添加其他群聊');
+  const addRoom = element(group + ' [name=mobile-add-room]');
+  const roomHistory = element(group + ' [name=mobile-add-room-history]');
+  await wait(`!!${addRoom} && !${addRoom}.querySelector('[value=book]')`, '已授权群不在候选中');
+  await ev(setValue(addRoom, 'lake'));
+  await press(room('lake', '-send'), '给第一候选开放发送');
+  await press(roomHistory, '给第一候选开放历史');
+  await ev(setValue(addRoom, 'town'));
+  await wait(`!${roomHistory}.checked && !${room('town', '-send')}?.checked`, '切换候选不沿用其他群权限');
+  await press(room('town', '-nominate'), '独立授权点名');
+  await press(roomHistory, '仅同步这个群的可见历史');
+  await press(button('添加群聊', group), '核对新增群聊授权');
+  await wait(`!!${element(dialog)}`, '群聊新增需桌面确认');
+  assert.match(await ev(`${element(dialog)}.innerText`), /小镇[\s\S]*可点名。包括已有的可见群消息[\s\S]*产生费用/);
+  await press(button('确认添加', dialog), '确认群聊权限');
+  const removeTown = element(group + ' [aria-label="移除群聊「小镇」的授权"]');
+  await wait(`!${element(dialog)} && !!${removeTown}`, '新群可以单独移除');
+  expectWrite('add-room', { ...readOnly, roomId: 'town', deviceId, includeHistory: true, canNominate: true });
+  await layout('nightwave-room-grants', removeTown);
+  await press(remove, '移除唯一的同名单聊');
+  await press(button('移除授权', dialog), '保留两个群聊');
+  await wait(`!${element(dialog)} && !${remove} && !!${removeTown}`, '单聊撤权不影响群聊');
+  expectWrite('remove-role', { deviceId, roleId: 'a' });
+  await press(removeTown, '打开单群移除确认');
+  await wait(`${element(dialog)}?.innerText.includes('小镇')`, '确认移除正确的群');
+  await press(button('移除授权', dialog), '移除有可见历史的群聊');
+  await wait(`!${element(dialog)} && !${removeTown} && !${panel}.innerText.includes('移除授权')`, '最后一个群只能撤销整机');
+  expectWrite('remove-room', { deviceId, roomId: 'town' });
+  assert.match(await screen(), /甲角色 · 可发消息、继续接话[\s\S]*仅授权后的新群消息/);
+  await press(revoke, '撤销最后一个群所在的设备');
+  await press(button('撤销设备', dialog), '确认整机撤销');
+  await wait(`!${element(dialog)} && !${revoke}`, '最后一个群随设备撤销');
+  expectWrite('revoke', { deviceId });
   assert.deepEqual(errors, []);
   console.log('MOBILE_DEVICES_VERIFIED');
 }, route);

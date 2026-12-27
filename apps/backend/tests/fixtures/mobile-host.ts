@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { mobileAccess } from "../../src/application/mobile/mobile-access.js";
 import { MobileChats } from "../../src/application/mobile/mobile-chats.js";
+import { MobileRooms } from "../../src/application/mobile/mobile-rooms.js";
 import { MobileDevices } from "../../src/application/mobile/mobile-devices.js";
 import { MobileServer } from "../../src/http/mobile-server.js";
 import { hashMobile } from "../../src/infra/mobile-tls.js";
@@ -35,7 +36,7 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
     stop: () => server.stop(),
   }, () => [{ address: "127.0.0.1", name: "回环", mask: "255.0.0.0" }], now,
   new MobileChats(f.app.roleAccess, roleId => f.app.services.activity.gate.canStart(roleId) && f.app.conversation.assertMobileModel(roleId),
-    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId)));
+    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)));
   let mobile = host();
   f.app.conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
   const config = { enabled: true, port, address: "127.0.0.1" };

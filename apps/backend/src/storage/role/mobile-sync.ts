@@ -41,7 +41,7 @@ function visibleIndex(db: Database.Database, binding: MobileBinding, grant: Dire
   let unread = 0;
   for (const row of entries) if (row.sender === "role" && read.get(row.messageId) !== row.revision) unread++;
   const snapshot = { entries, unread, cursor: messageCursor(grant.chatId, entries) };
-  cache.set(db, { key, snapshot });
+  if (!db.inTransaction) cache.set(db, { key, snapshot });
   return snapshot;
 }
 
@@ -65,7 +65,12 @@ export function mobileSummary(db: Database.Database, binding: MobileBinding, gra
 }
 
 export function mobilePage(db: Database.Database, binding: MobileBinding, grant: DirectGrant, since?: string, before?: string) {
-  const { entries, unread, cursor } = visibleIndex(db, binding, grant);
+  return messagePage(visibleIndex(db, binding, grant), binding, grant, rows => hydrate(db, rows), since, before);
+}
+
+// 两类会话共用游标、翻页和响应上限。读正文前先完成各自的授权投影。
+export function messagePage({ entries, unread, cursor }: VisibleIndex, binding: MobileBinding, grant: { chatId: string },
+  load: (rows: MobileMessage[]) => MobileMessage[], since?: string, before?: string) {
   const end = before ? entries.findIndex(m => m.messageId === before) : entries.length;
   if (end < 0) throw changed();
   let start = Math.max(0, end - 60);
@@ -75,7 +80,7 @@ export function mobilePage(db: Database.Database, binding: MobileBinding, grant:
     start = count;
     mode = "append";
   }
-  let messages = hydrate(db, entries.slice(start, end));
+  let messages = load(entries.slice(start, end));
   // 防止巨大的历史正文撑爆手机解码限额。若增量放不下，以最新完整页替换。
   let bytes = 0;
   for (let i = messages.length - 1; i >= 0; i--) {

@@ -5,8 +5,11 @@ import type { Router } from "./router.js";
 import { parseBody } from "./validation.js";
 
 const config = z.strictObject({ enabled: z.boolean(), address: z.string().max(64), port: z.number().int().min(1024).max(65535) });
+const room = z.strictObject({ roomId: z.string().min(1).max(128), canSend: z.boolean(),
+  canNominate: z.boolean(), canContinue: z.boolean() });
 const scope = z.strictObject({
-  roleIds: z.array(z.string().min(1).max(128)).min(1).max(20), includeHistory: z.boolean(), allowMessages: z.boolean().default(false),
+  roleIds: z.array(z.string().min(1).max(128)).max(20), includeHistory: z.boolean(), allowMessages: z.boolean().default(false),
+  rooms: z.array(room).max(20).default([]),
 });
 const decision = z.strictObject({ requestId: z.string().uuid(), approved: z.boolean() });
 const device = z.strictObject({ deviceId: z.string().uuid() });
@@ -35,7 +38,10 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
     });
   }
   post("config", config, data => mobile.configure(data));
-  post("pair", scope, data => mobile.issue(data.roleIds, data.includeHistory, data.allowMessages));
+  post("pair", scope, data => mobile.issue(data.roleIds, data.includeHistory, data.allowMessages, data.rooms));
+  post("add-room", room.extend({ deviceId: z.string().uuid(), includeHistory: z.boolean() }),
+    ({ deviceId, includeHistory, ...choice }) => mobile.addRoom(deviceId, choice, includeHistory));
+  post("remove-room", device.extend({ roomId: z.string().min(1).max(128) }), data => mobile.removeRoom(data.deviceId, data.roomId));
   post("cancel", z.strictObject({}), () => mobile.cancel());
   post("decide", decision, data => mobile.decide(data.requestId, data.approved));
   post("revoke", device, data => mobile.revoke(data.deviceId));

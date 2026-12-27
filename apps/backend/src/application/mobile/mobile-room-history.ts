@@ -1,0 +1,107 @@
+import { AppError } from "../../domain/errors.js";
+import { mobileMessages, type MobileBinding, type MobileGroupSource, type MobileMessage, type MobileReference } from "../../domain/mobile.js";
+import { markRoomMessages, roomPhoneRows } from "../../storage/conversation/mobile-room-data.js";
+import type { RoomStore } from "../../storage/conversation/room-store.js";
+import { messageCursor, messagePage } from "../../storage/role/mobile-sync.js";
+import { sharedWith } from "../../domain/experience-visibility.js";
+import { mobileRoomVisible, sameMobileRoom } from "../conversation/room-mobile-scope.js";
+import { type GroupGrant, roomScope } from "./mobile-room-grants.js";
+
+export interface RoomPhoneHistory {
+  entries: MobileMessage[];
+  cursor: string;
+  unread: number;
+}
+
+const indexes = new WeakMap<RoomStore, { key: string; history: RoomPhoneHistory }>();
+const changed = () => new AppError(409, "MOBILE_HISTORY_CHANGED", "群消息已更新，请刷新后再试");
+
+export function roomHistory(room: RoomStore, binding: MobileBinding, grant: GroupGrant): RoomPhoneHistory {
+  const scope = roomScope(binding, grant, "send");
+  const key = JSON.stringify([scope, grant.seats, room.db.pragma("data_version", { simple: true }),
+    room.db.prepare("SELECT total_changes()").pluck().get()]);
+  const previous = indexes.get(room);
+  if (previous?.key === key) return previous.history;
+  const audience = grant.seats.filter(s => s.phonePresent).map(s => s.roleId);
+  const sources: MobileGroupSource[] = [];
+  const read = new Set<string>();
+  if (audience.length) for (const row of roomPhoneRows(room, scope)) {
+    const { turn } = row;
+    if (!mobileRoomVisible(turn, scope, audience)) continue;
+    if (row.read) read.add(turn.turnId);
+    sources.push({ kind: "group", roomId: grant.roomId, public: true, turn,
+      ...(turn.kind === "user" && (row.submission ?
+        { origin: { kind: "device", hostId: scope.hostId, deviceId: scope.deviceId, chatId: grant.chatId }, submissionId: row.submission }
+        : { origin: { kind: "desktop" } })) });
+  }
+  const entries = mobileMessages(binding, { ...scope, protocolVersion: 1 }, sources);
+  const unread = entries.filter(m => m.sender === "role" && !read.has(m.messageId)).length;
+  const history = { entries, unread, cursor: messageCursor(grant.chatId, entries) };
+  // 房间回执在事务中核对。未提交的正文不能在回滚后通过缓存重新出现。
+  if (!room.db.inTransaction) indexes.set(room, { key, history });
+  return history;
+}
+
+// 只返回允许操作时需要的公开末棒。现场与未授权棒不能用编号、时间和片段形成旁路。
+function roomActivity(room: RoomStore, binding: MobileBinding, grant: GroupGrant, entries: MobileMessage[]) {
+  const state = room.read();
+  const last = room.latest();
+  const end = entries.at(-1);
+  const expected = end && last && end.messageId === last.turnId && end.revision === last.revision
+    ? { messageId: end.messageId, revision: end.revision } : null;
+  const base = { version: state.version, expected };
+  const scope = roomScope(binding, grant, "send");
+  const visible = grant.seats.filter(s => s.phonePresent);
+  if (!visible.length) return { ...base, status: "busy" };
+  if (last && !last.deleted && !last.sealed && last.status === "completed" && state.presented !== last.turnId + "/" + last.revision) {
+    const segmentId = last.segments.at(-1)?.segmentId;
+    if (expected && segmentId && last.kind === "role" && grant.canContinue) {
+      return { ...base, status: "awaiting", presentation: { ...expected, segmentId } };
+    }
+    if (expected && (grant.canSend || grant.canNominate) && last.kind === "role" && last.channel === "phone")
+      return { ...base, status: "idle" };
+    return { ...base, status: "busy" };
+  }
+  // 当前棒与预点名可能来自不同渠道。只有本次授权共同见证的手机棒才能暴露正在发言的成员。
+  const audience = visible.map(s => s.roleId);
+  const inScope = last && !last.deleted && last.channel === "phone" && last.seq >= grant.fromSequence &&
+    last.kind === "role" && last.speakerRoleId && audience.includes(last.speakerRoleId) &&
+    (last.mobile ? sameMobileRoom(scope, last.mobile) && sharedWith(last.mobileWitnesses ?? [], audience)
+      : last.mobileWitnesses === undefined && sharedWith(last.witnesses, audience));
+  if (last?.status === "generating") {
+    if (!inScope) return { ...base, status: "busy" };
+    return { ...base, status: "replying", next: visible.find(s => s.roleId === last.speakerRoleId)!.memberId };
+  }
+  if (state.ready || state.pending) {
+    const phone = (state.pendingChannel ?? state.channel) === "phone" &&
+      (!state.mobile || sameMobileRoom(scope, state.mobile));
+    const next = phone && visible.find(s => s.roleId === state.pending)?.memberId;
+    return { ...base, status: phone ? "replying" : "busy", ...(next && { next }) };
+  }
+  if (inScope && (last.status === "interrupted" || last.status === "failed")) return { ...base, status: "interrupted" };
+  return { ...base, status: "idle" };
+}
+
+export function roomSummary(room: RoomStore, binding: MobileBinding, grant: GroupGrant) {
+  const { entries, unread, cursor } = roomHistory(room, binding, grant);
+  const last = entries.at(-1);
+  return { chatId: grant.chatId, unread, cursor, room: roomActivity(room, binding, grant, entries),
+    ...(last && { last: { ...last, text: Array.from(last.text.trimStart()).slice(0, 240).join("") } }) };
+}
+
+export function roomPage(room: RoomStore, binding: MobileBinding, grant: GroupGrant, since?: string, before?: string) {
+  const history = roomHistory(room, binding, grant);
+  return { ...messagePage(history, binding, grant, items => items, since, before),
+    room: roomActivity(room, binding, grant, history.entries) };
+}
+
+export function roomRead(room: RoomStore, binding: MobileBinding, grant: GroupGrant, ref: MobileReference & { cursor: string }) {
+  return room.db.transaction(() => {
+    const { entries, cursor } = roomHistory(room, binding, grant);
+    if (cursor !== ref.cursor) throw changed();
+    const through = entries.findIndex(m => m.sender === "role" && m.messageId === ref.messageId && m.revision === ref.revision);
+    if (through < 0) throw changed();
+    markRoomMessages(room, entries.slice(0, through + 1));
+    return { ok: true, unread: roomHistory(room, binding, grant).unread };
+  })();
+}

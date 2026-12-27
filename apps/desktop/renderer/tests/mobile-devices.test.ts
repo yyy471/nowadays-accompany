@@ -9,7 +9,7 @@ const vite = await createServer({
   optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
-const { HostSettings, MobileAccess, MobileRolePicker, mobileConfirmation, mobileEndpointReady, copyMobileInvitation } =
+const { HostSettings, MobileAccess, MobileRolePicker, MobileRoomPicker, mobileConfirmation, mobileEndpointReady, copyMobileInvitation } =
   await vite.ssrLoadModule('/src/components/config/MobileDevicesGroup.tsx');
 
 const now = 1_700_000_000_000;
@@ -22,6 +22,14 @@ const grant = { roleIds: ['a'], includeHistory: false, allowMessages: true };
 const invitation = { ...grant, hostName: status.hostName, uri: 'nowadays://pair/one-time-secret', expiresAt: now + 20_000 };
 const pending = { roleIds: ['b'], includeHistory: true, allowMessages: true, requestId: 'request-id', expiresAt: now + 50_000, code: '017632' };
 const device = { ...grant, deviceId: 'private-device-id', pairedAt: new Date(now).toISOString() };
+const rooms = [
+  { roomId: 'book', title: '小满', memberCount: 3 },
+  { roomId: 'town', title: '小镇', memberCount: 5 },
+];
+const readOnly = { roomId: 'book', canSend: false, canNominate: false, canContinue: false };
+const book = { ...readOnly, title: '小满' };
+const town = { ...readOnly, roomId: 'town', title: '小镇', canNominate: true, canContinue: true };
+const roomDevice = { ...device, roleIds: [], roomGrants: [{ ...book, includeHistory: true }] };
 const actions = { blocked: false, submit: () => assert.fail('展示页面不得提交写入') };
 const host = (patch: object) => renderToStaticMarkup(createElement(HostSettings, { ...actions, status: { ...status, ...patch } }));
 const access = (patch: object = {}, options: object = {}) => renderToStaticMarkup(createElement(MobileAccess, {
@@ -85,6 +93,108 @@ test('多位角色审批逐一核对全部授权，超限、重复或不再可�
     assert.match(pendingScope(invalid), /拒绝/);
     assert.doesNotMatch(pendingScope(invalid), /批准配对/);
   }
+});
+
+test('可只授权群聊，默认空选、只读且不带历史，独立的三种操作都需明确勾选', () => {
+  const html = access({ rooms, roles: [] });
+  assert.match(html, /小满 · 3 人/);
+  assert.match(html, /每个群默认只读。群聊授权不包含成员单聊。.*产生费用/);
+  assert.doesNotMatch(html, /checked=""|mobile-role|mobile-room-send/);
+  assert.match(html, /<button[^>]*disabled[^>]*>生成配对二维码/);
+  const both = access({ rooms });
+  assert.match(both, /单聊 · 0/);
+  assert.match(both, /群聊 · 0/);
+  const picked = renderToStaticMarkup(createElement(MobileRoomPicker, {
+    rooms, selection: [readOnly, town], blocked: false, onSelect: () => {},
+  }));
+  assert.match(picked, /已选 2 \/ 20 个/);
+  for (const key of ['send', 'nominate', 'continue']) {
+    const input = (id: string) => picked.match(new RegExp('<input(?=[^>]*name="mobile-room-' + key
+      + '")(?=[^>]*value="' + id + '")[^>]*>'))?.[0];
+    assert.ok(input('book') && !input('book')?.includes('checked'));
+    assert.equal(input('town')?.includes('checked'), key !== 'send');
+  }
+});
+
+test('单聊和群聊各限二十项，同名群保留短编号，满额后只能取消已选项', () => {
+  const list = Array.from({ length: 21 }, (_, i) => ({ ...rooms[0], roomId: 'g' + i }));
+  const selection = list.map(({ roomId, title }) => ({ ...readOnly, roomId, title }));
+  const roles = Array.from({ length: 20 }, (_, i) => ({ roleId: 'r' + i, name: '单聊' + i }));
+  const html = renderToStaticMarkup(createElement(MobileRoomPicker, {
+    rooms: list, selection: selection.slice(0, 20), blocked: false, onSelect: () => {},
+  }));
+  assert.match(html, /小满 · #g0/);
+  assert.match(html, /小满 · #g1/);
+  assert.match(html, /<input(?=[^>]*name="mobile-room")(?=[^>]*value="g20")(?=[^>]*disabled)[^>]*>/);
+  assert.match(html, /<input(?=[^>]*name="mobile-room")(?=[^>]*value="g0")(?=[^>]*checked)(?![^>]*disabled)[^>]*>/);
+  const approval = (count: number) => access({ rooms: list, roles, pending: {
+    ...pending, roleIds: roles.map(item => item.roleId), rooms: selection.slice(0, count),
+  } });
+  assert.match(approval(20), /单聊19.*小满 · #g19.*批准配对/);
+  assert.doesNotMatch(approval(21), /批准配对/);
+});
+
+test('配对和批准逐群列出权限、历史及费用，同名角色单独授权，纯群不隐含任何单聊', () => {
+  const scope = { ...grant, rooms: [book, town] };
+  for (const html of [
+    access({ rooms }, { invitation: { ...invitation, ...scope } }),
+    access({ rooms, pending: { ...pending, ...scope } }),
+  ]) {
+    assert.match(html, /可收发短信 · 小满/);
+    assert.match(html, /小满 · 只读.*仅授权后的新群消息/);
+    assert.match(html, /小镇 · 可点名、继续接话.*仅授权后的新群消息/);
+    assert.match(html, /群聊授权不包含成员单聊。.*产生费用/);
+  }
+  const pure = { ...pending, roleIds: [], rooms: [book], allowMessages: false };
+  const html = access({ rooms, pending: pure });
+  assert.match(html, /小满 · 只读.*包括已有的可见群消息.*批准配对/);
+  assert.doesNotMatch(html, /可收发短信|仅查看角色|没有可用的单聊授权|小雪|小镇/);
+  for (const invalid of [null, [], [null], [book, book], [{ ...book, roomId: 'lost' }], [{ ...book, title: '改名' }],
+    [{ ...book, canSend: undefined }], [{ ...book, canContinue: 1 }], [{ ...book, canNominate: 'false' }]]) {
+    const page = access({ rooms, pending: { ...pure, rooms: invalid } });
+    assert.match(page, /拒绝/);
+    assert.doesNotMatch(page, /批准配对|017632/);
+  }
+});
+
+test('暂停后仍可给已绑定手机添加群聊，仅可选未授权群，确认范围和计费随权限变化', () => {
+  const current = { ...status, enabled: false, running: false, rooms, roles: [], device: roomDevice };
+  const html = access(current);
+  assert.match(html, /添加群聊/);
+  assert.match(html, /<option value="town">小镇 · 5 人/);
+  assert.doesNotMatch(html, /<option value="book"|checked=""|移除授权/);
+  const add = (patch: object = {}) => ({ action: 'add-room', body: {
+    ...readOnly, roomId: 'town', deviceId: device.deviceId, includeHistory: false, ...patch,
+  } });
+  const simple = mobileConfirmation(current, add());
+  assert.match(simple.title, /群聊「小镇」/);
+  assert.match(simple.description, /只读.*仅同步本次授权后的新群消息.*不包含成员单聊/);
+  assert.doesNotMatch(simple.description, /产生费用/);
+  const active = mobileConfirmation(current, add({ canSend: true, canContinue: true, includeHistory: true }));
+  assert.match(active.description, /可发消息、继续接话。包括已有的可见群消息.*产生费用/);
+  for (const change of [add({ roomId: 'book' }), add({ roomId: 'unknown' }), add({ deviceId: 'other' }), add({ canSend: 1 })]) {
+    assert.equal(mobileConfirmation(current, change), null);
+  }
+  const full = Array.from({ length: 20 }, (_, i) => ({ ...book, roomId: 'g' + i, includeHistory: false }));
+  assert.equal(mobileConfirmation({ ...current, device: { ...device, roomGrants: full } }, add()), null);
+});
+
+test('单聊和群聊合计只剩一项时仅能撤销整机，待领取期间禁止增删任何授权', () => {
+  const current = { ...status, rooms, device: { ...roomDevice, roleIds: ['a'] } };
+  const removeRoom = { action: 'remove-room', body: { deviceId: device.deviceId, roomId: 'book' } };
+  const removeRole = { action: 'remove-role', body: { deviceId: device.deviceId, roleId: 'a' } };
+  assert.match(access(current), /移除小满的授权.*移除群聊「小满」的授权/);
+  assert.match(mobileConfirmation(current, removeRoom).title, /移除群聊「小满」/);
+  assert.match(mobileConfirmation(current, removeRole).title, /移除「小满」/);
+  assert.equal(mobileConfirmation({ ...current, device: roomDevice }, removeRoom), null);
+  assert.equal(mobileConfirmation({ ...current, device }, removeRole), null);
+  const waiting = { ...current, device: { ...current.device, awaitingFirstSession: true } };
+  for (const change of [removeRole, removeRoom, { action: 'add-room', body: { ...town, deviceId: device.deviceId, includeHistory: false } }]) {
+    assert.equal(mobileConfirmation(waiting, change), null);
+  }
+  assert.doesNotMatch(access(waiting), /添加单聊|添加群聊|移除授权/);
+  const two = { ...roomDevice, roomGrants: [...roomDevice.roomGrants, { ...town, includeHistory: false }] };
+  assert.match(access({ rooms, device: two }), /小满 · 只读.*包括已有的可见群消息.*小镇 · 可点名、继续接话.*仅授权后的新群消息/);
 });
 
 test('仅正式绑定多位时提供单独移除操作，剩余最后一位可撤销整机', () => {

@@ -113,9 +113,25 @@ export interface RoomAdvance {
   afterSequence: number;
 }
 
+/** 仅在房间内部保存。调度每次派发都要用此归属向当前绑定重新核对权限。 */
+export interface MobileRoomScope {
+  /** 触发时的群成员版本，拒绝名单变化后恢复旧的付费请求。 */
+  audienceVersion?: string;
+  hostId: string;
+  deviceId: string;
+  chatId: string;
+  roomId: string;
+  scopeVersion: number;
+  fromSequence: number;
+  action: "send" | "nominate" | "continue";
+}
+
 export interface RoomTurn {
   /** 早期房间只有现场发言，缺失时按 scene 读取。 */
   channel?: MessageChannel;
+  mobile?: MobileRoomScope;
+  /** 手机授权只覆盖本群文字。普通 witnesses 会被工具、摘要和角色记忆读取，因此单独记录。 */
+  mobileWitnesses?: string[];
   advance?: RoomAdvance;
   explicitHandoff?: boolean;
   replyToTurnId?: string | null;
@@ -175,6 +191,8 @@ export type RoomRecallSource = Pick<RoomTurn,
 
 export interface RoomState extends RoomScenePreparation {
   channel?: MessageChannel;
+  /** 等待角色、读完交棒、重演时保持派发来源。 */
+  mobile?: MobileRoomScope;
   pendingChannel?: MessageChannel;
   /** 缺省与旧房间一样两个渠道都参与。另存于调度状态，避免重演恢复旧席位快照时覆盖成员选择。 */
   channelOnly?: Record<string, MessageChannel>;

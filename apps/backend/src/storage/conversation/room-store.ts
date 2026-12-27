@@ -5,7 +5,8 @@ import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
 import { MAX_SCENE_GOALS } from "../../domain/scene-ledger.js";
 import { RoomInteractionStore } from "./room-interaction-store.js";
 import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomRecallSource, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import { roomV3, roomV4, roomV5, roomV6, verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5, verifyRoomV6 } from "./room-schema.js";
+import { roomV3, roomV4, roomV5, roomV6, roomV7,
+  verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5, verifyRoomV6, verifyRoomV7 } from "./room-schema.js";
 import type { MainStageScope, RoomStageDelivery, RoomStagePolicyState, StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 
 const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
@@ -13,7 +14,7 @@ const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMA
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 6;
+const version = 7;
 const damaged = () => new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据损坏，请从备份恢复后重试");
 type Row = { data: string };
 
@@ -109,6 +110,7 @@ export class RoomStore {
         if (previous >= 4) verifyRoomV4(this.db);
         if (previous >= 5) verifyRoomV5(this.db);
         if (previous >= 6) verifyRoomV6(this.db);
+        if (previous >= 7) verifyRoomV7(this.db);
       }
       if (previous < version) this.db.transaction(() => {
         if (previous === 0) this.db.exec(schema);
@@ -132,11 +134,13 @@ export class RoomStore {
           if (!creating) this.interactions.refreshActivity(this.recent(), new Date().toISOString());
         }
         if (previous < 6) this.db.exec(roomV6);
+        if (previous < 7) this.db.exec(roomV7);
         verifyRoomV2(this.db);
         verifyRoomV3(this.db);
         verifyRoomV4(this.db);
         verifyRoomV5(this.db);
         verifyRoomV6(this.db);
+        verifyRoomV7(this.db);
         this.db.pragma("user_version = " + version);
       })();
     } catch (error) {

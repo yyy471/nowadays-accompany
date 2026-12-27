@@ -28,12 +28,18 @@ import { startsLaterScene } from "./dialogue-continuity.js";
 import { preparePublicRoomScene, withoutDepartedRoomSeats } from "./room-ledger.js";
 import type { RoomTaskAnchor } from "./task-lifecycle.js";
 import type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
+import type { MobileRoomScope } from "../../domain/room-turn.js";
+import { mobileActorInput, mobileRoomPlan, validateMobileCommand,
+  type MobileRoomActorInput, type MobileRoomCommand, type MobileRoomCallbacks } from "./mobile-room-engine.js";
+import { mobileRoomVisible, sameMobileRoom, validMobileRoomScope } from "./room-mobile-scope.js";
 
 export type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
+export type { MobileRoomScope, MobileRoomCommand, MobileRoomCallbacks };
 
 import type { RoomState as State, DirectorDecision, DirectorBinding, RoomImageAnchor, RoomIndex, RoomPresentationProgress, RoomPublishedSegment } from "../../domain/room-turn.js";
 export type { DirectorDecision, DirectorBinding, RoomIndex } from "../../domain/room-turn.js";
 import { RoomDirectory, RoomStore } from "../../storage/conversation/room-store.js";
+import { markRoomMessages, roomMessageRead, roomPhoneRows } from "../../storage/conversation/mobile-room-data.js";
 import type { StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 import type { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
 import type { MessageChannel } from "../../domain/conversation-records.js";
@@ -63,6 +69,7 @@ interface RoomDeps {
   idle(id: string): void;
   enrich(input: RoomActorInput): Promise<void>;
   actor(input: RoomActorInput): Promise<RoomActorResult>;
+  mobileActor(input: MobileRoomActorInput): Promise<string>;
   recovered(turn: RoomTurn, roomId: string): RoomActorResult | null;
   taskReady(anchor: RoomTaskAnchor): "ready" | "waiting" | "closed";
   taskInvalidated(anchor: RoomTaskAnchor): void;
@@ -86,7 +93,7 @@ function nextChannel(state: State) {
 }
 
 function sceneBefore(state: State, turn: RoomTurn): RoomSceneState {
-  const present = turn.witnesses;
+  const present = turn.mobileWitnesses ?? turn.witnesses;
   const before: RoomSceneState = {
     background: null, present,
     cast: state.seats.filter(s => present.includes(s.roleId)).map(({ roleId, name }) => ({ roleId, name })),
@@ -137,6 +144,7 @@ function resetRevision(state: State, turn: RoomTurn) {
 }
 export class GroupRooms {
   private readonly stores = new Map<string, RoomStore>();
+  private mobileAuthority?: (scope: MobileRoomScope) => boolean;
   // 仅作调度提示。重启时由未完成发言与角色库内的原执行共同恢复。
   private readonly pendingTasks = new Map<string, RoomTaskAnchor>();
   private readonly events = new EventEmitter();
@@ -298,7 +306,8 @@ export class GroupRooms {
         const recent = room.recent(undefined, 2);
         const last = recent.at(-1);
         const shown = recent.reverse().find(turn => turn.kind === "user" || turn.sealed ||
-          state.presented === turn.turnId + "/" + turn.revision);
+          state.presented === anchor(turn) ||
+          (turn.channel === "phone" && turn.kind === "role" && roomMessageRead(room, turn)));
         const members = state.seats.filter(seat => seat.present && this.deps.exists(seat.roleId))
           .map(seat => ({ roleId: seat.roleId, name: seat.name, assetId: seat.homeAssetId ?? seat.assetId }));
         return { ...item, summary: {
@@ -408,6 +417,28 @@ export class GroupRooms {
       return cached;
     return this.open(this.directory.get(id));
   }
+  /** 给已鉴权的手机用例共用房间连接，不作为对外读取入口。 */
+  mobileStore(roomId: string): RoomStore {
+    if (this.closed) throw new AppError(503, "ROOM_CLOSED", "房间服务已停止");
+    return this.get(roomId);
+  }
+  mobileMemberExists(roleId: string): boolean { return this.deps.exists(roleId); }
+  setMobileAuthority(check: (scope: MobileRoomScope) => boolean) {
+    this.mobileAuthority = check;
+  }
+  private authorized(room: RoomStore, scope: MobileRoomScope) {
+    if (this.closed || room.info.roomId !== scope.roomId || !validMobileRoomScope(scope)) return false;
+    try { return this.mobileAuthority?.(scope) === true; }
+    catch { return false; }
+  }
+  private mobileCast(state: State) {
+    return state.seats.filter(seat => participates(state, seat, "phone") && this.deps.exists(seat.roleId));
+  }
+  private sameAudience(state: State, turn: RoomTurn) {
+    const cast = this.mobileCast(state);
+    return cast.length > 0 && cast.length === turn.mobileWitnesses?.length &&
+      cast.every(s => turn.mobileWitnesses!.includes(s.roleId));
+  }
   private publicSeat(s: RoomSeat) {
     return { roleId: s.roleId, name: s.name, present: s.present, assetId: s.assetId,
       ...(s.outfitId !== undefined && { outfitId: s.outfitId }),
@@ -415,9 +446,10 @@ export class GroupRooms {
   }
   history(id: string, before?: number, limit?: number) {
     const { turns, nextBefore, originals } = this.get(id).playerPage(before, limit);
-    return { nextBefore, turns: turns.map(({ preSeat, previousScene, proposedAudience, seatSnapshot, ...turn }) => {
+    return { nextBefore, turns: turns.map(({ preSeat, previousScene, proposedAudience, seatSnapshot, mobile, mobileWitnesses, ...turn }) => {
       const original = originals.get(turn.turnId);
       if (original && turn.kind === "user" && !turn.deleted) this.finish(turn, original);
+      if (mobile && mobileWitnesses) turn.witnesses = mobileWitnesses;
       return { ...turn, ...(seatSnapshot ? { seatSnapshot: this.publicSeat(seatSnapshot) } : {}) };
     }) };
   }
@@ -558,6 +590,7 @@ export class GroupRooms {
       if (last?.status === "generating")
         throw conflict("请等待当前发言结束");
       this.seal(room);
+      delete state.mobile;
       state.presented = last ? anchor(last) : null;
       state.ready = false;
       delete state.activePlayerTurnId;
@@ -572,7 +605,7 @@ export class GroupRooms {
     if (!last || last.sealed)
       return;
     last.sealed = true;
-    last.deliveryPending = (last.status === "completed" || (last.status === "interrupted" && last.segments.length > 0)) &&
+    last.deliveryPending = !last.mobile && (last.status === "completed" || (last.status === "interrupted" && last.segments.length > 0)) &&
       last.witnesses.length > 0;
     if (last.deliveryPending) room.enqueue(last);
     if (last.deliveryPending) this.deps.stageEvidence?.seal(room, last);
@@ -587,7 +620,7 @@ export class GroupRooms {
     for (const roleId of room.pendingRoles()) {
       for (const { seq, revision, turn } of room.pending(roleId)) {
         try {
-          if (this.deps.exists(roleId)) {
+          if (!turn?.mobile && this.deps.exists(roleId)) {
             if (turn) this.deps.remember(roleId, room.info, turn);
             else this.deps.invalidateMirror?.(roleId, id, seq, revision);
           }
@@ -614,10 +647,12 @@ export class GroupRooms {
     }
   }
   private makeTurn(state: State, kind: RoomTurn["kind"], trigger: RoomTurn["trigger"], seat?: RoomSeat): RoomTurn {
+    const scope = state.mobile;
     return { turnId: randomUUID(), revision: 1, seq: 0, kind, trigger, speakerRoleId: seat?.roleId ?? null,
       channel: state.channel ?? "scene", ...(state.advance && { advance: state.advance }),
-      ...(seat ? { preSeat: { ...seat }, seatSnapshot: { ...seat } } : {}), name: seat?.name ?? (kind === "user" ? "我" : "旁白"), assetId: seat?.assetId ?? null, content: "", segments: [],
-      status: "generating", witnesses: state.seats.filter(s => participates(state, s) && this.deps.available(s.roleId)).map(s => s.roleId),
+      ...(seat && !scope ? { preSeat: { ...seat }, seatSnapshot: { ...seat } } : {}), name: seat?.name ?? (kind === "user" ? "我" : "旁白"), assetId: seat?.assetId ?? null, content: "", segments: [],
+      ...(scope && { mobile: scope, mobileWitnesses: this.mobileCast(state).map(s => s.roleId) }),
+      status: "generating", witnesses: scope ? [] : state.seats.filter(s => participates(state, s) && this.deps.available(s.roleId)).map(s => s.roleId),
       sealed: false, deliveryPending: false, createdAt: this.deps.now().toISOString() };
   }
   private finish(turn: RoomTurn, text: string, breaks: number[] = []) {
@@ -629,7 +664,7 @@ export class GroupRooms {
     turn.status = "completed";
   }
   private projectInteractions(room: RoomStore, turn: RoomTurn, signals = roomInteractionSignals(turn)) {
-    room.interactions.record(turn, signals, room.recent(), this.deps.now().toISOString());
+    room.interactions.record(turn, signals, room.recent().filter(t => !t.mobile), this.deps.now().toISOString());
   }
   private commitActor(room: RoomStore, turn: RoomTurn, result: RoomActorResult) {
     if (!result.text.startsWith(turn.content)) throw new Error("ROOM_OUTPUT_PREFIX_CONFLICT");
@@ -702,6 +737,69 @@ export class GroupRooms {
         turn.seatSnapshot.outfitId = outfit;
     }
   }
+  mobileCommand<T>(scope: MobileRoomScope, command: MobileRoomCommand, callbacks: MobileRoomCallbacks<T>): T {
+    const id = scope.roomId, room = this.mobileStore(id);
+    const outcome = room.db.transaction(() => {
+      // 同一提交的重放不受后续调度版本、忙碌状态影响，也不能绕开当前授权。
+      const replay = callbacks.replay(room);
+      if (command.kind !== scope.action || !this.authorized(room, scope))
+        throw new AppError(403, "MOBILE_ROOM_DENIED", "没有此项群聊权限");
+      if (replay !== undefined) return { value: replay, duplicate: true };
+      callbacks.validate?.(room);
+      const state = room.read(), last = room.latest(), cast = this.mobileCast(state);
+      const targets = validateMobileCommand(room, state, last, scope, command, cast,
+        roleId => this.deps.available(roleId) && this.deps.canSpeak(roleId));
+      const unread = last && !last.deleted && !last.sealed && last.status === "completed" && state.presented !== anchor(last);
+      const visible = last && mobileRoomVisible(last, scope, cast.map(s => s.roleId));
+      if (state.ready || state.redo || state.pending || state.pendingChannel || state.planned ||
+          this.deciding.has(id) || this.running.has(id) || this.pendingTasks.has(id) || last?.status === "generating" ||
+          [...this.typing.get(id)?.values() ?? []].some(until => until > Date.now()) ||
+          (unread && (!visible || command.kind === "continue")))
+        throw new AppError(409, "MOBILE_ROOM_BUSY", "请等待当前发言结束或在电脑上处理");
+      state.mobile = scope;
+      state.channel = "phone";
+      state.used = 0;
+      state.ready = true;
+      state.waitReason = null;
+      delete state.activePlayerTurnId;
+      delete state.advance;
+      let sent: RoomTurn | undefined;
+      if (command.kind === "send") {
+        this.seal(room);
+        sent = this.makeTurn(state, "user", "user");
+        sent.before = sceneBefore(state, sent);
+        if (targets?.length) sent.addressedTo = targets;
+        if (command.replyTo) {
+          sent.replyToTurnId = command.replyTo.turnId;
+          sent.replyToRevision = command.replyTo.revision;
+        }
+        this.finish(sent, command.text);
+        room.insert(sent);
+        delete state.departedSinceTurn;
+        state.sceneScope = { witnesses: state.sceneScope?.witnesses ?? [], paused: true };
+        state.activePlayerTurnId = sent.turnId;
+        state.presented = anchor(sent);
+      } else if (command.kind === "nominate") {
+        // 已明确核对原文版本的点名同时接过末棒。仅有点名权限时也能接续，不产生自由发言。
+        if (unread && last.kind === "role") {
+          state.presented = anchor(last);
+          markRoomMessages(room, [{ messageId: last.turnId, revision: last.revision, sender: "role" }]);
+        }
+        state.pending = command.roleId;
+        state.pendingChannel = "phone";
+      } else {
+        state.advance = { kind: command.expected ? "continue" : "opening", afterSequence: last?.seq ?? 0 };
+      }
+      this.changed(room, state);
+      return { value: callbacks.record(room, sent), duplicate: false };
+    })();
+    if (!outcome.duplicate) {
+      this.deliver(room);
+      this.publish(id);
+      this.wake(id);
+    }
+    return outcome.value;
+  }
   private command(id: string, key: string, operation: string, fn: (room: RoomStore, state: State) => void | false,
       afterCommit?: () => void) {
     const room = this.get(id);
@@ -753,15 +851,16 @@ export class GroupRooms {
         room.update(last);
       }
       this.seal(room);
+      delete state.mobile;
       if (channel) state.channel = channel;
       delete state.advance;
       delete state.pendingChannel;
       const turn = this.makeTurn(state, "user", "user");
       const text = turn.channel === "phone" ? original : visible;
       if (!text) turn.witnesses = [];
-      turn.replyToTurnId = last?.turnId ?? null;
+      turn.replyToTurnId = last?.mobile ? null : last?.turnId ?? null;
       // 重演后玩家接的可能是第 2 版甚至更晚。回看省略物件的短答时仍要能核对实际原件。
-      if (last?.status === "completed" && !last.deleted) turn.replyToRevision = last.revision;
+      if (last?.status === "completed" && !last.deleted && !last.mobile) turn.replyToRevision = last.revision;
       turn.before = sceneBefore(state, turn);
       if (turn.channel === "phone") state.sceneScope = { witnesses: state.sceneScope?.witnesses ?? [], paused: true };
       const cast = turn.before.cast ?? [];
@@ -815,7 +914,8 @@ export class GroupRooms {
           !this.deps.available(roleId) || !this.deps.canSpeak(roleId))
         throw conflict("角色当前不可点名");
       // 交还后点名或跨渠道预点名是新的邀请，不能把上一次点击“继续”或旧点名当成本棒指令。
-      if (state.waitReason === "PLAYER" || channel && channel !== (state.channel ?? "scene")) {
+      if (state.mobile || state.waitReason === "PLAYER" || channel && channel !== (state.channel ?? "scene")) {
+        delete state.mobile;
         delete state.advance;
         delete state.activePlayerTurnId;
       }
@@ -837,6 +937,36 @@ export class GroupRooms {
     return this.progress(id, "legacy", { turnId, revision, throughOrdinal: previous.segments.length - 1,
       finalSegmentId: segmentId }, room.read().version);
   }
+  /** 手机读游标与发言推进分开。只有可见末段的显式确认可以把本棒交给受限调度。 */
+  mobilePresented(scope: MobileRoomScope, turnId: string, revision: number, segmentId: string, expectedVersion: number): boolean {
+    const id = scope.roomId, room = this.mobileStore(id);
+    const handoff = room.db.transaction(() => {
+      if (scope.action !== "continue" || !this.authorized(room, scope))
+        throw new AppError(403, "MOBILE_ROOM_DENIED", "没有继续群聊的权限");
+      const turn = roomPhoneRows(room, scope, { turnId })[0]?.turn, state = room.read();
+      if (!turn || turn.kind !== "role" || turn.revision !== revision ||
+          !mobileRoomVisible(turn, scope, this.mobileCast(state).map(s => s.roleId)) ||
+          !segmentId || turn.segments.at(-1)?.segmentId !== segmentId)
+        throw new AppError(409, "MOBILE_ROOM_CHANGED", "发言已更新，请刷新后确认末段");
+      if (turn.sealed || state.presented === anchor(turn)) return false;
+      if (state.version !== expectedVersion || room.latest()?.turnId !== turnId || state.redo ||
+          state.ready || state.pending || state.channel !== "phone")
+        throw new AppError(409, "MOBILE_ROOM_CHANGED", "本轮发言已变化，请刷新");
+      room.progress("mobile:" + scope.chatId, { turnId, revision, finalSegmentId: segmentId,
+        throughOrdinal: turn.segments.length - 1 }, this.deps.now().toISOString());
+      markRoomMessages(room, [{ messageId: turnId, revision, sender: "role" }]);
+      state.mobile = scope;
+      state.presented = anchor(turn);
+      state.ready = true;
+      this.changed(room, state);
+      return true;
+    })();
+    if (handoff) {
+      this.publish(id);
+      this.wake(id);
+    }
+    return handoff;
+  }
   progress(id: string, clientId: string, position: RoomPresentationProgress, expectedVersion?: number) {
     const room = this.get(id);
     const { turnId, revision, throughOrdinal, finalSegmentId } = position;
@@ -851,9 +981,16 @@ export class GroupRooms {
           room.latest()?.turnId !== turnId) return false;
       const state = room.read();
       if (state.presented === anchor(turn) || state.version !== expectedVersion || state.redo) return false;
-      // 明确点名优先于自动导演。实际领取前 startTurn 还会复核输入、版本和席位。
+      if (turn.channel === "phone" && turn.kind === "role")
+        markRoomMessages(room, [{ messageId: turnId, revision, sender: "role" }]);
       state.presented = anchor(turn);
       state.ready = true;
+      // 桌面看完手机棒也不能把发送或点名升级为自由接话。独立的桌面预点名仍优先。
+      if (turn.mobile && !state.pending) {
+        state.mobile = { ...turn.mobile, action: "continue" };
+        state.ready = this.authorized(room, state.mobile);
+        if (!state.ready) state.waitReason = "PLAYER";
+      }
       this.changed(room, state);
       return true;
     })();
@@ -876,7 +1013,8 @@ export class GroupRooms {
       if ((state.ready && !state.waitReason) || state.pending)
         throw conflict("已经有人准备接话，请先等待本轮结束");
       if (channel) state.channel = channel;
-      const latest = room.recent().at(-1);
+      delete state.mobile;
+      const latest = room.recent().filter(t => !t.mobile).at(-1);
       state.advance = { kind: latest ? "continue" : "opening", afterSequence: latest?.seq ?? 0 };
       delete state.activePlayerTurnId;
       state.used = 0;
@@ -893,11 +1031,16 @@ export class GroupRooms {
           !state.seats.some(s => s.roleId === t.speakerRoleId && participates(state, s, t.channel ?? "scene")) ||
           !this.deps.available(t.speakerRoleId)))
         throw conflict("原发言人当前无法重演");
+      if (operation === "regenerate" && t.mobile) {
+        if (!this.authorized(room, t.mobile) || !this.sameAudience(state, t))
+          throw conflict("手机群聊权限或参与人已变化，无法重演");
+        state.mobile = t.mobile;
+      } else delete state.mobile;
       state.presented = null;
       state.pending = null;
       delete state.pendingChannel;
       // V3 投递回执同时承载旧修订的补偿。提交后逐库处理，断电后按原序号和修订幂等重放。
-      room.enqueue(t);
+      if (!t.mobile) room.enqueue(t);
       room.invalidate(t, this.deps.now().toISOString());
       resetRevision(state, t);
       if (operation === "retract") {
@@ -940,6 +1083,13 @@ export class GroupRooms {
       if (state.pending === roleId && !participates(state, seat, nextChannel(state))) {
         state.pending = null;
         delete state.pendingChannel;
+      }
+      if (state.mobile && state.ready && !state.redo && phone !== nextPhone) {
+        // 等候期间名单改变，不能把原点名改派给别人，或将原消息转交给新成员。
+        state.pending = null;
+        delete state.pendingChannel;
+        state.ready = false;
+        state.waitReason = "INTERRUPTED";
       }
       return;
     });
@@ -985,6 +1135,98 @@ export class GroupRooms {
       this.scheduleFailure(id, error);
     }
   }
+  private stopMobile(room: RoomStore, state: State, last: RoomTurn | undefined, reason: string) {
+    room.db.transaction(() => {
+      if (last?.mobile && last.status === "generating") {
+        this.stopUnfinishedTurn(room, state, last, true);
+        room.update(last);
+      }
+      state.ready = false;
+      state.pending = state.redo = null;
+      delete state.pendingChannel;
+      delete state.planned;
+      state.waitReason = reason;
+      this.changed(room, state);
+    })();
+  }
+  /** 沿用房间的角色占位、退避和发言表。手机授权没有导演、私聊上下文、工具任务或图片入口。 */
+  private startMobileTurn(room: RoomStore, state: State, last: RoomTurn | undefined, redo: RoomTurn | null) {
+    const scope = state.mobile, id = room.info.roomId;
+    const end = (reason: string) => {
+      this.stopMobile(room, state, last, reason);
+      this.publish(id);
+    };
+    if (!scope || !this.authorized(room, scope) || nextChannel(state) !== "phone" ||
+        (redo && (!redo.mobile || !sameMobileRoom(scope, redo.mobile) || !this.sameAudience(state, redo))))
+      return end("INTERRUPTED");
+    const cast = this.mobileCast(state);
+    const plan = mobileRoomPlan(room, state, scope, cast, redo,
+      roleId => this.deps.available(roleId) && this.deps.canSpeak(roleId));
+    if (!plan) return end(state.pending || redo ? "ROLE_UNAVAILABLE" : "PLAYER");
+    const { seat, manual, recent, replyTo } = plan, { roleId } = seat;
+    if (this.isRunning(roleId) || this.deps.busy(roleId)) {
+      if (state.waitReason !== "ROLE_BUSY") {
+        state.waitReason = "ROLE_BUSY";
+        this.changed(room, state);
+        this.publish(id);
+      }
+      this.later(id, 500);
+      return;
+    }
+    const turn = redo ?? this.makeTurn(state, "role", manual ? "nomination" : "director", seat);
+    room.db.transaction(() => {
+      if (room.read().version !== state.version || !this.authorized(room, scope))
+        throw conflict("手机群聊授权已变化");
+      if (!redo) {
+        turn.before = sceneBefore(state, turn);
+        if (replyTo) {
+          turn.replyToTurnId = replyTo.turnId;
+          turn.replyToRevision = replyTo.revision;
+          turn.addressedTo = [replyTo.speakerRoleId ?? "player"];
+        }
+        this.seal(room);
+        room.insert(turn);
+        delete state.departedSinceTurn;
+        if (!manual) state.used++;
+      }
+      state.pending = state.redo = null;
+      delete state.pendingChannel;
+      state.waitReason = null;
+      state.ready = false;
+      this.changed(room, state);
+    })();
+    const controller = new AbortController();
+    this.running.set(id, { roleId, controller, suspended: false });
+    const current = () => {
+      if (controller.signal.aborted || !this.deps.available(roleId) || !this.authorized(room, scope)) return false;
+      const latest = room.latest();
+      return !!latest?.mobile && latest.status === "generating" && anchor(latest) === anchor(turn) &&
+        sameMobileRoom(scope, latest.mobile) && this.sameAudience(room.read(), latest);
+    };
+    const job = Promise.resolve().then(async () => {
+      let result: RoomActorResult | undefined;
+      try {
+        if (!current()) return;
+        const text = await this.deps.mobileActor(mobileActorInput(seat, cast, recent, controller.signal));
+        result = { text, directives: [] };
+      } catch {
+        // 收到异常模型帧时不提交半条文字，也不在此重派已计量调用。
+      } finally {
+        const valid = current();
+        this.settleActor(room, turn, valid ? result : undefined, !valid);
+      }
+    });
+    this.jobs.add(job);
+    void job.then(() => this.failures.delete(id), error => this.scheduleFailure(id, error)).finally(() => {
+      this.jobs.delete(job);
+      this.running.delete(id);
+      this.deps.idle(roleId);
+      this.publish(id);
+      if (!this.timers.has(id)) this.wake(id);
+    });
+    this.deliver(room);
+    this.publish(id);
+  }
   private startTurn(id: string, continuation?: RoomTaskAnchor) {
     if (this.closed || this.running.has(id) || this.deciding.has(id))
       return;
@@ -997,18 +1239,20 @@ export class GroupRooms {
     }
     const last = room.latest();
     const redo = last && state.redo === last.turnId ? last : null;
+    if (continuation && (state.mobile || last?.mobile)) return;
     if (continuation && (last?.turnId !== continuation.turnId || last.revision !== continuation.revision ||
         last.status !== "generating" || last.sealed || last.deleted || last.speakerRoleId !== continuation.roleId)) return;
     if (!continuation && !redo && last && (last.status === "generating" ||
         (!last.deleted && last.status === "completed" && state.presented !== anchor(last)))) return;
+    if (state.mobile !== undefined || redo?.mobile) return this.startMobileTurn(room, state, last, redo);
     const nominated = continuation?.roleId ?? redo?.speakerRoleId ?? state.pending;
-    const storyHistory = room.recent(undefined, ROOM_INTERACTION_WINDOW * 2);
+    const storyHistory = room.recent(undefined, ROOM_INTERACTION_WINDOW * 2).filter(t => !t.mobile);
     const recent = storyHistory.slice(-ROOM_INTERACTION_WINDOW);
     // 库中最后一条仍参与并发和修订校验。选人和接话只看最后一次真正发表的内容。
     const previous = recent.at(-1);
     const active = !nominated && state.activePlayerTurnId
       ? recent.find(t => t.turnId === state.activePlayerTurnId) ?? room.find(state.activePlayerTurnId) : undefined;
-    const player = active?.kind === "user" && active.status === "completed" && !active.deleted ? active : undefined;
+    const player = active?.kind === "user" && active.status === "completed" && !active.deleted && !active.mobile ? active : undefined;
     const eligibility = () => {
       const channel = redo || continuation ? last?.channel ?? "scene" : nextChannel(state);
       const present = state.seats.filter(seat => participates(state, seat, channel) && this.deps.exists(seat.roleId));
@@ -1321,6 +1565,13 @@ export class GroupRooms {
       if (result?.pendingTask) {
         if (result.seat) turn.seatSnapshot = result.seat;
         state.waitReason = "TOOL_BACKGROUND";
+      } else if (result && turn.mobile) {
+        this.finish(turn, result.text);
+        const peer = directPeerRequest({ ...turn, witnesses: turn.mobileWitnesses ?? [] });
+        turn.explicitHandoff = !!peer;
+        if (peer) turn.addressedTo = [peer];
+        state.sceneScope = { witnesses: state.sceneScope?.witnesses ?? [], paused: true };
+        state.waitReason = null;
       } else if (result) {
         this.commitActor(room, turn, result);
         const peer = directPeerRequest(turn);
@@ -1366,6 +1617,12 @@ export class GroupRooms {
         if (room.abandonImages(this.deps.now().toISOString())) this.mediaChanged(room);
         // V2 仅记录重演意图，等到领取时才换版。升级后首次恢复时先让旧引用失效。
         const state = room.read();
+        // 手机只有一次文字派发。即使断电时还在等角色、重演或生成，也不接管任何桌面任务。
+        if ((last?.mobile && last.status === "generating") ||
+            ((state.mobile || last?.mobile) && (state.ready || state.pending || state.redo))) {
+          this.stopMobile(room, state, last, "INTERRUPTED");
+          return;
+        }
         if (last && state.redo === last.turnId && last.status !== "generating" && !last.deleted && !last.sealed) {
           room.enqueue(last);
           room.invalidate(last, this.deps.now().toISOString());
@@ -1377,7 +1634,7 @@ export class GroupRooms {
           this.changed(room, state);
         }
       })();
-      if (last?.status === "generating" && room.read().redo !== last.turnId) {
+      if (last?.status === "generating" && !last.mobile && room.read().redo !== last.turnId) {
         const saved = this.deps.recovered(last, info.roomId);
         this.settleActor(room, last, saved ?? undefined, !saved);
       }

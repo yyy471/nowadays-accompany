@@ -2,6 +2,20 @@ import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { STAGE_EVIDENCE_POLICIES } from "../../domain/stage-evidence-scope.js";
 
+// 每个房间独立保存手机回执和已读位置。没有原始文字、设备密钥或跨房间关联。
+export const roomV7 = `
+  CREATE TABLE room_mobile_requests(
+    chat_id TEXT NOT NULL, device_id TEXT NOT NULL, host_id TEXT NOT NULL,
+    submission_id TEXT NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('send','nominate','continue')),
+    request_hash TEXT NOT NULL, turn_id TEXT,
+    CHECK((operation='send')=(turn_id IS NOT NULL)),
+    PRIMARY KEY(host_id,device_id,chat_id,submission_id), UNIQUE(turn_id)
+  ) WITHOUT ROWID;
+  CREATE TABLE room_mobile_reads(
+    turn_id TEXT PRIMARY KEY NOT NULL REFERENCES group_turns(turnId) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>0)
+  ) WITHOUT ROWID;`;
+
 // 只存含玩家心声的本人原稿。公开棒次、演员回看、导演、阶段证据和角色分库永远只读公开稿。
 export const roomV6 = `
   CREATE TABLE room_player_inputs(
@@ -108,6 +122,10 @@ function verifyDeclarations(db: Database.Database, migration: string) {
     const actual = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").pluck().get(name);
     check(typeof actual === "string" && actual.replace(/\s/g, "") === sql.replace(/\s/g, ""));
   }
+}
+
+export function verifyRoomV7(db: Database.Database) {
+  verifyDeclarations(db, roomV7);
 }
 
 export function verifyRoomV6(db: Database.Database) {

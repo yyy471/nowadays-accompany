@@ -1,6 +1,17 @@
 import type { MobileBinding } from "./mobile.js";
 
 export interface MobileAddress { address: string; name: string; mask: string }
+export interface MobileRoomPermission {
+  roomId: string;
+  canSend: boolean;
+  canNominate: boolean;
+  canContinue: boolean;
+}
+export interface MobileRoomSelection extends MobileRoomPermission {
+  title: string;
+  generation: string;
+  roster: string;
+}
 export interface MobileConfig { enabled: boolean; address: string; port: number }
 export interface MobileDevice {
   binding: MobileBinding;
