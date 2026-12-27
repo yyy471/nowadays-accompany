@@ -69,6 +69,13 @@
   line-height: var(--nd-semantic-type-page-line);
   letter-spacing: .12em;
 }
+.config-mobile-remote {
+  grid-template-columns: minmax(0, 1fr);
+}
+.config-mobile-remote-address {
+  min-width: 0;
+  user-select: text;
+}
 .config-mobile-scope,
 .config-mobile-grant {
   display: grid;
@@ -119,6 +126,7 @@
 }
 @media print {
   .config-mobile-qr,
+  .config-mobile-remote,
   .config-mobile-notes,
   .config-mobile-fields input[type="password"],
   .config-mobile-code {

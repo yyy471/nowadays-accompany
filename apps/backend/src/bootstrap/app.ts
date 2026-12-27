@@ -793,6 +793,7 @@ function assembleBackendApp(
     mobileAccess(appStore, roleAccess, new MobileStore(appStore, cipher), isRoleDeleting), new MobileServer(),
     undefined, undefined, new MobileChats(roleAccess, roleId => activity.gate.canStart(roleId) && conversation.assertMobileModel(roleId),
       (roleId, windowId) => conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(rooms)), calls,
+    new MobileServer("ipv6"),
   ) : undefined;
   if (mobile) conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
   if (calls) {

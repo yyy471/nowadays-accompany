@@ -12,7 +12,8 @@ import { SecretCipher } from "../../src/security/secret-cipher.js";
 import { MobileStore } from "../../src/storage/core/mobile-store.js";
 import { createFixture, type Fixture } from "./conversation-fixture.js";
 import type { LiveTransport } from "../../src/domain/mobile-live.js";
-import type { MobilePacket } from "../../src/domain/mobile-link.js";
+import type { MobileListener, MobilePacket } from "../../src/domain/mobile-link.js";
+import { AppError } from "../../src/domain/errors.js";
 import { MobileLiveStore } from "../../src/storage/core/mobile-live-store.js";
 import { SecretStore } from "../../src/storage/core/secret-store.js";
 import { CredentialResolver } from "../../src/application/resources/credential-resolver.js";
@@ -32,15 +33,32 @@ export async function loopbackPort() {
 }
 
 export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now, transport?: LiveTransport,
-  onPacket?: (packet: MobilePacket, dispatch: () => Promise<unknown>) => Promise<unknown>) {
+  onPacket?: (packet: MobilePacket, dispatch: () => Promise<unknown>) => Promise<unknown>,
+  dual: false | "application" | "socket" = false) {
   const server = new MobileServer();
+  const ipv6 = new MobileServer("ipv6");
   const cipher = new SecretCipher(f.root, { masterKey: randomBytes(32) });
   let store = new MobileStore(f.app.appStore, cipher);
   let access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
   const port = await loopbackPort();
   const interfaces = [{ address: "127.0.0.1", name: "回环", mask: "255.0.0.0" }];
+  const external = [{ address: "::1", name: "回环", mask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" }];
   let starts = 0;
+  let starts6 = 0;
   let ca = "";
+  let ca6 = "";
+  let direct: ((packet: MobilePacket) => Promise<unknown>) | undefined;
+  const remote: MobileListener = {
+    get listening() { return ipv6.listening; },
+    start: async (local, port, tls, handler) => {
+      if (local.address !== "::1") throw new Error("EXPECTED_IPV6_LOOPBACK");
+      starts6++;
+      ca6 = tls.cert;
+      await ipv6.start(local, port, tls, onPacket ? packet => onPacket(packet, () => handler(packet)) : handler);
+      direct = onPacket ? packet => onPacket(packet, () => handler(packet)) : handler;
+    },
+    stop: () => { direct = undefined; return ipv6.stop(); },
+  };
   const voice = () => {
     if (!transport) return;
     const credentials = new CredentialResolver(f.root, new SecretStore(f.app.appStore.db, cipher));
@@ -63,13 +81,15 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
     stop: () => server.stop(),
   }, () => interfaces, now,
   new MobileChats(f.app.roleAccess, roleId => f.app.services.activity.gate.canStart(roleId) && f.app.conversation.assertMobileModel(roleId),
-    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)), voice());
+    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)), voice(),
+  dual ? remote : undefined, () => external);
   let mobile = host();
   f.app.conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
   const config = { enabled: true, port, address: "127.0.0.1" };
   return {
     f, config, port, get store() { return store; }, get access() { return access; }, get mobile() { return mobile; },
     interfaces, starts: () => starts, interrupt: () => server.stop(),
+    external, starts6: () => starts6, interrupt6: () => ipv6.stop(),
     open: () => mobile.configure(config),
     async restart() { await mobile.close(); mobile = host(); await mobile.resume(); },
     async reopenDatabase() {
@@ -86,11 +106,24 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
       await mobile.resume();
     },
     async close() { await mobile.close(); await f.app.close(); await f.close(); },
-    http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+    http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, via6 = false) {
       const raw = body === undefined ? "" : JSON.stringify(body);
+      // 应用层用例仍实际绑定两个回环地址。请求在已启动的监听器边界注入，不要求系统允许 ::1 出站。
+      // 原生 TLS 与跨地址访问由 socket 模式和 mobile-ipv6.test.ts 单独验证。
+      if (via6 && dual === "application") {
+        if (!direct || !ipv6.listening) return Promise.reject(new Error("TEST_MOBILE_OFFLINE"));
+        const packet: MobilePacket = { method, path, body, raw: Buffer.from(raw), bearer: "", auth: {
+          deviceId: headers["x-mobile-device"] ?? "", nonce: headers["x-mobile-nonce"] ?? "",
+          signature: headers["x-mobile-signature"] ?? "",
+        } };
+        return direct(packet).then(data => ({ status: 200, data: JSON.parse(JSON.stringify(data)) })).catch(error => {
+          if (!(error instanceof AppError)) throw error;
+          return { status: error.status, data: { error: { code: error.code } } };
+        });
+      }
       return new Promise<{ status: number; data: any }>((resolve, reject) => {
         const req = request({
-          method, host: "127.0.0.1", port, path, ca, agent: false, timeout: 5000,
+          method, host: via6 ? "::1" : "127.0.0.1", port, path, ca: via6 ? ca6 : ca, agent: false, timeout: 5000,
           headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(raw)), ...headers },
         }, res => {
           let output = "";
@@ -117,9 +150,9 @@ export function testPhone(h: MobileTestHost, invitation: string) {
   const begin = { publicKey, ticket, signature: signature("nowadays-pair-v1", pin, ticket, publicKey) };
   const path = "/mobile/v1/pairing/requests";
   const poll = (id: string, token: string) => h.http("GET", path + "/" + id, undefined, { authorization: "Bearer " + token });
-  const challenge = (deviceId: string) => h.http("POST", "/mobile/v1/auth/challenges", { deviceId });
-  async function auth(id: string, method: string, route: string, data?: unknown) {
-    const response = await challenge(id);
+  const challenge = (deviceId: string, via6 = false) => h.http("POST", "/mobile/v1/auth/challenges", { deviceId }, {}, via6);
+  async function auth(id: string, method: string, route: string, data?: unknown, via6 = false) {
+    const response = await challenge(id, via6);
     if (response.status !== 200) throw new Error(response.data.error.code);
     const nonce = response.data.nonce;
     return {
@@ -145,6 +178,9 @@ export function testPhone(h: MobileTestHost, invitation: string) {
     },
     async signed(id: string, method: string, route: string, data?: unknown) {
       return h.http(method, route, data, await auth(id, method, route, data));
+    },
+    async external(id: string, method: string, route: string, data?: unknown) {
+      return h.http(method, route, data, await auth(id, method, route, data, true), true);
     },
   };
 }

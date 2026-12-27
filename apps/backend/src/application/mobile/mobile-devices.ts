@@ -6,6 +6,7 @@ import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileLin
 import { roomChanged } from "./mobile-room-grants.js";
 import { mobileAddresses, mobileCertificate, mobilePin, newHostIdentity } from "../../infra/mobile-tls.js";
 import { mobileHostName, MobileProofs, type Scope } from "./mobile-proofs.js";
+import { MobileRemote, type RemoteChange } from "./mobile-remote.js";
 import type { MobileChats } from "./mobile-chats.js";
 import type { MobileCalls } from "./mobile-calls.js";
 
@@ -31,6 +32,8 @@ function distinguish(grants: readonly MobileGrant[]) {
 export class MobileDevices {
   private cache: MobileLinkState | undefined;
   private readonly proofs: MobileProofs;
+  private readonly remote: MobileRemote | undefined;
+  private get online() { return !this.closing && (this.running || this.remote?.running === true); }
   private claim: { device: MobileDevice; expires: number } | undefined;
   private running = false;
   private closing = false;
@@ -40,16 +43,20 @@ export class MobileDevices {
   private observedAt: number | undefined;
   private startedAt = 0;
   private interrupted = false;
+  private restartPending = false;
+  private homeGeneration = 0;
   private lastContact: { deviceId: string; at: number } | undefined;
 
   constructor(private readonly access: MobileAccess, private readonly listener: MobileListener,
     private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now,
-    private readonly chats?: MobileChats, readonly calls?: MobileCalls) {
+    private readonly chats?: MobileChats, readonly calls?: MobileCalls,
+    remote?: MobileListener, remoteAddresses?: () => MobileAddress[]) {
     this.proofs = new MobileProofs(now);
+    if (remote) this.remote = new MobileRemote(remote, () => this.state, () => this.closing, now, remoteAddresses);
     calls?.bind(owner => {
       try {
         const device = this.state.device;
-        if (!device || !this.running || this.closing || !this.state.config.enabled || device.binding.hostId !== this.pin) return false;
+        if (!device || !this.online || !this.state.config.enabled || device.binding.hostId !== this.pin) return false;
         const grant = calls.owns(device.binding, owner);
         const snapshot = grant && device.snapshots.find(s => s.roleId === grant.peer.roleId && s.windowId === grant.windowId);
         if (!snapshot) return false;
@@ -60,7 +67,7 @@ export class MobileDevices {
     this.chats?.rooms?.bind(scope => {
       try {
         const device = this.state.device;
-        return !!(device && this.running && !this.closing && this.state.config.enabled &&
+        return !!(device && this.online && this.state.config.enabled &&
           device.binding.hostId === this.pin && this.chats?.rooms?.authorized(device.binding, scope));
       } catch { return false; }
     });
@@ -94,6 +101,7 @@ export class MobileDevices {
     const pending = this.proofs.pending;
     return {
       ...config, running: this.running, addresses: this.homes().map(({ address, name }) => ({ address, name })),
+      ...(this.remote && this.state.device && { remote: this.remote.status() }),
       ...(this.proofs.ticketId && { ticketId: this.proofs.ticketId }),
       ...(this.proofs.rotationTicketId && { rotationTicketId: this.proofs.rotationTicketId }),
       ...(this.calls && { live: this.calls.settings.status() }),
@@ -163,19 +171,26 @@ export class MobileDevices {
   }
 
   // 在唤醒后的首个请求上也核验，不能把定时器的等待窗口当作临时授权的延长期。
-  private available() {
-    if (!this.running || this.closing) return false;
+  private available(external = false) {
+    if (this.closing) return false;
     const now = this.now();
-    const broken = !this.approvedHome() || this.listener.listening === false;
-    if (broken || this.clockJumped(now)) {
+    if (this.clockJumped(now)) {
+      this.restartPending = true;
       this.observedAt = now;
       this.claim = undefined;
       this.proofs.clear();
+      this.remote?.proofs.clear();
       this.calls?.changed();
     }
+    if (external) return !!this.state.device && this.remote?.available() === true;
+    if (!this.running) return false;
+    const broken = !this.approvedHome() || this.listener.listening === false;
     if (broken) {
       this.running = false;
       this.interrupted = true;
+      this.claim = undefined;
+      this.proofs.clear();
+      if (!this.remote?.available()) this.calls?.changed();
       this.failure = "家庭网络已变化，正在等待原连接恢复。";
     }
     return !broken;
@@ -188,13 +203,15 @@ export class MobileDevices {
         this.calls?.recover();
         if (!this.state.config.enabled) return;
         const now = this.now();
-        const jumped = this.clockJumped(now);
+        const jumped = this.restartPending || this.clockJumped(now);
         this.observedAt = now;
         // 睡眠、时钟回退或监听失效时废弃旧连接与临时口令，长期设备身份不变。
         const home = this.approvedHome();
-        if (this.interrupted || (this.running && (!home || this.listener.listening === false || jumped ||
-            now - this.startedAt > 300 * 86_400_000))) await this.stop();
+        if (jumped) await this.stop();
+        else if (this.interrupted || (this.running && (!home || this.listener.listening === false ||
+            now - this.startedAt > 300 * 86_400_000))) await this.stop(false);
         if (!this.closing && !this.running) await this.start();
+        if (!this.closing) await this.resumeRemote();
       });
     } catch { this.failure = "未能恢复手机连接，请在设置中重试"; }
     finally { this.watch(); }
@@ -212,10 +229,43 @@ export class MobileDevices {
       this.failure = "";
       if (this.closing) throw offline();
       const identity = this.state.identity ?? (config.enabled ? newHostIdentity() : undefined);
-      this.save({ ...this.state, config, ...(identity && { identity }), ...(home && { home: { ...home } }) });
+      const next = { ...this.state, config, ...(identity && { identity }), ...(home && { home: { ...home } }) };
+      // 总开关关闭或家庭配置改变后，不能把外网授权自动迁移到新端口或网卡。
+      if (next.device?.remote && (!home || config.port !== this.state.config.port ||
+          home.address !== this.state.home?.address || home.name !== this.state.home.name || home.mask !== this.state.home.mask)) {
+        const { remote: _removed, ...device } = next.device;
+        next.device = device;
+      }
+      this.save(next);
       this.observedAt = this.now();
       this.watch();
-      if (config.enabled) await this.start();
+      if (config.enabled) {
+        await this.start();
+        await this.resumeRemote();
+      }
+    });
+    return this.status();
+  }
+
+  private async resumeRemote() {
+    await this.remote?.resume(packet => this.receive(packet, true));
+    if (!this.online) this.calls?.changed();
+  }
+
+  async configureRemote(change: RemoteChange) {
+    await this.queued(async () => {
+      if (!this.remote || this.closing) throw offline();
+      const device = this.boundDevice(change.deviceId);
+      const { remote: _previous, ...current } = device;
+      if (change.enabled) {
+        if (!this.available()) throw offline();
+        this.save({ ...this.state, device: { ...current, remote: this.remote.select(change) } });
+        await this.resumeRemote();
+      } else {
+        this.save({ ...this.state, device: current });
+        await this.remote.retire();
+        if (!this.online) this.calls?.changed();
+      }
     });
     return this.status();
   }
@@ -239,17 +289,20 @@ export class MobileDevices {
       this.failure = "";
     } catch {
       this.failure = "无法启动，请检查所选地址和端口是否可用";
-      await this.stop();
+      await this.stop(false);
     }
   }
 
-  private async stop() {
+  private async stop(all = true) {
+    if (all) this.restartPending = false;
+    this.homeGeneration++;
     this.running = false;
     this.interrupted = false;
     this.claim = undefined;
     this.proofs.clear();
-    this.calls?.changed();
-    await Promise.all([this.listener.stop(), this.closing ? this.calls?.close() : undefined]);
+    if (all || !this.remote?.running) this.calls?.changed();
+    await Promise.all([this.listener.stop(), all ? this.remote?.retire() : undefined,
+      this.closing ? this.calls?.close() : undefined]);
   }
 
   close() {
@@ -320,6 +373,7 @@ export class MobileDevices {
     const rotatedAt = new Date(this.now()).toISOString();
     this.save({ ...this.state, device: { ...device, publicKey, rotatedAt } });
     this.proofs.clear();
+    this.remote?.proofs.clear();
     return { ok: true, ticketId, rotatedAt };
   }
 
@@ -358,7 +412,7 @@ export class MobileDevices {
     return this.status();
   }
 
-  revoke(id: string) {
+  revoke(id: string, fromRemote = false) {
     if (this.current?.binding.deviceId !== id) {
       throw new AppError(409, "MOBILE_DEVICE_CHANGED", "已配对的设备发生变化，请刷新");
     }
@@ -366,6 +420,7 @@ export class MobileDevices {
     this.save(rest);
     this.claim = undefined;
     this.proofs.clear();
+    void this.remote?.retire(fromRemote);
     return this.status();
   }
 
@@ -442,7 +497,7 @@ export class MobileDevices {
   }
 
   private binding(device: MobileDevice, paused: Set<string>) {
-    if (!this.running || device !== this.current || device.binding.hostId !== this.pin) throw offline();
+    if (!this.online || device !== this.current || device.binding.hostId !== this.pin) throw offline();
     const lost = new Set<string>();
     for (const item of device.snapshots) {
       if (!this.access.exists(item.roleId)) { lost.add(item.roleId); continue; }
@@ -492,15 +547,22 @@ export class MobileDevices {
     } catch { return false; }
   }
 
-  private async receive(data: MobilePacket): Promise<unknown> {
-    if (!this.available()) throw offline();
+  private async receive(data: MobilePacket, external = false): Promise<unknown> {
+    if (!this.available(external)) throw offline();
+    const generation = external ? this.remote?.generation : this.homeGeneration;
     const { method, path, body } = data;
+    if (external && (path.startsWith("/mobile/v1/pairing/") || path.startsWith("/mobile/v1/devices/self/rotation"))) {
+      throw new AppError(403, "MOBILE_LOCAL_ONLY", "请连接原家庭网络操作");
+    }
     if (method === "POST" && path === "/mobile/v1/pairing/requests") return this.proofs.begin(this.pin, body);
     const match = /^\/mobile\/v1\/pairing\/requests\/([a-f0-9-]{36})$/.exec(path);
     if (method === "GET" && match) return this.proofs.poll(match[1]!, data.bearer);
-    if (method === "POST" && path === "/mobile/v1/auth/challenges") return this.proofs.challenge(this.current, body);
-    const device = this.proofs.verify(this.current, data);
+    const proofs = external ? this.remote!.proofs : this.proofs;
+    const current = external ? this.state.device : this.current;
+    if (method === "POST" && path === "/mobile/v1/auth/challenges") return proofs.challenge(current, body);
+    const device = proofs.verify(current, data);
     this.lastContact = { deviceId: device.binding.deviceId, at: this.now() };
+    if (external) this.remote!.contacted();
     if (method === "POST" && path === "/mobile/v1/devices/self/rotation") {
       return this.rotateKey(device.binding.deviceId, body);
     }
@@ -510,7 +572,7 @@ export class MobileDevices {
       return this.proofs.cancelRotation(device.binding.deviceId, body);
     }
     if (method === "DELETE" && path === "/mobile/v1/devices/self") {
-      this.revoke(device.binding.deviceId);
+      this.revoke(device.binding.deviceId, external);
       return { ok: true };
     }
     const paused = new Set<string>();
@@ -522,14 +584,20 @@ export class MobileDevices {
         this.save({ ...this.state, device });
         this.claim = undefined;
       }
-      return { ...session, hostName: mobileHostName(binding.hostId) };
+      const { address, port } = this.state.config;
+      return { ...session, hostName: mobileHostName(binding.hostId),
+        ...(this.remote && { endpoints: { via: external ? "ipv6" : "lan",
+          lan: { address, port }, ipv6: this.remote.endpoint() } }) };
     }
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
     if (this.calls && /^\/mobile\/v1\/calls(?:[/?]|$)/.test(path)) return this.calls.receive(binding, data, paused);
     if (this.chats) return this.chats.receive(binding, data, paused, () => {
-      // 图片解码等异步步骤可能跨过权限变化，不能继续使用旧设备对象。
+      // 图片解码期间可以调整另一入口。仅在当前监听、签名身份与授权全部保持时提交。
+      if (!this.available(external) || generation !== (external ? this.remote?.generation : this.homeGeneration)) throw offline();
+      const latest = this.current;
+      if (!latest || latest.publicKey !== device.publicKey) throw offline();
       paused.clear();
-      const live = this.binding(device, paused);
+      const live = this.binding(latest, paused);
       if (live !== binding) throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权范围已变更");
       return live;
     });

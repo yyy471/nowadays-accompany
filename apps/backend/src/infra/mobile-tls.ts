@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, timingSafeEqual, verify } from "node:crypto";
-import { isIPv4 } from "node:net";
+import { BlockList, isIPv4, isIPv6, SocketAddress } from "node:net";
 import { networkInterfaces } from "node:os";
 import type { MobileAddress } from "../domain/mobile-link.js";
 
@@ -8,6 +8,33 @@ export function mobileAddresses(): MobileAddress[] {
   return Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
     (entries ?? []).filter(n => n.family === "IPv4" && !n.internal && isHomeIP(n.address) && n.cidr && n.netmask !== "0.0.0.0")
       .map(n => ({ address: n.address, mask: n.netmask, name })));
+}
+
+// isIPv6 也接受区域标识和 IPv4 尾段。手机地址、Host 与 socket 只比较纯数字 IPv6。
+export function canonicalIPv6(value: string): string | undefined {
+  if (typeof value !== "string" || /[^a-f\d:]/i.test(value) || !isIPv6(value)) return;
+  return new SocketAddress({ address: value, family: "ipv6" }).address;
+}
+
+// 2000::/3 内仍有协议专用、过渡、文档和已退役的地址段。
+const specialIPv6 = new BlockList();
+for (const [network, prefix] of [
+  ["2001::", 23], ["2001:db8::", 32], ["2002::", 16],
+  ["2620:4f:8000::", 48], ["3ffe::", 16], ["3fff::", 20],
+] as const) specialIPv6.addSubnet(network, prefix, "ipv6");
+
+export function publicIPv6(value: string): string | undefined {
+  const address = canonicalIPv6(value);
+  if (address && /^[23][\da-f]{3}:/.test(address) && !specialIPv6.check(address, "ipv6")) return address;
+}
+
+export function mobileIPv6Addresses(interfaces = networkInterfaces()): MobileAddress[] {
+  return Object.entries(interfaces).flatMap(([name, entries]) => (entries ?? []).flatMap(n => {
+    if (n.family !== "IPv6" || n.internal || n.scopeid !== 0 || !n.cidr) return [];
+    const address = publicIPv6(n.address);
+    const mask = canonicalIPv6(n.netmask);
+    return address && mask && mask !== "::" ? [{ name, address, mask: n.netmask }] : [];
+  }));
 }
 
 function isHomeIP(ip: string) {

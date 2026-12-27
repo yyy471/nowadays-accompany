@@ -4,6 +4,7 @@ import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
 import { Button, Checkbox, Disclosure, Field, Input, SearchInput, Select, StatusDot, Switch, copyText, useConfirm, type ConfirmOptions } from '../../ui';
 import { MobileLiveSettings, callGrant, liveConfirmation, type LiveChange, type LiveStatus } from './MobileLiveSettings';
+import { MobileRemoteSettings, remoteNotice, type RemoteChange, type RemoteStatus } from './MobileRemoteSettings';
 import { useWrite } from './write-runner';
 import './mobile-devices.css';
 
@@ -34,12 +35,14 @@ type MobileStatus = {
   roles: { roleId: string; name: string; originalName?: string }[];
   rooms?: Room[];
   live?: LiveStatus;
+  remote?: RemoteStatus;
   device?: MobileDevice;
   pending?: Preview & { requestId: string; code: string; expiresAt: number };
   error?: string;
 };
 type Change =
   | LiveChange
+  | RemoteChange
   | { action: 'config'; body: { enabled: boolean; address: string; port: number } }
   | { action: 'pair'; body: Grant & { rooms?: RoomOptions[] } }
   | { action: 'rotate'; body: { deviceId: string } }
@@ -104,6 +107,10 @@ export function HostSettings({ status, blocked, busy, submit, refresh }: Actions
       {status.enabled && !status.running && <Button size="sm" disabled={blocked || !ready} onClick={() => configure(true)}>重新启动</Button>}
     </div>
     {status.running && <p className="nd-usage-caption">收进托盘后手机仍可连接。电脑需要保持联网和唤醒，完全退出会停止连接。</p>}
+    {status.remote?.enabled && <p className="nd-usage-caption">
+      {!status.running && status.remote.running && '局域网已暂停，IPv6 仍在监听。'}
+      关闭局域网连接、更换家庭网卡或修改端口会同时关闭外出直连。
+    </p>}
     {status.error && <p role="alert">{status.error}</p>}
   </>;
 }
@@ -478,7 +485,7 @@ function AddGrant({ device, rooms, roles, live, ...actions }: Actions & {
 }
 
 export function mobileConfirmation(status: MobileStatus,
-  change: Extract<Change, { action: 'add-role' | 'voice-grant' | 'remove-role' | 'add-room' | 'remove-room' | 'revoke' }>): ConfirmOptions | null {
+  change: Extract<Change, { action: 'add-role' | 'voice-grant' | 'remove-role' | 'add-room' | 'remove-room' | 'revoke' | 'remote' }>): ConfirmOptions | null | undefined {
   const device = status.device;
   if (!device || device.deviceId !== change.body.deviceId) return null;
   if (change.action === 'revoke') return {
@@ -486,6 +493,21 @@ export function mobileConfirmation(status: MobileStatus,
     description: '手机将无法继续收发消息，再次连接需要重新配对。离线手机上已保存的内容可能仍然可见。',
   };
   if (device.awaitingFirstSession) return null;
+  if (change.action === 'remote') {
+    const { remote } = status;
+    if (!device.deviceId || !remote) return null;
+    if (!change.body.enabled) return;
+    const { address, previousAddress, port } = change.body;
+    if (!status.enabled || !status.running || port !== status.port || previousAddress !== (remote.address ?? '')
+        || !mobileEndpointReady(remote.addresses, address, String(port)) || (remote.running && previousAddress === address)) return null;
+    const replace = previousAddress && previousAddress !== address;
+    return {
+      title: replace ? '替换外出直连地址？' : '开启外出直连？',
+      confirmLabel: replace ? '确认替换' : '确认开启',
+      description: (replace ? '旧入口 [' + previousAddress + ']:' + port + ' 将停止监听。\n' : '')
+        + '电脑将监听 [' + address + ']:' + port + '。\n' + remoteNotice,
+    };
+  }
   if (change.action === 'add-room' || change.action === 'remove-room') {
     const { roomId } = change.body;
     const rooms = status.rooms ?? [];
@@ -653,8 +675,8 @@ function MobileKeyRotation({ status, device, rotation, now, blocked, busy, submi
   </Disclosure>;
 }
 
-export function MobileAccess({ status, invitation, rotation, now, blocked, busy, submit }: Actions & {
-  status: MobileStatus; invitation?: Invitation; rotation?: Rotation; now: number;
+export function MobileAccess({ status, invitation, rotation, now, blocked, busy, submit, refresh }: Actions & {
+  status: MobileStatus; invitation?: Invitation; rotation?: Rotation; now: number; refresh: () => void;
 }) {
   const { device, pending, rooms = [] } = status;
   const roles = distinguishRoles(status.roles);
@@ -676,6 +698,9 @@ export function MobileAccess({ status, invitation, rotation, now, blocked, busy,
       请保持手机上的伴侣端打开。批准后两分钟内未连接，配对会自动取消。
       {seconds !== undefined && (seconds > 0 ? '还剩 ' + seconds + ' 秒。' : '正在核对连接结果…')}
     </p>}
+    {!waiting && !!device.deviceId && status.remote && <MobileRemoteSettings key={'remote:' + device.deviceId}
+      deviceId={device.deviceId} port={status.port} remote={status.remote} lanRunning={status.enabled && status.running}
+      blocked={blocked} busy={busy === 'remote'} submit={submit} refresh={refresh}/>}
     <Scope grant={device} roles={roles} roleGrants={waiting ? undefined : device.roleGrants}
       setCalls={status.live && !waiting ? (roleId, allowCalls) => submit({
         action: 'voice-grant', body: { deviceId: device.deviceId, roleId, allowCalls },
@@ -686,7 +711,7 @@ export function MobileAccess({ status, invitation, rotation, now, blocked, busy,
       ? roomId => submit({ action: 'remove-room', body: { deviceId: device.deviceId, roomId } }) : undefined}/>
     {!waiting && <AddGrant key={JSON.stringify([device.deviceId, device.roleIds, device.roomGrants?.map(room => room.roomId)])}
       device={device} roles={roles} rooms={rooms} live={status.live} submit={submit} blocked={blocked} busy={busy}/>}
-    {!waiting && !!device.deviceId && <MobileKeyRotation key={device.deviceId} status={status} device={device}
+    {!waiting && !!device.deviceId && <MobileKeyRotation key={'rotation:' + device.deviceId} status={status} device={device}
       rotation={rotation} now={now} blocked={blocked} busy={busy} submit={submit}/>}
     <div className="config-mobile-row">
       <Button size="sm" variant="danger" disabled={blocked} busy={busy === 'revoke'}
@@ -810,7 +835,7 @@ export function MobileDevicesGroup() {
   const expiresAt = rotationExpiresAt ?? status?.pending?.expiresAt ?? invitation?.expiresAt;
   const waiting = status?.device?.awaitingFirstSession;
   const call = status?.live?.current;
-  const poll = availability === 'offline' || (availability === 'ready' && (status?.enabled || waiting || call || status?.live?.enabled));
+  const poll = availability === 'offline' || (availability === 'ready' && (status?.enabled || status?.remote?.enabled || waiting || call || status?.live?.enabled));
   const interval = poll ? (expiresAt || status?.rotationTicketId || waiting || (call && call.status !== 'unconfirmed') ? 1000 : 6000) : 0;
   useEffect(() => {
     if (!interval) return;
@@ -855,7 +880,7 @@ export function MobileDevicesGroup() {
     const confirmation = change.action === 'live' || change.action === 'live-review' || change.action === 'live-end' || change.action === 'live-forget'
       ? liveConfirmation(status.live, change)
       : change.action === 'add-role' || change.action === 'remove-role' || change.action === 'revoke'
-        || change.action === 'add-room' || change.action === 'remove-room' || change.action === 'voice-grant'
+        || change.action === 'add-room' || change.action === 'remove-room' || change.action === 'voice-grant' || change.action === 'remote'
         ? mobileConfirmation(status, change) : undefined;
     if (confirmation === null) {
       void refresh();
@@ -910,6 +935,11 @@ export function MobileDevicesGroup() {
         const next = await api<MobileStatus>(endpoint + '/' + change.action, options);
         if (request.signal.aborted) return;
         receive(next);
+        if (change.action === 'remote' && next.device?.deviceId === change.body.deviceId && next.remote) {
+          if (!next.remote.enabled) write.reportResult('已关闭外出直连', 'neutral');
+          else if (next.remote.running) write.reportResult('电脑已开始监听 IPv6，请用手机流量验证', 'neutral');
+          else write.reportResult('已保存直连设置，电脑暂未开始监听', 'neutral');
+        }
         if (change.action === 'revoke') write.reportResult('已撤销手机授权');
         if (change.action === 'rotate-cancel' && next.device?.rotatedAt === status.device?.rotatedAt
             && next.rotationTicketId !== change.body.ticketId) write.reportResult('已取消本次换钥请求', 'neutral');
@@ -953,7 +983,8 @@ export function MobileDevicesGroup() {
   return <div className="config-grp" id="config-local-mobile">
     <div className="config-grp-label">
       <b>移动设备</b>
-      {status && availability === 'ready' && <small>{status.running ? '局域网已开启' : status.enabled ? '未能启动' : '已关闭'}</small>}
+      {status && availability === 'ready' && <small>{status.running ? '局域网已开启'
+        : status.remote?.running ? '仅 IPv6 监听中' : status.enabled ? '未能启动' : '已关闭'}</small>}
     </div>
     <div className="config-grp-fields config-mobile-fields">
       {availability === 'offline' && <div className="config-mobile-row">
@@ -968,7 +999,7 @@ export function MobileDevicesGroup() {
         {changeError && <p role="alert">{changeError}</p>}
         {busy === 'cancel' || busy === 'decide'
           ? <p role="status" className="nd-usage-caption">正在更新配对状态…</p>
-          : <MobileAccess status={status} invitation={invitation} rotation={rotation} now={now} {...actions}/>}
+          : <MobileAccess status={status} invitation={invitation} rotation={rotation} now={now} refresh={refresh} {...actions}/>}
       </div>}
     </div>
   </div>;

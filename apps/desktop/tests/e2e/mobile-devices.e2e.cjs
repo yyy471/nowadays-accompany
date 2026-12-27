@@ -9,6 +9,8 @@ const { check } = require('./settings-media-sheet.e2e.cjs');
 
 // 复用临时桌面目录和回环 HTTP 服务。地址、手机和扫码结果都是内存数据，不启动局域网监听。
 const address = '192.0.2.20';
+const ipv6 = { name: '离线样例', address: '2001:db8:aa11:bb22:cc33:dd44:ee55:ff66' };
+const nextIpv6 = { ...ipv6, address: '2001:db8::b' };
 const port = 18444;
 const hostName = '书房电脑 · aAbBcC';
 const requestId = '04053c00-b823-4f3c-8193-5cffd8873072';
@@ -45,8 +47,19 @@ function route(url, req, res) {
     req.on('end', () => {
       const body = JSON.parse(raw || '{}');
       writes.push([url, body]);
-      if (url === '/v1/mobile/config') Object.assign(host, body, { running: body.enabled, hostName });
-      else if (url === '/v1/mobile/live') {
+      if (url === '/v1/mobile/config') {
+        if (host.remote && (!body.enabled || body.address !== host.address || body.port !== host.port)) {
+          host.remote = { enabled: false, running: false, addresses: [] };
+        }
+        Object.assign(host, body, { running: body.enabled, hostName });
+      } else if (url === '/v1/mobile/remote' && host.remote && host.device?.deviceId === body.deviceId) {
+        const { addresses, address: previousAddress = '' } = host.remote;
+        const selected = addresses.find(item => item.address === body.address);
+        if (body.enabled && (!host.running || !selected || body.previousAddress !== previousAddress || body.port !== host.port)) {
+          return send({ error: { message: '请核对最新的直连地址。' } }, 409);
+        }
+        host.remote = { addresses, enabled: body.enabled, running: body.enabled, ...(body.enabled && selected) };
+      } else if (url === '/v1/mobile/live') {
         const { version, enabled, limitSeconds, dailySeconds, apiKey, clearKey } = body;
         if (apiKey === rejectedKey) return send({ error: { message: '未能保存密钥 ' + apiKey } }, 409);
         if (version !== host.live.version || host.live.current || (clearKey && apiKey)) return send({}, 409);
@@ -105,8 +118,10 @@ function route(url, req, res) {
       } else if (url === '/v1/mobile/remove-room' && host.device?.deviceId === body.deviceId
           && !host.device.awaitingFirstSession && grantCount() > 1 && host.device.roomGrants.some(item => item.roomId === body.roomId)) {
         host.device.roomGrants = host.device.roomGrants.filter(item => item.roomId !== body.roomId);
-      } else if (url === '/v1/mobile/revoke' && host.device?.deviceId === body.deviceId) delete host.device;
-      else return send({ error: { message: '未预期的移动设备操作' } }, 409);
+      } else if (url === '/v1/mobile/revoke' && host.device?.deviceId === body.deviceId) {
+        delete host.device;
+        delete host.remote;
+      } else return send({ error: { message: '未预期的移动设备操作' } }, 409);
       send(host);
     });
   } else send({}, 405);
@@ -312,13 +327,76 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   expectWrite('decide', { requestId, approved: true });
   await verifyScope(true);
   assert.match(await screen(), /两分钟内未连接，配对会自动取消/);
-  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对|移除授权|更新手机签名密钥/);
+  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对|移除授权|更新手机签名密钥|外出直连/);
   delete host.device.awaitingFirstSession;
   delete host.device.claimExpiresAt;
+  host.remote = { enabled: false, running: false, addresses: [] };
   await wait(`${panel}.innerText.includes('已绑定一部 Android 手机')`, '手机首次连接成功');
   await verifyScope(true);
   await layout('nightwave-bound');
   assert.match(await screen(), /支持图片/);
+
+  // 公网入口仅切换回环服务中的内存状态，截图、剪贴板都只使用文档示例地址。
+  const remotePanel = `[...${panel}.querySelectorAll('.ui-disclosure-trigger')].find(item => item.textContent.includes('外出直连 · IPv6'))`;
+  const ipv6Select = element(group + ' [name=mobile-remote-address]');
+  const startRemote = button('开启直连', group);
+  const stopRemote = button('关闭直连', group);
+  const replaceRemote = button('替换地址', group);
+  assert.ok(await ev(`${remotePanel}.getAttribute('aria-expanded') === 'false' && !${stopRemote}`));
+  await expandDisclosure('外出直连 · IPv6', group);
+  assert.match(await screen(), /暂无可用的公网 IPv6 地址/);
+  assert.ok(!await ev(`!!${startRemote}`));
+  host.remote.addresses = [ipv6];
+  await press(button('刷新 IPv6 地址', group), '刷新当前家庭网卡提供的候选');
+  await wait(`${ipv6Select}?.value === '' && ${startRemote}?.disabled`, '只有一个 IPv6 也不自动选择');
+  await ev(setValue(ipv6Select, ipv6.address));
+  await press(startRemote, '查看将要开启的公网入口');
+  await wait(`document.activeElement === ${button('取消', dialog)}`, '公网入口确认默认聚焦取消');
+  const prompt = await ev(`${element(dialog)}.innerText`);
+  assert.ok(prompt.includes('[' + ipv6.address + ']:' + port));
+  assert.match(prompt, /公网可见.*配对手机的签名.*不经过中继/);
+  await press(button('取消', dialog), '取消开启');
+  await wait(`!${element(dialog)} && ${ipv6Select}.value === '${ipv6.address}'`, '取消后保留原选择');
+  assert.deepEqual(writes, []);
+  await press(startRemote, '再次申请直连');
+  host.remote.addresses = [ipv6, nextIpv6];
+  await press(button('确认开启', dialog), '明确允许此地址监听');
+  await wait(`!${element(dialog)} && !!${stopRemote} && ${replaceRemote}?.disabled`, '开启后不预选替换地址');
+  expectWrite('remote', { deviceId, enabled: true, address: ipv6.address, previousAddress: '', port });
+  assert.match(await screen(), /电脑已监听.*需用手机验证/);
+  assert.ok((await screen()).includes('[' + ipv6.address + ']:' + port));
+  await layout('nightwave-remote', button('复制 IPv6 地址', group));
+  await ev(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    checks: [], async writeText(text) { this.checks.push(text === '${ipv6.address}'); },
+  } }); void 0`);
+  try {
+    await press(button('复制 IPv6 地址', group), '仅复制数字 IPv6');
+    await wait(`${panel}.innerText.includes('已复制地址，端口 ${port} 请单独填写')`, '复制时说明端口单独输入');
+    assert.deepEqual(await ev('navigator.clipboard.checks'), [true]);
+  } finally {
+    await ev('delete navigator.clipboard');
+  }
+  await ev(setValue(ipv6Select, nextIpv6.address));
+  await press(replaceRemote, '核对新旧地址');
+  await wait(`${element(dialog)}?.innerText.includes('替换外出直连地址')`, '替换也需要明确确认');
+  const replacement = await ev(`${element(dialog)}.innerText`);
+  for (const entry of [ipv6, nextIpv6]) assert.ok(replacement.includes('[' + entry.address + ']:' + port));
+  assert.deepEqual(writes, []);
+  await press(button('确认替换', dialog), '确认替换 IPv6');
+  await wait(`!${element(dialog)} && ${panel}.innerText.includes('[${nextIpv6.address}]:${port}') && ${replaceRemote}?.disabled`, '只显示新入口');
+  expectWrite('remote', { deviceId, enabled: true, address: nextIpv6.address, previousAddress: ipv6.address, port });
+  assert.doesNotMatch(await screen(), /已复制地址/);
+  assert.equal(await ev(`${panel}.querySelectorAll('.config-mobile-remote-address').length`), 1, '只有当前地址可供复制');
+  await press(remotePanel, '折叠直连设置');
+  host.running = false;
+  await wait(`${panel}.innerText.includes('局域网已暂停，IPv6 仍在监听') && !!${stopRemote}`, '局域网暂停时仍能管理 IPv6');
+  await press(stopRemote, '折叠状态直接关闭 IPv6');
+  await wait(`!${element(dialog)} && !${stopRemote} && ${remotePanel}.textContent.includes('已关闭')`, '关闭无需再次确认');
+  assert.equal(await ev(`${panel}.querySelectorAll('.config-mobile-remote').length`), 1, '多次刷新后直连设置仅有一份');
+  expectWrite('remote', { deviceId, enabled: false });
+  await press(button('重新启动', group), '恢复模拟的家庭连接');
+  await wait(`${panel}.innerText.includes('局域网已开启') && !${stopRemote}`, '恢复家庭连接不会启用 IPv6');
+  expectWrite('config', { enabled: true, address, port });
 
   // 真实点击与轮询覆盖换钥，二维码只在内存中检查，不写入截图。
   await expandDisclosure('更新手机签名密钥', group);

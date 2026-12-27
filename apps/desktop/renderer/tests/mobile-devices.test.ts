@@ -23,6 +23,9 @@ const grant = { roleIds: ['a'], includeHistory: false, allowMessages: true };
 const invitation = { ...grant, hostName: status.hostName, uri: 'nowadays://pair/one-time-secret', expiresAt: now + 20_000 };
 const pending = { roleIds: ['b'], includeHistory: true, allowMessages: true, requestId: 'request-id', expiresAt: now + 50_000, code: '017632' };
 const device = { ...grant, deviceId: 'private-device-id', pairedAt: new Date(now).toISOString() };
+const ipv6 = { name: '家庭网卡', address: '2001:db8::a' };
+const nextIpv6 = { ...ipv6, address: '2001:db8::b' };
+const remote = { enabled: false, running: false, addresses: [ipv6] };
 const rotation = { deviceId: device.deviceId, code: {
   ticketId: 'rotation-id', expiresAt: now + 120_000,
   uri: 'nowadays://rotate?v=1&pin=test&deviceId=private-device-id&ticketId=rotation-id&ticket=rotation-secret',
@@ -69,6 +72,58 @@ test('桌面移动入口默认关闭，需显式选择本机已有地址和有�
   for (const port of ['1024', '18443', '65535']) assert.ok(mobileEndpointReady(addresses, status.address, port));
   for (const port of ['', '1023', '65536', '1e4', '1048.5', '2000 ']) assert.ok(!mobileEndpointReady(addresses, status.address, port));
   for (const address of ['', '0.0.0.0', '192.168.1.21']) assert.ok(!mobileEndpointReady(addresses, address, '18443'));
+});
+
+test('外出直连只属于已领取的手机，默认收起且唯一候选也不预选', () => {
+  for (const patch of [{ device }, { remote }, { remote, device: { ...device, awaitingFirstSession: true } }]) {
+    assert.doesNotMatch(access(patch), /外出直连|2001:db8/);
+  }
+  const page = access({ remote, device });
+  assert.match(page, /aria-expanded="false"[^>]*><span>外出直连 · IPv6<small>已关闭/);
+  assert.match(page, /<option value="" selected="">请选择家庭网卡上的地址/);
+  assert.match(page, /2001:db8::a · 家庭网卡/);
+  assert.match(page, /<button[^>]*disabled[^>]*>开启直连/);
+  assert.match(page, /家庭路由器和系统防火墙.*18443.*无需关闭防火墙/);
+  assert.match(page, /同一 Wi-Fi.*同步地址.*手机流量测试/);
+  assert.match(page, /手机设置.*数字 IPv6 地址和端口/);
+  assert.doesNotMatch(page, /关闭直连|复制 IPv6 地址|private-device-id/);
+  const unavailable = access({ remote: { ...remote, addresses: [] }, device });
+  assert.match(unavailable, /暂无可用的公网 IPv6 地址.*刷新 IPv6 地址/);
+  assert.doesNotMatch(unavailable, /开启直连|mobile-remote-address/);
+});
+
+test('启用、替换与重试均核对设备、监听状态、原地址、候选和端口，关闭不依赖局域网', () => {
+  const current = { ...status, remote, device };
+  const enable = (patch: object = {}) => ({ action: 'remote', body: {
+    deviceId: device.deviceId, enabled: true, address: ipv6.address, previousAddress: '', port: status.port, ...patch,
+  } });
+  const prompt = mobileConfirmation(current, enable());
+  assert.match(prompt.description, /\[2001:db8::a\]:18443.*\n.*公网可见.*配对手机的签名.*不经过中继/);
+  for (const patch of [{ remote: undefined }, { device: undefined }, { device: { ...device, awaitingFirstSession: true } },
+    { running: false }, { enabled: false }, { port: 18444 }]) {
+    assert.equal(mobileConfirmation({ ...current, ...patch }, enable()), null);
+  }
+  for (const patch of [{ deviceId: 'other' }, { address: '' }, { address: nextIpv6.address }, { previousAddress: ipv6.address }]) {
+    assert.equal(mobileConfirmation(current, enable(patch)), null);
+  }
+  const active = { ...remote, ...ipv6, enabled: true, running: true, addresses: [ipv6, nextIpv6], lastContactAt: now };
+  const change = enable({ previousAddress: ipv6.address, address: nextIpv6.address });
+  const replace = mobileConfirmation({ ...current, remote: active }, change);
+  assert.match(replace.description, /\[2001:db8::a\]:18443.*\n.*\[2001:db8::b\]:18443/);
+  const retry = enable({ previousAddress: ipv6.address });
+  assert.equal(mobileConfirmation({ ...current, remote: active }, retry), null);
+  const stopped = { ...active, running: false, error: '监听暂停，请重新选择地址。' };
+  assert.ok(mobileConfirmation({ ...current, remote: stopped }, retry));
+  assert.match(access({ device, remote: stopped }), /电脑未监听.*监听暂停，请重新选择地址。.*mobile-remote-address/);
+  const paused = { ...current, running: false, remote: active };
+  assert.equal(mobileConfirmation(paused, change), null);
+  assert.equal(mobileConfirmation(paused, { action: 'remote', body: { deviceId: device.deviceId, enabled: false } }), undefined);
+  assert.match(host(paused), /局域网已暂停，IPv6 仍在监听.*修改端口会同时关闭外出直连/);
+  const page = access(paused);
+  assert.match(page, /电脑已监听.*手机验证.*<button(?![^>]*disabled)[^>]*>关闭直连/);
+  assert.match(page, /手机最近一次通过此入口验证/);
+  assert.ok(page.includes(new Date(now).toISOString()));
+  assert.doesNotMatch(page, /name="mobile-remote-address"|外网已通|公网可用|外网已连/);
 });
 
 test('可授权一至二十位角色，首次配对没有预选历史或角色', () => {

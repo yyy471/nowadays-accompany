@@ -48,6 +48,11 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
   post("decide", decision, data => mobile.decide(data.requestId, data.approved));
   post("revoke", device, data => mobile.revoke(data.deviceId));
   post("rotate", device, data => mobile.issueRotation(data.deviceId));
+  post("remote", z.discriminatedUnion("enabled", [
+    device.extend({ enabled: z.literal(true), address: z.string().min(2).max(45),
+      previousAddress: z.string().max(45), port: z.number().int().min(1024).max(65535) }),
+    device.extend({ enabled: z.literal(false) }),
+  ]), data => mobile.configureRemote(data));
   post("rotate-cancel", device.extend({ ticketId: z.string().uuid() }),
     data => mobile.cancelRotation(data.deviceId, data.ticketId));
   post("add-role", device.extend({ roleId: z.string().min(1).max(128), includeHistory: z.boolean(),

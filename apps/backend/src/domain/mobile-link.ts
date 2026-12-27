@@ -19,6 +19,7 @@ export interface MobileDevice {
   publicKey: string;
   pairedAt: string;
   rotatedAt?: string;
+  remote?: MobileAddress;
   includeHistory: boolean;
 }
 export interface MobileSelection {

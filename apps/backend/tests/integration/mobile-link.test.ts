@@ -34,6 +34,11 @@ test("手机管理只存在于有宿主认证的桌面服务，默认关闭且�
     assert.equal((await post("rotate", { deviceId: randomUUID() })).status, 409);
     assert.equal((await post("rotate", { deviceId: randomUUID(), ticket: "x" })).status, 400);
     assert.equal((await post("rotate-cancel", { deviceId: randomUUID() })).status, 400);
+    assert.equal((await post("remote", { enabled: true, deviceId: randomUUID(), address: "::1" })).status, 400);
+    assert.equal((await post("remote", { enabled: false, deviceId: randomUUID(), address: "::1" })).status, 400);
+    assert.equal((await post("remote", { enabled: false, deviceId: randomUUID() })).status, 409);
+    assert.equal((await fetch(url + "/remote", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false, deviceId: randomUUID() }) })).status, 401);
     assert.equal((await fetch(url + "/rotate", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ deviceId: randomUUID() }) })).status, 401);
     assert.equal((await fetch(url + "/live-notes")).status, 401);
