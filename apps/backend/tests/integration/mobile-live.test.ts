@@ -243,6 +243,23 @@ test("心跳过期、关闭事件失踪及乱序用量均不能误报完成", as
   assert.equal((await state()).data.usageFinal, false);
 });
 
+test("电脑退出时上游没有确认，结束请求只发一次，重启保留费用待核对状态", async t => {
+  const { h, start, beat, engine, check, callId } = await paired(t);
+  engine.closeEvent = false;
+  await start();
+  await beat();
+  await h.restart();
+  assert.equal(engine.created, 1);
+  assert.equal(engine.closes, 1);
+  assert.equal(engine.disposed, 1);
+  const snapshot = (await check()).data;
+  assert.equal(snapshot.blocked, true);
+  assert.equal(snapshot.last.callId, callId);
+  assert.equal(snapshot.last.status, "unconfirmed");
+  assert.equal(snapshot.last.usageFinal, false);
+  assert.equal(snapshot.last.memory, "incomplete");
+});
+
 test("模拟主机在取得会话编号后崩溃，重启只附着并关闭旧会话。无编号的占位也不能自动重拨", async t => {
   const { h, f, initial, engine, chatId, check, callId, now } = await paired(t);
   const owner = callOwner(initial, chatId, f.roleId, f.windowId);

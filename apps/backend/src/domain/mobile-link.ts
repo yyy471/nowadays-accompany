@@ -36,6 +36,7 @@ export interface MobileAccess {
 }
 export interface MobileLinkState {
   config: MobileConfig;
+  home?: MobileAddress;
   identity?: string;
   device?: MobileDevice;
 }
@@ -49,6 +50,7 @@ export interface MobilePacket {
   auth: { deviceId: string; nonce: string; signature: string };
 }
 export interface MobileListener {
+  readonly listening?: boolean;
   start(local: MobileAddress, port: number, tls: { key: string; cert: string },
     handler: (packet: MobilePacket) => Promise<unknown>): Promise<void>;
   stop(): Promise<void>;

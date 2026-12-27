@@ -53,6 +53,8 @@ export class MobileServer implements MobileListener {
   private server: Server | undefined;
   private readonly sockets = new Set<Socket>();
 
+  get listening() { return this.server?.listening === true; }
+
   async start(local: MobileAddress, port: number, tls: { key: string; cert: string },
     handler: (data: MobilePacket) => Promise<unknown>) {
     if (this.server) throw new Error("MOBILE_ALREADY_RUNNING");
@@ -94,6 +96,8 @@ export class MobileServer implements MobileListener {
         server.once("error", reject);
         server.listen({ host: local.address, port, exclusive: true }, () => {
           server.removeListener("error", reject);
+          // 已经运行的监听器出错时停止接受连接，交给主机的网络检查按原地址恢复。
+          server.on("error", () => { if (this.server === server) void this.stop().catch(() => {}); });
           resolve();
         });
       });

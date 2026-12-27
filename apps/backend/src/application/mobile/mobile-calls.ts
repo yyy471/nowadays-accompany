@@ -143,7 +143,8 @@ export class MobileCalls {
     const call = this.active;
     this.changed();
     if (!call) return;
-    const finish = setTimeout(() => call.unknown(), 5000);
+    // 桌面宿主允许后端约五秒退出，预留时间写入未结算记录并关闭数据库。
+    const finish = setTimeout(() => call.unknown(), 3000);
     try { await call.done; } finally { clearTimeout(finish); }
   }
 

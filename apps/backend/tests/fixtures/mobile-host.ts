@@ -36,6 +36,8 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
   let store = new MobileStore(f.app.appStore, cipher);
   let access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
   const port = await loopbackPort();
+  const interfaces = [{ address: "127.0.0.1", name: "回环", mask: "255.0.0.0" }];
+  let starts = 0;
   let ca = "";
   const voice = () => {
     if (!transport) return;
@@ -50,9 +52,10 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
     return calls;
   };
   const host = () => new MobileDevices(access, {
-    start: async (local, port, tls, handler) => { ca = tls.cert; await server.start(local, port, tls, handler); },
+    get listening() { return server.listening; },
+    start: async (local, port, tls, handler) => { starts++; ca = tls.cert; await server.start(local, port, tls, handler); },
     stop: () => server.stop(),
-  }, () => [{ address: "127.0.0.1", name: "回环", mask: "255.0.0.0" }], now,
+  }, () => interfaces, now,
   new MobileChats(f.app.roleAccess, roleId => f.app.services.activity.gate.canStart(roleId) && f.app.conversation.assertMobileModel(roleId),
     (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)), voice());
   let mobile = host();
@@ -60,6 +63,7 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
   const config = { enabled: true, port, address: "127.0.0.1" };
   return {
     f, config, port, get store() { return store; }, get access() { return access; }, get mobile() { return mobile; },
+    interfaces, starts: () => starts, interrupt: () => server.stop(),
     open: () => mobile.configure(config),
     async restart() { await mobile.close(); mobile = host(); await mobile.resume(); },
     async reopenDatabase() {

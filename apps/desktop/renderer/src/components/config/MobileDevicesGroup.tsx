@@ -15,14 +15,15 @@ type RoomPreview = RoomOptions & { title: string };
 type RoomGrant = RoomPreview & { includeHistory: boolean };
 type Preview = Grant & { rooms?: RoomPreview[] };
 type MobileDevice = Grant & {
-  deviceId: string; pairedAt: string; roleGrants?: RoleGrant[]; roomGrants?: RoomGrant[];
+  deviceId: string; pairedAt: string; lastContactAt?: number; roleGrants?: RoleGrant[]; roomGrants?: RoomGrant[];
   awaitingFirstSession?: boolean; claimExpiresAt?: number;
 };
-type Invitation = Preview & { uri: string; expiresAt: number; hostName?: string };
+type Invitation = Preview & { uri: string; expiresAt: number; hostName?: string; ticketId?: string };
 type MobileStatus = {
   enabled: boolean;
   running: boolean;
   hostName?: string;
+  ticketId?: string;
   address: string;
   port: number;
   addresses: { name: string; address: string }[];
@@ -96,6 +97,7 @@ export function HostSettings({ status, blocked, busy, submit, refresh }: Actions
       {status.running && <code>{status.address}:{status.port}</code>}
       {status.enabled && !status.running && <Button size="sm" disabled={blocked || !ready} onClick={() => configure(true)}>重新启动</Button>}
     </div>
+    {status.running && <p className="nd-usage-caption">收进托盘后手机仍可连接。电脑需要保持联网和唤醒，完全退出会停止连接。</p>}
     {status.error && <p role="alert">{status.error}</p>}
   </>;
 }
@@ -578,6 +580,11 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
       <StatusDot status={waiting ? 'dirty' : 'ok'} label={waiting ? '等待手机连接' : '已绑定一部 Android 手机'}/>
       {!waiting && <time dateTime={device.pairedAt}>{new Date(device.pairedAt).toLocaleString()}</time>}
     </div>
+    {!waiting && device.lastContactAt !== undefined && <p className="nd-usage-caption">
+      本次启动后，手机最近一次通过验证的时间为 <time dateTime={new Date(device.lastContactAt).toISOString()}>
+        {new Date(device.lastContactAt).toLocaleString()}
+      </time>。
+    </p>}
     {waiting && <p className="nd-usage-caption">
       请保持手机上的伴侣端打开。批准后两分钟内未连接，配对会自动取消。
       {seconds !== undefined && (seconds > 0 ? '还剩 ' + seconds + ' 秒。' : '正在核对连接结果…')}
@@ -640,6 +647,7 @@ export function MobileDevicesGroup() {
   const write = useWrite();
   const [status, setStatus] = useState<MobileStatus>();
   const [invitation, setInvitation] = useState<Invitation>();
+  const activeTicket = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState<Change['action']>();
   const [availability, setAvailability] = useState<'loading' | 'ready' | 'hidden' | 'offline'>('loading');
   const [changeError, setChangeError] = useState('');
@@ -649,6 +657,7 @@ export function MobileDevicesGroup() {
 
   // 保留地址、端口等未提交的输入。重新取得主机状态以前，不显示旧凭据或允许审批。
   const suspend = useCallback((reason: 'loading' | 'hidden' | 'offline') => {
+    activeTicket.current = undefined;
     setInvitation(undefined);
     setStatus(previous => previous?.pending ? { ...previous, pending: undefined } : previous);
     setAvailability(reason);
@@ -658,7 +667,12 @@ export function MobileDevicesGroup() {
     // 旧宿主可能只返回空对象。沿用离线提示，避免本机设置页和其他对话入口一起卸载。
     if (!Array.isArray(next?.addresses) || !Array.isArray(next?.roles)) throw new Error('无法读取手机连接状态');
     const current = Date.now();
+    if (activeTicket.current && activeTicket.current !== next.ticketId && !next.pending && !next.device) {
+      setChangeError('原配对码已失效，请重新生成二维码。');
+    }
+    if (activeTicket.current !== next.ticketId || !next.running || next.pending || next.device) activeTicket.current = undefined;
     setInvitation(previous => next.pending || next.device || !next.running || previous?.hostName !== next.hostName?.trim()
+      || previous?.ticketId !== next.ticketId
       ? undefined : previous);
     setStatus(next.pending && (!next.running || next.device || next.pending.expiresAt <= current)
       ? { ...next, pending: undefined } : next);
@@ -759,7 +773,10 @@ export function MobileDevicesGroup() {
     if (!finish) { writing.current = null; return; }
     setChangeError('');
     setBusy(change.action);
-    if (change.action === 'cancel' || change.action === 'decide' || change.action === 'config') setInvitation(undefined);
+    if (change.action === 'cancel' || change.action === 'decide' || change.action === 'config') {
+      activeTicket.current = undefined;
+      setInvitation(undefined);
+    }
     const options = {
       method: 'POST', body: change.body,
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
@@ -767,8 +784,9 @@ export function MobileDevicesGroup() {
     let reconcile = false;
     try {
       if (change.action === 'pair') {
-        const code = await api<{ uri: string; expiresAt: number }>(endpoint + '/pair', options);
+        const code = await api<{ uri: string; expiresAt: number; ticketId?: string }>(endpoint + '/pair', options);
         if (request.signal.aborted) return;
+        activeTicket.current = code.ticketId;
         setNow(Date.now());
         const rooms = change.body.rooms?.map(item => ({
           ...item, title: status.rooms?.find(room => room.roomId === item.roomId)?.title ?? '',

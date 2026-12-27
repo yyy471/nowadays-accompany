@@ -36,6 +36,11 @@ export class MobileDevices {
   private closing = false;
   private failure = "";
   private barrier = Promise.resolve();
+  private watcher: ReturnType<typeof setTimeout> | undefined;
+  private observedAt: number | undefined;
+  private startedAt = 0;
+  private interrupted = false;
+  private lastContact: { deviceId: string; at: number } | undefined;
 
   constructor(private readonly access: MobileAccess, private readonly listener: MobileListener,
     private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now,
@@ -83,16 +88,19 @@ export class MobileDevices {
   }
 
   status() {
+    if (this.running) this.available();
     const { config } = this.state;
     const device = this.current;
     const pending = this.proofs.pending;
     return {
-      ...config, running: this.running, addresses: this.addresses().map(({ address, name }) => ({ address, name })),
+      ...config, running: this.running, addresses: this.homes().map(({ address, name }) => ({ address, name })),
+      ...(this.proofs.ticketId && { ticketId: this.proofs.ticketId }),
       ...(this.calls && { live: this.calls.settings.status() }),
       ...(this.state.identity && { hostName: mobileHostName(this.pin) }),
       roles: this.access.roles(), rooms: this.chats?.rooms?.list() ?? [], ...(this.failure && { error: this.failure }),
       ...(device && { device: {
         deviceId: device.binding.deviceId, roleIds: device.snapshots.map(r => r.roleId),
+        ...(this.lastContact?.deviceId === device.binding.deviceId && { lastContactAt: this.lastContact.at }),
         roomGrants: device.binding.grants.flatMap(g => g.kind === "group" ? [{ roomId: g.roomId, title: g.title,
           canSend: g.canSend, canNominate: !!g.canNominate, canContinue: !!g.canContinue, includeHistory: !!g.includeHistory }] : []),
         roleGrants: device.binding.grants.flatMap(g => g.kind === "direct" ? [{
@@ -124,20 +132,77 @@ export class MobileDevices {
     return run;
   }
 
+  // 仅对已经启用的服务检查网络。不依赖 Electron 窗口可见，也能等开机时未就绪的网卡。
+  private watch() {
+    clearTimeout(this.watcher);
+    if (this.closing || !this.cache?.config.enabled) return;
+    this.watcher = setTimeout(() => { void this.resume(); }, 15_000);
+    this.watcher.unref();
+  }
+
+  private homes() {
+    try {
+      const list = this.addresses();
+      // 两块网卡同时报告同一地址时无法确认要开放的子网，等待用户排除歧义。
+      return list.filter(item => list.filter(other => item.address === other.address).length === 1);
+    } catch { return []; }
+  }
+
+  private approvedHome() {
+    const { config, home } = this.state;
+    const local = this.homes().find(a => a.address === config.address);
+    return local && (!home || home.address === local.address && home.name === local.name && home.mask === local.mask)
+      ? local : undefined;
+  }
+
+  private clockJumped(now: number) {
+    const elapsed = now - (this.observedAt ?? now);
+    return elapsed > 45_000 || elapsed < -5000;
+  }
+
+  // 在唤醒后的首个请求上也核验，不能把定时器的等待窗口当作临时授权的延长期。
+  private available() {
+    if (!this.running || this.closing) return false;
+    const now = this.now();
+    const broken = !this.approvedHome() || this.listener.listening === false;
+    if (broken || this.clockJumped(now)) {
+      this.observedAt = now;
+      this.claim = undefined;
+      this.proofs.clear();
+      this.calls?.changed();
+    }
+    if (broken) {
+      this.running = false;
+      this.interrupted = true;
+      this.failure = "家庭网络已变化，正在等待原连接恢复。";
+    }
+    return !broken;
+  }
+
   async resume() {
-    // 手机服务的故障不应影响桌面启动。
     try {
       await this.queued(async () => {
-        if (!this.closing) this.calls?.recover();
-        if (!this.closing && this.state.config.enabled && !this.running) await this.start();
+        if (this.closing) return;
+        this.calls?.recover();
+        if (!this.state.config.enabled) return;
+        const now = this.now();
+        const jumped = this.clockJumped(now);
+        this.observedAt = now;
+        // 睡眠、时钟回退或监听失效时废弃旧连接与临时口令，长期设备身份不变。
+        const home = this.approvedHome();
+        if (this.interrupted || (this.running && (!home || this.listener.listening === false || jumped ||
+            now - this.startedAt > 300 * 86_400_000))) await this.stop();
+        if (!this.closing && !this.running) await this.start();
       });
     } catch { this.failure = "未能恢复手机连接，请在设置中重试"; }
+    finally { this.watch(); }
   }
 
   async configure(config: MobileConfig) {
     await this.queued(async () => {
       if (this.closing) throw offline();
-      if (config.enabled && (!this.addresses().some(a => a.address === config.address) ||
+      const home = config.enabled && this.homes().find(a => a.address === config.address);
+      if (config.enabled && (!home ||
           !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535)) {
         throw new AppError(400, "MOBILE_INVALID_ADDRESS", "请重新选择本机家庭网络地址和端口");
       }
@@ -145,7 +210,9 @@ export class MobileDevices {
       this.failure = "";
       if (this.closing) throw offline();
       const identity = this.state.identity ?? (config.enabled ? newHostIdentity() : undefined);
-      this.save({ ...this.state, config, ...(identity && { identity }) });
+      this.save({ ...this.state, config, ...(identity && { identity }), ...(home && { home: { ...home } }) });
+      this.observedAt = this.now();
+      this.watch();
       if (config.enabled) await this.start();
     });
     return this.status();
@@ -153,12 +220,19 @@ export class MobileDevices {
 
   private async start() {
     const { config, identity } = this.state;
-    const local = this.addresses().find(a => a.address === config.address);
-    if (!local || !identity) { this.failure = "家庭网络地址已变化，请重新选择并启动"; return; }
+    const local = this.approvedHome();
+    if (!local || !identity) {
+      this.failure = "正在等待原家庭网络恢复。网卡、地址或子网发生变化时，请核对后重新启动。";
+      return;
+    }
     try {
+      // 兼容只保存过 IPv4 地址的旧绑定，首次恢复后记住这块网卡及其获准子网。
+      if (!this.state.home) this.save({ ...this.state, home: { ...local } });
       const tls = await mobileCertificate(identity, local.address);
       if (this.closing) return;
+      if (!this.approvedHome()) throw offline();
       await this.listener.start(local, config.port, tls, packet => this.receive(packet));
+      this.startedAt = this.now();
       this.running = !this.closing;
       this.failure = "";
     } catch {
@@ -169,6 +243,7 @@ export class MobileDevices {
 
   private async stop() {
     this.running = false;
+    this.interrupted = false;
     this.claim = undefined;
     this.proofs.clear();
     this.calls?.changed();
@@ -177,13 +252,14 @@ export class MobileDevices {
 
   close() {
     this.closing = true;
+    clearTimeout(this.watcher);
     this.running = false;
     return this.queued(() => this.stop());
   }
 
   issue(ids: string[], includeHistory: boolean, allowMessages = false, permissions: MobileRoomPermission[] = [],
     options: DirectOptions = {}) {
-    if (!this.running) throw offline();
+    if (!this.available()) throw offline();
     if (this.current) throw new AppError(409, "MOBILE_ALREADY_PAIRED", "请先撤销已配对设备");
     if (ids.length + permissions.length < 1 || ids.length > 20 || new Set(ids).size !== ids.length) throw unavailable();
     if (permissions.length > 20 || new Set(permissions.map(p => p.roomId)).size !== permissions.length ||
@@ -195,10 +271,10 @@ export class MobileDevices {
     });
     const allowImages = allowMessages && ids.length > 0 && options.allowImages === true;
     const allowCalls = allowMessages && ids.length > 0 && !!this.calls && options.allowCalls === true;
-    const { ticket, expiresAt } = this.proofs.issue({ selections, rooms, includeHistory, allowMessages, allowImages, allowCalls });
+    const { ticket, expiresAt, ticketId } = this.proofs.issue({ selections, rooms, includeHistory, allowMessages, allowImages, allowCalls });
     const { address, port } = this.state.config;
     const params = new URLSearchParams({ v: "1", address, port: String(port), pin: this.pin, ticket });
-    return { uri: "nowadays://pair?" + params.toString(), expiresAt };
+    return { uri: "nowadays://pair?" + params.toString(), expiresAt, ticketId };
   }
 
   cancel() {
@@ -236,6 +312,7 @@ export class MobileDevices {
   }
 
   decide(id: string, approved: boolean) {
+    if (!this.available()) throw offline();
     this.proofs.decide(id, approved ? (scope, key) => this.approve(scope, key) : undefined);
     return this.status();
   }
@@ -375,13 +452,14 @@ export class MobileDevices {
   }
 
   private async receive(data: MobilePacket): Promise<unknown> {
-    if (!this.running) throw offline();
+    if (!this.available()) throw offline();
     const { method, path, body } = data;
     if (method === "POST" && path === "/mobile/v1/pairing/requests") return this.proofs.begin(this.pin, body);
     const match = /^\/mobile\/v1\/pairing\/requests\/([a-f0-9-]{36})$/.exec(path);
     if (method === "GET" && match) return this.proofs.poll(match[1]!, data.bearer);
     if (method === "POST" && path === "/mobile/v1/auth/challenges") return this.proofs.challenge(this.current, body);
     const device = this.proofs.verify(this.current, data);
+    this.lastContact = { deviceId: device.binding.deviceId, at: this.now() };
     if (method === "DELETE" && path === "/mobile/v1/devices/self") {
       this.revoke(device.binding.deviceId);
       return { ok: true };

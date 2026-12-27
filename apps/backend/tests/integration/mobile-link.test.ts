@@ -185,6 +185,8 @@ test("最后一秒批准可跨截止时间签收，未签收不占用永久绑�
   const phone = testPhone(h, h.mobile.issue([h.f.roleId], false).uri);
   const { data } = await phone.pair();
   assert.equal(data.hostName, h.mobile.status().hostName);
+  // 连续在线到最后一秒，区别于主机挂起后一次跨过多轮网络检查。
+  while (now + 15_000 < data.expiresAt) { now += 15_000; await h.mobile.resume(); }
   now = data.expiresAt - 1;
   const approved = h.mobile.decide(data.requestId, true);
   assert.equal(approved.device?.awaitingFirstSession, true);

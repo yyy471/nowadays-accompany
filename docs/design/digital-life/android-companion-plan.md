@@ -143,6 +143,12 @@ flowchart LR
 
 自动化分开验证 Android 原生双端 WebRTC、模拟上游的签名 HTTPS 全流程、出站请求与侧带事件。均未调用付费服务。真机待核对麦克风与蓝牙路由、打断、弱网挂断和最终账单。呼叫与短信不依赖自建中继。
 
+### 日常使用与锁屏
+
+在 Windows 上关闭主窗口会把应用收进托盘。电脑完全退出、关机或睡眠时，手机无法实时连接。启用服务后，主机每隔约 15 秒核对一次已选择的地址、网卡和子网。断线、休眠或端口暂被占用后，只尝试恢复原先的配置。若配置不再匹配，请在电脑上重新选择。设置中显示的最近验证时间只代表本次启动后最后一次成功核验设备签名。
+
+Android 收到拨号确认和麦克风授权后，从可见页面启动[麦克风前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)，待服务就绪才创建音轨。用户可单独开启[通话通知](https://developer.android.com/develop/ui/compose/notifications/notification-permission)，通知提供返回和挂断操作，不展示角色或字幕。没有可见通知时保留前台通话，离开应用即挂断。通知操作仅对当次通话有效。挂断时先释放手机音频资源，电脑另行核对用量。[系统强制停止](https://developer.android.com/develop/background-work/services/fgs/handle-user-stopping)可能没有清理回调，电脑在约 12 秒收不到心跳后会尝试结束原会话。
+
 ## 6　开发与验收顺序
 
 **双端文字、群聊、图片、查找与语音控制已完成本地联调。** Android 模拟器通过专用回环与隔离的桌面服务进行 HTTPS 配对、签名和消息传输。测试使用固定离线模型，覆盖回执丢失、重复提交、撤回、撤权及未读。真实手机的家庭网络、蜂窝入站和模型服务仍需另验。

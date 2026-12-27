@@ -43,6 +43,17 @@ const access = (patch: object = {}, options: object = {}) => renderToStaticMarku
   ...actions, now, status: { ...status, ...patch }, ...options,
 }));
 
+test('已启用时说明托盘、睡眠和退出影响，最近验证时间仅对已签收设备展示', () => {
+  assert.match(host({}), /收进托盘后手机仍可连接.*唤醒.*完全退出/);
+  assert.doesNotMatch(host({ running: false, enabled: false }), /收进托盘/);
+  const current = { ...device, lastContactAt: now + 12_000 };
+  const html = access({ device: current });
+  assert.match(html, /手机最近一次通过验证/);
+  assert.ok(html.includes(new Date(current.lastContactAt).toISOString()));
+  assert.doesNotMatch(access({ device: { ...current, awaitingFirstSession: true } }), /最近一次通过验证/);
+  assert.doesNotMatch(access({ device }), /最近一次通过验证/);
+});
+
 test('桌面移动入口默认关闭，需显式选择本机已有地址和有效端口', () => {
   const html = host({ running: false, enabled: false, address: '', port: undefined });
   assert.match(html, /请选择局域网地址/);

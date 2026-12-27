@@ -65,7 +65,9 @@ function route(url, req, res) {
         role.canCall = body.allowCalls;
       } else if (url === '/v1/mobile/pair') {
         grant = body;
-        return send({ uri: 'nowadays://pair?v=1&ticket=offline-fixture-' + writes.length, expiresAt: Date.now() + 120_000 });
+        host.ticketId = crypto.randomUUID();
+        return send({ uri: 'nowadays://pair?v=1&ticket=offline-fixture-' + writes.length,
+          expiresAt: Date.now() + 120_000, ticketId: host.ticketId });
       } else if (url === '/v1/mobile/decide' && host.pending?.requestId === body.requestId) {
         delete host.pending;
         if (body.approved) host.device = {
@@ -242,6 +244,14 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   assert.match(await screen(), /请勿分享，\d+ 秒后失效/);
   assert.ok(await ev(`!!${button('复制一次性链接', group)}`));
   await layout('daylight-qr', qr);
+
+  // 同一身份的监听在睡眠后重建，轮询没有看到停止过程也应移除旧二维码。
+  delete host.ticketId;
+  await wait(`!${qr} && ${panel}.innerText.includes('原配对码已失效')`, '原配对码不能跨监听继续展示');
+  await press(role('b'), '重新选择单聊角色');
+  await press(generate, '重新生成单角色配对码');
+  await wait(`!!${qr}`, '新二维码就绪');
+  expectWrite('pair', { roleIds: ['b'], includeHistory: false, allowMessages: true });
 
   host.roles.unshift({ roleId: 'a', name: '甲角色' });
   await press(button('取消配对', group), '取消单角色配对');

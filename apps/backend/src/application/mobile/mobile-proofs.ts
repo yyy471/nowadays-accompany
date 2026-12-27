@@ -13,6 +13,7 @@ export interface Scope {
   allowCalls: boolean;
 }
 interface Ticket extends Scope {
+  id: string;
   expiresAt: number;
   hash: string;
 }
@@ -51,13 +52,17 @@ export class MobileProofs {
     return p && p.status === "pending" && p.expiresAt > this.now() ? p : undefined;
   }
 
+  get ticketId() {
+    return this.ticket && this.ticket.expiresAt > this.now() ? this.ticket.id : undefined;
+  }
+
   issue(scope: Scope) {
     if (this.pending) throw new AppError(409, "MOBILE_CONFIRM_PENDING", "请先处理当前配对请求");
     this.clear();
     const ticket = secret();
     const expiresAt = this.now() + 120_000;
-    this.ticket = { ...scope, expiresAt, hash: hashMobile(ticket) };
-    return { ticket, expiresAt };
+    this.ticket = { ...scope, id: randomUUID(), expiresAt, hash: hashMobile(ticket) };
+    return { ticket, expiresAt, ticketId: this.ticket.id };
   }
 
   cancel() {

@@ -69,6 +69,21 @@ async function electronSession() {
       return item.status === 'enabled' && item;
     }, 'real active extension');
     console.log('SHUTDOWN_TEST_EXTENSION', ext.pid);
+    if (mode === 'restart') {
+      // 真正关闭主窗进入托盘。后台仍须响应同一个实例的移动设备管理请求，不启用真实网络监听。
+      await until(() => ev("!!document.querySelector('.studio-shell')"), 'desktop mounted after restart');
+      const before = await request('/v1/mobile');
+      assert.equal(before.enabled, false);
+      win.close();
+      await until(() => !win.isDestroyed() && !win.isVisible(), 'window hidden in tray');
+      const hidden = await request('/v1/mobile');
+      assert.equal(hidden.running, false);
+      assert.equal((await request('/v1/extensions/shutdown-probe')).pid, ext.pid);
+      assert.doesNotMatch(readLog(profile), /backend_shutdown_request/);
+      tray.items.find(item => item.label === '打开光影书房').click();
+      await until(() => win.isVisible(), 'tray restored same window');
+      assert.equal((await request('/v1/health')).status, 'ok');
+    }
     if (mode === 'active') {
       const { roleId, windowId } = JSON.parse(process.env.ND_SHUTDOWN_TEST_ROLE);
       await request(`/v1/roles/${roleId}/windows/${windowId}/messages`, {
