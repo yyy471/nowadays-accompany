@@ -402,6 +402,12 @@ test("HTTP and CLI expose autonomy budget, wakes and activities", { timeout: 25_
     };
     assert.equal(wake.status, "pending");
     assert.equal(wake.scheduledAt, wakeAt);
+    assert.match(wake.wakeId, /^user-reminder:/);
+    const feed = await configFetch(`${roleBase}/autonomy/wakes?view=feed`);
+    assert.equal(feed.status, 200);
+    const projected = (await feed.json()) as { items: { wakeId: string; displayIntent: string; canCancel: boolean }[] };
+    assert.deepEqual(projected.items.map(w => [w.wakeId, w.displayIntent, w.canCancel]),
+      [[wake.wakeId, "稍后整理书桌", true]]);
 
     const listed = await configFetch(`${roleBase}/autonomy/wakes`);
     assert.equal(listed.status, 200);

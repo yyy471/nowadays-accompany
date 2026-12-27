@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
-import { AutonomyStore, restoreAutonomyShareLinks } from "../../src/storage/conversation/autonomy-store.js";
+import { AutonomyStore, isUserReminderWake, restoreAutonomyShareLinks } from "../../src/storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 
@@ -348,6 +348,35 @@ test("a due budget resume is cancelled instead of creating a task after the orig
   } finally {
     fixture.storage.close();
     fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("带来源的桌面提醒作为普通安排展示和执行，其他内部或异常编号不能进入动态和取消", () => {
+  const { storage, roleId, root, autonomyWindowId } = createRoleStorage();
+  try {
+    const store = new AutonomyStore(storage.business.db, roleId);
+    const now = "2026-12-02T09:00:00.000Z";
+    const scheduled = (wakeId: string, intent = "内部唤醒") =>
+      store.createWake({ kind: "scheduled", intent, scheduledAt: now, now, wakeId });
+    const id = randomUUID();
+    const reminder = scheduled("user-reminder:" + id, "记得查看书签");
+    assert.equal(isUserReminderWake(reminder.wakeId), true);
+    assert.equal(isUserReminderWake(id), false);
+    assert.equal(isUserReminderWake(undefined), false);
+    const begun = store.beginDueWake({ windowId: autonomyWindowId, now });
+    assert.equal(begun?.activity.wakeId, reminder.wakeId);
+    assert.equal(store.listFeedActivities()[0]?.origin, "schedule");
+    for (const internal of ["user-reminder:", "user-reminder:bad", "user-reminder:user-reminder:" + id,
+      "reflection:memory:" + id, "user-reminder:" + id.slice(0, -1) + "g", "user-reminder:" + id + ":extra"]) {
+      scheduled(internal);
+      assert.equal(isUserReminderWake(internal), false);
+      assert.throws(() => store.cancelWake(internal), { code: "AUTONOMY_WAKE_NOT_CANCELLABLE" });
+    }
+    assert.deepEqual(store.listFeedWakes().map(w => [w.wakeId, w.displayIntent, w.canCancel]),
+      [[reminder.wakeId, reminder.intent, false]]);
+  } finally {
+    storage.close();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

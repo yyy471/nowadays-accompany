@@ -1136,6 +1136,10 @@ test("V44 -> V45 迁移、is_opening=1 隔离反思/交换/证据与发送后 40
     ALTER TABLE tool_calls DROP COLUMN dialogue_occurrence;
     ALTER TABLE tool_calls DROP COLUMN dialogue_scope_id;
     ALTER TABLE tool_calls DROP COLUMN effect;
+    -- V78 图片触发器挂在 message_attachments 上，须在移除 mobile_message_versions 前删除。
+    DROP TRIGGER mobile_image_change;
+    DROP TRIGGER mobile_image_insert;
+    DROP TRIGGER mobile_image_delete;
     DROP TRIGGER mobile_capture_input;
     DROP TRIGGER mobile_message_change;
     DROP TRIGGER mobile_message_insert;

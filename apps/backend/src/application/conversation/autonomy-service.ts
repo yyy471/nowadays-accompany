@@ -11,6 +11,8 @@ import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
 import {
   AutonomyStore,
+  isUserReminderWake,
+  USER_REMINDER_PREFIX,
   type AutonomyActivityRecord,
   type AutonomyBudgetRecord,
   type AutonomyWakeRecord,
@@ -179,7 +181,7 @@ export class AutonomyService {
     }
     const wake = this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).createWake({
-        ...(source === "desktop-user" && { wakeId: "user-reminder:" + randomUUID() }),
+        ...(source === "desktop-user" && { wakeId: USER_REMINDER_PREFIX + randomUUID() }),
         kind: input.kind ?? "scheduled",
         scheduledAt: input.wakeAt,
         intent: input.intent,
@@ -453,7 +455,7 @@ export class AutonomyService {
         else if (!decision && channel === "phone" && !phoneSpeech(c.content))
           decision = {status:"cancelled",reason:"PROACTIVE_EMPTY_SPEECH"};
         // 只延后普通主动闲聊，显式的桌面提醒保持原投递规则。挂断后重新复核候选。
-        else if (!decision && this.talking(roleId) && !activity?.wakeId.startsWith("user-reminder:"))
+        else if (!decision && this.talking(roleId) && !isUserReminderWake(activity?.wakeId))
           decision = {status:"scheduled",reason:"MOBILE_CALL_ACTIVE"};
         if (decision) {
           if (decision.status!=="scheduled") candidates.resolve(candidateId,decision.status,decision.reason,now);

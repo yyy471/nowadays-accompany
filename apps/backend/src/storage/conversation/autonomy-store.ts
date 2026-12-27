@@ -52,9 +52,13 @@ export function restoreAutonomyShareLinks(db: Database.Database): void {
 export type AutonomyWakeKind = "scheduled" | "budget_resume";
 const FIRST_ACTIVATION_WAKE_PREFIX = "first-activation:";
 
-// 角色、用户与管理工具登记的安排使用随机 UUID。其他唤醒需明确允许后才能进入动态。
-const explicitSchedule = `w.kind = 'scheduled' AND w.wake_id GLOB '????????-????-????-????-????????????'
-  AND length(replace(w.wake_id, '-', '')) = 32 AND lower(w.wake_id) NOT GLOB '*[^0-9a-f-]*'`;
+// 新版桌面提醒在 UUID 前标明来源。保留旧版纯 UUID，不允许其他内部前缀进入动态。
+export const USER_REMINDER_PREFIX = "user-reminder:";
+const uuidGlob = "????????-????-????-????-????????????";
+const explicitSchedule = `w.kind = 'scheduled'
+  AND (w.wake_id GLOB '${uuidGlob}' OR w.wake_id GLOB '${USER_REMINDER_PREFIX}${uuidGlob}')
+  AND length(replace(substr(w.wake_id, -36), '-', '')) = 32
+  AND lower(substr(w.wake_id, -36)) NOT GLOB '*[^0-9a-f-]*'`;
 
 // 动态投影和取消写入共用同一条件，领取与取消竞争时只允许一次状态变更。
 const cancellableSchedule = `(${explicitSchedule}) AND w.status = 'pending' AND w.task_id IS NULL
@@ -1515,6 +1519,10 @@ function truncateText(value: string | null, limit: number): string | null {
 const UUID_WAKE_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export function isUserReminderWake(wakeId: string | undefined): boolean {
+  return !!wakeId?.startsWith(USER_REMINDER_PREFIX) && UUID_WAKE_PATTERN.test(wakeId.slice(USER_REMINDER_PREFIX.length));
+}
+
 function activityOriginOf(
   wakeId: string,
   wakeKind: AutonomyWakeKind | null,
@@ -1526,6 +1534,6 @@ function activityOriginOf(
   if (wakeId.startsWith("reflection:idle:")) return "reflection_idle";
   if (wakeId.startsWith("coplay/")) return "coplay";
   if (wakeId.startsWith("dialogue-")) return "dialogue_observation";
-  if (UUID_WAKE_PATTERN.test(wakeId)) return "schedule";
+  if (UUID_WAKE_PATTERN.test(wakeId) || isUserReminderWake(wakeId)) return "schedule";
   return "autonomy";
 }
