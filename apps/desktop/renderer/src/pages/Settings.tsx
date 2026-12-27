@@ -72,6 +72,7 @@ import { UserProfileSettings } from '../components/config/UserProfileSettings';
 import { useSettingsDrafts } from '../components/config/use-settings-drafts';
 import { canRestoreConfigFocus } from '../components/config/restore-focus';
 import { NetworkProxyGroup } from '../components/config/NetworkProxyGroup';
+import { MobileDevicesGroup } from '../components/config/MobileDevicesGroup';
 import { MemoryEmbeddingGroup } from '../components/config/MemoryEmbeddingGroup';
 import { BrowserSettings } from '../components/config/BrowserSettings';
 import { isOrdinaryResource } from '../components/config/engineering-settings';
@@ -1189,6 +1190,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
               </div>
             </div>
             <NetworkProxyGroup active={localVisible} initialDraft={proxyDraft} discardToken={draftState.localDiscardToken} onDraftChange={setProxyDraft} onSaving={setProxySaving}/>
+            <MobileDevicesGroup/>
             <MemoryEmbeddingGroup active={localVisible} initialDraft={embeddingDraft} discardToken={draftState.localDiscardToken} onDraftChange={setEmbeddingDraft}
               onSaving={setEmbeddingSaving} focusOnReturn={focusEmbedding || (localAnchor === 'memory-embedding' && !!embeddingDraft?.enabled)}
               onAddService={draft => changeSection('model', () => {

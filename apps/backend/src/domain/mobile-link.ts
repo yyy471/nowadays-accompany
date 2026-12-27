@@ -1,0 +1,42 @@
+import type { MobileBinding } from "./mobile.js";
+
+export interface MobileAddress { address: string; name: string; mask: string }
+export interface MobileConfig { enabled: boolean; address: string; port: number }
+export interface MobileDevice {
+  binding: MobileBinding;
+  snapshots: MobileSelection[];
+  publicKey: string;
+  pairedAt: string;
+  includeHistory: boolean;
+}
+export interface MobileSelection {
+  roleId: string;
+  name: string;
+  generation: string;
+  windowId: string;
+}
+export interface MobileAccess {
+  load(): MobileLinkState;
+  save(state: MobileLinkState): void;
+  roles(): { roleId: string; name: string }[];
+  select(roleId: string): MobileSelection & { nextSequence: number };
+}
+export interface MobileLinkState {
+  config: MobileConfig;
+  identity?: string;
+  device?: MobileDevice;
+}
+
+export interface MobilePacket {
+  method: string;
+  path: string;
+  raw: Buffer;
+  body: unknown;
+  bearer: string;
+  auth: { deviceId: string; nonce: string; signature: string };
+}
+export interface MobileListener {
+  start(local: MobileAddress, port: number, tls: { key: string; cert: string },
+    handler: (packet: MobilePacket) => Promise<unknown>): Promise<void>;
+  stop(): Promise<void>;
+}

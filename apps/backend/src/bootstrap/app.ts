@@ -76,6 +76,10 @@ import { StoryService } from "../application/story/story-service.js";
 import { AppStore } from "../storage/core/app-store.js";
 import { SecretStore } from "../storage/core/secret-store.js";
 import { SecretCipher } from "../security/secret-cipher.js";
+import { mobileAccess } from "../application/mobile/mobile-access.js";
+import { MobileDevices } from "../application/mobile/mobile-devices.js";
+import { MobileServer } from "../http/mobile-server.js";
+import { MobileStore } from "../storage/core/mobile-store.js";
 import { FixedSceneImagePlanner } from "../scene/fixed-planner.js";
 import { ConfiguredSceneImageGenerator } from "../scene/comfyui-generator.js";
 import { ModelSceneImagePlanner } from "../application/media/scene-plan-runner.js";
@@ -216,20 +220,11 @@ function assembleBackendApp(
       ? {}
       : { probeSystemProxy: options.readSystemProxy }),
   });
-  const credentials = new CredentialResolver(
-    config.appRoot,
-    new SecretStore(
-      appStore.db,
-      new SecretCipher(config.appRoot, {
-        ...(config.masterKey === undefined
-          ? {}
-          : { masterKey: config.masterKey }),
-        ...(config.warnFallbackMasterKey === undefined
-          ? {}
-          : { warnFallback: config.warnFallbackMasterKey }),
-      }),
-    ),
-  );
+  const cipher = new SecretCipher(config.appRoot, {
+    ...(config.masterKey === undefined ? {} : { masterKey: config.masterKey }),
+    ...(config.warnFallbackMasterKey === undefined ? {} : { warnFallback: config.warnFallbackMasterKey }),
+  });
+  const credentials = new CredentialResolver(config.appRoot, new SecretStore(appStore.db, cipher));
   const roleService = new RoleService(appStore, config.dataRoot, roleAccess);
   const activity = new RoleActivityService(appStore, { now });
   // 状态流只广播变更主题与角色，前端据此增量重取。
@@ -782,7 +777,11 @@ function assembleBackendApp(
     storyImageGenerator(modelDirectory, imageServices, mediaMaintenance, bindings, credentials, outboundNetwork), now, modelDirectory);
   const stories = new StoryService(storyLibrary, storyCalls, storyNarrator, storyPainter,
     () => modelDirectory.list().models.filter(model => model.enabled), now);
+  const mobile = config.hostToken ? new MobileDevices(
+    mobileAccess(appStore, roleAccess, new MobileStore(appStore, cipher), isRoleDeleting), new MobileServer(),
+  ) : undefined;
   const services: ApiServices = {
+    ...(mobile && { mobile }),
     modelDirectory,
     stories,
     rooms,
@@ -830,8 +829,9 @@ function assembleBackendApp(
     clearInterval(imageSweep);
     unsubscribeRuntimes();
     try {
+      // 立即停止各入口接收新请求，避免等待监听器退出时，中断中的单聊被提前结算为成功。
+      const resourcesStopped = Promise.allSettled([mobile?.close(), rooms.close(), externalRuntimes.close()]);
       // 先收干后台 Embedding 回填，再让上层关闭角色存储（避免写已关闭的库）。
-      const resourcesStopped = Promise.allSettled([rooms.close(), externalRuntimes.close()]);
       const memoryStopped = await Promise.allSettled([memoryService.close()]);
       const stopped = await Promise.allSettled([
         stories.close(),

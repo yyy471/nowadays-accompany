@@ -1,0 +1,98 @@
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { request } from "node:https";
+import { createServer } from "node:net";
+import { mobileAccess } from "../../src/application/mobile/mobile-access.js";
+import { MobileDevices } from "../../src/application/mobile/mobile-devices.js";
+import { MobileServer } from "../../src/http/mobile-server.js";
+import { hashMobile } from "../../src/infra/mobile-tls.js";
+import { SecretCipher } from "../../src/security/secret-cipher.js";
+import { MobileStore } from "../../src/storage/core/mobile-store.js";
+import { createFixture, type Fixture } from "./conversation-fixture.js";
+
+export async function loopbackPort() {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("LOOPBACK_NOT_BOUND");
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  return address.port;
+}
+
+export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now) {
+  const server = new MobileServer();
+  const store = new MobileStore(f.app.appStore, new SecretCipher(f.root, { masterKey: randomBytes(32) }));
+  const access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
+  const port = await loopbackPort();
+  let ca = "";
+  const host = () => new MobileDevices(access, {
+    start: async (local, port, tls, handler) => { ca = tls.cert; await server.start(local, port, tls, handler); },
+    stop: () => server.stop(),
+  }, () => [{ address: "127.0.0.1", name: "回环", mask: "255.0.0.0" }], now);
+  let mobile = host();
+  const config = { enabled: true, port, address: "127.0.0.1" };
+  return {
+    f, config, port, store, access, get mobile() { return mobile; },
+    open: () => mobile.configure(config),
+    async restart() { await mobile.close(); mobile = host(); await mobile.resume(); },
+    async close() { await mobile.close(); await f.close(); },
+    http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+      const raw = body === undefined ? "" : JSON.stringify(body);
+      return new Promise<{ status: number; data: any }>((resolve, reject) => {
+        const req = request({
+          method, host: "127.0.0.1", port, path, ca, agent: false, timeout: 5000,
+          headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(raw)), ...headers },
+        }, res => {
+          let output = "";
+          res.setEncoding("utf8").on("data", chunk => { output += chunk; });
+          res.once("end", () => {
+            try { resolve({ status: res.statusCode!, data: JSON.parse(output) }); } catch (error) { reject(error); }
+          });
+        });
+        req.once("error", reject).once("timeout", () => req.destroy(new Error("MOBILE_TEST_TIMEOUT")));
+        req.end(raw);
+      });
+    },
+  };
+}
+
+export type MobileTestHost = Awaited<ReturnType<typeof loopbackHost>>;
+
+export function testPhone(h: MobileTestHost, invitation: string) {
+  const qr = new URL(invitation).searchParams;
+  const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const publicKey = key.publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+  const signature = (...items: string[]) => sign("sha256", Buffer.from(items.join("\n")), key.privateKey).toString("base64url");
+  const pin = qr.get("pin")!, ticket = qr.get("ticket")!;
+  const begin = { publicKey, ticket, signature: signature("nowadays-pair-v1", pin, ticket, publicKey) };
+  const path = "/mobile/v1/pairing/requests";
+  const poll = (id: string, token: string) => h.http("GET", path + "/" + id, undefined, { authorization: "Bearer " + token });
+  const challenge = (deviceId: string) => h.http("POST", "/mobile/v1/auth/challenges", { deviceId });
+  async function auth(id: string, method: string, route: string, data?: unknown) {
+    const response = await challenge(id);
+    if (response.status !== 200) throw new Error(response.data.error.code);
+    const nonce = response.data.nonce;
+    return {
+      "x-mobile-device": id, "x-mobile-nonce": nonce,
+      "x-mobile-signature": signature("nowadays-mobile-v1", pin, id, nonce, method, route, hashMobile(JSON.stringify(data) ?? "")),
+    };
+  }
+  return {
+    begin, poll, pin, challenge, auth,
+    pair: (proof = begin) => h.http("POST", path, proof),
+    async approve() {
+      const { data } = await this.pair();
+      h.mobile.decide(data.requestId, true);
+      const device = await poll(data.requestId, data.pollToken);
+      const id = device.data.deviceId as string;
+      const result = await this.signed(id, "GET", "/mobile/v1/session");
+      if (result.status !== 200) throw new Error("MOBILE_TEST_CLAIM_FAILED");
+      return id;
+    },
+    async signed(id: string, method: string, route: string, data?: unknown) {
+      return h.http(method, route, data, await auth(id, method, route, data));
+    },
+  };
+}

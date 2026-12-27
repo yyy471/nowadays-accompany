@@ -1,0 +1,215 @@
+import { randomUUID } from "node:crypto";
+import { AppError } from "../../domain/errors.js";
+import { mobileSession, type MobileBinding, type MobileGrant } from "../../domain/mobile.js";
+import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileLinkState,
+  MobileListener, MobilePacket, MobileSelection } from "../../domain/mobile-link.js";
+import { mobileAddresses, mobileCertificate, mobilePin, newHostIdentity } from "../../infra/mobile-tls.js";
+import { mobileHostName, MobileProofs, type Scope } from "./mobile-proofs.js";
+
+const offline = () => new AppError(409, "MOBILE_OFFLINE", "请先启用手机连接");
+const unavailable = () => new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "角色或主会话已变更，请重新授权");
+const roleIds = (scope: Pick<Scope, "selections">) => scope.selections.map(item => item.roleId);
+
+export class MobileDevices {
+  private cache: MobileLinkState | undefined;
+  private readonly proofs: MobileProofs;
+  private claim: { device: MobileDevice; expires: number } | undefined;
+  private running = false;
+  private closing = false;
+  private failure = "";
+  private barrier = Promise.resolve();
+
+  constructor(private readonly access: MobileAccess, private readonly listener: MobileListener,
+    private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now) {
+    this.proofs = new MobileProofs(now);
+  }
+
+  private get state() { return this.cache ??= this.access.load(); }
+  private save(next: MobileLinkState) {
+    this.access.save(next);
+    this.cache = next;
+  }
+
+  private get pin() {
+    if (!this.state.identity) throw offline();
+    return mobilePin(this.state.identity);
+  }
+
+  // 批准与领取分开。手机中途退出时不会留下无法使用、永久占位的绑定。
+  private get current() {
+    if (this.claim && this.claim.expires <= this.now()) {
+      this.claim = undefined;
+      this.proofs.clear();
+    }
+    return this.state.device ?? this.claim?.device;
+  }
+
+  status() {
+    const { config } = this.state;
+    const device = this.current;
+    const pending = this.proofs.pending;
+    return {
+      ...config, running: this.running, addresses: this.addresses().map(({ address, name }) => ({ address, name })),
+      ...(this.state.identity && { hostName: mobileHostName(this.pin) }),
+      roles: this.access.roles(), ...(this.failure && { error: this.failure }),
+      ...(device && { device: {
+        deviceId: device.binding.deviceId, roleIds: device.snapshots.map(r => r.roleId),
+        includeHistory: device.includeHistory, pairedAt: device.pairedAt,
+        ...(this.claim && { awaitingFirstSession: true, claimExpiresAt: this.claim.expires }),
+      } }),
+      ...(pending && { pending: {
+        requestId: pending.requestId, code: pending.code, expiresAt: pending.expiresAt,
+        roleIds: roleIds(pending), includeHistory: pending.includeHistory,
+      } }),
+    };
+  }
+
+  private queued(action: () => Promise<void>) {
+    const run = this.barrier.then(action);
+    this.barrier = run.catch(() => undefined);
+    return run;
+  }
+
+  async resume() {
+    // 手机服务的故障不应影响桌面启动。
+    try {
+      await this.queued(async () => {
+        if (!this.closing && this.state.config.enabled && !this.running) await this.start();
+      });
+    } catch { this.failure = "未能恢复手机连接，请在设置中重试"; }
+  }
+
+  async configure(config: MobileConfig) {
+    await this.queued(async () => {
+      if (this.closing) throw offline();
+      if (config.enabled && (!this.addresses().some(a => a.address === config.address) ||
+          !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535)) {
+        throw new AppError(400, "MOBILE_INVALID_ADDRESS", "请重新选择本机家庭网络地址和端口");
+      }
+      await this.stop();
+      this.failure = "";
+      if (this.closing) throw offline();
+      const identity = this.state.identity ?? (config.enabled ? newHostIdentity() : undefined);
+      this.save({ ...this.state, config, ...(identity && { identity }) });
+      if (config.enabled) await this.start();
+    });
+    return this.status();
+  }
+
+  private async start() {
+    const { config, identity } = this.state;
+    const local = this.addresses().find(a => a.address === config.address);
+    if (!local || !identity) { this.failure = "家庭网络地址已变化，请重新选择并启动"; return; }
+    try {
+      const tls = await mobileCertificate(identity, local.address);
+      if (this.closing) return;
+      await this.listener.start(local, config.port, tls, packet => this.receive(packet));
+      this.running = !this.closing;
+      this.failure = "";
+    } catch {
+      this.failure = "无法启动，请检查所选地址和端口是否可用";
+      await this.stop();
+    }
+  }
+
+  private async stop() {
+    this.running = false;
+    this.claim = undefined;
+    this.proofs.clear();
+    await this.listener.stop();
+  }
+
+  close() {
+    this.closing = true;
+    this.running = false;
+    return this.queued(() => this.stop());
+  }
+
+  issue(ids: string[], includeHistory: boolean) {
+    if (!this.running) throw offline();
+    if (this.current) throw new AppError(409, "MOBILE_ALREADY_PAIRED", "请先撤销已配对设备");
+    if (ids.length !== 1) throw unavailable();
+    const selections = ids.map(roleId => {
+      const { name, windowId, generation } = this.access.select(roleId);
+      return { roleId, name, windowId, generation };
+    });
+    const { ticket, expiresAt } = this.proofs.issue({ selections, includeHistory });
+    const { address, port } = this.state.config;
+    const params = new URLSearchParams({ v: "1", address, port: String(port), pin: this.pin, ticket });
+    return { uri: "nowadays://pair?" + params.toString(), expiresAt };
+  }
+
+  cancel() {
+    this.proofs.cancel();
+    return this.status();
+  }
+
+  private revalidate(snapshot: MobileSelection) {
+    const live = this.access.select(snapshot.roleId);
+    if (live.generation !== snapshot.generation || live.windowId !== snapshot.windowId) throw unavailable();
+    return live;
+  }
+
+  private approve(scope: Scope, publicKey: string) {
+    if (!this.running || this.current) throw offline();
+    const grants: MobileGrant[] = scope.selections.map(snapshot => {
+      const { roleId, name, windowId, nextSequence } = this.revalidate(snapshot);
+      if (name !== snapshot.name) throw unavailable();
+      return { kind: "direct", chatId: randomUUID(), canSend: false, windowId,
+        fromSequence: scope.includeHistory ? 1 : nextSequence, peer: { memberId: randomUUID(), roleId, name } };
+    });
+    const deviceId = randomUUID();
+    const binding: MobileBinding = { hostId: this.pin, deviceId, grants, active: true, scopeVersion: 1 };
+    this.claim = { expires: this.now() + 120_000, device: { publicKey, binding, pairedAt: new Date(this.now()).toISOString(),
+      snapshots: scope.selections, includeHistory: scope.includeHistory } };
+    return deviceId;
+  }
+
+  decide(id: string, approved: boolean) {
+    this.proofs.decide(id, approved ? (scope, key) => this.approve(scope, key) : undefined);
+    return this.status();
+  }
+
+  revoke(id: string) {
+    if (this.current?.binding.deviceId !== id) {
+      throw new AppError(409, "MOBILE_DEVICE_CHANGED", "已配对的设备发生变化，请刷新");
+    }
+    const { device: _removed, ...rest } = this.state;
+    this.save(rest);
+    this.claim = undefined;
+    this.proofs.clear();
+    return this.status();
+  }
+
+  private binding(device: MobileDevice) {
+    if (!this.running || device !== this.current || device.binding.hostId !== this.pin) throw offline();
+    for (const item of device.snapshots) this.revalidate(item);
+    return device.binding;
+  }
+
+  private async receive(data: MobilePacket): Promise<unknown> {
+    if (!this.running) throw offline();
+    const { method, path, body } = data;
+    if (method === "POST" && path === "/mobile/v1/pairing/requests") return this.proofs.begin(this.pin, body);
+    const match = /^\/mobile\/v1\/pairing\/requests\/([a-f0-9-]{36})$/.exec(path);
+    if (method === "GET" && match) return this.proofs.poll(match[1]!, data.bearer);
+    if (method === "POST" && path === "/mobile/v1/auth/challenges") return this.proofs.challenge(this.current, body);
+    const device = this.proofs.verify(this.current, data);
+    if (method === "DELETE" && path === "/mobile/v1/devices/self") {
+      this.revoke(device.binding.deviceId);
+      return { ok: true };
+    }
+    const binding = this.binding(device);
+    const client = { hostId: binding.hostId, deviceId: binding.deviceId, protocolVersion: 1 };
+    if (method === "GET" && path === "/mobile/v1/session") {
+      const session = mobileSession(binding, client);
+      if (this.claim) {
+        this.save({ ...this.state, device });
+        this.claim = undefined;
+      }
+      return { ...session, hostName: mobileHostName(binding.hostId) };
+    }
+    if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
+    throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
+  }
+}

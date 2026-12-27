@@ -24,6 +24,7 @@ import type { RoleTransferHttpService } from "../application/transfer/role-trans
 import type { EngineeringPool } from "../mcp/engineering-pool.js";
 
 export interface ApiServices {
+  mobile?: import("../application/mobile/mobile-devices.js").MobileDevices;
   rooms: import("../application/conversation/group-rooms.js").GroupRooms;
   engineeringPool: EngineeringPool;
   browser: import("../application/resources/managed-browser.js").ManagedBrowser;

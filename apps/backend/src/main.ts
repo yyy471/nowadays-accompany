@@ -87,6 +87,7 @@ async function main(): Promise<void> {
     app = started;
     if (!shutdownSource) {
       const port = await listen(started.server, config.port, config.host);
+      await started.services.mobile?.resume();
       // 先让启动期间积压的 EOF／信号回调处理完，再决定是否公布端口。
       if (config.watchStdin) await new Promise<void>(resolve => setImmediate(resolve));
       if (!shutdownSource) {

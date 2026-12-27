@@ -60,7 +60,7 @@ export const settingSections = [
   { id: 'roles', title: '角色管理', icon: 'accounts', hint: '新建、导入或管理角色的活动状态' },
   { id: 'user-profile', title: '我的资料', icon: 'user', hint: '各角色默认使用的称呼和身份' },
   { id: 'usage', title: '用量', icon: 'activity', hint: '查看模型调用和 Token 消耗' },
-  { id: 'local', title: '本机', icon: 'settings', hint: '外观、通知、网络和连接状态' },
+  { id: 'local', title: '本机', icon: 'settings', hint: '外观、通知、网络和移动设备' },
   { id: 'engineering', title: '工程', icon: 'terminal', hint: '工程模型与任务调度' },
 ] as const;
 export type SettingsSection = typeof settingSections[number]['id'];
@@ -70,6 +70,7 @@ export const LOCAL_ANCHORS: ReadonlyArray<{ id: string; label: string; shortLabe
   { id: 'notifications', label: '来信通知', shortLabel: '通知' },
   { id: 'browser', label: '浏览器与登录', shortLabel: '浏览器' },
   { id: 'network', label: '网络代理', shortLabel: '代理' },
+  { id: 'mobile', label: '移动设备', shortLabel: '手机' },
   { id: 'memory-embedding', label: '记忆搜索', shortLabel: '记忆搜索' },
   { id: 'connection', label: '版本与连接', shortLabel: '版本' },
 ];
