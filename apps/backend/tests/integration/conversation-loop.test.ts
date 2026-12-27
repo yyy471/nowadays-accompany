@@ -44,29 +44,40 @@ test("继承本机窗口的非本机消息不能使用 user_quote 回查其他�
     return reply("查过了。");
   };
   const original = "西风票根的编号是六七一九。";
-  const fixture = createFixture([reply("记下了。"), lookup, collect, lookup, collect, lookup, collect]);
+  // 同窗不同平台按来源分批。中间的外部请求也必须独立校验，不能沿用相邻本机请求的授权。
+  const platforms = ["nowadays", "qq", "nowadays"];
+  const fixture = createFixture([reply("记下了。"), ...platforms.flatMap(() => [lookup, collect])]);
   try {
     const { app, roleId } = fixture;
     submit(fixture, original);
     await app.conversation.waitForIdle(roleId);
-    for (const platforms of [["qq"], ["nowadays", "qq", "nowadays"], ["nowadays"]]) {
-      const direct = app.services.roles.createWindow(roleId, { kind: "custom", source: "nowadays" });
-      withStorage(fixture, ({ business }) => {
-        for (const sourcePlatform of platforms.slice(0, -1)) {
-          business.submitMessage(roleId, direct.windowId, {
-            content: "同一批待处理的消息。", sourcePlatform, submissionId: randomUUID(),
-          });
-        }
-      });
-      app.conversation.submitMessage(roleId, direct.windowId, {
-        content: "请回查票根编号。", sourcePlatform: platforms.at(-1)!, submissionId: randomUUID(),
-      });
-      await app.conversation.waitForIdle(roleId);
-    }
+    const { windowId } = app.services.roles.createWindow(roleId, { kind: "custom", source: "nowadays" });
+    const queued = withStorage(fixture, ({ business }) => platforms.slice(0, -1).map(sourcePlatform =>
+      business.submitMessage(roleId, windowId, {
+        content: "同一窗口内待处理的消息。", sourcePlatform, submissionId: randomUUID(),
+      }).message.messageId));
+    const { message } = app.conversation.submitMessage(roleId, windowId, {
+      content: "请回查票根编号。", sourcePlatform: platforms.at(-1)!, submissionId: randomUUID(),
+    });
+    await app.conversation.waitForIdle(roleId);
     assert.equal(found.length, 3);
-    assert.doesNotMatch(found[0]!, /六七一九/);
+    assert.match(found[0]!, /西风票根的编号是六七一九/);
     assert.doesNotMatch(found[1]!, /六七一九/);
     assert.match(found[2]!, /西风票根的编号是六七一九/);
+
+    // 旧库可能在同一执行中处理三个来源交替的输入。即使末条来自本机，也必须拒绝整批回查。
+    const executionId = withStorage(fixture, ({ business: { db } }) => {
+      const row = db.prepare("SELECT processed_by_execution_id AS id FROM messages WHERE message_id=?")
+        .get(message.messageId) as { id: string };
+      assert.ok(row.id);
+      const associate = db.prepare("UPDATE messages SET processed_by_execution_id=? WHERE message_id=?");
+      for (const id of queued) assert.equal(associate.run(row.id, id).changes, 1);
+      return row.id;
+    });
+    const mixed = await historyLookupTool(roleId, app.roleAccess).execute({ scope: "user_quote", query: "西风票根" }, {
+      roleId, windowId, executionId, taskId: null, signal: new AbortController().signal,
+    });
+    assert.deepEqual(mixed.adaptedResult, { entries: [], nextOffset: null });
   } finally {
     await fixture.close();
   }
