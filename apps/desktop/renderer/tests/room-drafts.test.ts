@@ -44,3 +44,24 @@ test('断线重试同一房间原文沿用提交标识，主动再发同样文�
   assert.equal(await drafts.send('a', post), true);
   assert.notEqual(ids[2], ids[0]);
 });
+
+test('手机和现场分别留稿，同一房间串行发送，失败重试不串渠道或提交标识', async () => {
+  const drafts = createRoomDrafts();
+  drafts.edit('room', '等你', 'phone');
+  drafts.edit('room', '等你', 'scene');
+  const deferred = Promise.withResolvers<void>();
+  const requests: { submissionId: string; text: string; channel: string }[] = [];
+  const first = drafts.send('room', body => { requests.push(body); return deferred.promise; }, 'phone');
+  assert.equal(await drafts.send('room', async body => { requests.push(body); }, 'scene'), false);
+  assert.equal(requests.length, 1);
+  deferred.reject(new Error('掉线'));
+  assert.equal(await first, false);
+  assert.equal(drafts.get('room', 'phone').error, '掉线');
+  assert.equal(drafts.get('room').error, undefined);
+  assert.equal(await drafts.send('room', async body => { requests.push(body); }, 'scene'), true);
+  assert.equal(drafts.get('room', 'phone').text, '等你');
+  assert.equal(await drafts.send('room', async body => { requests.push(body); }, 'phone'), true);
+  assert.deepEqual(requests.map(body => body.channel), ['phone', 'scene', 'phone']);
+  assert.deepEqual(requests[2], requests[0]);
+  assert.notEqual(requests[1]?.submissionId, requests[0]?.submissionId);
+});

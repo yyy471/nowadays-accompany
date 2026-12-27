@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stageEvidenceFingerprint, type MainStageScope } from "../../src/domain/stage-evidence-scope.js";
-import { evaluateRoomStage, type RoomStageProof } from "../../src/application/conversation/roleplay/stages/evidence-policy.js";
+import { evaluateRoomStage, permitsSeatEvidence, type RoomStageProof } from "../../src/application/conversation/roleplay/stages/evidence-policy.js";
 
 function proof(): RoomStageProof {
   const scope: MainStageScope = { roleId: "a", target: "main", windowId: "w", roomId: "r", currentStageId: "friends",
@@ -78,4 +78,22 @@ test("在场快照核实独处、公开与同名歧义，点名不等同于私�
   p.rules[0]!.trigger = "玩家向角色表白";
   turn.before!.cast![1]!.name = "阿澄";
   assert.equal(evaluateRoomStage(p), "stale");
+});
+
+test("手机可以约好见面，不能抵作实际出席或身体接触，来源渠道不一致拒绝推进", () => {
+  const p = proof(), rule = p.rules[0]!;
+  const { turn, ref } = p.sources[0]!;
+  const permits = (trigger: string) => permitsSeatEvidence({ ...rule, trigger }, turn, "a",
+    { start: 0, end: turn.content.length });
+  if (ref.scope.kind !== "room") assert.fail();
+  ref.scope.channel = "phone";
+  assert.equal(evaluateRoomStage(p), "stale");
+  turn.channel = "phone";
+  assert.equal(evaluateRoomStage(p), "stale");
+  turn.content = "阿澄，我们约好了周六见面。";
+  assert.equal(permits("玩家与角色约好下次见面时间"), true);
+  for (const trigger of ["玩家和角色见面", "角色亲手递交纪念品", "约好见面后两人拥抱", "玩家与角色独处",
+    "玩家当面向角色表白", "the two meet in person"]) assert.equal(permits(trigger), false, trigger);
+  turn.channel = "scene";
+  assert.equal(permits("玩家和角色见面"), true);
 });

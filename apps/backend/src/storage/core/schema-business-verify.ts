@@ -291,7 +291,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
     columns: ["diary_id", "role_id", "relative_path", "content", "content_hash"],
   },
   { table: "experience_references", primaryKey: ["evidence_id"],
-    columns: ["evidence_id", "role_id", "scope_kind", "scope_id", "channel", "source_id", "source_revision", "actor_id", "occurred_at", "story_time", "content_hash", "status", "revoked_reason", "created_at", "updated_at"] },
+    columns: ["evidence_id", "role_id", "scope_kind", "scope_id", "channel", "room_channel", "source_id", "source_revision", "actor_id", "occurred_at", "story_time", "content_hash", "status", "revoked_reason", "created_at", "updated_at"] },
   { table: "experience_participants", primaryKey: ["evidence_id", "participant_id", "relation"],
     columns: ["evidence_id", "participant_id", "relation"] },
   { table: "experience_derivations", primaryKey: ["evidence_id", "target_kind", "target_id"],

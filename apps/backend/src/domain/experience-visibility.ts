@@ -1,4 +1,5 @@
 import { PLAYER_ID, type ExperienceReference, type ExperienceScope } from "./experience-reference.js";
+import { compareFactTime } from "./memory-fact.js";
 
 export interface ExperiencePermission {
   mayKnow: boolean;
@@ -33,12 +34,15 @@ export function experiencePermission(ref: ExperienceReference, audience: Experie
   const scope = audience.scope;
   const listeners = scope.kind === "direct" ? [...audience.presentIds, PLAYER_ID] : audience.presentIds;
   const allowed = ref.scope.kind === "room" ? ref.witnessIds : participants;
+  // 单聊在剧情时钟下回看群聊时，摘录、整理后的经历和工具回查都不能越过本轮时刻。
+  const roomTime = scope.kind === "direct" && ref.scope.kind === "room" && ref.storyTime && audience.storyTime !== undefined
+    ? compareFactTime("story", ref.storyTime, audience.storyTime) : 0;
   // 角色本人的独处自主经历不涉及第三方秘密，在仅含本角色与用户的直聊中可直接回忆分享，但对未授权群聊仍保持隔离。
   const soloToDirect = ref.scope.kind === "autonomy" && scope.kind === "direct" &&
     listeners.every(id => id === actor || id === PLAYER_ID) &&
     audience.recipientIds.every(id => id === actor || id === PLAYER_ID);
   // 私人判断与对外输出分开。没有单独获准的摘要时隔离整段，不从原话生成“脱敏”摘录。
-  const mayDisclose = mayKnow && scope.kind !== "autonomy" &&
+  const mayDisclose = mayKnow && scope.kind !== "autonomy" && roomTime !== null && roomTime <= 0 &&
     (ref.scope.kind !== "exchange" || scope.kind === "exchange") &&
     (scope.kind !== "room" || (ref.scope.kind === "room" && ref.scope.roomId === scope.roomId)) &&
     (scope.kind !== "exchange" || ref.scope.kind === "exchange" && listeners.some(id => id !== actor)) &&

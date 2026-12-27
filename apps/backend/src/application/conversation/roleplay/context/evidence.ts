@@ -3,7 +3,7 @@ import type { ContextDraft, ContextProvider } from "./provider.js";
 import { asksAboutOutcome, mentionsAgreement } from "../../dialogue-continuity.js";
 import { truncate } from "./truncate.js";
 import { renderDialogueFacts } from "../fact-state.js";
-import { messageSource, sequenceSource } from "../../../../domain/prompt-budget.js";
+import { messageSource, roomSource, sequenceSource } from "../../../../domain/prompt-budget.js";
 
 export const experience: ContextProvider = ({ input }, draft) => {
   // 专门的约定核对已消歧。同轮不再把另一份语境中可能被撤销的承诺投回提示。
@@ -138,6 +138,20 @@ export function addInteractionHints(
 
 export const recall: ContextProvider = ({ input, policy }, draft) => {
   addInteractionHints(input, draft);
+  if (policy.groupChat && input.roomRapport) {
+    draft.add("optional", "memory.roomRapport", "本人和玩家的相处节奏", input.roomRapport, -1);
+  }
+  if (policy.directCharacterReply && input.roomMemories?.length) {
+    const memories = input.roomMemories;
+    const render = (covered: (key: string) => boolean) => {
+      const lines = memories.filter(row => !covered(roomSource(row.turnId))).map(row => row.text);
+      return lines.length ? ["【一起经历的群聊】按先后列出。手机消息只能证明当时发过这些话，不能据此断定在场或履行。",
+        ...lines].join("\n") : "";
+    };
+    draft.add("optional", "memory.roomMemories", "本人和玩家共同见证的群聊发言", render(() => false), 4, {
+      evidenceIds: memories.filter(row => row.complete).map(row => roomSource(row.turnId)), renderEvidence: render,
+    });
+  }
   if (input.memoryFacts?.length) {
     draft.add("optional", "memory.current", "消歧后的当前事实和计划", ["【当前记忆】计划只代表意向。", ...input.memoryFacts]);
   }

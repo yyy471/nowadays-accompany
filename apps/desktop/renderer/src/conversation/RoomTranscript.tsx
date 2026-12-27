@@ -1,0 +1,166 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { api } from '../api';
+import { BustPicture } from '../components/BustPortrait';
+import { appearanceAssetUrl } from '../types';
+import { Button, ControlButton, Icon } from '../ui';
+import { RoomChannels } from './RoomStory';
+import { channelOf, replyTarget, roomChannelLabels, roomHistoryLine, seatPresent } from './room-performance';
+import type { Page, RoomChannel, Snapshot, Turn } from './room-sync';
+
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+function Time({ value }: { value?: string }) {
+  if (!value) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return null;
+  const label = "消息记录时间 " + new Date(time).toLocaleString('zh-CN');
+  return <time dateTime={value} title={label} aria-label={label}>{clock.format(time)}</time>;
+}
+
+export function RoomHistory({ path, room, initial }: { path: string; room: Snapshot; initial: RoomChannel | 'all' }) {
+  const [pages, setPages] = useState<Page[]>([]);
+  const [filter, setFilter] = useState<RoomChannel | 'all'>(initial);
+  const [imageId, setImageId] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const scroller = useRef<HTMLDivElement>(null);
+  const anchor = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    node.scrollTop = node.scrollHeight - (anchor.current ?? 0);
+    anchor.current = null;
+  }, [pages, filter]);
+  const before = pages.length ? pages[0]!.nextBefore : room.nextBefore;
+  async function older() {
+    if (!before || busy) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const page = await api<Page>(path + '/history?before=' + before, { signal: controller.signal });
+      const node = scroller.current;
+      if (!controller.signal.aborted && node) {
+        anchor.current = node.scrollHeight - node.scrollTop;
+        setPages(items => [page, ...items]);
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '读取对话失败。');
+    } finally { if (!controller.signal.aborted) setBusy(false); }
+  }
+  const turns = [...pages.flatMap(page => page.turns), ...room.turns].filter(turn =>
+    roomHistoryLine(turn) && (filter === 'all' || channelOf(turn) === filter));
+  return <div className="room-replay room-modal-content">
+    <RoomChannels label="回看范围" value={filter} all change={value => { setFilter(value); setImageId(''); }}/>
+    <div className="room-history" ref={scroller} onScroll={event => {
+      if (!error && event.currentTarget.scrollTop <= 24) void older();
+    }}>
+      {before && <Button size="sm" busy={busy} onClick={() => void older()}>{error ? '重试' : '加载更早的对白'}</Button>}
+      {error && <p role="alert">{error}</p>}
+      {turns.length ? turns.map(turn =>
+        <article key={turn.turnId}>
+          <header><strong>{turn.name}{turn.status === 'interrupted' && '（已中断）'}</strong>
+            <span><Icon name={channelOf(turn) === 'phone' ? 'phone' : 'accounts'} size={15}/>{roomChannelLabels[channelOf(turn)]}</span>
+            <Time value={turn.createdAt}/>
+          </header>
+          <p>{turn.content}</p>
+          {turn.scene && <>
+            <Button size="sm" icon="image" aria-expanded={imageId === turn.scene.assetId}
+              onClick={() => setImageId(imageId === turn.scene?.assetId ? '' : turn.scene!.assetId)}>
+              {imageId === turn.scene.assetId ? '收起过场图' : '查看过场图'}
+            </Button>
+            {imageId === turn.scene.assetId && <img src={path + '/images/' + encodeURIComponent(imageId)} alt="过场图"/>}
+          </>}
+        </article>) : <p>{before ? '这段记录里还没有匹配的发言，可以继续往前查看。' : '还没有可以回看的发言。'}</p>}
+    </div>
+  </div>;
+}
+
+function MessageFace({ turn, room }: { turn: Turn; room: Snapshot }) {
+  const id = turn.speakerRoleId;
+  const seat = turn.seatSnapshot ?? room.seats.find(person => person.roleId === id);
+  const image = seat?.homeAssetId ?? turn.assetId ?? seat?.assetId;
+  return id && image ? <BustPicture className="room-member-face" src={appearanceAssetUrl(id, image)} mode="head"/>
+    : <span className="room-member-face" aria-hidden="true">{Array.from(turn.name)[0]}</span>;
+}
+
+// 新消息只在用户跟随末尾时滚入视口。上翻或收起手机时不替未读消息交棒。
+export function RoomPhone({ room, atEnd, onEnd, history }: {
+  room: Snapshot; atEnd: boolean; onEnd: (end: boolean) => void; history: () => void;
+}) {
+  const messages = room.turns.filter(turn => channelOf(turn) === 'phone' && (roomHistoryLine(turn) ||
+    (!turn.deleted && turn.status === 'generating' && turn.segments.length)));
+  const last = messages.at(-1);
+  const list = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  function latest() {
+    if (list.current) list.current.scrollTop = list.current.scrollHeight;
+    follow.current = true;
+    onEnd(true);
+  }
+  useLayoutEffect(() => {
+    if (follow.current || last?.kind === 'user') latest();
+  }, [last?.turnId, last?.revision, last?.segments.length, last?.status]);
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current || node.scrollHeight <= node.clientHeight) latest();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return <div className="room-phone">
+    <div className="room-thread" role="log" aria-label="群消息" ref={list} onScroll={event => {
+      const node = event.currentTarget;
+      follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 24;
+      onEnd(follow.current);
+    }}>
+      {room.nextBefore && <Button size="sm" variant="ghost" icon="history" onClick={history}>回看更早的消息</Button>}
+      {!messages.length && <div className="room-welcome">
+        <Icon name="messages" size={26}/>
+        <strong>{room.turns.length ? '在群里接着聊' : '第一条群消息'}</strong>
+        <p>{room.premise && !room.turns.length ? room.premise : '在「成员」里选好一起聊天的人，就能发消息或点名让人先说。'}</p>
+      </div>}
+      {messages.map(turn => {
+        const target = replyTarget(turn, room);
+        return <article key={turn.turnId} data-kind={turn.kind}>
+          {turn.kind === 'role' && <MessageFace turn={turn} room={room}/>}
+          <div>
+            <header><strong>{turn.name}</strong>{target && <span>回应 {target}</span>}
+              {turn.status === 'interrupted' && <span>已中断</span>}<Time value={turn.createdAt}/></header>
+            <p>{turn.status === 'generating' ? turn.segments.map(segment => segment.text).join('') : turn.content}</p>
+          </div>
+        </article>;
+      })}
+    </div>
+    {!atEnd && <Button className="room-latest" size="sm" icon="down" onClick={latest}>回到最新</Button>}
+  </div>;
+}
+
+export function SceneLog({ room, display, nominate }: {
+  room: Snapshot; display?: Turn; nominate: (id: string) => void;
+}) {
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const entries = room.turns.filter(turn => turn !== display && channelOf(turn) === 'scene' && roomHistoryLine(turn)).slice(-30);
+  const last = entries.at(-1);
+  useLayoutEffect(() => {
+    if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [last?.turnId, last?.revision]);
+  return <div className="room-log" ref={log} onScroll={event => {
+    const node = event.currentTarget;
+    follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 24;
+  }}>
+    {!room.nextBefore && room.premise && <p className="room-premise"><strong>故事起点</strong>{room.premise}</p>}
+    {entries.map(turn => <p key={turn.turnId}>
+      {turn.speakerRoleId && turn.assetId && <img src={appearanceAssetUrl(turn.speakerRoleId, turn.assetId)} alt="" width={32} height={32}/>}
+      {turn.speakerRoleId && room.seats.some(s => s.roleId === turn.speakerRoleId && seatPresent(s, 'scene') && s.available)
+        ? <ControlButton data-no-advance title={'点名' + turn.name} onClick={() => nominate(turn.speakerRoleId!)}>{turn.name}</ControlButton>
+        : <strong>{turn.name}</strong>}{turn.status === 'interrupted' && '（已中断）'}　{turn.content}
+    </p>)}
+  </div>;
+}

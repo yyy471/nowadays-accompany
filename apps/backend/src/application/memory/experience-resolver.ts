@@ -7,7 +7,7 @@ import type { MemoryFactVersion } from "../../domain/memory-fact.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import { PLAYER_ID, type ExperienceReference } from "../../domain/experience-reference.js";
+import { PLAYER_ID, roomExperienceLabel, type ExperienceReference } from "../../domain/experience-reference.js";
 import { messageSource, roomSource } from "../../domain/prompt-budget.js";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
@@ -18,7 +18,7 @@ function eventOrigin(refs: readonly ExperienceReference[], platforms: ReadonlyMa
   hash: string): RecallBrief["origin"] {
   const labels = new Set<string>();
   for (const ref of refs) {
-    if (ref.scope.kind === "room") labels.add("群聊");
+    if (ref.scope.kind === "room") labels.add(roomExperienceLabel(ref.scope.channel));
     else if (ref.scope.kind === "exchange") labels.add("角色间私聊");
     else if (ref.scope.kind === "autonomy") labels.add("独处经历");
     else {
@@ -36,6 +36,13 @@ function eventOrigin(refs: readonly ExperienceReference[], platforms: ReadonlyMa
     return { label, speaker: only.actorId === PLAYER_ID ? "user" : "assistant" };
   }
   return { label };
+}
+
+// 摘要和事实可能汇总多种渠道。只有全部来源都是群聊时才给整条结论标记群聊出处。
+function roomOrigin(refs: readonly ExperienceReference[]): RecallBrief["origin"] {
+  if (!refs.length || refs.some(ref => ref.scope.kind !== "room")) return;
+  const labels = refs.flatMap(ref => ref.scope.kind === "room" ? roomExperienceLabel(ref.scope.channel) : []);
+  return { label: [...new Set(labels)].join("、") };
 }
 
 /** 宿主决定听众。手工管理和私人整理可以核对原件，公开输出必须对每一项依据都有原文披露权。 */
@@ -127,7 +134,8 @@ export class ExperienceResolver {
       const current = new MemoryFactStore(this.db, this.roleId).current(story === undefined ?
         {timeDomain: "real_utc", at: now} : {timeDomain: "story", at: story}, this.audience);
       if (result.facts.some(f => !current.some(item => item.factVersionId === f?.factVersionId &&
-          item.value === f.value && item.sourceEvidenceIds.length === f.sourceEvidenceIds?.length))) return false;
+          item.value === f.value && Array.isArray(f.sourceEvidenceIds) && item.sourceEvidenceIds.length === f.sourceEvidenceIds.length &&
+          item.sourceEvidenceIds.every(id => f.sourceEvidenceIds.includes(id))))) return false;
     }
     return true;
   }
@@ -145,23 +153,48 @@ export class ExperienceResolver {
     return this.refs.messagePlatforms(this.roleId, sources);
   }
 
+  private factOrigins(facts: readonly MemoryFactVersion[]) {
+    const labels = new Map<string, string>();
+    if (!facts.length) return labels;
+    const sources = this.refs.many(this.roleId, facts.flatMap(f => f.sourceEvidenceIds));
+    for (const fact of facts) {
+      const refs = fact.sourceEvidenceIds.flatMap(id => sources.get(id) ?? []);
+      if (refs.length !== fact.sourceEvidenceIds.length) continue;
+      const origin = roomOrigin(refs);
+      if (origin) labels.set(fact.factVersionId, origin.label);
+    }
+    return labels;
+  }
+
   /** 深查后同条概况会被去重，工具回执也须保留来源。只改本次投递的副本，原始回执及正文不变。 */
-  private labelEvents(result: Record<string, unknown>, reads: readonly MemoryDelivery[]) {
+  private labelSources(result: Record<string, unknown>, reads: readonly MemoryDelivery[]) {
+    let changed = false;
+    if (Array.isArray(result.facts)) {
+      const labels = this.factOrigins(result.facts);
+      for (const fact of result.facts) {
+        const label = labels.get(fact.factVersionId);
+        if (!label) continue;
+        fact.origin = label;
+        changed = true;
+      }
+    }
     const search = result.action === "search" && Array.isArray(result.items);
-    if (!search && result.action !== "event") return false;
-    const events = reads.filter(r => r.type === "event");
-    if (!events.length) return false;
+    if (!search && result.action !== "event" && result.action !== "summary") return changed;
+    const events = reads.filter(r => r.type === "event" || r.type === "daily_summary");
+    if (!events.length) return changed;
     const links = this.refs.links(this.roleId, events);
     const platforms = this.platforms(links);
-    let changed = false;
     for (const item of search ? result.items as Record<string, unknown>[] : [result]) {
-      if (!item || search && item.type !== "event") continue;
-      const id = search ? item.id : item.eventId;
+      if (!item) continue;
+      const type = search ? item.type : result.action === "summary" ? "daily_summary" : "event";
+      if (type !== "daily_summary" && type !== "event") continue;
+      const id = search ? item.id : type === "event" ? item.eventId : item.summaryId;
       const text = search ? item.snippet : item.summary;
       if (typeof id !== "string" || typeof text !== "string") continue;
-      const refs = links.get("event:" + id);
+      const refs = links.get(type + ":" + id);
       if (!refs) continue;
-      const origin = eventOrigin(refs, platforms, createHash("sha256").update(text).digest("hex"));
+      const origin: RecallBrief["origin"] = type === "event"
+        ? eventOrigin(refs, platforms, createHash("sha256").update(text).digest("hex")) : roomOrigin(refs);
       if (!origin) continue;
       item.origin = origin.label + (origin.speaker === "user" ? "。对方当时告诉你的原话，“我”指对方，内层引语按各自说话人。"
         : origin.speaker === "assistant" ? "。你当时说的原话。" : "。仅为依据来源。");
@@ -180,7 +213,7 @@ export class ExperienceResolver {
       const name = message.toolName ?? "";
       const reads = message.source?.memoryReads?.length ? message.source.memoryReads : savedMemoryReads(name, result);
       if (this.canReplay(name, result, reads, now)) {
-        if (result && this.labelEvents(result, reads)) return { ...message, content: JSON.stringify(payload) };
+        if (result && this.labelSources(result, reads)) return { ...message, content: JSON.stringify(payload) };
         return message;
       }
       return {...message, source: {...message.source, memoryReads: []},
@@ -201,7 +234,8 @@ export class ExperienceResolver {
       const evidenceIds = links.get(key)?.filter(ref => ref.contentHash === hash)
         .map(ref => ref.scope.kind === "direct" ? messageSource(ref.sourceId)
           : ref.scope.kind === "room" ? roomSource(ref.sourceId) : ref.evidenceId);
-      const origin = brief.type === "event" ? eventOrigin(links.get(key) ?? [], platforms, hash) : undefined;
+      const origin = brief.type === "event" ? eventOrigin(links.get(key) ?? [], platforms, hash)
+        : brief.type === "daily_summary" ? roomOrigin(links.get(key) ?? []) : undefined;
       return [{ ...brief, ...(origin && { origin }), ...(evidenceIds?.length && { evidenceIds }) }];
     });
     const ids = new Set(recall.facts?.map(f => f.factVersionId));
@@ -211,7 +245,11 @@ export class ExperienceResolver {
     const facts = story !== undefined
       ? (tokens.length ? store.matching({timeDomain:"story", at:story}, tokens, 6, this.audience) : [])
       : ids.size ? store.current({timeDomain: "real_utc", at: now}, this.audience).filter(f => ids.has(f.factVersionId)) : [];
-    const memoryFacts = facts.map(f => `[${f.modality}] ${f.subjectId} · ${f.predicate} · ${f.value.slice(0, 400)}`);
+    const labels = this.factOrigins(facts);
+    const memoryFacts = facts.map(f => {
+      const label = labels.get(f.factVersionId);
+      return `[${f.modality}]${label ? "〔来源 " + label + "〕" : ""} ${f.subjectId} · ${f.predicate} · ${f.value.slice(0, 400)}`;
+    });
     return {recallBriefs, memoryFacts};
   }
 

@@ -137,7 +137,7 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext, loca
         "主角色着装变化写入 roleAttire（完整穿着用 intact，局部穿脱用 modified，衣柜外临时装用 custom，全无衣物用 nude；modified 和 custom 的 effectiveClothing 只写此刻在身的最终状态，遮挡写 occlusionNote，持续发型和体表写 hairAndBodyDelta）。",
       );
     }
-    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macros);
+    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macros, policy.groupChat);
     sessionLines.push(format.full);
     if (!timed) draft.reductions.push({ ...format, minimumOnly: true });
   }

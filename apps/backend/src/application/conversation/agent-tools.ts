@@ -3,7 +3,6 @@ import { rethinkSchema, rethinkToolSchema } from "../../domain/memory-rethink.js
 import { preferenceProposalSchema } from "../../domain/learned-preference.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import path from "node:path";
-import fs from "node:fs";
 import {
   eventCorrectionSchema,
   memorySearchRequestSchema,
@@ -166,9 +165,10 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
 async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnectionPool[]): Promise<AgentToolCatalog> {
   const warnings: string[] = [];
   const memory = turnMemoryTools(input);
+  const inRoom = input.audience?.scope.kind === "room";
   const tools: ConversationTool[] = [
     // 房间原文由本棒历史和带见证校验的 evidence 提供，禁止跨窗查词与回执绕过听众。
-    ...(input.audience?.scope.kind === "room" ? [] : [
+    ...(inRoom ? [] : [
       historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
     ]),
     ...memory,
@@ -202,6 +202,7 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
     return { tools: [reply, ...memory], skillBriefs: [], warnings: [], close: async () => {} };
   }
   let adminSeat = false;
+  let managedEngineering: AdminToolServices["managedEngineering"];
   const extensions = input.admin?.extensions;
   if (input.admin !== undefined && input.admin !== null) {
     let builtinKey: string | null = null;
@@ -214,7 +215,10 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       // 角色档案读不到时不挂载管理工具，交由后续正常错误路径处理。
       builtinKey = null;
     }
-    adminSeat = isAdminSeat(builtinKey);
+    // 主角色仍能在原房间派发和接回托管工程。管理工具会读取作者底稿和其他窗口的原话，只在房间外挂载。
+    const builtinAdmin = isAdminSeat(builtinKey);
+    if (builtinAdmin) managedEngineering = input.admin.managedEngineering;
+    adminSeat = builtinAdmin && !inRoom;
     if (adminSeat) {
       if (exchanges) tools.push({
         name: "app_role_chat_start", source: "admin", description: "就指定话题与另一角色发起一次有界对话。默认最多 6 轮。",
@@ -230,12 +234,11 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
           return { status: "success", adaptedResult: result };
         }),
       });
-      // 只有内置默认助手挂载内部管理工具；普通角色看不到这些能力（DL-159）。
       tools.push(
         ...createAdminTools({
           ...input.admin,
           builtinRoleId: input.roleId,
-        }).filter(tool => input.audience?.scope.kind !== "room" || tool.name !== "app_role_records_query"),
+        }),
       );
     }
   }
@@ -248,7 +251,6 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
   const skillBriefs: SkillBrief[] = [];
   const skillResourceIds: string[] = [];
   const systemId = officialId(input.appStore);
-  const managedEngineering = adminSeat ? input.admin?.managedEngineering : undefined;
   let engineeringTools: ConversationTool[] = [];
   const readEngineering = async (taskId?: string | null, preparation?: McpDiscoveryContext) => {
     if (!managedEngineering) return;
@@ -357,12 +359,12 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
   }
   const hasExternalMcp = mcpTools.length > 0;
   if (!legacyComplete) for (const tool of mcpTools) delete tool.legacyMcpName;
-  // 纯伴侣日常对话且无外部 MCP 时冷门不挂载 web_reading（解析 adminSeat 与外部资源后再决策，保证前缀稳定）。
-  if (adminSeat || hasExternalMcp) {
+  // 网页阅读进度覆盖角色的所有窗口，包含私下查过的完整网址和查询词。
+  if (!inRoom && (adminSeat || hasExternalMcp)) {
     tools.push(webReadingTool(input.roleId, input.roleAccess));
   }
   tools.push(...mcpTools);
-  if (systemId && skillResourceIds.includes(systemId)) {
+  if (!inRoom && systemId && skillResourceIds.includes(systemId)) {
     tools.push(materialTool(input));
     if (adminSeat && input.admin?.roleTransfer) tools.push(materialTool(input, true));
   }

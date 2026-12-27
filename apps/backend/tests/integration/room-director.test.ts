@@ -53,17 +53,30 @@ test("点名能辨别多字姓名的唯一简称，列举、转述、同名及�
   assert.equal(address("@晨风 这次你先选。").called, "b");
   assert.equal(address("小雨，晚饭想吃什么？").called, "a");
   assert.equal(address("“晨风，晚饭想吃什么？”").called, "b");
+  assert.equal(address("【场景：次日早上 河边】晨风，来一下。").called, "b");
+  for (const place of ["写字楼门口", "写字间", "读书角", "阅读区", "滨水步道"]) {
+    assert.equal(address("【场景：下周三上午 " + place + "】@晨风 到了吗？").called, "b", place);
+    assert.equal(address("（我走进" + place + "）“晨风，你先说。”").called, "b", place);
+    assert.deepEqual([...address("【场景：周五傍晚 " + place + "】晨风，先别说话。").silent], ["b"]);
+  }
+  assert.equal(address("【场景：录音回放】晨风，来一下。").called, undefined);
+  assert.equal(address("【场景：周日，晨风，来一下】我先坐一会儿。").called, undefined);
+  assert.equal(address("【场景：台词排练】晨风，来一下。").called, undefined);
+  assert.equal(address("【场景：周三下午 码头】司机问“晨风，来一下？”").called, undefined);
   assert.equal(address("青山，晨风都在。").called, undefined);
   assert.equal(address("青山，你和晨风分别说说。").called, undefined);
   assert.equal(address("@青山 @晨风 你们呢？").called, undefined);
   assert.equal(address("有人问过“晨风，你去吗？”").called, undefined);
-  for (const lead of ["我低下头，把围巾往上拉了拉。", "*我推开车门* ", "车要开了。我站在原地。", "我问："]) {
+  for (const lead of ["我低下头，把围巾往上拉了拉。", "*我推开车门* ", "车要开了。我站在原地。", "我问：",
+    "（我推开车门）", "【场景：周六上午 车站】（我让了让。）（我指指座位。）"]) {
     assert.equal(address(lead + "“晨风，你还上车吗？”").called, "b");
     assert.equal(playerLineForActor(lead + "“晨风，你还上车吗？”", cast, "a"), "");
   }
-  for (const lead of ["我听见她说。", "我念出纸上写的字。", "我想起他的原话。", "*我播放录音*", "我只是演练。", "司机问："]) {
+  for (const lead of ["我听见她说。", "我念出纸上写的字。", "我想起他的原话。", "*我播放录音*", "我只是演练。", "司机问：",
+    "（我读出纸条）", "【场景：排练台词】（我朝他挥手）", "（我听见她说）", "（司机探出头）", "（心声：晨风）"]) {
     assert.equal(address(lead + "“晨风，你还上车吗？”").called, undefined, lead);
   }
+  assert.deepEqual([...address("（我抬起食指）“晨风，先别说话。”").silent], ["b"]);
   const mixed = address("青山，你先别回答。我拉开车窗。“晨风，你还上车吗？”");
   assert.equal(mixed.called, "b");
   assert.deepEqual([...mixed.silent], ["a"]);
@@ -83,6 +96,27 @@ test("点名能辨别多字姓名的唯一简称，列举、转述、同名及�
   assert.deepEqual([...address("青山，晨风都在。晨风，怎么回复长辈？青山先别替她拿主意。").silent], ["a"]);
   assert.equal(address("晨风，你先别走。").called, "b");
   assert.equal(playerAddress("小雨，你呢？", [...cast, { roleId: "c", name: "陈小雨" }]).called, undefined);
+});
+
+test("玩家两段台词之间的动作不吞掉点名、顺序和安静要求，也不把转述当成发言", () => {
+  const cast = [{ roleId: "a", name: "小雨" }, { roleId: "b", name: "晨风" }];
+  const ordered = "【场景：周日 车站】“晨风，你先说。”（我把车票收好。）“小雨，接着说。”";
+  assert.deepEqual(playerAddress(ordered, cast).targets, ["b", "a"]);
+  assert.equal(playerAddress(ordered, cast).ordered, true);
+  const twoLines = playerAddress("“晨风，你先说。”\n“小雨，接着说。”", cast);
+  assert.deepEqual(twoLines.targets, ["b", "a"]);
+  assert.equal(twoLines.ordered, true);
+  assert.equal(playerAddress("【心声：等等。晨风，你先说。】", cast).called, undefined);
+  assert.equal(playerLineForActor(ordered, cast, "a"), "小雨,接着说。");
+  const request = "“小雨，先别说话。”*我往旁边让了让*「晨风，你先回答。」（我坐下了。）";
+  assert.deepEqual([...playerAddress(request, cast).silent], ["a"]);
+  assert.equal(playerLineForActor(request, cast, "a"), "");
+  assert.equal(playerLineForActor(request, cast, "b"), "晨风,你先回答。");
+  for (const lead of ["“她当时说的是”（我低下头）", "“原来如此。”（我念出纸上的字）",
+    "“他当时说：”（我看向她）", "“她问我：”（我看向她）",
+    "“我听着。”（司机转头）", "“等等。”（心声：我还没想好）", "（我放了一段录音）“第一句。”（我竖起耳朵）"]) {
+    assert.equal(playerAddress(lead + "“晨风，你先说。”", cast).called, undefined, lead);
+  }
 });
 
 test("同句多人提问交导演，指定顺序逐个回应原话，全部静默后继续不再沿用旧要求", async () => {
@@ -729,12 +763,12 @@ test("导演可把话说给上一位演员，跨棒接续玩家原话，重演�
   }
 });
 
-test("同伴明确把选择交给本席时，接续本人原话并触发取舍，不冒充玩家要求", async t => {
+for (const intended of ["同伴", "玩家"]) test("导演原拟对" + intended + "说话，本人明确把选择交给同伴时按实际受话人接续", async t => {
   const prompts: string[] = [];
   const f = createRoomFixture({ async *stream(req) {
     if (req.system.includes("你是群聊导演")) {
       const { present } = JSON.parse(String(req.messages[0]!.content));
-      yield { type: "text_delta", text: JSON.stringify({ nextSpeakerRoleId: present[0].roleId, addressedTo: [present[1].roleId] }) };
+      yield { type: "text_delta", text: JSON.stringify({ nextSpeakerRoleId: present[0].roleId, addressedTo: [intended === "玩家" ? "player" : present[1].roleId] }) };
     } else {
       prompts.push(req.system + (req.turnContext ?? ""));
       yield { type: "text_delta", text: prompts.length === 1 ? "“晓枫，赶船还是留宿，你怎么选？”" : "“我想留下。”" };
@@ -746,12 +780,37 @@ test("同伴明确把选择交给本席时，接续本人原话并触发取舍�
   const id = rooms.create("码头", [f.roleId, f.secondId]).roomId;
   rooms.submit(id, randomUUID(), "船刚刚进港。");
   await until(() => rooms.view(id).turns[1]?.status === "completed");
+  assert.deepEqual(rooms.view(id).turns[1]?.addressedTo, [f.secondId]);
   end(rooms, id);
   await until(() => rooms.view(id).turns[2]?.status === "completed");
   assert.doesNotMatch(prompts[0]!, /【此刻的取舍】/);
   assert.match(prompts[1]!, /接续第2棒 \[阿澄 对 晓枫\]/);
   assert.match(prompts[1]!, /【此刻的取舍】/);
   assert.deepEqual(rooms.view(id).turns[2]?.addressedTo, [f.roleId]);
+});
+test("重演前收回演员临时转向的同伴和交接，重写后仍可直接答玩家", async t => {
+  let replies = 0;
+  const f = createRoomFixture({ async *stream(req) {
+    assert.doesNotMatch(req.system, /你是群聊导演/);
+    yield { type: "text_delta", text: replies++ ? "“我会选竹篓。”" : "“晓枫，麻烦你帮我选一个。”" };
+    yield { type: "completed", stopReason: "stop" };
+  } });
+  t.after(f.close);
+  const rooms = f.app.services.rooms;
+  const id = rooms.create("带哪个", [f.roleId, f.secondId]).roomId;
+  rooms.submit(id, randomUUID(), "@阿澄 竹篓和篮子选哪个？");
+  const view = () => rooms.view(id);
+  await until(() => view().turns[1]?.status === "completed");
+  const prior = view().turns[1]!;
+  assert.deepEqual(prior.addressedTo, [f.secondId]);
+  assert.equal("proposedAudience" in prior, false);
+  rooms.revise(id, randomUUID(), prior.turnId, prior.revision, "regenerate");
+  await until(() => view().turns[1]?.status === "completed" && view().turns[1]?.revision === 2);
+  assert.deepEqual(view().turns[1]?.addressedTo, ["player"]);
+  assert.equal(view().turns[1]?.explicitHandoff, false);
+  end(rooms, id);
+  await until(() => view().waitReason === "PLAYER");
+  assert.equal(replies, 2);
 });
 test("同名成员按席位区分受话人，非法接话编号回退到见证的原话", async () => {
   let prompt = "";

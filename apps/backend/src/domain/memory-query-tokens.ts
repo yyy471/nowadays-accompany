@@ -54,12 +54,12 @@ function* adjacentCompounds(query: string, locative: boolean) {
   }
 }
 
-export function recallTopics(query: string) {
+export function recallTopics(query: string, maxCompounds = 6) {
   const tokens = memoryQueryTokens(query, "auto").filter(useful);
   const extra = new Set<string>();
   for (const pair of adjacentCompounds(query, true)) {
     if (useful(pair) && !/[谁没很只吗最就给对但]/u.test(pair) && !tokens.includes(pair)) extra.add(pair);
-    if (extra.size >= 6) break;
+    if (extra.size >= maxCompounds) break;
   }
   return { tokens, extra };
 }

@@ -2,6 +2,13 @@ import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { STAGE_EVIDENCE_POLICIES } from "../../domain/stage-evidence-scope.js";
 
+// 只存含玩家心声的本人原稿。公开棒次、演员回看、导演、阶段证据和角色分库永远只读公开稿。
+export const roomV6 = `
+  CREATE TABLE room_player_inputs(
+    turn_id TEXT PRIMARY KEY NOT NULL REFERENCES group_turns(turnId) ON DELETE CASCADE,
+    original_text TEXT NOT NULL CHECK(length(original_text)>0)
+  ) WITHOUT ROWID;`;
+
 export const roomV5 = `
   CREATE TABLE room_open_interactions(
     interaction_id TEXT PRIMARY KEY NOT NULL, source_turn_id TEXT NOT NULL,
@@ -101,6 +108,10 @@ function verifyDeclarations(db: Database.Database, migration: string) {
     const actual = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").pluck().get(name);
     check(typeof actual === "string" && actual.replace(/\s/g, "") === sql.replace(/\s/g, ""));
   }
+}
+
+export function verifyRoomV6(db: Database.Database) {
+  verifyDeclarations(db, roomV6);
 }
 
 export function verifyRoomV5(db: Database.Database) {

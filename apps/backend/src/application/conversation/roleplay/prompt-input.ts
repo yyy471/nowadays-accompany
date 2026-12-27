@@ -48,6 +48,8 @@ export interface RoleplayPromptInput extends ExperienceContext {
   exchangeSpoken?: readonly { at: string; excerpt: string }[];
   recallBriefs: readonly RecallBrief[];
   memoryFacts?: readonly string[];
+  roomRapport?: string;
+  roomMemories?: readonly { turnId: string; complete: boolean; text: string }[];
   characterThreads?: readonly string[];
   learnedPreferences?: readonly string[];
   promiseHistory?: string;
@@ -75,14 +77,22 @@ export interface RoleplayPromptInput extends ExperienceContext {
   room?: {
     cast: readonly string[];
     replyHint: string;
+    premise?: string;
+    story?: string;
+    declaredPlace?: boolean;
+    memories?: readonly { from: string; channel: "scene" | "phone"; text: string }[];
     /** 席位由房间复核后首次发言，与直聊主线的交接各自独立。 */
     stageChanged?: boolean;
     ownAddresses?: string;
     /** 只用于接续同伴交来的选择，不可当作玩家输入。 */
     peerLine?: string;
+    /** 本轮同幕、同渠道且共同见证的近期同伴正文。只判别表达是否趋同，不重复投递。 */
+    recentPeerReplies?: readonly string[];
     quotedTurnId?: string;
     suggestion?: string;
     summary?: string;
+    /** 按当前见证范围与修订筛选的早前群聊引文。 */
+    earlier?: readonly { turnId: string; text: string }[];
   };
   /** 仅用于识别当下的交互线索，不构造直聊的待答消息。 */
   roomPlayerLine?: string;

@@ -4,6 +4,7 @@ import type { ModelMessage, ModelSystemBlock } from "./model.js";
 import { excerptWithStance } from "./story-progress.js";
 import { writingGuide } from "./writing-style.js";
 import { statedSceneTime } from "./player-input.js";
+import { storyPacing, storyStayDirection } from "./story-pacing.js";
 import {
   character, characterLockedFields, hasCharacterProtection, isCharacterFieldLocked,
   revisedArticle, storyWorld,
@@ -579,8 +580,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
   budget?: StoryBudget, earlierHeaders: readonly TurnHeader[] = []) {
   const action = outwardQuestion(playerInput);
   const { continuity: c, head: { options } } = manuscript;
-  const threshold = { linger: 1, balanced: 2, brisk: 4 }[options.pace];
-  const dwell = action ? c.dwell + 1 >= threshold : c.handback > 0;
+  const { stay } = storyPacing(c, options.pace, !!action);
   const pace = { linger: "细品人物和现场", balanced: "自然追读", brisk: "减少重复过渡，紧凑推进" }[options.pace];
   const background = { pause: "原有远方主线暂停，只写当前活动直接带来的影响",
     natural: "世界按故事内经过的时间自然运转，消息必须有来源", active: "各方会主动行动，但只在因果触及时浮出水面" }[options.background];
@@ -606,7 +606,7 @@ export function turnPrompt(manuscript: Manuscript, recent: StoryTurn[], headers:
   ].filter(Boolean).join("\n");
   // 将每轮波动的驻留/抉择/输入模式提示拆入第二系统块，使稳定长规则块可在支持前缀缓存的协议上直接复用。
   const dynamicSystem = [
-    dwell ? "驻留当前场景，认真接住眼前的话和动作，切勿催促、硬塞意外或擅自离开。玩家明确要求离开时立即跟随。" : "",
+    stay ? storyStayDirection : "",
     c.awaiting ? "玩家正在回应重大抉择。可另提方案、追问或拒绝。只承接已表明的决定，不准把试探当成同意。" : "",
     action ? "只要玩家表达想停留、聊天或放下任务的意愿，这一轮立刻尊重。有人被直接询问时应有针对性地回应。已有时限可交接、改约或自然承担后果，不随意加压把玩家拽回任务。" : "",
     action ? "输入原文已经显示，直接从旁人或环境的后续反应写起。辨别对白、动作、心理和叙事引导，不润色重放输入。" : "玩家只点了继续故事。沿当前兴趣自然发展，别强行回归最初规划。",
@@ -1592,7 +1592,7 @@ export function evolve(
 ): Manuscript {
   const { head, continuity: c } = source;
   const world = updateWorld(head.world, patch, frames, action, new Set(c.corrections?.map(x => x.subject)));
-  const moves = { linger: 1, balanced: 2, brisk: 4 }[head.options.pace];
+  const { dwell, handback } = storyPacing(c, head.options.pace, !!action);
   const drift = [...(c.drift ?? [])];
   // 区分玩家选择的方向和现场下一步。场景变了，也不能抹掉玩家的长期意愿。
   const aim = patch.direction || patch.focus;
@@ -1644,8 +1644,7 @@ export function evolve(
       drift: drift.slice(-5),
       // 降级提交（partial=true）无可靠场记时保留原有重大抉择锁定，避免因场记损坏静默解除 awaiting（Codex M11-2）。
       awaiting: options?.partial ? Boolean(c.awaiting) : patch.invite,
-      dwell: action ? c.dwell + 1 : 0,
-      handback: action ? Number(c.dwell + 1 >= moves) : 0,
+      dwell, handback,
       visits: [...new Set([...c.visits, world.place].filter(Boolean))], updateLog: logs.slice(-100),
     },
   };

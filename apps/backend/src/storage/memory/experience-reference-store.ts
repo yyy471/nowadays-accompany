@@ -27,6 +27,7 @@ interface Evidence {
 }
 export interface RoomWitnesses {
   revision: number;
+  channel?: "scene" | "phone";
   actorId?: string;
   recipientIds: readonly string[];
   witnessIds: readonly string[];
@@ -39,6 +40,7 @@ interface AnchorRow {
   scope_kind: ExperienceScope["kind"];
   scope_id: string;
   channel: "scene" | "phone";
+  room_channel: "scene" | "phone" | null;
   source_id: string;
   source_revision: number;
   actor_id: string | null;
@@ -53,7 +55,8 @@ interface AnchorRow {
 function reference(row: AnchorRow): ExperienceReference {
   const id = row.scope_id;
   const scope: ExperienceScope = row.scope_kind === "direct" ? { kind: "direct", windowId: id, channel: row.channel }
-    : row.scope_kind === "room" ? { kind: "room", roomId: id, revision: row.source_revision }
+    : row.scope_kind === "room" ? { kind: "room", roomId: id, revision: row.source_revision,
+      ...(row.room_channel && { channel: row.room_channel }) }
     : row.scope_kind === "exchange" ? { kind: "exchange", sessionId: id } : { kind: "autonomy", wakeId: id };
   return {
     evidenceId: row.evidence_id, roleId: row.role_id, scope, sourceId: row.source_id, sourceRevision: row.source_revision,
@@ -217,6 +220,10 @@ export class ExperienceReferenceStore {
         sourceId, revision, actor ?? null, er.occurred_at, storyTime || null, createHash("sha256").update(content).digest("hex"),
         status, er.created_at, er.created_at);
     if (!saved.changes) return;
+    // V63 旧库原件回填也走本入口，当时尚无此列。仅为新封存的本次修订记录渠道。
+    if (kind === "room" && room?.channel) {
+      this.db.prepare("UPDATE experience_references SET room_channel=? WHERE evidence_id=?").run(room.channel, evidenceId);
+    }
     const participant = this.db.prepare("INSERT OR IGNORE INTO experience_participants VALUES(?,?,?)");
     if (actor) participant.run(evidenceId, actor, "actor");
     for (const id of witnesses) participant.run(evidenceId, id, "witness");

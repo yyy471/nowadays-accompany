@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { threadMatches, type CharacterThread } from "../../domain/character-thread.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
+import { roomExperienceLabel } from "../../domain/experience-reference.js";
 import type { RecallBrief } from "../../domain/conversation.js";
 import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
 import { readEventClaims, searchableClaims } from "../../storage/memory/memory-store-types.js";
@@ -10,10 +11,11 @@ import { outcomeEvidence } from "../../storage/memory/memory-outcome-evidence.js
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
 import { ExperienceResolver } from "./experience-resolver.js";
+import { recentRoomMemories, roomRapportHint } from "./room-memory.js";
 
 type Focus =
   | { mode: "direct"; query: string; userLine: string }
-  | { mode: "room"; query: string }
+  | { mode: "room"; query: string; channel: "scene" | "phone" }
   | { mode: "autonomy"; query: string; reflection: boolean }
   | { mode: "passive" };
 
@@ -93,10 +95,15 @@ export class BehaviorContextFactory {
       }
     }
     const preferences = this.preferences.relevant(this.audience, query);
+    const roomRapport = focus.mode === "room" && roomRapportHint(this.db, this.roleId, this.audience, focus.channel);
+    const roomMemories = focus.mode === "direct"
+      ? recentRoomMemories(this.db, this.roleId, this.audience, focus.userLine, now) : [];
     const label = focus.mode === "room" ? "玩家" : "用户";
     return {
       ...visible,
       recallBriefs: this.choices(visible.recallBriefs, query, now),
+      ...(roomRapport && { roomRapport }),
+      ...(roomMemories.length && { roomMemories }),
       ...(promiseHistory && { promiseHistory }),
       ...(this.projected.length && { characterThreads: this.projected.map(t => this.threads.describe(t)) }),
       ...(preferences.length && { learnedPreferences: preferences.map(p =>
@@ -154,8 +161,9 @@ export class BehaviorContextFactory {
         if (!ref) continue;
         const evidence = outcomeEvidence(this.db, this.roleId, [claim.evidenceId]);
         if (!evidence.allows(outcome, scope) || !evidence.allows(claim.text, scope)) continue;
-        const source = claim.sourceKind === "tool_result" ? "工具回执" : ref.actorId === "player" ? "玩家所述" :
-          ref.actorId === this.roleId ? "本人当时的记录" : ref.scope.kind === "room" ? "群聊所闻" : "当时记录";
+        const source = claim.sourceKind === "tool_result" ? "工具回执" :
+          ref.scope.kind === "room" ? roomExperienceLabel(ref.scope.channel) + "中的发言" :
+          ref.actorId === "player" ? "玩家所述" : ref.actorId === this.roleId ? "本人当时的记录" : "当时记录";
         // 保留同一事件里的动机、兴趣和具体细节。只有节选缺项才补足做法和结果，不能截去限定语。
         const complete = [scope, claim.text, outcome].every(part => brief.snippet.includes(part));
         const detail = complete ? "" : JSON.stringify({ 情境: scope, 当时做法: claim.text, 当时结果: outcome });

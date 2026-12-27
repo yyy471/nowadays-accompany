@@ -12,12 +12,53 @@ import { AppStore } from "../../src/storage/core/app-store.js";
 import { RoleStore } from "../../src/storage/role/role-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION, openBusinessDatabase, openAppDatabase } from "../../src/storage/core/schema.js";
-import { BUSINESS_SCHEMA_V60_SQL, BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL, BUSINESS_SCHEMA_V65_SQL, BUSINESS_SCHEMA_V66_SQL, BUSINESS_SCHEMA_V67_SQL, BUSINESS_SCHEMA_V68_SQL, BUSINESS_SCHEMA_V69_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
+import { BUSINESS_SCHEMA_V60_SQL, BUSINESS_SCHEMA_V61_SQL, BUSINESS_SCHEMA_V62_SQL, BUSINESS_SCHEMA_V63_SQL, BUSINESS_SCHEMA_V64_SQL, BUSINESS_SCHEMA_V65_SQL, BUSINESS_SCHEMA_V66_SQL, BUSINESS_SCHEMA_V67_SQL, BUSINESS_SCHEMA_V68_SQL, BUSINESS_SCHEMA_V69_SQL, BUSINESS_SCHEMA_V72_SQL } from "../../src/storage/core/schema-business-migrations-v2.js";
 import { DiaryWriteJournalStore } from "../../src/storage/memory/diary-write-journal-store.js";
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-p1-02-"));
 }
+
+test("V73 单独保存群聊渠道，旧锚不猜渠道，升级失败整笔回滚，重开检验新列", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const broken of [false, true]) {
+    const file = path.join(root, randomUUID());
+    const old = new Database(file);
+    try {
+      old.exec(BUSINESS_SCHEMA_V72_SQL);
+      old.exec(`PRAGMA user_version=72;
+        INSERT INTO roles(role_id,display_name,definition_text,definition_payload_json,definition_revision,state_json,state_version,created_at,updated_at)
+          VALUES ('r','旅人','旧角色','{}',1,'{}',0,'now','now');
+        INSERT INTO experience_references VALUES ('e','r','room','room',NULL,'turn',2,'r','now',NULL,'hash','completed',NULL,'now','now');
+        INSERT INTO experience_references VALUES ('d','r','direct','window','phone','msg',1,'r','now',NULL,'hash','completed',NULL,'now','now');
+        INSERT INTO experience_participants VALUES ('e','r','witness');`);
+      if (broken) old.exec("DROP INDEX idx_experience_scope_time");
+    } finally { old.close(); }
+    if (broken) {
+      assert.throws(() => openBusinessDatabase(file), /SCHEMA_MIGRATION_FAILED.*idx_experience_scope_time/);
+      const db = new Database(file);
+      try {
+        assert.equal(db.pragma("user_version", { simple: true }), 72);
+        assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('experience_references') WHERE name='room_channel'").get(), undefined);
+      } finally { db.close(); }
+      continue;
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      const { db } = openBusinessDatabase(file, { create: false });
+      try {
+        assert.equal(db.pragma("user_version", { simple: true }), BUSINESS_SCHEMA_VERSION);
+        assert.deepEqual(db.prepare("SELECT scope_kind,channel,room_channel FROM experience_references ORDER BY evidence_id").raw().all(),
+          [["direct", "phone", null], ["room", null, null]]);
+        assert.deepEqual(db.prepare("SELECT participant_id FROM experience_participants").pluck().all(), ["r"]);
+        assert.throws(() => db.exec("UPDATE experience_references SET room_channel='scene' WHERE evidence_id='d'"), /CHECK/);
+        assert.throws(() => db.exec("UPDATE experience_references SET room_channel='other' WHERE evidence_id='e'"), /CHECK/);
+        if (pass) db.exec("ALTER TABLE experience_references DROP COLUMN room_channel");
+      } finally { db.close(); }
+    }
+    assert.throws(() => openBusinessDatabase(file), /SCHEMA_COLUMN_MISSING:experience_references.room_channel/);
+  }
+});
 
 test("真实 V61 逐版升级 V71，保留旧日记，重复打开并按角色级联清理日志", t => {
   const root = tempRoot();

@@ -11,6 +11,13 @@ const speechLead = /^我[^“”「」『』"。！？\n]{0,46}(?:说|问|说着
 const arrived = /^(?:我|我们)?(?:已(?:经)?|正|又|刚|终于|按约|如约)?(?:来到了?|抵达|走[到进入]|站在|推开|踏[进入]|赶到|回到|到达|坐在|敲响|到了)/u;
 const weekday = /^(?:(?:这|本|下)(?:个)?)?(?:周[末一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天])(?:的?(?:凌晨|早上|上午|中午|午后|下午|傍晚|晚上|清晨|夜里))?/u;
 
+const wordSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
+
+/** 在场记和动作中按完整词判断，避免把地名中的单字当成独立动词或助词。 */
+export function playerWords(text: string): string[] {
+  return Array.from(wordSegmenter.segment(text), part => part.segment);
+}
+
 function sceneTokens(content: string) {
   const field = /^【场景[：:]([^】\n]+)】/u.exec(content.trim())?.[1];
   if (!field || /[?？]|假如|如果|打算|计划|要不要|是否/u.test(field)) return [];
@@ -39,6 +46,82 @@ export function statedSceneTime(content: string) {
   const calendar = calendarArrival(content);
   if (calendar) return calendar;
   return sceneTokens(content).find(token => period.test(token));
+}
+
+// 群聊的镜头常在同一天切换几次。严格识别独立场记中的钟点，不把“八点见”一类安排当成抵达。
+const roomDate = /^(?:(?:(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])月的?)?(?:(?:这|本|下)(?:个)?)?(?:周[末一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天])|次日|翌日|隔天|第二天)/u;
+// 相隔数周再次到同一个地方，星期相同也不是同一趟出门。只在完整场记的时间字段上取这个前缀。
+const roomElapsed = /^(?:(?:又?过了|过去了|隔了)[几一二两三四五六七八九十\d]{1,3}(?:天|周|个?星期|个?月|年)|[几一二两三四五六七八九十\d]{1,3}(?:天|周|个?星期|个?月|年)(?:以|之)?后|第[一二两三四五六七八九十\d]{1,3}(?:周|个?星期)|(?:又一|第[一二两三四五六七八九十\d]{1,3})个(?=(?:周|星期|礼拜)[一二三四五六日天末]))/u;
+export function roomDateJump(storyTime: string, previous?: string) {
+  const time = storyTime.normalize("NFKC");
+  const gap = time.match(roomElapsed)?.[0];
+  if (!gap) return false;
+  // “第三周周三”从傍晚演到夜里仍是同一天。“又一个周三”每次都明确另起一天。
+  if (previous && gap.startsWith("第")) {
+    const date = time.slice(gap.length).replace(/^的/u, "").match(roomDate)?.[0];
+    const before = previous.normalize("NFKC");
+    if (date && before.startsWith(gap) && before.slice(gap.length).replace(/^的/u, "").startsWith(date)) return false;
+  }
+  return true;
+}
+const roomPeriod = /^的?(?:一早|凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|黄昏|晚上|夜晚|深夜|夜里|早|晚)/u;
+const clockDigits = /^(?:[01]?\d|2[0-3])[:：][0-5]\d$/u;
+const clockWords = /^(?:[01]?\d|2[0-3]|[零〇一二三四五六七八九两]|十[一二三四五六七八九]?|二十[一二三]?)[点时](?:整|半|[一三]刻|(?:[0-5]?\d|[零〇]?[一二三四五六七八九]|[二三四五]?十[一二三四五六七八九]?)分)?$/u;
+function roomTimestamp(field: string) {
+  const time = field.normalize("NFKC");
+  const gap = time.match(roomElapsed)?.[0];
+  const tail = gap ? time.slice(gap.length).replace(/^的(?=周|星期|礼拜)/u, "") : time;
+  const date = tail.match(roomDate)?.[0] ?? "";
+  const rest = tail.slice(date.length).replace(roomPeriod, "");
+  return rest ? clockDigits.test(rest) || clockWords.test(rest.replace(/(?:多|左右)$/u, "")) : !!(gap || date);
+}
+
+function roomPlace(field: string) {
+  return !roomTimestamp(field) && !period.test(field) && !roomDate.test(field) && !roomDateJump(field) &&
+    !/^[\d一二三四五六七八九十]+[点时]/u.test(field) && /^[\p{L}\d·-]{1,48}$/u.test(field) &&
+    !/^(?:(?:[我你他她]们?|咱们|大家)?(?:想|有|要|去|在|到|来|走|约|准备|打算|说)|下雨|下雪|晴天|多云|阴天|大雨|小雨|雨天|台词)/u.test(field);
+}
+
+/** 有人把一件办完的事夹在钟点和地名之间。只取两端，绝不把中间的经过填成地址或代为结算。 */
+function roomSceneDetail(time: string, middle: string, end: string) {
+  if (!roomTimestamp(time) || !roomPlace(end) || !/(?:门[口前外内边旁]|入口|出口|路口|站台|台前|楼[上下]|[树桥檐灯]下|[边旁侧]|[里外]面|[东西南北]端)$/u.test(end)) return;
+  // 无需识别具体活动。带完成标记的插句只作为经过，含条件或打算则保留原话，不推断到场。
+  const words = playerWords(middle);
+  if (words.some(word => /^(?:别|不|没|想|准备|就去|再去|要|才|的话|说|问|愿意|假设|回忆)$/u.test(word))) return;
+  // 分词器可能把完成助词合并到前一个词。“好”也常出现在地名里，单独成词才作补语。
+  if (words.some(word => /[了过完]$/u.test(word) || word === "好" || word === "已经"))
+    return { storyTime: time, location: end };
+  if (roomPlace(middle)) return { storyTime: time, location: middle, subLocation: end };
+}
+
+/** 只认独立场记中明确分开的日时和短地名。台词、计划和天气仍由人物按原话理解。 */
+export function statedRoomArrival(content: string) {
+  const fields = sceneTokens(content);
+  // “三周后 周六下午 14:00”可以分开写。合并后仍须完整符合时间格式。
+  if (fields.length > 5) return;
+  for (let i = 0; i + 1 < fields.length && fields.length > 2;) {
+    const left = fields[i]!, joined = left + fields[i + 1]!;
+    if ((roomTimestamp(left) || period.test(left)) && roomTimestamp(joined)) fields.splice(i, 2, joined);
+    else i++;
+  }
+  if (fields.length === 3) return roomSceneDetail(fields[0]!, fields[1]!, fields[2]!);
+  if (fields.length !== 2) return;
+  const storyTime = fields.find(roomTimestamp);
+  const location = fields.find(roomPlace);
+  if (!storyTime || !location) return;
+  return { storyTime, location };
+}
+
+/** 单写经过了多久也能换日。要求整段场记都是时间，不用话中的约定推算日期或地点。 */
+export function statedRoomElapsed(content: string) {
+  const fields = sceneTokens(content);
+  if (!fields[0] || fields.length > 3 || !roomDateJump(fields[0])) return;
+  const time = fields.join("");
+  if (roomTimestamp(time)) return time;
+}
+
+export function statedRoomTime(content: string) {
+  return statedRoomArrival(content)?.storyTime ?? statedRoomElapsed(content) ?? statedSceneTime(content);
 }
 
 function plainKind(value: string): PlayerKind {
@@ -81,6 +164,22 @@ export function scanPlayerInput(value: string): PlayerSpan[] {
   const last = raw(start, value.length);
   if (last.text) spans.push(last);
   return spans;
+}
+
+/** 群聊要保留呼语、场记和引文原貌。独立移除心声，避免混合叙述或残缺引号触发整段回退后公开原稿。 */
+export function publicRoomSceneText(value: string): string {
+  const visible: string[] = [];
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (!"（(【*".includes(value[i]!) || !mind.test(value.slice(i + 1).trimStart())) continue;
+    const end = actionEndAt(value, i, value.length, true);
+    visible.push(value.slice(start, i));
+    // 心声漏写右括号时，余下的文字仍只保留在玩家自己的原稿中。
+    start = end < 0 ? value.length : end + 1;
+    i = start - 1;
+  }
+  if (!start) return value;
+  return (visible.join("") + value.slice(start)).trim();
 }
 
 /** 公开稿本身保留顺序与类别，旧版消息、重生成、引用和压缩只需读取这一个来源。 */

@@ -1110,7 +1110,8 @@ test("V65 待核准的跨房候选、授权和消费回执留在源机，v1 包�
     db.prepare("INSERT INTO group_turn_mirrors VALUES('turn','room','旧房',1,1,NULL,'玩家','房内原话',?)").run(NOW);
     upsertEvidence(db, { roleId, sourceKind: "group_turn", sourceId: "turn", windowId: null, taskId: null, executionId: null,
       sourceStatus: "completed", occurredAt: NOW, localDate: "2026-11-20",
-      room: { revision: 1, actorId: "player", witnessIds: [roleId], recipientIds: [roleId] } }, NOW);
+      room: { revision: 1, channel: "phone", actorId: "player", witnessIds: [roleId], recipientIds: [roleId] } }, NOW);
+    assert.equal(db.prepare("SELECT room_channel FROM experience_references WHERE source_id='turn'").pluck().get(), "phone");
     const store = new MainStageCandidateStore(db, roleId);
     const candidate = store.prepare({ roleId, windowId, target: "main", roomId: "room", currentStageId: "friends",
       stageEntryId: entry.stageEntryId, ledgerVersion: entry.version, evidenceVersion: 0,
@@ -1124,13 +1125,14 @@ test("V65 待核准的跨房候选、授权和消费回执留在源机，v1 包�
   const pkg = captureRoleTransfer(source, roleId);
   assert.equal(pkg.version, 1);
   for (const name of local) assert.equal(Object.hasOwn(pkg.tables, name), false);
-  assert.doesNotMatch(JSON.stringify(pkg.tables), /房内原话|allow_main_review|review_required/);
+  assert.doesNotMatch(JSON.stringify(pkg.tables), /房内原话|allow_main_review|review_required|room_channel/);
   const paths = rolePaths(target.dataRoot, roleId);
   stageRoleTransfer(paths, pkg, resolveRoleTransferBindings(target, pkg, {}));
   const restored = RoleStorage.openExisting(paths);
   try {
     const db = restored.business.db;
     for (const table of local) assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
+    assert.equal(db.prepare("SELECT count(*) FROM experience_references WHERE scope_kind='room'").pluck().get(), 0);
     assert.equal(new SceneLedgerStore(db, roleId).getWindowState(windowId, "chat").state.progression?.currentStageId, "friends");
     assert.deepEqual(db.pragma("foreign_key_check"), []);
   } finally { restored.close(); }

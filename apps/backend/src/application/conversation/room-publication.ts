@@ -30,6 +30,7 @@ export class RoomSegmentStream {
     private readonly directives: RoomDirective[], private readonly performances: Record<string, SpritePerformance>,
     private readonly stripHeader: (text: string) => string,
     private readonly port: RoomPublicationPort,
+    private readonly prepareDirective?: (directive: RoomDirective, visible: string) => void,
   ) {
     this.assembler = new IncrementalSegmentAssembler("story", turn.name, true);
     const last = turn.segments.at(-1);
@@ -80,6 +81,7 @@ export class RoomSegmentStream {
         const d = this.directives[this.nextDirective]!;
         if (this.offset(d) >= draft.endOffset) break;
         this.nextDirective++;
+        this.prepareDirective?.(d, this.text.slice(0, end));
         if (d.outfit && d.outfit !== this.outfit) {
           this.outfit = d.outfit;
           this.home = d.homeAssetId;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { roomPerformance } from '../src/conversation/room-performance';
+import { replyTarget, roomPerformance, roomPersonName } from '../src/conversation/room-performance';
 import { createRoomSync, mergeMetadata, mergeRoom, type Snapshot, type Turn } from '../src/conversation/room-sync';
 
 function turn(seq: number, revision = 1): Turn {
@@ -125,4 +125,126 @@ test('生成中到段即可阅读和发声，生图各状态不改变阅读锚�
   const replaced = roomPerformance({ ...initial, turns: [{ ...actor, revision: 2 }] }, read);
   assert.equal(replaced.chars, 0);
   assert.equal(replaced.progress, null);
+});
+
+test('新场记只沿用同一地点的背景，手机不显示现场背景', () => {
+  const before = { background: { roleId: 'a', category: 'indoor' as const, location: '音乐厅' } };
+  const display = (location: string, channel: 'scene' | 'phone' = 'scene') => {
+    const t: Turn = { ...turn(2), channel, before, boundary: { declaredPlace: true }, afterLedger: {
+      timeAndScene: { clockMode: 'story', storyTime: '周六', location, subLocation: '', fixedAppearance: '', weather: '', lightingAndEnv: '' },
+      positions: [], spatialRelations: '',
+    } };
+    return roomPerformance({ ...initial, turns: [t] }, { key: '', index: 0, chars: 0 }, channel).place;
+  };
+  assert.equal(display('老街'), null);
+  assert.equal(display('音乐厅'), before.background);
+  assert.equal(display('音乐厅', 'phone'), null);
+});
+
+test('旧发言沿用现场，手机展示整条消息且不读出语音，切换到别处不能替对方交棒', () => {
+  const first: Turn = { ...turn(1), kind: 'role', speakerRoleId: 'a', name: '甲', sealed: true,
+    segments: [{ segmentId: 's', text: '明天见' }] };
+  const second: Turn = { ...first, seq: 2, turnId: '2', name: '乙', speakerRoleId: 'b', channel: 'phone',
+    sealed: false, segments: [{ segmentId: 'p1', text: '明天' }, { segmentId: 'p2', text: '见' }] };
+  const room: Snapshot = { ...initial, channel: 'phone', turns: [first, second] };
+  const read = { key: '', index: 0, chars: 0 };
+  const scene = roomPerformance(room, read, 'scene');
+  assert.equal(scene.display, first);
+  assert.equal(scene.unread, true);
+  assert.equal(scene.live, false);
+  assert.equal(scene.progress, null);
+  const phone = roomPerformance(room, read, 'phone');
+  assert.equal(phone.display, second);
+  assert.equal(phone.live, true);
+  assert.equal(phone.speech, null);
+  assert.equal(phone.progress?.throughOrdinal, 1);
+  assert.equal(phone.progress?.finalSegmentId, 'p2');
+  assert.equal(roomPerformance({ ...room, presented: '2/1' }, read, 'phone').progress, null);
+  assert.equal(roomPerformance({ ...room, turns: [first, { ...second, deleted: true }] }, read, 'phone').display, undefined);
+});
+
+test('手记只指向公开的有效回复，不采用已撤回或更换修订的原文', () => {
+  const source = { ...turn(1), name: '甲', speakerRoleId: 'a' };
+  const reply: Turn = { ...turn(2), kind: 'role', name: '乙', speakerRoleId: 'b', replyToTurnId: '1', replyToRevision: 1 };
+  const room = { ...initial, turns: [source, reply] };
+  assert.equal(replyTarget(reply, room), '甲');
+  assert.equal(replyTarget({ ...reply, addressedTo: ['player'] }, room), '我');
+  assert.equal(replyTarget(reply, { ...room, turns: [{ ...source, deleted: true }, reply] }), '');
+  assert.equal(replyTarget({ ...reply, replyToRevision: 2 }, room), '');
+  assert.equal(replyTarget({ ...reply, addressedTo: ['c'] }, {
+    ...room, seats: [{ roleId: 'c', name: '丙', assetId: null, present: true, available: true }],
+  }), '丙');
+});
+
+test('故事手记按席位显示站位和持物的主人，缺失成员不暴露内部编号', () => {
+  const seats = [{ roleId: 'a', name: '阿澄', assetId: null, present: true, available: true }];
+  assert.equal(roomPersonName('role:a', seats), '阿澄');
+  assert.equal(roomPersonName('role:unknown', seats), '已离开的成员');
+  assert.equal(roomPersonName('player', seats), '我');
+  assert.equal(roomPersonName('npc:店员', seats), '店员');
+});
+
+test('现场席签与手机名单分别读取，旧成员沿用原状态，预点名只在指定一边提示', () => {
+  const seat = { roleId: 'a', name: '甲', assetId: null, present: true, available: true };
+  const room: Snapshot = { ...initial, pending: 'a', pendingChannel: 'phone', seats: [
+    seat, { ...seat, roleId: 'b', scenePresent: false, phonePresent: true },
+    { ...seat, roleId: 'c', scenePresent: true, phonePresent: false },
+    { ...seat, roleId: 'd', present: false },
+  ] };
+  const read = { key: '', index: 0, chars: 0 };
+  const scene = roomPerformance(room, read, 'scene');
+  const phone = roomPerformance(room, read, 'phone');
+  assert.deepEqual(scene.seats.map(member => member.roleId), ['a', 'c']);
+  assert.deepEqual(phone.seats.map(member => member.roleId), ['a', 'b']);
+  assert.equal(scene.nextSpeaker, undefined);
+  assert.equal(phone.nextSpeaker, seat);
+  assert.equal(roomPerformance({ ...room, pendingChannel: undefined }, read).nextSpeaker, seat);
+  assert.equal(roomPerformance({ ...room, pending: 'c' }, read, 'phone').nextSpeaker, undefined);
+  assert.equal(room.seats.length, 4, '暂离仍保留在房间成员和单聊授权范围内');
+});
+
+test('较晚抵达的旧名单只能更新房名，不能把离场成员或清空的单聊授权写回', async () => {
+  const seat = { roleId: 'a', name: '甲', assetId: null, present: true, available: true, scenePresent: true, phonePresent: true };
+  const changed = { ...initial, version: 41, seats: [{ ...seat, scenePresent: false }], memoryCounts: {} };
+  const seen: Snapshot[] = [];
+  const sync = createRoomSync({ roomId: 'room', apply: snapshot => seen.push(snapshot), onError: assert.fail,
+    fetchSnapshot: async () => ({ ...changed, version: 42, seats: [] }) });
+  sync.receive(changed);
+  sync.metadata({ ...initial, metadataRevision: 1, name: '新名', memoryCounts: { a: 2 } }, [seat]);
+  assert.equal(seen.at(-1)?.name, '新名');
+  assert.equal(seen.at(-1)?.seats[0]?.scenePresent, false);
+  assert.deepEqual(seen.at(-1)?.memoryCounts, {});
+  sync.metadata({ ...changed, metadataRevision: 1, memoryCounts: { a: 1 } }, [{ ...changed.seats[0]!, available: false }]);
+  assert.equal(seen.at(-1)?.seats[0]?.available, false);
+  assert.deepEqual(seen.at(-1)?.memoryCounts, { a: 1 });
+  sync.metadata({ ...changed, metadataRevision: 1, version: 42 }, [seat]);
+  await Promise.resolve();
+  assert.equal(seen.at(-1)?.version, 42);
+  assert.deepEqual(seen.at(-1)?.seats, []);
+  sync.close();
+});
+
+test('另一边有人或本边角色全停用，当前输入框都只能保留草稿', () => {
+  const read = { key: '', index: 0, chars: 0 };
+  const seat = { roleId: 'a', name: '甲', assetId: null, present: true, available: true, scenePresent: false, phonePresent: true };
+  const room = { ...initial, seats: [seat] };
+  assert.equal(roomPerformance(room, read, 'scene').hasAudience, false);
+  assert.equal(roomPerformance(room, read, 'phone').hasAudience, true);
+  const disabled = roomPerformance({ ...room, seats: [{ ...seat, available: false }] }, read, 'phone');
+  assert.equal(disabled.seats.length, 1);
+  assert.equal(disabled.hasAudience, false);
+});
+
+test('同版本通知可以提示共享书已失效，迟到通知不能还原旧选择', () => {
+  const previous = { roleId: 'a', bookId: 'city', revision: 1, name: '城', entryCount: 1, stale: false };
+  const seen: Snapshot[] = [];
+  const sync = createRoomSync({ roomId: 'room', apply: snapshot => seen.push(snapshot), onError: assert.fail,
+    fetchSnapshot: async () => initial });
+  sync.receive({ ...initial, sharedWorldbook: previous });
+  sync.metadata(initial, [], { ...previous, stale: true });
+  assert.equal(seen.at(-1)?.sharedWorldbook?.stale, true);
+  sync.receive({ ...initial, version: 41, sharedWorldbook: { ...previous, revision: 2 } });
+  sync.metadata(initial, [], previous);
+  assert.equal(seen.at(-1)?.sharedWorldbook?.revision, 2);
+  sync.close();
 });

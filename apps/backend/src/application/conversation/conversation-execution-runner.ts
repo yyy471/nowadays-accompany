@@ -603,7 +603,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const dialogueRecall = dialogueRecallEnabled ? {
         executionId: execution.executionId,
         project: (call: ModelToolCall, result: Record<string, unknown>) => projectDialogueRecall({
-          access: this.ctx.roleAccess, executionId: execution.executionId, roleId, windowId, call, result,
+          access: this.ctx.roleAccess, executionId: execution.executionId, roleId, windowId, audience, call, result,
         }),
       } : undefined;
       if (taskId && !running.superseded && continuationTask?.status === "active") engineering.claim(taskId, execution.executionId);

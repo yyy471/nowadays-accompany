@@ -32,6 +32,7 @@ function fixture(t: TestContext) {
     room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
       name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
       deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 6) room.db.exec("DROP TABLE room_player_inputs");
     if (version < 5) for (const table of interactionTables) room.db.exec("DROP TABLE " + table);
     if (version < 4) room.db.exec("DROP TABLE room_stage_policy; DROP TABLE room_stage_evidence_outbox");
     if (version < 3) for (const table of tables) room.db.exec("DROP TABLE " + table);
@@ -45,12 +46,13 @@ function fixture(t: TestContext) {
   return { open, prepare, path };
 }
 
-for (const version of [0,1,2,3,4,5]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+for (const version of [0,1,2,3,4,5,6]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
   const { open, prepare } = fixture(t);
   prepare(version);
   for (let i = 0; i < 2; i++) {
     const room = open();
-    assert.equal(room.db.pragma("user_version", { simple: true }), 5);
+    assert.equal(room.db.pragma("user_version", { simple: true }), 6);
+    assert.ok(room.db.prepare("SELECT turn_id,original_text FROM room_player_inputs"));
     for (const table of interactionTables) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
     assert.equal(room.stagePolicy().policy, "isolated");
     assert.equal(room.stagePolicy().revision, 1);
@@ -64,9 +66,9 @@ for (const version of [0,1,2,3,4,5]) test("群房 V" + version + " 升级并重�
   }
 });
 
-test("新建 V5 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
+test("新建 V6 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
-  assert.equal(room.db.pragma("user_version", { simple: true }), 5);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 6);
   for (const update of ["id=2", "policy='other'", "revision=0", "revision=1.5"])
     assert.throws(() => room.db.exec("UPDATE room_stage_policy SET " + update), /CHECK/);
   const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
@@ -115,11 +117,13 @@ for (const [version, damage] of [
   [5, "ALTER TABLE room_interaction_witnesses RENAME COLUMN witness_id TO broken"],
   [5, "ALTER TABLE room_speaker_activity DROP COLUMN updated_at"],
   [5, "DROP INDEX room_interaction_target; CREATE INDEX room_interaction_target ON room_open_interactions(status,target_role_id)"],
-  [6, ""],
+  [6, "DROP TABLE room_player_inputs"],
+  [6, "ALTER TABLE room_player_inputs RENAME COLUMN original_text TO broken"],
+  [7, ""],
 ] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
   const { open, prepare } = fixture(t);
   prepare(version, damage);
-  assert.throws(() => open(), { code: version > 5 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+  assert.throws(() => open(), { code: version > 6 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
 });
 
 test("V4 升级冲突回滚，保留既有策略和修订，排障后可重开", t => {

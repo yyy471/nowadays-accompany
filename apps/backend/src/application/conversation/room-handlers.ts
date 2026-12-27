@@ -13,10 +13,16 @@ import type { ConversationService } from "./conversation-service.js";
 import type { OutfitPreparationPort } from "./conversation-internal-types.js";
 import type { GroupRooms } from "./group-rooms.js";
 import { enrichRoomActor, historyLabel } from "./room-actor.js";
-import { actorScene, namedRoomScene, publicRoomLedger } from "./room-ledger.js";
+import { actorScene, namedRoomScene, publicRoomLedger, withoutDepartedRoomSeats } from "./room-ledger.js";
 import type { createRoomModel } from "./room-model.js";
 import { TaskLifecycle } from "./task-lifecycle.js";
 import { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
+import { invalidateRoomWorldbook, isRoomWorldbookCurrent, listRoomWorldbooks, validateRoomWorldbook } from "./room-worldbook.js";
+import { roomStoryChanges, roomStoryProgress } from "./room-story.js";
+import { recentPartners } from "./room-actions.js";
+import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
+import { excerptWithStance } from "../../domain/story-progress.js";
+import { eligibleRoomMemories, grantedRoomMemories } from "../../storage/memory/room-memory-store.js";
 
 type RoomHandlers = Omit<ConstructorParameters<typeof GroupRooms>[0], "index" | "root" | "scenes">;
 
@@ -61,15 +67,27 @@ export function createRoomHandlers(deps: {
   }
   return {
     now,
+    worldbooks: ids => listRoomWorldbooks(roleAccess, ids),
+    resolveWorldbook: (ids, ref) => validateRoomWorldbook(roleAccess, ids, ref),
+    worldbookCurrent: ref => deps.exists(ref.roleId) && isRoomWorldbookCurrent(roleAccess, ref),
+    memories(roleId, items, preview) {
+      return roleAccess.withStore(roleId, ({ business }) =>
+        (preview ? eligibleRoomMemories : grantedRoomMemories)(business.db, roleId, items));
+    },
     stageEvidence: new RoomStageEvidenceService(roleAccess, conversation.stageVerifier, deps.exists, deps.canStart, now),
     seat(id) {
-      const role=roleService.getRole(id);
-      const outfitId=roleService.getState(id).state.outfitId;
-      const outfits=appearanceService.list(id).items;
-      const outfit=outfits.find(item=>item.outfitId===outfitId)??outfits[0];
-      const {progression,roleAttire}=conversation.getWindowSceneState(id,role.defaultWindowId).state;
-      const stageId=progression?.currentStageId??null;
-      return {roleId:id,name:role.displayName,present:true,attire:roleAttire,stageId,homeAssetId:outfit?.home?.assetId??null,stageLocked:progression?.stageLocked??false,outfitId:outfit?.outfitId??null,assetId:outfit?.sprites[0]?.assetId??outfit?.home?.assetId??null};
+      const role = roleService.getRole(id);
+      const outfitId = roleService.getState(id).state.outfitId;
+      const outfits = appearanceService.list(id).items;
+      const outfit = outfits.find(item => item.outfitId === outfitId) ?? outfits[0];
+      // 只沿用阶段和衣柜里的套装。单聊的临时衣着、身体变化等描述可能包含仅两人知道的经历。
+      const { progression } = conversation.getWindowSceneState(id, role.defaultWindowId).state;
+      return {
+        roleId: id, name: role.displayName, present: true,
+        stageId: progression?.currentStageId ?? null, stageLocked: progression?.stageLocked ?? false,
+        outfitId: outfit?.outfitId ?? null, homeAssetId: outfit?.home?.assetId ?? null,
+        assetId: outfit?.sprites[0]?.assetId ?? outfit?.home?.assetId ?? null,
+      };
     },
     exists:id=>deps.exists(id),
     available:id=>deps.exists(id)&&deps.canStart(id),
@@ -123,11 +141,13 @@ export function createRoomHandlers(deps: {
         const row=s.business.db.prepare(`SELECT room_result_json AS result FROM executions
           WHERE room_id=? AND room_turn_id=? AND room_turn_revision=? AND status='completed' ORDER BY rowid DESC LIMIT 1`)
           .get(roomId,turn.turnId,turn.revision) as {result:string}|undefined;
-        return row?.result?JSON.parse(row.result):null;
+        if (!row?.result) return null;
+        const { worldbookActivation: _activation, ...reply } = JSON.parse(row.result);
+        return reply;
       });
     },
     validateDirector,
-    async direct(director,seats,present,history,remaining,signal){
+    async direct(director,seats,present,history,remaining,signal,story){
       // 发言候选排除了上一位发言人。自动导演按在场可用成员的稳定编号独立选择。
       if (director) validateDirector(director);
       const modelOwner = director ?? present.map(seat => seat.roleId).sort().find(id => {
@@ -137,42 +157,90 @@ export function createRoomHandlers(deps: {
       });
       if (!modelOwner) return null;
       // 导演能生成全场可见的旁白、给演员场控建议。只让它接触当前所有人共同见证的原话。
-      const shared = history.filter(t => !t.deleted && t.status === "completed" &&
+      const witnessed = history.filter(t => !t.deleted && t.status === "completed" &&
         sharedWith(t.witnesses, present.map(s => s.roleId)));
+      const shared = witnessed.slice(-ROOM_INTERACTION_WINDOW);
       const sharedIds = new Set(shared.map(t => t.turnId));
       const last = shared.at(-1);
-      const ledger = last?.afterLedger ?? last?.before?.ledger;
+      const phone = story.channel === "phone";
+      // 旧版手机棒可能复制了上一幕的账本。用所有人共同见证的现场原件取地点。
+      const physical = shared.slice().reverse().find(t => t.channel !== "phone");
+      const prior = phone ? undefined : withoutDepartedRoomSeats(physical?.afterLedger ?? physical?.before?.ledger,
+        present.map(s => s.roleId).filter(id => !story.departedSinceTurn?.includes(id)));
+      const ledger = story.sceneEntry && !story.declaredPlace ? undefined : prior;
+      const pending = roomStoryProgress("", witnessed, last?.before?.boundary?.generation ?? 0).pendingPlayerChoices;
+      const opening = story.action === "opening" && story.first && !!story.premise;
+      const advancing = story.action !== "reply" && story.first;
+      const allowCue = !phone && !story.narrated && last?.kind !== "narrator";
+      const paired = new Set(shared.flatMap(t => t.speakerRoleId ? [t.speakerRoleId] : [])).size >= 2;
+      const earlier = roomStoryChanges(witnessed.slice(0, -ROOM_INTERACTION_WINDOW), 2);
       const instruction = [
-        '你是群聊导演。只返回一个 JSON 对象，从发言、环境旁白和交还玩家中选一项。',
+        '你是群聊导演。只返回一个 JSON 对象。' + (phone
+          ? '当前是手机群聊，只能选人发短消息或交还玩家。不能写旁白或假定大家在一起。'
+          : allowCue ? '当前是同场对话，从发言、环境旁白和交还玩家中选一项。' : '当前是同场对话，选人接住刚才的变化或交还玩家，暂不续写旁白。'),
         '发言：{"nextSpeakerRoleId":"候选编号","addressedTo":["受话人编号"],"replyToTurnId":"接续的发言编号","beatIntent":"一句简短意图"}。',
         '发言人从 seats 选，优先让被直接叫到、问到的人接话。受话人从 present 选，可含上一位发言人，排除本人。玩家用 player，面向全场用 []。',
-        '从 history 选实际接续的原话，分清谁在问谁、谁等谁回答。可以接续早先的玩家问题，也可让同伴彼此回应。只点出未决事项，别预写台词、动作、内心、亲疏关系和答案。',
-        'history 只含共同见证的内容。有人新加入时，勿追问其缺席时的事。环境旁白 {"publicCue":"简短环境变化"} 只写所有人可感知的客观变化。',
+        '从 history 选实际接续的原话。要回先前的问题或邀请，replyToTurnId 就填那条原话的 turnId，别挂到刚才另一人的话上。分清谁在等谁回答，允许同伴彼此接话。只点出未决事项，别预写台词、动作、内心、亲疏关系和答案。',
+        'history 只含共同见证的内容。有人新加入时，勿追问其缺席时的事。短信是群里发出的文字，不证明到场。开场设定只交代起点，已发生的变化以原话为准。',
+        story.recollections?.length && 'recollections 是共同见证的更早原话。按后来的改口和实际行动接续，优先让当事人回应；只从 history 选接话编号。',
+        allowCue && '环境旁白 {"publicCue":"简短环境变化"} 只写所有人可感知且有来由的客观变化，给人物留出反应的机会。不得代替玩家或在场成员说话或决定。回应只用动作或间接叙述，正文不写引号、直接台词、姓名前缀或演出标记。',
+        allowCue && '若玩家或同伴直接招呼已在场的临时配角，可简述对方演示的动作、回答的要点或阻碍。不能由成员替对方答应，不替旁人揭晓未交代的往事和重要结果。',
+        allowCue && advancing && last?.kind === "role" && '如果正在等眼前的一件事，可以用 publicCue 演到看得见或听得清的一步。只推进确实办过的那几份，别用全体结果补上谁还没做的选择。尊重明确的暂停，不替玩家或成员交接物品、作答或承诺。',
+        story.narrated && '这次推进已经有了一处变化。留给人物回应，或停在这里等玩家，不要直接跳到事情结束。',
+        !phone && last?.kind === "narrator" && '若刚有配角回答，看看谁一直在等这个答复，能让当事人接着办自己的事就趁现在。',
+        '优先接住玩家的情绪和当下意愿。挑一个会受上句话影响的人，接住对方的行动、疑问或分歧。有当事人在，别让第三人替答。除非玩家逐个问，省去轮流答应、报到或安慰。',
+        opening && '根据 premise 选择最有理由先动手或先发消息的成员，让起点中的事情真的发生。不要按名单顺序分配。',
+        !phone && !story.sceneEntry && recentPartners(shared)
+          ? '刚才有两个人在互动。留意位置和手头的事，玩家身边的人可以先回应，另一边若有没做完的事也能接着做。别为了换人说话就拆散正在配合的两人。'
+          : paired && seats.some(s => !s.recentSpeakingShare) && '已有两个人说过话。若没有必须由本人回答的问题，优先看看还没开口的同伴能否带来不同眼光、动作或意外的反应。',
+        '向同伴说话不一定在等回答。已有人接话且没有追问时，可让有新信息或能动手的人加入，也可在事情有着落时停下。',
+        '玩家问起近况或让大家商量时，给同伴彼此回应的机会。若只在征求异议，不必逐人确认，沉默不算同意。',
+        story.sceneEntry && 'present 里的成员参与本场对话。站位、能否看清和听清以本幕为准，别沿用上次见面和手机约定，也不用逐人安排入场。',
+        !phone && present.length > 1 && '分头行动时按眼前的同行关系接话。不要为了照顾发言次数让已经离开的人隔空插话或递物。',
+        story.multipleQuestions && '玩家问了几件事。让能补充信息的人接话，保留玩家原话为回复目标。',
+        story.askingEach && '玩家明确在逐个提问，优先让还没回答的人说自己的看法。',
+        story.peersTalking && '玩家把话头交给同伴，留给成员直接接话的机会，不用人人表态。',
+        story.quiet && '尊重玩家想安静旁听的意愿，不急着向玩家追问。',
+        story.changeSubject && '玩家想换话题，先放下之前的事。',
+        story.stay && '停留在这一刻，除非玩家主动要求转场。',
+        story.action !== "reply" && '玩家主动让故事往前走，没有新发言。先推进一个有变化的片段。能由同伴自行决定的事可以做，玩家未作选择时不要代为承诺，别把试探和沉默当成同意。',
         'seats 按接话依据和节奏排序。topicLink 仅提示近期谈过这个话题（spoke）或曾就此对当前说话人发言（exchanged）。按原话判断是否值得接续，尊重拒绝与改口，不推断亲疏。',
-        '轮到玩家回应或其他人只能重复、附和时，返回 {"yieldToPlayer":true}。remaining 是上限，不必用完。不要为了轮流说话而打断问答。',
-      ].join("\n");
+        advancing ? (allowCue ? '玩家刚按下推进，这一棒请选择发言或环境变化。' : '玩家刚按下推进，请选一位成员接话。') +
+          '若决定权还在玩家手里，就接着演不依赖那个决定的一小步。' :
+          '轮到玩家回应或其他人只能重复、附和时，返回 {"yieldToPlayer":true}。remaining 是上限，不必用完。不要为了轮流说话而打断问答。',
+      ].filter(Boolean).join("\n");
       const output = await roomModel(modelOwner, instruction, JSON.stringify({
         seats: seats.map(({ roleId, addressed, handoff, openInteractionCount, recentSpeakingShare, activityBand, topicLink }) =>
-          shared.length ? { roleId, name: present.find(seat => seat.roleId === roleId)?.name,
+          shared.length || opening ? { roleId, name: present.find(seat => seat.roleId === roleId)?.name,
             addressed, handoff, openInteractionCount, recentSpeakingShare, activityBand, topicLink } : { roleId }),
-        present: present.map(({roleId,name}) => shared.length ? {roleId,name} : {roleId}),
-        remaining, scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present,
+        present: present.map(({roleId,name}) => shared.length || opening ? {roleId,name} : {roleId}),
+        remaining, ...(story.premise && { premise: story.premise }), ...(earlier.length && { earlier }),
+        ...(story.recollections?.length && { recollections: story.recollections }),
+        ...(pending.length && { pendingPlayerChoices: pending }),
+        // 只标新时间时，旧地点仍在 previousPlace。不能借此把上次的持物和陈设都当成当前现场。
+        ...(story.sceneEntry && !story.declaredPlace && last?.kind === "user" && last.boundary &&
+          last.afterLedger?.timeAndScene.storyTime && { storyTime: last.afterLedger.timeAndScene.storyTime }),
+        ...(story.sceneEntry && !story.declaredPlace && prior && { previousPlace: {
+          location: prior.timeAndScene.location, subLocation: prior.timeAndScene.subLocation,
+          fixedAppearance: prior.timeAndScene.fixedAppearance,
+        } }),
+        scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present,
           { boundary: last?.boundary ?? last?.before?.boundary }), present)),
         history: shared.map(t => ({
           turnId: t.turnId, kind: t.kind, speaker: t.kind === "user" ? "玩家" : t.name,
           speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
           addressedTo: t.addressedTo, replyToTurnId: t.replyToTurnId && sharedIds.has(t.replyToTurnId) ? t.replyToTurnId : null,
-          content: t.content,
+          channel: t.channel ?? "scene", content: excerptWithStance(t.content, 1000).text,
         })),
       }), "director", signal);
       const result=JSON.parse(output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1"));
       if (result.yieldToPlayer === true || result.kind === "yield") return { kind: "yield" };
       const cue = directionText(result.kind === "public_cue" ? result.text : result.publicCue, 500);
-      if (cue) return { kind: "public_cue", text: cue };
+      if (cue && !phone) return { kind: "public_cue", text: cue };
       const speaker = seats.find(s => s.roleId === (result.kind === "speak" ? result.roleId : result.nextSpeakerRoleId));
       if (!speaker) return null;
       const validTarget = result.replyToTurnId === undefined || sharedIds.has(result.replyToTurnId);
-      const beatIntent = shared.length && validTarget && directionText(result.beatIntent, 240);
+      const beatIntent = (shared.length || opening) && validTarget && directionText(result.beatIntent, 240);
       return {
         kind: "speak", roleId: speaker.roleId,
         ...(beatIntent && { beatIntent }),
@@ -183,8 +251,10 @@ export function createRoomHandlers(deps: {
       };
     },
     invalidateMirror(id, roomId, seq, revision) {
-      roleAccess.withStore(id, storage => new MemoryInvalidationService(storage.business.db, id)
-        .invalidateRoom(roomId, seq, revision, now().toISOString()));
+      roleAccess.withStore(id, ({ business }) => {
+        invalidateRoomWorldbook(business.db, id, roomId, seq, revision);
+        new MemoryInvalidationService(business.db, id).invalidateRoom(roomId, seq, revision, now().toISOString());
+      });
       deps.kickMemory(id);
     },
     remember(id,room,turn){
@@ -201,8 +271,9 @@ export function createRoomHandlers(deps: {
       roleAccess.withStore(id,storage=>{
         const db=storage.business.db;
         db.transaction(()=>{
-          const clock = (turn.afterLedger ?? turn.before?.ledger)?.timeAndScene;
-          const witnesses = { revision: turn.revision, witnessIds: turn.witnesses, recipientIds: turn.addressedTo ?? [],
+          const clock = turn.channel === "phone" ? undefined : (turn.afterLedger ?? turn.before?.ledger)?.timeAndScene;
+          const witnesses = { revision: turn.revision, channel: turn.channel ?? "scene",
+            witnessIds: turn.witnesses, recipientIds: turn.addressedTo ?? [],
             ...(turn.kind === "user" ? { actorId: "player" } : turn.speakerRoleId ? { actorId: turn.speakerRoleId } : {}),
             ...(clock?.clockMode === "story" && { storyTime: clock.storyTime }) };
           const changed = db.prepare(`INSERT INTO group_turn_mirrors VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(turnId) DO UPDATE SET

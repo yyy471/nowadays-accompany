@@ -1,12 +1,30 @@
-type Place={roleId:string;assetId?:string;category:'indoor'|'street'|'outdoor'|'cafe'|'neutral'};
+import type { PresentEntry, SceneTimeAndScene } from './api-types';
 
-export type Seat = {roleId:string; name:string; present:boolean; available:boolean; homeAssetId?:string|null; assetId:string|null};
+export type RoomChannel = 'scene' | 'phone';
+export type WorldbookRef = { roleId: string; bookId: string; revision: number };
+export type WorldbookOption = WorldbookRef & { name: string; entryCount: number };
+type Ledger = {
+  timeAndScene: SceneTimeAndScene;
+  positions: Omit<PresentEntry, 'subtext'>[];
+  spatialRelations: string;
+};
+type Place={roleId:string;location?:string;assetId?:string;category:'indoor'|'street'|'outdoor'|'cafe'|'neutral'};
+
+export type Seat = {
+  roleId: string; name: string; present: boolean; scenePresent?: boolean; phonePresent?: boolean;
+  available: boolean; homeAssetId?: string | null; assetId: string | null;
+};
 export type Turn = {seq:number;turnId:string; revision:number; addressedTo?:string[]; speakerRoleId:string|null; name:string; content:string; seatSnapshot?:Seat; before?:{background?:Place|null}; scene?:{assetId:string;layer:'background'|'full_scene'}|null; assetId:string|null;
+  channel?: RoomChannel; replyToTurnId?: string | null; replyToRevision?: number; createdAt?: string;
+  boundary?: { declaredPlace?: boolean }; afterLedger?: Ledger;
   kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;voice?:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
 export type RoomName = {roomId:string; name:string; metadataRevision:number};
 export type Index = RoomName & {directorResourceId:string|null; directorModelName:string|null; unavailable?:string};
 export type Page = {turns:Turn[]; nextBefore:number|null};
 export type Snapshot = Index & Page & {version:number; baseVersion?:number; seats:Seat[]; used:number; pending:string|null; presented:string|null; waitReason:string|null;
+  ready?: boolean; channel?: RoomChannel; pendingChannel?: RoomChannel | null; premise?: string; ledger?: Ledger;
+  sharedWorldbook?: (WorldbookOption & { stale: boolean }) | null;
+  memoryCounts?: Record<string, number>;
   mediaVersion?: number; imageJob?: {layer:'background'|'full_scene'; status:'queued'|'generating'|'failed'|'succeeded'|'discarded'} | null};
 
 export type RoomMergeResult =
@@ -93,9 +111,22 @@ export function createRoomSync(options: {
   }
   return {
     receive,
-    metadata(info: RoomName | Index, seats?: Seat[]) {
-      if (!closed && current && info.roomId === options.roomId && info.metadataRevision >= current.metadataRevision)
-        commit({ ...mergeMetadata(current, info), ...(seats && { seats }) });
+    metadata(info: (RoomName | Index) & Partial<Pick<Snapshot, 'version' | 'memoryCounts'>>, seats?: Seat[], book?: Snapshot['sharedWorldbook']) {
+      if (closed || !current || info.roomId !== options.roomId || info.metadataRevision < current.metadataRevision) return;
+      // 房间改名与对话独立推进。旧名单不能覆盖刚生效的到场范围，也不能还原已撤销的单聊授权。
+      if (info.version !== undefined && info.version !== current.version) {
+        if (info.metadataRevision > current.metadataRevision) commit(mergeMetadata(current, info));
+        if (Number.isSafeInteger(info.version) && info.version > current.version) {
+          target = Math.max(target, info.version);
+          void refresh();
+        }
+        return;
+      }
+      const previous = current.sharedWorldbook;
+      // 角色资料变动会发同版本元数据。它只更新当前书的有效性，绝不能把刚换下的书写回。
+      const same = book && previous && book.roleId === previous.roleId && book.bookId === previous.bookId && book.revision === previous.revision;
+      commit({ ...mergeMetadata(current, info), ...(seats && { seats }), ...(same && { sharedWorldbook: book }),
+        ...(info.memoryCounts && { memoryCounts: info.memoryCounts }) });
     },
     close() {
       closed = true;

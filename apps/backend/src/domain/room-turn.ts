@@ -3,6 +3,9 @@ import type { MessageSegmentDraft } from "./message-segments.js";
 import type { SceneBackground } from "./scene-background.js";
 import type { SceneImageLayerMode } from "./scene-image.js";
 import type { WindowSceneState } from "./scene-ledger.js";
+import type { MessageChannel } from "./conversation-records.js";
+import type { RoomWorldbookOption } from "./room-worldbook.js";
+import type { RoomMemoryRef } from "./room-memory-grant.js";
 type Person = WindowSceneState["present"][number];
 export interface RoomLedger {
   timeAndScene: WindowSceneState["timeAndScene"];
@@ -86,11 +89,15 @@ export interface RoomSceneBoundary {
   sourceRevision: number;
   generation: number;
   reason: "explicit_later_scene";
+  /** 玩家在场记里同时写明了时间与地点，账本已经属于新的一幕。 */
+  declaredPlace?: true;
 }
 
 export interface RoomScenePreparation {
   ledger?: RoomLedger;
   boundary?: RoomSceneBoundary;
+  /** 现场对新到场者可见。转入手机后，上一幕只属于亲历那一幕的人。 */
+  sceneScope?: { witnesses: string[]; paused: boolean };
 }
 
 export interface RoomSceneState extends RoomScenePreparation {
@@ -99,13 +106,26 @@ export interface RoomSceneState extends RoomScenePreparation {
   present: string[];
 }
 
+/** 自由推进的起点独立于发言人。中断、交棒或重演均不能把应用操作变成玩家说过的话。 */
+export interface RoomAdvance {
+  kind: "opening" | "continue";
+  afterSequence: number;
+}
+
 export interface RoomTurn {
+  /** 早期房间只有现场发言，缺失时按 scene 读取。 */
+  channel?: MessageChannel;
+  advance?: RoomAdvance;
   explicitHandoff?: boolean;
   replyToTurnId?: string | null;
   replyToRevision?: number;
   beatIntent?: string;
   addressedTo?: string[];
+  /** 演员的话明确转向另一位时，重演仍从原先的受话人开始。 */
+  proposedAudience?: string[];
   before?: RoomSceneState;
+  /** 换场时未共同见证的旧账本仅用于撤回和重演补偿，不属于可引用的现场。 */
+  previousScene?: { ledger?: RoomLedger; background: RoomBackground | null };
   afterLedger?: RoomLedger;
   /** 仅标记触发换场的玩家棒，后继棒通过 before 继承。 */
   boundary?: RoomSceneBoundary;
@@ -146,7 +166,24 @@ export interface RoomTurn {
   deliveryPending: boolean;
   createdAt: string;
 }
+
+/** 长线回看只取已发表的正文和来源。席位快照、私人账本和输入底稿不进入候选集。 */
+export type RoomRecallSource = Pick<RoomTurn,
+  "seq" | "turnId" | "revision" | "channel" | "kind" | "name" | "content" | "replyToTurnId" | "replyToRevision"> &
+  { includesOtherSpeaker?: 0 | 1; startsScene?: 0 | 1 };
+
 export interface RoomState extends RoomScenePreparation {
+  channel?: MessageChannel;
+  pendingChannel?: MessageChannel;
+  /** 缺省与旧房间一样两个渠道都参与。另存于调度状态，避免重演恢复旧席位快照时覆盖成员选择。 */
+  channelOnly?: Record<string, MessageChannel>;
+  /** 末棒开始后曾经退场的人。即使本人已经返回，旧棒的结算、撤回和重演也不能恢复其旧站位。 */
+  departedSinceTurn?: string[];
+  premise?: string;
+  sharedWorldbook?: RoomWorldbookOption | null;
+  /** 用户逐条准许本人在该组成员面前提及的往事。只存来源锚点，新成员入群即清空。 */
+  memoryGrants?: { roleId: string; items: RoomMemoryRef[] }[];
+  advance?: RoomAdvance;
   /** 图片任务和历史素材独立变化，不能撤销正在等待的导演选择。 */
   mediaVersion?: number;
   /** 按房间冷却。撤回、重演不退还已经受理的自动生成额度。 */

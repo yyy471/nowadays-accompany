@@ -1561,6 +1561,10 @@ function migrateBusinessV72(db: Database.Database): void {
   `);
 }
 
+// V63 的 channel 专属直聊。旧群聊锚没有可靠的渠道快照，不用当前房间状态补写。
+export const BUSINESS_SCHEMA_V72_SQL = BUSINESS_SCHEMA_V69_SQL + BUSINESS_V70_SQL + BUSINESS_V71_SQL;
+const roomChannelColumn = "TEXT CHECK(room_channel IS NULL OR (scope_kind='room' AND room_channel IN ('scene','phone')))";
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1568,7 +1572,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V69_SQL + BUSINESS_V70_SQL + BUSINESS_V71_SQL,
+    BUSINESS_SCHEMA_V72_SQL + `ALTER TABLE experience_references ADD COLUMN room_channel ${roomChannelColumn};`,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1697,6 +1701,7 @@ export function openBusinessDatabase(
         }
       },
       71: migrateBusinessV72,
+      72: db => addColumnIfMissing(db, "experience_references", "room_channel", roomChannelColumn),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

@@ -92,7 +92,7 @@ async function run(){
       assert.equal(await ev("document.querySelector('[aria-label=房间名称]').value"),'阿澄、晓枫、小雨、远山');
       await input('[aria-label="房间名称"]','离线候车室');
       await ev("document.querySelector('#room-create .ui-disclosure-trigger').click()");
-      await wait("document.querySelector('#room-create select')?.options.length>1", "读取可用导演服务");
+      await wait("document.querySelector('#room-create select[name=directorService]')?.options.length>1", "读取可用导演服务");
       const choosePolicy = value => ev(`(() => {
         const field = document.querySelector('select[name=stageEvidencePolicy]');
         field.value = ${JSON.stringify(value)};
@@ -101,7 +101,7 @@ async function run(){
       await wait("document.querySelector('#room-create select[name=stageEvidencePolicy]')?.value==='isolated' && document.querySelector('#room-create').textContent.includes('群聊经历保留，主线阶段独立')", '默认主线独立');
       await choosePolicy('allow_main_review');
       await wait("document.querySelector('#room-create').textContent.includes('待确认建议')", '创建时选择人工确认');
-      await ev("const directorSelect = document.querySelector('#room-create select');directorSelect.selectedIndex=1;directorSelect.dispatchEvent(new Event('change',{bubbles:true}))");
+      await ev("const directorSelect = document.querySelector('#room-create select[name=directorService]');directorSelect.selectedIndex=1;directorSelect.dispatchEvent(new Event('change',{bubbles:true}))");
       await wait("!!document.querySelector('#room-create [role=combobox]')", "导演型号");
       await input('#room-create [role=combobox]', 'offline-chat');
       await click('创建房间');await wait("!!document.querySelector('.room-line')","房间舞台");
@@ -164,6 +164,10 @@ async function run(){
       await wait("roomAudioEvents.some(e=>e[0]==='playing')","第一位演员实际开始播放");
       await wait("document.querySelector('.room-line span')?.textContent==='听见了。' && document.querySelector('.room-reply')?.textContent.includes('正在发言') && roomProgress.length>0", "模型仍在生成时已能读、听、确认首句");
       assert.ok(await ev("roomProgress.every(p => p.throughOrdinal===0 && !p.finalSegmentId)"));
+      await ev("document.querySelector('[aria-label=房间成员]').click()");
+      await wait("document.querySelectorAll('.room-presence input:disabled').length >= 8 && !document.querySelector('.room-presence input:enabled')",
+        '正在生成时只能查看名单，不能改变已领取发言的见证人');
+      await closeDialog();
       child.send('finish-actor');
       await wait("!document.querySelector('.room-reply')?.textContent.includes('正在发言')", "演员交付尾段");
       await wait("studyGains.some(g => Math.abs(g - 0.056) < 0.001)", "群聊语音播报压低环境音");
@@ -171,6 +175,7 @@ async function run(){
       await layout('avg');
       await cmd('Emulation.setDeviceMetricsOverride',{width:720,height:540,deviceScaleFactor:1,mobile:false});
       await wait("document.querySelectorAll('.room-portrait img').length===2 && document.querySelector('.theater-visible')?.textContent.includes('听见了')","窄窗两位立绘与当前对白");
+      await wait("document.querySelector('.room-seats').scrollWidth<=document.querySelector('.room-seats').clientWidth+1", "窄窗剧场四个短姓名无需横向滚动");
       assert.deepEqual(await ev("[...document.querySelectorAll('.room-portrait')].map(p=>p.getAttribute('aria-label'))"),
         ['点名阿澄','点名远山'], '窄窗同时显示发言人和导演指定的第四席受话人');
       assert.equal(await ev("document.querySelector('.room-dialogue textarea').getClientRects().length"),0);
@@ -405,7 +410,7 @@ async function run(){
       await press('Escape',27);
       await wait("!document.querySelector('[role=dialog]')", '关闭主线设置');
       await click('新的候车室');
-      await wait("!!document.querySelector('[aria-label=房间消息]')", '房间输入框');
+      await wait("!!document.querySelector('[aria-label=房间消息]:not(:disabled)')", '房间输入框');
       await ev(`(() => {
         const original = window.fetch;
         window.roomSubmissions = [];
@@ -428,6 +433,8 @@ async function run(){
       assert.equal(await ev('roomSubmissions.length'), 1, '退房重入未重复提交');
       await ev('window.releaseRoomMessage()');
       await wait("document.querySelector('[aria-label=房间消息]')?.value===''", '迟到回执清除已发草稿');
+      await click('返回房间列表');
+      await require('../helpers/room-story.cjs').verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, closeDialog, press });
     });
     console.log('群聊真实后端 Electron 验收通过');
   } finally {if(child.connected)child.send('close');await exited;}

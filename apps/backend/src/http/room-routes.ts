@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AppError } from "../domain/errors.js";
 import { STAGE_EVIDENCE_POLICIES } from "../domain/stage-evidence-scope.js";
+import { roomWorldbookRefSchema } from "../domain/room-worldbook.js";
 import type { ApiServices } from "./api-services.js";
 import type { Router } from "./router.js";
 import { parseBody } from "./validation.js";
@@ -10,16 +11,37 @@ import { abortSignalFor } from "./request-signal.js";
 import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
 const roomName = z.string().trim().min(1).max(100);
+const channel = z.enum(["scene", "phone"]).optional();
+const members = z.array(id).min(1).max(32);
 const director = z.object({ resourceId: id, modelName: id.trim().min(1) });
 const stageEvidencePolicy = z.enum(STAGE_EVIDENCE_POLICIES);
 const key = z.object({ idempotencyKey: id });
 export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiServices, "rooms" | "voice">) {
   const path = "/v1/rooms/:roomId";
   router.add("GET", "/v1/rooms", () => ({ status: 200, body: { items: rooms.list() } }));
+  router.add("POST", "/v1/rooms/worldbooks", async ({ request }) => {
+    const { roleIds } = parseBody(z.object({ roleIds: members }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.worldbooks(roleIds) };
+  });
   router.add("POST", "/v1/rooms", async ({ request }) => {
-    const body = parseBody(z.object({ name: roomName, roleIds: z.array(id).min(1).max(32),
+    const body = parseBody(z.object({ name: roomName, roleIds: members, channel,
+      premise: z.string().trim().max(2000).optional(), sharedWorldbook: roomWorldbookRefSchema.nullable().optional(),
       directorModelBinding: director.optional(), stageEvidencePolicy: stageEvidencePolicy.optional() }), await readJsonBody(request));
-    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null, body.stageEvidencePolicy) };
+    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null, body.stageEvidencePolicy, body) };
+  });
+  router.add("PUT", path + "/worldbook", async ({ params, request }) => {
+    const body = parseBody(z.object({ sharedWorldbook: roomWorldbookRefSchema.nullable(),
+      expectedVersion: z.number().int().nonnegative().safe() }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.setWorldbook(params.roomId!, body.sharedWorldbook, body.expectedVersion) };
+  });
+  router.add("GET", path + "/memories/:roleId", ({ params }) => ({
+    status: 200, body: rooms.memoryOptions(params.roomId!, params.roleId!),
+  }));
+  router.add("PUT", path + "/memories/:roleId", async ({ params, request }) => {
+    const memory = z.object({ evidenceId: id, sourceRevision: z.number().int().positive().safe() }).strict();
+    const body = parseBody(z.object({ expectedVersion: z.number().int().nonnegative().safe(),
+      items: z.array(memory).max(3) }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.setMemories(params.roomId!, params.roleId!, body.items, body.expectedVersion) };
   });
   router.add("GET", path + "/stage-evidence", ({ params }) => ({ status: 200, body: rooms.stageSettings(params.roomId!) }));
   router.add("PUT", path + "/stage-evidence", async ({ params, request }) => {
@@ -61,12 +83,12 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return undefined;
   });
   router.add("POST", path + "/messages", async ({ params, request }) => {
-    const body = parseBody(z.object({ submissionId: id, text: z.string().trim().min(1).max(32000) }), await readJsonBody(request));
-    return { status: 200, body: rooms.submit(params.roomId!, body.submissionId, body.text) };
+    const body = parseBody(z.object({ submissionId: id, text: z.string().trim().min(1).max(32000), channel }), await readJsonBody(request));
+    return { status: 200, body: rooms.submit(params.roomId!, body.submissionId, body.text, body.channel) };
   });
   router.add("POST", path + "/nominate", async ({ params, request }) => {
-    const b = parseBody(key.extend({ roleId: id, basedOnTurnId: id.nullable(), basedOnRevision: z.number().int().positive().nullable() }), await readJsonBody(request));
-    return { status: 200, body: rooms.nominate(params.roomId!, b.idempotencyKey, b.roleId, b.basedOnTurnId, b.basedOnRevision) };
+    const b = parseBody(key.extend({ roleId: id, basedOnTurnId: id.nullable(), basedOnRevision: z.number().int().positive().nullable(), channel }), await readJsonBody(request));
+    return { status: 200, body: rooms.nominate(params.roomId!, b.idempotencyKey, b.roleId, b.basedOnTurnId, b.basedOnRevision, b.channel) };
   });
   router.add("POST", path + "/presented", async ({ params, request }) => {
     const turn = z.object({ turnId: id, revision: z.number().int().positive() });
@@ -90,8 +112,8 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return { status: 200, body: rooms.end(params.roomId!, b.idempotencyKey, "turnId" in b ? b : undefined) };
   });
   router.add("POST", path + "/continue", async ({ params, request }) => {
-    const b = parseBody(key, await readJsonBody(request));
-    return { status: 200, body: rooms.resume(params.roomId!, b.idempotencyKey) };
+    const b = parseBody(key.extend({ channel }), await readJsonBody(request));
+    return { status: 200, body: rooms.resume(params.roomId!, b.idempotencyKey, b.channel) };
   });
   for (const op of ["retract", "regenerate"] as const)
     router.add("POST", path + "/" + op, async ({ params, request }) => {
@@ -99,8 +121,8 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
       return { status: 200, body: rooms.revise(params.roomId!, b.idempotencyKey, b.turnId, b.revision, op) };
     });
   router.add("POST", path + "/presence", async ({ params, request }) => {
-    const b = parseBody(key.extend({ roleId: id, present: z.boolean() }), await readJsonBody(request));
-    return { status: 200, body: rooms.presence(params.roomId!, b.idempotencyKey, b.roleId, b.present) };
+    const b = parseBody(key.extend({ roleId: id, present: z.boolean(), channel }), await readJsonBody(request));
+    return { status: 200, body: rooms.presence(params.roomId!, b.idempotencyKey, b.roleId, b.present, b.channel) };
   });
   router.add("POST", path + "/input-state", async ({ params, request }) => {
     const b = parseBody(z.object({ clientId: id, active: z.boolean() }), await readJsonBody(request));

@@ -58,7 +58,6 @@ import {
 import type { SceneLedgerPatch } from "../../domain/scene-ledger.js";
 import { mergeModelUsage } from "../../domain/token-usage.js";
 import { webReadingReference } from "../../domain/web-reading.js";
-import type { ModelProvider, VertexSafetyLevel } from "../../domain/model-providers.js";
 import { decisionQuery, selectAgentContext } from "./agent-context.js";
 
 export { DEFAULT_MAX_TOOL_ROUNDS, CIRCUIT_FAILURE_THRESHOLD } from "./turn-engine.js";
@@ -519,6 +518,8 @@ export class AgentGraphRunner implements TurnEngine {
     } | null = null;
     let streamFailure: { error: unknown } | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      // 图片被拒后的纯文本重试也是新派发，等待期间原请求可能已停止或撤权。
+      if (attempt > 0) this.deps.checkRunning();
       const attemptMessages = attempt === 0
         ? request.messages
         : stripImagesWithNotice(

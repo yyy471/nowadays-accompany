@@ -161,7 +161,7 @@ test("重开旧房间修正店员和纸面文字的归属，保留段号与本�
     const db = new Database(join(app.config.dataRoot, "rooms", roomId, "room.sqlite"));
     try {
       // 还原 V0 的真实表集合，避免把新版本的投递与策略伪装成旧房间已有的授权。
-      db.exec(`DROP TABLE room_interaction_witnesses; DROP TABLE room_open_interactions; DROP TABLE room_speaker_activity;
+      db.exec(`DROP TABLE room_player_inputs; DROP TABLE room_interaction_witnesses; DROP TABLE room_open_interactions; DROP TABLE room_speaker_activity;
         DROP TABLE room_stage_evidence_outbox; DROP TABLE room_stage_policy;
         DROP TABLE room_published_units; DROP TABLE room_image_jobs;
         DROP TABLE room_presentation_acks; DROP TABLE room_effect_candidates;
@@ -420,12 +420,14 @@ test("长房间按游标回看，八棒导演和语音精确定位，不遗漏�
   assert.equal(snap.turns.length, 40);
   assert.equal(snap.nextBefore, 90);
   assert.deepEqual(db.recent().map(turn => turn.seq), [121, 122, 123, 124, 125, 126, 127, 129]);
-  const history = db.actorHistory(f.secondId, 130, 10);
+  const first = db.summaryBatch(f.secondId, [f.roleId], 10, 130, 60);
+  assert.equal(first.length, 60);
+  const history = first.concat(db.summaryBatch(f.secondId, [f.roleId], first.at(-1)!.seq, 130, 60));
   assert.equal(history.length, 118);
   assert.equal(history[0]?.seq, 11);
   assert.equal(history.at(-1)?.seq, 129);
-  assert.equal(db.actorHistory(f.secondId, 130, 126).length, 12);
-  const reviewHistory = db.actorHistory(f.secondId, 130, 126, 80);
+  assert.equal(db.actorHistory(f.secondId, 130).length, 12);
+  const reviewHistory = db.actorHistory(f.secondId, 130, 80);
   assert.equal(reviewHistory.length, 80);
   assert.equal(reviewHistory[0]?.seq, 49);
   assert.ok(reviewHistory.every(t => !t.deleted));

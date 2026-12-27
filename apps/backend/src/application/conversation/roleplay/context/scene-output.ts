@@ -5,6 +5,7 @@ export function buildSceneOutputInstructions(
   resolved: ResolvedDialoguePreset | null,
   roleName: string,
   macroValues?: { localDate?: string; weekday?: string },
+  groupChat = false,
 ): { full: string; compact: string } {
   const allowBuiltin = (key: "time_and_scene" | "present_and_spatial" | "character_profiles" | "goals" | "relationship_and_tone" | "notes"): boolean =>
     resolved === null || resolved.enabledBuiltinGroups.has(key);
@@ -17,7 +18,7 @@ export function buildSceneOutputInstructions(
   if (allowBuiltin("present_and_spatial")) {
     sample.roleAttire = { state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾" };
     sample.upsertPresent = [
-      { name: "角色名", kind: "role", position: "窗边", holding: "信封", mood: "迟疑", subtext: "想问清寄信缘由" },
+      { name: groupChat ? roleName : "角色名", kind: "role", position: "窗边", holding: "信封", mood: "迟疑", subtext: "想问清寄信缘由" },
       { name: "用户", kind: "protagonist" },
     ];
     sample.spatialRelations = "隔着书桌";
@@ -58,6 +59,8 @@ export function buildSceneOutputInstructions(
   ];
 
   const rules: string[] = [];
+  // 群里每一席只提交本人这一步。交给同伴不代表对方已接住，更不能替另一席改站位。
+  const memberState = "正文里自己有走位、拿放或交接时，在 upsertPresent 写本人最后的 position 和 holding，空手用空串。其他成员由各自更新，玩家只记已经明示的动作。";
   if (allowBuiltin("time_and_scene")) {
     rules.push("timeAndScene 必须是对象");
   }
@@ -65,7 +68,9 @@ export function buildSceneOutputInstructions(
     rules.push(
       "upsertPresent 必须是对象数组（每项带 name，kind 只用 role、protagonist 或 npc；只修改或新增提及的人并保留其余人，离场用 removePresentNames 移除）",
       "用 upsertPresent 按姓名更新。appearanceDelta 写轮末仍有效的发型及穿着变化，action 写拨发、系扣等这一刻的动作。愿望、假设、遮挡不改变造型。脱下衣物后，如有明确去向，将其写入 holding 或 spatialRelations",
-      "action 默认仅本轮有效，持续动作同时写 actionOngoing:true，结束时 action 写空串。站位写 position，接触写 spatialRelations，交接时同步更新双方 holding，空手写空串。subtext 只写自己的想法",
+      "action 默认仅本轮有效，持续动作同时写 actionOngoing:true，结束时 action 写空串。" +
+        (groupChat ? memberState + "接触写 spatialRelations。" : "站位写 position，接触写 spatialRelations，交接时同步更新双方 holding，空手写空串。") +
+        "subtext 只写自己的想法",
       '主角色的持续造型使用 roleAttire。其他人物未变时省略 appearanceDelta；发生变化时写齐仍有效的差异，全部恢复默认才写空字符串 ""',
     );
   }
@@ -88,6 +93,7 @@ export function buildSceneOutputInstructions(
   const compact = ["正文后另起一行 [[nd:scene]]{}[[/nd:scene]]，仅填已知增量，未知省略，无变化用 {}，禁止改 userLocked。"];
   if (allowBuiltin("time_and_scene")) compact.push("timeAndScene 对象含 storyTime、location、fixedAppearance");
   if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
+  if (groupChat && allowBuiltin("present_and_spatial")) compact.push(memberState);
   if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
   if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
   if (verifyGoals) compact.push("进展附 step(intent/proposal/accepted/started/done/confirmed/declined/changed) 和 basis（本轮原话或当场动作短引）。未决旧事无新依据不更新");

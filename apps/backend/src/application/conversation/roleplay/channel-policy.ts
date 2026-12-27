@@ -16,7 +16,7 @@ export function resolveRpOutputMode(input: RoleplayPromptInput, kind: ChannelKin
   return mode === "assisted" || mode === "deferred" || mode === "shadow" ? mode : "inline";
 }
 
-/** 角色身份、运行环境和文本渠道是独立维度。群聊沿用现场排版，不能借用直聊的私有写入权限。 */
+/** 角色身份、运行环境和文本渠道是独立维度。群聊共享手机及现场表达规则，私有写入权限各自独立。 */
 export class ChannelPolicyFactory {
   create(input: RoleplayPromptInput) {
     const adminSeat = isAdminSeat(input.roleContext.builtinKey);

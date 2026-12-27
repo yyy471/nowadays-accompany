@@ -780,12 +780,12 @@ export class StageProgressionVerifier {
     ].join("\n");
     const content = JSON.stringify({ actor: scope.roleId, currentStage: scope.currentStageId, rules, guardrails,
       evidence: sources.map(({ turn, ref }) => ({ sequence: turn.seq, kind: turn.kind, speaker: ref.actorId,
-        addressedTo: ref.recipientIds, present: turn.before?.cast, content: turn.content,
+        addressedTo: ref.recipientIds, present: turn.before?.cast, content: turn.content, channel: turn.channel ?? "scene",
         occurredAt: ref.occurredAt, storyTime: ref.storyTime })) });
     const first = sources[0]!.turn;
     const messages: StageEvidenceMessage[] = sources.map(({ turn, ref }) => ({
       message_id: ref.evidenceId, sequence: turn.seq, content: turn.content, status: turn.status,
-      sender: turn.kind === "user" ? "user" : "assistant", channel: "scene", round_key: first.turnId,
+      sender: turn.kind === "user" ? "user" : "assistant", channel: turn.channel ?? "scene", round_key: first.turnId,
       created_at: turn.createdAt,
     }));
     return this.reviewRoomProof(scope.roleId, system, content, {

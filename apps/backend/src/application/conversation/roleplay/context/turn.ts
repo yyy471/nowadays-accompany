@@ -48,6 +48,11 @@ export const stateAndClock: ContextProvider = ({ input, policy, localClock, prev
   }
   if (input.playerTime && !phoneReply) {
     turnRequiredLines.push("本幕时间：" + input.playerTime);
+  } else if (policy.groupChat && input.room) {
+    // 两个渠道共享故事时间。设备时钟既不能推翻已发生的剧情，也不能给缺席者补上见面记录。
+    turnRequiredLines.push(phoneReply
+      ? "群消息沿用故事时间。按你读到的消息和亲历的事接续，没说的时刻和间隔留空。"
+      : "本幕沿用故事时间。按眼前的场景和原话往下走，重逢时沿用新交代的时间。");
   } else if (sceneClockIsStory) {
     turnRequiredLines.push("当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准。");
   } else {
@@ -74,7 +79,7 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
     const scope = describeUncertainFields(input.sceneLedger.uncertainKeys ?? []);
     turnRequiredLines.push((scope || "最近一幕") + "尚待核对，以原话和实际动作接续，未交代的结果留空。");
   }
-  const prior = !!input.laterScene || !!input.returningFromPhone;
+  const prior = !input.room?.declaredPlace && (!!input.laterScene || !!input.returningFromPhone);
   const formattedScene = formatSceneStateForPrompt(scene, {
     directDialogue: policy.directCharacterReply, prior,
     ...(resolvedPreset && {

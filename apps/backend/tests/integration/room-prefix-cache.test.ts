@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
+import { RoleplayRuntimeFactory } from "../../src/application/conversation/roleplay/roleplay-runtime.js";
+import { roomRecallEvidence } from "../../src/application/conversation/room-recollections.js";
 import { compareWirePrefixes } from "../../src/application/conversation/context-budget.js";
 import {
   isRoomSummaryHiddenByWitness,
@@ -34,7 +36,7 @@ function input(target = 1, extra: RoomTurn[] = []): RoomActorInput {
   return {
     roomId: "r", name: "站台", history, publication: { async publish() { throw new Error("UNEXPECTED_PUBLICATION"); } },
     turn: { ...line(history.length + 1, "a", ""), status: "generating", replyToTurnId: "t" + target, replyToRevision: 1 },
-    seat: { ...cast[0]!, present: true, assetId: null, summary: "冻存摘要甲" },
+    seat: { ...cast[0]!, present: true, assetId: null, summary: "冻存摘要甲", summaryWitnessIds: ["a", "b"] },
     signal: new AbortController().signal, releaseSlot() {}, async reclaimSlot() {},
   };
 }
@@ -139,6 +141,47 @@ test("room_summarized_target_is_quoted_only_in_tail", () => {
   const source = data.history.shift()!;
   data.replySource = source;
   assert.match(projectRoomHistory(data, 80).anchor?.quotedText ?? "", /摘要前原话/);
+});
+
+test("群聊预算先留原问答，完整近史不叠放引文，太长的原件才用摘录", () => {
+  const runtime = new RoleplayRuntimeFactory({
+    now: () => new Date("2026-01-01T10:00:00Z"), timeZone: "Asia/Shanghai", maxToolRounds: 3,
+  });
+  const data = input(27, [
+    ...Array.from({ length: 23 }, (_, i) => line(4 + i, "b", "映在湖面的云朵。".repeat(50))),
+    line(27, null, "那年提到的蓝信封，你怎么回答的来着？"),
+  ]);
+  const original = data.history[0]!, reply = data.history[1]!;
+  original.content = "蓝信封上的编号是P233，愿意帮我保管吗？";
+  Object.assign(reply, { replyToTurnId: original.turnId, content: "好，我只收到周六傍晚。" });
+  const request = (budget: number) => {
+    const projection = projectRoomHistory(data, ROOM_STAGE_HISTORY_LIMIT);
+    const earlier = roomRecallEvidence(data.history.at(-1), data.turn.seq, () => [original, reply]);
+    const prompt = runtime.create({
+      roleContext: { displayName: "阿澄", builtinKey: null, isBuiltin: false, bioText: "", definitionText: "湖畔的居民。",
+        definitionPayload: {}, state: {}, stateVersion: 1 },
+      groupChat: true, dialogueMode: "story", replyChannel: "scene",
+      room: { cast: ["本棒发言人阿澄。"], replyHint: roomReplyHint(projection.anchor), earlier },
+      pendingMessages: [], recallBriefs: [], recallWarning: null, skillBriefs: [], tools: [], warnings: [],
+      taskBrief: null, continuation: null, autonomy: null, outfitBrief: null, segmentHalt: null,
+    });
+    const selected = selectAgentContext({
+      protocol: "openai-chat", baseUrl: "https://offline.invalid/v1", resuming: false, evidenceQuery: "",
+      maxInputChars: budget, maxOutputChars: 100, prompt, request: { modelName: "offline", system: "", tools: [],
+        messages: [...projection.committed, projection.currentRequest!] },
+    });
+    return [selected.messages.map(m => m.content).join("\n"), selected.turnContext ?? ""] as const;
+  };
+  for (const size of [6200, 30_000]) {
+    const [history, context] = request(size);
+    assert.match(history, /P233.*只收到周六傍晚/su);
+    assert.doesNotMatch(context, /更早的共同经历|P233/u);
+  }
+  original.content = "云朵。".repeat(5000) + original.content;
+  const [history, context] = request(6200);
+  assert.match(history, /只收到周六傍晚/u);
+  assert.match(context, /更早的共同经历.*节选.*P233/su);
+  assert.doesNotMatch(context, /只收到周六傍晚/u);
 });
 
 test("room_unwitnessed_target_is_never_projected", () => {
@@ -333,10 +376,12 @@ test("Gate 8 (P1-06)：成员离场超 80 轮私聊后重入场，存储层按�
     const history = store.actorHistory(
       seatA.roleId,
       nextTurn.seq,
-      seatA.summarizedThrough,
       ROOM_STAGE_HISTORY_LIMIT,
       [seatA.roleId, ...nextTurn.witnesses],
     );
+    assert.deepEqual(history.map(t => t.seq), [1]);
+    assert.equal(store.hasEarlierSpeech("a", nextTurn.witnesses, 87), false);
+    assert.equal(store.hasEarlierSpeech("a", ["a", "b"], 87), true);
     const projected = projectRoomHistory({
       roomId: "r-reentry", name: "码头候船室", history, turn: nextTurn, seat: seatA,
       publication: { async publish() { throw new Error("UNEXPECTED"); } },

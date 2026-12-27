@@ -99,7 +99,11 @@ export interface WorldbookSnapshot { revision: number; books: Worldbook[] }
 export type WorldbookRuntime = z.infer<typeof runtimeBookSchema>;
 export interface WorldbookRuntimeSnapshot { revision: number; books: WorldbookRuntime[] }
 export type MatchableWorldbookSnapshot = Pick<WorldbookSnapshot, "revision"> & {
-  books: Array<Pick<Worldbook, "id" | "name" | "enabled"> & { entries: z.infer<typeof entryFields>[] }>;
+  books: Array<Pick<Worldbook, "id" | "name" | "enabled"> & {
+    /** 仅房间合成视图有异库来源，使用与激活回执保留其真实修订。 */
+    sourceRevision?: number;
+    entries: z.infer<typeof entryFields>[];
+  }>;
 };
 export interface WorldbookMatch {
   revision: number;
@@ -136,7 +140,7 @@ export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot)
     for (const entry of book.entries) {
       if (!entry.enabled || entry.visibility !== "known") continue;
       yield {
-        revision: snapshot.revision, bookId: book.id, entryId: entry.id,
+        revision: book.sourceRevision ?? snapshot.revision, bookId: book.id, entryId: entry.id,
         title: entry.title, content: entry.content, messageIds: [],
         keywords: entry.keywords, ...(entry.activation && { activation:entry.activation }),
       };
@@ -554,7 +558,11 @@ function matcher(raw: string) {
   };
 }
 
-export type WorldbookSource = {id?: string; text:string; historical?:boolean; priority?: number};
+export type WorldbookSource = {
+  id?: string; text: string; historical?: boolean; priority?: number;
+  /** 已确认的环境可以提示地点，不能代替本轮发言满足额外的触发条件。 */
+  contextOnly?: boolean;
+};
 export interface WorldbookActivationState {
   lastMatchedTurn: number | null;
   lastInjectedTurn: number | null;
@@ -579,7 +587,7 @@ export function matchWorldbooks(snapshot: MatchableWorldbookSnapshot, sources: W
 export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources: WorldbookSource[],
   context: WorldbookActivationContext = {channel:"scene",turn:1,states:new Map()}) {
   const {turn,states,channel} = context;
-  const tests = sources.filter(s => !s.historical).map(s => matcher(s.text));
+  const tests = sources.filter(s => !s.historical).map(s => ({ test: matcher(s.text), contextOnly: s.contextOnly }));
   const policies = new Map<string,WorldbookActivationPolicy>();
   const blocked = new Set<string>();
   const filtered = { revision:snapshot.revision, books:snapshot.books.filter(b => b.enabled).map(book => ({
@@ -587,9 +595,10 @@ export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources:
       if (!entry.enabled || entry.visibility !== "known" || entry.channels && !entry.channels.includes(channel)) return false;
       const policy = entry.activation;
       if (!policy) return true;
-      const has = (term:string) => tests.some(test => test(normalize(term),policy.matchMode));
-      if (policy.excludeAny?.some(has) || policy.requireAll?.some(term => !has(term))) return false;
-      const key = worldbookEntryKey({revision:snapshot.revision,bookId:book.id,entryId:entry.id});
+      const has = (term:string, requireSpeech = false) => tests.some(({ test, contextOnly }) =>
+        (!requireSpeech || !contextOnly) && test(normalize(term),policy.matchMode));
+      if (policy.excludeAny?.some(term => has(term)) || policy.requireAll?.some(term => !has(term, true))) return false;
+      const key = worldbookEntryKey({revision:book.sourceRevision ?? snapshot.revision,bookId:book.id,entryId:entry.id});
       const state = states.get(key);
       if ((state?.cooldownUntilTurn ?? 0) >= turn && (state?.stickyUntilTurn ?? 0) < turn) return false;
       policies.set(key,policy);
@@ -639,7 +648,7 @@ export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources:
     frontier = next;
   }
   const lookup = blocked.size ? {...filtered,books:filtered.books.map(book => ({...book,
-    entries:book.entries.filter(e => !blocked.has(worldbookEntryKey({revision:snapshot.revision,bookId:book.id,entryId:e.id}))),
+    entries:book.entries.filter(e => !blocked.has(worldbookEntryKey({revision:book.sourceRevision ?? snapshot.revision,bookId:book.id,entryId:e.id}))),
   }))} : filtered;
 
   function changes(delivered: ReadonlySet<string>) {

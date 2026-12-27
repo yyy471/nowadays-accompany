@@ -1,10 +1,11 @@
-import { directAudience } from "../../domain/experience-visibility.js";
+import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
 import type { ConversationTool, ConversationToolContext } from "../../domain/conversation.js";
 import { MemoryEventNotFoundError, MemorySummaryNotFoundError } from "../../domain/errors.js";
 import type { MemorySearchItem } from "../../domain/memory.js";
 import type { ModelMessage, ModelToolCall } from "../../domain/model.js";
 import { MemoryStore } from "../../storage/memory/memory-store.js";
+import { directRoomQuotes, type RoomQuote } from "../../storage/memory/room-memory-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { lookupRecallHistory } from "./conversation-history.js";
 import type { RecallHistoryInput, RecallHistoryResult } from "./recall-history-retrieval.js";
@@ -81,6 +82,7 @@ export async function refreshDialogueRecallMessages(
 
 interface RecallToolInput {
   access: RoleAccess;
+  audience: ExperienceAudience;
   roleId: string;
   executionId: string;
   windowId: string;
@@ -88,7 +90,6 @@ interface RecallToolInput {
   result: Record<string, unknown>;
 }
 
-type RoomQuote={roomId:string;roomName:string;turnId:string;speakerName:string;content:string;occurredAt:string};
 export interface DialogueRecall extends RecallHistoryResult {
   groupTurns?:RoomQuote[];
   query: string;
@@ -96,7 +97,8 @@ export interface DialogueRecall extends RecallHistoryResult {
 
 /** 召回记录用于定位真实消息；总结本身只提供搜索线索。 */
 export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | undefined {
-  const { access, roleId, call, result } = input;
+  const { access, roleId, call, result, audience } = input;
+  if (audience.actorId !== roleId || audience.scope.kind !== "direct" || audience.scope.windowId !== input.windowId) return;
   const args = record(call.arguments);
   if (!args || !recallArguments(call.name, args)) return undefined;
   let query = typeof args.query === "string" ? args.query.trim() : "";
@@ -144,12 +146,9 @@ export function projectDialogueRecall(input: RecallToolInput): DialogueRecall | 
           if ((item?.sourceKind === "message" || item?.sourceKind === "group_turn") && typeof item.evidenceId === "string") linked.push({ evidenceId: item.evidenceId });
         }
       }
-      const resolver = new ExperienceResolver(business.db, roleId, directAudience(roleId, input.windowId, "scene"));
+      const resolver = new ExperienceResolver(business.db, roleId, audience);
       const permitted = linked.filter(s => resolver.evidence(s.evidenceId));
-      if(permitted.length)groupTurns=business.db.prepare(`SELECT m.roomId,m.roomName,m.turnId,m.speakerName,m.content,m.occurredAt
-        FROM group_turn_mirrors m JOIN evidence_records e ON e.source_id=m.turnId AND e.source_kind='group_turn'
-        WHERE e.role_id=? AND e.evidence_id IN (SELECT value FROM json_each(?)) ORDER BY m.occurredAt DESC LIMIT 4`)
-        .all(roleId,JSON.stringify(permitted.map(s=>s.evidenceId))) as RoomQuote[];
+      groupTurns = directRoomQuotes(business.db, roleId, audience, permitted.map(s => s.evidenceId)).slice(0, 4);
       return permitted;
     });
     const terms = sourceOnly ? [] : matchedItems.flatMap(({ title, snippet }) => [title, snippet]);

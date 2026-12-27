@@ -2,9 +2,10 @@ import Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
 import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
+import { MAX_SCENE_GOALS } from "../../domain/scene-ledger.js";
 import { RoomInteractionStore } from "./room-interaction-store.js";
-import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import { roomV3, roomV4, roomV5, verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5 } from "./room-schema.js";
+import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomRecallSource, RoomState, RoomTurn } from "../../domain/room-turn.js";
+import { roomV3, roomV4, roomV5, roomV6, verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5, verifyRoomV6 } from "./room-schema.js";
 import type { MainStageScope, RoomStageDelivery, RoomStagePolicyState, StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 
 const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
@@ -12,9 +13,42 @@ const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMA
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 5;
+const version = 6;
 const damaged = () => new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据损坏，请从备份恢复后重试");
 type Row = { data: string };
+
+function witnessedByAll(ids: readonly string[]) {
+  // 快照可能包含整份账本。只展开一次见证名单，不让每个听众都重新遍历快照。损坏的非数组不能作证。
+  if (!ids.length) return "0";
+  const list = "CASE WHEN json_type(data,'$.witnesses')='array' THEN json_extract(data,'$.witnesses') END";
+  return "(SELECT count(DISTINCT value) FROM json_each(" + list + ") WHERE type='text' AND value IN (" +
+    ids.map(() => "?").join(",") + "))=" + ids.length;
+}
+
+/** 只暂存命中序号。常用词可能横跨数千条消息，同时保留首尾和少有线索的原件，避免淹没中间一次交接。 */
+function distantAnchors(rows: Iterable<{ seq: number; content: string }>, terms: readonly string[]) {
+  const hits = [...new Set(terms)].map(term => ({ term, count: 0, first: 0, last: 0 }));
+  const initial: number[] = [], recent: number[] = [];
+  for (const { seq, content } of rows) {
+    // 和应用层的分词、打分保持一致，例如全角编号与半角问句。
+    const body = content.normalize("NFKC").toLowerCase();
+    let matched = false;
+    for (const hit of hits) {
+      if (!body.includes(hit.term)) continue;
+      matched = true;
+      if (!hit.count) hit.first = seq;
+      hit.count++;
+      hit.last = seq;
+    }
+    if (!matched) continue;
+    if (initial.length < 8) initial.push(seq);
+    recent.push(seq);
+    if (recent.length > 16) recent.shift();
+  }
+  const rare = hits.filter(h => h.count).sort((a, b) => a.count - b.count)
+    .flatMap(h => [h.first, h.last]);
+  return [...new Set([...initial, ...recent.slice(-8), ...rare, ...recent])].slice(0, 24);
+}
 
 function parseTurn(row: Row): RoomTurn {
   const turn: RoomTurn = JSON.parse(row.data);
@@ -74,6 +108,7 @@ export class RoomStore {
         if (previous >= 3) verifyRoomV3(this.db);
         if (previous >= 4) verifyRoomV4(this.db);
         if (previous >= 5) verifyRoomV5(this.db);
+        if (previous >= 6) verifyRoomV6(this.db);
       }
       if (previous < version) this.db.transaction(() => {
         if (previous === 0) this.db.exec(schema);
@@ -96,10 +131,12 @@ export class RoomStore {
           this.db.exec(roomV5);
           if (!creating) this.interactions.refreshActivity(this.recent(), new Date().toISOString());
         }
+        if (previous < 6) this.db.exec(roomV6);
         verifyRoomV2(this.db);
         verifyRoomV3(this.db);
         verifyRoomV4(this.db);
         verifyRoomV5(this.db);
+        verifyRoomV6(this.db);
         this.db.pragma("user_version = " + version);
       })();
     } catch (error) {
@@ -285,55 +322,107 @@ export class RoomStore {
   private turns(): RoomTurn[] {
     return (this.db.prepare("SELECT data FROM group_turns ORDER BY seq").all() as Row[]).map(parseTurn);
   }
-  page(before = Number.MAX_SAFE_INTEGER, limit = 40) {
-    const rows = this.db.prepare("SELECT seq,data FROM group_turns WHERE seq<? ORDER BY seq DESC LIMIT ?")
-      .all(before, limit + 1) as Array<Row & {seq: number}>;
+  /** 仅供玩家回看。主动把原稿与 RoomTurn 分开，避免被发言、检索和记忆复用。 */
+  playerPage(before = Number.MAX_SAFE_INTEGER, limit = 40) {
+    const rows = this.db.prepare(`SELECT seq,turnId,data,original_text AS original FROM group_turns
+      LEFT JOIN room_player_inputs ON turn_id=turnId WHERE seq<? ORDER BY seq DESC LIMIT ?`)
+      .all(before, limit + 1) as Array<Row & {seq: number; turnId: string; original: string | null}>;
     const nextBefore = rows.length > limit ? rows[limit - 1]!.seq : null;
-    return { nextBefore, turns: rows.slice(0, limit).reverse().map(parseTurn) };
+    const originals = new Map(rows.flatMap(row => row.original ? [[row.turnId, row.original] as const] : []));
+    return { nextBefore, originals, turns: rows.slice(0, limit).reverse().map(parseTurn) };
   }
-  recent(before = Number.MAX_SAFE_INTEGER) {
+  recent(before = Number.MAX_SAFE_INTEGER, limit = ROOM_INTERACTION_WINDOW) {
     const rows = this.db.prepare(`SELECT data FROM group_turns
       WHERE seq<? AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-      ORDER BY seq DESC LIMIT ?`).all(before, ROOM_INTERACTION_WINDOW) as Row[];
+        AND json_extract(data,'$.content')<>''
+      ORDER BY seq DESC LIMIT ?`).all(before, limit) as Row[];
     return rows.reverse().map(parseTurn);
   }
-  actorHistory(
-    roleId: string,
-    before: number,
-    summarizedThrough = 0,
-    minimumWitnessed = 12,
-    requiredWitnesses?: readonly string[],
-  ) {
-    // 摘要需要完整的未总结区间。复核另取最近若干条亲历，离场期间的发言不占名额。
-    const query = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<?
+  /** 插入多次预点名后，先前的单人指名可能已在接话窗口以外。只承认正式答复了这一版的当前发言。 */
+  answeredCall(player: RoomTurn, roleId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM group_turns WHERE seq>?
+      AND json_extract(data,'$.speakerRoleId')=? AND json_extract(data,'$.replyToTurnId')=?
+      AND coalesce(json_extract(data,'$.replyToRevision'),1)=?
       AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-      AND EXISTS (SELECT 1 FROM json_each(data,'$.witnesses') WHERE value=?)
-      ORDER BY seq DESC LIMIT ?`);
-    const rows = query.all(summarizedThrough, before, roleId, -1) as Row[];
-    if (rows.length < minimumWitnessed && summarizedThrough > 0)
-      rows.push(...query.all(0, Math.min(before, summarizedThrough + 1), roleId, minimumWitnessed - rows.length) as Row[]);
-    const turns = rows.reverse().map(parseTurn);
-    // 摘要因成员重入场按见证范围不可见时，直接按当前全体见证人在存储层补读共同历史，防止私密对话在进入投影前挤掉早期共同记忆。
-    const witnesses = requiredWitnesses?.length ? [...new Set(requiredWitnesses)] : [];
-    if (witnesses.length > 0 && minimumWitnessed > 0) {
-      const sharedExists = witnesses
-        .map(() => "EXISTS (SELECT 1 FROM json_each(data,'$.witnesses') WHERE value=?)")
-        .join(" AND ");
-      const sharedRows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<?
-        AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-        AND ${sharedExists}
-        ORDER BY seq DESC LIMIT ?`).all(before, ...witnesses, minimumWitnessed) as Row[];
-      if (sharedRows.length > 0) {
-        const bySeq = new Map<number, RoomTurn>();
-        for (const turn of turns) bySeq.set(turn.seq, turn);
-        for (const row of sharedRows) {
-          const turn = parseTurn(row);
-          if (!bySeq.has(turn.seq)) bySeq.set(turn.seq, turn);
-        }
-        return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+      LIMIT 1`).get(player.seq, roleId, player.turnId, player.revision);
+  }
+  // 发言和阶段复核只看最近的共同见证。即使摘要连续失败，也不会把全部旧记录加载到内存。
+  actorHistory(roleId: string, before: number, limit = 12, audience: readonly string[] = []) {
+    return this.witnessedTurns(roleId, audience, 0, before, limit, "DESC").reverse();
+  }
+  // 摘要从旧游标向后赶进度，不能跳过长期旁听或摘要失败时积压的共同经历。
+  summaryBatch(roleId: string, audience: readonly string[], after: number, before: number, limit: number) {
+    return this.witnessedTurns(roleId, audience, after, before, limit, "ASC");
+  }
+  private witnessedTurns(roleId: string, audience: readonly string[], after: number, before: number,
+      limit: number, direction: "ASC" | "DESC") {
+    const ids = [...new Set([roleId, ...audience])];
+    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<?
+      AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+      AND ${witnessedByAll(ids)} ORDER BY seq ${direction} LIMIT ?`).all(after, before, ...ids, Math.max(0, limit)) as Row[];
+    return rows.map(parseTurn);
+  }
+  hasEarlierSpeech(roleId: string, audience: readonly string[], before: number) {
+    const ids = [...new Set([roleId, ...audience])];
+    return !!this.db.prepare(`SELECT 1 FROM group_turns WHERE seq<? AND json_extract(data,'$.speakerRoleId')=?
+      AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+      AND ${witnessedByAll(ids)} ORDER BY seq DESC LIMIT 1`).get(before, roleId, ...ids);
+  }
+  /** 角色只能直接接续最近八条有效原件。按提议的序号一次取回本人原件及这个窗口内同版、共同见证的直接答复。 */
+  proposalTurns(roleId: string, before: number, audience: readonly string[], sequences: readonly number[]): RoomTurn[] {
+    const ids = [...new Set(audience)];
+    const wanted = [...new Set(sequences.filter(seq => Number.isSafeInteger(seq) && seq > 0 && seq < before))]
+      .slice(0, MAX_SCENE_GOALS);
+    if (!ids.includes(roleId) || !wanted.length) return [];
+    // 和 recent 一样先数有效棒次，再核对见证。删除或中断不占名额，未共同见证的中间棒不延长接续期限。
+    const valid = `json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+      AND json_extract(data,'$.content')<>''`;
+    // CROSS JOIN 固定从少量提议按主键寻找后继，避免 SQLite 反向扫描整间房的答复。
+    const rows = this.db.prepare(`WITH proposals AS MATERIALIZED (
+      SELECT seq,turnId,json_extract(data,'$.revision') AS revision FROM group_turns
+      WHERE seq IN (SELECT value FROM json_each(?)) AND ${valid} AND ${witnessedByAll(ids)}
+        AND json_extract(data,'$.kind')='role' AND json_extract(data,'$.speakerRoleId')=?
+    )
+    SELECT json_remove(data,'$.preSeat','$.seatSnapshot','$.previousScene','$.before.ledger','$.afterLedger','$.beatIntent') AS data
+    FROM group_turns WHERE seq IN (
+      SELECT seq FROM proposals UNION ALL
+      SELECT r.seq FROM proposals p CROSS JOIN group_turns r WHERE r.seq IN (
+        SELECT seq FROM group_turns WHERE seq>p.seq AND seq<? AND ${valid} ORDER BY seq LIMIT ?
+      ) AND json_extract(r.data,'$.replyToTurnId')=p.turnId
+        AND coalesce(json_extract(r.data,'$.replyToRevision'),1)=p.revision
+    ) AND json_extract(data,'$.kind')='role' AND ${witnessedByAll(ids)} ORDER BY seq`)
+      .all(JSON.stringify(wanted), ...ids, roleId, before, ROOM_INTERACTION_WINDOW, ...ids) as Row[];
+    return rows.map(parseTurn);
+  }
+  /** 先按本次听众过滤再计条数，离席期间的谈话不挤占回看窗口。只读现行版本，不建立第二份记忆。 */
+  earlierSharedLines(before: number, audience: readonly string[], distantTerms?: readonly string[]): RoomRecallSource[] {
+    const ids = [...new Set(audience)];
+    if (!ids.length || before <= 1) return [];
+    const visible = `json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+      AND json_extract(data,'$.content')<>'' AND ${witnessedByAll(ids)}`;
+    const select = `SELECT seq,turnId,
+      json_extract(data,'$.revision') AS revision, coalesce(json_extract(data,'$.channel'),'scene') AS channel,
+      json_extract(data,'$.kind') AS kind, json_extract(data,'$.name') AS name, json_extract(data,'$.content') AS content,
+      (json_extract(data,'$.boundary.sourceTurnId') IS turnId AND
+       json_extract(data,'$.boundary.sourceRevision') IS json_extract(data,'$.revision')) AS startsScene,
+      EXISTS (SELECT 1 FROM json_each(data,'$.segments') WHERE json_extract(value,'$.otherSpeaker') IS NOT NULL) AS includesOtherSpeaker,
+      json_extract(data,'$.replyToTurnId') AS replyToTurnId, coalesce(json_extract(data,'$.replyToRevision'),1) AS replyToRevision
+      FROM group_turns WHERE seq<? AND ${visible}`;
+    const rows = this.db.prepare(select + " ORDER BY seq DESC LIMIT 512").all(before, ...ids) as RoomRecallSource[];
+    const first = rows.at(-1)?.seq;
+    // 明确追问旧事才向更早的记录定位。三人依次接话后玩家才可能交接物件，相邻原件逐条核验可见性。
+    if (distantTerms?.length && rows.length === 512 && first && first > 1) {
+      const olderLines = this.db.prepare(`SELECT seq, json_extract(data,'$.content') AS content
+        FROM group_turns WHERE seq<? AND ${visible} ORDER BY seq`).iterate(first, ...ids);
+      const hits = distantAnchors(olderLines as Iterable<{ seq: number; content: string }>, distantTerms);
+      if (hits.length) {
+        const near = hits.flatMap(seq => Array.from({ length: ROOM_INTERACTION_WINDOW + 1 }, (_, i) => seq + i));
+        const older = this.db.prepare(select + " AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq DESC")
+          .all(first, ...ids, JSON.stringify(near)) as RoomRecallSource[];
+        rows.push(...older);
       }
     }
-    return turns;
+    return rows.reverse();
   }
   find(turnId: string) {
     const row = this.db.prepare("SELECT data FROM group_turns WHERE turnId=?").get(turnId) as Row | undefined;
@@ -345,10 +434,12 @@ export class RoomStore {
   }
   update(turn: RoomTurn) {
     this.db.prepare("UPDATE group_turns SET data=? WHERE turnId=?").run(JSON.stringify(turn), turn.turnId);
+    if (turn.deleted && turn.kind === "user") this.db.prepare("DELETE FROM room_player_inputs WHERE turn_id=?").run(turn.turnId);
   }
-  insert(turn: RoomTurn) {
+  insert(turn: RoomTurn, original?: string) {
     turn.seq = Number(this.db.prepare("INSERT INTO group_turns(turnId,data) VALUES(?, '')").run(turn.turnId).lastInsertRowid);
     this.update(turn);
+    if (turn.kind === "user" && original) this.db.prepare("INSERT INTO room_player_inputs VALUES(?,?)").run(turn.turnId, original);
   }
 
   // 与封存同一事务。每位见证者独立推进，重启后只补投未确认项。

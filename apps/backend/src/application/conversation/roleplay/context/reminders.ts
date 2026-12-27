@@ -2,6 +2,7 @@ import { filterPresetItemsByChannel, RECENCY_REMINDER_LIMIT, renderDialoguePrese
 import { asksAboutOutcome, pendingProgressHint, possibleRevision } from "../../dialogue-continuity.js";
 import { decisionEvidence } from "../../role-decision.js";
 import { groupTurn } from "./group-turn.js";
+import { groupVoiceSamples } from "./group-voice.js";
 import type { ContextProvider } from "./provider.js";
 import { writingDirection, writingGuide } from "../../../../domain/writing-style.js";
 
@@ -58,7 +59,12 @@ export const reminders: ContextProvider = (frame, draft) => {
       footerParts.push(`台词前按需标 ${perfTagSample}`);
     }
     if (writableSceneOutput) {
-      footerParts.push("正文结束后附增量 [[nd:scene]] JSON（无变化输出 {}）");
+      // 现场长对话里，演员容易照着末尾的缩写漏掉闭标签，整份场记就不会生效。
+      footerParts.push(groupChat
+        ? "末行完整写成 [[nd:scene]]{}[[/nd:scene]]，花括号内填本轮增量" +
+          (resolvedPreset?.enabledBuiltinGroups.has("present_and_spatial") ? '，本人移动或拿放物品时填 upsertPresent 数组，带本人 name 和 "kind":"role"' : "") +
+          "，确无变化才留空对象"
+        : "正文结束后附增量 [[nd:scene]] JSON（无变化输出 {}）");
     }
     requiredFooter = `${footerParts.join("；")}。${knownFactsReminder}`;
   }
@@ -124,6 +130,9 @@ export const reminders: ContextProvider = (frame, draft) => {
           ? "这一轮从本人能看见的地方往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
           : !frame.guidedScene && "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
       ].filter(Boolean).join("\n");
+    } else if (mode !== "short" && groupChat) {
+      const samples = groupVoiceSamples(frame);
+      if (samples) speaker = "角色原声语感（只参考用词和断句，不照搬示例中的称呼、关系或情节）｜" + samples;
     } else if (mode !== "short" && projection.voiceSamples) {
       speaker = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + projection.voiceSamples;
     }

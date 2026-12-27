@@ -62,7 +62,7 @@ test("首段事务后可读，生成中与过期末段确认都不能交棒，�
   let version = 0;
   const off = rooms.subscribe(id, () => {
     const frame = rooms.streamUpdate(id, version);
-    if ("version" in frame.data) {
+    if ("turns" in frame.data) {
       version = frame.data.version;
       events.push(frame.data);
     }

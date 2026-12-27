@@ -39,6 +39,11 @@ function normalizePlace(value: string): string {
 
 /** 只用明确名称与别名匹配。普通触发词不参与舞台定位。 */
 export function resolveSceneBackground(books: readonly LocationBook[], place: ScenePlace): SceneBackground {
+  return matchSceneBackground(books, place).background;
+}
+
+/** 房间先查指定共享书，只有未提及该地点时才回退本席。多条同名地点不能任取一张图。 */
+export function matchSceneBackground(books: readonly LocationBook[], place: ScenePlace) {
   const fallback = "fallbackCategory" in place
     ? sceneBackgroundCategorySchema.safeParse(place.fallbackCategory).data : place.category;
   const location = normalizePlace(place.location);
@@ -59,11 +64,12 @@ export function resolveSceneBackground(books: readonly LocationBook[], place: Sc
   const candidates = qualified.length > 0 ? qualified
     : narrowed.length === 1 ? narrowed : main;
   const entry = candidates.length === 1 ? candidates[0] : undefined;
-  return {
+  const background: SceneBackground = {
     location: place.location,
     subLocation: place.subLocation,
     category: entry?.category ?? fallback ?? "neutral",
     ...(fallback === undefined ? {} : { fallbackCategory: fallback }),
     ...(entry?.image === undefined ? {} : { assetId: entry.image.imageId }),
   };
+  return { background, matched: candidates.length > 0 };
 }

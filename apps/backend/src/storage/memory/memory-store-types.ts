@@ -2,6 +2,7 @@ import { ExecutionOutputReader } from "../conversation/execution-output-reader.j
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { MemoryEventNotFoundError } from "../../domain/errors.js";
+import { roomExperienceLabel } from "../../domain/experience-reference.js";
 import type {
   DailySummaryRecord,
   DiaryRecord,
@@ -41,7 +42,7 @@ export function claimSearchText(claim: MemoryClaimRecord): string {
   const origin = claim.sourceSender === "assistant" ? "，据角色当时的发言" :
     claim.sourceSender === "user" ? "，据用户当时的发言" :
     claim.sourceKind === "tool_result" ? "，据工具回执" :
-    claim.sourceKind === "role_exchange" ? "，据角色间发言" : claim.sourceKind === "group_turn" ? "，据本人在群聊现场听到的发言" : "";
+    claim.sourceKind === "role_exchange" ? "，据角色间发言" : claim.sourceKind === "group_turn" ? "，据本人见证的群聊发言" : "";
   return `${claimLabels[claim.kind]}（${claim.sourceAt}${origin}） ${claim.quoteContext ?? claim.text}${scope}`;
 }
 
@@ -688,9 +689,14 @@ export function loadEvidenceContent(
   options?: { activeReferencesOnly?: boolean },
 ): string {
   if (row.source_kind === "group_turn") {
-    const turn = db.prepare("SELECT roomName,speakerName,content FROM group_turn_mirrors WHERE turnId=?").get(row.source_id) as
-      { roomName: string; speakerName: string; content: string } | undefined;
-    return turn ? `[群聊·${turn.roomName}] ${turn.speakerName}：${turn.content}` : "";
+    const turn = db.prepare(`SELECT g.roomName,g.speakerName,g.content,r.room_channel
+      FROM group_turn_mirrors g JOIN evidence_records e ON e.source_id=g.turnId AND e.source_kind='group_turn'
+      JOIN experience_references r USING(evidence_id)
+      WHERE g.turnId=? AND e.role_id=? AND r.role_id=e.role_id AND r.scope_kind='room'
+        AND r.scope_id=g.roomId AND r.source_id=g.turnId AND r.source_revision=g.revision AND r.status<>'revoked'`)
+      .get(row.source_id, row.role_id) as
+      { roomName: string; speakerName: string; content: string; room_channel: "phone" | "scene" | null } | undefined;
+    return turn ? `[${roomExperienceLabel(turn.room_channel)}·${turn.roomName}] ${turn.speakerName}：${turn.content}` : "";
   }
   if (row.source_kind === "role_exchange") {
     const turn = db.prepare(`SELECT t.sessionId, t.turnIndex, t.speakerRoleId, t.speakerName, t.createdAt, t.content,

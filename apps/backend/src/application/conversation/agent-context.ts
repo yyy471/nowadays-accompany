@@ -174,6 +174,7 @@ function selectForWire(
   const turnOptionalLines: string[] = [];
   let worldbookAbsenceReminder = "";
   const hasWebReadingTool = input.request.tools.some((tool) => tool.name === "web_reading");
+  const hasHistoryLookup = input.request.tools.some((tool) => tool.name === "history_lookup");
 
   const configuredWorldbookAccess = input.prompt.worldbookAccess;
   const worldbookAccess = configuredWorldbookAccess?.isCurrent() ? configuredWorldbookAccess : undefined;
@@ -317,7 +318,8 @@ function selectForWire(
     const currentChannel = current.size === 1 ? current.values().next().value : undefined;
     const channelNote = messages.some(m => m.source?.messageChannel === "phone" || m.source?.messageChannel === "qq")
       ? (currentChannel && currentChannel !== "autonomy" ? `本轮来句的渠道是${originName(currentChannel)}。` : "") +
-        "渠道看各条原话的标记。分清谁转述、谁亲历，一方的见闻和行动不能推给另一方。无标记时不猜，必要时用 history_lookup 核对。除非要求引用，正文省去标记。"
+        "渠道看各条原话的标记。分清谁转述、谁亲历，一方的见闻和行动不能推给另一方。无标记时不猜" +
+        (hasHistoryLookup ? "，必要时用 history_lookup 核对。" : "。") + "除非要求引用，正文省去标记。"
       : "";
     if (notes) {
       notes.date = dateNote.length;

@@ -38,6 +38,7 @@ export function rankSpeakers(eligible: readonly string[], audience: readonly str
   const latest = shared.at(-1) === history.at(-1) ? shared.at(-1) : undefined;
   const links = topicLinks(shared, latest);
   const spoken = shared.filter(turn => turn.speakerRoleId).length;
+  const speaking = new Set(shared.flatMap(t => t.speakerRoleId ? [t.speakerRoleId] : []));
   const visible = interactions.filter(item => item.status === "open" && item.expiresAfterSequence >= (history.at(-1)?.seq ?? 0) &&
     sharedWith(item.witnessIds, audience) &&
     shared.some(turn => turn.turnId === item.sourceTurnId && turn.revision === item.sourceRevision));
@@ -54,9 +55,11 @@ export function rankSpeakers(eligible: readonly string[], audience: readonly str
     const tendency = { quiet: -2, normal: 0, active: 2 }[profile.activityBand];
     const topicLink = links.get(roleId);
     const involvement = topicLink === "exchanged" ? 7 : topicLink ? 5 : 0;
+    // 两人已经有来有往时，让还没说过话的同伴更容易插上话。点名和待回应的问题仍优先。
+    const invitation = speaking.size >= 2 && !speaking.has(roleId) ? 6 : 0;
     const score = (addressed ? 30 : 0) + (current?.kind === "question" ? 8 : 0) + (handoff ? 16 : 0) +
       Math.min(4, pending.length) * 8 + tendency + involvement +
-      gap - 10 * recentSpeakingShare - 5 * profile.consecutiveTurns;
+      invitation + gap - 10 * recentSpeakingShare - 5 * profile.consecutiveTurns;
     const source = current ?? (latest?.kind === "user" || addressed ? undefined : pending[0]);
     return { ...profile, ...(lastSpokeSequence && { lastSpokeSequence }), addressed, handoff,
       openInteractionCount: pending.length, recentSpeakingShare, score, ...(topicLink && { topicLink }),

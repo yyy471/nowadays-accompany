@@ -11,13 +11,20 @@ const actorTail = deferred<void>(), imageReturn = deferred<void>();
 const images = new FakeSceneImageGenerator();
 let drawings = 0;
 let actors=0;
+let phoneMessages = 0;
 let direction = "{}";
 const f=createRoomFixture({async *stream(req){
   if (req.system.includes("你是群聊导演")) yield { type: "text_delta", text: direction };
+  else if (!req.system.includes("【群聊现场】") && !req.system.includes("【手机群聊】") && !req.system.includes("严格复核器"))
+    yield { type: "text_delta", text: "好，我记下了。" };
   else if (req.system.includes("严格复核器")) {
     const main = req.system.includes("独立复核群聊证据");
     const sequence = main ? JSON.parse(String(req.messages[0]!.content)).evidence[0].sequence : 0;
     yield { type: "text_delta", text: JSON.stringify(main ? scriptedProof(req.messages[0]!.content, [sequence]) : { approved: false }) };
+  }
+  else if (req.system.includes("【手机群聊】")) {
+    const messages = ["我把站牌发群里了。\n在雨棚下等哦。", "还是以前等校车的地方？", "对，蓝色雨棚。连长椅都还在。", "看见你了！我在便利店门口。", "等我两分钟，给你们带杯热茶。"];
+    yield { type: "text_delta", text: messages[phoneMessages++ % messages.length]! };
   }
   else if (actors++ === 0) {
     yield { type: "text_delta", text: '[[nd:sprite=微笑;voice=严肃]]“听见了。”[[nd:outfit=雨衣]][[nd:sprite=微笑]]“换好雨衣。' };
@@ -69,6 +76,15 @@ try {
       { stageId: "travel", title: "同行", order: 2, profile: "结伴出发。" }],
   } } } });
   f.app.conversation.setWindowStage(f.roleId, f.windowId, { stageId: "wait" });
+  f.app.conversation.submitMessage(f.roleId, f.windowId, {
+    content: "我在雨天喜欢热茶。", channel: "phone", sourcePlatform: "nowadays", submissionId: "before-room",
+  });
+  await f.app.conversation.waitForIdle(f.roleId);
+  f.app.services.roles.putWorldbooks(f.roleId, 0, [{ id: "rain", name: "雨城纪事", enabled: true, entries: [
+    { id: "stop", enabled: true, visibility: "known", keywords: ["雨棚"], title: "候车亭", content: "站牌旁有一座蓝色雨棚。",
+      place: { aliases: ["雨棚"] } },
+    { id: "private", enabled: true, visibility: "author_only", keywords: ["雨棚"], title: "未公开", content: "仅作者可知的设定。" },
+  ] }]);
   for (const [i, id] of people.entries()) {
     const pose=["speaking","listen","wave","thinking"][i];
     const art=new URL("../../assets/presets/xiacheng/outfits/default/sprites/"+pose+".png",import.meta.url);
