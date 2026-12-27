@@ -16,7 +16,7 @@ const deviceId = 'b55b776c-7832-473b-97c4-c28b3300bcb1';
 const host = {
   enabled: false, running: false, address: '', port: 18443,
   addresses: [{ address, name: '离线样例' }],
-  roles: [{ roleId: 'a', name: '甲角色' }, { roleId: 'b', name: '乙角色' }],
+  roles: [{ roleId: 'b', name: '乙角色' }],
 };
 const writes = [];
 let grant;
@@ -42,7 +42,19 @@ function route(url, req, res) {
         delete host.pending;
         if (body.approved) host.device = {
           ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
+          roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory, allowMessages: grant.allowMessages })),
         };
+      } else if (url === '/v1/mobile/cancel') {
+        grant = undefined;
+        delete host.pending;
+      } else if (url === '/v1/mobile/remove-role' && host.device?.deviceId === body.deviceId
+          && !host.device.awaitingFirstSession && host.device.roleIds.length > 1 && host.device.roleIds.includes(body.roleId)) {
+        host.device.roleIds = host.device.roleIds.filter(id => id !== body.roleId);
+        host.device.roleGrants = host.device.roleGrants.filter(item => item.roleId !== body.roleId);
+      } else if (url === '/v1/mobile/add-role' && host.device?.deviceId === body.deviceId
+          && !host.device.awaitingFirstSession && host.device.roleIds.length < 20 && !host.device.roleIds.includes(body.roleId)) {
+        host.device.roleIds.push(body.roleId);
+        host.device.roleGrants.push({ roleId: body.roleId, includeHistory: body.includeHistory, allowMessages: true, title: '甲角色（书房）' });
       } else if (url === '/v1/mobile/revoke' && host.device?.deviceId === body.deviceId) delete host.device;
       else return send({ error: { message: '未预期的移动设备操作' } }, 409);
       send(host);
@@ -57,7 +69,9 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   const panel = element(group);
   const toggle = element(group + ' [role=switch]');
   const select = element(group + ' select');
-  const history = element(group + ' input[type=checkbox]');
+  const history = element(group + ' [name=mobile-history]');
+  const role = id => element(group + ' [name=mobile-role][value=' + id + ']');
+  const search = element(group + ' [aria-label=筛选单聊角色]');
   const generate = button('生成配对二维码', group);
   const qr = element(group + ' svg[role=img][aria-label="Android 手机配对二维码"]');
   const dialog = '[role=alertdialog]';
@@ -121,17 +135,27 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   expectWrite('config', { enabled: true, address, port });
   assert.ok((await screen()).includes(address + ':' + port));
   assert.match(await screen(), /可能产生费用。手机不能调用桌面工具/);
-  assert.ok(await ev(`${generate}.disabled && !${history}.checked && !${select}.value`));
+  assert.ok(await ev(`${generate}.disabled && !${history}.checked && !${role('b')}.checked`));
 
-  await ev(setValue(select, 'b'));
+  await press(role('b'), '只有一位候选时也能手动授权');
   await press(generate, '生成单角色配对码');
   await wait(`!!${qr}?.querySelector('path')`, '本地绘制带无障碍标记的二维码');
   expectWrite('pair', { roleIds: ['b'], includeHistory: false, allowMessages: true });
-  const verifyScope = async () => {
+  const verifyScope = async (multiple = false) => {
     const text = await screen();
-    assert.match(text, /可收发短信 · 乙角色/);
-    assert.match(text, /仅配对后的新短信，按电脑配置调用模型/);
-    assert.doesNotMatch(text, /甲角色|offline-fixture|nowadays:\/\/pair/);
+    if (multiple) {
+      assert.match(text, /可收发短信/);
+      assert.match(text, /甲角色/);
+      assert.match(text, /乙角色/);
+    } else {
+      assert.match(text, /可收发短信 · 乙角色/);
+      assert.doesNotMatch(text, /可收发短信 · 甲角色/);
+    }
+    if (text.includes('已绑定一部 Android 手机')) {
+      assert.match(text, /仅授权后的新短信/);
+      assert.match(text, /按电脑配置调用模型/);
+    } else assert.match(text, /仅配对后的新短信，按电脑配置调用模型/);
+    assert.doesNotMatch(text, /offline-fixture|nowadays:\/\/pair/);
     assert.ok(!text.includes(deviceId) && !text.includes(requestId));
   };
   await verifyScope();
@@ -139,6 +163,21 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   assert.match(await screen(), /请勿分享，\d+ 秒后失效/);
   assert.ok(await ev(`!!${button('复制一次性链接', group)}`));
   await layout('daylight-qr', qr);
+
+  host.roles.unshift({ roleId: 'a', name: '甲角色' });
+  await press(button('取消配对', group), '取消单角色配对');
+  await wait(`!!${role('a')} && !${role('b')}.checked && ${generate}.disabled`, '重新配对默认空选');
+  expectWrite('cancel', {});
+  await press(role('a'), '选择首位角色');
+  await ev(setValue(search, '乙'));
+  await wait(`!${role('a')} && !!${role('b')}`, '只列出筛选匹配的选项');
+  await press(role('b'), '筛选后添加第二位角色');
+  await ev(setValue(search, ''));
+  await wait(`${role('a')}?.checked && ${role('b')}?.checked`, '筛选不丢失已选角色');
+  await press(generate, '生成多角色配对码');
+  await wait(`!!${qr}`, '显示多角色二维码');
+  expectWrite('pair', { roleIds: ['a', 'b'], includeHistory: false, allowMessages: true });
+  await verifyScope(true);
 
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
   await click(element('.ui-theme-switcher [data-theme-choice=nightwave]'));
@@ -153,7 +192,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   host.pending = { ...grant, requestId, code: '017632', expiresAt: Date.now() + 60_000 };
   const code = element(group + ' [aria-label="0 1 7 6 3 2"]');
   await wait(`${code}?.textContent === '017632'`, '显示带前导零的确认码');
-  await verifyScope();
+  await verifyScope(true);
   assert.ok((await screen()).includes(hostName));
   assert.doesNotMatch(await screen(), /复制一次性链接|取消配对/);
   assert.ok(await ev(`!${qr} && !!${button('拒绝', group)}`));
@@ -161,19 +200,53 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await press(button('名称和确认码一致，批准配对', group), '批准扫码请求');
   await wait(`${panel}.innerText.includes('等待手机连接')`, '等待手机首次连接');
   expectWrite('decide', { requestId, approved: true });
-  await verifyScope();
+  await verifyScope(true);
   assert.match(await screen(), /两分钟内未连接，配对会自动取消/);
-  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对/);
+  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对|移除授权/);
   delete host.device.awaitingFirstSession;
   delete host.device.claimExpiresAt;
   await wait(`${panel}.innerText.includes('已绑定一部 Android 手机')`, '手机首次连接成功');
-  await verifyScope();
+  await verifyScope(true);
   await layout('nightwave-bound');
+  host.roles.push({ roleId: 'c', name: '丙角色' });
+  const remove = element(group + ' [aria-label=移除甲角色的授权]');
+  await press(remove, '移除第一位角色的手机授权');
+  await wait(`!!${element(dialog)}`, '移除授权需要确认');
+  assert.match(await ev(`${element(dialog)}.innerText`), /其他角色的授权保留/);
+  await press(button('移除授权', dialog), '确认移除单项授权');
+  await wait(`!${element(dialog)} && !${remove} && !${panel}.innerText.includes('移除授权')`, '最后一项只能撤销整机');
+  expectWrite('remove-role', { deviceId, roleId: 'a' });
+  await verifyScope();
+
+  const addRole = element(group + ' [name=mobile-add-role]');
+  const addHistory = element(group + ' [name=mobile-add-history]');
+  const add = button('添加角色', group);
+  await wait(`!!${addRole} && ${add}.disabled && !${addHistory}.checked`, '新授权默认不选角色及历史');
+  await ev(setValue(addRole, 'c'));
+  await press(addHistory, '仅对当前候选勾选短信历史');
+  await wait(`${addHistory}.checked`, '历史勾选生效');
+  await ev(setValue(addRole, 'a'));
+  await wait(`!${addHistory}.checked`, '切换角色会重置历史范围');
+  await press(add, '打开新增授权确认');
+  await wait(`!!${element(dialog)}`, '添加角色需桌面明确确认');
+  assert.match(await ev(`${element(dialog)}.innerText`), /甲角色[\s\S]*仅同步本次授权后的新短信[\s\S]*可能产生费用/);
+  await press(button('取消', dialog), '取消新增角色授权');
+  await wait(`!${element(dialog)}`, '取消后返回编辑');
+  assert.deepEqual(writes, []);
+  await press(addHistory, '允许同步甲角色可见历史');
+  await press(add, '重新核对新增授权');
+  await wait(`${element(dialog)}?.innerText.includes('已有的可见短信')`, '确认内容写明已有短信');
+  await press(button('确认添加', dialog), '确认收发与历史范围');
+  await wait(`!${element(dialog)} && !!${remove}`, '添加成功后可分别撤销');
+  expectWrite('add-role', { deviceId, roleId: 'a', includeHistory: true });
+  await verifyScope(true);
+  assert.match(await screen(), /手机显示为「甲角色（书房）」/);
+  assert.match(await screen(), /包括已有的可见短信/);
 
   await press(toggle, '关闭模拟局域网');
   await wait(`${toggle}.getAttribute('aria-checked') === 'false'`, '关闭连接保留绑定');
   expectWrite('config', { enabled: false, address, port });
-  await verifyScope();
+  await verifyScope(true);
   await layout('nightwave-disabled');
   const revoke = button('撤销设备', group);
   await press(revoke, '打开撤销确认');

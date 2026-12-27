@@ -40,6 +40,7 @@ import type { SessionState } from '../conversation/session-types';
 import type { ImageSettingsViewPayload } from '../image-config';
 import { storyWaitText } from '../conversation/story-continue';
 import { PhoneChat, type PhoneMemory } from '../conversation/PhoneChat';
+import { usePhoneRead } from '../conversation/use-phone-read';
 import { ChatPane, type ComposerMemory, type DialogueLocation } from '../conversation/ChatPane';
 import { HistoryPanel } from '../conversation/HistoryPanel';
 import scene from '../assets/themes/study/dialogue-day.webp';
@@ -339,23 +340,7 @@ function DirectConversation({
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
   const phoneRows = snapshot?.phoneMessages ?? [];
-  const phoneReadKey = `nowadays-phone-read:${currentId}:${session.windowId ?? ''}`;
-  const [phoneRead, setPhoneRead] = useState({ key: '', sequence: 0 });
-  const readThrough = useMemo(() => {
-    if (phoneRead.key === phoneReadKey) return phoneRead.sequence;
-    try {
-      const saved = Number(localStorage.getItem(phoneReadKey));
-      if (Number.isSafeInteger(saved) && saved >= 0) return saved;
-    } catch { /* 存储不可用时使用会话内游标。 */ }
-    return 0;
-  }, [phoneReadKey, phoneRead]);
-  const phoneUnread = phoneRows.filter(row => row.role === 'assistant' && (row.sequence ?? 0) > readThrough).length;
-  const markPhoneRead = useCallback((sequence: number) => {
-    if (!phoneOpen || document.hidden || !session.windowId || snapshot?.roleId !== currentId ||
-        snapshot.windowId !== session.windowId || snapshot.loading || sequence <= readThrough) return;
-    setPhoneRead({ key: phoneReadKey, sequence });
-    try { localStorage.setItem(phoneReadKey, String(sequence)); } catch { /* 仍保留会话内游标。 */ }
-  }, [phoneOpen, phoneReadKey, readThrough, session.windowId, currentId, snapshot?.roleId, snapshot?.windowId, snapshot?.loading]);
+  const { phoneUnread, markPhoneRead } = usePhoneRead(currentId, session.windowId, snapshot, phoneOpen);
   const readWindows = useRef(new Set<string>());
   const readRoles = useRef(new Set<string>());
   const readKey = JSON.stringify([currentId, session.windowId]);

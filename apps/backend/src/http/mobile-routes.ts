@@ -6,7 +6,7 @@ import { parseBody } from "./validation.js";
 
 const config = z.strictObject({ enabled: z.boolean(), address: z.string().max(64), port: z.number().int().min(1024).max(65535) });
 const scope = z.strictObject({
-  roleIds: z.array(z.string().min(1).max(128)).length(1), includeHistory: z.boolean(), allowMessages: z.boolean().default(false),
+  roleIds: z.array(z.string().min(1).max(128)).min(1).max(20), includeHistory: z.boolean(), allowMessages: z.boolean().default(false),
 });
 const decision = z.strictObject({ requestId: z.string().uuid(), approved: z.boolean() });
 const device = z.strictObject({ deviceId: z.string().uuid() });
@@ -16,6 +16,18 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
   const mobile = services.mobile;
   if (!mobile) return;
   router.add("GET", "/v1/mobile", () => ({ status: 200, body: mobile.status() }));
+  const readPath = "/v1/roles/:roleId/windows/:windowId/phone-read";
+  router.add("GET", readPath, ({ params }) => ({
+    status: 200, body: mobile.desktopRead(params.roleId ?? "", params.windowId ?? ""),
+  }));
+  router.add("POST", readPath, async ({ params, request }) => {
+    const change = parseBody(z.strictObject({ through: z.number().int().nonnegative(), initialize: z.boolean().default(false),
+      cursor: z.string().min(1).max(128).optional(),
+      seen: z.strictObject({ ids: z.array(z.string().min(1).max(128)).min(1).max(1000),
+        digest: z.string().regex(/^[0-9a-f]{64}$/) }).optional() }),
+      await readJsonBody(request, 160 * 1024));
+    return { status: 200, body: mobile.desktopRead(params.roleId ?? "", params.windowId ?? "", change) };
+  });
   function post<T>(name: string, schema: z.ZodType<T>, handle: (data: T) => unknown) {
     router.add("POST", "/v1/mobile/" + name, async ({ request }) => {
       const input = parseBody(schema, await readJsonBody(request, 16 * 1024));
@@ -27,4 +39,7 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
   post("cancel", z.strictObject({}), () => mobile.cancel());
   post("decide", decision, data => mobile.decide(data.requestId, data.approved));
   post("revoke", device, data => mobile.revoke(data.deviceId));
+  post("add-role", device.extend({ roleId: z.string().min(1).max(128), includeHistory: z.boolean() }),
+    data => mobile.addRole(data.deviceId, data.roleId, data.includeHistory));
+  post("remove-role", device.extend({ roleId: z.string().min(1).max(128) }), data => mobile.removeRole(data.deviceId, data.roleId));
 }

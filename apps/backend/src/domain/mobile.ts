@@ -69,7 +69,7 @@ export type MobileGrant = {
   /** 授权时的稳定插入水位，避免旧消息重排后越过界线。 */
   fromOrdinal?: number;
 } & (
-  | { kind: "direct"; windowId: string; peer: MobilePeer; canCall?: boolean }
+  | { kind: "direct"; windowId: string; peer: MobilePeer; title?: string; canCall?: boolean }
   | { kind: "group"; roomId: string; title: string; seats: readonly (MobilePeer & { phonePresent: boolean })[];
       canNominate?: boolean; canContinue?: boolean }
 );
@@ -144,7 +144,7 @@ export function mobileSession(binding: MobileBinding, client: MobileClient): Mob
   const chats = binding.grants.map((grant): MobileChat => {
     const { chatId, canSend } = grant;
     if (grant.kind === "direct") {
-      return { chatId, kind: "direct", title: grant.peer.name, members: [member(grant.peer)], canSend,
+      return { chatId, kind: "direct", title: grant.title ?? grant.peer.name, members: [member(grant.peer)], canSend,
         ...(grant.canCall === true && { canCall: true }) };
     }
     return { chatId, kind: "group", title: grant.title, canSend,

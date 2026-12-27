@@ -12,6 +12,8 @@ export const BUSINESS_TRIGGERS = [
 
 const stageEvidenceKey = ["role_id", "target_scope", "stage_entry_id", "card_revision", "rule_id", "evidence_fingerprint"];
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "mobile_read_marks", primaryKey: ["message_id"], columns: ["message_id", "revision"] },
+  { table: "mobile_window_sync", primaryKey: ["window_id"], columns: ["window_id", "initialized"] },
   { table: "mobile_message_versions", primaryKey: ["ordinal"], columns: ["ordinal", "message_id", "revision"] },
   { table: "mobile_execution_inputs", primaryKey: ["execution_id", "message_id"], columns: ["execution_id", "message_id", "revision"] },
   { table: "mobile_submissions", primaryKey: ["message_id"],
@@ -478,6 +480,8 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_mobile_delivered_message", table: "proactive_share_candidates", columns: ["delivered_message_id"],
+    unique: false, partial: true, predicate: "delivered_message_id IS NOT NULL" },
   { name: "idx_reflection_key", table: "reflection_opportunities", columns: ["role_id","idempotency_key"], unique: true, partial: false },
   { name: "idx_reflection_evening", table: "reflection_opportunities", columns: ["role_id","local_date","kind"],
     unique: true, partial: true, predicate: "kind = 'evening'" },

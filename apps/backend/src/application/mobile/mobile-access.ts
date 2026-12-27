@@ -28,6 +28,7 @@ export function mobileAccess(app: AppStore, access: RoleAccess, storage: MobileS
   return {
     load: () => storage.load(),
     save: state => storage.save(state),
+    exists: roleId => app.getRoleIndex(roleId) !== null,
     select,
     roles: () => app.listRoleIndexes().flatMap(({ roleId, initStatus }) => {
       if (initStatus !== "ready" || deleting(roleId)) return [];

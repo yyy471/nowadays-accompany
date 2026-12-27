@@ -38,7 +38,7 @@ export function nextMobileOrdinal(db: Database.Database): number {
     .pluck().get());
 }
 
-type DirectGrant = Extract<MobileGrant, { kind: "direct" }>;
+export type DirectGrant = Extract<MobileGrant, { kind: "direct" }>;
 interface DirectRow {
   message_id: string; window_id: string; sender: "user" | "assistant"; sequence: number; content: string;
   source_platform: string; channel: MessageChannel; status: string; created_at: string; deleted_at: string | null;
@@ -46,12 +46,32 @@ interface DirectRow {
   host_id: string | null; device_id: string | null; chat_id: string | null; external_id: string | null;
   execution_id: string | null; execution_status: string | null; trigger_type: string | null;
   kind: "main" | "custom"; source: string; role_id: string;
+  proactive: number;
 }
 
-const projection = `SELECT m.message_id, m.window_id, m.sender, m.sequence, m.content, m.source_platform, m.channel,
+// SQLite 默认 trim 只去除空格，和手机投影的空白判断保持一致。
+export const mobileWhitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+const projection = (includeText = true) => `SELECT m.message_id, m.window_id, m.sender, m.sequence,
+  ${includeText ? "m.content" : `CASE WHEN trim(m.content, ${mobileWhitespace})='' THEN '' ELSE 'x' END`} AS content,
+  m.source_platform, m.channel,
   m.status, m.created_at, m.deleted_at, m.is_opening, v.revision, m.submission_id, m.execution_id,
   w.kind, w.source, w.role_id, s.host_id, s.device_id, s.chat_id, s.submission_id AS external_id,
-  e.status AS execution_status, e.trigger_type
+  e.status AS execution_status, e.trigger_type,
+  CASE WHEN m.sender='assistant' AND EXISTS (
+    SELECT 1 FROM proactive_share_candidates c
+      JOIN executions x ON x.execution_id=c.execution_id AND x.role_id=c.role_id
+      JOIN execution_stream_events event ON event.execution_id=c.execution_id AND event.role_id=c.role_id
+    WHERE c.role_id=w.role_id AND c.delivered_message_id=m.message_id AND c.status='delivered'
+      AND c.execution_id=m.execution_id AND x.status='completed' AND event.window_id=m.window_id
+      AND event.event_type='message_completed' AND json_extract(event.payload_json,'$.source')='autonomy_share'
+      AND json_extract(event.payload_json,'$.proactive')=1
+      AND json_extract(event.payload_json,'$.channel')='phone'
+      AND json_extract(event.payload_json,'$.phoneMessage.channel')='phone'
+      AND json_extract(event.payload_json,'$.phoneMessage.sourcePlatform')='nowadays'
+      AND json_extract(event.payload_json,'$.phoneMessage.windowId')=m.window_id
+      AND json_extract(event.payload_json,'$.phoneMessage.messageId')=m.message_id
+      AND json_extract(event.payload_json,'$.replyMessageId')=m.message_id
+  ) THEN 1 ELSE 0 END AS proactive
   FROM messages m JOIN windows w ON w.window_id=m.window_id
   JOIN mobile_message_versions v ON v.message_id=m.message_id
   LEFT JOIN mobile_submissions s ON s.message_id=m.message_id
@@ -64,6 +84,8 @@ function provenance(db: Database.Database, row: DirectRow): MobileDirectSource["
     }
     return row.submission_id?.startsWith(MOBILE_SUBMISSION_PREFIX) ? null : { kind: "desktop" };
   }
+  if (row.proactive) return { kind: "proactive", roleId: row.role_id, windowId: row.window_id,
+    channel: row.channel, sourcePlatform: row.source_platform };
   if (row.execution_id === null || row.execution_status !== "completed" || row.trigger_type !== "user_message") return null;
   // 对照实际结算的完整批次。原文撤回、被编辑、跨平台或转移后缺失证据，回复一律隐藏。
   const inputs = db.prepare(`SELECT i.message_id AS messageId, i.revision,
@@ -90,13 +112,15 @@ function toSource(db: Database.Database, row: DirectRow): MobileDirectSource {
 }
 
 export function directSources(db: Database.Database, grant: DirectGrant, before = Number.MAX_SAFE_INTEGER, contextOnly = false) {
-  const rows = db.prepare(projection + `
+  // 索引只保留非空标记，正文按页回读。扫描完整授权范围，确保跨页回复能获得原文证据。
+  const sql = projection(contextOnly);
+  const rows = db.prepare(sql + `
     WHERE m.window_id=? AND w.role_id=? AND m.channel='phone' AND m.sequence>=? AND m.sequence<?
       AND v.ordinal>=? AND m.source_platform='nowadays' AND m.deleted_at IS NULL
       AND (?=0 OR m.sender<>'user' OR EXISTS (
         SELECT 1 FROM executions done WHERE done.execution_id=m.processed_by_execution_id AND done.status='completed'
           AND done.role_id=w.role_id AND done.window_id=w.window_id))
-    ORDER BY m.sequence DESC LIMIT 160`)
+    ORDER BY m.sequence DESC` + (contextOnly ? " LIMIT 240" : ""))
     .all(grant.windowId, grant.peer.roleId, grant.fromSequence, before, grant.fromOrdinal ?? 1, Number(contextOnly)) as DirectRow[];
   return rows.map(row => toSource(db, row));
 }
@@ -109,6 +133,13 @@ function reservedId(submission: Submission) {
   const { hostId, deviceId, chatId, submissionId } = submission;
   return MOBILE_SUBMISSION_PREFIX + createHash("sha256")
     .update(JSON.stringify([hostId, deviceId, chatId, submissionId])).digest("hex");
+}
+
+export function findMobileInput(db: Database.Database, grant: DirectGrant, input: Omit<Submission, "text">) {
+  const internalId = reservedId({ ...input, text: "" });
+  const row = db.prepare(projection() + " WHERE m.window_id=? AND m.submission_id=? AND v.ordinal>=?")
+    .get(grant.windowId, internalId, grant.fromOrdinal ?? 1) as DirectRow | undefined;
+  return row ? toSource(db, row) : null;
 }
 
 export function mobileOwner(db: Database.Database, windowId: string, internalId: string) {
@@ -142,7 +173,7 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
       VALUES(?,?,?,?,?,?,?,?)`).run(messageId, input.hostId, input.deviceId, input.chatId,
       input.submissionId, hash, grant.fromSequence, grant.fromOrdinal ?? 1);
   }
-  const row = db.prepare(projection + " WHERE m.message_id=? AND v.ordinal>=?")
+  const row = db.prepare(projection() + " WHERE m.message_id=? AND v.ordinal>=?")
     .get(messageId, grant.fromOrdinal ?? 1) as DirectRow | undefined;
   if (!row) throw new AppError(403, "MOBILE_ACCESS_DENIED", "找不到已授权的消息");
   return { duplicate: !!existing, source: toSource(db, row) };

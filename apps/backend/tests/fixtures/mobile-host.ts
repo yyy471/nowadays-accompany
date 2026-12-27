@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { request } from "node:https";
 import { createServer } from "node:net";
+import { createBackendApp } from "../../src/bootstrap/app.js";
 import { mobileAccess } from "../../src/application/mobile/mobile-access.js";
 import { MobileChats } from "../../src/application/mobile/mobile-chats.js";
 import { MobileDevices } from "../../src/application/mobile/mobile-devices.js";
@@ -24,8 +25,9 @@ export async function loopbackPort() {
 
 export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now) {
   const server = new MobileServer();
-  const store = new MobileStore(f.app.appStore, new SecretCipher(f.root, { masterKey: randomBytes(32) }));
-  const access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
+  const cipher = new SecretCipher(f.root, { masterKey: randomBytes(32) });
+  let store = new MobileStore(f.app.appStore, cipher);
+  let access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
   const port = await loopbackPort();
   let ca = "";
   const host = () => new MobileDevices(access, {
@@ -38,10 +40,23 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
   f.app.conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
   const config = { enabled: true, port, address: "127.0.0.1" };
   return {
-    f, config, port, store, access, get mobile() { return mobile; },
+    f, config, port, get store() { return store; }, get access() { return access; }, get mobile() { return mobile; },
     open: () => mobile.configure(config),
     async restart() { await mobile.close(); mobile = host(); await mobile.resume(); },
-    async close() { await mobile.close(); await f.close(); },
+    async reopenDatabase() {
+      await mobile.close();
+      const config = f.app.config;
+      await f.app.close();
+      f.app = createBackendApp(config, {
+        modelPortFactory: () => f.model, disableMemoryRuntime: true, disablePresetAssistant: true,
+      });
+      store = new MobileStore(f.app.appStore, cipher);
+      access = mobileAccess(f.app.appStore, f.app.roleAccess, store, () => false);
+      mobile = host();
+      f.app.conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
+      await mobile.resume();
+    },
+    async close() { await mobile.close(); await f.app.close(); await f.close(); },
     http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
       const raw = body === undefined ? "" : JSON.stringify(body);
       return new Promise<{ status: number; data: any }>((resolve, reject) => {

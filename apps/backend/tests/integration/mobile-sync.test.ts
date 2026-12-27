@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import test from "node:test";
+import { AppError } from "../../src/domain/errors.js";
+import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
+import { ProactiveShareStore } from "../../src/storage/conversation/proactive-share-store.js";
+import { createFixture, type Fixture, type ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
+import { loopbackHost, testPhone } from "../fixtures/mobile-host.js";
+import { answer, pairedChat } from "../fixtures/paired-chat.js";
+
+const summary = "/mobile/v1/sync?scopeVersion=1";
+
+function proactive(f: Fixture, text: string, kind: "autonomy_share" | "task_circuit_breaker" = "autonomy_share") {
+  return f.app.roleAccess.withStore(f.roleId, ({ business }) => {
+    const { db } = business;
+    const { roleId, windowId } = f;
+    const { executionId } = business.createExecution({ roleId, triggerType: "autonomous" });
+    db.prepare("UPDATE executions SET status='completed' WHERE execution_id=?").run(executionId);
+    const candidates = new ProactiveShareStore(db, roleId);
+    const candidateId = randomUUID();
+    candidates.insert({ roleId, executionId, candidateId, sourceEvidenceIds: [], preferredChannel: "scene",
+      content: "私有候选摘要", topicKey: candidateId, conversationRevision: 0, status: "pending", createdAt: new Date().toISOString() });
+    const message = new ConversationStore(db, roleId).appendProactiveMessage({
+      channel: "phone", source: kind, content: text, executionId, windowId,
+    });
+    candidates.resolve(candidateId, "delivered", "DELIVERED", new Date().toISOString(), message.messageId);
+    return message;
+  });
+}
+
+test("已授权多角色可同名，移除单个授权不波及仍存的会话，旧版本与旧聊天都不能继续操作", async t => {
+  const h = await loopbackHost();
+  t.after(() => h.close());
+  const { app, roleId } = h.f;
+  const b = createLegacyRole(app, { displayName: "阿澄", definition: { text: "同名角色" }, state: {} });
+  await h.open();
+  assert.throws(() => h.mobile.issue([roleId, roleId], false, true));
+  const phone = testPhone(h, h.mobile.issue([roleId, b.roleId], false, true).uri);
+  const device = await phone.approve();
+  const read = (route: string) => phone.signed(device, "GET", route);
+  const before = (await read("/mobile/v1/session")).data;
+  assert.equal(before.chats.length, 2);
+  assert.notEqual(before.chats[0].chatId, before.chats[1].chatId);
+  assert.notEqual(before.chats[0].title, before.chats[1].title);
+  assert.equal(h.mobile.status().device?.roleGrants[1]?.title, before.chats[1].title);
+  assert.equal((await read(summary)).data.chats.length, 2);
+  const original = h.access.select;
+  h.access.select = id => {
+    if (id === roleId) throw new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "角色维护");
+    return original(id);
+  };
+  assert.equal((await read(summary)).data.chats[0].unavailable, true);
+  assert.deepEqual((await read("/mobile/v1/session")).data.chats, before.chats);
+  assert.equal((await read("/mobile/v1/chats/" + before.chats[0].chatId + "/messages?scopeVersion=1")).status, 409);
+  assert.equal((await read("/mobile/v1/chats/" + before.chats[1].chatId + "/messages?scopeVersion=1")).status, 200);
+  h.access.select = original;
+  h.mobile.removeRole(device, roleId);
+  assert.equal((await read(summary)).data.error.code, "MOBILE_SCOPE_CHANGED");
+  const after = (await read("/mobile/v1/session")).data;
+  assert.equal(after.scopeVersion, 2);
+  assert.deepEqual(after.chats, [before.chats[1]]);
+  assert.equal((await read("/mobile/v1/chats/" + before.chats[0].chatId + "/messages?scopeVersion=2")).status, 403);
+  assert.equal((await read("/mobile/v1/chats/" + before.chats[1].chatId + "/messages?scopeVersion=2")).status, 200);
+  proactive(h.f, "撤销阶段的消息");
+  assert.throws(() => h.mobile.addRole(randomUUID(), roleId, true));
+  assert.throws(() => h.mobile.addRole(device, b.roleId, true));
+  h.mobile.addRole(device, roleId, false);
+  const expanded = (await read("/mobile/v1/session")).data;
+  assert.equal(expanded.scopeVersion, 3);
+  assert.deepEqual(expanded.chats[0], after.chats[0]);
+  assert.notEqual(expanded.chats[1].chatId, before.chats[0].chatId);
+  const path = "/mobile/v1/chats/" + expanded.chats[1].chatId + "/messages?scopeVersion=3";
+  assert.deepEqual((await read(path)).data.messages, []);
+  proactive(h.f, "新授权可读");
+  assert.equal((await read(path)).data.messages[0].text, "新授权可读");
+  h.mobile.removeRole(device, roleId);
+  const state = h.mobile.addRole(device, roleId, true);
+  assert.deepEqual(state.device?.roleGrants.map(item => item.includeHistory), [false, true]);
+  const final = (await read("/mobile/v1/session")).data;
+  assert.equal((await read("/mobile/v1/chats/" + final.chats[1].chatId + "/messages?scopeVersion=5")).data.messages.length, 2);
+});
+
+test("主动来信只认已投递的主窗短信。双端已读按修订共享，不替其他渠道标记已读", async t => {
+  const { f, host, phone, id, route, get } = await pairedChat(t);
+  const post = async (messageId: string, revision: number, cursor?: string) =>
+    phone.signed(id, "POST", route.replace(/messages$/, "read"),
+      { messageId, revision, scopeVersion: 1, cursor: cursor ?? (await get()).data.cursor });
+  const visible = () => f.app.roleAccess.withStore(f.roleId, ({ business: { db } }) => {
+    const rows = db.prepare("SELECT message_id,sequence,content FROM messages WHERE window_id=? AND sender='assistant' ORDER BY sequence")
+      .raw().all(f.windowId) as [string, number, string][];
+    return { ids: rows.map(r => r[0]), digest: createHash("sha256").update(JSON.stringify(rows)).digest("hex") };
+  });
+  const desktop = (through?: number, initialize = false) => host.mobile.desktopRead(f.roleId, f.windowId,
+    through === undefined ? undefined : { through, initialize, cursor: host.mobile.desktopRead(f.roleId, f.windowId).cursor, seen: visible() });
+  const a = proactive(f, "下雨啦，记得带伞。");
+  const other = proactive(f, "只在电脑看的提醒", "task_circuit_breaker");
+  const b = proactive(f, "晚安。");
+  const batch = (await phone.signed(id, "GET", summary)).data.chats[0];
+  assert.equal(batch.unread, 2);
+  assert.equal(batch.last.text, "晚安。");
+  assert.equal(desktop(0, true).unread, 3);
+  assert.equal(desktop(1000, true).unread, 3);
+  assert.doesNotMatch(JSON.stringify((await get()).data), /其他渠道|只在电脑|私有候选摘要/);
+  assert.equal((await post(other.messageId, 1)).status, 409);
+  const stale = desktop().cursor;
+  const seen = visible();
+  f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+    business.db.prepare("UPDATE messages SET content='较早的消息已修改' WHERE message_id=?").run(a.messageId));
+  assert.equal((await post(b.messageId, 1, batch.cursor)).status, 409);
+  assert.throws(() => host.mobile.desktopRead(f.roleId, f.windowId, { through: b.sequence, cursor: stale, seen }));
+  assert.throws(() => host.mobile.desktopRead(f.roleId, f.windowId, { through: b.sequence, cursor: desktop().cursor, seen }));
+  assert.equal(desktop().unread, 3);
+  assert.equal((await get()).data.unread, 2);
+  assert.equal((await post(b.messageId, 1)).data.unread, 0);
+  assert.equal((await post(a.messageId, 2)).data.unread, 0);
+  assert.equal(desktop().unread, 1);
+  assert.equal(desktop(b.sequence).unread, 0);
+  f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+    business.db.prepare("UPDATE messages SET content='改过了' WHERE message_id=?").run(b.messageId));
+  assert.equal((await get()).data.unread, 1);
+  assert.equal((await post(b.messageId, 1)).status, 409);
+  assert.equal(desktop(b.sequence).unread, 0);
+  assert.equal((await get()).data.unread, 0);
+  f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+    business.db.prepare("UPDATE proactive_share_candidates SET status='cancelled' WHERE delivered_message_id=?").run(b.messageId));
+  assert.equal((await get()).data.messages.length, 1);
+});
+
+test("主动来信不能以改渠道冒充授权短信，长空白开头的预览不影响同步", async t => {
+  const { f, phone, id, get } = await pairedChat(t);
+  const a = proactive(f, "不能冒充");
+  f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+    business.db.prepare(`UPDATE execution_stream_events SET payload_json=json_set(payload_json,'$.channel','scene')
+      WHERE json_extract(payload_json,'$.replyMessageId')=?`).run(a.messageId));
+  assert.deepEqual((await get()).data.messages, []);
+  const b = proactive(f, "能看到这里");
+  f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+    business.db.prepare("UPDATE messages SET content=? WHERE message_id=?").run("　".repeat(300) + "晚安", b.messageId));
+  assert.equal((await phone.signed(id, "GET", summary)).data.chats[0].last.text, "晚安");
+});
+
+test("摘要与补收只传新增消息，编辑和撤回会使旧游标失效，重建主机与数据库可查原回执", async t => {
+  const { host, f, phone, id, route, send, waitFor, get } = await pairedChat(t, createFixture([answer("收到。")]));
+  const previous = (await get()).data;
+  const key = randomUUID();
+  const original = await send("测试重启", key);
+  await waitFor(2);
+  const incremental = async (cursor: string) =>
+    (await phone.signed(id, "GET", route + "?scopeVersion=1&cursor=" + cursor)).data;
+  const fresh = await incremental(previous.cursor);
+  assert.equal(fresh.mode, "append");
+  assert.equal(fresh.messages.length, 2);
+  assert.equal((await incremental(fresh.cursor)).messages.length, 0);
+  const lookup = (uuid: string) => phone.signed(id, "GET", route.replace(/messages$/, "submissions/" + uuid) + "?scopeVersion=1");
+  assert.deepEqual((await lookup(randomUUID())).data, { found: false });
+  await host.reopenDatabase();
+  assert.deepEqual((await lookup(key)).data, { found: true, receipt: original.data });
+  assert.deepEqual(await send("测试重启", key), original);
+  assert.equal((f.model as ScriptedChatModel).requests.length, 1);
+  f.app.roleAccess.withStore(f.roleId, ({ business }) =>
+    business.db.prepare("UPDATE messages SET deleted_at='now' WHERE message_id=?").run(original.data.messageId));
+  const after = await incremental(fresh.cursor);
+  assert.equal(after.mode, "replace");
+  assert.equal(after.messages.length, 0);
+  assert.deepEqual((await lookup(key)).data, { found: false });
+});
+
+test("跨页仍能证明回复所属，连续隐藏行不影响历史分页", async t => {
+  const { f, phone, id, route, send, waitFor, get } = await pairedChat(t);
+  await send("跨页原话");
+  const [user, assistant] = await waitFor(2);
+  f.app.roleAccess.withStore(f.roleId, ({ business: { db } }) => db.transaction(() => {
+    const insert = db.prepare(`INSERT INTO messages (message_id,window_id,sender,content,source_platform,status,sequence,
+      submission_id,channel,created_at,updated_at) VALUES (?,?,'user',?,?,'received',?,?,'phone',?,?)`);
+    const now = new Date().toISOString();
+    for (let i = 0; i < 250; i++) {
+      const hidden = i >= 59;
+      insert.run(randomUUID(), f.windowId, hidden ? "其他私信" : "公开" + i, hidden ? "qq" : "nowadays",
+        i + 3, randomUUID(), now, now);
+    }
+  })());
+  const latest = (await get()).data;
+  assert.equal(latest.messages.length, 60);
+  assert.equal(latest.messages[0].messageId, assistant!.messageId);
+  assert.equal(latest.messages[0].replyTo.messageId, user!.messageId);
+  assert.equal(latest.hasMore, true);
+  const earlier = (await phone.signed(id, "GET", route + "?scopeVersion=1&before=" + assistant!.messageId)).data;
+  assert.equal(earlier.mode, "older");
+  assert.equal(earlier.hasMore, false);
+  assert.deepEqual(earlier.messages, [user]);
+  assert.doesNotMatch(JSON.stringify(latest), /其他私信/);
+});

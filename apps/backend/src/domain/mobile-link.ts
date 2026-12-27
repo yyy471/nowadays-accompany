@@ -11,6 +11,7 @@ export interface MobileDevice {
 }
 export interface MobileSelection {
   roleId: string;
+  includeHistory?: boolean;
   name: string;
   generation: string;
   windowId: string;
@@ -19,6 +20,7 @@ export interface MobileAccess {
   load(): MobileLinkState;
   save(state: MobileLinkState): void;
   roles(): { roleId: string; name: string }[];
+  exists(roleId: string): boolean;
   select(roleId: string): MobileSelection & { nextSequence: number; nextOrdinal: number };
 }
 export interface MobileLinkState {

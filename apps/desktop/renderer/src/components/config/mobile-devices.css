@@ -48,6 +48,28 @@
   gap: var(--nd-primitive-space-2);
   min-width: 0;
 }
+.config-mobile-roles,
+.config-mobile-authorized {
+  display: grid;
+  min-width: 0;
+  gap: var(--nd-primitive-space-2);
+  max-height: min(16em, 28vh);
+  padding: var(--nd-primitive-space-1);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.config-mobile-roles {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11em), 1fr));
+}
+.config-mobile-roles > p {
+  grid-column: 1 / -1;
+}
+.config-mobile-authorized > div {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--nd-primitive-space-2);
+}
 .config-mobile-qr {
   max-width: 100%;
   height: auto;

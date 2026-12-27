@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
-import { authorizeChat, mobileMessages, mobileReceipt, type MobileBinding } from "../../domain/mobile.js";
+import { authorizeChat, mobileReceipt, type MobileBinding } from "../../domain/mobile.js";
 import type { MobilePacket } from "../../domain/mobile-link.js";
-import { directSources, mobileOwner, storeMobileInput } from "../../storage/role/mobile-history.js";
+import { findMobileInput, mobileOwner, storeMobileInput } from "../../storage/role/mobile-history.js";
+import { desktopPhoneRead, markMobileRead, mobilePage, mobileSummary, type DesktopReadChange } from "../../storage/role/mobile-sync.js";
 import type { RoleAccess } from "../role/role-access.js";
 
 const textMessage = z.strictObject({
@@ -28,30 +29,62 @@ export class MobileChats {
     });
   }
 
-  receive(binding: MobileBinding, data: MobilePacket) {
-    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/messages(?:\?scopeVersion=([1-9]\d{0,8}))?$/.exec(data.path);
+  desktopRead(roleId: string, windowId: string, change?: DesktopReadChange) {
+    return this.roles.withStore(roleId, ({ business }) => {
+      business.getWindow(roleId, windowId);
+      return desktopPhoneRead(business.db, windowId, change);
+    });
+  }
+
+  summaries(binding: MobileBinding, paused: ReadonlySet<string> = new Set()) {
+    return binding.grants.flatMap(g => {
+      if (g.kind !== "direct" || !g.canSend || !g.fromOrdinal) return [];
+      if (paused.has(g.peer.roleId)) return [{ chatId: g.chatId, cursor: "v1_unavailable", unread: 0, unavailable: true }];
+      return this.roles.withStore(g.peer.roleId, ({ business }) => [mobileSummary(business.db, binding, g)]);
+    });
+  }
+
+  receive(binding: MobileBinding, data: MobilePacket, paused: ReadonlySet<string> = new Set()) {
+    const summary = /^\/mobile\/v1\/sync\?scopeVersion=([1-9]\d{0,8})$/.exec(data.path);
+    if (summary && data.method === "GET") {
+      if (Number(summary[1]) !== binding.scopeVersion) {
+        throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权已变更，请重新同步");
+      }
+      return { scopeVersion: binding.scopeVersion, chats: this.summaries(binding, paused) };
+    }
+    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|read|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
     if (!route || !["GET", "POST"].includes(data.method)) {
       throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
     }
-    const send = data.method === "POST";
-    const payload = send ? textMessage.safeParse(data.body).data : undefined;
-    if (send ? !payload || route[2] : !route[2]) throw malformed();
+    const [, chatId, action, submissionId, version, key, value] = route;
+    const post = data.method === "POST";
+    if (post === !!version || (post && submissionId) || (!post && action === "read") ||
+        (action !== "messages" && key)) throw malformed();
+    const payload = post && action === "messages" ? textMessage.safeParse(data.body).data : undefined;
+    const read = action === "read" ? z.strictObject({
+      cursor: z.string().min(1).max(128),
+      scopeVersion: z.number().int().positive(), messageId: z.string().min(1).max(128), revision: z.number().int().positive(),
+    }).safeParse(data.body).data : undefined;
+    if (post && !payload && !read) throw malformed();
     const request = {
       protocolVersion: 1, hostId: binding.hostId, deviceId: binding.deviceId,
-      chatId: route[1]!, scopeVersion: payload?.scopeVersion ?? Number(route[2]),
+      chatId: chatId!, scopeVersion: payload?.scopeVersion ?? read?.scopeVersion ?? Number(version),
     };
     const grant = authorizeChat(binding, request);
     // 旧版只读角色列表的授权不能在升级时自动扩展为短信权限。
     if (grant.kind !== "direct" || !grant.canSend || grant.fromOrdinal === undefined) throw deny();
     const { windowId, peer: { roleId } } = grant;
-    if (!payload) {
-      const messages = this.roles.withStore(roleId, ({ business }) =>
-        mobileMessages(binding, request, directSources(business.db, grant)));
-      const page = messages.slice(-60);
-      // 给手机的解码上限与正文、发送者及引用等字段留出余量。
-      while (page.length && Buffer.byteLength(JSON.stringify(page)) > 800_000) page.shift();
-      return { scopeVersion: binding.scopeVersion, chatId: grant.chatId, messages: page, hasMore: messages.length > page.length };
+    if (paused.has(roleId)) throw new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "此角色暂不可用，请稍后再试");
+    if (read) return this.roles.withStore(roleId, ({ business }) => markMobileRead(business.db, binding, grant, read));
+    if (submissionId) {
+      return this.roles.withStore(roleId, ({ business }) => {
+        const original = findMobileInput(business.db, grant, { ...request, submissionId });
+        if (!original || original.deleted) return { found: false };
+        return { found: true, receipt: mobileReceipt(binding, { ...request, submissionId, text: original.content }, original) };
+      });
     }
+    if (!payload) return this.roles.withStore(roleId, ({ business }) =>
+      mobilePage(business.db, binding, grant, key === "cursor" ? value : undefined, key === "before" ? value : undefined));
     const submission = { ...request, ...payload };
     const { receipt, duplicate } = this.roles.withStore(roleId, ({ business }) => business.db.transaction(() => {
       const stored = storeMobileInput(business, grant, submission, () => this.ready(roleId));

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
-import { mobileSession, type MobileBinding, type MobileGrant } from "../../domain/mobile.js";
+import { mobileSession, revokeMobileChats, type MobileBinding, type MobileGrant } from "../../domain/mobile.js";
 import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileLinkState,
   MobileListener, MobilePacket, MobileSelection } from "../../domain/mobile-link.js";
 import { mobileAddresses, mobileCertificate, mobilePin, newHostIdentity } from "../../infra/mobile-tls.js";
@@ -10,6 +10,19 @@ import type { MobileChats } from "./mobile-chats.js";
 const offline = () => new AppError(409, "MOBILE_OFFLINE", "请先启用手机连接");
 const unavailable = () => new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "角色或主会话已变更，请重新授权");
 const roleIds = (scope: Pick<Scope, "selections">) => scope.selections.map(item => item.roleId);
+
+// 同名会话在两端展示同一标题。只给新增重名项附加标记，撤销其他角色不会导致改名。
+function distinguish(grants: readonly MobileGrant[]) {
+  const used = new Set<string>();
+  return grants.map(grant => {
+    const base = grant.kind === "direct" ? grant.title ?? grant.peer.name : grant.title;
+    let title = base;
+    let n = 1;
+    while (used.has(title.trim())) title = base + " · " + ++n;
+    used.add(title.trim());
+    return title === base ? grant : { ...grant, title };
+  });
+}
 
 export class MobileDevices {
   private cache: MobileLinkState | undefined;
@@ -56,6 +69,10 @@ export class MobileDevices {
       roles: this.access.roles(), ...(this.failure && { error: this.failure }),
       ...(device && { device: {
         deviceId: device.binding.deviceId, roleIds: device.snapshots.map(r => r.roleId),
+        roleGrants: device.binding.grants.flatMap(g => g.kind === "direct" ? [{
+          roleId: g.peer.roleId, title: g.title ?? g.peer.name, allowMessages: g.canSend,
+          includeHistory: device.snapshots.find(s => s.roleId === g.peer.roleId)?.includeHistory ?? device.includeHistory,
+        }] : []),
         includeHistory: device.includeHistory, pairedAt: device.pairedAt,
         allowMessages: device.binding.grants.some(g => g.canSend),
         ...(this.claim && { awaitingFirstSession: true, claimExpiresAt: this.claim.expires }),
@@ -132,7 +149,7 @@ export class MobileDevices {
   issue(ids: string[], includeHistory: boolean, allowMessages = false) {
     if (!this.running) throw offline();
     if (this.current) throw new AppError(409, "MOBILE_ALREADY_PAIRED", "请先撤销已配对设备");
-    if (ids.length !== 1) throw unavailable();
+    if (ids.length < 1 || ids.length > 20 || new Set(ids).size !== ids.length) throw unavailable();
     const selections = ids.map(roleId => {
       const { name, windowId, generation } = this.access.select(roleId);
       return { roleId, name, windowId, generation };
@@ -154,15 +171,17 @@ export class MobileDevices {
     return live;
   }
 
+  private directGrant(snapshot: MobileSelection, history: boolean, canSend: boolean): MobileGrant {
+    const { roleId, name, windowId, nextSequence, nextOrdinal } = this.revalidate(snapshot);
+    if (name !== snapshot.name) throw unavailable();
+    return { kind: "direct", chatId: randomUUID(), canSend: canSend && !!this.chats, windowId,
+      fromOrdinal: history ? 1 : nextOrdinal,
+      fromSequence: history ? 1 : nextSequence, peer: { memberId: randomUUID(), roleId, name } };
+  }
+
   private approve(scope: Scope, publicKey: string) {
     if (!this.running || this.current) throw offline();
-    const grants: MobileGrant[] = scope.selections.map(snapshot => {
-      const { roleId, name, windowId, nextSequence, nextOrdinal } = this.revalidate(snapshot);
-      if (name !== snapshot.name) throw unavailable();
-      return { kind: "direct", chatId: randomUUID(), canSend: scope.allowMessages && !!this.chats, windowId,
-        fromOrdinal: scope.includeHistory ? 1 : nextOrdinal,
-        fromSequence: scope.includeHistory ? 1 : nextSequence, peer: { memberId: randomUUID(), roleId, name } };
-    });
+    const grants = distinguish(scope.selections.map(item => this.directGrant(item, scope.includeHistory, scope.allowMessages)));
     const deviceId = randomUUID();
     const binding: MobileBinding = { hostId: this.pin, deviceId, grants, active: true, scopeVersion: 1 };
     this.claim = { expires: this.now() + 120_000, device: { publicKey, binding, pairedAt: new Date(this.now()).toISOString(),
@@ -186,9 +205,60 @@ export class MobileDevices {
     return this.status();
   }
 
-  private binding(device: MobileDevice) {
+  addRole(deviceId: string, roleId: string, includeHistory: boolean) {
+    const device = this.state.device;
+    if (!device || device.binding.deviceId !== deviceId || device.snapshots.length >= 20 ||
+        device.snapshots.some(s => s.roleId === roleId) || !this.chats) throw unavailable();
+    const { name, windowId, generation } = this.access.select(roleId);
+    const snapshot = { roleId, name, windowId, generation, includeHistory };
+    // 重新授权始终分配新会话与成员编号，不能接收上一次授权留下的待发消息。
+    const grant = this.directGrant(snapshot, includeHistory, true);
+    const binding = { ...device.binding, active: true, scopeVersion: device.binding.scopeVersion + 1,
+      grants: distinguish([...device.binding.grants, grant]) };
+    this.save({ ...this.state, device: { ...device, binding, snapshots: [...device.snapshots, snapshot] } });
+    return this.status();
+  }
+
+  removeRole(deviceId: string, roleId: string) {
+    const device = this.state.device;
+    if (!device || device.binding.deviceId !== deviceId || device.snapshots.length < 2 ||
+        !device.snapshots.some(s => s.roleId === roleId)) throw unavailable();
+    this.dropRoles(device, new Set([roleId]));
+    return this.status();
+  }
+
+  private dropRoles(device: MobileDevice, lost: Set<string>) {
+    const chatIds = device.binding.grants.filter(g => g.kind === "direct" ? lost.has(g.peer.roleId)
+      : g.seats.some(member => lost.has(member.roleId))).map(g => g.chatId);
+    const { binding } = revokeMobileChats(device.binding, chatIds);
+    const reduced = { ...device, binding, snapshots: device.snapshots.filter(s => !lost.has(s.roleId)) };
+    this.save({ ...this.state, device: reduced });
+    return binding;
+  }
+
+  desktopRead(roleId: string, windowId: string, change?: Parameters<MobileChats["desktopRead"]>[2]) {
+    if (!this.chats) throw offline();
+    return this.chats.desktopRead(roleId, windowId, change);
+  }
+
+  private binding(device: MobileDevice, paused: Set<string>) {
     if (!this.running || device !== this.current || device.binding.hostId !== this.pin) throw offline();
-    for (const item of device.snapshots) this.revalidate(item);
+    const lost = new Set<string>();
+    for (const item of device.snapshots) {
+      if (!this.access.exists(item.roleId)) { lost.add(item.roleId); continue; }
+      try {
+        const live = this.access.select(item.roleId);
+        if (live.generation !== item.generation || live.windowId !== item.windowId) lost.add(item.roleId);
+      } catch (error) {
+        // 角色库暂时不可用不能拖垮其余会话。保留原授权和草稿，单独禁止读取与发送。
+        if (this.claim || !(error instanceof AppError) || error.code !== "MOBILE_ROLE_UNAVAILABLE") throw error;
+        paused.add(item.roleId);
+      }
+    }
+    if (lost.size) {
+      if (this.claim) throw unavailable();
+      return this.dropRoles(device, lost);
+    }
     return device.binding;
   }
 
@@ -196,7 +266,9 @@ export class MobileDevices {
     try {
       const { device, config } = this.state;
       if (this.closing || !this.chats || !config.enabled || !device || device.binding.hostId !== this.pin) return false;
-      for (const snapshot of device.snapshots) this.revalidate(snapshot);
+      const snapshot = device.snapshots.find(item => item.roleId === roleId);
+      if (!snapshot) return false;
+      this.revalidate(snapshot);
       return this.chats.mayReply(device.binding, roleId, windowId, internalId);
     } catch { return false; }
   }
@@ -213,7 +285,8 @@ export class MobileDevices {
       this.revoke(device.binding.deviceId);
       return { ok: true };
     }
-    const binding = this.binding(device);
+    const paused = new Set<string>();
+    const binding = this.binding(device, paused);
     const client = { hostId: binding.hostId, deviceId: binding.deviceId, protocolVersion: 1 };
     if (method === "GET" && path === "/mobile/v1/session") {
       const session = mobileSession(binding, client);
@@ -224,7 +297,7 @@ export class MobileDevices {
       return { ...session, hostName: mobileHostName(binding.hostId) };
     }
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
-    if (this.chats) return this.chats.receive(binding, data);
+    if (this.chats) return this.chats.receive(binding, data, paused);
     throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
   }
 }
