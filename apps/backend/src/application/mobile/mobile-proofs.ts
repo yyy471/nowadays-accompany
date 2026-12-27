@@ -9,6 +9,7 @@ export interface Scope {
   rooms: MobileRoomSelection[];
   includeHistory: boolean;
   allowMessages: boolean;
+  allowImages: boolean;
 }
 interface Ticket extends Scope {
   expiresAt: number;
@@ -78,6 +79,7 @@ export class MobileProofs {
     this.pairing = {
       requestId, code, publicKey, pollHash: hashMobile(pollToken), expiresAt, status: "pending",
       selections: ticket.selections, rooms: ticket.rooms, includeHistory: ticket.includeHistory, allowMessages: ticket.allowMessages,
+      allowImages: ticket.allowImages,
     };
     return { requestId, pollToken, expiresAt, code, hostName: mobileHostName(hostId) };
   }

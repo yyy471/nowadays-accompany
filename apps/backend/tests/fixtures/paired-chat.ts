@@ -10,11 +10,11 @@ export const answer = (text: string) =>
   [{ type: "text_delta" as const, text }, { type: "completed" as const, stopReason: "stop" as const }];
 
 export async function pairedChat(t: TestContext, f: Fixture = createFixture([answer("已收到你的消息。")]),
-  { history = false, messages = true } = {}) {
+  { history = false, messages = true, allowImages = false } = {}) {
   const host = await loopbackHost(f);
   t.after(() => host.close());
   assert.ok((await host.open()).running);
-  const phone = testPhone(host, host.mobile.issue([f.roleId], history, messages).uri);
+  const phone = testPhone(host, host.mobile.issue([f.roleId], history, messages, [], { allowImages }).uri);
   const id = await phone.approve();
   const state = (await phone.signed(id, "GET", "/mobile/v1/session")).data;
   const chat = state.chats[0];

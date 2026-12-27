@@ -47,6 +47,31 @@ async function pairedGroups(t: TestContext, direct = true, readOnly = false) {
   return { f, rooms, host, phone, model, id, a, b, get, post, page, path, first, second, session, until };
 }
 
+test("全局搜索与定位只读取授权的群聊正文，不替用户确认已读或继续接话", async t => {
+  const { phone, id, first, second, post, page, model, until, session, host, a } = await pairedGroups(t);
+  const search = async (query: string, chatId?: string, scopeVersion = 1) =>
+    phone.signed(id, "POST", "/mobile/v1/search", { scopeVersion, query, chatId });
+  assert.equal((await post({ submissionId: randomUUID(), roomVersion: 0, text: "一起去看海好吗" })).status, 200);
+  const before = await until(2);
+  assert.deepEqual((await search("现场秘密")).data.results, []);
+  assert.deepEqual((await search("看海", second.chatId)).data.results, []);
+  assert.deepEqual((await search("看海", session.chats[0].chatId)).data.results, []);
+  assert.deepEqual((await search("看海")).data.results, [before.messages[0]]);
+  assert.deepEqual((await search("听见", first.chatId)).data.results, [before.messages[1]]);
+  const { messageId, revision } = before.messages[1];
+  assert.equal((await post({ messageId, revision }, "locate", second)).status, 409);
+  const around = await post({ messageId, revision }, "locate");
+  assert.deepEqual(around.data.messages, before.messages);
+  assert.equal(around.data.room, undefined);
+  assert.equal(around.data.unread, 1);
+  assert.deepEqual((await page()).data, before);
+  assert.equal(model.requests.length, 1);
+  host.mobile.removeRoom(id, a);
+  assert.equal((await search("看海")).data.error.code, "MOBILE_SCOPE_CHANGED");
+  assert.equal((await search("看海", first.chatId, 2)).status, 403);
+  assert.deepEqual((await search("看海", undefined, 2)).data.results, []);
+});
+
 test("单聊与两个同成员群独立，群引用和提及限定在同群，重试和重新打开电脑不增加调用", async t => {
   const { f, host, model, id, a, b, get, post, page, path, first, second, session, until } = await pairedGroups(t);
   assert.equal(session.chats.length, 3);

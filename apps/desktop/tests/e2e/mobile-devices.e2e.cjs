@@ -44,7 +44,8 @@ function route(url, req, res) {
         delete host.pending;
         if (body.approved) host.device = {
           ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
-          roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory, allowMessages: grant.allowMessages })),
+          roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory,
+            allowMessages: grant.allowMessages, canImage: !!grant.allowImages })),
           roomGrants: (grant.rooms ?? []).map(item => ({ ...item, title: roomTitle(item.roomId), includeHistory: grant.includeHistory })),
         };
       } else if (url === '/v1/mobile/cancel') {
@@ -148,6 +149,8 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   assert.ok(await ev(`${generate}.disabled && !${history}.checked && !${role('b')}.checked`));
 
   await press(role('b'), '只有一位候选时也能手动授权');
+  const images = element(group + ' [name=mobile-images]');
+  assert.ok(await ev(`!${images}.checked && !${images}.disabled`));
   await press(generate, '生成单角色配对码');
   await wait(`!!${qr}?.querySelector('path')`, '本地绘制带无障碍标记的二维码');
   expectWrite('pair', { roleIds: ['b'], includeHistory: false, allowMessages: true });
@@ -184,9 +187,11 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await press(role('b'), '筛选后添加第二位角色');
   await ev(setValue(search, ''));
   await wait(`${role('a')}?.checked && ${role('b')}?.checked`, '筛选不丢失已选角色');
+  await press(images, '只为本次所选角色开启图片');
   await press(generate, '生成多角色配对码');
   await wait(`!!${qr}`, '显示多角色二维码');
-  expectWrite('pair', { roleIds: ['a', 'b'], includeHistory: false, allowMessages: true });
+  expectWrite('pair', { roleIds: ['a', 'b'], includeHistory: false, allowMessages: true, allowImages: true });
+  assert.match(await screen(), /授权短信中的用户图片/);
   await verifyScope(true);
 
   await cmd('Emulation.setDeviceMetricsOverride', { width: 720, height: 540, deviceScaleFactor: 1, mobile: false });
@@ -218,6 +223,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`${panel}.innerText.includes('已绑定一部 Android 手机')`, '手机首次连接成功');
   await verifyScope(true);
   await layout('nightwave-bound');
+  assert.match(await screen(), /支持图片/);
   host.roles.push({ roleId: 'c', name: '丙角色' });
   const remove = element(group + ' [aria-label=移除甲角色的授权]');
   await press(remove, '移除第一位角色的手机授权');

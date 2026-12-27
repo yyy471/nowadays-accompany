@@ -63,6 +63,10 @@ function receipt(binding: MobileBinding, grant: GroupGrant, room: RoomStore, sco
 }
 
 export class MobileRooms extends MobileRoomGrants {
+  history(binding: MobileBinding, grant: GroupGrant) {
+    return roomHistory(this.rooms.mobileStore(grant.roomId), binding, grant);
+  }
+
   summary(binding: MobileBinding, grant: GroupGrant) {
     return roomSummary(this.rooms.mobileStore(grant.roomId), binding, grant);
   }

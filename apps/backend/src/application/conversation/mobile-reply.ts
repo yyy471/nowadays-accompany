@@ -4,7 +4,9 @@ import type { ModelMessage } from "../../domain/model.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
-import { mobileReplyHistory } from "../../storage/role/mobile-history.js";
+import { mobileQuotedText, mobileReplyHistory } from "../../storage/role/mobile-history.js";
+import { mobileImageInfo, mobileReplyAttachment } from "../../storage/role/mobile-images.js";
+import { mobileModelImage } from "../mobile/mobile-images.js";
 import type { ConversationContext, RunExecutionInput } from "./conversation-internal-types.js";
 import { prepareRoleplayTurn } from "./conversation-roleplay-turn.js";
 import type { TurnEngineDeps } from "./turn-engine.js";
@@ -27,6 +29,7 @@ export function prepareMobileReply(
       running.autonomous || running.roleId !== roleId || running.windowId !== windowId ||
       running.executionId !== executionId || store.getPrimaryExecutionTask(executionId)) forbidden();
 
+  const db = storage.business.db;
   function authorize() {
     checkRunning();
     if (running.mobileAuthorized?.() !== true) {
@@ -36,11 +39,27 @@ export function prepareMobileReply(
     const message = claimed[0];
     if (claimed.length !== 1 || !message || message.messageId !== execution.triggerMessageId ||
         message.windowId !== windowId || message.channel !== "phone" || message.sourcePlatform !== "nowadays" ||
-        message.attachments?.length || message.references?.length || store.hasAssistantAttachment(executionId)) forbidden();
-    return message;
+        (message.references?.length ?? 0) > 1 || store.hasAssistantAttachment(executionId)) forbidden();
+    const attachmentId = mobileReplyAttachment(db, executionId, message.messageId);
+    const attachments = message.attachments ?? [];
+    if (attachmentId === undefined || attachments.length !== (attachmentId === null ? 0 : 1)) forbidden();
+    const image = attachmentId ? mobileImageInfo(db, roleId, message.windowId, message.messageId) : undefined;
+    if (attachmentId !== null &&
+        (image?.attachmentId !== attachmentId || attachments[0]?.attachmentId !== attachmentId)) forbidden();
+    return { message, image };
   }
 
-  const current = authorize();
+  const { message: current, image } = authorize();
+  const quote = mobileQuotedText(db, executionId);
+  function checkMessage() {
+    const latest = authorize();
+    if (latest.message.content !== current.content || latest.image?.attachmentId !== image?.attachmentId ||
+        latest.image?.sha256 !== image?.sha256) forbidden();
+  }
+  function checkCurrent() {
+    checkMessage();
+    if (quote && mobileQuotedText(db, executionId) !== quote) forbidden();
+  }
   checkStopBoundary();
   const { initialRoleMeta, cardRuntime, resolvedPreset } = prepareRoleplayTurn({
     db: storage.business.db, store, execution, windowId, directDialogue: true,
@@ -63,7 +82,7 @@ export function prepareMobileReply(
     source: { messageChannel: "phone", sentAt: message.createdAt },
   }));
   messages.push({
-    role: "user", content: current.content,
+    role: "user", content: quote ? `[引用短信]\n${quote}\n[本条短信]\n${current.content}` : current.content,
     source: { messageChannel: "phone", sentAt: current.createdAt, currentUserRequest: true },
   });
 
@@ -80,11 +99,20 @@ export function prepareMobileReply(
       recover: forbidden, begin: forbidden, started: forbidden, dispatched: forbidden, background: forbidden,
       settle: forbidden, beginInternal: forbidden, settleInternal: forbidden,
     },
+    // 不把二进制加入执行状态、历史或检查点。无视觉能力时由图统一向模型说明。
+    ...(image && { async prepareModelMessages(input, options) {
+      if (options?.visionSupported === false) return [...input];
+      checkMessage();
+      const encoded = await mobileModelImage(storage, image, running.controller.signal);
+      checkMessage();
+      return input.map(item => item.role === "user" && item.source?.currentUserRequest === true
+        ? { ...item, images: [encoded] } : item);
+    } }),
     modelCalls: {
       ...modelCalls, attachWireCallIds: forbidden,
       start(call) {
         if (call.executionId !== executionId || call.taskId !== null || call.purpose !== "user_chat") forbidden();
-        if (authorize().content !== current.content) forbidden();
+        checkCurrent();
         checkStopBoundary();
         return modelCalls.start(call);
       },
@@ -105,7 +133,8 @@ export function prepareMobileReply(
   return {
     displayName, messages, deps,
     accept(result: AgentRunResult) {
-      if (authorize().content !== current.content || result.taskId !== null || result.taskAction !== null ||
+      checkCurrent();
+      if (result.taskId !== null || result.taskAction !== null ||
           result.rounds.length || Object.keys(result.statePatch).length || result.segment.stopKind !== null ||
           result.segment.successfulToolCalls || result.segment.progressNotes) forbidden();
       const text = phoneSpeech(result.text, { preserveChannelLabels: true });

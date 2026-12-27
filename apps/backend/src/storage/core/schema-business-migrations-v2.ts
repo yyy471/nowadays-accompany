@@ -1,6 +1,7 @@
 import { engineeringPendingSql } from "./schema-engineering-pending.js";
 import { MOBILE_MESSAGE_SCHEMA } from "./schema-mobile.js";
 import { MOBILE_SYNC_SCHEMA } from "./schema-mobile-sync.js";
+import { MOBILE_MEDIA_COLUMNS, MOBILE_MEDIA_SCHEMA, MOBILE_MEDIA_TRIGGERS } from "./schema-mobile-media.js";
 import type Database from "better-sqlite3";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
 import {
@@ -1613,7 +1614,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA,
+    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA + MOBILE_MEDIA_SCHEMA + MOBILE_MEDIA_TRIGGERS,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1751,6 +1752,10 @@ export function openBusinessDatabase(
       },
       75: db => db.exec(MOBILE_MESSAGE_SCHEMA),
       76: db => db.exec(MOBILE_SYNC_SCHEMA),
+      77: db => {
+        for (const [key, type] of Object.entries(MOBILE_MEDIA_COLUMNS)) addColumnIfMissing(db, "mobile_submissions", key, type);
+        db.exec(MOBILE_MEDIA_TRIGGERS);
+      },
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

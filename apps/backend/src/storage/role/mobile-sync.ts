@@ -9,7 +9,7 @@ const eligible = "m.channel='phone' AND m.sender='assistant' AND m.status IN ('c
 const upsert = `INSERT INTO mobile_read_marks(message_id,revision) VALUES (?,?)
   ON CONFLICT(message_id) DO UPDATE SET revision=excluded.revision WHERE mobile_read_marks.revision<excluded.revision`;
 
-interface VisibleIndex {
+export interface VisibleIndex {
   entries: MobileMessage[];
   unread: number;
   cursor: string;
@@ -26,7 +26,7 @@ export function messageCursor(chatId: string, rows: readonly MobileMessage[], co
 }
 
 const cache = new WeakMap<Database.Database, { key: string; snapshot: VisibleIndex }>();
-function visibleIndex(db: Database.Database, binding: MobileBinding, grant: DirectGrant): VisibleIndex {
+export function visibleIndex(db: Database.Database, binding: MobileBinding, grant: DirectGrant): VisibleIndex {
   // total_changes 观察此连接，data_version 观察其他连接。弱引用不延长角色库的生命周期。
   const key = JSON.stringify([binding.deviceId, binding.hostId, binding.scopeVersion, grant,
     db.prepare("SELECT total_changes()").pluck().get(), db.pragma("data_version", { simple: true })]);
@@ -45,7 +45,7 @@ function visibleIndex(db: Database.Database, binding: MobileBinding, grant: Dire
   return snapshot;
 }
 
-function hydrate(db: Database.Database, entries: MobileMessage[], preview = false) {
+export function hydrate(db: Database.Database, entries: MobileMessage[], preview = false) {
   if (!entries.length) return [];
   const values = db.prepare(`SELECT message_id, ${preview ? `substr(ltrim(content, ${mobileWhitespace}),1,240)` : "content"} AS content
     FROM messages WHERE message_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(entries.map(m => m.messageId))) as
@@ -53,6 +53,7 @@ function hydrate(db: Database.Database, entries: MobileMessage[], preview = fals
   const content = new Map(values.map(row => [row.message_id, row.content]));
   return entries.map(entry => {
     const text = content.get(entry.messageId);
+    if (entry.image && !text?.trim()) return { ...entry, text: "[图片]" };
     if (!text?.trim()) throw changed();
     return { ...entry, text };
   });

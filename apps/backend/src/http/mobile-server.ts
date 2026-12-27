@@ -16,7 +16,9 @@ async function packet(req: IncomingMessage, host: string): Promise<MobilePacket>
       headers["x-forwarded-for"] || headers.forwarded) throw denied();
   if (!method || !url || !["POST", "GET", "DELETE"].includes(method) ||
       !url.startsWith("/mobile/v1/") || url.length > 1024 || /[\\#\s]|\.\./.test(url)) throw badRequest();
-  const max = method === "POST" ? 16 * 1024 : 0;
+  // 仅图片上传允许较大的签名请求体。其余入口保持原限额。
+  const image = /^\/mobile\/v1\/chats\/[a-f0-9-]{36}\/images$/.test(url);
+  const max = method === "POST" ? (image ? 900 : 16) * 1024 : 0;
   if (Number(headers["content-length"] ?? "0") > max) {
     throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求内容过大");
   }

@@ -80,11 +80,12 @@ export class MobileDevices {
         roomGrants: device.binding.grants.flatMap(g => g.kind === "group" ? [{ roomId: g.roomId, title: g.title,
           canSend: g.canSend, canNominate: !!g.canNominate, canContinue: !!g.canContinue, includeHistory: !!g.includeHistory }] : []),
         roleGrants: device.binding.grants.flatMap(g => g.kind === "direct" ? [{
-          roleId: g.peer.roleId, title: g.title ?? g.peer.name, allowMessages: g.canSend,
+          roleId: g.peer.roleId, title: g.title ?? g.peer.name, allowMessages: g.canSend, canImage: g.canImage === true,
           includeHistory: device.snapshots.find(s => s.roleId === g.peer.roleId)?.includeHistory ?? device.includeHistory,
         }] : []),
         includeHistory: device.includeHistory, pairedAt: device.pairedAt,
         allowMessages: device.binding.grants.some(g => g.canSend),
+        allowImages: device.binding.grants.some(g => g.kind === "direct" && g.canImage),
         ...(this.claim && { awaitingFirstSession: true, claimExpiresAt: this.claim.expires }),
       } }),
       ...(pending && { pending: {
@@ -93,6 +94,7 @@ export class MobileDevices {
         rooms: pending.rooms.map(({ roomId, title, canSend, canNominate, canContinue }) =>
           ({ roomId, title, canSend, canNominate, canContinue })),
         allowMessages: pending.allowMessages,
+        allowImages: pending.allowImages,
       } }),
     };
   }
@@ -158,7 +160,8 @@ export class MobileDevices {
     return this.queued(() => this.stop());
   }
 
-  issue(ids: string[], includeHistory: boolean, allowMessages = false, permissions: MobileRoomPermission[] = []) {
+  issue(ids: string[], includeHistory: boolean, allowMessages = false, permissions: MobileRoomPermission[] = [],
+    options: { allowImages?: boolean } = {}) {
     if (!this.running) throw offline();
     if (this.current) throw new AppError(409, "MOBILE_ALREADY_PAIRED", "请先撤销已配对设备");
     if (ids.length + permissions.length < 1 || ids.length > 20 || new Set(ids).size !== ids.length) throw unavailable();
@@ -169,7 +172,8 @@ export class MobileDevices {
       const { name, windowId, generation } = this.access.select(roleId);
       return { roleId, name, windowId, generation };
     });
-    const { ticket, expiresAt } = this.proofs.issue({ selections, rooms, includeHistory, allowMessages });
+    const allowImages = allowMessages && ids.length > 0 && options.allowImages === true;
+    const { ticket, expiresAt } = this.proofs.issue({ selections, rooms, includeHistory, allowMessages, allowImages });
     const { address, port } = this.state.config;
     const params = new URLSearchParams({ v: "1", address, port: String(port), pin: this.pin, ticket });
     return { uri: "nowadays://pair?" + params.toString(), expiresAt };
@@ -186,10 +190,11 @@ export class MobileDevices {
     return live;
   }
 
-  private directGrant(snapshot: MobileSelection, history: boolean, canSend: boolean): MobileGrant {
+  private directGrant(snapshot: MobileSelection, history: boolean, canSend: boolean, options: { allowImages?: boolean }): MobileGrant {
     const { roleId, name, windowId, nextSequence, nextOrdinal } = this.revalidate(snapshot);
     if (name !== snapshot.name) throw unavailable();
     return { kind: "direct", chatId: randomUUID(), canSend: canSend && !!this.chats, windowId,
+      ...(canSend && this.chats && options.allowImages === true && { canImage: true }),
       fromOrdinal: history ? 1 : nextOrdinal,
       fromSequence: history ? 1 : nextSequence, peer: { memberId: randomUUID(), roleId, name } };
   }
@@ -197,7 +202,7 @@ export class MobileDevices {
   private approve(scope: Scope, publicKey: string) {
     if (!this.running || this.current) throw offline();
     const grants = distinguish([
-      ...scope.selections.map(item => this.directGrant(item, scope.includeHistory, scope.allowMessages)),
+      ...scope.selections.map(item => this.directGrant(item, scope.includeHistory, scope.allowMessages, scope)),
       ...scope.rooms.map(item => this.chats!.rooms!.grant(item, scope.includeHistory)),
     ]);
     const deviceId = randomUUID();
@@ -223,14 +228,14 @@ export class MobileDevices {
     return this.status();
   }
 
-  addRole(deviceId: string, roleId: string, includeHistory: boolean) {
+  addRole(deviceId: string, roleId: string, includeHistory: boolean, options: { allowImages?: boolean } = {}) {
     const device = this.state.device;
     if (!device || device.binding.deviceId !== deviceId || device.snapshots.length >= 20 ||
         device.snapshots.some(s => s.roleId === roleId) || !this.chats) throw unavailable();
     const { name, windowId, generation } = this.access.select(roleId);
     const snapshot = { roleId, name, windowId, generation, includeHistory };
     // 重新授权始终分配新会话与成员编号，不能接收上一次授权留下的待发消息。
-    const grant = this.directGrant(snapshot, includeHistory, true);
+    const grant = this.directGrant(snapshot, includeHistory, true, options);
     const binding = { ...device.binding, active: true, scopeVersion: device.binding.scopeVersion + 1,
       grants: distinguish([...device.binding.grants, grant]) };
     this.save({ ...this.state, device: { ...device, binding, snapshots: [...device.snapshots, snapshot] } });
@@ -355,7 +360,13 @@ export class MobileDevices {
       return { ...session, hostName: mobileHostName(binding.hostId) };
     }
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
-    if (this.chats) return this.chats.receive(binding, data, paused);
+    if (this.chats) return this.chats.receive(binding, data, paused, () => {
+      // 图片解码等异步步骤可能跨过权限变化，不能继续使用旧设备对象。
+      paused.clear();
+      const live = this.binding(device, paused);
+      if (live !== binding) throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权范围已变更");
+      return live;
+    });
     throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
   }
 }

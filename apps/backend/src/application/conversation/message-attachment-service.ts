@@ -24,6 +24,7 @@ import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { AppearanceStore } from "../../storage/media/appearance-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import {
   readAttachmentSlice,
   searchAttachmentDocument,
@@ -344,7 +345,7 @@ export class MessageAttachmentService {
         let data: Buffer;
         if (ref.source === "attachment" && ref.attachmentId) {
           const record = new MessageAttachmentStore(storage.business.db, roleId).get(roleId, ref.attachmentId);
-          if (record === null) continue;
+          if (!desktopModelAttachment(storage, record)) continue;
           data = fs.readFileSync(resolveAttachmentPath(storage, record));
         } else if (ref.source === "appearance" && ref.assetId) {
           const asset = new AppearanceStore(storage.business.db, roleId).getAsset(ref.assetId);
@@ -479,7 +480,7 @@ export class MessageAttachmentService {
     let count = 0;
     let totalBytes = 0;
     for (const record of records) {
-      if (record.messageId === null || record.kind !== "image") continue;
+      if (record.messageId === null || record.kind !== "image" || !desktopModelAttachment(storage, record)) continue;
       signal?.throwIfAborted();
       if (record.sender !== "user" || (windowId !== undefined && record.windowId !== windowId)) {
         throw new AppError(403, "ATTACHMENT_WINDOW_FORBIDDEN", "只能读取当前对话中用户发送的图片");
@@ -624,6 +625,13 @@ function readStoredAttachmentBytes(storage: RoleStorage, record: MessageAttachme
   }
 }
 
+/** 桌面用户仍可读正式消息。工具按编号、文件名或恢复的看图引用访问时使用与模型历史相同的边界。 */
+function desktopModelAttachment(storage: RoleStorage, record: MessageAttachmentRecord | null): record is MessageAttachmentRecord {
+  return record?.status === "committed" && !!record.messageId &&
+    !!storage.business.db.prepare(`SELECT 1 FROM messages m WHERE m.message_id=? AND ${DESKTOP_MODEL_MESSAGE_SQL}`)
+      .get(record.messageId);
+}
+
 function resolveCommittedWindowAttachment(
   storage: RoleStorage,
   roleId: string,
@@ -633,7 +641,7 @@ function resolveCommittedWindowAttachment(
   const store = new MessageAttachmentStore(storage.business.db, roleId);
   if (target.attachmentId) {
     const record = store.get(roleId, target.attachmentId);
-    if (record === null || record.status !== "committed") {
+    if (!desktopModelAttachment(storage, record)) {
       throw new AppError(404, "ATTACHMENT_NOT_FOUND", "附件不存在、尚未发送或已被移除", {
         attachmentId: target.attachmentId,
       });
@@ -649,9 +657,10 @@ function resolveCommittedWindowAttachment(
     const name = target.fileName.trim();
     const row = storage.business.db
       .prepare(
-        `SELECT attachment_id FROM message_attachments
-          WHERE role_id = ? AND window_id = ? AND status = 'committed' AND file_name = ?
-          ORDER BY committed_at DESC, rowid DESC LIMIT 1`,
+        `SELECT a.attachment_id FROM message_attachments a JOIN messages m ON m.message_id=a.message_id
+          WHERE a.role_id = ? AND a.window_id = ? AND a.status = 'committed' AND a.file_name = ?
+            AND ${DESKTOP_MODEL_MESSAGE_SQL}
+          ORDER BY a.committed_at DESC, a.rowid DESC LIMIT 1`,
       )
       .get(roleId, windowId, name) as { attachment_id: string } | undefined;
     if (row !== undefined) {

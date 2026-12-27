@@ -3,7 +3,8 @@ import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import type { MessageChannel } from "../../domain/conversation-records.js";
 import { AppError } from "../../domain/errors.js";
-import { MOBILE_SUBMISSION_PREFIX, mobileMessages, type MobileDirectSource, type MobileGrant } from "../../domain/mobile.js";
+import { MOBILE_SUBMISSION_PREFIX, mobileMessages, type MobileDirectSource, type MobileGrant, type MobileReference } from "../../domain/mobile.js";
+import { mobileImageInfo } from "./mobile-images.js";
 
 // 桌面模型可能有工具。统一排除手机原话和对应回答，避免经历史、摘要或检索重新带入。
 // 只应用于带权限的模型上下文，两个界面仍展示同一份正式消息。外层消息表别名为 m。
@@ -47,6 +48,7 @@ interface DirectRow {
   execution_id: string | null; execution_status: string | null; trigger_type: string | null;
   kind: "main" | "custom"; source: string; role_id: string;
   proactive: number;
+  has_image: number; reply_message_id: string | null; reply_revision: number | null;
 }
 
 // SQLite 默认 trim 只去除空格，和手机投影的空白判断保持一致。
@@ -56,6 +58,9 @@ const projection = (includeText = true) => `SELECT m.message_id, m.window_id, m.
   m.source_platform, m.channel,
   m.status, m.created_at, m.deleted_at, m.is_opening, v.revision, m.submission_id, m.execution_id,
   w.kind, w.source, w.role_id, s.host_id, s.device_id, s.chat_id, s.submission_id AS external_id,
+  s.reply_message_id, s.reply_revision,
+  CASE WHEN m.sender='user' AND EXISTS(SELECT 1 FROM message_attachments a
+    WHERE a.message_id=m.message_id AND a.kind='image' AND a.status='committed') THEN 1 ELSE 0 END AS has_image,
   e.status AS execution_status, e.trigger_type,
   CASE WHEN m.sender='assistant' AND EXISTS (
     SELECT 1 FROM proactive_share_candidates c
@@ -101,11 +106,14 @@ function provenance(db: Database.Database, row: DirectRow): MobileDirectSource["
   return { kind: "reply", inputs: inputs.map(({ messageId, revision }) => ({ messageId, revision })) };
 }
 
-function toSource(db: Database.Database, row: DirectRow): MobileDirectSource {
+function toSource(db: Database.Database, row: DirectRow, images = false): MobileDirectSource {
+  const image = images && row.has_image ? mobileImageInfo(db, row.role_id, row.window_id, row.message_id) : undefined;
   return {
+    ...(image && { image: { width: image.width, height: image.height } }),
+    ...(row.reply_message_id && row.reply_revision && { quote: { messageId: row.reply_message_id, revision: row.reply_revision } }),
     kind: "direct", roleId: row.role_id, windowKind: row.kind, windowSource: row.source,
     messageId: row.message_id, windowId: row.window_id, sequence: row.sequence, revision: row.revision,
-    sender: row.sender, content: row.content, sourcePlatform: row.source_platform,
+    sender: row.sender, content: image && !row.content.trim() ? "[图片]" : row.content, sourcePlatform: row.source_platform,
     channel: row.channel, status: row.status, createdAt: row.created_at, isOpening: !!row.is_opening,
     submissionId: row.external_id ?? row.submission_id, deleted: row.deleted_at !== null, origin: provenance(db, row),
   };
@@ -122,11 +130,13 @@ export function directSources(db: Database.Database, grant: DirectGrant, before 
           AND done.role_id=w.role_id AND done.window_id=w.window_id))
     ORDER BY m.sequence DESC` + (contextOnly ? " LIMIT 240" : ""))
     .all(grant.windowId, grant.peer.roleId, grant.fromSequence, before, grant.fromOrdinal ?? 1, Number(contextOnly)) as DirectRow[];
-  return rows.map(row => toSource(db, row));
+  return rows.map(row => toSource(db, row, grant.canImage));
 }
 
 interface Submission {
   hostId: string; deviceId: string; chatId: string; submissionId: string; text: string;
+  replyTo?: MobileReference | undefined;
+  imageHash?: string | undefined;
 }
 
 function reservedId(submission: Submission) {
@@ -144,17 +154,21 @@ export function findMobileInput(db: Database.Database, grant: DirectGrant, input
 
 export function mobileOwner(db: Database.Database, windowId: string, internalId: string) {
   if (!internalId.startsWith(MOBILE_SUBMISSION_PREFIX)) return undefined;
-  return db.prepare(`SELECT s.host_id AS hostId, s.device_id AS deviceId, s.chat_id AS chatId
+  return db.prepare(`SELECT s.host_id AS hostId, s.device_id AS deviceId, s.chat_id AS chatId, s.attachment_id AS attachmentId
     FROM messages m JOIN mobile_submissions s ON m.message_id=s.message_id
     WHERE m.window_id=? AND m.submission_id=? AND m.source_platform='nowadays' AND m.channel='phone'
     AND m.deleted_at IS NULL AND m.sender='user'`).get(windowId, internalId) as
-    Pick<Submission, "hostId" | "deviceId" | "chatId"> | undefined;
+    (Pick<Submission, "hostId" | "deviceId" | "chatId"> & { attachmentId: string | null }) | undefined;
 }
 
-export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Submission, ready: () => boolean) {
+export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Submission, ready: () => boolean,
+  stage?: () => string, checkQuote?: (ref: MobileReference) => boolean) {
   const { db } = store;
   const id = reservedId(input);
-  const hash = createHash("sha256").update(input.text).digest("hex");
+  // 纯文字保持旧摘要，引用和图片把原稿摘要与被引版本一并绑定到原提交编号。
+  const base = input.replyTo || input.imageHash ? "\0" + JSON.stringify([input.text, input.imageHash ?? null,
+    input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null]) : input.text;
+  const hash = createHash("sha256").update(base).digest("hex");
   const existing = db.prepare(`SELECT m.message_id AS id, s.submission_hash AS hash FROM messages m
     LEFT JOIN mobile_submissions s ON s.message_id=m.message_id WHERE m.window_id=? AND m.submission_id=?`)
     .get(grant.windowId, id) as { id: string; hash: string | null } | undefined;
@@ -164,14 +178,22 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
     messageId = existing.id;
   } else {
     if (!ready()) throw new AppError(409, "MOBILE_ROLE_STOPPED", "请先在电脑恢复角色活动");
+    if (input.replyTo && !checkQuote?.(input.replyTo))
+      throw new AppError(409, "MOBILE_REFERENCE_CHANGED", "引用的消息已撤回或修改，请重新选择");
+    if (input.imageHash && (!grant.canImage || !stage)) throw new AppError(403, "MOBILE_ACCESS_DENIED", "未授权图片");
+    const attachmentId = input.imageHash ? stage!() : null;
     const { message } = store.submitMessage(grant.peer.roleId, grant.windowId, {
       content: input.text, submissionId: id, sourcePlatform: "nowadays", channel: "phone",
+      ...(attachmentId && { attachmentIds: [attachmentId] }),
+      ...(input.replyTo && { references: [{ targetKind: "message", messageId: input.replyTo.messageId }] }),
     });
     messageId = message.messageId;
     db.prepare(`INSERT INTO mobile_submissions
-      (message_id,host_id,device_id,chat_id,submission_id,submission_hash,from_sequence,from_ordinal)
-      VALUES(?,?,?,?,?,?,?,?)`).run(messageId, input.hostId, input.deviceId, input.chatId,
-      input.submissionId, hash, grant.fromSequence, grant.fromOrdinal ?? 1);
+      (message_id,host_id,device_id,chat_id,submission_id,submission_hash,from_sequence,from_ordinal,
+        attachment_id,image_hash,reply_message_id,reply_revision,image_scope)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(messageId, input.hostId, input.deviceId, input.chatId,
+      input.submissionId, hash, grant.fromSequence, grant.fromOrdinal ?? 1,
+      attachmentId, input.imageHash ?? null, input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null, Number(!!grant.canImage));
   }
   const row = db.prepare(projection() + " WHERE m.message_id=? AND v.ordinal>=?")
     .get(messageId, grant.fromOrdinal ?? 1) as DirectRow | undefined;
@@ -179,21 +201,50 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
   return { duplicate: !!existing, source: toSource(db, row) };
 }
 
-// 模型上下文采用与手机显示相同的授权投影。限制在触发本轮的原话之前。
-export function mobileReplyHistory(db: Database.Database, executionId: string) {
-  const row = db.prepare(`SELECT s.host_id,s.device_id,s.chat_id,s.from_sequence,s.from_ordinal,
-      m.sequence, m.window_id, e.role_id, r.display_name FROM executions e
+function executionScope(db: Database.Database, executionId: string) {
+  const row = db.prepare(`SELECT s.host_id,s.device_id,s.chat_id,s.from_sequence,s.from_ordinal,s.reply_message_id,s.reply_revision,
+      s.image_scope, m.sequence, m.window_id, e.role_id, r.display_name FROM executions e
     JOIN messages m ON e.trigger_message_id=m.message_id AND m.window_id=e.window_id
     JOIN mobile_submissions s ON s.message_id=m.message_id
     JOIN roles r ON r.role_id=e.role_id WHERE e.execution_id=?`).get(executionId) as {
       host_id: string; device_id: string; chat_id: string; from_sequence: number; from_ordinal: number;
-      sequence: number; window_id: string; role_id: string; display_name: string;
+      reply_message_id: string | null; reply_revision: number | null;
+      sequence: number; window_id: string; role_id: string; display_name: string; image_scope: number;
     } | undefined;
-  if (!row) return [];
+  if (!row) return;
   const grant: DirectGrant = { kind: "direct", windowId: row.window_id, chatId: row.chat_id, canSend: true,
-    fromSequence: row.from_sequence, fromOrdinal: row.from_ordinal,
+    fromSequence: row.from_sequence, fromOrdinal: row.from_ordinal, canImage: row.image_scope === 1,
     peer: { name: row.display_name, memberId: "role", roleId: row.role_id } };
   const identity = { hostId: row.host_id, deviceId: row.device_id, scopeVersion: 1 };
+  return { identity, grant, row };
+}
+
+// 只在当前授权投影中寻找指定版本，不信任客户端摘录，也不把被引图片再次发送给模型。
+export function mobileQuotedText(db: Database.Database, executionId: string) {
+  const scope = executionScope(db, executionId);
+  if (!scope?.row.reply_message_id || !scope.row.reply_revision) return;
+  const { identity, grant, row } = scope;
+  // 只检查被引行及其回复所依赖的用户原话，避免派发与结算时反复扫描全部历史。
+  const rows = db.prepare(projection(false) + `
+    WHERE m.message_id IN (SELECT ? UNION SELECT i.message_id FROM mobile_execution_inputs i
+      JOIN messages target ON target.execution_id=i.execution_id WHERE target.message_id=? AND target.window_id=?)
+      AND m.window_id=? AND w.role_id=? AND m.channel='phone' AND m.sequence>=? AND m.sequence<?
+      AND v.ordinal>=? AND m.source_platform='nowadays' AND m.deleted_at IS NULL`)
+    .all(row.reply_message_id, row.reply_message_id, grant.windowId, grant.windowId, grant.peer.roleId,
+      grant.fromSequence, row.sequence, grant.fromOrdinal ?? 1) as DirectRow[];
+  const entries = mobileMessages({ ...identity, active: true, grants: [grant] },
+    { ...identity, protocolVersion: 1, chatId: row.chat_id }, rows.map(item => toSource(db, item, grant.canImage)));
+  const target = entries.find(item => item.messageId === row.reply_message_id && item.revision === row.reply_revision);
+  if (!target) return;
+  const text = db.prepare("SELECT substr(content,1,600) FROM messages WHERE message_id=?").pluck().get(target.messageId) as string;
+  return target.image && !text.trim() ? "[图片]" : text;
+}
+
+// 模型上下文采用与手机显示相同的授权投影。限制在触发本轮的原话之前。
+export function mobileReplyHistory(db: Database.Database, executionId: string) {
+  const scope = executionScope(db, executionId);
+  if (!scope) return [];
+  const { identity, grant, row } = scope;
   return mobileMessages({ ...identity, active: true, grants: [grant] },
     { ...identity, protocolVersion: 1, chatId: row.chat_id }, directSources(db, grant, row.sequence, true))
     .slice(-40).map(({ sender, text, createdAt }) => ({ sender, text, createdAt }));

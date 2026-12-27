@@ -17,7 +17,7 @@ export type MobileChat = {
   canSend: boolean;
   members: MobileMember[];
 } & (
-  | { kind: "direct"; canCall?: boolean }
+  | { kind: "direct"; canCall?: boolean; canImage?: boolean }
   | { kind: "group"; canNominate?: boolean; canContinue?: boolean }
 );
 
@@ -40,6 +40,7 @@ export interface MobileReference {
 export type MobileMessage = MobileReference & {
   chatId: string;
   text: string;
+  image?: { width: number; height: number };
   createdAt: string;
   replyTo?: MobileReference;
 } & (
@@ -69,7 +70,7 @@ export type MobileGrant = {
   /** 授权时的稳定插入水位，避免旧消息重排后越过界线。 */
   fromOrdinal?: number;
 } & (
-  | { kind: "direct"; windowId: string; peer: MobilePeer; title?: string; canCall?: boolean }
+  | { kind: "direct"; windowId: string; peer: MobilePeer; title?: string; canCall?: boolean; canImage?: boolean }
   | { kind: "group"; roomId: string; title: string; seats: readonly (MobilePeer & { phonePresent: boolean })[];
       name?: string; generation?: string; includeHistory?: boolean; audienceVersion?: string;
       canNominate?: boolean; canContinue?: boolean }
@@ -95,6 +96,8 @@ export type MobileDirectSource = Pick<MessageRecord,
   roleId: string;
   windowKind: "main" | "custom";
   windowSource: string;
+  image?: { width: number; height: number };
+  quote?: MobileReference;
   revision: number;
   deleted: boolean;
   origin: UserOrigin | null
@@ -146,7 +149,7 @@ export function mobileSession(binding: MobileBinding, client: MobileClient): Mob
     const { chatId, canSend } = grant;
     if (grant.kind === "direct") {
       return { chatId, kind: "direct", title: grant.title ?? grant.peer.name, members: [member(grant.peer)], canSend,
-        ...(grant.canCall === true && { canCall: true }) };
+        ...(grant.canCall === true && { canCall: true }), ...(grant.canImage === true && { canImage: true }) };
     }
     return { chatId, kind: "group", title: grant.title, canSend,
       members: grant.seats.filter(s => s.phonePresent === true).map(member),
@@ -193,6 +196,7 @@ export function mobileMessages(
       if (row.windowKind !== "main" || row.windowSource !== "nowadays" || row.sourcePlatform !== "nowadays" || row.isOpening) continue;
       if (row.sender === "user" && status === "received") {
         if (origin?.kind !== "desktop" && !ownsSubmission(request, origin)) continue;
+        if (origin?.kind === "device") replyTo = row.quote;
       } else if (row.sender === "assistant" && status === "completed") {
         if (origin?.kind === "reply") {
           if (!origin.inputs.length || !origin.inputs.every(ref => {
@@ -219,7 +223,9 @@ export function mobileMessages(
     } else continue;
     const message: MobileMessage = peer
       ? { ...base, sender: "role", senderName: peer.name, memberId: peer.memberId }
-      : { ...base, sender: "user", senderName: "我" };
+      : { ...base, sender: "user", senderName: "我",
+          ...(row.kind === "direct" && grant.kind === "direct" && grant.canImage && row.image &&
+            { image: { width: row.image.width, height: row.image.height } }) };
     // 引用只传本会话已授权原文的编号和版本，绝不复制原始引用对象或摘录。
     if (replyTo && visible.get(replyTo.messageId)?.revision === replyTo.revision) {
       message.replyTo = { messageId: replyTo.messageId, revision: replyTo.revision };

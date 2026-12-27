@@ -3,19 +3,34 @@ import { AppError } from "../../domain/errors.js";
 import { authorizeChat, mobileReceipt, type MobileBinding } from "../../domain/mobile.js";
 import type { MobilePacket } from "../../domain/mobile-link.js";
 import { findMobileInput, mobileOwner, storeMobileInput } from "../../storage/role/mobile-history.js";
-import { desktopPhoneRead, markMobileRead, mobilePage, mobileSummary, type DesktopReadChange } from "../../storage/role/mobile-sync.js";
+import { desktopPhoneRead, markMobileRead, mobilePage, mobileSummary, visibleIndex, type DesktopReadChange } from "../../storage/role/mobile-sync.js";
+import { prepareMobileImage, readMobileImage, withMobileImage } from "./mobile-images.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { MobileRooms } from "./mobile-rooms.js";
+import { locateMobile, searchMobile } from "./mobile-search.js";
 
 const textMessage = z.strictObject({
   scopeVersion: z.number().int().positive(),
   submissionId: z.string().uuid(),
+  replyTo: z.strictObject({ messageId: z.string().min(1).max(128), revision: z.number().int().positive() }).optional(),
   text: z.string().trim().min(1).max(2000).refine(text => !text.includes("\0")),
+});
+const imageMessage = textMessage.extend({
+  text: z.string().trim().max(2000).refine(value => !value.includes("\0")).default(""),
+  dataBase64: z.string().min(1),
 });
 const deny = () => new AppError(403, "MOBILE_ACCESS_DENIED", "此手机没有会话权限");
 const malformed = () => new AppError(400, "MOBILE_INVALID_REQUEST", "请检查会话和消息内容");
+const unavailable = () => new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "此角色暂不可用，请稍后再试");
 
 export class MobileChats {
+  private imageJobs = 0;
+
+  private async transform<T>(action: () => Promise<T>) {
+    if (this.imageJobs >= 4) throw new AppError(429, "MOBILE_TRY_LATER", "图片处理中，请稍后再试");
+    this.imageJobs++;
+    try { return await action(); } finally { this.imageJobs--; }
+  }
   constructor(private readonly roles: RoleAccess, private readonly ready: (roleId: string) => boolean,
     private readonly notify: (roleId: string, windowId: string) => void, readonly rooms?: MobileRooms) {}
 
@@ -26,6 +41,7 @@ export class MobileChats {
       const owner = mobileOwner(business.db, windowId, internalId);
       if (!owner || owner.hostId !== binding.hostId || owner.deviceId !== binding.deviceId) return false;
       return binding.grants.some(g => g.kind === "direct" && g.canSend && g.chatId === owner.chatId &&
+        (!owner.attachmentId || g.canImage === true) &&
         g.peer.roleId === roleId && g.windowId === windowId);
     });
   }
@@ -52,7 +68,26 @@ export class MobileChats {
     });
   }
 
-  receive(binding: MobileBinding, data: MobilePacket, paused: ReadonlySet<string> = new Set()) {
+  async receive(binding: MobileBinding, data: MobilePacket, paused: ReadonlySet<string>, verify: () => MobileBinding) {
+    if (data.method === "POST") {
+      const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/locate$/.exec(data.path);
+      if (route) return locateMobile(this.roles, this.rooms, binding, paused, route[1]!, data.body);
+      if (data.path === "/mobile/v1/search") return searchMobile(this.roles, this.rooms, binding, paused, data.body);
+    }
+    const download = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/images\/([A-Za-z0-9_-]{1,128})\?scopeVersion=([1-9]\d{0,8})&revision=([1-9]\d{0,8})&size=(thumb|full)$/.exec(data.path);
+    if (download && data.method === "GET") {
+      const [, chatId, messageId, scope, revision, size] = download;
+      const grant = authorizeChat(binding, { hostId: binding.hostId, deviceId: binding.deviceId,
+        scopeVersion: Number(scope), protocolVersion: 1, chatId: chatId! });
+      if (grant.kind !== "direct" || !grant.canImage || !grant.canSend) throw deny();
+      if (paused.has(grant.peer.roleId)) throw unavailable();
+      return this.transform(() => readMobileImage(this.roles, grant, { messageId: messageId!, revision: Number(revision) },
+        size === "thumb" ? "thumb" : "full", () => {
+          const current = verify();
+          if (paused.has(grant.peer.roleId)) throw unavailable();
+          return current;
+        }));
+    }
     const summary = /^\/mobile\/v1\/sync\?scopeVersion=([1-9]\d{0,8})$/.exec(data.path);
     if (summary && data.method === "GET") {
       if (Number(summary[1]) !== binding.scopeVersion) {
@@ -60,7 +95,7 @@ export class MobileChats {
       }
       return { scopeVersion: binding.scopeVersion, chats: this.summaries(binding, paused) };
     }
-    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|read|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
+    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|images|read|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
     if (!route || !["GET", "POST"].includes(data.method)) {
       throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
     }
@@ -73,13 +108,15 @@ export class MobileChats {
     if (!scopeVersion) throw malformed();
     const request = { protocolVersion: 1, hostId: binding.hostId, deviceId: binding.deviceId, chatId: chatId!, scopeVersion };
     const grant = authorizeChat(binding, request);
+    if (action === "images" && (!post || grant.kind !== "direct" || !grant.canImage)) throw deny();
     if (grant.kind === "group") {
       if (!this.rooms || paused.has(grant.chatId)) throw new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "群聊暂时不可用");
       return post ? this.rooms.act(binding, grant, action!, data.body)
         : this.rooms.read(binding, grant, action!, submissionId, key, value);
     }
-    if (action !== "messages" && action !== "read" && !submissionId) throw malformed();
-    const payload = post && action === "messages" ? textMessage.safeParse(data.body).data : undefined;
+    if (action !== "messages" && action !== "images" && action !== "read" && !submissionId) throw malformed();
+    const upload = action === "images" ? imageMessage.safeParse(data.body).data : undefined;
+    const payload = upload ?? (post && action === "messages" ? textMessage.safeParse(data.body).data : undefined);
     const read = action === "read" ? z.strictObject({
       cursor: z.string().min(1).max(128),
       scopeVersion: z.number().int().positive(), messageId: z.string().min(1).max(128), revision: z.number().int().positive(),
@@ -88,7 +125,7 @@ export class MobileChats {
     // 旧版只读角色列表的授权不能在升级时自动扩展为短信权限。
     if (grant.kind !== "direct" || !grant.canSend || grant.fromOrdinal === undefined) throw deny();
     const { windowId, peer: { roleId } } = grant;
-    if (paused.has(roleId)) throw new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "此角色暂不可用，请稍后再试");
+    if (paused.has(roleId)) throw unavailable();
     if (read) return this.roles.withStore(roleId, ({ business }) => markMobileRead(business.db, binding, grant, read));
     if (submissionId) {
       return this.roles.withStore(roleId, ({ business }) => {
@@ -99,11 +136,18 @@ export class MobileChats {
     }
     if (!payload) return this.roles.withStore(roleId, ({ business }) =>
       mobilePage(business.db, binding, grant, key === "cursor" ? value : undefined, key === "before" ? value : undefined));
-    const submission = { ...request, ...payload };
-    const { receipt, duplicate } = this.roles.withStore(roleId, ({ business }) => business.db.transaction(() => {
-      const stored = storeMobileInput(business, grant, submission, () => this.ready(roleId));
-      return { duplicate: stored.duplicate, receipt: mobileReceipt(binding, submission, stored.source) };
-    })());
+    const image = upload ? await this.transform(() => prepareMobileImage(upload.dataBase64)) : undefined;
+    if (image && authorizeChat(verify(), request) !== grant) throw deny();
+    if (image && paused.has(roleId)) throw unavailable();
+    const submission = { ...request, submissionId: payload.submissionId, text: payload.text || "[图片]",
+      replyTo: payload.replyTo, imageHash: image?.sourceHash };
+    const { receipt, duplicate } = this.roles.withStore(roleId, storage =>
+      withMobileImage(storage, image, stage => storage.business.db.transaction(() => {
+        const stored = storeMobileInput(storage.business, grant, submission, () => this.ready(roleId), stage,
+          ref => visibleIndex(storage.business.db, binding, grant).entries
+            .some(m => m.messageId === ref.messageId && m.revision === ref.revision));
+        return { duplicate: stored.duplicate, receipt: mobileReceipt(binding, submission, stored.source) };
+      })()));
     // 重放只读原回执，不抢占已有执行或重新调用模型。
     if (!duplicate) this.notify(roleId, windowId);
     return receipt;

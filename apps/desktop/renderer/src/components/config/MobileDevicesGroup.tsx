@@ -6,8 +6,8 @@ import { Button, Checkbox, Field, Input, SearchInput, Select, StatusDot, Switch,
 import { useWrite } from './write-runner';
 import './mobile-devices.css';
 
-type Grant = { roleIds: string[]; includeHistory: boolean; allowMessages?: boolean };
-type RoleGrant = { roleId: string; title?: string; includeHistory: boolean; allowMessages: boolean };
+type Grant = { roleIds: string[]; includeHistory: boolean; allowMessages?: boolean; allowImages?: boolean };
+type RoleGrant = { roleId: string; title?: string; includeHistory: boolean; allowMessages: boolean; canImage?: boolean };
 type Room = { roomId: string; title: string; memberCount: number };
 type RoomOptions = { roomId: string; canSend: boolean; canNominate: boolean; canContinue: boolean };
 type RoomPreview = RoomOptions & { title: string };
@@ -36,7 +36,7 @@ type Change =
   | { action: 'pair'; body: Grant & { rooms?: RoomOptions[] } }
   | { action: 'decide'; body: { requestId: string; approved: boolean } }
   | { action: 'revoke'; body: { deviceId: string } }
-  | { action: 'add-role'; body: { deviceId: string; roleId: string; includeHistory: boolean } }
+  | { action: 'add-role'; body: { deviceId: string; roleId: string; includeHistory: boolean; allowImages?: boolean } }
   | { action: 'remove-role'; body: { deviceId: string; roleId: string } }
   | { action: 'add-room'; body: RoomOptions & { deviceId: string; includeHistory: boolean } }
   | { action: 'remove-room'; body: { deviceId: string; roomId: string } }
@@ -52,6 +52,7 @@ const roomActions = [
 ] as const;
 const roomBoundary = '群聊授权不包含成员单聊。';
 const roomCost = '发消息、点名或继续接话可能调用模型并产生费用。';
+const photoGrant = '手机可查看授权短信中的用户图片，发送的新图片会交给电脑配置的模型处理。';
 
 export function mobileEndpointReady(addresses: MobileStatus['addresses'], address: string, port: string) {
   return !!address && addresses.some(item => item.address === address)
@@ -242,11 +243,13 @@ function SelectGrant({ roles, rooms, blocked, busy, submit }: Actions & { roles:
   const [query, setQuery] = useState('');
   const [selectedRooms, setSelectedRooms] = useState<RoomOptions[]>([]);
   const [includeHistory, setIncludeHistory] = useState(false);
+  const [allowImages, setAllowImages] = useState(false);
   const hasRoles = roles.length + roleIds.length > 0;
   const hasRooms = rooms.length + selectedRooms.length > 0;
   if (!hasRoles && !hasRooms) return <p className="nd-usage-caption">暂无可授权的单聊或群聊。请先添加角色或创建群聊。</p>;
   const pair = () => submit({ action: 'pair', body: {
     roleIds, includeHistory, allowMessages: roleIds.length > 0, ...(selectedRooms.length ? { rooms: selectedRooms } : {}),
+    ...(roleIds.length && allowImages ? { allowImages: true } : {}),
   } });
   return <>
     <ChatChoice roleLabel={'单聊 · ' + roleIds.length} roomLabel={'群聊 · ' + selectedRooms.length}
@@ -254,6 +257,14 @@ function SelectGrant({ roles, rooms, blocked, busy, submit }: Actions & { roles:
       rooms={hasRooms && <MobileRoomPicker rooms={rooms} selection={selectedRooms} blocked={blocked} onSelect={setSelectedRooms}/>}/>
     {hasRoles && <p className="nd-usage-caption">{hasRooms ? '至少选择一项，可以只选群聊。' : '请选择 1 至 ' + maxRoles + ' 位角色。'}
       手机发信会使用电脑配置的对话模型，可能产生费用。手机不能调用桌面工具。</p>}
+    {hasRoles && <>
+      <label className="config-checkbox-row">
+        <Checkbox name="mobile-images" checked={allowImages && roleIds.length > 0} disabled={blocked || !roleIds.length}
+          onChange={event => setAllowImages(event.target.checked)}/>
+        <span>允许所选单聊收发图片</span>
+      </label>
+      <p className="nd-usage-caption">开启后，{photoGrant}</p>
+    </>}
     <label className="config-checkbox-row">
       <Checkbox name="mobile-history" checked={includeHistory} disabled={blocked} onChange={event => setIncludeHistory(event.target.checked)}/>
       <span>{hasRooms ? '同步本次所选会话已有的可见消息' : '允许同步所选角色已有的可见短信'}</span>
@@ -278,6 +289,7 @@ function Scope({ grant, roles, roleGrants, remove, blocked }: {
       roleId, name: role?.name ?? '角色已不可用 · #' + roleId.slice(-6),
       phoneTitle: title && title !== (role?.originalName ?? role?.name) ? '手机显示为「' + title + '」' : undefined,
       label: !permission ? '权限待核对' : permission.allowMessages ? '可收发短信' : '仅查看角色',
+      media: detail?.canImage ? '支持图片' : '仅文字',
       history: !permission?.allowMessages ? null : permission.includeHistory ? '包括已有的可见短信'
         : roleGrants ? '仅授权后的新短信' : '仅配对后的新短信',
     };
@@ -288,22 +300,24 @@ function Scope({ grant, roles, roleGrants, remove, blocked }: {
     {remove ? <>
       <b>已授权 · {entries.length} 位角色</b>
       <div className="config-mobile-authorized">
-        {entries.map(({ roleId, label, name, phoneTitle, history }) => <div key={roleId}>
+        {entries.map(({ roleId, label, name, phoneTitle, history, media }) => <div key={roleId}>
           <div className="config-mobile-scope">
             <span>{label} · {name}</span>
             {phoneTitle && <span className="nd-usage-caption">{phoneTitle}</span>}
-            {history && <span className="nd-usage-caption">{history}</span>}
+            {history && <span className="nd-usage-caption">{history} · {media}</span>}
           </div>
           <Button size="sm" variant="ghost" aria-label={'移除' + name + '的授权'}
             disabled={blocked} onClick={() => remove(roleId)}>移除授权</Button>
         </div>)}
       </div>
       {entries.some(item => item.history) && <span className="nd-usage-caption">手机发信按电脑配置调用模型。</span>}
+      {entries.some(item => item.history && item.media === '仅文字') &&
+        <span className="nd-usage-caption">如需开启图片，请移除对应授权后重新添加，或重新配对。</span>}
     </> : <>
       <span>{first.label} · {entries.map(item => item.name).join('、')}</span>
       {first.phoneTitle && <span className="nd-usage-caption">{first.phoneTitle}</span>}
       {first.history
-        ? <span>{first.history}，按电脑配置调用模型</span>
+        ? <span>{first.history}，按电脑配置调用模型。{grant.allowImages ? photoGrant : '仅文字。'}</span>
         : <span>如需收发短信，请撤销后重新授权。</span>}
     </>}
   </div>;
@@ -344,12 +358,14 @@ function PreviewScope({ grant, roles, rooms }: { grant: Preview; roles: MobileSt
 function AddRole({ device, roles, submit, blocked, busy }: Actions & { device: MobileDevice; roles: MobileStatus['roles'] }) {
   const [selection, setSelection] = useState('');
   const [history, setHistory] = useState(false);
+  const [images, setImages] = useState(false);
   const roleId = roles.some(role => role.roleId === selection) ? selection : '';
   return <div className="config-mobile-grant">
     <Field label="添加单聊角色">
       <Select truncateLabel name="mobile-add-role" value={roleId} disabled={blocked} onChange={event => {
         setSelection(event.target.value);
         setHistory(false);
+        setImages(false);
       }}>
         <option value="">请选择一位未授权角色</option>
         {roles.map(role => <option key={role.roleId} value={role.roleId}>{role.name}</option>)}
@@ -361,8 +377,14 @@ function AddRole({ device, roles, submit, blocked, busy }: Actions & { device: M
           onChange={event => setHistory(event.target.checked)}/>
         <span>同步这位角色已有的可见短信</span>
       </label>
+      <label className="config-checkbox-row">
+        <Checkbox name="mobile-add-images" checked={!!roleId && images} disabled={!roleId || blocked}
+          onChange={event => setImages(event.target.checked)}/>
+        <span>允许收发图片</span>
+      </label>
       <Button size="sm" disabled={!roleId || blocked} busy={busy === 'add-role'}
-        onClick={() => submit({ action: 'add-role', body: { roleId, deviceId: device.deviceId, includeHistory: history } })}>添加角色</Button>
+        onClick={() => submit({ action: 'add-role', body: { roleId, deviceId: device.deviceId, includeHistory: history,
+          ...(images && { allowImages: true }) } })}>添加角色</Button>
     </div>
   </div>;
 }
@@ -452,7 +474,7 @@ export function mobileConfirmation(status: MobileStatus,
     return {
       title: '允许手机与「' + name + '」收发短信？', confirmLabel: '确认添加',
       description: (change.body.includeHistory ? '手机也能同步这位角色已有的可见短信。' : '仅同步本次授权后的新短信。')
-        + '手机发信会调用电脑配置的模型，可能产生费用。其他角色的授权保持不变。',
+        + (change.body.allowImages ? photoGrant : '仅文字。') + '手机发信会调用电脑配置的模型，可能产生费用。其他角色的授权保持不变。',
     };
   }
   if (grantCount(device) <= 1 || !device.roleIds.includes(roleId)) return null;
@@ -535,7 +557,8 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
     const valid = !!hostName && typeof pending.code === 'string' && /^\d{6}$/.test(pending.code) && !!pending.requestId
       && validSelection(pending.roleIds, roles, pending.rooms, rooms) && typeof pending.includeHistory === 'boolean'
       && (pending.rooms ?? []).every(item => !!item.title && rooms.some(room => room.roomId === item.roomId && room.title === item.title))
-      && (pending.allowMessages === undefined || typeof pending.allowMessages === 'boolean');
+      && (pending.allowMessages === undefined || typeof pending.allowMessages === 'boolean')
+      && (pending.allowImages === undefined || typeof pending.allowImages === 'boolean');
     const decide = (approved: boolean) => submit({ action: 'decide', body: { requestId: pending.requestId, approved } });
     return <div className="config-mobile-grant" key={pending.requestId}>
       {valid ? <>

@@ -59,6 +59,7 @@ test('可授权一至二十位角色，首次配对没有预选历史或角色',
   assert.match(html, /已选 0 \/ 20 位/);
   assert.match(access({ roles: [status.roles[0]] }), /name="mobile-role"/);
   assert.match(html, /可能产生费用。手机不能调用桌面工具/);
+  assert.match(html, /授权短信中的用户图片.*新图片会交给电脑配置的模型/);
   assert.match(access({ device: { ...device, allowMessages: false } }), /仅查看角色/);
   assert.match(access({ device }), /可收发短信/);
   assert.match(html, /仅允许同步配对后的新短信/);
@@ -245,6 +246,7 @@ test('已绑定手机逐项保留原只读授权和各自历史范围，手机�
   assert.match(html, /仅查看角色 · 小满/);
   assert.doesNotMatch(html, /可收发短信 · 小满|手机显示为「小满」/);
   assert.match(html, /可收发短信 · 小雪 · #b.*?手机显示为「小雪（书房）」.*?仅授权后的新短信/);
+  assert.match(html, /仅文字.*如需开启图片/);
   assert.match(html, /可收发短信 · 小雪 · #c.*?手机显示为「小雪（客厅）」.*?包括已有的可见短信/);
   const single = access({ roles, device: { ...device, roleIds: ['b'], roleGrants: [roleGrants[1]] } });
   assert.match(single, /手机显示为「小雪（书房）」/);
