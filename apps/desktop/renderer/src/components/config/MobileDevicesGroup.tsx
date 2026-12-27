@@ -947,7 +947,7 @@ export function MobileDevicesGroup() {
         if (change.action === 'voice-grant') write.reportResult(change.body.allowCalls ? '已允许此单聊语音通话' : '已关闭此单聊语音通话');
         if (change.action === 'live') write.reportResult('已保存 GPT Live 语音设置');
         if (change.action === 'live-end') write.reportResult('已请求结束通话', 'neutral');
-        if (change.action === 'live-review') write.reportResult('已释放通话占位，用量仍计入过去 24 小时');
+        if (change.action === 'live-review') write.reportResult('已释放通话占位，保留额度从核实起再计 24 小时');
         if (change.action === 'live-forget') write.reportResult('已删除本次通话的保留片段');
         if (change.action === 'remove-role') write.reportResult('已移除这位角色的手机授权');
         if (change.action === 'add-room') write.reportResult('已添加群聊');

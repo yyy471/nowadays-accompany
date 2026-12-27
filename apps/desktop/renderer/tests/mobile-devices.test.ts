@@ -510,7 +510,7 @@ test('通话中锁定配置，只允许处理同一通话，待核实必须明�
     assert.match(page, /<input(?=[^>]*type="password")(?=[^>]*disabled)[^>]*>/);
     assert.equal(liveConfirmation(active, { action: 'live', body: { version: live.version } }), null);
     if (phase === 'unconfirmed') {
-      assert.match(page, /核实.*90 秒.*核实并释放占位/);
+      assert.match(page, /核实.*90 秒.*从本次核实起保留 24 小时.*核实并释放占位/);
       assert.doesNotMatch(page, />结束通话</);
       assert.equal(liveConfirmation(active, end), null);
       assert.equal(liveConfirmation(active, { ...review, body: { callId: call.callId } }), null);

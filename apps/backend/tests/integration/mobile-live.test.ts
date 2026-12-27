@@ -47,6 +47,12 @@ async function paired(t: TestContext, enabled = true, allowed = true, onPrepared
   const beat = (media = "connected") => post(root + "/" + callId + "/heartbeat", { media });
   const end = (id = callId) => post(root + "/" + id + "/end", { chatId });
   const memory = (segmentIds: string[], patch = {}) => post(root + "/" + callId + "/memory", { segmentIds, ...patch });
+  const delayCreation = () => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    let release!: () => void;
+    engine.delay = new Promise<void>(resolve => { release = resolve; });
+    return { release, tick(ms: number) { now += ms; t.mock.timers.tick(ms); } };
+  };
   const sendText = async () => {
     const path = "/mobile/v1/chats/" + chatId + "/messages";
     const result = await post(path, { submissionId: randomUUID(), text: "记得之前的约定吗" });
@@ -59,7 +65,7 @@ async function paired(t: TestContext, enabled = true, allowed = true, onPrepared
     assert.fail("没有收到测试短信");
   };
   return { f, h, p, id, engine, get, post, check, callId, chatId, start, payload, state, beat, end, memory, sendText,
-    initial, now: () => now, advance: (ms: number) => { now += ms; } };
+    initial, delayCreation, now: () => now, advance: (ms: number) => { now += ms; } };
 }
 
 test("双重授权、单机占位和前置取消。未授权角色不能借会话号拨打、查询或结束", async t => {
@@ -164,6 +170,22 @@ test("并发同号只建一次，媒体只拿到答复，转写双向去重并�
   assert.doesNotMatch(JSON.stringify((f.model as ScriptedChatModel).requests[1]), /周末去海边/);
 });
 
+test("整通已结算用量在结束满 24 小时后返还，不能在拨号满 24 小时时提前再用", async t => {
+  const { h, start, beat, advance, engine, check } = await paired(t);
+  h.mobile.calls!.settings.configure({ ...offlineVoiceSettings, version: 2, limitSeconds: 3600, dailySeconds: 3600 });
+  await start({ consentLimitSeconds: 3600, remember: false });
+  await beat();
+  advance(3_600_000);
+  engine.events[0]!({ type: "closed", seconds: 3600 });
+  await h.reopenDatabase();
+  advance(23 * 3_600_000 + 1);
+  assert.equal((await check()).data.remainingSeconds, 0);
+  assert.equal((await start({ callId: randomUUID() })).data.error.code, "MOBILE_CALL_LIMIT");
+  assert.equal(engine.created, 1);
+  advance(3_600_000 - 1);
+  assert.equal((await check()).data.remainingSeconds, 3600);
+});
+
 test("默认不保留转写。显式拒绝建会不计费，网络未知要在主机核对，人工解除后仍保留滚动额度", async t => {
   const { engine, start, check, end, callId, h, advance } = await paired(t);
   const flags = { captions: false, remember: false };
@@ -189,30 +211,100 @@ test("默认不保留转写。显式拒绝建会不计费，网络未知要在�
   await h.restart();
   assert.equal((await start({ callId: lost })).data.status, "unconfirmed");
   assert.throws(() => h.mobile.calls!.settings.review(callId));
+  assert.equal((await check()).data.remainingSeconds, 98);
+  advance(86_400_001);
+  const pending = (await check()).data;
+  assert.equal(pending.blocked, true);
+  assert.equal(pending.remainingSeconds, 120);
   h.mobile.calls!.settings.review(lost);
   const reviewed = (await check()).data;
   assert.equal(reviewed.last.reviewed, true);
   assert.equal(reviewed.last.usageFinal, false);
   assert.equal(reviewed.blocked, false);
-  assert.equal(reviewed.remainingSeconds, 98);
-  advance(86_400_001);
+  assert.equal(reviewed.remainingSeconds, 120);
+  advance(86_399_999);
+  assert.equal((await check()).data.remainingSeconds, 120);
+  advance(1);
   assert.equal((await check()).data.remainingSeconds, 180);
   assert.equal(engine.created, 3);
 });
 
+test("外发后立即挂断，第 29 秒收到编号仍只关停原会话，另等关闭回执", async t => {
+  const { engine, start, state, end, beat, delayCreation, check } = await paired(t);
+  const { release, tick } = delayCreation();
+  engine.closeEvent = false;
+  assert.equal((await start()).data.status, "dialing");
+  assert.equal((await end()).data.status, "closing");
+  tick(29_000);
+  assert.equal((await state()).data.status, "closing");
+  release();
+  const closing = (await beat()).data;
+  assert.equal(closing.status, "closing");
+  assert.equal(closing.answer, undefined);
+  assert.equal(closing.captions, undefined);
+  assert.equal(engine.attached, 1);
+  assert.equal(engine.closes, 1);
+  tick(14_000);
+  assert.equal((await start()).data.status, "closing");
+  engine.events[0]!({ type: "closed", seconds: 22 });
+  const result = (await state()).data;
+  assert.equal(result.status, "ended");
+  assert.equal(result.usageSeconds, 22);
+  assert.equal(result.segments, undefined);
+  assert.equal((await check()).data.remainingSeconds, 158);
+  assert.equal(engine.created, 1);
+  assert.equal(engine.disposed, 1);
+});
+
+test("已外发的建会一直没有响应，重复挂断不能延长等待或释放占位", async t => {
+  const { engine, start, end, state, delayCreation, check } = await paired(t);
+  const { release, tick } = delayCreation();
+  await start();
+  tick(5_000);
+  await end();
+  tick(24_000);
+  assert.equal((await end()).data.status, "closing");
+  tick(1_000);
+  const pending = (await check()).data;
+  assert.equal(pending.blocked, true);
+  assert.equal(pending.last.usageFinal, false);
+  assert.equal(pending.remainingSeconds, 120);
+  release();
+  assert.equal((await state()).data.status, "unconfirmed");
+  assert.equal(engine.created, 1);
+  assert.equal(engine.attached, 0);
+});
+
+test("等待建会响应时电脑退出，三秒后按未确认落库，重启不重拨", async t => {
+  const { h, engine, start, check } = await paired(t);
+  let release!: () => void;
+  engine.delay = new Promise<void>(resolve => { release = resolve; });
+  await start();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const closing = h.mobile.calls!.close();
+  t.mock.timers.tick(3_000);
+  await closing;
+  t.mock.timers.reset();
+  await h.reopenDatabase();
+  release();
+  assert.equal((await check()).data.blocked, true);
+  assert.equal((await start()).data.status, "unconfirmed");
+  assert.equal(engine.created, 1);
+  assert.equal(engine.attached, 0);
+});
+
 test("拨号期间撤回语音授权，迟到的答复只能关闭，原凭据不能再查转写", async t => {
-  const { f, h, id, start, state, engine, check, callId } = await paired(t);
-  let allow!: () => void;
-  engine.delay = new Promise<void>(r => { allow = r; });
+  const { f, h, id, start, state, engine, check, callId, delayCreation } = await paired(t);
+  const { release, tick } = delayCreation();
   assert.equal((await start()).data.status, "dialing");
   assert.equal(h.mobile.calls!.talking(f.roleId), true);
   h.mobile.voiceGrant(id, f.roleId, false);
-  allow();
-  await sleep(30);
+  tick(20_000);
+  release();
+  assert.equal((await state()).status, 409);
   assert.equal(engine.created, 1);
   assert.equal(engine.closes, 1);
   assert.equal(h.mobile.calls!.talking(f.roleId), false);
-  assert.equal((await state()).status, 409);
   assert.equal((await check(2)).status, 403);
   assert.equal(h.mobile.calls!.settings.store.find(callId)?.memory, "incomplete");
   assert.equal(h.mobile.calls!.settings.store.current(), undefined);

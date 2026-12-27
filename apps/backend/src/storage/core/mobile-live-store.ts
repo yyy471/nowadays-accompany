@@ -60,11 +60,13 @@ export class MobileLiveStore {
   }
 
   remaining(now: number, options: LiveOptions) {
-    // 24 小时内按最终秒数计量。未确认的会话即使人工解除占位，仍保守保留整次上限。
+    // 占位期间不返还额度。最终用量从结束起整笔保留 24 小时，人工核实的从释放占位起保留。
     const used = this.app.db.prepare(`SELECT COALESCE(SUM(
       CASE WHEN json_extract(state_json,'$.usageFinal') THEN json_extract(state_json,'$.usageSeconds')
       ELSE MAX(json_extract(state_json,'$.limitSeconds'),json_extract(state_json,'$.usageSeconds')) END),0)
-      FROM mobile_live_calls WHERE registered>=?`).pluck().get(now - 86_400_000) as number;
+      FROM mobile_live_calls WHERE slot=1 OR COALESCE(
+        json_extract(state_json,'$.reviewedAt'),json_extract(state_json,'$.finishedAt'),registered
+      )>?`).pluck().get(now - 86_400_000) as number;
     return Math.max(0, options.dailySeconds - Math.ceil(used));
   }
 

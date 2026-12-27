@@ -1,8 +1,10 @@
 import { isCallTerminal, LiveRejected, type CallRecord, type CallSegment, type LiveControl, type LiveSignal,
   type LiveTransport } from "../../domain/mobile-live.js";
+import { OUTBOUND_CONNECT_TIMEOUT_MS } from "../../model/outbound-network.js";
 import { MobileTranscript } from "./mobile-transcript.js";
 
 export type MediaState = "connecting" | "connected" | "disconnected";
+const closeTimeoutMs = 15_000;
 
 interface Dependencies {
   now: () => number;
@@ -23,7 +25,7 @@ export class MobileLiveCall {
   private answer = "";
   private lastSeen: number;
   private disconnectedAt: number | undefined;
-  private closeBy = Infinity;
+  private deadline = Infinity;
   private attaching = false;
   private attempts = 0;
   private closeAttempts = 0;
@@ -62,6 +64,7 @@ export class MobileLiveCall {
             if (!this.terminal && this.record.status === "dialing" && this.deps.authorized() &&
                 this.deps.now() - this.lastSeen < 12_000 && current()) {
               this.dispatched = true;
+              this.deadline = this.deps.now() + OUTBOUND_CONNECT_TIMEOUT_MS;
               return;
             }
           } catch { /* 角色维护、撤销或当前上下文不可核对时拒绝外发。 */ }
@@ -70,10 +73,15 @@ export class MobileLiveCall {
       });
       if (this.terminal) return;
       this.sessionId = created.sessionId;
-      this.answer = created.answer;
+      // 已挂断时只接管原会话。取得编号后才开始计算附着和关闭的等待时间。
+      if (this.record.status === "closing") this.deadline = this.deps.now() + closeTimeoutMs;
+      else {
+        this.deadline = Infinity;
+        this.answer = created.answer;
+      }
       try { this.deps.saveRemote(this.sessionId); }
       catch { this.end("MOBILE_CALL_UNAVAILABLE"); }
-      if (!this.answer || !this.deps.authorized()) this.end("MOBILE_CALL_UNAVAILABLE");
+      if (this.record.status !== "closing" && (!this.answer || !this.deps.authorized())) this.end("MOBILE_CALL_UNAVAILABLE");
       void this.attach();
     } catch (error) {
       if (this.terminal) return;
@@ -187,7 +195,7 @@ export class MobileLiveCall {
     if (this.terminal) return;
     const record = this.record;
     const now = this.deps.now();
-    if (now >= this.closeBy) { this.unknown(); return; }
+    if (now >= this.deadline) { this.unknown(); return; }
     if (record.status !== "closing") {
       if (!this.deps.authorized()) this.revoke();
       else if (now - this.lastSeen >= 12_000 ||
@@ -212,13 +220,15 @@ export class MobileLiveCall {
   }
 
   end(code?: string) {
-    if (this.terminal || this.record.status === "closing" && Number.isFinite(this.closeBy)) return;
+    if (this.terminal || this.record.status === "closing" && Number.isFinite(this.deadline)) return;
     // 代理解析仍在等待时，关停不需要等侧带。完成态会阻止延迟的 HTTP 发出。
     if (!this.dispatched && !this.sessionId) return this.finish("failed", 0, code ?? "MOBILE_CALL_CANCELLED");
     this.record.status = "closing";
     this.answer = "";
     if (code) this.record.code = code;
-    this.closeBy = this.deps.now() + 15_000;
+    // 请求已发出但编号未返回时沿用建会截止时间，避免提前中止后失去关停机会。
+    if (this.sessionId) this.deadline = this.deps.now() + closeTimeoutMs;
+    else this.transcript.discard();
     this.persist();
     this.closeControl();
   }

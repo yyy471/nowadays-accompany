@@ -525,7 +525,8 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`!!${review} && ${enabled}.disabled && ${save}.disabled`, '挂断未确认时继续保留占位');
   assert.ok(await ev(`!${rotate} && ${panel}.innerText.includes('请先核实通话已结束')`));
   expectWrite('live-end', { callId });
-  assert.match(await screen(), /可能计费.*OpenAI.*仍按 60 秒/);
+  assert.match(await screen(), /可能计费.*OpenAI.*仍按 60 秒.*从本次核实起保留 24 小时/);
+  assert.match(await screen(), /收到通话结束确认后，整通用量计入额度 24 小时/);
   await layout('nightwave-live-review', review);
   await press(review, '查看释放风险');
   await wait(`document.activeElement === ${button('取消', dialog)}`, '默认取消');

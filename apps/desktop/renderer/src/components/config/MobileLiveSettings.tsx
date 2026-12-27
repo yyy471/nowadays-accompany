@@ -34,7 +34,7 @@ const keyLabels = {
 
 function reservation(call: CurrentCall) {
   return '释放后，本次仍按 ' + Math.max(call.limitSeconds, call.usageSeconds)
-    + ' 秒计入滚动 24 小时用量，实际费用以 OpenAI 账单为准。';
+    + ' 秒计入额度，从本次核实起保留 24 小时。实际费用以 OpenAI 账单为准。';
 }
 
 export function liveConfirmation(live: LiveStatus | undefined, change: LiveChange): ConfirmOptions | null | undefined {
@@ -174,6 +174,7 @@ export function MobileLiveSettings({ live, roles, visible, blocked, busy, submit
               onChange={event => update({ daily: event.target.value })}/>
           </Field>
         </div>
+        <p className="nd-usage-caption">电脑收到通话结束确认后，整通用量计入额度 24 小时。未确认时保留预留额度，并暂停新拨号。</p>
         {stale && <p role="alert">本机设置已更新。当前草稿未覆盖新设置，请载入最新设置后重新编辑。</p>}
         <div className="config-mobile-row">
           <Button size="sm" variant="primary" disabled={!ready} busy={busy === 'live'} onClick={save}>保存语音设置</Button>
