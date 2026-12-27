@@ -1,5 +1,6 @@
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
+import { applyPeerUpdates, peerHistory } from "./peer-memory.js";
 import type { FactAuthority, MemoryDecision } from "../../domain/memory-fact.js";
 import { outcomeEvidence } from "../../storage/memory/memory-outcome-evidence.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
@@ -67,6 +68,8 @@ export interface MemoryServiceOptions {
   capacity?: MemoryModelCapacity;
   /** 请求组装的固定开销估算（系统提示与 JSON 骨架）。 */
   requestOverheadChars?: number;
+  /** 同伴往来的额外说明只计入群聊、角色互聊的批次。 */
+  peerOverheadChars?: number;
   retryDelaysMs?: readonly number[];
   windowBaseMessages?: number;
   triggerStepMessages?: number;
@@ -86,6 +89,7 @@ export interface MemoryServiceOptions {
 /** 整理请求中除证据片段以外的固定与上下文内容。 */
 interface BatchContext {
   openThreads: MemoryFormationInput["openThreads"];
+  peerHistory?: MemoryFormationInput["peerHistory"];
   roleName: string;
   currentRound: number;
   refineCandidates: RefineCandidateBrief[];
@@ -123,6 +127,7 @@ export class MemoryService {
   private readonly outputReserveChars: number;
   private readonly capacity: MemoryModelCapacity | null;
   private readonly requestOverheadChars: number;
+  private readonly peerOverheadChars: number;
   private readonly retryDelaysMs: readonly number[];
   private readonly windowBaseMessages: number;
   private readonly triggerStepMessages: number;
@@ -153,6 +158,7 @@ export class MemoryService {
       options.outputReserveChars ??
       DEFAULT_OUTPUT_RESERVE_CHARS;
     this.requestOverheadChars = Math.max(0, options.requestOverheadChars ?? 2_000);
+    this.peerOverheadChars = Math.max(0, options.peerOverheadChars ?? 0);
     this.retryDelaysMs =
       options.retryDelaysMs ?? DEFAULT_MEMORY_RETRY_DELAYS_MS;
     this.windowBaseMessages = Math.max(
@@ -239,6 +245,7 @@ export class MemoryService {
         currentRound: context.currentRound,
         evidence: [],
         ...(context.openThreads?.length && {openThreads:context.openThreads}),
+        ...(context.peerHistory?.length && {peerHistory:context.peerHistory}),
         relatedEvents: context.relatedEvents,
         refineCandidates: context.refineCandidates,
         summaryCandidates: context.summaryCandidates,
@@ -251,8 +258,9 @@ export class MemoryService {
       return;
     }
     const serializedChars = Array.from(JSON.stringify(input)).length;
-    const totalChars =
-      serializedChars + this.requestOverheadChars + this.outputReserveChars;
+    const requestOverheadChars = this.requestOverheadChars + (input.evidence.some(e =>
+      e.sourceKind === "group_turn" || e.sourceKind === "role_exchange") ? this.peerOverheadChars : 0);
+    const totalChars = serializedChars + requestOverheadChars + this.outputReserveChars;
     if (totalChars > this.capacity.maxInputChars) {
       throw new AppError(
         502,
@@ -261,7 +269,7 @@ export class MemoryService {
         {
           maxInputChars: this.capacity.maxInputChars,
           serializedChars,
-          requestOverheadChars: this.requestOverheadChars,
+          requestOverheadChars,
           outputReserveChars: this.outputReserveChars,
           totalChars,
         },
@@ -461,10 +469,13 @@ export class MemoryService {
       while (true) {
         // 候选与关联事件会随操作变化，逐轮按最新内容重测预算。
         const context = this.prepareBatchContext(roleId, batch.evidence.map(item => item.content.slice(0, 2000)).join("\n").slice(0, 16000).toLowerCase(),batch.roomId);
+        const social = batch.evidence.filter(({evidence:e}) => e.sourceKind === "group_turn" || e.sourceKind === "role_exchange");
+        if (social.length) context.peerHistory = peerHistory(this.store.getDatabase(),roleId,this.now().toISOString(),
+          social.map(item => item.evidence.evidenceId));
         let next: NextSegment[] = [];
         if (!batch.maintenance) {
           const budget = this.effectiveEvidenceBudget(
-            this.requestBaseChars(roleId, batch.batch.batchId, context),
+            this.requestBaseChars(roleId, batch.batch.batchId, context) + (social.length ? this.peerOverheadChars : 0),
           );
           next = this.store.getNextSegments(
             roleId,
@@ -793,6 +804,7 @@ export class MemoryService {
       batchId: batch.batchId,
       currentRound: context.currentRound,
       ...(context.openThreads?.length && {openThreads:context.openThreads}),
+      ...(context.peerHistory?.length && {peerHistory:context.peerHistory}),
       evidence: next.map((item) => {
         const chars = Array.from(item.content);
         return {
@@ -898,6 +910,11 @@ export class MemoryService {
       const now = this.now().toISOString();
       const threads = new CharacterThreadService(db,roleId);
       const preferences = new LearnedPreferenceService(db,roleId);
+      if (response.peerUpdates?.length) {
+        const complete = new Set(next.filter(s => s.segmentCount === 1 &&
+          (s.evidence.sourceKind === "group_turn" || s.evidence.sourceKind === "role_exchange")).map(s => s.evidence.evidenceId));
+        applyPeerUpdates(db,roleId,now,response.peerUpdates,complete,context.peerHistory);
+      }
       for (const proposal of [...response.characterThreads ?? [], ...response.learnedPreferences ?? []]) {
         if (proposal.sourceEvidenceIds.some(id => !submitted.has(id)))
           throw new MemoryOperationInvalidError("关注线或偏好的依据超出本次可见片段");

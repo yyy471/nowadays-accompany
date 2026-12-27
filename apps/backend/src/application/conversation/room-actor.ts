@@ -18,6 +18,7 @@ import type { MessageChannel } from "../../domain/conversation-records.js";
 import type { RoomWorldbookRef } from "../../domain/room-worldbook.js";
 import type { WorldbookSource } from "../../domain/worldbook.js";
 import { considerPrivateMemory } from "../memory/room-private-memory.js";
+import { peerContext } from "../memory/peer-memory.js";
 import { prepareScenePatchesForTurn, type SceneLedgerPatch } from "../../domain/scene-ledger.js";
 import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/stage-card.js";
 import { isRelevantStageEvidence } from "./stage-verification-evidence.js";
@@ -452,10 +453,19 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const query = queryTurns.map(t => historyLabel(t) + "：" + t.content).join("\n");
     const placeText = clock?.location && (!beat.sceneEntry || beat.declaredPlace)
       ? [clock.location, clock.subLocation].filter(Boolean).join("·") : "";
+    const present = input.privateStoryTime !== undefined ? { ...listeners, storyTime: input.privateStoryTime } : listeners;
+    const peerCast = turn.witnesses.flatMap(id => {
+      const name = speakerName(turn,id);
+      return name ? [{ roleId:id, name }] : [];
+    });
+    let currentPeers: (() => boolean) | undefined;
+    const peers = !input.pendingTask && peerContext(db,roleId,present,now(),{
+      cast:peerCast, retainProof: check => { currentPeers = check; },
+    });
     // 只向本人展示亲历的候选。委托、工具续行使用原来的公开上下文，不借用私人提示。
     const privateMemory = !role.isBuiltin && !input.pendingTask && input.considerPrivate && input.privateAudienceCurrent?.() ? await considerPrivateMemory(db, roleId, {
       actor, role, stageId: seat.stageId ?? null, turnId: turn.turnId, channel, signal, now: now(),
-      audience: input.privateStoryTime !== undefined ? { ...listeners, storyTime: input.privateStoryTime } : listeners,
+      audience: present,
       public: {
         listeners: ["玩家", ...others], to: audience, premise: input.premise ?? "", place: placeText,
         recent: queryTurns.map(t => describeTurn(t, 160).excerpt),
@@ -537,12 +547,15 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     // 触发工具、前台等待和重试之间，原件可能被编辑、撤回或删除。
     const checkSources = () => {
       check();
+      if (currentPeers && (input.privateAudienceCurrent?.() === false || !currentPeers()))
+        throw new AppError(409, "ROOM_MEMORY_CHANGED", "本次接话参考的同伴经历已变化，请重试");
       if (privateCue && (!input.privateAudienceCurrent?.() || !privateMemory.current()))
         throw new AppError(409, "ROOM_MEMORY_CHANGED", "本次接话参考的单聊经历已变化，请重试");
       if (!booksForTurn.access.isCurrent())
         throw new AppError(409, "ROOM_WORLDBOOK_CHANGED", "本次接话使用的世界书已变化，请重试");
     };
-    const publication = !privateCue ? input.publication : {
+    // 现场句段可能早于模型终态送达。只有同伴记忆时也须在每次发表前核对原件。
+    const publication = !privateCue && !peers ? input.publication : {
       publish(unit: RoomPublishedSegment) {
         checkSources();
         return input.publication.publish(unit);
@@ -566,6 +579,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       const prompt = ctx.prompt.buildSystemPrompt({
         ...userProfile,
         roleContext: { ...role, state: roleState }, ...behavior.create(recall, now(), round),
+        ...(peers && { peerContext: peers }),
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
         autonomy: null, segmentHalt: null, dialogueMode: phone ? "chat" : "story", replyChannel: channel,

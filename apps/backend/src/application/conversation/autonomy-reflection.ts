@@ -1,4 +1,6 @@
 import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
+import { isAdminSeat } from "../../domain/admin-seat.js";
+import { PLAYER_ID } from "../../domain/experience-reference.js";
 import { boundedDialogueExcerpt, projectDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { directAudience } from "../../domain/experience-visibility.js";
@@ -195,6 +197,12 @@ export class AutonomyReflectionCoordinator {
     }
   }
 
+  /** 私聊机会与空闲反思使用同一开关和本地静默时段。 */
+  canContactPeer(): boolean {
+    const now = this.deps.now().getTime();
+    return this.enabled && !this.closed && this.deferPastQuietHours(now, now) === now;
+  }
+
   private readCandidate(roleId: string): ReflectionCandidate | null {
     const index = this.deps.appStore.getRoleIndex(roleId);
     if (!index || index.initStatus !== "ready") {
@@ -245,6 +253,14 @@ export class AutonomyReflectionCoordinator {
         )
         .all(roleId) as Array<{ created_at: string; status: string }>;
       const dbLastDirectMs = directRows.length > 0 ? parseMs(directRows[0]!.created_at) : null;
+      // 只参加过群聊的普通角色也有空闲起点。这里仅读亲历的发言时间，不把群原文带进独处反思。
+      const lastRoomAt = isAdminSeat(index.builtinKey) ? null : db.prepare(`
+        SELECT max(r.occurred_at) FROM experience_references r
+        WHERE r.role_id=? AND r.scope_kind='room' AND r.status='completed' AND r.occurred_at<=?
+          AND r.actor_id NOT IN (r.role_id,?) AND EXISTS (
+            SELECT 1 FROM experience_participants p WHERE p.evidence_id=r.evidence_id
+              AND p.relation='witness' AND p.participant_id=r.role_id)`)
+        .pluck().get(roleId, nowIso, PLAYER_ID) as string | null;
       let todayDirectChatMaxMs: number | null = null;
       for (const row of directRows) {
         if (
@@ -323,6 +339,7 @@ export class AutonomyReflectionCoordinator {
         formedAtMs: parseMs(role.pending_reflection_at),
         immediate: role.pending_reflection_immediate === 1,
         dbLastDirectMs,
+        lastRoomMs: parseMs(lastRoomAt),
         dbLastAutonomyMs,
         todayDirectChatMaxMs,
         todayOtherActivityMaxMs,
@@ -421,7 +438,7 @@ export class AutonomyReflectionCoordinator {
     }
 
     // 3) DL-224 A：空闲 3–5 小时防断链唤醒（避开本地安静时段 00:00–07:00，并在冷启动时错峰避免多角色齐发）
-    const lastTouchMs = Math.max(lastDirectMs, lastActivityMs);
+    const lastTouchMs = Math.max(lastDirectMs, lastActivityMs, snapshot.lastRoomMs ?? 0);
     if (!snapshot.hasPendingWake && lastTouchMs > 0) {
       const idleIntervalMs =
         this.idleBaseMs + deterministicJitterMs(`${roleId}:idle`, this.idleJitterMaxMs);

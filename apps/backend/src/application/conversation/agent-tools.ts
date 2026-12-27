@@ -21,6 +21,7 @@ import { runSkillScriptProcess } from "../../skills/script-runner.js";
 import { TOOL_RESULT_LIMIT, failedOutcome, safeMessage, truncateText, truncateValue } from "../../domain/tool-outcome.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
+import type { PeerContext } from "./peer-contact.js";
 import type { AutonomyService } from "./autonomy-service.js";
 import { managedPiCommand, McpToolClient, type McpDiscoveryContext } from "../../mcp/client.js";
 import { isRemoteMcpConfig, managedBrowserCommand, mcpConfigSchema, type McpConfig } from "../../domain/resource.js";
@@ -64,6 +65,7 @@ export interface LoadAgentToolsInput {
   taskId?: string | null;
   exchanges?: RoleExchangeService;
   exchangeTurn?: { sessionId: string; after: number } | null;
+  peerExchange?: { shown: PeerContext; openingWake: string | null } | undefined;
   audience?: ExperienceAudience;
   roleId: string;
   appStore: AppStore;
@@ -167,6 +169,41 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
 async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnectionPool[]): Promise<AgentToolCatalog> {
   const warnings: string[] = [];
   const inRoom = input.audience?.scope.kind === "room";
+  const peer = input.peerExchange;
+  if (peer) {
+    const { exchanges, exchangeTurn } = input;
+    if (!exchanges || input.audience?.scope.kind !== "exchange" ||
+        input.audience.scope.sessionId !== (peer.openingWake ?? exchangeTurn?.sessionId))
+      throw new AppError(403, "ROLE_CONTACT_UNAVAILABLE", "仅限本次私聊");
+    // 候选和接话都只交付一项绑定好的发言能力。沿用单次投递的计费、回执隔离和收尾逻辑。
+    const opening = peer.openingWake !== null;
+    const reply: ConversationTool = {
+      name: "role_chat_reply", source: "autonomy", delivers: true,
+      description: opening ? "如果愿意，与本次指定的熟人开启一次私聊。不想打扰时不调用。" :
+        "向这位熟人发送一轮私聊，可以同时结束对话。不想回复时不调用。",
+      inputSchema: {
+        type: "object", additionalProperties: false, required: opening ? ["topic","content"] : ["content"],
+        properties: { content: {type: "string", minLength: 1, maxLength: 2000},
+          ...(opening ? {topic: {type:"string", minLength:1, maxLength:120}} : {endConversation: {type:"boolean"}}) },
+      },
+      execute: (args, context) => runTool(async () => {
+        context.checkDispatch?.();
+        if (context.roleId !== input.roleId || context.autonomous !== true)
+          return failedOutcome("ROLE_CONTACT_UNAVAILABLE", "仅限本次私聊");
+        if (typeof args.content !== "string" || Object.keys(args).some(key => key !== "content" &&
+            key !== (opening ? "topic" : "endConversation")) ||
+            (opening ? typeof args.topic !== "string" : args.endConversation !== undefined && typeof args.endConversation !== "boolean"))
+          return failedOutcome("INVALID_TOOL_ARGUMENTS", "请按本轮要求发言，不可更换收件人");
+        const claim = {executionId: context.executionId, shown: peer.shown};
+        if (peer.openingWake)
+          exchanges.openContact(input.roleId, peer.openingWake, claim, args.topic as string, args.content);
+        else
+          exchanges.reply(input.roleId, exchangeTurn!.sessionId, exchangeTurn!.after, args.content, args.endConversation === true, claim);
+        return {status: "success", adaptedResult: {delivered: true}};
+      }),
+    };
+    return { tools: [reply], skillBriefs: [], warnings, close: async () => {} };
+  }
   if (inRoom && input.localRoomOnly) {
     return {
       tools: [

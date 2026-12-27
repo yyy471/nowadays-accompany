@@ -47,10 +47,15 @@ export function mentionsRoom(userLine: string) {
   return roomMarker.test(query) || !!(marker && roomLead(query, marker));
 }
 
+/** 用户在问单独谈过的事时，不拿群里的摘录或同伴近况填空。 */
+export function mentionsPrivateChat(userLine: string) {
+  return /私聊|单聊|私下/u.test(userLine);
+}
+
 /** 整理前也能接住用户当面追问。仅在本人直聊启用，按原件而非房间现状识别渠道和见证者。 */
 export function recentRoomMemories(db: Database.Database, roleId: string, audience: ExperienceAudience, userLine: string, now: string) {
   const query = userLine.trim().slice(-500).normalize("NFKC").toLowerCase();
-  if (audience.scope.kind !== "direct" || !query || /私聊|单聊|私下/u.test(query)) return [];
+  if (audience.scope.kind !== "direct" || !query || mentionsPrivateChat(query)) return [];
   // 当面也是单聊渠道。它能限定已有的群聊线索，单独出现时不能触发泛问回看。
   const group = roomMarker.exec(query);
   const marker = group ?? sceneMarker.exec(query);

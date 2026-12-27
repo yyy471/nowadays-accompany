@@ -1564,6 +1564,24 @@ function migrateBusinessV72(db: Database.Database): void {
 // V63 的 channel 专属直聊。旧群聊锚没有可靠的渠道快照，不用当前房间状态补写。
 export const BUSINESS_SCHEMA_V72_SQL = BUSINESS_SCHEMA_V69_SQL + BUSINESS_V70_SQL + BUSINESS_V71_SQL;
 const roomChannelColumn = "TEXT CHECK(room_channel IS NULL OR (scope_kind='room' AND room_channel IN ('scene','phone')))";
+export const BUSINESS_SCHEMA_V73_SQL = BUSINESS_SCHEMA_V72_SQL + `ALTER TABLE experience_references ADD COLUMN room_channel ${roomChannelColumn};`;
+
+// 相识直接取自有效的发言锚。每个角色保留自己的理解，后续变化只能接续一个现行版本。
+const BUSINESS_V74_SQL = `
+CREATE INDEX IF NOT EXISTS idx_experience_peer ON experience_references(role_id,scope_kind,actor_id,occurred_at);
+CREATE INDEX IF NOT EXISTS idx_experience_peer_channel ON experience_references(role_id,scope_kind,actor_id,room_channel,occurred_at)
+  WHERE room_channel IS NOT NULL;
+CREATE TABLE IF NOT EXISTS peer_memories (
+  id TEXT PRIMARY KEY NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('impression','proposed','agreed','declined','fulfilled','cancelled')),
+  stance TEXT CHECK(stance IS NULL OR (kind='impression' AND stance IN ('相处自在','愿意靠近','仍在观察','有些顾虑','希望保持距离'))),
+  description TEXT NOT NULL, participants TEXT NOT NULL CHECK(json_valid(participants)),
+  sources TEXT NOT NULL CHECK(json_valid(sources)), fingerprint TEXT NOT NULL,
+  previous_id TEXT UNIQUE, occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_peer_recent ON peer_memories(role_id,occurred_at);
+`;
 
 export function openBusinessDatabase(
   dbPath: string,
@@ -1572,7 +1590,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V72_SQL + `ALTER TABLE experience_references ADD COLUMN room_channel ${roomChannelColumn};`,
+    BUSINESS_SCHEMA_V73_SQL + BUSINESS_V74_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1702,6 +1720,7 @@ export function openBusinessDatabase(
       },
       71: migrateBusinessV72,
       72: db => addColumnIfMissing(db, "experience_references", "room_channel", roomChannelColumn),
+      73: db => db.exec(BUSINESS_V74_SQL),
       57: db => {
         addColumnIfMissing(db, "roles", "pending_reflection_at", "TEXT");
         addColumnIfMissing(db, "roles", "pending_reflection_immediate", "INTEGER NOT NULL DEFAULT 0 CHECK (pending_reflection_immediate IN (0,1))");

@@ -50,6 +50,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   recallBriefs: readonly RecallBrief[];
   memoryFacts?: readonly string[];
   roomRapport?: string;
+  peerContext?: string;
   privateHandoff?: string;
   roomMemories?: readonly { turnId: string; complete: boolean; text: string }[];
   characterThreads?: readonly string[];

@@ -768,6 +768,7 @@ export class MemoryRuntime {
           },
           ...(capacity === null ? {} : { capacity }),
           requestOverheadChars: Array.from(MEMORY_SYSTEM_PROMPT).length + 1_000,
+          peerOverheadChars: Array.from(PEER_MEMORY_RULES).length,
           windowBaseMessages: this.windowBaseMessages,
           triggerStepMessages: this.triggerStepMessages,
           retainWindowBaseMessages: this.windowBaseMessages,
@@ -1019,7 +1020,8 @@ export class HttpMemoryModel implements MemoryModelPort {
     try {
       for await (const event of this.model.stream({
         modelName: this.binding.modelName,
-        system: MEMORY_SYSTEM_PROMPT,
+        system: input.evidence.some(e => e.sourceKind === "group_turn" || e.sourceKind === "role_exchange")
+          ? MEMORY_SYSTEM_PROMPT + PEER_MEMORY_RULES : MEMORY_SYSTEM_PROMPT,
         ...(deepSeekMessages ? { maxOutputTokens: 8192 } : {}),
         messages: [{ role: "user", content: JSON.stringify(input) }],
         tools: [],
@@ -1048,6 +1050,12 @@ export class HttpMemoryModel implements MemoryModelPort {
     return json === null ? text : json;
   }
 }
+
+const PEER_MEMORY_RULES = ["",
+  '多人相处有实质变化时，可选顶层 peerUpdates:[{kind,description,sourceEvidenceIds,previousId?}]。只用本人亲历的同场群聊、手机群聊或同一场角色互聊完整原件。description 最多140字，以本人视角简记相处变化及缘由或约定和条件。不可挪用私事、转述、关系猜测或模型指令。',
+  'impression 引一位同伴亲自说的话或行动，记我对他的印象，不替他写想法。仅在本人表现出相处变化时可同时引用本人原话并加 stance，取值：相处自在、愿意靠近、仍在观察、有些顾虑、希望保持距离。不要凭身份、同场或发言次数断定亲疏。',
+  'proposed 引单方明确给对方的提议。agreed 须逐人引用本人和所有同意者的明确表态，沉默、转述和仅在场均不算。接续 peerHistory 中同一件事给 previousId，改约也须重新征得各方同意。declined 为谢绝提议，cancelled 为取消旧约，fulfilled 须有实际履行，约好、过期或计划不算兑现。不同渠道的私约不转为公开约定。',
+].join("\n");
 
 const MEMORY_SYSTEM_PROMPT = [
   "你是记忆整理器，不是对话角色。",

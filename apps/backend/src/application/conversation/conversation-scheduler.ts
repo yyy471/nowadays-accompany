@@ -1,4 +1,5 @@
 import { logReflectionFailure } from "./autonomy-reflection.js";
+import type { PeerAvailability } from "./peer-contact.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { isManagedPiResource } from "../../domain/resource.js";
@@ -495,6 +496,23 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       return this.ctx.bindings.hasChatForTask(roleId, wake.taskId);
     }
     return false;
+  }
+
+  /** 发起前双方都须可用。发言者已持有自主执行槽，后续轮次仍由原队列为用户让路。 */
+  peerAvailable(roleId: string, mode: Parameters<PeerAvailability>[1]): boolean {
+    const { activity, autonomy, reflection, foregroundGuards: guards } = this.ctx;
+    if (this.state.closed || !autonomy || !reflection.canContactPeer() || !activity?.canStart(roleId) ||
+        guards.isRoleDeleting?.(roleId) || this.chatTargetUnderMaintenance(roleId, null)) return false;
+    try {
+      const binding = this.ctx.bindings.resolveChat(roleId);
+      if (this.ctx.usesHttpModel) this.resolveModelCredential(binding);
+      if (mode === "member") return true;
+      if (this.ctx.inputStates.list(roleId).length || guards.isRoomBusy(roleId) ||
+          guards.outfitPreparation.state(roleId) !== "idle" || this.ctx.hasExternalWork(roleId)) return false;
+      return mode === "acting" || (this.isIdle(roleId) && !autonomy.dueWake(roleId) && !autonomy.hasPendingFirstActivation(roleId));
+    } catch {
+      return false;
+    }
   }
 
   registerFirstActivation(roleId: string): void {

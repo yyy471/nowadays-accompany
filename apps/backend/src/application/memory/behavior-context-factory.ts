@@ -12,7 +12,8 @@ import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
 import { ExperienceResolver } from "./experience-resolver.js";
 import { deferredPrivateMemory } from "./room-private-memory.js";
-import { mentionsRoom, recentRoomMemories, roomRapportHint } from "./room-memory.js";
+import { peerContext } from "./peer-memory.js";
+import { mentionsPrivateChat, mentionsRoom, recentRoomMemories, roomRapportHint } from "./room-memory.js";
 
 type Focus =
   | { mode: "direct"; query: string; userLine: string }
@@ -99,13 +100,17 @@ export class BehaviorContextFactory {
     const roomRapport = focus.mode === "room" && roomRapportHint(this.db, this.roleId, this.audience, focus.channel);
     const roomMemories = focus.mode === "direct"
       ? recentRoomMemories(this.db, this.roleId, this.audience, focus.userLine, now) : [];
-    const privateHandoff = focus.mode === "direct" && focus.userLine.trim() && (roomMemories.length || !mentionsRoom(focus.userLine))
+    const roomNamed = focus.mode === "direct" && mentionsRoom(focus.userLine);
+    const privateHandoff = focus.mode === "direct" && focus.userLine.trim() && (roomMemories.length || !roomNamed)
       ? deferredPrivateMemory(this.db, this.roleId, this.audience, now, roomMemories) : undefined;
+    const peers = focus.mode === "direct" && !roomNamed && !roomMemories.length && !mentionsPrivateChat(focus.userLine)
+      ? peerContext(this.db,this.roleId,this.audience,now,{ userLine: focus.userLine }) : undefined;
     const label = focus.mode === "room" ? "玩家" : "用户";
     return {
       ...visible,
       recallBriefs: this.choices(visible.recallBriefs, query, now),
       ...(roomRapport && { roomRapport }),
+      ...(peers && { peerContext: peers }),
       ...(privateHandoff && { privateHandoff }),
       ...(roomMemories.length && { roomMemories }),
       ...(promiseHistory && { promiseHistory }),

@@ -35,7 +35,7 @@ function directionText(value: unknown, limit: number) {
 export function createRoomHandlers(deps: {
   roleService: Pick<RoleService, "getRole" | "getState">;
   appearanceService: Pick<AppearanceService, "list">;
-  conversation: Pick<ConversationService, "getWindowSceneState" | "runRoomActor" | "isRunning" | "hasPendingUserMessage" | "stageVerifier">;
+  conversation: Pick<ConversationService, "getWindowSceneState" | "runRoomActor" | "isRunning" | "hasPendingUserMessage" | "stageVerifier" | "refreshWakeTimer">;
   roleAccess: RoleAccess;
   bindings: ModelBindingResolver;
   checkCredential(binding: ResolvedModelBinding): void;
@@ -291,6 +291,8 @@ export function createRoomHandlers(deps: {
         })();
       });
       deps.kickMemory(id);
+      // 先前发言者可能已经空闲。收到同伴的封存发言后只重算计时，不强行启动反思或私聊。
+      if (!interrupted && turn.speakerRoleId && turn.speakerRoleId !== id) conversation.refreshWakeTimer(id);
     },
   };
 }

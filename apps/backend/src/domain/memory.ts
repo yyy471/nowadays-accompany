@@ -124,12 +124,25 @@ export const memoryOperationSchema = z.discriminatedUnion("op", [
   }).strict(),
 ]);
 
+// 参与者取自每条依据的实际发言人；整理模型不能通过填写姓名或编号替缺席者表态。
+const peerUpdateSchema = z.object({
+  kind: z.enum(["impression", "proposed", "agreed", "declined", "fulfilled", "cancelled"]),
+  // 换了听众时只能保留本人的相处分寸。封闭取值避免携带自由文本中的私事。
+  stance: z.enum(["相处自在", "愿意靠近", "仍在观察", "有些顾虑", "希望保持距离"]).optional(),
+  description: z.string().trim().min(1).max(140),
+  sourceEvidenceIds: z.array(z.string().min(1)).min(1).max(12),
+  previousId: z.string().min(1).optional(),
+}).strict();
+export type PeerUpdate = z.infer<typeof peerUpdateSchema>;
+
 export const memoryFormationResponseSchema = z.object({
   operations: z.array(memoryOperationSchema).max(100),
   decisions: z.array(memoryDecisionSchema).max(50).optional(),
   characterThreads: z.array(threadProposalSchema).max(8).optional(),
   threadChanges: z.array(threadChangeSchema).max(8).optional(),
   learnedPreferences: z.array(preferenceProposalSchema).max(8).optional(),
+  // 可选的人际整理失败不丢弃同批有效的事件与事实。
+  peerUpdates: z.array(peerUpdateSchema).max(8).catch([]).optional(),
 }).strict();
 
 export type MemoryOperation = z.infer<typeof memoryOperationSchema>;
@@ -173,6 +186,7 @@ export interface DailySummaryBrief {
 }
 
 export interface MemoryFormationInput {
+  peerHistory?: { id: string; kind: PeerUpdate["kind"]; participants: string[]; description: string }[];
   openThreads?: {threadId: string; revision: number; description: string; kind: string}[];
   roleId: string;
   roleName?: string;

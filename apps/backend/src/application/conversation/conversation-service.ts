@@ -454,7 +454,8 @@ export class ConversationService {
       batch => extensions?.publish("dialogue_batch", batch));
     this.exchanges = new RoleExchangeService(appStore, roleAccess, this.now,
       id => activity?.canStart(id) ?? true, id => this.refreshWakeTimer(id),
-      id => memoryRuntime?.kick(id), this.timeZone, session => extensions?.publish("role_exchange", session));
+      id => memoryRuntime?.kick(id), (id, mode) => this.scheduler.peerAvailable(id, mode),
+      this.timeZone, session => extensions?.publish("role_exchange", session));
     const modelFactory: ChatModelPortFactory = options.modelPortFactory ??
       ((binding) =>
         new HttpModelAdapter(

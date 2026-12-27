@@ -179,6 +179,13 @@ export function compareFactTime(domain: FactCandidate["timeDomain"], a: string, 
   const ta = a.trim();
   const tb = b.trim();
   if (ta === tb) return 0;
+  // 含时区的完整时间戳不能退化为同一天的时分。缺少时区的一边也不能擅自补作当地时间。
+  const zoned = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+  if (zoned.test(ta) || zoned.test(tb)) {
+    if (!zoned.test(ta) || !zoned.test(tb)) return null;
+    const diff = Date.parse(ta) - Date.parse(tb);
+    return Number.isFinite(diff) ? Math.sign(diff) : null;
+  }
   const isoA = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/u.test(ta);
   const isoB = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/u.test(tb);
   if (isoA && isoB) return ta < tb ? -1 : ta > tb ? 1 : 0;
