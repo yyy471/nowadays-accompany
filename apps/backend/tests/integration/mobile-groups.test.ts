@@ -130,6 +130,43 @@ test("单聊与两个同成员群独立，群引用和提及限定在同群，�
   assert.deepEqual((await page(next, 4)).data.messages, []);
 });
 
+test("群提及只标记本群公开且未读的对我发言，不猜测正文或暴露受话人名单", async t => {
+  const { rooms, f, a, b, first, second, get, page, post, model } = await pairedGroups(t, false, true);
+  const insert = (room: string, target: string, channel: "phone" | "scene" = "phone") => {
+    const row: RoomTurn = { turnId: randomUUID(), revision: 1, seq: 0, createdAt: new Date().toISOString(),
+      channel, kind: "role", speakerRoleId: f.roleId, name: "阿澄", content: target === "player" ? "你要一起去吗" : "@我 只是正文",
+      status: "completed", trigger: "director", segments: [], assetId: null, deliveryPending: false,
+      sealed: true, addressedTo: [target], witnesses: [f.roleId, f.secondId] };
+    rooms.mobileStore(room).insert(row);
+    return row;
+  };
+  const directed = insert(a, "player");
+  insert(a, f.secondId);
+  insert(b, f.secondId);
+  insert(b, "player", "scene");
+  insert(b, f.secondId);
+  const summaries = async () => (await get("sync?scopeVersion=1")).data.chats;
+  const before = await summaries();
+  const left = before.find((s: MobileChat) => s.chatId === first.chatId);
+  const right = before.find((s: MobileChat) => s.chatId === second.chatId);
+  assert.equal(left.unread, 2);
+  assert.equal(right.unread, 2);
+  assert.equal(left.mentioned, true);
+  assert.equal(Boolean(right.mentioned), false);
+  const history = (await page()).data;
+  assert.equal(history.mentioned, true);
+  assert.equal(Boolean((await page(second)).data.mentioned), false);
+  assert.doesNotMatch(JSON.stringify([before, history]), /"addressedTo"|"player"/);
+  const read = { messageId: directed.turnId, revision: directed.revision, cursor: history.cursor };
+  assert.deepEqual((await post(read, "read")).data, { ok: true, unread: 1 });
+  const after = (await summaries()).find((s: MobileChat) => s.chatId === first.chatId);
+  assert.equal(after.cursor, history.cursor);
+  assert.equal(after.unread, 1);
+  assert.equal(Boolean(after.mentioned), false);
+  assert.equal(Boolean((await page()).data.mentioned), false);
+  assert.equal(model.requests.length, 0);
+});
+
 test("群内已读、查回执、翻看和重连不自动接话，明确的末段交棒只推进一次", async t => {
   const { model, host, post, page, get, until, rooms, a } = await pairedGroups(t, false);
   const sent = await post({ submissionId: randomUUID(), roomVersion: 0, text: "大家晚上好" });

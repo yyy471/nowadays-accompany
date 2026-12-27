@@ -11,6 +11,7 @@ export interface RoomPhoneHistory {
   entries: MobileMessage[];
   cursor: string;
   unread: number;
+  mentioned: boolean;
 }
 
 const indexes = new WeakMap<RoomStore, { key: string; history: RoomPhoneHistory }>();
@@ -24,19 +25,27 @@ export function roomHistory(room: RoomStore, binding: MobileBinding, grant: Grou
   if (previous?.key === key) return previous.history;
   const audience = grant.seats.filter(s => s.phonePresent).map(s => s.roleId);
   const sources: MobileGroupSource[] = [];
-  const read = new Set<string>();
+  // 只在本群公开发言通过两层可见性校验后统计。手机不接收受话人名单。
+  const pending = new Map<string, boolean>();
   if (audience.length) for (const row of roomPhoneRows(room, scope)) {
     const { turn } = row;
     if (!mobileRoomVisible(turn, scope, audience)) continue;
-    if (row.read) read.add(turn.turnId);
+    if (!row.read && turn.kind === "role") {
+      pending.set(turn.turnId, Array.isArray(turn.addressedTo) && turn.addressedTo.includes("player"));
+    }
     sources.push({ kind: "group", roomId: grant.roomId, public: true, turn,
       ...(turn.kind === "user" && (row.submission ?
         { origin: { kind: "device", hostId: scope.hostId, deviceId: scope.deviceId, chatId: grant.chatId }, submissionId: row.submission }
         : { origin: { kind: "desktop" } })) });
   }
   const entries = mobileMessages(binding, { ...scope, protocolVersion: 1 }, sources);
-  const unread = entries.filter(m => m.sender === "role" && !read.has(m.messageId)).length;
-  const history = { entries, unread, cursor: messageCursor(grant.chatId, entries) };
+  let unread = 0, mentioned = false;
+  for (const entry of entries) {
+    if (entry.sender !== "role" || !pending.has(entry.messageId)) continue;
+    unread++;
+    if (pending.get(entry.messageId)) mentioned = true;
+  }
+  const history = { entries, unread, mentioned, cursor: messageCursor(grant.chatId, entries) };
   // 房间回执在事务中核对。未提交的正文不能在回滚后通过缓存重新出现。
   if (!room.db.inTransaction) indexes.set(room, { key, history });
   return history;
@@ -83,16 +92,16 @@ function roomActivity(room: RoomStore, binding: MobileBinding, grant: GroupGrant
 }
 
 export function roomSummary(room: RoomStore, binding: MobileBinding, grant: GroupGrant) {
-  const { entries, unread, cursor } = roomHistory(room, binding, grant);
+  const { entries, unread, cursor, mentioned } = roomHistory(room, binding, grant);
   const last = entries.at(-1);
-  return { chatId: grant.chatId, unread, cursor, room: roomActivity(room, binding, grant, entries),
+  return { chatId: grant.chatId, unread, cursor, mentioned, room: roomActivity(room, binding, grant, entries),
     ...(last && { last: { ...last, text: Array.from(last.text.trimStart()).slice(0, 240).join("") } }) };
 }
 
 export function roomPage(room: RoomStore, binding: MobileBinding, grant: GroupGrant, since?: string, before?: string) {
   const history = roomHistory(room, binding, grant);
   return { ...messagePage(history, binding, grant, items => items, since, before),
-    room: roomActivity(room, binding, grant, history.entries) };
+    mentioned: history.mentioned, room: roomActivity(room, binding, grant, history.entries) };
 }
 
 export function roomRead(room: RoomStore, binding: MobileBinding, grant: GroupGrant, ref: MobileReference & { cursor: string }) {
@@ -102,6 +111,7 @@ export function roomRead(room: RoomStore, binding: MobileBinding, grant: GroupGr
     const through = entries.findIndex(m => m.sender === "role" && m.messageId === ref.messageId && m.revision === ref.revision);
     if (through < 0) throw changed();
     markRoomMessages(room, entries.slice(0, through + 1));
-    return { ok: true, unread: roomHistory(room, binding, grant).unread };
+    const { unread, mentioned } = roomHistory(room, binding, grant);
+    return { ok: true, unread, ...(mentioned && { mentioned }) };
   })();
 }
