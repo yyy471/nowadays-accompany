@@ -85,6 +85,7 @@ flowchart LR
 | --- | --- |
 | `POST /pairing/requests`、`GET /pairing/requests/{id}` | 在配对时段内提交绑定、查询审批结果。查询必须证明持有本次配对凭据，单凭请求编号无法领走权限 |
 | `GET /session`、`DELETE /devices/self` | 查询主机标识、协议版本、授权角色与当前设备能力，或仅撤销本机绑定。离线清除本地凭据时提示仍需在电脑端撤销记录 |
+| `POST /devices/self/rotation`、`POST /devices/self/rotation/resolve` | 仅限原手机从家庭网络提交一次性换钥请求。回执丢失后，旧钥仍有效时只作废同一张换钥码，不改授权范围 |
 | `GET /sync?scopeVersion=…` | 获取授权列表的摘要和各会话的游标。消息页按游标增量同步，离线后仍可补收 |
 | `GET /chats/{id}/messages`、`POST /chats/{id}/messages` | 按授权会话分页读取和提交消息。由电脑解析会话类型，单聊走角色主窗口，群聊走对应房间的手机群聊。可选的引用编号只允许指向本会话内、同一可见版本的原文 |
 | `GET /chats/{id}/members`、`POST /chats/{id}/nominate`、`POST /chats/{id}/continue` | 群聊专用。只读当前手机群聊参与人。点名和继续请求分开鉴权、核对发言版本并去重，沿用电脑房间调度 |
@@ -149,9 +150,21 @@ flowchart LR
 
 Android 收到拨号确认和麦克风授权后，从可见页面启动[麦克风前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)，待服务就绪才创建音轨。用户可单独开启[通话通知](https://developer.android.com/develop/ui/compose/notifications/notification-permission)，通知提供返回和挂断操作，不展示角色或字幕。没有可见通知时保留前台通话，离开应用即挂断。通知操作仅对当次通话有效。挂断时先释放手机音频资源，电脑另行核对用量。[系统强制停止](https://developer.android.com/develop/background-work/services/fgs/handle-user-stopping)可能没有清理回调，电脑在约 12 秒收不到心跳后会尝试结束原会话。
 
+### 断线、消息提醒与换钥
+
+Android 在上次成功核验的绑定下加密保存会话名录、部分历史、草稿、偏好和未确认的发送编号。只有网络不可达且签名密钥仍有效时才允许离线恢复。电脑身份不匹配、明确拒绝授权或后台获知撤权后，旧目录停止显示。离线手机无法提前知道撤权。清理缓存只移除历史和同步位置，解除绑定则移除本机凭据与缓存。
+
+前台遇到网络中断时按 2、4、8、16、30 秒间隔重试，成功后重新核对时间线与原回执。应用不会自行补发、点名或重拨。「后台新消息提醒」默认关闭。开启后由 [Android 周期任务](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setPeriodic(long))直接向电脑查未读摘要，最快约 15 分钟一次，[系统省电](https://developer.android.com/training/monitoring-device-state/doze-standby)可能进一步延迟。手机重启后首次打开应用恢复任务。通知只显示「有新消息」，不带角色、群名和正文。
+
+换钥需要原手机和电脑仍在手边。电脑在「设置 → 本机 → 移动设备 → 更新手机签名密钥」生成两分钟内有效的一次性二维码，原手机在设置中扫码核对并确认。电脑校验原密钥的请求签名与新密钥的持有证明，只更新设备公钥，保留主机身份、设备编号、会话权限和历史。通话进行中或结束待核实时暂停换钥。手机遗失、密钥泄露或旧钥不可用时，在电脑撤销设备并重新配对。
+
+手机先保存两把密钥的本机别名和待核对编号。换钥回执丢失时，先查新钥是否生效。只有新签名被明确拒绝，才用旧签名请求作废原票据。若两次请求之间恰好换钥成功，再核对一次新签名。超时继续保留两把密钥，禁止自动重新提交。
+
 ## 6　开发与验收顺序
 
 **双端文字、群聊、图片、查找与语音控制已完成本地联调。** Android 模拟器通过专用回环与隔离的桌面服务进行 HTTPS 配对、签名和消息传输。测试使用固定离线模型，覆盖回执丢失、重复提交、撤回、撤权及未读。真实手机的家庭网络、蜂窝入站和模型服务仍需另验。
+
+本地跨端回归使用[离线模拟器验收脚本](../../../apps/backend/scripts/verify/mobile-android.mjs)。先在独立模拟器开启飞行模式并安装手机调试包和测试包。在 `apps/backend` 下使用项目 Node 24，执行 `node --import tsx scripts/verify/mobile-android.mjs emulator-5560 Nowadays_API36`，按实际模拟器编号与名称替换最后两项。可用 `COMPANION_ADB` 指定 adb 路径。脚本只在指定模拟器和隔离测试主机间建立临时回环连接，不会操作实际配对。
 
 ### 基础阶段
 

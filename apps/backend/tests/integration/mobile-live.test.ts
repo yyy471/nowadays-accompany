@@ -85,6 +85,17 @@ test("双重授权、单机占位和前置取消。未授权角色不能借会�
   assert.equal((await post("/v1/mobile/live", offlineVoiceSettings)).status, 400);
 });
 
+test("生成换钥码后开始通话，必须先结束和核对，原密钥仍可挂断", async t => {
+  const { id, h, p, start, end, beat } = await paired(t);
+  const next = testPhone(h, h.mobile.issueRotation(id).uri);
+  assert.equal((await start()).status, 200);
+  assert.throws(() => h.mobile.issueRotation(id), { code: "MOBILE_ROTATION_BUSY" });
+  const reply = await p.signed(id, "POST", "/mobile/v1/devices/self/rotation", next.rotation());
+  assert.equal(reply.data.error.code, "MOBILE_ROTATION_BUSY");
+  assert.equal((await beat()).status, 200);
+  assert.equal((await end()).status, 200);
+});
+
 test("并发同号只建一次，媒体只拿到答复，转写双向去重并按选择归档，释放后手机续聊不扩大上下文", async t => {
   const { f, h, engine, start, check, beat, end, state, callId, memory, sendText } = await paired(t);
   const [a, b] = await Promise.all([start(), start()]);

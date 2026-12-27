@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from '../../api';
 import { errorText } from '../../lib/error-text';
-import { Button, Checkbox, Field, Input, SearchInput, Select, StatusDot, Switch, copyText, useConfirm, type ConfirmOptions } from '../../ui';
+import { Button, Checkbox, Disclosure, Field, Input, SearchInput, Select, StatusDot, Switch, copyText, useConfirm, type ConfirmOptions } from '../../ui';
 import { MobileLiveSettings, callGrant, liveConfirmation, type LiveChange, type LiveStatus } from './MobileLiveSettings';
 import { useWrite } from './write-runner';
 import './mobile-devices.css';
@@ -16,14 +16,18 @@ type RoomGrant = RoomPreview & { includeHistory: boolean };
 type Preview = Grant & { rooms?: RoomPreview[] };
 type MobileDevice = Grant & {
   deviceId: string; pairedAt: string; lastContactAt?: number; roleGrants?: RoleGrant[]; roomGrants?: RoomGrant[];
-  awaitingFirstSession?: boolean; claimExpiresAt?: number;
+  awaitingFirstSession?: boolean; claimExpiresAt?: number; rotatedAt?: string;
 };
-type Invitation = Preview & { uri: string; expiresAt: number; hostName?: string; ticketId?: string };
+type MobileLink = { uri: string; expiresAt: number };
+type Invitation = Preview & MobileLink & { hostName?: string; ticketId?: string };
+type RotationCode = MobileLink & { ticketId: string };
+type Rotation = { deviceId: string; rotatedAt?: string; code?: RotationCode; notice?: string };
 type MobileStatus = {
   enabled: boolean;
   running: boolean;
   hostName?: string;
   ticketId?: string;
+  rotationTicketId?: string;
   address: string;
   port: number;
   addresses: { name: string; address: string }[];
@@ -38,6 +42,8 @@ type Change =
   | LiveChange
   | { action: 'config'; body: { enabled: boolean; address: string; port: number } }
   | { action: 'pair'; body: Grant & { rooms?: RoomOptions[] } }
+  | { action: 'rotate'; body: { deviceId: string } }
+  | { action: 'rotate-cancel'; body: { deviceId: string; ticketId: string } }
   | { action: 'decide'; body: { requestId: string; approved: boolean } }
   | { action: 'revoke'; body: { deviceId: string } }
   | { action: 'add-role'; body: { deviceId: string; roleId: string; includeHistory: boolean; allowImages?: boolean; allowCalls?: boolean } }
@@ -532,22 +538,39 @@ export function mobileConfirmation(status: MobileStatus,
 }
 
 // 点击时重新检查有效期，避免窗口刚隐藏或计时器因休眠尚未更新时复制旧凭据。
-export async function copyMobileInvitation(invitation: Invitation) {
+export async function copyMobileInvitation(invitation: MobileLink) {
   const active = () => !document.hidden && invitation.expiresAt > Date.now();
   if (!active()) return;
   const copied = await copyText(invitation.uri);
   if (active()) return copied ? 'copied' : 'failed';
 }
 
-function InvitationPanel({ invitation, hostName, roles, rooms, remaining, blocked, submit }: Actions & {
-  invitation: Invitation; hostName: string; roles: MobileStatus['roles']; rooms: Room[]; remaining: number;
+function MobileLinkActions({ link, blocked, rotation, children }: {
+  link?: MobileLink; blocked: boolean; rotation?: boolean; children: ReactNode;
 }) {
   const [result, setResult] = useState<'copying' | 'copied' | 'failed'>();
   const copy = async () => {
-    if (blocked || result === 'copying') return;
+    if (!link || blocked || result === 'copying') return;
     setResult('copying');
-    setResult(await copyMobileInvitation(invitation));
+    setResult(await copyMobileInvitation(link));
   };
+  return <>
+    <div className="config-mobile-row">
+      {link && <Button size="sm" disabled={blocked} busy={result === 'copying'} onClick={copy}>
+        {rotation ? '复制换钥链接' : '复制一次性链接'}
+      </Button>}
+      {children}
+    </div>
+    {link && result === 'copied' && <p className="nd-usage-caption" role="status">
+      已复制。请仅粘贴到{rotation ? '原手机' : '自己的手机'}，用后清除剪贴板。
+    </p>}
+    {link && result === 'failed' && <p role="alert">复制失败，请检查剪贴板权限或改用扫码。</p>}
+  </>;
+}
+
+function InvitationPanel({ invitation, hostName, roles, rooms, remaining, blocked, submit }: Actions & {
+  invitation: Invitation; hostName: string; roles: MobileStatus['roles']; rooms: Room[]; remaining: number;
+}) {
   return <div className="config-mobile-row">
     <QRCodeSVG className="config-mobile-qr" value={invitation.uri} marginSize={4} size={224} level="M"
       role="img" aria-label="Android 手机配对二维码"/>
@@ -556,18 +579,82 @@ function InvitationPanel({ invitation, hostName, roles, rooms, remaining, blocke
       <span>电脑名称 · <b>{hostName}</b></span>
       <PreviewScope grant={invitation} roles={roles} rooms={rooms}/>
       <p className="nd-usage-caption">也可以在手机上粘贴一次性链接。二维码和链接含配对凭据，请勿分享，{remaining} 秒后失效。</p>
-      <div className="config-mobile-row">
-        <Button size="sm" disabled={blocked} busy={result === 'copying'} onClick={copy}>复制一次性链接</Button>
+      <MobileLinkActions key={invitation.ticketId} link={invitation} blocked={blocked}>
         <Button size="sm" disabled={blocked} onClick={() => submit({ action: 'cancel', body: {} })}>取消配对</Button>
-      </div>
-      {result === 'copied' && <p className="nd-usage-caption" role="status">已复制。请仅粘贴到自己的手机，用后清除剪贴板。</p>}
-      {result === 'failed' && <p role="alert">复制失败，请检查剪贴板权限或使用扫码配对。</p>}
+      </MobileLinkActions>
     </div>
   </div>;
 }
 
-export function MobileAccess({ status, invitation, now, blocked, busy, submit }: Actions & {
-  status: MobileStatus; invitation?: Invitation; now: number;
+function rotationBlock(status: MobileStatus) {
+  if (!status.device?.deviceId || status.device.awaitingFirstSession || status.pending) return '请先完成手机配对。';
+  if (!status.enabled || !status.running) return '请先开启局域网连接。';
+  if (status.live?.current?.status === 'unconfirmed') return '请先核实通话已结束并释放占位。';
+  if (status.live?.current) return '请先结束通话。';
+}
+
+function validRotationCode(code: RotationCode, deviceId: string, now: number) {
+  if (!(code?.expiresAt > now && code.expiresAt <= now + 120_000) || !code.ticketId ||
+      !code.uri?.startsWith('nowadays://rotate?') || code.uri.length > 1024) return false;
+  const query = new URL(code.uri).searchParams;
+  return query.get('v') === '1' && !!query.get('pin') && query.get('deviceId') === deviceId
+    && query.get('ticketId') === code.ticketId && !!query.get('ticket');
+}
+
+const rotationExpired = '换钥二维码已过期，如仍需更新请重新生成。';
+
+// 收起窗口、换设备、监听重启或票据被替换后均不复用旧码。只有设备的更新时间能说明密钥发生了变化。
+function currentRotation(previous: Rotation | undefined, status: MobileStatus, now: number): Rotation | undefined {
+  if (!previous || previous.deviceId !== status.device?.deviceId || previous.rotatedAt !== status.device?.rotatedAt
+      || rotationBlock(status)) return;
+  const { code } = previous;
+  if (!code || (code.ticketId === status.rotationTicketId && code.expiresAt > now)) return previous;
+  return { ...previous, code: undefined, notice: code.expiresAt <= now
+    ? rotationExpired : '换钥二维码已失效，请在原手机上确认更新结果。' };
+}
+
+function MobileKeyRotation({ status, device, rotation, now, blocked, busy, submit }: Actions & {
+  status: MobileStatus; device: MobileDevice; rotation?: Rotation; now: number;
+}) {
+  const [open, setOpen] = useState(!!rotation);
+  const { deviceId, rotatedAt } = device;
+  const ticketId = status.rotationTicketId;
+  const reason = rotationBlock(status);
+  const active = currentRotation(rotation, status, now);
+  const code = active?.code;
+  const summary = [reason ?? (ticketId && '有待处理的换钥请求'), rotatedAt && '最近更新 · ' + new Date(rotatedAt).toLocaleString()]
+    .filter(Boolean).join(' · ');
+  return <Disclosure title="更新手机签名密钥" description={summary} open={open} onOpenChange={setOpen}>
+    {open && <div className="config-mobile-grant">
+      <p>仅限原手机扫码或粘贴换钥链接，聊天记录和权限保持不变。若手机丢失或密钥泄露，请立即撤销设备。</p>
+      {!reason && !ticketId && <>
+        {active?.notice && <p role="status">{active.notice}</p>}
+        <div className="config-mobile-row">
+          <Button size="sm" disabled={blocked} busy={busy === 'rotate'}
+            onClick={() => submit({ action: 'rotate', body: { deviceId } })}>生成换钥二维码</Button>
+          <span className="nd-usage-caption">仅可使用一次，120 秒内有效。请勿分享。</span>
+        </div>
+      </>}
+      {ticketId && <div className="config-mobile-row">
+        {code && <QRCodeSVG className="config-mobile-qr" value={code.uri} marginSize={4} size={224} level="M"
+          role="img" aria-label="手机签名密钥轮换二维码"/>}
+        <div className="config-mobile-grant">
+          {code ? <>
+            <b role="status">在原手机的设置中选择「扫描换钥二维码」</b>
+            <p className="nd-usage-caption">也可在原手机上粘贴链接。扫码和粘贴共用一个换钥码，仅可使用一次，请勿分享。{Math.ceil((code.expiresAt - now) / 1000)} 秒后失效。</p>
+          </> : <p role="status">{active?.notice ?? '已有换钥请求。请先取消或等待失效后再生成。'}</p>}
+          <MobileLinkActions key={code?.ticketId} link={code} blocked={blocked} rotation>
+            <Button size="sm" disabled={blocked} busy={busy === 'rotate-cancel'}
+              onClick={() => submit({ action: 'rotate-cancel', body: { deviceId, ticketId } })}>取消换钥</Button>
+          </MobileLinkActions>
+        </div>
+      </div>}
+    </div>}
+  </Disclosure>;
+}
+
+export function MobileAccess({ status, invitation, rotation, now, blocked, busy, submit }: Actions & {
+  status: MobileStatus; invitation?: Invitation; rotation?: Rotation; now: number;
 }) {
   const { device, pending, rooms = [] } = status;
   const roles = distinguishRoles(status.roles);
@@ -599,6 +686,8 @@ export function MobileAccess({ status, invitation, now, blocked, busy, submit }:
       ? roomId => submit({ action: 'remove-room', body: { deviceId: device.deviceId, roomId } }) : undefined}/>
     {!waiting && <AddGrant key={JSON.stringify([device.deviceId, device.roleIds, device.roomGrants?.map(room => room.roomId)])}
       device={device} roles={roles} rooms={rooms} live={status.live} submit={submit} blocked={blocked} busy={busy}/>}
+    {!waiting && !!device.deviceId && <MobileKeyRotation key={device.deviceId} status={status} device={device}
+      rotation={rotation} now={now} blocked={blocked} busy={busy} submit={submit}/>}
     <div className="config-mobile-row">
       <Button size="sm" variant="danger" disabled={blocked} busy={busy === 'revoke'}
         onClick={() => submit({ action: 'revoke', body: { deviceId: device.deviceId } })}>撤销设备</Button>
@@ -647,6 +736,7 @@ export function MobileDevicesGroup() {
   const write = useWrite();
   const [status, setStatus] = useState<MobileStatus>();
   const [invitation, setInvitation] = useState<Invitation>();
+  const [rotation, setRotation] = useState<Rotation>();
   const activeTicket = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState<Change['action']>();
   const [availability, setAvailability] = useState<'loading' | 'ready' | 'hidden' | 'offline'>('loading');
@@ -659,6 +749,7 @@ export function MobileDevicesGroup() {
   const suspend = useCallback((reason: 'loading' | 'hidden' | 'offline') => {
     activeTicket.current = undefined;
     setInvitation(undefined);
+    setRotation(undefined);
     setStatus(previous => previous?.pending ? { ...previous, pending: undefined } : previous);
     setAvailability(reason);
   }, []);
@@ -674,6 +765,7 @@ export function MobileDevicesGroup() {
     setInvitation(previous => next.pending || next.device || !next.running || previous?.hostName !== next.hostName?.trim()
       || previous?.ticketId !== next.ticketId
       ? undefined : previous);
+    setRotation(previous => currentRotation(previous, next, current));
     setStatus(next.pending && (!next.running || next.device || next.pending.expiresAt <= current)
       ? { ...next, pending: undefined } : next);
     setNow(current);
@@ -714,11 +806,12 @@ export function MobileDevicesGroup() {
     };
   }, [refresh, suspend]);
 
-  const expiresAt = status?.pending?.expiresAt ?? invitation?.expiresAt;
+  const rotationExpiresAt = rotation?.code?.expiresAt;
+  const expiresAt = rotationExpiresAt ?? status?.pending?.expiresAt ?? invitation?.expiresAt;
   const waiting = status?.device?.awaitingFirstSession;
   const call = status?.live?.current;
   const poll = availability === 'offline' || (availability === 'ready' && (status?.enabled || waiting || call || status?.live?.enabled));
-  const interval = poll ? (expiresAt || waiting || (call && call.status !== 'unconfirmed') ? 1000 : 6000) : 0;
+  const interval = poll ? (expiresAt || status?.rotationTicketId || waiting || (call && call.status !== 'unconfirmed') ? 1000 : 6000) : 0;
   useEffect(() => {
     if (!interval) return;
     const timer = window.setInterval(refresh, interval);
@@ -734,17 +827,28 @@ export function MobileDevicesGroup() {
         timer = window.setTimeout(tick, Math.min(expiresAt - current, 1000));
         return;
       }
+      if (rotationExpiresAt) {
+        setRotation(previous => previous && { ...previous, code: undefined, notice: rotationExpired });
+        void refresh();
+        return;
+      }
       setInvitation(undefined);
       setStatus(previous => previous?.pending ? { ...previous, pending: undefined } : previous);
       if (!writing.current) setChangeError('配对已过期，请重新生成二维码。');
     };
     tick();
     return () => window.clearTimeout(timer);
-  }, [expiresAt]);
+  }, [expiresAt, rotationExpiresAt, refresh]);
 
   const submit = async (change: Change): Promise<boolean | void> => {
     if (document.hidden || writing.current || !status || availability !== 'ready') return;
     if (change.action === 'decide' && (status.pending?.requestId !== change.body.requestId || status.pending.expiresAt <= Date.now())) {
+      void refresh();
+      return;
+    }
+    if ((change.action === 'rotate' || change.action === 'rotate-cancel') &&
+        (status.device?.deviceId !== change.body.deviceId || (change.action === 'rotate'
+          ? rotationBlock(status) || status.rotationTicketId : status.rotationTicketId !== change.body.ticketId))) {
       void refresh();
       return;
     }
@@ -777,6 +881,7 @@ export function MobileDevicesGroup() {
       activeTicket.current = undefined;
       setInvitation(undefined);
     }
+    if (change.action === 'rotate-cancel' || change.action === 'config' || change.action === 'revoke') setRotation(undefined);
     const options = {
       method: 'POST', body: change.body,
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
@@ -792,11 +897,22 @@ export function MobileDevicesGroup() {
           ...item, title: status.rooms?.find(room => room.roomId === item.roomId)?.title ?? '',
         }));
         setInvitation({ ...code, ...change.body, rooms, hostName: status.hostName?.trim() });
+      } else if (change.action === 'rotate') {
+        const { deviceId } = change.body;
+        const code = await api<RotationCode>(endpoint + '/rotate', options);
+        if (request.signal.aborted) return;
+        const current = Date.now();
+        if (!validRotationCode(code, deviceId, current)) throw new Error('MOBILE_ROTATION_INVALID');
+        setNow(current);
+        setStatus({ ...status, rotationTicketId: code.ticketId });
+        setRotation({ deviceId, rotatedAt: status.device?.rotatedAt, code });
       } else {
         const next = await api<MobileStatus>(endpoint + '/' + change.action, options);
         if (request.signal.aborted) return;
         receive(next);
         if (change.action === 'revoke') write.reportResult('已撤销手机授权');
+        if (change.action === 'rotate-cancel' && next.device?.rotatedAt === status.device?.rotatedAt
+            && next.rotationTicketId !== change.body.ticketId) write.reportResult('已取消本次换钥请求', 'neutral');
         if (change.action === 'add-role') write.reportResult('已添加单聊角色');
         if (change.action === 'voice-grant') write.reportResult(change.body.allowCalls ? '已允许此单聊语音通话' : '已关闭此单聊语音通话');
         if (change.action === 'live') write.reportResult('已保存 GPT Live 语音设置');
@@ -818,7 +934,9 @@ export function MobileDevicesGroup() {
       if (request.signal.aborted) return;
       // 涉及密钥时不展示服务端原文，避免错误信息包含提交内容。
       setChangeError(change.action === 'live' && change.body.apiKey
-        ? '未能确认语音设置已保存，请核对密钥和最新设置后重试。' : errorText(error));
+        ? '未能确认语音设置已保存，请核对密钥和最新设置后重试。'
+        : change.action === 'rotate' || change.action === 'rotate-cancel'
+          ? '未能确认换钥请求的状态，请核对原手机和电脑上的最新状态后重试。' : errorText(error));
       suspend('loading');
       reconcile = true;
     } finally {
@@ -850,7 +968,7 @@ export function MobileDevicesGroup() {
         {changeError && <p role="alert">{changeError}</p>}
         {busy === 'cancel' || busy === 'decide'
           ? <p role="status" className="nd-usage-caption">正在更新配对状态…</p>
-          : <MobileAccess status={status} invitation={invitation} now={now} {...actions}/>}
+          : <MobileAccess status={status} invitation={invitation} rotation={rotation} now={now} {...actions}/>}
       </div>}
     </div>
   </div>;

@@ -70,6 +70,7 @@ function route(url, req, res) {
           expiresAt: Date.now() + 120_000, ticketId: host.ticketId });
       } else if (url === '/v1/mobile/decide' && host.pending?.requestId === body.requestId) {
         delete host.pending;
+        delete host.ticketId;
         if (body.approved) host.device = {
           ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
           roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory,
@@ -79,6 +80,15 @@ function route(url, req, res) {
       } else if (url === '/v1/mobile/cancel') {
         grant = undefined;
         delete host.pending;
+        delete host.ticketId;
+      } else if (url === '/v1/mobile/rotate' && host.running && !host.live.current &&
+          host.device?.deviceId === body.deviceId && !host.device.awaitingFirstSession) {
+        const ticketId = host.rotationTicketId = crypto.randomUUID();
+        const query = new URLSearchParams({ v: '1', pin: 'offline-pin', deviceId, ticketId, ticket: 'offline-rotation-fixture' });
+        return send({ uri: 'nowadays://rotate?' + query, expiresAt: Date.now() + 120_000, ticketId });
+      } else if (url === '/v1/mobile/rotate-cancel' && host.device?.deviceId === body.deviceId &&
+          body.ticketId === host.rotationTicketId) {
+        delete host.rotationTicketId;
       } else if (url === '/v1/mobile/remove-role' && host.device?.deviceId === body.deviceId
           && !host.device.awaitingFirstSession && grantCount() > 1 && host.device.roleIds.includes(body.roleId)) {
         host.device.roleIds = host.device.roleIds.filter(id => id !== body.roleId);
@@ -104,7 +114,7 @@ function route(url, req, res) {
 }
 
 check(async ({ cmd, ev, until, nav, errors }) => {
-  const { click, clickLocalAnchor } = configControls(ev, until);
+  const { click, clickLocalAnchor, expandDisclosure } = configControls(ev, until);
   const group = '#config-local-mobile';
   const panel = element(group);
   const toggle = element(group + ' [role=switch]');
@@ -114,6 +124,10 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   const search = element(group + ' [aria-label=筛选单聊角色]');
   const generate = button('生成配对二维码', group);
   const qr = element(group + ' svg[role=img][aria-label="Android 手机配对二维码"]');
+  const rotate = button('生成换钥二维码', group);
+  const rotationQr = element(group + ' svg[role=img][aria-label="手机签名密钥轮换二维码"]');
+  const copyRotation = button('复制换钥链接', group);
+  const revoke = button('撤销设备', group);
   const dialog = '[role=alertdialog]';
   const calls = element(group + ' [name=mobile-calls]');
   const live = element(group + ' .ui-disclosure-trigger');
@@ -298,13 +312,66 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   expectWrite('decide', { requestId, approved: true });
   await verifyScope(true);
   assert.match(await screen(), /两分钟内未连接，配对会自动取消/);
-  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对|移除授权/);
+  assert.doesNotMatch(await screen(), /已绑定|017632|批准配对|移除授权|更新手机签名密钥/);
   delete host.device.awaitingFirstSession;
   delete host.device.claimExpiresAt;
   await wait(`${panel}.innerText.includes('已绑定一部 Android 手机')`, '手机首次连接成功');
   await verifyScope(true);
   await layout('nightwave-bound');
   assert.match(await screen(), /支持图片/);
+
+  // 真实点击与轮询覆盖换钥，二维码只在内存中检查，不写入截图。
+  await expandDisclosure('更新手机签名密钥', group);
+  assert.match(await screen(), /原手机扫码.*手机丢失或密钥泄露.*撤销设备/);
+  assert.deepEqual(writes, []);
+  async function issueRotation() {
+    await press(rotate, '生成只限原手机使用的换钥码');
+    await wait(`!!${rotationQr}?.querySelector('path') && !${qr} && !${rotate}`, '只展示换钥码');
+    expectWrite('rotate', { deviceId });
+  }
+  // 隔离系统剪贴板，只记录是否复制了本次的换钥链接。
+  await ev(`(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      checks: [], async writeText(text) {
+        this.checks.push(text.startsWith('nowadays://rotate?') && new URL(text).searchParams.get('ticket') === 'offline-rotation-fixture');
+      },
+    } });
+  })()`);
+  try {
+    await issueRotation();
+    assert.deepEqual(await ev('navigator.clipboard.checks'), []);
+    await press(copyRotation, '仅主动点击时复制换钥链接');
+    await wait(`${panel}.innerText.includes('已复制。请仅粘贴到原手机，用后清除剪贴板。')`, '提示清除剪贴板');
+    assert.deepEqual(await ev('navigator.clipboard.checks'), [true]);
+  } finally {
+    await ev('delete navigator.clipboard');
+  }
+  assert.match(await screen(), /仅可使用一次，请勿分享。\d+ 秒后失效/);
+  assert.ok(await ev(`(() => {
+    const image = ${rotationQr};
+    image.scrollIntoView({block: 'center', behavior: 'instant'});
+    const box = image.getBoundingClientRect();
+    return box.width > 0 && box.width === box.height && box.top >= 0 && box.bottom <= innerHeight
+      && !${panel}.innerHTML.includes('offline-rotation-fixture') && !${button('复制一次性链接', group)};
+  })()`), '窄窗换钥码完整可见且不暴露明文');
+  await press(revoke, '换钥期间仍可紧急撤销');
+  await press(button('取消', dialog), '继续换钥');
+  await wait(`!${element(dialog)} && !!${rotationQr}`, '取消撤销保留换钥码');
+  const ticketId = host.rotationTicketId;
+  await press(button('取消换钥', group), '作废当前换钥码');
+  await wait(`!${rotationQr} && !${copyRotation} && !!${rotate}`, '取消后不再允许复制，可再次生成');
+  expectWrite('rotate-cancel', { deviceId, ticketId });
+  await issueRotation();
+  assert.doesNotMatch(await screen(), /已复制。/);
+  delete host.rotationTicketId;
+  await wait(`!${rotationQr} && ${panel}.innerText.includes('换钥二维码已失效')`, '轮询发现换钥码失效');
+  assert.doesNotMatch(await screen(), /最近更新|更新成功/);
+  await issueRotation();
+  delete host.rotationTicketId;
+  host.device.rotatedAt = new Date().toISOString();
+  await wait(`!${rotationQr} && ${panel}.innerText.includes('最近更新')`, '以主机记录的最近换钥时间为准');
+  await verifyScope(true);
+
   host.roles.push({ roleId: 'c', name: '丙角色' });
   const remove = element(group + ' [aria-label=移除甲角色的授权]');
   await press(remove, '移除第一位角色的手机授权');
@@ -371,12 +438,14 @@ check(async ({ cmd, ev, until, nav, errors }) => {
       { id: 'part2', speaker: 'role', text: '记住了。' + 'sample'.repeat(100) }] });
   host.live.noteCount = notes.length;
   await wait(`!!${button('结束通话', group)}`, '轮询检测手机通话，折叠时也能结束');
+  assert.ok(await ev(`!${rotate} && ${panel}.innerText.includes('请先结束通话')`));
   await press(live, '通话期间查看设置');
   await wait(`${enabled}.disabled && ${key}.disabled && ${limit}.disabled && ${daily}.disabled`, '通话中禁改密钥和时长');
   assert.equal(noteReads, 0);
   await press(button('结束通话', group), '向上游请求挂断');
   const review = button('核实并释放占位', group);
   await wait(`!!${review} && ${enabled}.disabled && ${save}.disabled`, '挂断未确认时继续保留占位');
+  assert.ok(await ev(`!${rotate} && ${panel}.innerText.includes('请先核实通话已结束')`));
   expectWrite('live-end', { callId });
   assert.match(await screen(), /可能计费.*OpenAI.*仍按 60 秒/);
   await layout('nightwave-live-review', review);
@@ -439,7 +508,6 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await press(live, '关闭语音配置');
   await verifyScope(true);
   await layout('nightwave-disabled');
-  const revoke = button('撤销设备', group);
   await press(revoke, '打开撤销确认');
   await wait(`document.activeElement === ${button('取消', dialog)}`, '默认聚焦取消');
   assert.match(await ev(`${element(dialog)}.innerText`), /离线手机上已保存的内容可能仍然可见/);

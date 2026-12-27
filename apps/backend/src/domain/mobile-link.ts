@@ -18,6 +18,7 @@ export interface MobileDevice {
   snapshots: MobileSelection[];
   publicKey: string;
   pairedAt: string;
+  rotatedAt?: string;
   includeHistory: boolean;
 }
 export interface MobileSelection {

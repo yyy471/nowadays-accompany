@@ -23,6 +23,10 @@ const grant = { roleIds: ['a'], includeHistory: false, allowMessages: true };
 const invitation = { ...grant, hostName: status.hostName, uri: 'nowadays://pair/one-time-secret', expiresAt: now + 20_000 };
 const pending = { roleIds: ['b'], includeHistory: true, allowMessages: true, requestId: 'request-id', expiresAt: now + 50_000, code: '017632' };
 const device = { ...grant, deviceId: 'private-device-id', pairedAt: new Date(now).toISOString() };
+const rotation = { deviceId: device.deviceId, code: {
+  ticketId: 'rotation-id', expiresAt: now + 120_000,
+  uri: 'nowadays://rotate?v=1&pin=test&deviceId=private-device-id&ticketId=rotation-id&ticket=rotation-secret',
+} };
 const rooms = [
   { roomId: 'book', title: '小满', memberCount: 3 },
   { roomId: 'town', title: '小镇', memberCount: 5 },
@@ -319,15 +323,19 @@ test('仅响应有效的主动复制，隐藏或过期均不写剪贴板，写�
     });
     Object.defineProperty(globalThis, key, { value, configurable: true });
   }
-  const live = { ...invitation, expiresAt: Date.now() + 60_000 };
-  assert.equal(await copyMobileInvitation(live), undefined);
-  page.hidden = false;
-  assert.equal(await copyMobileInvitation({ ...live, expiresAt: Date.now() }), undefined);
-  assert.deepEqual(copied, []);
-  assert.equal(await copyMobileInvitation(live), 'copied');
-  allowed = false;
-  assert.equal(await copyMobileInvitation(live), 'failed');
-  assert.deepEqual(copied, [live.uri]);
+  for (const link of [invitation, rotation.code]) {
+    const live = { ...link, expiresAt: Date.now() + 60_000 };
+    page.hidden = true;
+    allowed = true;
+    assert.equal(await copyMobileInvitation(live), undefined);
+    page.hidden = false;
+    assert.equal(await copyMobileInvitation({ ...live, expiresAt: Date.now() }), undefined);
+    assert.deepEqual(copied, []);
+    assert.equal(await copyMobileInvitation(live), 'copied');
+    allowed = false;
+    assert.equal(await copyMobileInvitation(live), 'failed');
+    assert.deepEqual(copied.splice(0), [live.uri]);
+  }
 });
 
 test('扫码后核对本次请求冻结的角色与历史，过期、确认码错误或角色不可用时不允许批准', () => {
@@ -369,6 +377,51 @@ test('已有绑定时隐藏配对流程，关闭服务后仍可查看授权并�
     assert.doesNotMatch(html, /private-device-id|可收发短信 · 小雪|批准配对|017632|二维码/);
     assert.match(html, /<option value="b">小雪<\/option>/);
   }
+});
+
+test('签名密钥入口仅向已完成领取的手机展示，默认收起，换钥与新机配对分开', () => {
+  for (const patch of [{}, { device: { ...device, awaitingFirstSession: true } }, { device: { ...device, deviceId: '' } }]) {
+    assert.doesNotMatch(access(patch), /更新手机签名密钥|生成换钥二维码/);
+  }
+  const closed = access({ device });
+  assert.match(closed, /aria-expanded="false"[^>]*><span>更新手机签名密钥/);
+  assert.doesNotMatch(closed, /生成换钥二维码|轮换二维码|扫描换钥/);
+  const html = access({ device, rotationTicketId: rotation.code.ticketId }, { rotation, invitation });
+  assert.match(html, /<svg[^>]*aria-label="手机签名密钥轮换二维码"/);
+  assert.match(html, /仅限原手机扫码.*聊天记录和权限保持不变.*手机丢失或密钥泄露.*撤销设备/);
+  assert.match(html, /扫描换钥二维码.*仅可使用一次.*请勿分享.*120 秒后失效/);
+  assert.match(html, /复制换钥链接.*取消换钥/);
+  assert.match(html, /<button(?![^>]*disabled)[^>]*>撤销设备/);
+  assert.doesNotMatch(html, /nowadays:|private-device-id|rotation-secret|rotation-id|复制一次性链接|配对二维码|<image|<img|href=/);
+});
+
+test('监听停止、通话待核实或进行中时不能换钥，始终可以撤销手机', () => {
+  const bound = { device, rotationTicketId: rotation.code.ticketId };
+  for (const patch of [{ running: false }, { enabled: false }, ...[
+    'dialing', 'ready', 'connected', 'reconnecting', 'closing', 'unconfirmed',
+  ].map(status => ({ live: { ...live, current: { status } } }))]) {
+    const html = access({ ...bound, ...patch }, { rotation });
+    assert.doesNotMatch(html, /轮换二维码|生成换钥二维码|复制换钥链接/);
+    assert.match(html, /请先开启局域网连接|请先结束通话|请先核实通话已结束/);
+    assert.match(html, /<button(?![^>]*disabled)[^>]*>撤销设备/);
+  }
+});
+
+test('票据更换、设备变化和过期均清除旧码，只有主机记录的时间能表示更新', () => {
+  const bound = { device, rotationTicketId: rotation.code.ticketId };
+  const expired = access(bound, { rotation, now: rotation.code.expiresAt });
+  assert.match(expired, /换钥二维码已过期/);
+  const ended = access({ device }, { rotation });
+  assert.match(ended, /换钥二维码已失效.*原手机上确认更新结果/);
+  for (const html of [expired, ended, access({ ...bound, rotationTicketId: 'next' }, { rotation }),
+    access({ ...bound, device: { ...device, deviceId: 'other' } }, { rotation })]) {
+    assert.doesNotMatch(html, /轮换二维码|复制换钥链接|最近更新|更新成功|已更新/);
+  }
+  const rotatedAt = new Date(now + 10_000).toISOString();
+  const updated = access({ device: { ...device, rotatedAt } }, { rotation });
+  assert.match(updated, /最近更新/);
+  assert.ok(updated.includes(new Date(rotatedAt).toLocaleString()));
+  assert.doesNotMatch(updated, /轮换二维码|已失效|已过期/);
 });
 
 test('语音与局域网分开启用，设置只展示密钥状态，未展开不显示通话内容', () => {

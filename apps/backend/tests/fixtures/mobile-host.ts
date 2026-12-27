@@ -12,6 +12,7 @@ import { SecretCipher } from "../../src/security/secret-cipher.js";
 import { MobileStore } from "../../src/storage/core/mobile-store.js";
 import { createFixture, type Fixture } from "./conversation-fixture.js";
 import type { LiveTransport } from "../../src/domain/mobile-live.js";
+import type { MobilePacket } from "../../src/domain/mobile-link.js";
 import { MobileLiveStore } from "../../src/storage/core/mobile-live-store.js";
 import { SecretStore } from "../../src/storage/core/secret-store.js";
 import { CredentialResolver } from "../../src/application/resources/credential-resolver.js";
@@ -30,7 +31,8 @@ export async function loopbackPort() {
   return address.port;
 }
 
-export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now, transport?: LiveTransport) {
+export async function loopbackHost(f: Fixture = createFixture([]), now = Date.now, transport?: LiveTransport,
+  onPacket?: (packet: MobilePacket, dispatch: () => Promise<unknown>) => Promise<unknown>) {
   const server = new MobileServer();
   const cipher = new SecretCipher(f.root, { masterKey: randomBytes(32) });
   let store = new MobileStore(f.app.appStore, cipher);
@@ -53,7 +55,11 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
   };
   const host = () => new MobileDevices(access, {
     get listening() { return server.listening; },
-    start: async (local, port, tls, handler) => { starts++; ca = tls.cert; await server.start(local, port, tls, handler); },
+    start: async (local, port, tls, handler) => {
+      starts++;
+      ca = tls.cert;
+      await server.start(local, port, tls, onPacket ? packet => onPacket(packet, () => handler(packet)) : handler);
+    },
     stop: () => server.stop(),
   }, () => interfaces, now,
   new MobileChats(f.app.roleAccess, roleId => f.app.services.activity.gate.canStart(roleId) && f.app.conversation.assertMobileModel(roleId),
@@ -123,6 +129,10 @@ export function testPhone(h: MobileTestHost, invitation: string) {
   }
   return {
     begin, poll, pin, challenge, auth,
+    rotation() {
+      const ticketId = qr.get("ticketId")!, deviceId = qr.get("deviceId")!;
+      return { publicKey, ticketId, ticket, signature: signature("nowadays-rotate-v1", pin, deviceId, ticketId, ticket, publicKey) };
+    },
     pair: (proof = begin) => h.http("POST", path, proof),
     async approve() {
       const { data } = await this.pair();

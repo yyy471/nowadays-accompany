@@ -29,6 +29,9 @@ interface Pairing extends Scope {
 
 const secret = () => randomBytes(32).toString("base64url");
 const proof = z.strictObject({ ticket: z.string().length(43), publicKey: z.string().max(160), signature: z.string().max(110) });
+const ticketRef = z.strictObject({ ticketId: z.string().uuid() });
+const rotation = proof.extend(ticketRef.shape);
+const rotationInvalid = () => new AppError(409, "MOBILE_ROTATION_INVALID", "更换码无效或已过期，请在电脑上重新生成");
 const challenge = z.strictObject({ deviceId: z.string().uuid() });
 const expired = () => new AppError(410, "MOBILE_PAIRING_EXPIRED", "配对已过期，请重新扫码");
 const invalid = () => new AppError(401, "MOBILE_AUTH_FAILED", "无法核验手机身份");
@@ -38,12 +41,14 @@ export const mobileHostName = (hostId: string) => "家中电脑 · " + hostId.sl
 /** 所有短期凭证只随当前监听实例存活。每份挑战只接受一次验证尝试。 */
 export class MobileProofs {
   private ticket: Ticket | undefined;
+  private replacement: { id: string; deviceId: string; expiresAt: number; hash: string } | undefined;
   private pairing: Pairing | undefined;
   private readonly nonces = new Map<string, number>();
   constructor(private readonly now: () => number) {}
 
   clear() {
     this.ticket = this.pairing = undefined;
+    this.replacement = undefined;
     this.nonces.clear();
   }
 
@@ -54,6 +59,36 @@ export class MobileProofs {
 
   get ticketId() {
     return this.ticket && this.ticket.expiresAt > this.now() ? this.ticket.id : undefined;
+  }
+
+  get rotationTicketId() {
+    return this.replacement && this.replacement.expiresAt > this.now() ? this.replacement.id : undefined;
+  }
+
+  // 轮换仅对原绑定有效。签发更换码不打断正常请求，旧挑战在新公钥保存成功时统一作废。
+  issueRotation(deviceId: string) {
+    const ticket = secret(), ticketId = randomUUID(), expiresAt = this.now() + 120_000;
+    this.replacement = { id: ticketId, deviceId, expiresAt, hash: hashMobile(ticket) };
+    return { ticket, expiresAt, ticketId };
+  }
+
+  cancelRotation(deviceId: string, body: unknown) {
+    const input = ticketRef.safeParse(body).data;
+    if (!input) throw rotationInvalid();
+    if (this.replacement?.id === input.ticketId && this.replacement.deviceId === deviceId) this.replacement = undefined;
+    return { ok: true, ticketId: input.ticketId };
+  }
+
+  replacementKey(device: MobileDevice, body: unknown) {
+    const input = rotation.safeParse(body).data;
+    const issued = this.replacement;
+    const { hostId, deviceId } = device.binding;
+    if (!issued || !input || issued.deviceId !== deviceId || issued.id !== input.ticketId ||
+        issued.expiresAt <= this.now() || !sameSecret(issued.hash, hashMobile(input.ticket)) ||
+        device.publicKey === input.publicKey || !signInValid(input.publicKey, input.signature, [
+          "nowadays-rotate-v1", hostId, deviceId, input.ticketId, input.ticket, input.publicKey,
+        ])) throw rotationInvalid();
+    return { publicKey: input.publicKey, ticketId: issued.id };
   }
 
   issue(scope: Scope) {

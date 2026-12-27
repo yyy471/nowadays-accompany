@@ -95,6 +95,7 @@ export class MobileDevices {
     return {
       ...config, running: this.running, addresses: this.homes().map(({ address, name }) => ({ address, name })),
       ...(this.proofs.ticketId && { ticketId: this.proofs.ticketId }),
+      ...(this.proofs.rotationTicketId && { rotationTicketId: this.proofs.rotationTicketId }),
       ...(this.calls && { live: this.calls.settings.status() }),
       ...(this.state.identity && { hostName: mobileHostName(this.pin) }),
       roles: this.access.roles(), rooms: this.chats?.rooms?.list() ?? [], ...(this.failure && { error: this.failure }),
@@ -109,6 +110,7 @@ export class MobileDevices {
           includeHistory: device.snapshots.find(s => s.roleId === g.peer.roleId)?.includeHistory ?? device.includeHistory,
         }] : []),
         includeHistory: device.includeHistory, pairedAt: device.pairedAt,
+        ...(device.rotatedAt && { rotatedAt: device.rotatedAt }),
         allowMessages: device.binding.grants.some(g => g.canSend),
         allowImages: device.binding.grants.some(g => g.kind === "direct" && g.canImage),
         allowCalls: device.binding.grants.some(g => g.kind === "direct" && g.canCall),
@@ -280,6 +282,45 @@ export class MobileDevices {
   cancel() {
     this.proofs.cancel();
     return this.status();
+  }
+
+  private boundDevice(id: string) {
+    const device = this.state.device;
+    if (!device || device.binding.deviceId !== id || device.binding.hostId !== this.pin) {
+      throw new AppError(409, "MOBILE_DEVICE_CHANGED", "请先完成配对并核对已绑定的手机");
+    }
+    return device;
+  }
+
+  private allowRotation(id: string) {
+    const device = this.boundDevice(id);
+    if (this.calls?.settings.status().current) {
+      throw new AppError(409, "MOBILE_ROTATION_BUSY", "请先结束通话并核对结果，再更换手机密钥");
+    }
+    return device;
+  }
+
+  issueRotation(deviceId: string) {
+    if (!this.available()) throw offline();
+    this.allowRotation(deviceId);
+    const { ticket, ticketId, expiresAt } = this.proofs.issueRotation(deviceId);
+    const query = new URLSearchParams({ v: "1", pin: this.pin, deviceId, ticketId, ticket });
+    return { uri: "nowadays://rotate?" + query.toString(), expiresAt, ticketId };
+  }
+
+  cancelRotation(deviceId: string, ticketId: string) {
+    this.boundDevice(deviceId);
+    this.proofs.cancelRotation(deviceId, { ticketId });
+    return this.status();
+  }
+
+  private rotateKey(deviceId: string, body: unknown) {
+    const device = this.allowRotation(deviceId);
+    const { publicKey, ticketId } = this.proofs.replacementKey(device, body);
+    const rotatedAt = new Date(this.now()).toISOString();
+    this.save({ ...this.state, device: { ...device, publicKey, rotatedAt } });
+    this.proofs.clear();
+    return { ok: true, ticketId, rotatedAt };
   }
 
   private revalidate(snapshot: MobileSelection) {
@@ -460,6 +501,14 @@ export class MobileDevices {
     if (method === "POST" && path === "/mobile/v1/auth/challenges") return this.proofs.challenge(this.current, body);
     const device = this.proofs.verify(this.current, data);
     this.lastContact = { deviceId: device.binding.deviceId, at: this.now() };
+    if (method === "POST" && path === "/mobile/v1/devices/self/rotation") {
+      return this.rotateKey(device.binding.deviceId, body);
+    }
+    if (method === "POST" && path === "/mobile/v1/devices/self/rotation/resolve") {
+      // 旧钥仍有效才会进入这里。确认原票据作废和答复在同一同步操作内完成，迟到的换钥请求不能再提交。
+      this.boundDevice(device.binding.deviceId);
+      return this.proofs.cancelRotation(device.binding.deviceId, body);
+    }
     if (method === "DELETE" && path === "/mobile/v1/devices/self") {
       this.revoke(device.binding.deviceId);
       return { ok: true };

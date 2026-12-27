@@ -47,6 +47,9 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
   post("cancel", z.strictObject({}), () => mobile.cancel());
   post("decide", decision, data => mobile.decide(data.requestId, data.approved));
   post("revoke", device, data => mobile.revoke(data.deviceId));
+  post("rotate", device, data => mobile.issueRotation(data.deviceId));
+  post("rotate-cancel", device.extend({ ticketId: z.string().uuid() }),
+    data => mobile.cancelRotation(data.deviceId, data.ticketId));
   post("add-role", device.extend({ roleId: z.string().min(1).max(128), includeHistory: z.boolean(),
     allowImages: z.boolean().default(false), allowCalls: z.boolean().default(false) }),
     data => mobile.addRole(data.deviceId, data.roleId, data.includeHistory, data));
