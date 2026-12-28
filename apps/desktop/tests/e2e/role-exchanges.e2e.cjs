@@ -1,5 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { testResultsDir } = require('../helpers/paths.cjs');
 const { check } = require('./settings-media-sheet.e2e.cjs');
 
 const sessions = ['旧书', '观星'].map((topic, index) => ({
@@ -32,6 +35,19 @@ let exchangeStatus = 200;
 let holdExchange = false;
 let releaseExchange;
 let includeExtraActions = false;
+const outfitText = '穿着米白橙条纹短款外套，搭配深蓝百褶半裙与运动鞋。';
+const recordActivity = (id, action) => {
+  const at = new Date(Date.now() - (id === 'routine' ? 86400000 * 5 : 90000)).toISOString();
+  return { activityId: id, roleId: 'a', wakeId: 'reflection:' + id, taskId: 'task-' + id, status: 'completed',
+    startedAt: at, finishedAt: at, sharedMessageId: null, sharedMessage: null, origin: 'reflection_idle',
+    actions: [{ ...action, status: 'completed', occurredAt: at }] };
+};
+const sampleRecords = [
+  recordActivity('clothing', { kind: 'outfit', label: '记录了日常穿搭', dailyText: outfitText,
+    outfitDescription: '米白橙条纹短款外套搭配深蓝百褶半裙与运动鞋' }),
+  recordActivity('routine', { kind: 'state', label: '系统状态正常' }),
+  recordActivity('legacy', { kind: 'state', label: '更新了systemStatus：「normal」' }),
+];
 const shareActivity = {
   activityId: 'share', roleId: 'a', wakeId: 'first-activation:a', taskId: 'task', windowId: 'wa', status: 'completed',
   startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, sharedMessageId: sharedMessage.messageId, sharedMessage,
@@ -50,7 +66,7 @@ function route(path, req, res) {
     wakeId: 'ordinary', roleId: 'a', kind: 'scheduled', status: 'completed', scheduledAt: sessions[0].startedAt,
     createdAt: sessions[0].startedAt, displayIntent: '整理笔记',
   }, {
-    wakeId: 'first-activation:a', roleId: 'a', kind: 'scheduled', status: 'completed',
+    wakeId: 'first-activation:a', roleId: 'a', kind: 'scheduled', status: 'claimed',
     scheduledAt: sharedMessage.createdAt, createdAt: sharedMessage.createdAt, displayIntent: null,
   }]};
   else if (path === '/v1/roles/b/autonomy/wakes') body = {items: wakes.filter(wake => wake.roleId === 'b')};
@@ -60,9 +76,9 @@ function route(path, req, res) {
     sharedMessageId: null, sharedMessage: null, origin: 'reflection_idle',
     actions: [
       { kind: 'diary', label: '写了日记《雨夜手记》', status: 'completed', occurredAt: new Date(Date.now() - 90000).toISOString() },
-      { kind: 'state', label: '更新了近况：「雨夜独处很安静」', status: 'completed', occurredAt: new Date(Date.now() - 80000).toISOString() },
+      { kind: 'state', label: '近况 · 雨夜独处很安静', dailyText: '雨夜独处很安静', status: 'completed', occurredAt: new Date(Date.now() - 80000).toISOString() },
     ],
-  }] : [shareActivity]};
+  }] : [shareActivity, ...sampleRecords]};
   else if (path === '/v1/roles/a/feed/actions') body = {items: includeExtraActions ? [{
     executionId: 'exec-chat-1', roleId: 'a', windowId: 'wa', replyMessageId: sharedMessage.messageId,
     status: 'completed', startedAt: new Date(Date.now() - 30000).toISOString(), finishedAt: new Date(Date.now() - 20000).toISOString(),
@@ -114,13 +130,37 @@ check(async ({cmd, ev, until, errors}) => {
   const cards = await ev("[...document.querySelectorAll('.feed-slip.feed-exchange')].map(card => ({names:[...card.querySelectorAll('.feed-event-title strong')].map(el=>el.textContent), topic:card.querySelector('.feed-exchange-topic').textContent, count:card.querySelector('.feed-turn-count').textContent}))");
   assert.deepEqual(cards, [...sessions].reverse().map(s => ({names:[s.initiatorName, '乙角色'], topic:s.topic, count:s.turnCount + ' 轮'})));
   assert.ok(await ev(slips + ".some(b=>b.textContent.includes('整理笔记'))"));
+  assert.equal(await ev(slips + ".find(b=>b.textContent.includes('整理笔记')).querySelector('.feed-intent').innerText"), '整理笔记');
   assert.equal(await ev("document.querySelector('.feed-view [aria-pressed=true]').textContent"), '日常');
   assert.equal(await ev(slips + ".some(b=>b.textContent.includes('下一项安排'))"), false, '待执行项不重复出现在日常');
   assert.equal(await ev(slips + ".some(b=>b.dataset.feedEvent.includes('first-activation:a'))"), false, '已有同角色活动的首次安排归并');
   assert.equal(await ev("document.querySelector('.feed-scope').textContent.includes('autonomy_share')"), false);
-  assert.equal(await ev("document.querySelector('.feed-letter .feed-detail').textContent"), '查看 5 项行动');
+  const snapshot = async name => {
+    const frame = await cmd('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(testResultsDir, name + '.png'), Buffer.from(frame.data, 'base64'));
+  };
+  const outfit = slips + ".find(card=>card.dataset.feedEvent.includes('clothing'))";
+  assert.equal(await ev(outfit + ".querySelector('.feed-intent').innerText"), outfitText);
+  assert.equal(await ev("!!document.querySelector('.feed-expand')"), false);
+  assert.doesNotMatch(await ev("document.querySelector('.feed-scroll').innerText"), /查看.*项行动|查看穿搭原文|系统状态正常|首次活动|系统记录/);
+  await snapshot('feed-daily');
+  const dailyDays = await ev("document.querySelectorAll('.feed-day').length");
+  await ev(outfit + ".querySelector('.feed-intent p').click()");
+  await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('记录了日常穿搭')"), '点击正文打开现有详情');
+  assert.match(await ev("document.querySelector('.feed-detail-grid').innerText"), /米白橙条纹短款外套搭配深蓝百褶半裙与运动鞋/);
+  await ev("Promise.allSettled(document.querySelector('.feed-dialog').getAnimations().map(animation=>animation.finished)).then(()=>true)");
+  assert.deepEqual(await ev("[...document.querySelectorAll('.feed-detail-grid dt')].map(el=>el.textContent)"), ['状态', '本次行动', '穿搭']);
+  await snapshot('feed-outfit');
+  await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
+  await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭穿搭详情');
+  assert.ok(await ev("document.activeElement===" + outfit + ".querySelector('.feed-detail')"));
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await until(() => ev("!!document.querySelector('.feed-dialog')"), '键盘可再次打开详情');
+  await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
+  await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭键盘打开的详情');
   assert.equal(await ev("document.querySelector('.feed-letter .feed-letter-text')?.textContent"), sharedMessage.content,
-    '日常折叠后仍提供分享正文，供跳转到对话时的转场使用');
+    '日常提供分享正文，供跳转到对话时的转场使用');
   assert.equal(await ev("document.querySelector('.feed-letter').innerText.includes('公开行动样例')"), false);
   await ev(slips + ".find(b=>b.classList.contains('feed-letter')).click()");
   await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('首次活动')"), '首次活动来源');
@@ -131,6 +171,10 @@ check(async ({cmd, ev, until, errors}) => {
   await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭活动详情');
   await ev("document.querySelector('.feed-view button:last-child').click()");
   await until(() => ev("!!document.querySelector('[aria-label=类型筛选]')"), '全部记录保留类型筛选');
+  await until(() => ev("document.querySelector('.feed-scroll:not([data-daily])')?.innerText.includes('系统状态正常')"), '切换完成后保留系统记录');
+  assert.doesNotMatch(await ev("document.querySelector('.feed-scroll').innerText"), /systemStatus|normal/);
+  assert.equal(await ev("document.querySelectorAll('.feed-day').length"), dailyDays + 1, '纯系统日期仅在全部记录出现');
+  assert.match(await ev(slips + ".find(card=>card.dataset.feedEvent.includes('first-activation:a')).innerText"), /状态待核对/);
   await ev("[...document.querySelectorAll('[aria-label=类型筛选] button')].find(b=>b.textContent==='安排').click()");
   await until(() => ev(slips + ".length===6 && " + slips + ".filter(b=>b.querySelector('.feed-event-title').textContent.includes('首次活动')).length===2"), '安排筛选保留两位角色的首次活动');
   const minuteRows = await ev(`[...document.querySelectorAll('.feed-event > time')].map(time => ({
@@ -310,6 +354,7 @@ check(async ({cmd, ev, until, errors}) => {
   await ev(slips + ".find(b=>b.textContent.includes('写了日记《雨夜手记》')).click()");
   await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('独处思考')"), '反思详情展示来源与行动列表');
   assert.equal(await ev("document.querySelectorAll('.feed-dialog .feed-action-list li').length"), 2);
+  assert.match(await ev("document.querySelector('.feed-detail-grid').innerText"), /开始[\s\S]*结束[\s\S]*用时/);
   await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
   await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭反思详情');
 

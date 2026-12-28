@@ -66,7 +66,7 @@ export function BrowserSettings({ resource, active = true }: { resource: Resourc
           sheet.open({ id, title: '浏览器路径', shape: 'compact', anchor: trigger.closest<HTMLElement>('.config-sum'),
             focusReturn: trigger.matches('button') ? trigger : trigger.querySelector<HTMLElement>('.config-sum-edit') });
         }}/>
-      <p className="config-muted">程序由各角色共用。启用和网站登录请前往「角色配置 → 工具与技能 → MCP」。</p>
+      <p className="config-muted">程序由各角色共用。请在「角色配置 → MCP」中添加浏览器或登录网站。</p>
     </> : !loadError && <p role="status">正在检测浏览器…</p>}
     <ServiceSheet id={id} active={active} count={count} busy={saving} onDiscard={() => setDraft(baseline)}
       footer={<ServiceSheetActions count={count} busy={saving} error={saveError} onSubmit={() => void save()}/>}>
@@ -152,7 +152,7 @@ export function RoleBrowser({ roleId, roleName, resource, disabled }: { roleId: 
   const launch = async () => {
     if (disabled || pending || open || !role || reason) return;
     const ok = await confirm({ title: '打开' + label + '的浏览器', confirmLabel: '打开专用窗口',
-      description: '请在专用窗口亲自登录或验证。' + label + ' 后续可能访问该账号可见的内容，建议使用专用账号。关窗不会退出网站，退出账号请在网站内操作。' });
+      description: '公开网页通常无需登录。需要登录或验证时，请在此角色的独立窗口操作，其他角色不会共用登录状态。' + label + ' 后续可能访问该账号可见的内容，建议使用专用账号。关窗不会退出网站，退出账号请在网站内操作。' });
     if (!ok || !mounted.current) return;
     setOpening(true); setError('');
     try {
@@ -165,11 +165,9 @@ export function RoleBrowser({ roleId, roleName, resource, disabled }: { roleId: 
     }
   };
   return <div className="config-role-browser">
-    <p className="config-sheet-note" role="status">{reason || (open
-      ? '你正在操作，角色已暂停浏览。关闭窗口后可继续浏览。'
-      : '公开网页通常无需登录。网站要求登录或验证时，用此角色的独立窗口操作，其他角色不会共用登录状态。')}</p>
-    <Button size="sm" busy={pending} disabled={disabled || open || !!reason} onClick={() => void launch()}>
-      {pending ? '正在打开…' : open ? '专用窗口已打开' : '打开' + label + '的浏览器'}
+    {(reason || open) && <p className="config-sheet-note" role="status">{reason || '你正在操作，角色已暂停浏览。关闭窗口后可继续浏览。'}</p>}
+    <Button variant="ghost" size="sm" busy={pending} disabled={disabled || open || !!reason} onClick={() => void launch()}>
+      {pending ? '正在打开…' : open ? '专用窗口已打开' : '网站登录与验证'}
     </Button>
     {error && <p role="alert">{error}</p>}
   </div>;

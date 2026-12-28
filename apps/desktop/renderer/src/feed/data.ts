@@ -30,6 +30,9 @@ export type FeedActionKind =
 export type FeedActionStatus = 'running' | 'completed' | 'failed' | 'unknown';
 
 export interface FeedActionItem {
+  /** 已筛选的日常文案。内部状态只提供记录标签。 */
+  dailyText?: string;
+  outfitDescription?: string;
   kind: FeedActionKind;
   label: string;
   status: FeedActionStatus;

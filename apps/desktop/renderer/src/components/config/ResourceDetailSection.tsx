@@ -417,7 +417,8 @@ function referenceUsers(entries: ResourceReferences['references'], roles: RoleLi
   }));
 }
 
-function ResourceUseList({ entries, roles, busy, pending, closeBindings, endTask }: {
+function ResourceUseList({ entries, roles, busy, pending, closeBindings, endTask, extension }: {
+  extension?: boolean;
   entries: ResourceReferences['references']; roles: RoleListItem[]; busy: boolean; pending: string | null;
   closeBindings: (roleIds: string[], key: string) => Promise<void>; endTask: (roleId: string, taskId: string) => Promise<void>;
 }) {
@@ -425,15 +426,15 @@ function ResourceUseList({ entries, roles, busy, pending, closeBindings, endTask
   const boundRoles = [...new Set(entries.flatMap(item => item.reason === 'ROLE_BINDING' && item.bindingEnabled ? [item.roleId] : []))];
   return <>
     <ul className="config-occupancy-list">
-      {boundRoles.map(roleId => <li key={roleId}>{roleDisplayName(roles, roleId)} · 已绑定
-        <Button size="sm" busy={pending === `binding:${roleId}`} disabled={busy} onClick={() => void closeBindings([roleId], `binding:${roleId}`)}>关闭该角色绑定</Button>
+      {boundRoles.map(roleId => <li key={roleId}>{roleDisplayName(roles, roleId)} · {extension ? '已添加' : '已绑定'}
+        <Button size="sm" busy={pending === `binding:${roleId}`} disabled={busy} onClick={() => void closeBindings([roleId], `binding:${roleId}`)}>{extension ? '从该角色移除' : '关闭该角色绑定'}</Button>
       </li>)}
       {entries.filter(item => item.reason !== 'ROLE_BINDING').map((item, index) => <li key={`${item.reason}-${item.roleId}-${item.taskId ?? index}`}>
         {item.reason === 'STORY' ? '互动故事 · ' + item.storyTitle : item.reason === 'ROOM_DIRECTOR' ? `${item.roomName} · 群聊导演` : item.roleId === null ? '模型调用中' : `${roleDisplayName(roles, item.roleId)} · ${item.reason === 'TASK_CHAIN' ? '任务仍在使用' : '后台调用进行中'}`}
         {item.reason === 'TASK_CHAIN' && item.taskId && <Button size="sm" busy={pending === `task:${item.roleId}:${item.taskId}`} disabled={busy} onClick={() => void endTask(item.roleId, item.taskId!)}>结束任务</Button>}
       </li>)}
     </ul>
-    {boundRoles.length > 1 && <Button size="sm" busy={pending === 'all-bindings'} disabled={busy} onClick={() => void closeBindings(boundRoles, 'all-bindings')}>关闭全部启用绑定</Button>}
+    {boundRoles.length > 1 && <Button size="sm" busy={pending === 'all-bindings'} disabled={busy} onClick={() => void closeBindings(boundRoles, 'all-bindings')}>{extension ? '从所有角色移除' : '关闭全部启用绑定'}</Button>}
   </>;
 }
 
@@ -453,7 +454,7 @@ async function finishTaskForResource(roleId: string, taskId: string): Promise<vo
   });
 }
 
-/** 关闭某角色对目标资源的绑定：需要时先暂停该角色，写入后恢复本次暂停。 */
+/** 移除角色的 MCP / Skill 或关闭模型绑定。仅恢复本次操作暂停的角色。 */
 async function closeRoleResourceBinding(roleId: string, resourceId: string, roleLabel: string, recordPaused: () => void): Promise<void> {
   const activityPath = `/v1/roles/${encodeURIComponent(roleId)}/activity`;
   const before = await api<{ activity: { state: string } }>(activityPath);
@@ -473,7 +474,7 @@ async function closeRoleResourceBinding(roleId: string, resourceId: string, role
   try {
     const path = `/v1/roles/${encodeURIComponent(roleId)}/bindings`;
     const current = await api<{ items: Binding[]; revision: string }>(path);
-    const next = current.items.map(item => ({
+    const next = current.items.filter(item => item.resourceId !== resourceId || (item.capability !== 'mcp' && item.capability !== 'skill')).map(item => ({
       capability: item.capability,
       resourceId: item.resourceId,
       enabled: item.resourceId === resourceId ? false : item.enabled,
@@ -486,13 +487,15 @@ async function closeRoleResourceBinding(roleId: string, resourceId: string, role
       try { await api(`${activityPath}/resume`, { method: 'POST' }); }
       catch (error) {
         recordPaused();
-        if (updated) throw new Error(`已关闭绑定，恢复活动失败：${errorText(error)}`);
+        if (updated) throw new Error(`已更新绑定，恢复活动失败：${errorText(error)}`);
       }
     }
   }
 }
 
-function useResourceUseActions(resourceId: string, roles: RoleListItem[], onChanged: () => void) {
+function useResourceUseActions(resource: Resource, roles: RoleListItem[], onChanged: () => void) {
+  const { resourceId } = resource;
+  const extension = resource.kind !== 'model';
   const write = useWrite();
   const confirm = useConfirm();
   const [pending, setPending] = useState<string | null>(null);
@@ -505,19 +508,32 @@ function useResourceUseActions(resourceId: string, roles: RoleListItem[], onChan
     catch (reason) { setError(errorText(reason)); }
     finally { onChanged(); setPending(null); finish(); }
   };
-  const closeBindings = (roleIds: string[], key: string) => run(key, async () => {
-    const failures: string[] = [];
-    const closed: string[] = [];
-    for (const roleId of roleIds) {
-      const name = roleDisplayName(roles, roleId);
-      try {
-        await closeRoleResourceBinding(roleId, resourceId, name, () => write.recordPaused([roleId]));
-        closed.push(name);
-      } catch (reason) { failures.push(`${name}：${errorText(reason)}`); }
+  const closeBindings = async (roleIds: string[], key: string) => {
+    if (extension) {
+      const target = roleIds.length === 1 ? roleDisplayName(roles, roleIds[0]) : `这 ${roleIds.length} 位角色`;
+      const accepted = await confirm({
+        title: `从${target}移除「${resource.name}」？`,
+        description: '设置中的配置会保留。活动中的角色会短暂暂停，移除后自动恢复。',
+        confirmLabel: '移除',
+        cancelLabel: '取消',
+        tone: 'danger',
+      });
+      if (!accepted) return;
     }
-    if (closed.length > 0) write.reportResult(`已关闭${closed.join('、')}的绑定`, failures.length ? 'warning' : 'success');
-    if (failures.length > 0) setError(failures.join('；'));
-  });
+    await run(key, async () => {
+      const failures: string[] = [];
+      const closed: string[] = [];
+      for (const roleId of roleIds) {
+        const name = roleDisplayName(roles, roleId);
+        try {
+          await closeRoleResourceBinding(roleId, resourceId, name, () => write.recordPaused([roleId]));
+          closed.push(name);
+        } catch (reason) { failures.push(`${name}：${errorText(reason)}`); }
+      }
+      if (closed.length > 0) write.reportResult(extension ? `已从${closed.join('、')}移除「${resource.name}」` : `已关闭${closed.join('、')}的绑定`, failures.length ? 'warning' : 'success');
+      if (failures.length > 0) setError(failures.join('；'));
+    });
+  };
   const endTask = async (roleId: string, taskId: string) => {
     const accepted = await confirm({
       title: '结束运行中的任务？',
@@ -544,7 +560,7 @@ function ModelManagement({ resource, roles, activities, impact, active, canWrite
   const write = useWrite();
   const [deleteError, setDeleteError] = useState('');
   const [toggleBusy, setToggleBusy] = useState(false);
-  const useActions = useResourceUseActions(resource.resourceId, roles, () => { setVersion(value => value + 1); onUpdated(); });
+  const useActions = useResourceUseActions(resource, roles, () => { setVersion(value => value + 1); onUpdated(); });
   // 轮询请求互不取消：慢响应仍可应用；切换资源或卸载后旧响应全部丢弃（283 §10 R01）。
   const referenceQuery = useRef({ token: 0, seq: 0, applied: 0, mounted: true });
   useEffect(() => {
@@ -663,7 +679,7 @@ function ExtensionManagement({ resource, roles, activities, active, onRemoved, o
   // DL-205：显式提交后才在字段内标错，修正后即时消失。
   const [showErrors, setShowErrors] = useState(false);
   const [version, setVersion] = useState(0);
-  const useActions = useResourceUseActions(resource.resourceId, roles, () => { setVersion(value => value + 1); onUpdated(); });
+  const useActions = useResourceUseActions(resource, roles, () => { setVersion(value => value + 1); onUpdated(); });
   useEffect(() => {
     if (!active) return;
     let live = true; setReport(null); setReportError('');
@@ -716,7 +732,7 @@ function ExtensionManagement({ resource, roles, activities, active, onRemoved, o
     setSourcePath(String(resource.config.sourcePath || ''));
   }, [resource.name, resource.config]);
   const entries = (report?.references ?? []).filter(item => item.reason !== 'ROLE_BINDING' || item.bindingEnabled);
-  const users = referenceUsers(entries, roles, activities, () => '已开启');
+  const users = referenceUsers(entries, roles, activities, () => '已添加');
   const activeUsers = users.filter(item => item.state !== 'stopped');
   const names = users.map(item => `${item.name} · ${item.usages.join('、')}`);
   const pauseNames: string[] = [];
@@ -813,7 +829,7 @@ function ExtensionManagement({ resource, roles, activities, active, onRemoved, o
   const envKeys = Object.keys((resource.config.env || {}) as Record<string, unknown>);
   const headerKeys = Object.keys((resource.config.headers || {}) as Record<string, unknown>);
   const skillDescription = String(resource.config.description || '').trim() || (resource.officialSkill ? 'Nowadays 官方创作与校验手册，随应用版本更新。' : '');
-  const usageSummary = reportError ? '读取失败' : users.length ? `${users.length} 位角色已开启` : `${entries.length} 处使用中`;
+  const usageSummary = reportError ? '读取失败' : users.length ? `${users.length} 位角色已添加` : `${entries.length} 处使用中`;
   const hasUsage = entries.length > 0 || Boolean(reportError);
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={!isMcp && resource.officialSkill ? undefined : trigger => open(undefined, trigger)}/>
@@ -835,7 +851,7 @@ function ExtensionManagement({ resource, roles, activities, active, onRemoved, o
     <ServiceManagementRow name={resource.name} enabled={resource.enabled} busy={toggleBusy} disabled={write.busy || write.resuming || !report || (resource.enabled && !report.canDisable)} onChange={enabled => void run(enabled ? 'enable' : 'disable')}/>
     {isMcp && isCommandMcp(resource.config) && <p className="config-sheet-note">{COMMAND_MCP_RISK}</p>}
     {hasUsage && <div className="config-extension-usage"><Disclosure title="使用情况" description={usageSummary}>
-      {reportError ? <p role="alert">{reportError}</p> : <ResourceUseList entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>}
+      {reportError ? <p role="alert">{reportError}</p> : <ResourceUseList extension entries={entries} roles={roles} {...useActions} busy={write.busy || write.resuming}/>}
     </Disclosure></div>}
     {useActions.error && <p role="alert">{useActions.error}</p>}
     {(isMcp || !resource.officialSkill) && <>

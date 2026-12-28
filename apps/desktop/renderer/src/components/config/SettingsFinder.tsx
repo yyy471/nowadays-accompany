@@ -30,7 +30,7 @@ export function SettingsFinder({ onSelect, roleNames, browserAvailable }: {
       <div className="config-find">
         {choosingRole ? <div className="config-find-list">
           <Button size="sm" variant="ghost" icon="chev-left" onClick={() => setChoosingRole(false)}>返回搜索结果</Button>
-          <p>选择要配置的角色，进入该角色的 MCP 授权。</p>
+          <p>选择角色，在 MCP 中添加浏览器或登录网站。</p>
           {!browserAvailable ? <p>共用浏览器暂不可用，请先在「工具与技能」里检查浏览器程序。</p>
             : !roleNames.size ? <p>请先在「角色管理」中添加角色。</p> : [...roleNames].map(([roleId, name]) =>
               <Button variant="ghost" key={roleId} onClick={() => {

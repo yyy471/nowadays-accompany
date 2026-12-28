@@ -991,7 +991,8 @@ export class AutonomyStore {
       share_channel: "scene" | "phone"; share_content: string | null; share_created_at: string | null;
     }>;
     const actionsByActivity = feed
-      ? this.loadActivityActions(rows.map((row) => row.activity_id), resolveRoleName)
+      // 短信动态只返回占位信息，不把同轮穿搭、近况等详情带到客户端。
+      ? this.loadActivityActions(rows.filter(row => row.share_channel !== "phone").map(row => row.activity_id), resolveRoleName)
       : new Map<string, FeedActionItem[]>();
     return rows.map(row => ({
       ...mapActivity(row),

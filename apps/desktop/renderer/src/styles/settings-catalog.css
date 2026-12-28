@@ -721,10 +721,27 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--nd-primitive-space-2);
 }
 .config-service-kinds .config-kind-tabs { flex: 1 1 240px; max-width: 360px; }
-.config-toggle-row:has(.config-role-browser) { flex-wrap: wrap; }
-.config-toggle-row:has(.config-role-browser) > span { min-width: 0; flex: 1; }
-.config-role-browser { flex-basis: 100%; }
-.config-role-browser p { flex: 1 1 220px; margin: 0; }
+.config-role-resources .config-sec-head { justify-content: space-between; }
+.config-role-resource, .config-resource-choice {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--nd-primitive-space-2);
+  padding-block: var(--nd-primitive-space-3); border-block-end: 1px solid var(--cfg-line);
+}
+.config-resource-name { display: grid; min-width: 0; flex: 1 1 120px; overflow-wrap: anywhere; }
+.config-resource-name small {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  color: var(--cfg-muted); font-size: var(--nd-semantic-type-caption-size);
+}
+.config-resource-choice { cursor: pointer; flex-wrap: nowrap; padding-inline: var(--nd-primitive-space-2); }
+.config-resource-choice:has(:disabled) { cursor: default; }
+@media (hover: hover) {
+  .config-resource-choice:hover:not(:has(:disabled)) { background: var(--nd-semantic-color-row-hover); }
+}
+.config-workspace button.config-resource-manage {
+  margin-block-start: var(--nd-primitive-space-3); padding: var(--nd-primitive-space-1) 0;
+  border: 0; background: transparent; color: var(--cfg-accent); font-size: var(--nd-semantic-type-caption-size);
+}
+.config-workspace button.config-resource-manage:hover { text-decoration: underline; text-underline-offset: 3px; }
+.config-role-browser p { flex: 1 1 180px; margin: 0; }
 .config-find { padding: var(--nd-semantic-space-panel-inset); }
 .config-find-list { display: grid; padding-block: var(--nd-primitive-space-2); }
 .config-find-list button { justify-content: start; text-align: start; flex-wrap: wrap; }

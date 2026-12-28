@@ -45,16 +45,6 @@ export function voiceRowStatus(ref: ServiceRef | null, toneReady: boolean): Stat
     : { status: "off", label: "未选音色" });
 }
 
-/** MCP / Skill 行：无可选项 none；全关 off「全部关闭」；有停用 off「有服务已停用」；正常 ok。 */
-export function extensionRowStatus(items: Array<{ enabled: boolean; roleEnabled: boolean }>): Statused {
-  if (items.length === 0) return { status: "none", label: "无可选项" };
-  const on = items.filter((item) => item.roleEnabled && item.enabled);
-  const onButDisabled = items.filter((item) => item.roleEnabled && !item.enabled);
-  if (onButDisabled.length > 0) return { status: "off", label: "有服务已停用" };
-  if (on.length === 0) return { status: "off", label: "全部关闭" };
-  return { status: "ok", label: "生效中" };
-}
-
 /** 自主额度行恒 ok。 */
 export const QUOTA_OK: Statused = { status: "ok", label: "生效中" };
 
@@ -73,17 +63,16 @@ export function quotaKeys(input: { dailyLimit: number; unlimited: boolean; local
   return [input.unlimited ? "不限额" : `每日 ${input.dailyLimit} 点`, input.localDate, "本机 00:00 重置"];
 }
 
-/** MCP / Skill 值：已为角色开启 {n} / {总数}（只算全局启用的）。 */
-export function extensionValue(items: Array<{ enabled: boolean; roleEnabled: boolean }>): string {
-  const count = items.filter((item) => item.enabled && item.roleEnabled).length;
-  return `已为角色开启 ${count} / ${items.length}`;
-}
-
-/** MCP / Skill 第二行：开启名单 + 停用名单（含「（已全局停用）」）。 */
-export function extensionKeys(items: Array<{ name: string; enabled: boolean; roleEnabled: boolean }>): { on: string[]; disabled: string[] } {
+// 兼容旧版关闭开关留下的停用记录。全局停用的已添加项仍然允许移除。
+export function roleResourceLists<T extends { kind: string; resourceId: string; enabled: boolean }>(
+  kind: "mcp" | "skill", resources: readonly T[],
+  bindings: readonly { capability: string; resourceId: string; enabled: boolean }[],
+) {
+  const assigned = new Set(bindings.filter(item => item.capability === kind && item.enabled).map(item => item.resourceId));
+  const catalog = resources.filter(item => item.kind === kind);
   return {
-    on: items.filter((item) => item.enabled && item.roleEnabled).map((item) => item.name),
-    disabled: items.filter((item) => !item.enabled && item.roleEnabled).map((item) => `${item.name}（已全局停用）`),
+    current: catalog.filter(item => assigned.has(item.resourceId)),
+    choices: catalog.filter(item => item.enabled && !assigned.has(item.resourceId)),
   };
 }
 

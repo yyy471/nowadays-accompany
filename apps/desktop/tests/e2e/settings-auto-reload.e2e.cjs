@@ -68,8 +68,6 @@ async function run() {
     await click(button('设置'));
     await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
   };
-  const switchRow = name => element(`${sheet} [role=switch][aria-label="为角色开启${name}"]`);
-  const isChecked = target => ev(`(${target}?.checked ?? (${target}?.getAttribute('aria-checked') === 'true'))`);
   await tab('模型');
   await until(() => ev(`${element(`${editor} [data-edit="model:chat"]`)}?.innerText.includes('saved-model')`));
   await openSettings();
@@ -114,8 +112,8 @@ async function run() {
   // 在返回角色页后仍可编辑已读到的模型字段，并观察重读是否只更新未改字段。
   await click(element('.config-return-link'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"));
-  await tab('工具与技能');
-  assert.equal(await ev(`${element(`${editor} [data-edit="ext:mcp"] .config-sum-edit`)}?.disabled`), true, '自动重读期间不可编辑未知版本的扩展');
+  await tab('MCP');
+  assert.equal(await ev(`${element('.config-role-resources header button')}?.disabled`), true, '自动重读期间不可编辑未知版本的扩展');
   await tab('模型');
   await openRoleRow('model:chat');
   await until(() => ev(`${modelInput}?.value==='saved-model'`));
@@ -137,30 +135,31 @@ async function run() {
   // 再让记忆模型纸笺在真实 409 中保留新出现的扩展状态。
   const localMcp = await request('/v1/resources', json({ kind: 'mcp', name: '本地草稿扩展', config: { command: 'node', args: [], env: {} } }));
   const externalMcp = await request('/v1/resources', json({ kind: 'mcp', name: '外部更新扩展', config: { command: 'node', args: [], env: {} } }));
+  const spareMcp = await request('/v1/resources', json({ kind: 'mcp', name: '仍可用的扩展', config: { command: 'node', args: [], env: {} } }));
   await until(() => ev(`!${element(sheet)}`));
   await openSettings();
   await tab('MCP');
   await until(() => ev(`!!${element(`.config-service-list-row[data-resource-id="${localMcp.resourceId}"]`)}`));
   await click(element('.config-return-link'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"));
-  await tab('工具与技能');
-  await openRoleRow('ext:mcp');
-  await click(switchRow('本地草稿扩展'));
+  await tab('MCP');
+  await click(element('.config-role-resources header button'));
+  await click(element(`${sheet} input[aria-label="本地草稿扩展"]`));
   const beforeExternal = await request(bindingPath);
   await request(bindingPath, put({ expectedRevision: beforeExternal.revision, bindings: [
     { capability: 'chat_model', resourceId: model.resourceId, modelName: 'external-chat', enabled: true },
     { capability: 'memory_model', resourceId: remoteModel.resourceId, modelName: 'external-memory', enabled: true },
     { capability: 'mcp', resourceId: externalMcp.resourceId, enabled: true },
   ] }));
-  await click(sheetSave);
+  await click(element(sheet + ' .config-save-btn'));
   await until(() => ev(`window.reviewWrites.length===3 && !${element(sheet)}`));
   const extensions = await request(bindingPath);
   assert.equal(extensions.items.find(item => item.resourceId === localMcp.resourceId)?.enabled, true);
   assert.equal(extensions.items.find(item => item.resourceId === externalMcp.resourceId)?.enabled, true);
   assert.equal(extensions.items.find(item => item.capability === 'chat_model')?.modelName, 'external-chat');
-  await openRoleRow('ext:mcp');
-  assert.equal(await isChecked(switchRow('本地草稿扩展')), true);
-  assert.equal(await isChecked(switchRow('外部更新扩展')), true);
+  for (const name of ['本地草稿扩展', '外部更新扩展']) {
+    await until(() => ev(`!!${element('.config-role-resource button[aria-label="移除' + name + '"]')}`));
+  }
   await tab('模型');
   await openRoleRow('model:memory');
   await until(() => ev(`${modelInput}?.value==='external-memory'`));
@@ -179,6 +178,25 @@ async function run() {
   assert.equal(models.items.find(item => item.resourceId === localMcp.resourceId)?.enabled, true);
   assert.equal(models.items.find(item => item.resourceId === externalMcp.resourceId)?.enabled, false);
   assert.deepEqual(await ev('window.reviewWrites.map(item=>item.status)'), [200, 409, 200, 409, 200]);
+
+  // 在添加窗口打开后全局停用其中一项。首次提交必须整体失败，核对后只添加其余项。
+  await tab('MCP');
+  await click(element('.config-role-resources header button'));
+  const legacyChoice = element(`${sheet} input[aria-label="外部更新扩展"]`);
+  await click(legacyChoice);
+  await click(element(`${sheet} input[aria-label="仍可用的扩展"]`));
+  await request('/v1/resources/' + externalMcp.resourceId, { ...json({ enabled: false }), method: 'PATCH' });
+  const add = element(sheet + ' .config-save-btn');
+  await click(add);
+  await until(() => ev(`!${legacyChoice} && ${add}?.disabled && !!${button('保留其余可用项', sheet)}`));
+  assert.equal((await request(bindingPath)).revision, models.revision);
+  await click(button('保留其余可用项', sheet));
+  await click(add);
+  await until(() => ev(`!${element(sheet)}`));
+  const updated = await request(bindingPath);
+  assert.equal(updated.items.find(item => item.resourceId === externalMcp.resourceId)?.enabled, false);
+  assert.equal(updated.items.find(item => item.resourceId === spareMcp.resourceId)?.enabled, true);
+  assert.equal(updated.items.find(item => item.capability === 'memory_model')?.modelName, 'local-memory');
   assert.deepEqual(errors, []);
   console.log('AUTO_RELOAD_BOTH_SCOPES', JSON.stringify({ localMemoryPreserved:true, localExtensionPreserved:true, externalChatPreserved:true, externalExtensionPreserved:true }));
 

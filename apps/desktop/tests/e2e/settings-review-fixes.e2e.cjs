@@ -161,22 +161,19 @@ async function run() {
 
   // 3) 扩展非重叠冲突：扩展取消勾选 mcp，同时服务端把 chat_model 改成 external-model；应自动合并保留 external-model 并关闭 mcp（[409, 200]）。
   await until(() => ev(`!${element(sheet)}`));
-  await tab('工具与技能');
-  await openRoleRow('ext:mcp');
-  const extensionSwitch = element(`${sheet} [role=switch][aria-label="为角色开启复核扩展"]`);
-  await until(() => ev(`${extensionSwitch}?.getAttribute('aria-checked')==='true' || ${extensionSwitch}?.checked`));
-  await click(extensionSwitch);
+  await tab('MCP');
+  await click(element('.config-role-resource button[aria-label="移除复核扩展"]'));
   const beforeExt = await request(bindingPath);
   await request(bindingPath, put({ expectedRevision: beforeExt.revision, bindings: [
     { capability: 'chat_model', resourceId: model.resourceId, modelName: 'external-model', enabled: true },
     { capability: 'mcp', resourceId: mcp.resourceId, enabled: true },
   ] }));
-  await click(sheetSave);
+  await click(element(sheet + ' .config-save-btn'));
   await until(() => ev("window.reviewBindingWrites.length===6"));
   const finalBinding = await request(bindingPath);
   assert.deepEqual(await ev('window.reviewBindingWrites.slice(4,6).map(item=>item.status)'), [409, 200]);
   assert.equal(finalBinding.items.find(item => item.capability === 'chat_model')?.modelName, 'external-model');
-  assert.equal(finalBinding.items.find(item => item.capability === 'mcp')?.enabled, false);
+  assert.equal(finalBinding.items.some(item => item.resourceId === mcp.resourceId), false);
   await until(() => ev(`!${element(sheet)}`));
   await tab('模型');
   await openRoleRow('model:chat');

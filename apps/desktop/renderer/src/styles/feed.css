@@ -51,12 +51,8 @@
 .feed-slip .feed-muted { color:var(--feed-muted); }
 .feed-slip .feed-action-note { margin-top:var(--nd-primitive-space-2); color:var(--feed-muted); font-size:var(--nd-semantic-type-caption-size); line-height:var(--nd-semantic-type-caption-line); }
 .feed-intent { min-width:0; }
-.feed-intent p { margin:2px 0 0; overflow:hidden; overflow-wrap:anywhere; white-space:pre-wrap; }
-.feed-intent p[data-collapsed] { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
+.feed-intent p { margin:2px 0 0; overflow:hidden; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
 .feed-event > time[data-repeat] { opacity:0; }
-.feed-expand { display:inline-flex; min-height:24px; align-items:center; gap:2px; margin-top:4px; padding:0; border:0; background:transparent; color:var(--nd-semantic-color-entry); font-size:12px; cursor:pointer; }
-.feed-expand svg { transition:transform var(--nd-semantic-motion-component) var(--nd-semantic-motion-ease-out); }
-.feed-expand[aria-expanded="true"] svg { transform:rotate(180deg); }
 .feed-event-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 var(--nd-primitive-space-2); min-width:0; min-height:var(--nd-semantic-type-body-line); }
 .feed-event-title strong { overflow-wrap:anywhere; font:var(--nd-semantic-type-emphasis) var(--nd-semantic-type-body-size)/var(--nd-semantic-type-body-line) var(--nd-semantic-font-heading); }
 .feed-event-title > span:not(.feed-new) { flex:none; color:var(--feed-muted); font-size:var(--nd-semantic-type-caption-size); }
@@ -186,7 +182,6 @@ html[data-feed-transition] .feed-return-ink { animation-play-state:paused; }
 }
 .feed-scope[data-motion="reduced"] .feed-slip { transform:none; }
 .feed-scope[data-motion="reduced"] .feed-status[data-pulse] .ui-dot:before { animation:none; }
-.feed-scope[data-motion="reduced"] .feed-expand svg { transition:none; }
 .feed-scope[data-motion="reduced"] .feed-return-ink { animation:none; opacity:0; }
 .feed-scope[data-motion="reduced"] .feed-slip:focus-within .feed-return-ink { opacity:1; }
 
@@ -254,14 +249,18 @@ html[data-feed-transition]::view-transition-old(feed-share),html[data-feed-trans
 .feed-event-title time { font-size: var(--nd-semantic-type-caption-size); font-variant-numeric: tabular-nums; color: var(--feed-muted); }
 .feed-scroll[data-daily] .feed-events:before { display: none; }
 .feed-scroll[data-daily] .feed-event { grid-template-columns: var(--feed-marker-width) minmax(0,1fr); }
-.feed-scroll[data-daily] .feed-slip { box-shadow: none; padding-inline: var(--nd-primitive-space-2); }
+.feed-scroll[data-daily] .feed-slip { grid-template-columns: minmax(0,1fr) auto; box-shadow: none; padding-inline: var(--nd-primitive-space-2); }
 .feed-scroll[data-daily] .feed-slip p { max-width: 42em; font-size: 15px; line-height: 1.7; margin-block-start: var(--nd-primitive-space-1); }
-.feed-scroll[data-daily] .feed-intent p[data-collapsed] { -webkit-line-clamp: 4; }
+.feed-scroll[data-daily] .feed-intent p { -webkit-line-clamp: 4; }
 .feed-scroll[data-daily] .feed-letter:before, .feed-scroll[data-daily] .feed-stamp { display: none; }
-.feed-scroll[data-daily] .feed-letter .feed-event-end { grid-area: 2 / 2; justify-content: end; margin-inline: 0; }
+.feed-scroll[data-daily] .feed-event-end { grid-area: 1 / 2; margin: 0; }
+.feed-scroll[data-daily] .feed-detail { color: var(--feed-muted); }
+@media (hover: hover) {
+  .feed-scroll[data-daily] .feed-detail { opacity: 0; }
+  .feed-scroll[data-daily] .feed-slip:is(:hover,:focus-within) .feed-detail { opacity: 1; }
+  .feed-scroll[data-daily] .feed-slip:hover { background: var(--nd-semantic-color-row-hover); }
+}
 .feed-scroll[data-daily] .feed-letter-actions { grid-area: 2 / 1; margin-block-start: 0; justify-content: start; }
-.feed-scroll[data-daily] .feed-letter { grid-template-columns: minmax(0,1fr) auto; align-items: center; }
-.feed-scroll[data-daily] .feed-letter .feed-slip-main { grid-column: 1 / -1; }
 @media(min-width: 660px) {
   .feed-heading[data-view="daily"] { flex-direction: row; align-items: center; }
   .feed-heading[data-view="daily"] .feed-heading-row { display: contents; }
@@ -274,5 +273,4 @@ html[data-feed-transition]::view-transition-old(feed-share),html[data-feed-trans
 }
 @media(max-width: 599px) {
   .feed-scroll[data-daily] .feed-letter-actions { grid-area: 2 / 1 / auto / -1; }
-  .feed-scroll[data-daily] .feed-letter .feed-event-end { grid-area: 3 / 1 / auto / -1; justify-content: start; }
 }

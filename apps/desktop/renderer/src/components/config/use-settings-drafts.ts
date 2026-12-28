@@ -15,7 +15,6 @@ const ROLE_DIRTY_LABELS: Array<[keyof RoleDirty, string]> = [
   ['image', '生图'],
   ['worldbooks', '世界书'],
   ['presets', '预设'],
-  ['ext', '工具与技能'],
   ['quota', '自主额度'],
 ];
 
@@ -43,7 +42,7 @@ export function useSettingsDrafts(
     setProfileCounts(previous => previous[roleId] === value.profileCount ? previous : { ...previous, [roleId]: value.profileCount });
     setRoleDirty(previous => {
       const current = previous[roleId];
-      return current && current.look === value.dirty.look && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.worldbooks === value.dirty.worldbooks && current.presets === value.dirty.presets && current.ext === value.dirty.ext && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
+      return current && current.look === value.dirty.look && current.profile === value.dirty.profile && current.models === value.dirty.models && current.voice === value.dirty.voice && current.image === value.dirty.image && current.worldbooks === value.dirty.worldbooks && current.presets === value.dirty.presets && current.quota === value.dirty.quota ? previous : { ...previous, [roleId]: value.dirty };
     });
   }, []);
   const confirm = useConfirm();

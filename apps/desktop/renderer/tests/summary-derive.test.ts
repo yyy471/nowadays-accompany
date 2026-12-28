@@ -31,23 +31,6 @@ test("语音：未选服务、未选音色、异常、正常", async () => {
   assert.deepEqual(voiceRowStatus({ service: null }, true), { status: "error", label: "原服务已删除" });
 });
 
-test("MCP / Skill：无可选项 / 全关 / 有停用 / 正常", async () => {
-  const { extensionRowStatus } = await load();
-  assert.deepEqual(extensionRowStatus([]), { status: "none", label: "无可选项" });
-  assert.deepEqual(
-    extensionRowStatus([{ enabled: true, roleEnabled: false }, { enabled: true, roleEnabled: false }]),
-    { status: "off", label: "全部关闭" },
-  );
-  assert.deepEqual(
-    extensionRowStatus([{ enabled: true, roleEnabled: true }, { enabled: false, roleEnabled: true }]),
-    { status: "off", label: "有服务已停用" },
-  );
-  assert.deepEqual(
-    extensionRowStatus([{ enabled: true, roleEnabled: true }, { enabled: true, roleEnabled: false }]),
-    { status: "ok", label: "生效中" },
-  );
-});
-
 test("rowDot 规则：off/dirty/error 显示文字，其余只留淡点", async () => {
   const { rowDotVisible } = await load();
   assert.equal(rowDotVisible("off"), true);
@@ -97,16 +80,18 @@ test("本机日期按本地时区（不用 UTC ISO）", async () => {
   assert.equal(localDate(date), "2026-11-17");
 });
 
-test("MCP / Skill 值与开启/停用名单（只算全局启用的）", async () => {
-  const { extensionValue, extensionKeys } = await load();
-  const items = [
-    { name: "文件系统", enabled: true, roleEnabled: true },
-    { name: "网页抓取", enabled: true, roleEnabled: false },
-    { name: "本机日历", enabled: false, roleEnabled: true },
+test("角色资源按类型区分已添加、旧版停用和全局不可用项", () => {
+  const mcp = (resourceId, enabled = true) => ({ resourceId, kind: "mcp", enabled });
+  const items = [mcp("文件"), mcp("浏览器"), mcp("日历", false), mcp("其他", false),
+    { resourceId: "摘录", kind: "skill", enabled: true }];
+  const bindings = [
+    { capability: "mcp", resourceId: "文件", enabled: true },
+    { capability: "mcp", resourceId: "浏览器", enabled: false },
+    { capability: "mcp", resourceId: "日历", enabled: true },
+    { capability: "mcp", resourceId: "内部工具", enabled: true },
   ];
-  assert.equal(extensionValue(items), "已为角色开启 1 / 3");
-  assert.deepEqual(extensionKeys(items), {
-    on: ["文件系统"],
-    disabled: ["本机日历（已全局停用）"],
-  });
+  assert.deepEqual(targetModule.roleResourceLists("mcp", items, bindings),
+    { current: [items[0], items[2]], choices: [items[1]] });
+  assert.deepEqual(targetModule.roleResourceLists("skill", items, bindings),
+    { current: [], choices: [items[4]] });
 });

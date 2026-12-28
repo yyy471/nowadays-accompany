@@ -58,7 +58,7 @@ function configControls(evaluate, until) {
   }
 
   async function tab(label) {
-    if (label === 'MCP' || label === '技能') {
+    if ((label === 'MCP' || label === '技能') && !await evaluate("!!document.querySelector('.config-tabs [data-section-id=role-mcp]')")) {
       await tab('工具与技能');
       if (await evaluate("!!document.querySelector('.config-service-head')")) {
         await click("document.querySelector('.config-tabs [data-section-id=mcp]')");

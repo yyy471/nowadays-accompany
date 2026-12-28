@@ -17,6 +17,9 @@ export type FeedActionKind =
 export type FeedActionStatus = "running" | "completed" | "failed" | "unknown";
 
 export interface FeedActionItem {
+  /** 已筛选的日常文案。内部状态只提供记录标签。 */
+  dailyText?: string;
+  outfitDescription?: string;
   kind: FeedActionKind;
   label: string;
   status: FeedActionStatus;
@@ -1009,6 +1012,30 @@ function projectInternalToolEvent(input: {
   }
 }
 
+// 历史补丁允许自由命名。公开内容只取已知的自然语言字段，其他字段不回传键名和值。
+function stateText(value: unknown): string | null {
+  const text = stringVal(value)?.replace(/\s+/g, " ");
+  if (!text || text.startsWith("{") || text.startsWith("[") || /^[\w.:-]+$/.test(text)) return null;
+  return text;
+}
+
+function outfitRecord(value: unknown, occurredAt: string, outfitName?: string): FeedActionItem | null {
+  const text = stateText(value);
+  if (!text) return null;
+  // 只解开旧版预置常服的固定包装，保留否定、计划和其他限定语。
+  const preset = /^(穿着|穿了|身穿)?(?:系统预置|系统默认)(?:日常常服|日常服饰|常服)[（(](.+)[）)]。?$/.exec(text);
+  const description = (preset?.[2] ?? text).trim();
+  if (!stateText(description)) return null;
+  const sentence = preset?.[1] ? preset[1] + description.replace(/([^，、。])搭配/, "$1，搭配") : description;
+  const daily = /^(?:穿着|穿了|穿上|身穿|换上|今天|我)/.test(sentence) ? sentence : "穿搭记录 · " + sentence;
+  return {
+    kind: "outfit", status: "completed", occurredAt,
+    label: outfitName ? `换上了「${outfitName}」` : "记录了日常穿搭",
+    dailyText: shortText(/[。！？…!?]$/.test(daily) ? daily : daily + "。", 96) ?? daily,
+    outfitDescription: description,
+  };
+}
+
 function projectStatePatchActions(
   patch: Record<string, unknown>,
   occurredAt: string,
@@ -1016,35 +1043,33 @@ function projectStatePatchActions(
 ): FeedActionItem[] {
   const items: FeedActionItem[] = [];
   const outfitId = stringVal(patch.outfitId);
-  if (outfitId) {
-    const outfitName = outfitMap.get(outfitId);
+  const outfitName = outfitId ? outfitMap.get(outfitId) : undefined;
+  const outfit = outfitRecord(patch.outfitDecision, occurredAt, outfitName);
+  if (outfit) items.push(outfit);
+  else if (outfitId) {
     items.push({
-      kind: "outfit",
-      status: "completed",
-      occurredAt,
+      kind: "outfit", status: "completed", occurredAt,
       label: outfitName ? `换上了「${outfitName}」` : "更换了服饰",
     });
   }
+  let internal = false;
   for (const [key, value] of Object.entries(patch)) {
-    if (key === "outfitId" || key === "outfitReviewedOn") continue;
-    const fieldLabel = STATE_KEY_LABELS[key] ?? key;
-    if (typeof value === "string" && value.trim().length > 0) {
-      const preview = shortText(value.trim(), 36);
-      items.push({
-        kind: "state",
-        status: "completed",
-        occurredAt,
-        label: `更新了${fieldLabel}：「${preview}」`,
-      });
-    } else {
-      items.push({
-        kind: "state",
-        status: "completed",
-        occurredAt,
-        label: `更新了${fieldLabel}`,
-      });
+    if (key === "outfitId" || key === "outfitReviewedOn" || (key === "outfitDecision" && (outfit || outfitId))) continue;
+    const action = { kind: "state", status: "completed", occurredAt } as const;
+    if (key === "systemStatus") {
+      items.push({ ...action, label: value === "normal" ? "系统状态正常" : "系统状态有变化" });
+      continue;
     }
+    const text = Object.hasOwn(STATE_KEY_LABELS, key) && shortText(stateText(value), 96);
+    if (!text) {
+      internal = true;
+      continue;
+    }
+    const field = STATE_KEY_LABELS[key];
+    const label = field + " · " + text;
+    items.push({ ...action, label, dailyText: field === "近况" ? text : label });
   }
+  if (internal) items.push({ kind: "state", status: "completed", occurredAt, label: "更新了内部状态" });
   return items;
 }
 

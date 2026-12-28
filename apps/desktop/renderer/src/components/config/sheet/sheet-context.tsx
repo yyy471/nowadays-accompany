@@ -11,7 +11,7 @@ import { animateSheetExit } from './sheet-motion';
 export type SheetShape = 'full' | 'compact' | 'confirm';
 
 export interface SheetState {
-  /** 项编号（如 chat / memory / image / voice / ext / quota / outfit:<id> / delete-role）。 */
+  /** 项编号（如 chat / memory / image / voice / role-resource / quota / outfit:<id> / delete-role）。 */
   id: string;
   title: string;
   shape: SheetShape;

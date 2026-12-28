@@ -779,15 +779,11 @@ export class ResourceService {
     if (expectedRevision !== undefined && expectedRevision !== actual) {
       throw new BindingRevisionConflictError(roleId, expectedRevision, actual);
     }
-    const normalized = this.validateBindings(bindings, isAdminSeat(index.builtinKey));
+    const alreadyEnabled = new Set(current.filter(item => item.enabled).map(item => item.resourceId));
+    const normalized = this.validateBindings(bindings, isAdminSeat(index.builtinKey), alreadyEnabled);
     // 维护中的服务不接受新增的启用绑定：先保存绑定再恢复角色会抢在
     // 模型写入之前加入新依赖（283 R01）。
     if (this.maintenanceResources.size > 0) {
-      const alreadyEnabled = new Set(
-        current
-          .filter((binding) => binding.enabled)
-          .map((binding) => binding.resourceId),
-      );
       for (const binding of normalized) {
         if (
           binding.enabled &&
@@ -1233,11 +1229,13 @@ export class ResourceService {
   private validateBindings(
     bindings: readonly BindingInput[],
     adminSeat: boolean,
+    alreadyEnabled: ReadonlySet<string>,
   ): RoleBindingInput[] {
     const seen = new Set<string>();
     let chatModels = 0;
     let memoryModels = 0;
-    return bindings.map((binding) => {
+    let disabledId: string | undefined;
+    const normalized = bindings.map((binding) => {
       const pairKey = `${binding.capability}:${binding.resourceId}`;
       if (seen.has(pairKey)) {
         throw new BindingConflictError("同一能力重复绑定了同一资源", {
@@ -1283,6 +1281,10 @@ export class ResourceService {
         throw new InvalidBindingError("非模型能力不能提供 modelName", {
           capability: binding.capability,
         });
+      } else if (binding.enabled !== false && !resource.enabled &&
+                 !alreadyEnabled.has(binding.resourceId) && !isManagedPiResource(resource)) {
+        // 全局停用不改变角色绑定版本。保留已有授权，拦截旧目录中的新增和重新授权。
+        disabledId ??= binding.resourceId;
       }
 
       return {
@@ -1292,6 +1294,11 @@ export class ResourceService {
         enabled: binding.enabled ?? true,
       };
     });
+    // 先完成整批输入校验，避免资源状态掩盖参数或类型错误。
+    if (disabledId) {
+      throw new AppError(409, "RESOURCE_DISABLED", "所选资源已在设置中停用，请重新选择。", { resourceId: disabledId });
+    }
+    return normalized;
   }
 }
 

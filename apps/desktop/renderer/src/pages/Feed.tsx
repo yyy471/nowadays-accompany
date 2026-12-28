@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { RoleFace } from '../components/RoleFace';
@@ -17,7 +17,7 @@ import {
   type Activity, type DialogueAction, type FeedActionItem, type FeedActivityOrigin, type FeedData, type Task, type Wake,
 } from '../feed/data';
 
-import { dailyEvents, isRoutine, publicOutcome, readFeedView, type FeedType, type FeedEvent, type FeedView } from '../feed/reading';
+import { dailyEvents, dailyWake, publicOutcome, readFeedView, recordActionLabel, type FeedType, type FeedEvent, type FeedView } from '../feed/reading';
 type Range = 'today' | 'week' | 'all';
 type LoadState<T> = { data: T | null; error: string; initialFailure?: boolean; loading: boolean };
 type RefreshResult = { id: number; ok: boolean };
@@ -60,7 +60,7 @@ function activityOriginFallback(origin?: FeedActivityOrigin): string | null {
 }
 
 function actionsSummary(actions?: readonly FeedActionItem[]): string {
-  return (actions ?? []).map(item => item.label).join('；');
+  return (actions ?? []).map(recordActionLabel).join('；');
 }
 
 function feedErrorText(error: unknown, fallback: string) {
@@ -201,8 +201,11 @@ function wakeStatus(wake: Wake, role?: RoleActivityView): Status {
       ? { status: 'off', label: '不会执行' }
       : { status: 'follow', label: '待执行', bare: true };
   }
-  if (wake.status === 'claimed') return { status: 'off', label: '执行中', pulse: true };
   if (wake.hasError) return { status: 'error', label: '执行失败' };
+  if (wake.status === 'claimed') {
+    if (isFirstActivation(wake) || dateKey(wake.scheduledAt) !== dateKey(new Date())) return { status: 'off', label: '状态待核对' };
+    return { status: 'off', label: '执行中', pulse: true };
+  }
   return { status: 'ok', label: '已执行', bare: true, faint: true };
 }
 function dateKey(value: string | Date): string {
@@ -223,48 +226,16 @@ function scheduleTime(value: string, day: string | Date): string {
   return dateKey(value) === dateKey(day) ? timeLabel(value) : dateTime(value);
 }
 function duration(start: string, end: string): string {
-  const minutes = Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 60000));
+  const elapsed = Date.parse(end) - Date.parse(start);
+  if (elapsed < 60000) return '不足 1 分钟';
+  const minutes = Math.round(elapsed / 60000);
   return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
 }
 function StatusView({ value, visible = false }: { value: Status; visible?: boolean }) {
   return <span className="feed-status" data-pulse={value.pulse || undefined}><StatusDot status={value.status} label={value.label} bare={!visible && value.bare} faint={value.faint}/></span>;
 }
 function Intent({ children, letter = false }: { children: ReactNode; letter?: boolean }) {
-  const id = useId();
-  const text = useRef<HTMLParagraphElement>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [overflow, setOverflow] = useState(false);
-  const requestedChange = useRef(false);
-  const { reduced } = useMotionPolicy();
-  useLayoutEffect(() => {
-    const element = text.current;
-    const changed = requestedChange.current;
-    requestedChange.current = false;
-    if (!element || !changed || reduced) return;
-    const duration = readMotionTime(element, expanded ? '--nd-semantic-motion-component' : '--nd-semantic-motion-component-exit', expanded ? 220 : 160);
-    const offset = readMotionPx(element, '--nd-semantic-motion-detail-page-offset', 4);
-    const current = element.animate([{ opacity: 0, transform: `translateY(${expanded ? -offset : offset}px)` }, { opacity: 1, transform: 'none' }], {
-      duration, easing: readMotionValue(element, expanded ? '--nd-semantic-motion-ease-out' : '--nd-semantic-motion-ease-in', 'ease'),
-    });
-    return () => current.cancel();
-  }, [expanded, reduced]);
-  useLayoutEffect(() => {
-    const element = text.current;
-    if (!element || expanded) return;
-    let active = true;
-    const measure = () => { if (active) setOverflow(element.scrollHeight > element.clientHeight + 1); };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    void document.fonts?.ready.then(measure);
-    return () => { active = false; observer.disconnect(); };
-  }, [children, expanded]);
-  return <div className="feed-intent"><p id={id} ref={text} className={letter ? 'feed-letter-text' : undefined} data-collapsed={!expanded || undefined}>{children}</p>
-    {(overflow || expanded) && <ControlButton className="feed-expand" aria-controls={id} aria-expanded={expanded} onClick={() => {
-      requestedChange.current = true;
-      setExpanded(value => !value);
-    }}>{expanded ? '收起' : '展开'}<Icon name="chevron" size={12}/></ControlButton>}
-  </div>;
+  return <div className="feed-intent"><p className={letter ? 'feed-letter-text' : undefined}>{children}</p></div>;
 }
 
 function ExchangeTranscript({ exchange }: { exchange: Exchange }) {
@@ -306,9 +277,16 @@ function EventContent({ event, activityWake, daily }: { event: FeedEvent; activi
   if (daily && (event.activity || event.dialogueAction)) {
     const item = event.activity ?? event.dialogueAction!;
     const outcome = item.status === 'superseded' ? null : publicOutcome(item.actions ?? []);
-    const description = activityWake?.displayIntent && !isFirstActivation(activityWake) ? activityWake.displayIntent
-      : activityOriginLabel(event.activity?.origin);
-    return <Intent>{outcome || description || (event.dialogueAction ? '对话中的行动' : '自主活动')}</Intent>;
+    const plan = activityWake?.kind === 'scheduled' && !isFirstActivation(activityWake) && activityWake.displayIntent;
+    if (outcome) return <Intent>{outcome}</Intent>;
+    if (plan) return <Intent>原定安排 · {plan}</Intent>;
+    const issue = item.actions?.find(action => action.status === 'failed' || action.status === 'unknown');
+    if (issue && issue.kind !== 'state') return <Intent>{issue.label}</Intent>;
+    if (issue?.status === 'unknown') return <Intent>还无法确认这次更新的结果。</Intent>;
+    if (issue) return <Intent>这次更新没有成功。</Intent>;
+    if (item.status === 'failed') return <Intent>这次活动没能完成。</Intent>;
+    if (item.status === 'paused') return <Intent>这次活动暂时停了下来。</Intent>;
+    return <Intent>还在进行，暂时没有结果。</Intent>;
   }
   if (event.activity) {
     const summary = actionsSummary(event.activity.actions);
@@ -323,8 +301,10 @@ function EventContent({ event, activityWake, daily }: { event: FeedEvent; activi
   }
   if (event.roleActivity) return <p>不再产生新的活动，已排的安排保留</p>;
   if (event.wake) {
+    if (isFirstActivation(event.wake)) return daily && event.wake.hasError ? <Intent>首次活动未能顺利开始。</Intent> : null;
     const time = scheduleTime(event.wake.scheduledAt, event.at);
     if (event.wake.kind === 'budget_resume' && event.wake.status === 'pending') return <p>进度已保存，{time}继续</p>;
+    if (daily && time === timeLabel(event.at)) return <Intent>{wakeText(event.wake)}</Intent>;
     return <Intent><span className="feed-number">{time}</span> {wakeText(event.wake)}</Intent>;
   }
   return null;
@@ -356,7 +336,7 @@ function Upcoming({ wakes, roles, states, portraits, onOpen }: { wakes: Wake[]; 
     const status = wakeStatus(wake, state);
     const item: FeedEvent = { id: JSON.stringify([wake.roleId, 'wake', wake.wakeId]), roleId: wake.roleId, at: wake.createdAt, type: 'wake', wake };
     return <li className="feed-next-item" key={item.id} onClick={event => {
-      if ((event.target as Element).closest('button')) return;
+      if ((event.target as Element).closest('button') || window.getSelection()?.isCollapsed === false) return;
       const trigger = event.currentTarget.querySelector<HTMLButtonElement>('.feed-next-open');
       if (trigger) onOpen(item, trigger);
     }}>
@@ -396,6 +376,7 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
   }, []);
   const [view, setView] = useState<FeedView>(readFeedView);
   const changeView = (next: FeedView) => {
+    if (next === 'records' && view !== next) setType('all');
     setView(next);
     try { localStorage.setItem('nowadays-feed-view', next); } catch { /* 只在当前窗口保留。 */ }
   };
@@ -565,7 +546,7 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
     }
   }, [sheetOpen, selectedSnapshot, selected]);
   const daily = displayedFilter.view === 'daily';
-  const pending = upcomingForRole(upcoming.data?.wakes ?? [], displayedFilter.roleId).filter(isVisible);
+  const pending = upcomingForRole(upcoming.data?.wakes ?? [], displayedFilter.roleId).filter(wake => isVisible(wake) && (!daily || dailyWake(wake)));
   const scoped = events.filter(event => (displayedFilter.roleId === 'all' || event.roleId === displayedFilter.roleId || event.exchange?.targetRoleId === displayedFilter.roleId)
     && (daily || displayedFilter.type === 'all' || event.type === displayedFilter.type)
     && (displayedFilter.range === 'all' || (displayedFilter.range === 'today' ? dateKey(event.at) === dateKey(new Date(now)) : now - Date.parse(event.at) <= 7 * 86400000)));
@@ -587,7 +568,7 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
   const collapsedCounts = new Map<string, number>();
   const groups: Array<{ day: string; at: string; events: FeedEvent[] }> = [];
   const waiting: FeedEvent[] = [];
-  const collapsible = (entry: FeedEvent) => daily ? isRoutine(entry) : !!entry.roleActivity && displayedFilter.type === 'all';
+  const collapsible = (entry: FeedEvent) => !daily && !!entry.roleActivity && displayedFilter.type === 'all';
   for (const event of filtered) {
     if (daily && event.type === 'share' && awaitingFor(event)) { waiting.push(event); continue; }
     const day = dateKey(event.at);
@@ -764,11 +745,20 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
   const selectedAwaiting = selected ? awaitingFor(selected) : null;
   if (selected) {
     const status = showStatus(selected);
-    const renderActionList = (actions: readonly FeedActionItem[]) => (
-      <ul className="feed-action-list">
-        {actions.map((item, idx) => <li key={`${item.occurredAt}-${idx}`}>{item.label}</li>)}
-      </ul>
-    );
+    const appendStatus = (item: Activity | DialogueAction) => {
+      detailRows.push(['状态', status && <StatusView value={status} visible/>]);
+      if (daily) return;
+      detailRows.push(['开始', dateTime(item.startedAt)], ['结束', dateTime(item.finishedAt)]);
+      if (item.finishedAt) detailRows.push(['用时', duration(item.startedAt, item.finishedAt)]);
+    };
+    const appendActions = (actions: readonly FeedActionItem[]) => {
+      if (!actions.length) return;
+      detailRows.push(['本次行动', <ul className="feed-action-list">
+        {actions.map((item, idx) => <li key={`${item.occurredAt}-${idx}`}>{recordActionLabel(item)}</li>)}
+      </ul>]);
+      const outfits = actions.flatMap(item => item.kind === 'outfit' && item.outfitDescription ? [item.outfitDescription] : []);
+      if (outfits.length) detailRows.push(['穿搭', outfits.join('\n')]);
+    };
     if (selected.exchange) {
       const exchange = selected.exchange;
       detailRows.push(['话题', exchange.topic], ['状态', {active: '进行中', completed: '已结束', failed: '未完成', cancelled: '已取消'}[exchange.status]]);
@@ -781,32 +771,23 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
       const activity = selected.activity;
       const wake = wakeFor(selected.roleId, activity.wakeId);
       const actions = activity.actions ?? [];
-      detailRows.push(
-        ['状态', status && <StatusView value={status} visible/>],
-        ['开始', dateTime(activity.startedAt)], ['结束', dateTime(activity.finishedAt)],
-      );
-      if (activity.finishedAt) detailRows.push(['用时', duration(activity.startedAt, activity.finishedAt)]);
+      appendStatus(activity);
       if (activity.sharedMessage?.channel === 'phone') detailRows.push(['短信', '收到新短信']);
       else if (selected.type === 'share') detailRows.push(['分享原文', activity.sharedMessage?.content ?? '不可用']);
-      if (activity.sharedMessage?.channel !== 'phone' && actions.length > 0) detailRows.push(['本次行动', renderActionList(actions)]);
+      if (activity.sharedMessage?.channel !== 'phone') appendActions(actions);
       if (wake && activity.sharedMessage?.channel !== 'phone') {
-        detailRows.push(['安排于', dateTime(wake.createdAt)]);
+        if (!daily) detailRows.push(['安排于', dateTime(wake.createdAt)]);
         detailRows.push(isFirstActivation(wake)
           ? ['来自', `首次活动 · ${dateTime(wake.scheduledAt)}`]
           : [wake.kind === 'budget_resume' ? '来自' : '来自安排', `${dateTime(wake.scheduledAt)} · ${wakeText(wake)}`]);
-      } else if (activity.sharedMessage?.channel !== 'phone') {
+      } else if (!daily && activity.sharedMessage?.channel !== 'phone') {
         const originText = activityOriginLabel(activity.origin);
         if (originText) detailRows.push(['来自', originText]);
       }
     } else if (selected.dialogueAction) {
       const dialogue = selected.dialogueAction;
-      detailRows.push(
-        ['状态', status && <StatusView value={status} visible/>],
-        ['开始', dateTime(dialogue.startedAt)],
-        ['结束', dateTime(dialogue.finishedAt)],
-      );
-      if (dialogue.finishedAt) detailRows.push(['用时', duration(dialogue.startedAt, dialogue.finishedAt)]);
-      if (dialogue.actions.length > 0) detailRows.push(['本次行动', renderActionList(dialogue.actions)]);
+      appendStatus(dialogue);
+      appendActions(dialogue.actions);
       detailRows.push(['来自', '直接对话']);
     } else if (selected.wake) {
       const wake = selected.wake;
@@ -886,7 +867,7 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
           </div>}
           {active && !currentData && (rolesLoading || (canRead && feed.loading)) && <PaperSkeleton label="正在读取动态…"/>}
           {!rolesLoading && currentData && !candidates.length && <div className="feed-empty">
-            <p>{daily && scoped.length ? '待执行的安排已列在「接下来」。' : events.length ? '没有符合条件的动态。' : '角色有新活动时会显示在这里。'}</p>
+            <p>{daily && scoped.length ? '这段时间没有新的日常。' : events.length ? '没有符合条件的动态。' : '角色有新活动时会显示在这里。'}</p>
             {daily && scoped.length ? <Button size="sm" onClick={() => changeView('records')}>查看全部记录</Button> : events.length > 0 && <Button size="sm" onClick={() => {
               setRoleId('all'); setType('all'); setRange('all'); setAnnouncement('已清除筛选');
               requestAnimationFrame(() => document.getElementById('feed-title')?.focus({ preventScroll: true }));
@@ -894,20 +875,18 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
           </div>}
           {groups.map(group => <section key={group.day} className="feed-day">
             <h2><b>{group.day === 'waiting' ? '待回复' : dateLabel(group.at)}</b>{group.day === dateKey(new Date(now)) && <em>今天</em>}</h2>
-            {(collapsedCounts.get(group.day) ?? 0) >= (daily ? 1 : 2) && <Button variant="ghost" size="sm"
+            {(collapsedCounts.get(group.day) ?? 0) >= 2 && <Button variant="ghost" size="sm"
               icon={expandedDays.has(group.day) ? 'chev-up' : 'chev-down'} aria-expanded={expandedDays.has(group.day)}
               onClick={() => setExpandedDays(previous => {
                 const next = new Set(previous);
                 if (!next.delete(group.day)) next.add(group.day);
                 return next;
-              })}>{daily ? '系统记录 · ' + collapsedCounts.get(group.day) + ' 条' : collapsedCounts.get(group.day) + ' 位角色已停止'}</Button>}
+              })}>{collapsedCounts.get(group.day) + ' 位角色已停止'}</Button>}
             <ol className="feed-events">{group.events.filter(event => !collapsible(event) ||
-              (collapsedCounts.get(group.day) ?? 0) < (daily ? 1 : 2) || expandedDays.has(group.day)).map((event, index, visible) => {
+              (collapsedCounts.get(group.day) ?? 0) < 2 || expandedDays.has(group.day)).map((event, index, visible) => {
             const role = roleFor(event.roleId);
             const status = showStatus(event);
             const activity = event.activity;
-            const count = activity?.sharedMessage?.channel === 'phone' ? 0 : (activity?.actions ?? event.dialogueAction?.actions)?.length ?? 0;
-            const detailLabel = !daily ? '详情' : event.exchange ? '查看对话' : count ? '查看 ' + count + ' 项行动' : '详情';
             const names = event.exchange ? exchangeNames(event.exchange) : null;
             const isNew = since.current !== null && Date.parse(event.at) > since.current && !seen.has(event.id);
             const time = timeLabel(event.at);
@@ -917,7 +896,7 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
               <RoleFace name={role?.displayName || '角色'} image={role ? portraits[event.roleId] : undefined}/>
               <div className={`feed-slip${event.exchange ? ' feed-exchange' : ''}${event.type === 'share' ? ' feed-letter' : ''}${event.type === 'system' ? ' feed-system' : ''}`}
                 data-feed-event={event.id} data-feed-new={isNew ? event.id : undefined} onClick={click => {
-                  if ((click.target as Element).closest('button')) return;
+                  if ((click.target as Element).closest('button') || window.getSelection()?.isCollapsed === false) return;
                   const button = click.currentTarget.querySelector<HTMLButtonElement>('.feed-detail');
                   if (button) open(event, button);
                 }}>
@@ -935,8 +914,8 @@ export function FeedPage({ replies, update, active, roles, rolesLoading, roleErr
                 </div>
                 <div className="feed-event-end">
                   {!daily && status && (event.type !== 'share' || status.status === 'dirty') && <StatusView value={status}/>}
-                  <Button className="feed-detail" variant="ghost" size="sm" aria-label={event.exchange ? `查看「${event.exchange.topic}」的完整聊天记录` : `${role?.displayName || '角色'}的${eventLabel(event)}详情`}
-                    onClick={click => open(event, click.currentTarget)}>{detailLabel}</Button>
+                  <Button className="feed-detail" aria-haspopup="dialog" variant="ghost" size="sm" aria-label={event.exchange ? `查看「${event.exchange.topic}」的完整聊天记录` : `${role?.displayName || '角色'}的${eventLabel(event)}详情`}
+                    onClick={click => open(event, click.currentTarget)}>{daily ? <Icon name="chev-right" size={14}/> : '详情'}</Button>
                 </div>
                 {activity && (event.type === 'share' || status?.label === '等你回复') && <div className="feed-letter-actions">
                   {awaitingFor(event) && <Button size="sm" onClick={click => open(event, click.currentTarget, false, true)}>直接回复</Button>}

@@ -1,4 +1,4 @@
-import { RoleBrowser } from '../BrowserSettings';
+import { RoleResources } from './RoleResources';
 import type { ReasoningModel } from '../../../../../../backend/src/domain/reasoning';
 import { MemoryProgress } from './MemoryProgress';
 import { memoryProgress, type MemoryStatus } from './memory-status';
@@ -29,7 +29,7 @@ import { ProbeFeedback } from '../ProbeFeedback';
 import { Sheet } from '../sheet/Sheet';
 import { chatRowStatus, memoryRowStatus, quotaLimitBad, rowDotVisible } from '../summary';
 import { FORM_INVALID_HINT, MediaStateRow, RoleSaveActions, type MediaSummaryStatus } from '../MediaSheet';
-import { T1, T2, T6, T19, T23, T25, T28, T29, T33, T34, T36 } from '../config-texts';
+import { T1, T2, T6, T19, T23, T25, T28, T29, T33, T34 } from '../config-texts';
 import { VoicePanel } from '../../voice/VoicePanel';
 import { ImagePanel } from '../../image/ImagePanel';
 import { ModelNamePicker } from '../../model/ModelNamePicker';
@@ -37,7 +37,6 @@ import { useModelProbe } from '../../model/use-model-probe';
 import { modelAdapterOf, modelPresets, visibleProbeNotice } from '../../model/model-picker';
 import { providerCacheKey } from '../../model/model-cache';
 import { mergeBindingDrafts } from '../../model/binding-merge';
-import { isCommandMcp, COMMAND_MCP_RISK } from '../extension-import';
 import { shouldDefaultEnableOnChatBind } from '../role-write-tier';
 import type { ConfigDraftState } from '../../config-draft';
 import {
@@ -58,12 +57,10 @@ import {
 
 type BindingsView = { items: Binding[]; revision: string; chatReasoning?: ReasoningModel };
 
-export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetails, editorRequest, onEditorHandled, roleId, roleNames, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { resourcesReady?: boolean; onOpenChat?: () => void; openPresetDetails?: boolean; editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleNames: ReadonlyMap<string, string>; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
+export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetails, editorRequest, onEditorHandled, roleId, roleNames, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, bindingEpoch, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { resourcesReady?: boolean; onOpenChat?: () => void; openPresetDetails?: boolean; editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleNames: ReadonlyMap<string, string>; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; bindingEpoch: number; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
 
   const write = useWrite();
   const sheetApi = useSheet();
-  // 工具与技能沿用紧凑纸笺。
-  const openExtension = (kind: 'mcp' | 'skill', trigger: HTMLElement) => sheetApi.open({ id: `ext:${kind}`, title: kind === 'mcp' ? 'MCP' : 'Skill', shape: 'compact', anchor: trigger.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger });
   // 对话：值与协议 → 紧凑「服务」，整行 / 编辑 → 完整；记忆：整行 → 紧凑整份（规范 §二.3）。
   const openChat = (group?: '服务' | '连接测试', anchor?: HTMLElement, returning = false) => {
     if (!resourcesReady || resourceError) return;
@@ -130,9 +127,8 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   const [chatReasoning, setChatReasoning] = useState<ReasoningModel>();
   const [bindingRevision, setBindingRevision] = useState('');
   const [bindingBusy, setBindingBusy] = useState(false);
-  const [bindingNotice, setBindingNotice] = useState('');
   const bindingLock = useRef(false);
-  const syncedRemovals = useRef('');
+  const syncedRemovals = useRef(bindingEpoch + ':');
   // 唯一可用服务只是建议，直接关闭无需放弃确认。只有主动保存后才建立绑定。
   const [chatSuggestion, setChatSuggestion] = useState<EditorRequest['binding']>();
   const [modelDraft, setModelDraft] = useState({ chatResource: '', chatModel: '', memoryResource: '', memoryModel: '' });
@@ -152,7 +148,6 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   }, [memoryModelTabActive, memoryProbe.cancelPending]);
   useEffect(() => { if (chatModelTabActive && chatProbe.notice?.source === 'test') announceLive(chatProbe.notice.text); }, [chatModelTabActive, chatProbe.notice]);
   useEffect(() => { if (memoryModelTabActive && memoryProbe.notice?.source === 'test') announceLive(memoryProbe.notice.text); }, [memoryModelTabActive, memoryProbe.notice]);
-  const [extensionDraft, setExtensionDraft] = useState<Record<string, boolean>>({});
   const [bindingError, setBindingError] = useState('');
   const [budget, setBudget] = useState<{ usedPoints: number; dailyLimit: number; unlimited: boolean; localDate: string }>();
   const [budgetError, setBudgetError] = useState('');
@@ -165,9 +160,8 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   useEffect(() => {
     if (!active || !sheetApi.discardToken) return;
     if (sheetApi.closedId?.startsWith('model:chat')) setChatSuggestion(undefined);
-    if (sheetApi.closedId?.startsWith('model:') || sheetApi.closedId?.startsWith('ext:')) {
+    if (sheetApi.closedId?.startsWith('model:') || sheetApi.closedId?.startsWith('role-resource:')) {
       if (bindingRevision) setBindingError('');
-      setBindingNotice('');
     }
   }, [active, sheetApi.discardToken, sheetApi.closedId]);
   // 每次重读都以读取前的已保存绑定为基线：未改字段跟随新值，草稿保留用户改动。
@@ -184,17 +178,6 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
           next[resourceKey] = current?.resourceId || ''; next[modelKey] = current?.modelName || '';
         }
         if (removed.includes(next[resourceKey])) { next[resourceKey] = ''; next[modelKey] = ''; }
-      }
-      return next;
-    });
-    setExtensionDraft(previous => {
-      const next = { ...previous };
-      const ids = new Set([...Object.keys(previous), ...before.filter(item => item.capability === 'mcp' || item.capability === 'skill').map(item => item.resourceId), ...result.items.filter(item => item.capability === 'mcp' || item.capability === 'skill').map(item => item.resourceId)]);
-      for (const id of ids) {
-        const old = before.find(item => item.resourceId === id && (item.capability === 'mcp' || item.capability === 'skill'));
-        const current = result.items.find(item => item.resourceId === id && (item.capability === 'mcp' || item.capability === 'skill'));
-        if (!!previous[id] === !!old?.enabled) next[id] = !!current?.enabled;
-        if (removed.includes(id)) delete next[id];
       }
       return next;
     });
@@ -237,8 +220,8 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
     return () => controller.abort();
   }, [active, section, roleId, sheetApi.discardToken]);
   useEffect(() => {
-    const removalKey = removedResources.join('|');
-    if (!bindingLoaded || bindingBusy || removedResources.length === 0 || syncedRemovals.current === removalKey) return;
+    const removalKey = bindingEpoch + ':' + removedResources.join('|');
+    if (!bindingLoaded || bindingBusy || syncedRemovals.current === removalKey) return;
     let live = true;
     const before = bindings;
     setBindingRevision('');
@@ -248,7 +231,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       syncedRemovals.current = removalKey;
     }).catch(reason => { if (live) setBindingError(`刷新资源绑定失败：${errorText(reason)}`); });
     return () => { live = false; };
-  }, [roleId, bindingLoaded, bindingBusy, removedResources]);
+  }, [roleId, bindingLoaded, bindingBusy, bindingEpoch, removedResources]);
   useEffect(() => { if (!active) return; if (section === 'look') setLoaded(v => ({ ...v, look: true, image: true })); if (section === 'models' || section === 'done') setLoaded(v => ({ ...v, voice: true, image: true })); }, [active, section]);
   // 校验不进入写入流程，因此不会触发「暂停并保存」；焦点落到第一个失效字段。
   const [stageValidationError, setStageValidationError] = useState('');
@@ -307,32 +290,40 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       if (!result.ok) setDetailError(result.failure.message);
     } finally { setSaveBusy(false); }
   };
-  const saveBindings = async (scope: 'models' | 'ext', options?: { enableAfterSave?: boolean }) => {
-    if (bindingLock.current || !bindingRevision) return;
+  const saveBindings = async (scope: 'models' | 'ext', options?: { enableAfterSave?: boolean; extensions?: Binding[] }) => {
+    if (bindingLock.current || !bindingRevision || (scope === 'ext' && !options?.extensions)) return;
     if (scope === 'models' && ((modelDraft.chatResource && !modelDraft.chatModel.trim()) || (modelDraft.memoryResource && !modelDraft.memoryModel.trim()))) { setBindingError('已选择的模型服务需要填写模型 ID。'); return; }
-    bindingLock.current = true; setBindingBusy(true); setBindingError(''); setBindingNotice('');
+    bindingLock.current = true; setBindingBusy(true); setBindingError('');
     const asInput = (item: Binding) => ({ capability: item.capability, resourceId: item.resourceId, enabled: item.enabled, ...(item.modelName ? { modelName: item.modelName } : {}) });
     const previous = bindings.filter(item => scope === 'models' ? item.capability !== 'chat_model' && item.capability !== 'memory_model' : item.capability !== 'mcp' && item.capability !== 'skill').map(asInput);
     const rawNext = scope === 'models' ? [
       ...(modelDraft.chatResource ? [{ capability: 'chat_model' as const, resourceId: modelDraft.chatResource, modelName: modelDraft.chatModel.trim(), enabled: bindings.find(item => item.capability === 'chat_model' && item.resourceId === modelDraft.chatResource)?.enabled ?? true }] : []),
       ...(modelDraft.memoryResource ? [{ capability: 'memory_model' as const, resourceId: modelDraft.memoryResource, modelName: modelDraft.memoryModel.trim(), enabled: bindings.find(item => item.capability === 'memory_model' && item.resourceId === modelDraft.memoryResource)?.enabled ?? true }] : []),
-    ] : [
-      ...bindings.filter(item => (item.capability === 'mcp' || item.capability === 'skill') && !resources.some(resource => resource.resourceId === item.resourceId)).map(asInput),
-      ...resources.filter(item => (item.kind === 'mcp' || item.kind === 'skill') && (extensionDraft[item.resourceId] || bindings.some(binding => binding.resourceId === item.resourceId && binding.capability === item.kind))).map(item => ({ capability: item.kind, resourceId: item.resourceId, enabled: !!extensionDraft[item.resourceId] })),
-    ];
+    ] : options?.extensions ?? [];
     const next: Binding[] = rawNext.map(item => ({
       capability: item.capability as Binding['capability'],
       resourceId: item.resourceId,
       modelName: ('modelName' in item ? (item.modelName as string | undefined) ?? null : null),
       enabled: item.enabled,
     }));
+    const path = `/v1/roles/${encodeURIComponent(roleId)}/bindings`;
+    const put = async (items: ReturnType<typeof asInput>[], revision: string) => {
+      try {
+        return await api<BindingsView>(path, { method: 'PUT', body: { bindings: items, expectedRevision: revision } });
+      } catch (error) {
+        if (error instanceof ApiError && (error.code === 'RESOURCE_DISABLED' || error.code === 'RESOURCE_NOT_FOUND')) {
+          await onRefresh().catch(() => { /* 目录读取失败时由工作区提供重试。 */ });
+        }
+        throw error;
+      }
+    };
     try {
       const result = await guardAction(async () => {
         try {
-          return await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { method: 'PUT', body: { bindings: [...previous, ...next.map(asInput)], expectedRevision: bindingRevision } });
+          return await put([...previous, ...next.map(asInput)], bindingRevision);
         } catch (error) {
           if (!(error instanceof ApiError) || error.code !== 'BINDING_REVISION_CONFLICT') throw error;
-          const latest = await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`);
+          const latest = await api<BindingsView>(path);
           const { items: mergedItems, conflicts } = mergeBindingDrafts({ base: bindings, draft: next, latest: latest.items, scope });
           if (conflicts.length > 0) {
             setBindingRevision('');
@@ -342,7 +333,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
             throw new Error(`${labels.join('、')}已被修改，请重新读取绑定并核对草稿后再保存。`);
           }
           try {
-            const retried = await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`, { method: 'PUT', body: { bindings: mergedItems.map(item => asInput(item as Binding)), expectedRevision: latest.revision } });
+            const retried = await put(mergedItems.map(item => asInput(item as Binding)), latest.revision);
             mergeRefreshedBindings(bindings, retried, removedResources);
             return retried;
           } catch (retryError) {
@@ -351,7 +342,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
             throw new Error('另一个操作仍在修改绑定，请重新读取并核对草稿后再保存。');
           }
         }
-      }, scope === 'models' ? '保存模型选择' : '保存扩展选择', false);
+      }, scope === 'models' ? '保存模型选择' : '更新角色资源', false);
       setBindings(result.items); setBindingRevision(result.revision); setChatReasoning(result.chatReasoning);
       // 首次绑定对话模型：保存后直接恢复活动，省掉手动「恢复活动」。
       if (scope === 'models' && options?.enableAfterSave === true && activity?.state === 'stopped'
@@ -367,7 +358,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
         sheetApi.closeNow(undefined, '已保存模型选择并启用角色');
         return;
       }
-      sheetApi.closeNow(undefined, scope === 'models' ? '已保存模型选择' : '已保存扩展选择');
+      sheetApi.closeNow(undefined, scope === 'models' ? '已保存模型选择' : '已更新角色资源');
     } catch (e) {
       setBindingError(errorText(e));
     } finally { bindingLock.current = false; setBindingBusy(false); }
@@ -380,7 +371,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       const result = await api<BindingsView>(`/v1/roles/${encodeURIComponent(roleId)}/bindings`);
       mergeRefreshedBindings(before, result, removedResources);
       setBindingLoaded(true);
-      syncedRemovals.current = removedResources.join('|');
+      syncedRemovals.current = bindingEpoch + ':' + removedResources.join('|');
       write.reportResult('已读取最新绑定，原有草稿可核对后保存。');
     } catch (error) { setBindingError(`重新读取绑定失败：${errorText(error)}`); }
     finally { bindingLock.current = false; setBindingBusy(false); }
@@ -439,7 +430,6 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
   const suggestedChat = !savedChat && !!chatSuggestion && chatSuggestion.resourceId === modelDraft.chatResource && chatSuggestion.modelName === modelDraft.chatModel;
   const chatChanged = modelDraft.chatResource !== (savedChat?.resourceId || '') || (!!modelDraft.chatResource && modelDraft.chatModel !== (savedChat?.modelName || ''));
   const dirtyModels = bindingLoaded && ((!suggestedChat && chatChanged) || modelDraft.memoryResource !== (savedMemory?.resourceId || '') || (!!modelDraft.memoryResource && modelDraft.memoryModel !== (savedMemory?.modelName || '')));
-  const dirtyExt = bindingLoaded && resources.some(item => (item.kind === 'mcp' || item.kind === 'skill') && !!extensionDraft[item.resourceId] !== !!bindings.find(binding => binding.capability === item.kind && binding.resourceId === item.resourceId)?.enabled);
   const dirtyQuota = !!budget && quotaChanges(budgetDraft, budget) > 0;
   useEffect(() => {
     const discardProfile = () => {
@@ -452,13 +442,12 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       setOutfitOrigin(null);
       setChatSuggestion(undefined);
       setModelDraft({ chatResource: savedChat?.resourceId || '', chatModel: savedChat?.modelName || '', memoryResource: savedMemory?.resourceId || '', memoryModel: savedMemory?.modelName || '' });
-      setExtensionDraft(Object.fromEntries(bindings.filter(item => item.capability === 'mcp' || item.capability === 'skill').map(item => [item.resourceId, item.enabled])));
       if (budget) setBudgetDraft({ dailyLimit: budget.dailyLimit, unlimited: budget.unlimited });
       voiceDraft?.discard(); imageDraft?.discard(); worldbookDraft?.discard(); presetDraft?.discard();
       if (bindingRevision) setBindingError(''); setBudgetError('');
     };
-    onEditorState(roleId, { dirty: { look: !!outfitOrigin?.dirty, profile: dirtyProfile, models: dirtyModels || !!presetDraft?.effortDirty, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.otherDirty, ext: dirtyExt, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
-  }, [roleId, onEditorState, outfitOrigin, dirtyProfile, dirtyModels, dirtyExt, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
+    onEditorState(roleId, { dirty: { look: !!outfitOrigin?.dirty, profile: dirtyProfile, models: dirtyModels || !!presetDraft?.effortDirty, voice: !!voiceDraft?.dirty, image: !!imageDraft?.dirty, worldbooks: !!worldbookDraft?.dirty, presets: !!presetDraft?.otherDirty, quota: dirtyQuota }, busy: saveBusy || bindingBusy || budgetBusy || !!voiceDraft?.busy || !!imageDraft?.busy || !!worldbookDraft?.busy || !!presetDraft?.busy, profileCount, discardProfile, discard });
+  }, [roleId, onEditorState, outfitOrigin, dirtyProfile, dirtyModels, dirtyQuota, saveBusy, bindingBusy, bindingRevision, budgetBusy, savedProfile, bindings, budget, voiceDraft, imageDraft, worldbookDraft, presetDraft]);
   useEffect(() => () => onEditorState(roleId, null), [roleId, onEditorState]);
   const footer = document.getElementById('config-leaf-actions');
   const needsBindingRead = !bindingRevision && (bindingLoaded || !!bindingError);
@@ -651,7 +640,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       {!firstReadError && (bindingLoaded || !bindingProblem) && <><ModelRow kind="chat" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded && resourcesReady} onOpen={openChat}/>
       {bindingLoaded && resourcesReady && <div ref={setEffortHost} className="config-role-effort" />}
       <ModelRow kind="memory" bindings={bindings} resources={resources} draft={modelDraft} loaded={bindingLoaded && resourcesReady} memoryStatus={memoryProgressStatus} onOpen={(_group, anchor) => openMemory(anchor)}/></>}
-      <ModelSheetHost suggestedChat={suggestedChat} roleId={roleId} active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
+      <ModelSheetHost suggestedChat={suggestedChat} roleId={roleId} active={active && section === 'models'} draft={modelDraft} setDraft={setModelDraft} resources={resources} bindings={bindings} loaded={bindingLoaded} error={bindingError} chatProbe={chatProbe} memoryProbe={memoryProbe} chatKey={chatKey} memoryKey={memoryKey} onOpenSettings={onOpenSettings} pause={activity?.state !== "stopped"} canEnableAfterSave={activity?.state === 'stopped' && !savedChat} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings}/>
       {active && section === 'models' && draft && !draft.isBuiltin && <SceneAssistantSettings key={roleId}
         roleId={roleId} resources={resourcesReady ? resources : undefined}
         onManage={() => onOpenSettings('model', { modelKind: 'model', newModel: true })} />}
@@ -666,12 +655,12 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       <DialoguePresetPanel key={roleId} modelHost={active && section === 'models' ? effortHost : null}
         model={effortModel} onOpenModel={() => onChangeSection('models')} openDetails={openPresetDetails} roleId={roleId} roleName={draft?.name} active={active && section === 'presets'} guardWrite={async action => action()} onDraftChange={setPresetDraft}/>
     </div>
-    <div hidden={!active || section !== 'ext'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>工具与技能</h2></header>
-      {bindingAlert}
-      {!firstReadError && (['mcp','skill'] as const).map(kind => <ExtensionRow key={kind} kind={kind} resources={resources.filter(item => item.kind === kind)} draft={extensionDraft} bindings={bindings} loaded={bindingLoaded} busy={bindingBusy || !bindingRevision || !!resourceError} onOpen={trigger => openExtension(kind, trigger)}/>)}
-      {bindingNotice && <p role="status">{bindingNotice}</p>}
-      <ExtSheetHosts roleId={roleId} roleName={roleNames.get(roleId)} activityState={activity?.state} active={active && section === 'ext'} resources={resources} draft={extensionDraft} setDraft={setExtensionDraft} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} pause={activity?.state !== "stopped"} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings} onManage={onOpenSettings}/>
-    </div>
+    {active && (section === 'role-mcp' || section === 'role-skill') && <RoleResources key={section}
+      kind={section === 'role-mcp' ? 'mcp' : 'skill'} roleId={roleId} roleName={roleNames.get(roleId)} activityState={activity?.state}
+      resources={resources} bindings={bindings} loaded={bindingLoaded && resourcesReady} busy={bindingBusy}
+      alert={bindingAlert} error={resourceError || bindingError} onClearError={() => setBindingError('')}
+      onReload={resourceError ? onRefresh : needsBindingRead ? reloadBindings : undefined}
+      onSave={extensions => saveBindings('ext', { extensions })} onManage={onOpenSettings}/>}
     <div hidden={!active || section !== 'quota'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>自主额度</h2></header>
       {budget ? <QuotaEditor active={active && section === 'quota'} footer={footer} budget={budget} draft={budgetDraft} setDraft={next => { setBudgetDraft(next); setBudgetError(''); }} error={budgetError} busy={budgetBusy} onSave={saveBudget}/> : <MediaStateRow label="自主额度" loading={!budgetError} error={budgetError} onRetry={() => setBudgetRead(previous => previous + 1)}/>}
     </div>
@@ -712,82 +701,6 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       </Button>
     </div>
   </>, footer)}</>;
-}
-
-/** 仅单列提醒已停用但仍绑定的服务。 */
-function ExtensionRow({ kind, resources, draft, bindings, loaded, busy, onOpen }: { kind: 'mcp' | 'skill'; resources: Resource[]; draft: Record<string, boolean>; bindings: Binding[]; loaded: boolean; busy: boolean; onOpen: (trigger: HTMLElement) => void }) {
-  const label = kind === 'mcp' ? '工具（MCP）' : '技能（Skill）';
-  if (!loaded) return <MediaStateRow label={label} loading error="" onRetry={() => {}}/>;
-  const selected = (id: string) => bindings.some(item => item.capability === kind && item.resourceId === id && item.enabled);
-  const on = resources.filter(item => selected(item.resourceId) && item.enabled);
-  const off = resources.filter(item => selected(item.resourceId) && !item.enabled);
-  const dirty = resources.some(item => !!draft[item.resourceId] !== selected(item.resourceId));
-  const available = resources.filter(item => item.enabled).length;
-  const value = resources.length === 0 ? '尚未添加' : available === 0 ? '全部已停用' : `${available} 个可用，${on.length ? '已启用 ' + on.length + ' 个' : '尚未启用'}`;
-  const status = !loaded ? 'none' : dirty ? 'dirty' : resources.length === 0 ? 'none' : off.length > 0 ? 'off' : on.length > 0 ? 'ok' : 'off';
-  const stateText = !loaded ? '同步中' : dirty ? '有改动未保存' : resources.length === 0 ? '无可选项' : off.length > 0 ? '有服务已停用' : on.length > 0 ? '生效中' : '全部关闭';
-  return <div className="config-sum" data-edit={`ext:${kind}`} onClick={event => { if (!busy) onOpen(event.currentTarget.querySelector<HTMLElement>('.config-sum-edit') ?? event.currentTarget); }}>
-    <span className="config-sum-name"><strong>{label}</strong></span>
-    <span className="config-sum-val"><b>{value}</b>{off.length > 0 && <span className="config-sum-keys"><span>已全局停用：{off.map(item => item.name).join('、')}</span></span>}</span>
-    <span className="config-sum-end"><StatusDot status={status} label={stateText} bare={!dirty} faint={!dirty}/><span className="config-sum-slot"><Button variant="ghost" size="sm" icon="edit" className="config-sum-edit" disabled={busy} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget); }} aria-label={`编辑${label}`}>编辑</Button><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="edit" size={13}/>编辑</span></span></span>
-  </div>;
-}
-
-/** 扩展纸笺：一行一个开关；全局停用的项禁用并说明原因（T33）。 */
-function ExtSheetHosts({ roleId, roleName, activityState, active, resources, draft, setDraft, bindings, loaded, notice, error, pause, busy, onReload, onSave, onManage }: {
-  activityState?: Activity['state']; roleId: string; roleName?: string; active: boolean; resources: Resource[]; draft: Record<string, boolean>; setDraft: (next: Record<string, boolean>) => void;
-  bindings: Binding[]; loaded: boolean; notice: string; error: string; pause: boolean; busy: boolean;
-  onReload?: () => Promise<void>; onSave: (scope: 'models' | 'ext') => Promise<void>; onManage: (kind: 'mcp' | 'skill') => void;
-}) {
-  const { sheet, requestClose, setDirty, setBusy, discardToken, closedId } = useSheet();
-  const kind = active && sheet?.id.startsWith('ext:') ? sheet.id.slice(4) as 'mcp' | 'skill' : null;
-  const list = kind ? resources.filter(item => item.kind === kind) : [];
-  const hasCommandMcp = list.some(item => item.kind === 'mcp' && isCommandMcp(item.config));
-  const sharedRiskId = kind ? `extension-command-risk-${kind}` : '';
-  const count = list.filter(item => !!draft[item.resourceId] !== !!bindings.find(binding => binding.capability === kind && binding.resourceId === item.resourceId)?.enabled).length;
-  useEffect(() => { if (kind) { setDirty(count > 0, count); setBusy(busy); } }, [kind, count, busy, setDirty, setBusy]);
-  const savedBindings = useRef(bindings);
-  savedBindings.current = bindings;
-  useEffect(() => {
-    if (!active || !discardToken || !closedId?.startsWith('ext:')) return;
-    const targetKind = closedId.slice(4);
-    const next = { ...draft };
-    resources.filter(item => item.kind === targetKind).forEach(item => { next[item.resourceId] = false; });
-    savedBindings.current.filter(item => item.capability === targetKind).forEach(item => { next[item.resourceId] = item.enabled; });
-    setDraft(next);
-  }, [discardToken]);
-  return <Sheet idPrefix="ext:" enabled={active} footer={<RoleSaveActions count={count} pause={pause} busy={busy} invalid={!loaded || !!onReload} error={error} onSave={() => void onSave('ext')}/>}>
-    {kind && <div className="config-sheet-groups">
-      <div className="config-grp" data-sheet-group>
-        <div className="config-grp-label"><b>{kind === 'mcp' ? 'MCP' : 'Skill'}</b></div>
-        <div>
-          {list.length === 0 ? <p className="config-sheet-note">{T36.settingsKind(kind === 'mcp' ? 'MCP' : 'Skill')}</p> : <>
-            <div className="config-toggle-list">
-              {list.map(item => { const commandRisk = item.kind === 'mcp' && isCommandMcp(item.config); return <div className="config-toggle-row" data-unavailable={!item.enabled || undefined} key={item.resourceId}
-                data-located={sheet?.resourceId === item.resourceId || undefined}
-                data-sheet-focus={sheet?.resourceId === item.resourceId || undefined}
-                tabIndex={sheet?.resourceId === item.resourceId ? 0 : undefined}
-                onFocus={event => { if (sheet?.resourceId === item.resourceId) event.currentTarget.scrollIntoView({ block: 'nearest' }); }}>
-                <span><strong>{item.name}</strong>{typeof item.config.description === 'string' && item.config.description && <small>{item.config.description}</small>}{commandRisk && <small>本地命令</small>}{!item.enabled && <small id={`extension-disabled-${item.resourceId}`}>{T33.switchNote}</small>}</span>
-                <Switch checked={!!draft[item.resourceId]} disabled={!item.enabled || !loaded} aria-describedby={[commandRisk && sharedRiskId, !item.enabled && `extension-disabled-${item.resourceId}`].filter(Boolean).join(' ') || undefined} label={`为角色开启${item.name}`} onCheckedChange={checked => setDraft({ ...draft, [item.resourceId]: checked })}/>
-                {item.kind === 'mcp' && item.config.command === 'nowadays-browser' && item.enabled && draft[item.resourceId] && (
-                  loaded && bindings.some(binding => binding.capability === 'mcp' && binding.resourceId === item.resourceId && binding.enabled)
-                    ? activityState === 'active'
-                      ? <RoleBrowser key={roleId} roleId={roleId} roleName={roleName} resource={item} disabled={busy || !!onReload}/>
-                      : <small className="config-sheet-note config-role-browser">{activityState ? '角色已暂停或正在停止。请先恢复活动，再打开专用浏览器。' : '正在确认角色活动状态…'}</small>
-                    : <small className="config-sheet-note config-role-browser">保存后可打开此角色的浏览器。查看公开网页通常无需登录。</small>
-                )}
-              </div>; })}
-            </div>
-            {hasCommandMcp && <p className="config-sheet-note" id={sharedRiskId}>{COMMAND_MCP_RISK}</p>}
-          </>}
-          {onReload && <Button size="sm" disabled={busy} onClick={() => void onReload()}>重试读取绑定</Button>}
-          <p className="config-sheet-note"><ControlButton className="config-sheet-link" onClick={() => requestClose(() => onManage(kind))}>{list.length ? T25.manage : T25.add}</ControlButton></p>
-          {notice && <p className="config-sheet-note" role="status">{notice}</p>}
-        </div>
-      </div>
-    </div>}
-  </Sheet>;
 }
 
 function quotaChanges(draft: { dailyLimit: number; unlimited: boolean }, saved: typeof draft) {
@@ -908,7 +821,7 @@ function ModelRow({ kind, resources, draft, loaded, memoryStatus, onOpen }: { ki
  * 对话 / 记忆纸笺（规范 §二.2／§二.4）：对话分「服务」「连接测试」两组，
  * 值或协议打开紧凑「服务」，编辑打开完整；记忆整行打开紧凑整份。
  */
-function ModelSheetHost({ suggestedChat, roleId, active, draft, setDraft, resources, bindings, loaded, notice, error, chatProbe, memoryProbe, chatKey, memoryKey, onOpenSettings, pause, canEnableAfterSave = false, busy, onReload, onSave }: {
+function ModelSheetHost({ suggestedChat, roleId, active, draft, setDraft, resources, bindings, loaded, error, chatProbe, memoryProbe, chatKey, memoryKey, onOpenSettings, pause, canEnableAfterSave = false, busy, onReload, onSave }: {
   suggestedChat: boolean;
   roleId: string;
   active: boolean;
@@ -917,7 +830,6 @@ function ModelSheetHost({ suggestedChat, roleId, active, draft, setDraft, resour
   resources: Resource[];
   bindings: Binding[];
   loaded: boolean;
-  notice: string;
   error: string;
   chatProbe: ModelProbeState;
   memoryProbe: ModelProbeState;
@@ -929,7 +841,7 @@ function ModelSheetHost({ suggestedChat, roleId, active, draft, setDraft, resour
   canEnableAfterSave?: boolean;
   busy: boolean;
   onReload?: () => Promise<void>;
-  onSave: (scope: 'models' | 'ext', options?: { enableAfterSave?: boolean }) => Promise<void>;
+  onSave: (scope: 'models', options?: { enableAfterSave?: boolean }) => Promise<void>;
 }) {
   const { sheet, suspend, open, setDirty, setBusy, discardToken, closedId } = useSheet();
   const kind = active && sheet !== null && sheet.id.startsWith('model:') ? (sheet.id.startsWith('model:chat') ? 'chat' : 'memory') : null;
@@ -1040,7 +952,6 @@ function ModelSheetHost({ suggestedChat, roleId, active, draft, setDraft, resour
         </div>
       </div>}
       {onReload && <Button size="sm" disabled={busy} onClick={() => void onReload()}>重试读取绑定</Button>}
-      {notice && <p className="config-sheet-note" role="status">{notice}</p>}
     </div>}
   </Sheet>;
 }

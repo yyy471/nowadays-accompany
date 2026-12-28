@@ -34,7 +34,7 @@ const resources = [{ resourceId: 'm1', kind: 'model', name: '测试模型', enab
 const roleStates = { a: 'active', b: 'active', c: 'active' };
 const definitions = {};
 resources.push({ resourceId:'x90', kind:'mcp', name:'角色独立浏览器', enabled:true, config:{ command:'nowadays-browser', args:[], env:{} } });
-const bindings = { a: [], b: [{ capability: 'mcp', resourceId: 'x1', enabled: true, modelName: null }] };
+const bindings = { a: [], b: [{ capability: 'mcp', resourceId: 'x1', enabled: true, modelName: null }, { capability: 'mcp', resourceId: 'x90', enabled: false, modelName: null }] };
 const revisions = { a: 1, b: 1 };
 const budgets = { a: { localDate: '2026-11-11', usedPoints: 7, dailyLimit: 200, unlimited: false }, b: { localDate: '2026-11-11', usedPoints: 7, dailyLimit: 200, unlimited: false } };
 const wardrobes = Object.fromEntries(['a','b','c'].map(id => [id, [
@@ -740,18 +740,23 @@ async function run() {
   await save();
   await until(() => bindings.b.some(item => item.capability === 'chat_model' && item.modelName === 'local-model'));
   await closed();
-  await tab('工具与技能');
-  await openRoleRow('ext:mcp');
-  await click(field('[role=switch][aria-label="为角色开启文件工具"]'));
-  await click(field('[role=switch][aria-label="为角色开启角色独立浏览器"]'));
-  assert.equal(await ev("!!document.querySelector('.config-role-browser button')"), false, '草稿未保存不能打开浏览器');
-  await save();
-  await until(() => bindings.b.some(item => item.capability === 'mcp' && !item.enabled));
-  assert.ok(bindings.b.some(item => item.capability === 'chat_model'));
-  await closed();
-  await openRoleRow('ext:mcp');
-  await until(() => ev("document.querySelector('.config-role-browser')?.textContent.includes('恢复活动')"), '停机角色不允许打开专用窗口');
+  await tab('MCP');
+  const addResource = () => click(element('.config-role-resources header button'));
+  const removeResource = name => click(element('.config-role-resource button[aria-label="移除' + name + '"]'));
+  const applyResources = async () => { await click(field('.config-save-btn')); await closed(); };
+  await removeResource('文件工具');
   await close();
+  assert.ok(bindings.b.some(item => item.resourceId === 'x1' && item.enabled));
+  await removeResource('文件工具');
+  await applyResources();
+  assert.ok(!bindings.b.some(item => item.resourceId === 'x1'));
+  await addResource();
+  await click(field('input[aria-label="角色独立浏览器"]'));
+  assert.equal(await ev("!!document.querySelector('.config-role-browser button')"), false, '草稿未保存不能打开浏览器');
+  await applyResources();
+  assert.deepEqual(bindings.b.filter(item => item.resourceId === 'x90').map(item => item.enabled), [true]);
+  assert.ok(bindings.b.some(item => item.capability === 'chat_model'));
+  await until(() => ev("document.querySelector('.config-role-browser')?.textContent.includes('恢复活动')"), '停机角色不允许打开专用窗口');
   const changeBrowserRoleState = async state => {
     await click(element('.ui-page-dock .ui-menu-trigger'));
     await click(button('设置', '.ui-menu-panel:not([inert])'));
@@ -769,14 +774,14 @@ async function run() {
     await click(button(label, '.config-find-list'));
   };
   await findBrowserFor('乙角色');
-  const loginButton = field('.config-role-browser button');
-  await until(() => ev(`${loginButton}?.innerText.includes('打开乙角色的浏览器')`), '登录跟随编辑中的角色');
+  const loginButton = element('.config-role-browser button');
+  await until(() => ev(`${loginButton}?.innerText.includes('网站登录与验证') && !${loginButton}.disabled`), '登录跟随编辑中的角色');
+  await shot('role-mcp.png');
   await click(loginButton);
   await click(button('打开专用窗口', '[role=alertdialog]'));
   await until(() => ev(`${loginButton}.disabled && ${loginButton}.textContent.includes('专用窗口已打开')`));
   browserStatus.roles[0].login = 'closed';
   await until(() => ev(`!${loginButton}.disabled`));
-  await close();
   await changeBrowserRoleState('stopped');
   await returnRole();
   await tab('额度');
@@ -871,15 +876,19 @@ async function run() {
   // MCP/Skill 创建、编辑、引用守卫、全局停用与删除，关联模型应保留。
   const secondRoleBinding = { capability: 'mcp', resourceId: 'x1', enabled: true, modelName: null };
   bindings.a.push(secondRoleBinding);
-  bindings.b.find(item => item.capability === 'mcp').enabled = true;
+  bindings.b.push({ ...secondRoleBinding });
   await tab('MCP');
   await select('x1');
   await heading('文件工具');
   await until(() => ev(`${button('删除 MCP…')}?.disabled`));
   assert.equal(await ev(`!!document.querySelector('.config-extension-target')`), false, 'MCP 详情不再平铺角色跳转区');
   await expandDisclosure('使用情况', body);
-  await until(() => ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"] button')].filter(b => b.textContent === '关闭该角色绑定').length === 2"));
-  assert.ok(await ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"]')].some(el => el.innerText.includes('关闭全部启用绑定'))"), '多角色占用保留批量解绑');
+  await until(() => ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"] button')].filter(b => b.textContent === '从该角色移除').length === 2"));
+  assert.ok(await ev("[...document.querySelectorAll('.ui-disclosure[data-open=\"true\"]')].some(el => el.innerText.includes('从所有角色移除'))"), '多角色占用保留批量解绑');
+  await click(button('从所有角色移除', '.ui-disclosure[data-open="true"]'));
+  await until(() => ev(`${element('.ui-modal-panel')}?.innerText.includes('2 位角色')`));
+  await click(button('取消', '.ui-modal-panel'));
+  await until(() => ev(`!${element('.ui-modal-panel')}`));
   await edit();
   await value('input', '有引用时不可写入');
   await sheetText('请先解除正在使用的绑定或任务。');
@@ -889,7 +898,7 @@ async function run() {
   await discard();
   await closed();
   bindings.a = bindings.a.filter(item => item !== secondRoleBinding);
-  bindings.b.find(item => item.capability === 'mcp').enabled = false;
+  bindings.b = bindings.b.filter(item => item.resourceId !== 'x1');
   await tab('模型服务');
   await tab('MCP');
   const group = (label, selector) => `[...document.querySelectorAll('${sheet} .config-grp')].find(group=>group.querySelector('.config-grp-label b')?.textContent===${JSON.stringify(label)})?.querySelector(${JSON.stringify(selector)})`;
@@ -967,7 +976,7 @@ async function run() {
   const pathEdit = element(`${browserGroup} [aria-label="编辑浏览器路径"]`);
   await until(() => ev(`!!${pathEdit}`));
   const sharedBrowser = await ev(`document.querySelector('${browserGroup}').innerText`);
-  assert.match(sharedBrowser, /角色配置 → 工具与技能 → MCP/);
+  assert.match(sharedBrowser, /角色配置 → MCP/);
   assert.doesNotMatch(sharedBrowser, /打开.+的浏览器|打开专用窗口/);
   for (const preset of ['nightwave','daylight']) {
     await click(element(themeControl(preset)));
@@ -1129,10 +1138,29 @@ async function run() {
   assert.doesNotMatch(await ev(`${element(body)}?.innerText`), /角色会在任务需要时查阅已开启的技能/, '移除空洞废话');
   await returnRole();
   await pickRole('b');
-  await tab('工具与技能');
-  await openRoleRow('ext:skill');
-  await until(() => ev(`[...document.querySelectorAll('.config-toggle-row')].some(row => row.innerText.includes('摘录方法'))`));
-  assert.equal(await ev(`[...document.querySelectorAll('.config-toggle-row')].find(row => row.innerText.includes('摘录方法'))?.querySelector('[role=switch]')?.getAttribute('aria-checked')`), 'false');
+  await tab('Skill');
+  await addResource();
+  assert.equal(await ev("document.querySelectorAll('.config-resource-choice input').length"), 2);
+  for (const name of ['摘录方法', '临时方法']) await click(field('input[aria-label="' + name + '"]'));
+  await until(() => ev("document.querySelector('.config-sheet .config-save-btn')?.innerText.includes('添加 2 项')"));
+  assert.ok(await ev(`(() => {
+    const link = document.querySelector('.config-sheet .config-resource-manage');
+    const last = [...document.querySelectorAll('.config-resource-choice')].at(-1);
+    return getComputedStyle(link).borderTopWidth === '0px' && link.getBoundingClientRect().top > last.getBoundingClientRect().bottom;
+  })()`), '目录管理链接与候选项分开');
+  await shot('role-skill-picker.png');
+  await applyResources();
+  assert.equal(bindings.b.filter(item => item.capability === 'skill' && item.enabled).length, 2);
+  assert.match(await ev("document.querySelector('.config-role-resources').innerText"), /已全部添加/);
+  await shot('role-skill.png');
+  assert.equal(await ev("!!document.querySelector('.config-role-resources [role=switch]')"), false);
+  await removeResource('临时方法');
+  await applyResources();
+  assert.ok(!bindings.b.some(item => item.resourceId === 'x3'));
+  assert.ok(bindings.b.some(item => item.resourceId === 'x4' && item.enabled));
+  assert.ok(bindings.b.some(item => item.resourceId === 'x90' && item.enabled));
+  await addResource();
+  assert.equal(await ev("document.querySelectorAll('.config-resource-choice input').length"), 1);
   await click(sheetButton('在设置中管理 →'));
   await until(() => ev("document.querySelector('.studio-shell').dataset.page==='settings'"));
 
@@ -1476,8 +1504,7 @@ async function run() {
   await sheetText('sample.wav');
   await close();
 
-  // 角色配置「工具与技能」不再重复展示工作区笔记（关系页已有日记展示）。
-  await tab('工具与技能');
+  await tab('MCP');
   assert.equal(await ev(`[...document.querySelectorAll(${JSON.stringify(`${editor} .ui-disclosure-trigger`)})].some(trigger=>trigger.getClientRects().length && trigger.textContent.includes('角色笔记'))`), false, '工具与技能不再重复挂载角色笔记');
 
   await pickRole('__new');
@@ -1494,7 +1521,6 @@ async function run() {
   await findBrowserFor('乙角色 · #b');
   await isPicked('乙角色 · #b');
   await until(() => ev("document.querySelector('.config-role-browser')?.textContent.includes('恢复活动')"));
-  await close();
   await tab('设定');
   await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');

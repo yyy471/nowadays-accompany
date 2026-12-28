@@ -125,9 +125,9 @@ async function run() {
       { cause: error });
   });
   assert.equal(initialFailure.retry, true, '首次读取失败必须有恢复入口');
-  await tab('工具与技能');
+  await tab('MCP');
   assert.equal(await ev(`!!${initialRetry}`), true, '扩展分区也应能恢复绑定');
-  assert.equal(await ev(`!!${element(visible + ' [data-edit="ext:mcp"] .config-sum-edit:not(:disabled)')}`), false, '读取前不能修改未知的扩展绑定');
+  assert.equal(await ev(`!!${element(visible + ' .config-role-resources header button:not(:disabled)')}`), false, '读取前不能修改未知的扩展绑定');
   await tab('模型');
 
   // 第二次读取仍失败；第三次读取到真实版本后才能继续编辑。

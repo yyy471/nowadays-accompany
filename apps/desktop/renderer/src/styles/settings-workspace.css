@@ -365,14 +365,11 @@
 
 /* 摘要行的「编辑」槽（v6 §6.3）：悬停／聚焦行时淡入；空位由隐形副本撑开保证状态点同列。 */
 .config-sum[disabled]{cursor:default;opacity:.6}
-/* 扩展纸笺：一行一个开关。 */
-.config-toggle-list{display:flex;flex-direction:column}
+/* 预设规则和世界书条目的开关行。 */
 .config-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid color-mix(in srgb,var(--cfg-ink) 8%,transparent)}
 .config-toggle-row:first-child{border-top:0;padding-top:2px}
 .config-toggle-row strong{display:block;font-size:13.5px;font-weight:600}
 .config-toggle-row small{color:var(--cfg-muted);font-size:var(--nd-semantic-type-caption-size)}
-.config-toggle-row[data-located]{background:var(--nd-semantic-color-selection);outline:1px solid var(--nd-semantic-color-focus);outline-offset:-1px}
-.config-toggle-row[data-unavailable] strong{color:var(--nd-semantic-color-disabled-text)}
 .config-skill-check-row{display:flex;align-items:flex-start;gap:var(--nd-semantic-space-icon-label);padding:11px 0;border-top:1px solid color-mix(in srgb,var(--cfg-ink) 8%,transparent);cursor:pointer}
 .config-skill-check-row:first-child{border-top:0;padding-top:2px}
 .config-skill-check-row input[type="checkbox"]{flex:none;margin-top:2px}
@@ -535,9 +532,6 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-preset-editor-bar{margin-bottom:var(--nd-semantic-space-label-field)}
 .config-preset-pacing-row{margin-top:var(--nd-semantic-space-label-field)}
 .config-preset-sync-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);margin-top:var(--nd-semantic-space-field-hint);padding:var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-warning-surface);color:var(--nd-semantic-color-warning);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line)}
-.config-workspace button.config-preset-row-trigger{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:4px 6px;margin:-4px -6px;border:0;border-radius:var(--nd-semantic-radius-action);background:transparent;text-align:left;cursor:pointer;transition:background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out)}
-.config-workspace button.config-preset-row-trigger:hover{background:color-mix(in srgb,var(--cfg-ink) 5%,transparent)}
-.config-workspace button.config-preset-row-trigger small{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .config-preset-items-editor{display:flex;flex-direction:column;gap:var(--nd-semantic-space-field-group)}
 .config-preset-item-fieldset{margin:0;padding:var(--nd-semantic-space-field-group);border:1px solid var(--nd-semantic-color-line-decorative);border-radius:var(--nd-semantic-radius-field);background:var(--nd-semantic-color-canvas);display:flex;flex-direction:column;gap:var(--nd-semantic-space-label-field)}
 .config-preset-item-fieldset legend{padding:0 6px;font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line);color:var(--cfg-muted);font-weight:var(--nd-semantic-type-emphasis)}
@@ -588,13 +582,29 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-leaf-foot>.config-role-save-actions{margin:0}
 .config-material-list{margin:0;padding:0;list-style:none;border-top:1px solid var(--cfg-line)}
 .config-material-list>li{border-bottom:1px solid var(--cfg-line)}
+/* 选中标记、指针悬停和键盘焦点彼此独立，不给整行铺选中色。 */
 .config-workspace button.config-material-row-trigger{
-  display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);
-  width:100%;min-width:0;min-height:var(--nd-semantic-size-compact);padding:var(--nd-primitive-space-2);
+  position:relative;display:flex;align-items:center;justify-content:space-between;gap:var(--nd-semantic-space-icon-label);
+  width:100%;min-width:0;min-height:var(--nd-semantic-size-compact);padding:var(--nd-primitive-space-2) var(--nd-primitive-space-3);
   margin:0;border:0;border-radius:var(--nd-semantic-radius-action);background:transparent;text-align:left;overflow-wrap:anywhere;
 }
-.config-workspace button.config-material-row-trigger:hover:not(:disabled){background:var(--nd-semantic-color-canvas)}
-.config-workspace button.config-material-row-trigger[aria-current="true"]{background:var(--cfg-selection)}
+.config-preset-row-trigger{flex:1 1 auto}
+.config-material-row-trigger>strong{flex:1;min-width:0;font-weight:500}
+.config-material-row-trigger>small{flex:none;color:var(--cfg-muted);font-size:var(--nd-semantic-type-caption-size)}
+.config-material-row-trigger[aria-current="true"]::before{
+  content:"";position:absolute;inset-inline-start:var(--nd-primitive-space-1);inset-block:26%;width:3px;
+  border-radius:var(--nd-semantic-radius-round);background:var(--cfg-accent);
+}
+.config-material-row-trigger[aria-current="true"]>strong{font-weight:700}
+.config-material-row-trigger[aria-current="true"]>small{color:var(--cfg-accent)}
+@media(hover:hover){
+  .config-workspace button.config-material-row-trigger:hover:not(:disabled,[aria-disabled="true"],[aria-busy="true"]){
+    background-color:var(--nd-semantic-color-row-hover);
+  }
+}
+.config-workspace button.config-material-row-trigger:focus-visible{
+  outline:var(--nd-component-focus-width) solid var(--nd-component-focus-color);outline-offset:-2px;
+}
 .config-material-row-trigger>svg{flex:none;color:var(--cfg-muted)}
 .config-material-header{align-items:center;gap:var(--nd-semantic-space-icon-label)}
 .config-material-header h3{flex:1;min-width:0;margin:0;font-size:var(--nd-semantic-type-subtitle-size);line-height:var(--nd-semantic-type-subtitle-line);overflow-wrap:anywhere}

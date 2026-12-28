@@ -561,10 +561,10 @@ async function run() {
   assert.equal(await ev("document.querySelector('.config-catalog-page')?.innerText.includes('内置 Pi 工程助手')"), false);
   await addService('添加 MCP');
   await returnRole(true);
-  await tab('工具与技能');
-  await openRoleRow('ext:mcp');
+  await tab('MCP');
+  await clickWhen(element('.config-role-resources header button'));
   assert.equal(await ev("document.querySelector('.config-sheet')?.innerText.includes('内置 Pi 工程助手')"), false);
-  assert.equal(await ev(`${field('[role=switch][aria-label="为角色开启角色独立浏览器"]')}.getAttribute('aria-checked')`), 'false');
+  assert.equal(await ev(`${field('input[aria-label="角色独立浏览器"]')}.checked`), false);
   await clickWhen(sheetButton('在设置中管理 →'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
   assert.equal(await ev("!!document.querySelector('.config-sheet')"), false, '进入扩展管理不得滞留未关闭的添加表单');
@@ -681,7 +681,7 @@ async function run() {
   await resumePaused();
   await until(async () => (await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state === 'active', 'resume-a-from-model-detail');
 
-  // === 链路 4：MCP 创建、角色开启绑定、占用检查、关闭绑定、停用删除 ===
+  // === 链路 4：MCP 创建、角色添加、占用检查、移除绑定、停用删除 ===
   await tab('MCP');
   await addService('添加 MCP');
   await setInput(field('textarea[aria-label="粘贴 MCP 配置"]'), JSON.stringify({ mcpServers: { 文件工具: { command: 'node' } } }));
@@ -692,12 +692,10 @@ async function run() {
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='role-config'"), 'return to role-config for ext binding');
   await pickRole(roleA.roleId);
   await until(() => ev("document.querySelector('.config-role-switch')?.value===" + JSON.stringify(roleA.roleId)), 'pick roleA');
-  await tab('工具与技能');
-  await openRoleRow('ext:mcp');
-  await until(() => ev(`[...document.querySelectorAll('.config-toggle-row')].some(row => row.innerText.includes('文件工具'))`), '文件工具行可见');
-  assert.equal(await ev(`${field('[role=switch][aria-label="为角色开启文件工具"]')}.getAttribute('aria-checked')`), 'false');
-  await clickWhen(field('[role=switch][aria-label="为角色开启文件工具"]'));
-  await clickWhen(saveButton(true), 'pause for extension binding');
+  await tab('MCP');
+  await clickWhen(element('.config-role-resources header button'));
+  await clickWhen(field('input[aria-label="文件工具"]'));
+  await clickWhen(sheetButton('暂停并添加 1 项'), 'pause for extension binding');
   await until(async () => (await request(`/v1/roles/${roleA.roleId}/bindings`)).items.some(item => item.resourceId === extension.resourceId && item.enabled), 'ext-saved-real');
   await resumePaused();
   await until(async () => (await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state === 'active', 'resume-a-after-ext');
@@ -710,19 +708,22 @@ async function run() {
   const hiddenPi = (await mainBindings()).items.find(item => item.resourceId === piId);
   assert.ok(hiddenPi?.enabled);
   for (const enabled of [true, false]) {
-    await openRoleRow('ext:mcp');
-    assert.equal(await ev("document.querySelector('.config-sheet').innerText.includes('内置 Pi 工程助手')"), false);
-    await clickWhen(field('[role=switch][aria-label="为角色开启文件工具"]'));
-    await clickWhen(saveButton());
-    await until(async () => (await mainBindings()).items.find(item => item.resourceId === extension.resourceId)?.enabled === enabled, '主角色普通 MCP 保存');
+    if (enabled) {
+      await clickWhen(element('.config-role-resources header button'));
+      assert.equal(await ev("document.querySelector('.config-sheet').innerText.includes('内置 Pi 工程助手')"), false);
+      await clickWhen(field('input[aria-label="文件工具"]'));
+    } else {
+      await clickWhen(element('.config-role-resource button[aria-label="移除文件工具"]'));
+    }
+    await clickWhen(field('.config-save-btn'));
+    await until(async () => (await mainBindings()).items.some(item => item.resourceId === extension.resourceId) === enabled, '主角色普通 MCP 保存');
     assert.equal((await mainBindings()).items.find(item => item.resourceId === piId)?.enabled, hiddenPi.enabled);
     await until(() => ev("!document.querySelector('.config-sheet')"), '普通 MCP 保存完成');
   }
   await pickRole('甲角色');
   await until(() => ev("document.querySelector('.config-footer-ident strong')?.textContent==='甲角色'"), '切回甲角色');
 
-  await openRoleRow('ext:mcp');
-  await clickWhen(sheetButton('在设置中管理 →'));
+  await clickWhen(element('.config-role-resources .config-resource-manage'));
   await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
   await selectService('文件工具');
   const extUsage = element('.config-prose:not([hidden]) .config-extension-usage');
@@ -731,10 +732,11 @@ async function run() {
   assert.equal(await ev(`${deleteMcp}?.disabled`), true, '被启用角色绑定的扩展禁止删除');
   await clickWhen(element('.config-prose:not([hidden]) .config-extension-usage .ui-disclosure-trigger'));
   await until(() => ev(`${extUsage}?.innerText.includes('甲角色')`), 'ext-ref-role-visible');
-  assert.equal(await ev(`${extUsage}.innerText.includes('关闭全部启用绑定')`), false, '单角色占用时只显示该角色的解绑按钮');
-  await clickWhen(button('关闭该角色绑定'));
-  await until(async () => (await request(`/v1/roles/${roleA.roleId}/bindings`)).items.some(item => item.resourceId === extension.resourceId && !item.enabled), 'ext-unbound');
-  await until(async () => (await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state === 'active', '关闭绑定后甲角色应自动恢复活动');
+  assert.equal(await ev(`${extUsage}.innerText.includes('从所有角色移除')`), false, '单角色占用时只显示该角色的解绑按钮');
+  await clickWhen(button('从该角色移除'));
+  await clickWhen(button('移除', '.ui-modal-panel'));
+  await until(async () => !(await request(`/v1/roles/${roleA.roleId}/bindings`)).items.some(item => item.resourceId === extension.resourceId), 'ext-unbound');
+  await until(async () => (await request(`/v1/roles/${roleA.roleId}/activity`)).activity.state === 'active', '移除后甲角色应自动恢复活动');
   await clickWhen(element('[role=switch][aria-label="全局启用文件工具"]'));
   await until(async () => (await request('/v1/resources')).items.some(item => item.resourceId === extension.resourceId && !item.enabled), 'ext-disabled');
   await clickWhen(deleteMcp);

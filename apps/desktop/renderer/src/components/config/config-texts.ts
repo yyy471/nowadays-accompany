@@ -167,7 +167,6 @@ export const T32 = {
 /** T33 全局停用服务相关文案。 */
 export const T33 = {
   optionSuffix: "（已全局停用，不能选用）",
-  switchNote: "已全局停用，不能开启",
   selectedNote: "所选服务已全局停用，请重新选择或去设置里启用。",
 };
 /** T34 原服务已删除。 */
@@ -181,7 +180,6 @@ export const T35_RETRY = "重试";
 /** T36 空列表。 */
 export const T36 = {
   kind: (kind: string) => `还没有${kind}。`,
-  settingsKind: (kind: string) => `设置里还没有${kind}。`,
 };
 /** T37 切换角色确认。 */
 export const T37 = {
@@ -212,7 +210,6 @@ export const ARIA = {
   refreshStatus: "刷新状态",
   switchRole: "切换角色",
   openRoleConfig: (name: string) => `${name}的角色配置`,
-  enableForRole: (name: string) => `为角色开启${name}`,
 };
 
 /** placeholder 表（规范 §4）。 */

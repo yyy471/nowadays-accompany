@@ -47,7 +47,8 @@ export const roleSections = [
   { id: 'models', title: '模型', icon: 'slots', hint: '对话、记忆、语音和生图' },
   { id: 'worldbooks', title: '世界书', icon: 'books', hint: '角色知道的背景设定' },
   { id: 'presets', title: '预设', icon: 'tune', hint: '对话方式与预设条目' },
-  { id: 'ext', title: '工具与技能', icon: 'package', hint: '为这个角色启用工具和技能' },
+  { id: 'role-mcp', title: 'MCP', icon: 'package', hint: '为这个角色添加或移除工具' },
+  { id: 'role-skill', title: 'Skill', icon: 'book', hint: '为这个角色添加或移除技能' },
   { id: 'quota', title: '额度', icon: 'clock', hint: '自主活动的每日额度' },
   { id: 'done', title: '配置检查', icon: 'check', hint: '检查设定、模型绑定和角色状态' },
 ] as const;
@@ -73,10 +74,10 @@ export const LOCAL_ANCHORS: ReadonlyArray<{ id: string; label: string; shortLabe
 ];
 export const modelBaseUrlPlaceholder = (adapter: string) => defaultModelBaseUrl(adapter) || 'https://…/v1';
 export const modelAdapterLabel = (adapter: string) => MODEL_ADAPTER_OPTIONS.find(option => option.value === adapter)?.label ?? adapter;
-export type RoleDirty = { look?: boolean; profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; ext: boolean; quota: boolean };
+export type RoleDirty = { look?: boolean; profile: boolean; models: boolean; voice: boolean; image: boolean; worldbooks: boolean; presets: boolean; quota: boolean };
 export type RoleEditorState = { dirty: RoleDirty; busy: boolean; profileCount: number; discardProfile: () => void; discard: () => void };
 export type WorkspaceRequest = { kind: 'create' } | { kind: 'section'; section: 'models' | 'presets' | 'look'; roleId: string; fromConversation?: boolean; fromExtensions?: boolean; editor?: CapabilityTarget; scene?: boolean }
-  | { kind: 'section'; section: 'ext'; roleId: string; resourceId?: string }
+  | { kind: 'section'; section: 'role-mcp'; roleId: string; resourceId?: string }
   | { kind: 'settings'; section: SettingsSection; roleId?: string; resourceId?: string; fromConversation?: boolean; fromExtensions?: boolean; fromStory?: boolean; modelKind?: 'model' | 'voice' | 'image' };
 export type ConfigNavigationGuard = (next: string, proceed: () => void) => void;
 

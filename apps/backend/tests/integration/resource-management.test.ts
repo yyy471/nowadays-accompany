@@ -390,7 +390,7 @@ test("MCP 修改与全局关闭检查角色开关和未结束任务链", { timeo
       "停用后角色绑定仍可保留",
     );
 
-    // 关闭角色侧开关后，全局关闭可以执行。
+    // 旧版停用记录不能在资源仍全局停用时重新授权。
     assert.equal((await putBindings(base, roleId, [
       chatBinding(fixture),
       { capability: "mcp", resourceId: mcpId, enabled: false },
@@ -401,7 +401,15 @@ test("MCP 修改与全局关闭检查角色开关和未结束任务链", { timeo
     assert.equal(disabled.status, 200);
     assert.equal(disabled.body.enabled, false);
 
-    // 未结束任务链仍占用时，即使没有角色开关也拒绝修改。
+    const restore = await putBindings(base, roleId, [chatBinding(fixture), { capability: "mcp", resourceId: mcpId }]);
+    assert.equal(restore.status, 409);
+    assert.equal(errorOf(restore).code, "RESOURCE_DISABLED");
+    assert.equal((await putBindings(base, roleId, [chatBinding(fixture)])).status, 200);
+    const add = await putBindings(base, roleId, [chatBinding(fixture), { capability: "mcp", resourceId: mcpId }]);
+    assert.equal(add.status, 409);
+    assert.equal(errorOf(add).code, "RESOURCE_DISABLED");
+
+    // 未结束任务链仍占用时，即使没有角色绑定也拒绝修改。
     const other = await api(base, "POST", "/v1/resources", {
       kind: "mcp",
       name: "另一工具",

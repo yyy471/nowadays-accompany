@@ -12,6 +12,7 @@ const shareFor = (feed: FeedData, roleId: string, id: string) =>
 for (const channel of ["scene", "phone"] as const) test(`动态按渠道展示主对话分享（${channel}），安排可独立读取`, { timeout: 20_000 }, async () => {
   const model = new ScriptedChatModel([
     [
+      { type: "tool_call", callId: "outfit-1", name: "state_update", arguments: { patch: { outfitDecision: "穿着测试用短外套" } } },
       { type: "tool_call", callId: "share-1", name: "autonomy_share", arguments: { content: "测试分享的真实消息。" } },
       { type: "completed", stopReason: "tool_calls" },
     ],
@@ -51,7 +52,13 @@ for (const channel of ["scene", "phone"] as const) test(`动态按渠道展示�
     assert.equal(share?.channel, channel);
     assert.equal(share?.content, channel === "phone" ? "收到新短信" : "测试分享的真实消息。");
     assert.equal(share?.windowId, fixture.windowId);
-    if (channel === "phone") assert.doesNotMatch(JSON.stringify(feed), /测试分享的真实消息/);
+    const actions = feed.activities.find(item => item.activityId === activity.activityId)?.actions;
+    if (channel === "phone") {
+      assert.deepEqual(actions, []);
+      assert.doesNotMatch(JSON.stringify(feed), /测试分享的真实消息|测试用短外套/);
+    } else {
+      assert.ok(actions?.some(item => item.outfitDescription === "穿着测试用短外套"));
+    }
     const schedule = await loadUpcoming(roles, new AbortController().signal);
     assert.ok(schedule.wakes.some(wake => wake.wakeId === activity.wakeId));
     assert.ok(feed.activities.every(item => !Object.hasOwn(item, 'summary')));
@@ -245,7 +252,8 @@ test("直接对话真实行动与非分享自主活动均可经 HTTP 接入 load
     assert.ok(nonShareAct);
     const actLabels = nonShareAct.actions?.map(item => item.label) ?? [];
     assert.ok(actLabels.includes("写了日记《独自喝茶》"));
-    assert.ok(actLabels.includes("更新了近况：「独处很放松」"));
+    assert.ok(actLabels.includes("近况 · 独处很放松"));
+    assert.equal(nonShareAct.actions?.find(item => item.kind === "state")?.dailyText, "独处很放松");
     assert.equal(feed.dialogueActions.length, 1);
     const labels = feed.dialogueActions[0]!.actions.map(item => item.label);
     assert.ok(labels.includes("写了日记《今晚微风》"));

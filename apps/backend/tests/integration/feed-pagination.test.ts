@@ -154,7 +154,8 @@ test("反思活动与直接对话行动通过 HTTP 正确投影、解析跨角�
         toolName: "state_update",
         purpose: "autonomous",
         counted: false,
-        outcome: { status: "success", statePatch: { mood: "踏实不少" }, adaptedResult: { ok: true } },
+        outcome: { status: "success", statePatch: { mood: "踏实不少", systemStatus: "normal",
+          outfitDecision: "穿着系统预置日常常服（米白橙条纹短款外套搭配深蓝百褶半裙与运动鞋）" }, adaptedResult: { ok: true } },
         now: t1,
       });
       storage.business.commitExecution({
@@ -260,7 +261,7 @@ test("反思活动与直接对话行动通过 HTTP 正确投影、解析跨角�
     const actRes = await fetch(`${base}/autonomy/activities?view=feed`);
     assert.equal(actRes.status, 200);
     const { items: feedActivities } = (await actRes.json()) as {
-      items: Array<{ wakeId: string; origin: string; actions: Array<{ label: string }> }>;
+      items: Array<{ wakeId: string; origin: string; actions: Array<{ label: string; dailyText?: string; outfitDescription?: string }> }>;
     };
     assert.equal(feedActivities.length, 1);
     assert.equal(feedActivities[0]?.wakeId, "reflection:idle:http-1");
@@ -268,8 +269,12 @@ test("反思活动与直接对话行动通过 HTTP 正确投影、解析跨角�
     assert.equal(Object.hasOwn(feedActivities[0]!, "summary"), false);
     assert.deepEqual(
       feedActivities[0]?.actions.map((a) => a.label),
-      ["写了日记《午后整理》", "更新了近况：「踏实不少」"],
+      ["写了日记《午后整理》", "记录了日常穿搭", "近况 · 踏实不少", "系统状态正常"],
     );
+    const outfit = feedActivities[0]?.actions[1];
+    assert.equal(outfit?.dailyText, "穿着米白橙条纹短款外套，搭配深蓝百褶半裙与运动鞋。");
+    assert.equal(outfit?.outfitDescription, "米白橙条纹短款外套搭配深蓝百褶半裙与运动鞋");
+    assert.doesNotMatch(JSON.stringify(feedActivities), /outfitDecision|系统预置|systemStatus|normal/);
 
     const p0 = await (await fetch(`${base}/feed/actions?limit=1&offset=0`)).json() as {
       items: Array<{ executionId: string; actions: Array<{ label: string }> }>;

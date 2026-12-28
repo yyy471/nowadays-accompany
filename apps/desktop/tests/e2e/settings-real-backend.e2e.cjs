@@ -61,7 +61,54 @@ const { click, expandDisclosure, pickRole, tab, openSheet } = configControls(ev,
 async function request(route, options = {}) { const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } }); const body = await response.json(); if (!response.ok) throw Error(`${response.status}: ${JSON.stringify(body)}`); return body; }
 const json = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-async function verifyMaterialLayout() {
+// 直接检查 Electron 最终渲染色，覆盖通用按钮样式、主题和行样式的叠加。
+async function verifyPresetRows(stage, theme, width) {
+  const selector = '.config-preset-page .config-material-row-trigger';
+  const move = (x, y) => cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, pointerType: 'mouse' });
+  const rows = () => ev(`(() => {
+    const canvas = document.createElement('canvas').getContext('2d');
+    const color = value => { canvas.fillStyle = value.trim(); return canvas.fillStyle; };
+    return Array.from(document.querySelectorAll('${selector}')).filter(el => el.getClientRects().length).map(el => {
+      const style = getComputedStyle(el);
+      const mark = getComputedStyle(el, '::before');
+      return {
+        current: el.getAttribute('aria-current') === 'true',
+        marked: mark.content !== 'none' && parseFloat(mark.width) > 0,
+        clear: style.backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(el.parentElement).backgroundColor === 'rgba(0, 0, 0, 0)',
+        hovered: el.matches(':hover') && color(style.backgroundColor) === color(style.getPropertyValue('--nd-semantic-color-row-hover')),
+        focused: el.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0
+      };
+    });
+  })()`);
+  await move(1, 1);
+  await until(async () => (await rows()).every(row => row.clear), stage + ' 静止时不铺底色');
+  const idle = await rows();
+  assert.ok(idle.length >= 2);
+  assert.equal(idle.filter(row => row.current).length, stage === 'templates' ? 1 : 0);
+  assert.ok(idle.every(row => row.current === row.marked), '仅当前使用的模板有侧边标记');
+  for (const index of [0, 1]) {
+    const point = await ev(`(() => {
+      const el = [...document.querySelectorAll('${selector}')].filter(el => el.getClientRects().length)[${index}];
+      el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const rect = el.getBoundingClientRect();
+      return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+    })()`);
+    await move(...point);
+    await until(async () => (await rows()).every((row, i) => i === index ? row.hovered : row.clear), stage + ' 只有当前悬停行使用主题浅底色');
+    if (index === 0 && width === 1280) {
+      const frame = await cmd('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(testResultsDir, 'preset-' + stage + '-' + theme + '.png'), Buffer.from(frame.data, 'base64'));
+    }
+  }
+  await move(1, 1);
+  if (stage === 'templates') {
+    await ev(`document.querySelector('${selector}').focus()`);
+    for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await until(async () => (await rows()).some(row => row.focused && row.clear), '键盘焦点可见且不铺色');
+  }
+}
+
+async function verifyMaterialLayout(presetStage) {
   for (const theme of ['nightwave', 'daylight']) {
     await click(element('.ui-theme-switcher [data-theme-choice="' + theme + '"]'));
     await until(() => ev('document.querySelector(".config-workspace")?.dataset.uiPreset===' + JSON.stringify(theme) + ' && !document.querySelector("html[data-theme-scene]")'));
@@ -79,6 +126,7 @@ async function verifyMaterialLayout() {
           });
       })()`);
       assert.equal(fits, true, `角色材料版面应完整显示：${theme} ${width}×${height}`);
+      if (presetStage && width !== 1440) await verifyPresetRows(presetStage, theme, width);
     }
   }
 }
@@ -115,7 +163,7 @@ async function verifyWorldbooks(roleId, otherRoleId) {
 
   await openBooks();
   assert.deepEqual(await ev("[...document.querySelectorAll('.config-tabs button strong')].map(node=>node.textContent)"),
-    ['设定', '外观', '模型', '世界书', '预设', '工具与技能', '额度', '配置检查']);
+    ['设定', '外观', '模型', '世界书', '预设', 'MCP', 'Skill', '额度', '配置检查']);
   await click(button('新建世界书', page));
   await fillSheet('书名', '海岸记录');
 
@@ -484,7 +532,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
   await click(preset('系统原生预设'));
   await expandRules();
   await until(() => ev("document.querySelectorAll('.config-preset-page .config-preset-row').length === 15"));
-  await verifyMaterialLayout();
+  await verifyMaterialLayout('details');
   assert.doesNotMatch(await ev(element(page) + '.innerText'), /已开启|已关闭|瞬移/);
   await click(button('管理全局模板', page));
   await until(() => exists(menuItem('复制模板')));
@@ -541,6 +589,7 @@ async function verifyDialoguePresets(roleId, otherRoleId) {
 
   await openPreset('系统原生预设');
   await enterList();
+  await verifyMaterialLayout('templates');
   assert.equal(await exists(element(footer + ' .config-save-btn')), false, '仅浏览不更改所选模板');
   await openPreset('地下城测试预设');
   await menuAction('删除模板');

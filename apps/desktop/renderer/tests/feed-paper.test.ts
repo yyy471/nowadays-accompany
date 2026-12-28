@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { dailyEvents, publicOutcome, isRoutine } from '../src/feed/reading';
+import { dailyEvents, publicOutcome, recordActionLabel, dailyWake } from '../src/feed/reading';
 import assert from 'node:assert/strict';
 import { orderedExchangeTurns, upcomingForRole, awaitingReplyFor, awaitingReplyOf } from '../src/feed/data';
 import { displayOutfit, roleFaceImage } from '../src/components/role-face-image';
@@ -103,16 +103,39 @@ test('loadFeed 会拉取对话行动并保留活动结构化来源与动作清�
 });
 
 test('日常仅合并同角色同安排的结果，不折叠失败或隐藏其他角色的同号事件', () => {
-  const a = { roleId: 'a', wakeId: 'w', status: 'completed', hasError: false };
+  const a = { roleId: 'a', wakeId: 'w', kind: 'scheduled', status: 'completed', hasError: false, displayIntent: '整理笔记' };
   const pending = { ...a, wakeId: 'p', status: 'pending' };
-  const result = { activity: { ...a } };
+  const result = { activity: { ...a, actions: [{ kind: 'diary', label: '写了日记', status: 'completed' }] } };
   const failed = { type: 'system', wake: { ...a, hasError: true } };
   const other = { wake: { ...a, roleId: 'b' } };
   const list = [result, { wake: a }, failed, other, { wake: pending }];
   assert.deepEqual(dailyEvents(list as never, [pending] as never), [result, failed, other]);
-  assert.equal(isRoutine(failed as never), false);
+  assert.equal(dailyWake(failed.wake as never), true);
   assert.deepEqual(dailyEvents([{ wake: a }] as never, []), [{ wake: a }]);
   assert.equal(publicOutcome([{ kind: 'diary', status: 'unknown', label: '未确认' }] as never), null);
   assert.equal(publicOutcome([{ kind: 'web', status: 'completed', label: '阅读网页' },
     { kind: 'diary', status: 'completed', label: '写了一篇日记' }] as never), '写了一篇日记');
+});
+
+test('日常保留可读结果、分享与异常，系统维护和旧字段只留在全部记录', () => {
+  const state = { kind: 'state', label: '更新了systemStatus：「normal」', status: 'completed' };
+  const outfit = { kind: 'outfit', label: '记录了日常穿搭', status: 'completed', dailyText: '穿着短外套，搭配运动鞋。' };
+  const routine = { type: 'activity', activity: { status: 'completed', actions: [state] } };
+  const content = { type: 'activity', activity: { status: 'completed', actions: [state, outfit] } };
+  const first = { roleId: 'a', wakeId: 'first-activation:a', kind: 'scheduled', status: 'claimed' };
+  const paused = { type: 'activity', activity: { status: 'paused', actions: [] } };
+  const share = { ...routine, type: 'share' };
+  const error = { wake: { ...first, hasError: true } };
+  const partial = { activity: { status: 'completed', actions: [{ kind: 'tool', status: 'failed' }] } };
+  const list = [routine, content, { wake: first }, { type: 'system' }, { wake: { ...first, wakeId: 'b', kind: 'budget_resume' } },
+    { activity: { status: 'completed', actions: [{ kind: 'memory', status: 'completed' }] } }, paused, share, error, partial];
+  assert.deepEqual(dailyEvents(list as never, []), [content, paused, share, error, partial]);
+  assert.equal(publicOutcome([state] as never), null);
+  assert.equal(recordActionLabel(state as never), '更新了内部状态');
+  assert.equal(recordActionLabel({ ...state, label: '系统状态正常' } as never), '系统状态正常');
+  assert.equal(publicOutcome([outfit, { ...outfit, dailyText: '换上了毛衣。' }] as never), '换上了毛衣。');
+  assert.equal(publicOutcome([{ ...state, dailyText: '出门散步' }, { ...state, dailyText: '回到家了' }, state] as never), '回到家了');
+  assert.equal(publicOutcome([state, outfit] as never), outfit.dailyText);
+  assert.equal(publicOutcome([state, { ...state, dailyText: '期待周末' }] as never), '期待周末');
+  assert.equal(dailyWake(first as never), false);
 });

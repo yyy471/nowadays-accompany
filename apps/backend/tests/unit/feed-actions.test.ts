@@ -182,6 +182,11 @@ test("自主反思与共玩行动在无分享时也投影结构化动作，纯�
         status: "success",
         statePatch: {
           mood: "雨夜很安静",
+          systemStatus: "normal",
+          outfitDecision: "穿着棉质睡衣",
+          debugInternalId: "private technical data",
+          关注: { nested: "不可读数据" },
+          目标: "system_ready",
           outfitId: "outfit-pajama",
           outfitReviewedOn: "2026-12-03",
         },
@@ -454,7 +459,12 @@ test("自主反思与共玩行动在无分享时也投影结构化动作，纯�
     assert.ok(idleLabels.includes("写入了工作空间文件「notes/todo.md」"));
     assert.ok(idleLabels.includes("写了日记《雨夜随笔》"));
     assert.ok(idleLabels.includes("换上了「棉质睡衣」"));
-    assert.ok(idleLabels.includes("更新了近况：「雨夜很安静」"));
+    assert.ok(idleLabels.includes("近况 · 雨夜很安静"));
+    assert.ok(idleLabels.includes("系统状态正常"));
+    assert.equal(idleLabels.filter(label => label === "更新了内部状态").length, 1);
+    assert.deepEqual(idleAct.actions.filter(item => item.kind === "state" && item.dailyText).map(item => item.dailyText), ["雨夜很安静"]);
+    assert.deepEqual(idleAct.actions.filter(item => item.kind === "outfit").map(item => item.outfitDescription), ["穿着棉质睡衣"]);
+    assert.doesNotMatch(JSON.stringify(idleAct.actions), /outfitDecision|systemStatus|normal|debugInternalId|private technical data|不可读数据|system_ready/);
     assert.ok(idleLabels.includes("修正了记忆事件「傍晚散步」"));
     assert.ok(idleLabels.includes("查阅了技能「weather-guide」"));
     assert.ok(!idleLabels.some((label) => label.includes("outfitReviewedOn")));
