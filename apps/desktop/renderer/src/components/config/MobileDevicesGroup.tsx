@@ -597,7 +597,7 @@ function InvitationPanel({ invitation, hostName, roles, rooms, remaining, blocke
     <QRCodeSVG className="config-mobile-qr" value={invitation.uri} marginSize={4} size={224} level="M"
       role="img" aria-label="Android 手机配对二维码"/>
     <div className="config-mobile-grant">
-      <b role="status">用 Android 伴侣端扫码</b>
+      <b role="status">用 Android 端扫码</b>
       <span>电脑名称 · <b>{hostName}</b></span>
       <PreviewScope grant={invitation} roles={roles} rooms={rooms}/>
       <p className="nd-usage-caption">也可以在手机上粘贴一次性链接。二维码和链接含配对凭据，请勿分享，{remaining} 秒后失效。</p>
@@ -695,7 +695,7 @@ export function MobileAccess({ status, invitation, rotation, now, blocked, busy,
       </time>。
     </p>}
     {waiting && <p className="nd-usage-caption">
-      请保持手机上的伴侣端打开。批准后两分钟内未连接，配对会自动取消。
+      配对完成前，请勿关闭 Android 端。批准后两分钟内未连接，配对会自动取消。
       {seconds !== undefined && (seconds > 0 ? '还剩 ' + seconds + ' 秒。' : '正在核对连接结果…')}
     </p>}
     {!waiting && !!device.deviceId && status.remote && <MobileRemoteSettings key={'remote:' + device.deviceId}

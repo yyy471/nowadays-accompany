@@ -1,4 +1,4 @@
-# Nowadays Android 伴侣端总方案
+# Nowadays Android 端总方案
 
 **首版 Android · 局域网先行，最后验收外出直连**
 
@@ -54,7 +54,7 @@
 
 ```mermaid
 flowchart LR
-  A["Android 伴侣端"] <-->|"配对、短信、附件、通话控制<br/>设备签名的 HTTPS 请求"| G["电脑上的手机专用入口"]
+  A["Android 端"] <-->|"配对、短信、附件、通话控制<br/>设备签名的 HTTPS 请求"| G["电脑上的手机专用入口"]
   D["Electron 桌面端"] <-->|"本机接口"| B["同一个 Nowadays 应用服务"]
   G <--> B
   B <--> S["角色、窗口、消息与记忆"]

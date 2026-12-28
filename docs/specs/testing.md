@@ -20,7 +20,7 @@
 
 局部样式先验证相关布局、交互和样式检查。改动[令牌源](../design/character-studio/tokens.json)后先执行 `npm --prefix apps/desktop/renderer run tokens`。涉及打包、加载或窗口行为再验证构建或对应 E2E。离线结果不覆盖真实云服务、便携包分发或干净 Windows 环境。
 
-交付手机外出直连时，另跑原生 IPv6 专项并记录具体系统。离线门禁覆盖双地址绑定、来源过滤与通过 IPv4 回环验证 IPv6 证书的完整 HTTPS 会话。它不能替代原生 IPv6 实连。某系统限制 IPv6 时，可在独立测试系统用同一版代码复验，原系统仍应单列结果。实际家庭入站按[伴侣端总方案](../design/digital-life/android-companion-plan.md)在真机验证。
+交付手机外出直连时，另跑原生 IPv6 专项并记录具体系统。离线门禁覆盖双地址绑定、来源过滤与通过 IPv4 回环验证 IPv6 证书的完整 HTTPS 会话。它不能替代原生 IPv6 实连。某系统限制 IPv6 时，可在独立测试系统用同一版代码复验，原系统仍应单列结果。实际家庭入站按[Android 端总方案](../design/digital-life/android-companion-plan.md)在真机验证。
 
 ## 2. 选测与增量基线
 

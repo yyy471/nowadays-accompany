@@ -99,7 +99,7 @@ export function MobileRemoteSettings(props: Props) {
       {lanRunning
         ? <AddressPicker key={'picker:' + (remote.address ?? '')} {...props}/>
         : <p>请先开启局域网连接，再选择或替换直连地址。</p>}
-      <p className="nd-usage-caption">开启后，先在同一 Wi-Fi 下打开支持外出直连的手机伴侣端同步地址，再切换到手机流量测试。</p>
+      <p className="nd-usage-caption">开启后，先在同一 Wi-Fi 下打开 Android 端，点「设置 → 刷新授权」同步地址，再切换到手机流量测试。</p>
       <p className="nd-usage-caption">地址变化时，请在电脑上重新选择。也可以在手机设置中手动更新数字 IPv6 地址和端口。</p>
     </div>
   </Disclosure>;
