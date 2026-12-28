@@ -32,6 +32,7 @@ if (process.isMainFrame && location.href === "desk://bundle/index.html") {
     },
     waiting: id => ipcRenderer.send("desk:intent-waiting", id),
     reply: (id, accepted) => ipcRenderer.send("desk:intent-reply", id, accepted),
+    chooseEngineeringProgram: () => ipcRenderer.invoke("settings:choose-engineering-program"),
     chooseRoleExportDirectory: () => ipcRenderer.invoke("settings:choose-transfer-export-directory"),
     // 拖放只接受操作系统提供的 File。永远不从文本、URI 或可伪造的相对路径取本机路径。
     importSource: (kind, dropped) => {

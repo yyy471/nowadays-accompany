@@ -127,7 +127,7 @@ async function run() {
         }
         document.addEventListener('animationend', record, true);
       })()`);
-      await click('互动故事');
+      await click('打开互动故事书架');
       await click('开启第一部故事', "document.querySelector('.story-prologue .story-cta')");
       const compose = "document.querySelector('[aria-label=与创作搭档对话]')";
       const transcript = "document.querySelector('.story-discussion')";
@@ -258,6 +258,9 @@ async function run() {
       // 书架已取消独立夜间开关，由主应用「晚风电台 / 白昼来信」驱动故事昼夜
       await click('返回选书');
       assert.equal(await ev(`!!(${button('夜间模式')})`), false, '书架不应再有独立夜间开关');
+      await click('返回扩展');
+      await wait("document.activeElement?.matches('.extension-story button')", '从模型设置回到故事再退出，焦点回到书架入口');
+      await click('打开互动故事书架');
       await click('继续创作');
       await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
       await wait(selected, '重开草稿保留本部画面导演');
@@ -271,7 +274,7 @@ async function run() {
       await wait("!!document.querySelector('.studio-shell[data-page=home]')", '离开故事并回到桌面');
       await click('更多', "document.querySelector('.ui-page-dock .ui-menu-trigger')");
       await click('扩展');
-      await click('互动故事');
+      await click('打开互动故事书架');
       await click('继续创作');
       await click('制作摘要', "document.querySelector('.story-work-notes .story-production')");
       await wait(`(${writingStyle})?.value==='多写车站沿途的风景。'`, '立即切走也保存最后输入的创作偏好');

@@ -191,3 +191,37 @@ test("跨页仍能证明回复所属，连续隐藏行不影响历史分页", as
   assert.deepEqual(earlier.messages, [user]);
   assert.doesNotMatch(JSON.stringify(latest), /其他私信/);
 });
+
+test("唯一单聊原位修改授权检查版本，保留原边界，历史范围变化后隔离旧消息与会话", async t => {
+  const { f, host, phone, id, chat, get } = await pairedChat(t, undefined, { history: true });
+  const change = { roleId: f.roleId, deviceId: id, expectedScopeVersion: 1, includeHistory: true, allowImages: true };
+  proactive(f, "调整之前");
+  const result = host.mobile.updateRole(change);
+  assert.equal(result.device?.scopeVersion, 2);
+  assert.equal(result.device?.roleGrants[0]?.canImage, true);
+  assert.equal((await get()).data.error.code, "MOBILE_SCOPE_CHANGED");
+  assert.equal((await get(2)).data.messages.length, 1);
+  assert.throws(() => host.mobile.updateRole({ ...change, includeHistory: false }), { code: "MOBILE_SCOPE_CHANGED" });
+  const select = host.access.select;
+  host.access.select = () => { throw new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "维护中"); };
+  assert.throws(() => host.mobile.updateRole({ ...change, expectedScopeVersion: 2, includeHistory: false }));
+  host.access.select = select;
+  assert.deepEqual(host.mobile.status().device?.roleGrants, result.device?.roleGrants);
+  assert.equal(host.mobile.updateRole({ ...change, expectedScopeVersion: 2 }).device?.scopeVersion, 2);
+  const saved = host.mobile.updateRole({ ...change, expectedScopeVersion: 2, includeHistory: false });
+  assert.equal(saved.device?.scopeVersion, 3);
+  assert.equal((await get(3)).status, 403);
+  const session = (await phone.signed(id, "GET", "/mobile/v1/session")).data;
+  assert.notEqual(session.chats[0].chatId, chat.chatId);
+  proactive(f, "调整之后");
+  const page = await phone.signed(id, "GET", "/mobile/v1/chats/" + session.chats[0].chatId + "/messages?scopeVersion=3");
+  assert.equal(page.data.messages.length, 1);
+  assert.match(JSON.stringify(page.data.messages), /调整之后/);
+});
+
+test("不能通过修改图片权限把只读绑定改成可发消息", async t => {
+  const { f, host, id } = await pairedChat(t, undefined, { messages: false });
+  assert.throws(() => host.mobile.updateRole({ roleId: f.roleId, deviceId: id, expectedScopeVersion: 1,
+    includeHistory: true, allowImages: true }), { code: "MOBILE_ROLE_UNAVAILABLE" });
+  assert.equal(host.mobile.status().device?.scopeVersion, 1);
+});

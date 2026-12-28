@@ -133,7 +133,13 @@ async function run() {
       assert.equal(await ev('!!' + invitation), false);
       deliverSnapshot();
       await wait(invitation + "?.textContent==='设置对话模型'", '收到成功空快照');
-      assert.equal(await ev("document.querySelector('.extension-invitation h3')?.textContent"), '制作第一个扩展');
+      assert.equal(await ev("document.querySelector('.extension-invitation h3')?.textContent"), '制作自己的扩展');
+      assert.equal(await ev("document.querySelector('.extension-catalog .extension-story button')?.textContent"), '打开书架');
+      const history = "document.querySelector('.extension-history-trigger button')";
+      await ev(history + '.focus();' + history + '.click()');
+      await wait("document.querySelector('.extension-history')?.contains(document.activeElement)", '历史侧栏获得焦点');
+      await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await wait("!document.querySelector('.extension-history') && document.activeElement===" + history, '关闭后回到历史图标');
       const originalStream = stream;
       originalStream.end();
       await wait("document.querySelector('.extension-catalog [role=status]')?.textContent.includes('正在重连')", '真实 SSE 断线');

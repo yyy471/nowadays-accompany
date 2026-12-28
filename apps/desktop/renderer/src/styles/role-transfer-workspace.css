@@ -75,8 +75,11 @@
   cursor: pointer;
 }
 
+@media (hover: hover) {
+
 .workspace-notes-item:hover {
-  background: color-mix(in srgb, var(--nd-semantic-color-selection) 45%, transparent);
+  background: var(--nd-semantic-color-row-hover);
+}
 }
 
 .workspace-notes-item[aria-current="true"] {

@@ -8,7 +8,7 @@
   [data-ui-theme="xiacheng"] .studio-header .ui-theme-switcher button { min-height:28px; padding:2px 12px; }
 }
 @media (hover: hover) {
-  [data-ui-theme="xiacheng"] .ui-theme-switcher button:hover { color:var(--nd-semantic-color-text); background:var(--nd-semantic-color-selection); }
+  [data-ui-theme="xiacheng"] .ui-theme-switcher button:hover { color:var(--nd-semantic-color-text); background:var(--nd-semantic-color-row-hover); }
 }
 [data-ui-theme="xiacheng"] .ui-theme-switcher button[aria-pressed="true"] { color:var(--nd-semantic-color-on-solid); background:var(--nd-semantic-color-commit); }
 [data-ui-theme="xiacheng"] .ui-theme-switcher button:disabled { color:var(--nd-semantic-color-disabled-text); background:var(--nd-semantic-color-disabled-surface); cursor:not-allowed; }

@@ -72,6 +72,18 @@ function route(url, req, res) {
       } else if (url === '/v1/mobile/live-forget' && notes.some(note => note.callId === body.callId)) {
         notes.splice(notes.findIndex(note => note.callId === body.callId), 1);
         host.live.noteCount = notes.length;
+      } else if (url === '/v1/mobile/update-role' || url === '/v1/mobile/update-room') {
+        if (!host.device || body.deviceId !== host.device.deviceId || body.expectedScopeVersion !== host.device.scopeVersion) return send({}, 409);
+        if (body.roleId) {
+          const role = host.device.roleGrants.find(item => item.roleId === body.roleId);
+          role.canImage = body.allowImages;
+          role.includeHistory = body.includeHistory;
+        } else {
+          const room = host.device.roomGrants.find(item => item.roomId === body.roomId);
+          const { canSend, canNominate, canContinue, includeHistory } = body;
+          Object.assign(room, { canSend, canNominate, canContinue, includeHistory });
+        }
+        host.device.scopeVersion++;
       } else if (url === '/v1/mobile/voice-grant' && host.device?.deviceId === body.deviceId) {
         const role = host.device.roleGrants.find(item => item.roleId === body.roleId && item.allowMessages);
         if (!role || host.device.awaitingFirstSession) return send({}, 409);
@@ -85,7 +97,7 @@ function route(url, req, res) {
         delete host.pending;
         delete host.ticketId;
         if (body.approved) host.device = {
-          ...grant, deviceId, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
+          ...grant, deviceId, scopeVersion: 1, pairedAt: new Date().toISOString(), awaitingFirstSession: true, claimExpiresAt: Date.now() + 120_000,
           roleGrants: grant.roleIds.map(roleId => ({ roleId, includeHistory: grant.includeHistory,
             allowMessages: grant.allowMessages, canImage: !!grant.allowImages, canCall: !!grant.allowCalls })),
           roomGrants: (grant.rooms ?? []).map(item => ({ ...item, title: roomTitle(item.roomId), includeHistory: grant.includeHistory })),
@@ -129,10 +141,10 @@ function route(url, req, res) {
 }
 
 check(async ({ cmd, ev, until, nav, errors }) => {
-  const { click, clickLocalAnchor, expandDisclosure } = configControls(ev, until);
+  const { click, expandDisclosure } = configControls(ev, until);
   const group = '#config-local-mobile';
   const panel = element(group);
-  const toggle = element(group + ' [role=switch]');
+  const toggle = element(group + ' [role=switch][aria-label="允许手机通过局域网连接"]');
   const select = element(group + ' select');
   const history = element(group + ' [name=mobile-history]');
   const role = id => element(group + ' [name=mobile-role][value=' + id + ']');
@@ -145,7 +157,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   const revoke = button('撤销设备', group);
   const dialog = '[role=alertdialog]';
   const calls = element(group + ' [name=mobile-calls]');
-  const live = element(group + ' .ui-disclosure-trigger');
+  const live = `[...${panel}.querySelectorAll('.ui-disclosure-trigger')].find(el=>el.innerText.includes('GPT Live'))`;
   const enabled = element(group + ' [name=mobile-live-enabled]');
   const key = element(group + ' input[type=password]');
   const limit = element(group + ' [name=mobile-live-limit]');
@@ -193,12 +205,16 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await click(element('.ui-page-dock .ui-menu-trigger'));
   await click(button('设置', '.ui-menu-panel:not([inert])'));
-  await nav('本机');
-  await wait(`!!${toggle}`, '读取本机地址');
-  await clickLocalAnchor('移动设备');
-  // 宽窗可能已滚到页底，导航此时按约定高亮最后一组。检查实际控件是否完整可见。
-  await wait(`${select}.getBoundingClientRect().top >= ${element('[aria-label=本机设置分类]')}.getBoundingClientRect().bottom
-    && ${toggle}.getBoundingClientRect().bottom <= ${panel}.closest('.config-leaf-body').getBoundingClientRect().bottom`, '移动设备分组滚入视野');
+  await click(button('查找设置', '.config-leaf-head'));
+  const findSettings = element('.config-find input[type=search]');
+  await wait('!!' + findSettings, '设置标题提供查找');
+  await ev(setValue(findSettings, '安卓'));
+  await wait("document.querySelectorAll('.config-find-list button').length === 1 && document.querySelector('.config-find-list strong').textContent === '手机连接'", '安卓别名指向手机连接');
+  await click(element('.config-find-list button'));
+  await wait("!document.querySelector('.config-find') && document.querySelector('.config-book').dataset.section === 'mobile'", '从查找直达手机连接');
+  await nav('手机连接');
+  await wait(`!!${toggle} && ${select}.getBoundingClientRect().top >= ${panel}.closest('.config-leaf-body').getBoundingClientRect().top
+    && ${toggle}.getBoundingClientRect().bottom <= ${panel}.closest('.config-leaf-body').getBoundingClientRect().bottom`, '连接控件首屏可见');
   assert.equal(await ev('document.documentElement.dataset.uiPreset'), 'daylight');
   assert.ok(await ev(`${toggle}.disabled && ${toggle}.getAttribute('aria-checked') === 'false'`));
   await press(live, '局域网关闭时独立配置 GPT Live');
@@ -233,9 +249,13 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   assert.ok(await ev(`${toggle}.getAttribute('aria-checked') === 'false'`));
   await press(live, '收起语音设置');
   await ev(setValue(select, address));
-  const portInput = element(group + ' input[inputmode=numeric]');
+  await press(element(group + ' .config-mobile-port summary'), '高级选项查看端口');
+  const portInput = element(group + ' .config-mobile-port input[inputmode=numeric]');
   await ev(setValue(portInput, '1023'));
   await wait(`${toggle}.disabled && ${portInput}.matches('[aria-invalid=true]')`, '非法端口不可启用');
+  await press(element(group + ' .config-mobile-port summary'), '收起高级选项');
+  assert.match(await screen(), /端口无效/);
+  await press(element(group + ' .config-mobile-port summary'), '展开并修正端口');
   await ev(setValue(portInput, String(port)));
   await press(toggle, '开启模拟局域网');
   await wait(`!!${generate}`, '显示角色授权选项');
@@ -274,8 +294,10 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   assert.ok(await ev(`!!${button('复制一次性链接', group)}`));
   await layout('daylight-qr', qr);
 
-  // 同一身份的监听在睡眠后重建，轮询没有看到停止过程也应移除旧二维码。
+  // 切换页面期间监听重建，重新核对前不能展示旧二维码。
+  await nav('本机');
   delete host.ticketId;
+  await nav('手机连接');
   await wait(`!${qr} && ${panel}.innerText.includes('原配对码已失效')`, '原配对码不能跨监听继续展示');
   await press(role('b'), '重新选择单聊角色');
   await press(generate, '重新生成单角色配对码');
@@ -332,6 +354,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   delete host.device.claimExpiresAt;
   host.remote = { enabled: false, running: false, addresses: [] };
   await wait(`${panel}.innerText.includes('已绑定一部 Android 手机')`, '手机首次连接成功');
+  await expandDisclosure('管理授权', group);
   await verifyScope(true);
   await layout('nightwave-bound');
   assert.match(await screen(), /支持图片/);
@@ -460,6 +483,21 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   expectWrite('remove-role', { deviceId, roleId: 'a' });
   await verifyScope();
 
+  const editImages = element(group + ' [name=mobile-edit-images]');
+  await press(button('修改授权', group), '唯一授权可以直接修改');
+  await wait('!!' + editImages, '显示已保存的图片授权');
+  const nextImages = await ev('!' + editImages + '.checked');
+  await press(editImages, '调整图片');
+  await press(button('保存授权', group), '确认前检查单聊权限');
+  await wait(element(dialog) + "?.innerText.includes('通话权限不变')", '确认不改变通话');
+  await press(button('取消', dialog), '取消修改不提交');
+  await wait('!' + element(dialog), '返回未提交的表单');
+  assert.deepEqual(writes, []);
+  await press(button('保存授权', group), '再次提交图片授权');
+  await press(button('确认修改', dialog), '确认仅调整本次单聊图片权限');
+  await wait('!' + element(dialog) + ' && !' + editImages, '保存后收起编辑');
+  expectWrite('update-role', { deviceId, expectedScopeVersion: 1, roleId: 'b', includeHistory: false, allowImages: nextImages });
+
   const deny = element(group + ' [aria-label=取消乙角色的通话授权]');
   const permit = element(group + ' [aria-label=允许乙角色的语音通话]');
   await press(deny, '只剩一位时也可关闭该单聊语音');
@@ -477,6 +515,7 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`!${element(dialog)} && !!${deny}`, '授权已生效');
   expectWrite('voice-grant', { deviceId, roleId: 'b', allowCalls: true });
 
+  await expandDisclosure('添加会话', group);
   const addRole = element(group + ' [name=mobile-add-role]');
   const addHistory = element(group + ' [name=mobile-add-history]');
   const addCalls = element(group + ' [name=mobile-add-calls]');
@@ -646,6 +685,8 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   delete host.device.awaitingFirstSession;
   delete host.device.claimExpiresAt;
   await wait(`!!${remove}`, '一位角色与一个群也能单独移除');
+  await expandDisclosure('管理授权', group);
+  await expandDisclosure('添加会话', group);
   await press(toggle, '暂停连接后继续管理授权');
   await wait(`${toggle}.getAttribute('aria-checked') === 'false'`, '连接已暂停');
   expectWrite('config', { enabled: false, address, port });
@@ -678,6 +719,14 @@ check(async ({ cmd, ev, until, nav, errors }) => {
   await wait(`!${element(dialog)} && !${removeTown} && !${panel}.innerText.includes('移除授权')`, '最后一个群只能撤销整机');
   expectWrite('remove-room', { deviceId, roomId: 'town' });
   assert.match(await screen(), /甲角色 · 可发消息、继续接话[\s\S]*仅授权后的新群消息/);
+  await press(button('修改授权', group), '直接修改仅剩的群聊');
+  await press(element(group + ' .config-grant-editor [name=mobile-edit-history]'), '包含已有群聊历史');
+  await press(button('保存授权', group), '核对群聊权限');
+  await wait(element(dialog) + "?.innerText.includes('群聊授权不包含成员单聊')", '说明群聊边界');
+  await press(button('确认修改', dialog), '确认修改群聊');
+  await wait('!' + element(dialog) + ' && !document.querySelector(".config-grant-editor")', '群聊更新已保存');
+  expectWrite('update-room', { deviceId, expectedScopeVersion: 1, roomId: 'book', canSend: true,
+    canNominate: false, canContinue: true, includeHistory: true });
   await press(revoke, '撤销最后一个群所在的设备');
   await press(button('撤销设备', dialog), '确认整机撤销');
   await wait(`!${element(dialog)} && !${revoke}`, '最后一个群随设备撤销');

@@ -152,7 +152,9 @@
 }
 [data-layout="avg"] .theater-input-toggle { flex: none; margin-inline-end: auto; color: var(--theater-accent); font-weight: var(--nd-semantic-type-emphasis); }
 [data-layout="avg"] .theater-reply[data-open] .theater-input-toggle { margin-inline-end: 0; color: var(--theater-muted); }
-[data-layout="avg"] :is(.theater-turn-tools, .theater-input-toggle):hover,
+@media (hover: hover) {
+[data-layout="avg"] :is(.theater-turn-tools, .theater-input-toggle):hover { color: var(--theater-accent); background: var(--nd-semantic-color-row-hover); }
+}
 .theater-actions[open] summary { color: var(--theater-accent); background: var(--nd-semantic-color-selection); }
 [data-layout="avg"] .theater-reply:focus-within { border-top-color: var(--theater-accent); }
 .theater-editor { flex: 1; min-width: 0; }

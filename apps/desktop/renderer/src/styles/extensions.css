@@ -175,7 +175,33 @@ iframe[data-extension-slot="widget"], iframe[data-extension-slot="overlay"] { he
 }
 
 .extension-recent { display: grid; gap: var(--nd-semantic-space-field-hint); }
-.extension-catalog > .ui-disclosure { background: none; border: 0; padding: 0; }
+.extension-story {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: var(--nd-semantic-space-icon-label);
+  padding-block: var(--nd-primitive-space-3);
+  border-block: 1px solid var(--nd-semantic-color-line-decorative);
+}
+.extension-story svg { color: var(--nd-semantic-color-entry); }
+.extension-story div { flex: 1; min-width: max-content; }
+.extension-story small { margin-inline-start: var(--nd-primitive-space-2); color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); }
+.extension-history-trigger { position: relative; }
+.extension-history-trigger > span {
+  position: absolute; right: 0; top: 100%; z-index: 2; width: max-content;
+  pointer-events: none; visibility: hidden;
+  color: var(--nd-semantic-color-text); background: var(--nd-semantic-color-surface);
+  padding: var(--nd-primitive-space-2); box-shadow: var(--nd-semantic-shadow-rest);
+  font-size: var(--nd-semantic-type-caption-size);
+}
+.extension-history-trigger:has(:focus-visible) > span { visibility: visible; }
+@media (hover: hover) { .extension-history-trigger:hover > span { visibility: visible; } }
+@media (pointer: coarse) { .extension-history-trigger button { min-width: 44px; min-height: 44px; } }
+.extension-history-layer.ui-modal-backdrop { justify-items: end; }
+.extension-history.ui-modal-panel { width: min(100%, 32rem); height: 100%; }
+@media (max-width: 800px) { .extension-history.ui-modal-panel { width: 100%; } }
+.extension-history .extension-recent { padding: var(--nd-semantic-space-panel-inset); }
+.extension-history .extension-recent-list { list-style: none; padding: 0; margin: 0; }
+.extension-history .extension-recent-list > li { border-top: 1px solid var(--nd-semantic-color-line-decorative); }
+.extension-history .extension-recent-list p { margin: 0; }
 .extension-recent-bar,
 .extension-recent-actions {
   display: flex;

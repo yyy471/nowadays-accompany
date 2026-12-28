@@ -1,3 +1,4 @@
+import { RoleBrowser } from '../BrowserSettings';
 import type { ReasoningModel } from '../../../../../../backend/src/domain/reasoning';
 import { MemoryProgress } from './MemoryProgress';
 import { memoryProgress, type MemoryStatus } from './memory-status';
@@ -57,7 +58,7 @@ import {
 
 type BindingsView = { items: Binding[]; revision: string; chatReasoning?: ReasoningModel };
 
-export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetails, editorRequest, onEditorHandled, roleId, roleCount, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { resourcesReady?: boolean; onOpenChat?: () => void; openPresetDetails?: boolean; editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleCount: number; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
+export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetails, editorRequest, onEditorHandled, roleId, roleNames, active, activity, activityLoading = false, voiceServiceVersion = 0, voiceServiceEpochs = {}, imageServiceVersion = 0, imageServiceEpochs = {}, section, draft, setDraft, resources, removedResources, resourceError, onEditorState, onOpenSettings, onPreviewOutfit, onPreviewAsset, onClearPreview, onDeleted, onRefresh, onChangeSection }: { resourcesReady?: boolean; onOpenChat?: () => void; openPresetDetails?: boolean; editorRequest: EditorRequest | null; onEditorHandled: () => void; roleId: string; roleNames: ReadonlyMap<string, string>; active: boolean; activity?: Activity; activityLoading?: boolean; voiceServiceVersion?: number; voiceServiceEpochs?: Record<string, number>; imageServiceVersion?: number; imageServiceEpochs?: Record<string, number>; section: RoleSection; draft?: Draft; setDraft: (draft: Draft) => void; resources: Resource[]; removedResources: string[]; resourceError: string; onEditorState: (roleId: string, state: RoleEditorState | null) => void; onOpenSettings: (section: SettingsSection, options?: OpenSettingsOptions) => void; onPreviewOutfit: (outfit: Outfit) => void; onPreviewAsset: (assetId: string) => void; onClearPreview: () => void; onDeleted: (roleId: string, keepHistory: boolean, filesRemoved: boolean) => Promise<void>; onRefresh: () => Promise<void>; onChangeSection: (section: RoleSection) => void }) {
 
   const write = useWrite();
   const sheetApi = useSheet();
@@ -638,11 +639,11 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
             <RoleSourceButton label="导入替换角色卡" disabled={dirtyProfile || saveBusy || write.busy} onPick={source => setCardImport({ mode: 'reimport', source })}/>
             {dirtyProfile && <small className="config-inline-hint">先保存设定，再替换角色卡。</small>}
           </div>
-          <RoleDeleteEntry roleCount={roleCount} isBuiltin={false}/>
+          <RoleDeleteEntry roleCount={roleNames.size} isBuiltin={false}/>
         </div>
       </Disclosure>}
       </div>}
-      {draft && <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleCount} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/>}
+      {draft && <RoleSheetHost active={active} roleId={roleId} roleName={draft.name} roleCount={roleNames.size} needsPause={activity?.state !== 'stopped'} onDeleted={onDeleted}/>}
     </div>
     <div hidden={!active || section !== 'look'} className="config-prose">{loaded.look && <AppearancePanel active={active && section === 'look'} roleId={roleId} canWrite={!!activity || activityLoading} pausedWrite={activity?.state !== 'stopped'} onPreview={onPreviewOutfit} onPreviewAsset={onPreviewAsset} imageMode={imageSummary?.imageMode} onOpenImageSettings={openOutfitImage} onChanged={() => { onClearPreview(); setLookVersion(v => v + 1); void onRefresh(); }}/>}</div>
     <div hidden={!active || section !== 'models'} className="config-prose config-capabilities"><header className="config-sec-head"><h2 tabIndex={-1}>模型</h2></header>
@@ -669,7 +670,7 @@ export function RoleEditor({ resourcesReady = true, onOpenChat, openPresetDetail
       {bindingAlert}
       {!firstReadError && (['mcp','skill'] as const).map(kind => <ExtensionRow key={kind} kind={kind} resources={resources.filter(item => item.kind === kind)} draft={extensionDraft} bindings={bindings} loaded={bindingLoaded} busy={bindingBusy || !bindingRevision || !!resourceError} onOpen={trigger => openExtension(kind, trigger)}/>)}
       {bindingNotice && <p role="status">{bindingNotice}</p>}
-      <ExtSheetHosts active={active && section === 'ext'} resources={resources} draft={extensionDraft} setDraft={setExtensionDraft} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} pause={activity?.state !== "stopped"} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings} onManage={onOpenSettings}/>
+      <ExtSheetHosts roleId={roleId} roleName={roleNames.get(roleId)} activityState={activity?.state} active={active && section === 'ext'} resources={resources} draft={extensionDraft} setDraft={setExtensionDraft} bindings={bindings} loaded={bindingLoaded} notice={bindingNotice} error={bindingError} pause={activity?.state !== "stopped"} busy={bindingBusy} onReload={needsBindingRead ? reloadBindings : undefined} onSave={saveBindings} onManage={onOpenSettings}/>
     </div>
     <div hidden={!active || section !== 'quota'} className="config-prose"><header className="config-sec-head"><h2 tabIndex={-1}>自主额度</h2></header>
       {budget ? <QuotaEditor active={active && section === 'quota'} footer={footer} budget={budget} draft={budgetDraft} setDraft={next => { setBudgetDraft(next); setBudgetError(''); }} error={budgetError} busy={budgetBusy} onSave={saveBudget}/> : <MediaStateRow label="自主额度" loading={!budgetError} error={budgetError} onRetry={() => setBudgetRead(previous => previous + 1)}/>}
@@ -733,8 +734,8 @@ function ExtensionRow({ kind, resources, draft, bindings, loaded, busy, onOpen }
 }
 
 /** 扩展纸笺：一行一个开关；全局停用的项禁用并说明原因（T33）。 */
-function ExtSheetHosts({ active, resources, draft, setDraft, bindings, loaded, notice, error, pause, busy, onReload, onSave, onManage }: {
-  active: boolean; resources: Resource[]; draft: Record<string, boolean>; setDraft: (next: Record<string, boolean>) => void;
+function ExtSheetHosts({ roleId, roleName, activityState, active, resources, draft, setDraft, bindings, loaded, notice, error, pause, busy, onReload, onSave, onManage }: {
+  activityState?: Activity['state']; roleId: string; roleName?: string; active: boolean; resources: Resource[]; draft: Record<string, boolean>; setDraft: (next: Record<string, boolean>) => void;
   bindings: Binding[]; loaded: boolean; notice: string; error: string; pause: boolean; busy: boolean;
   onReload?: () => Promise<void>; onSave: (scope: 'models' | 'ext') => Promise<void>; onManage: (kind: 'mcp' | 'skill') => void;
 }) {
@@ -769,6 +770,13 @@ function ExtSheetHosts({ active, resources, draft, setDraft, bindings, loaded, n
                 onFocus={event => { if (sheet?.resourceId === item.resourceId) event.currentTarget.scrollIntoView({ block: 'nearest' }); }}>
                 <span><strong>{item.name}</strong>{typeof item.config.description === 'string' && item.config.description && <small>{item.config.description}</small>}{commandRisk && <small>本地命令</small>}{!item.enabled && <small id={`extension-disabled-${item.resourceId}`}>{T33.switchNote}</small>}</span>
                 <Switch checked={!!draft[item.resourceId]} disabled={!item.enabled || !loaded} aria-describedby={[commandRisk && sharedRiskId, !item.enabled && `extension-disabled-${item.resourceId}`].filter(Boolean).join(' ') || undefined} label={`为角色开启${item.name}`} onCheckedChange={checked => setDraft({ ...draft, [item.resourceId]: checked })}/>
+                {item.kind === 'mcp' && item.config.command === 'nowadays-browser' && item.enabled && draft[item.resourceId] && (
+                  loaded && bindings.some(binding => binding.capability === 'mcp' && binding.resourceId === item.resourceId && binding.enabled)
+                    ? activityState === 'active'
+                      ? <RoleBrowser key={roleId} roleId={roleId} roleName={roleName} resource={item} disabled={busy || !!onReload}/>
+                      : <small className="config-sheet-note config-role-browser">{activityState ? '角色已暂停或正在停止。请先恢复活动，再打开专用浏览器。' : '正在确认角色活动状态…'}</small>
+                    : <small className="config-sheet-note config-role-browser">保存后可打开此角色的浏览器。查看公开网页通常无需登录。</small>
+                )}
               </div>; })}
             </div>
             {hasCommandMcp && <p className="config-sheet-note" id={sharedRiskId}>{COMMAND_MCP_RISK}</p>}

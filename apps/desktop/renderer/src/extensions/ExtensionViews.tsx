@@ -3,7 +3,7 @@ import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { errorText } from '../lib/error-text';
-import { Button, Disclosure, DropdownMenu, useConfirm, Field, Icon, Select, Switch, UiThemeScope } from '../ui';
+import { Button, IconButton, Modal, DropdownMenu, useConfirm, Field, Icon, Select, Switch, UiThemeScope } from '../ui';
 import { useSurfaceDismiss } from '../ui/surface-dismiss';
 import { ExtensionSlotFrame, type Extension, type Slot } from './ExtensionSlotFrame';
 import type { ExtensionState } from './use-extensions';
@@ -129,10 +129,17 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
       .finally(() => { if (!request.signal.aborted) setLoading(false); });
     return () => request.abort();
   }, [open, refresh]);
-  return <Disclosure title="制作与修复记录" open={open} onOpenChange={setOpen}>
+  return <>
+    <span className="extension-history-trigger">
+      <IconButton icon="history" size={18} label="制作与修复记录" aria-haspopup="dialog" onClick={() => setOpen(true)}/>
+      <span aria-hidden="true">制作与修复记录</span>
+    </span>
+    <Modal title="制作与修复记录" className="extension-history" backdropClassName="extension-history-layer"
+      open={open} onClose={() => setOpen(false)} description="最近 20 条任务">
+
     <div className="extension-recent">
       <div className="extension-recent-bar">
-        {(error || jobs?.length) ? <Button size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>{loading ? '正在刷新…' : '刷新'}</Button> : null}
+        <Button size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>{loading ? '正在刷新…' : '刷新'}</Button>
         {error && <span className="extension-error" role="alert">{error}</span>}
       </div>
       {!error && jobs === null && loading && <p role="status">正在读取制作与修复记录…</p>}
@@ -156,7 +163,8 @@ function RecentJobs({ onOpenWindow }: { onOpenWindow?: (target: { roleId: string
         </div>}
       </li>)}</ul>}
     </div>
-  </Disclosure>;
+    </Modal>
+  </>;
 }
 
 export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, image, initial, onPosition, onIdea, onOpenStatus, onSetupChat, onOpenWindow, onOpenEngineering }: {
@@ -169,7 +177,7 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
 }) {
   const [position, setPosition] = useState(initial);
   const [selection, setSelection] = useState('');
-  const [roleId, setRoleId] = useState('');
+  const [roleId, setRoleId] = useState(initial?.roleId ?? '');
   const [engineeringSettings, setEngineeringSettings] = useState<EngineeringSettings | null>(null);
   const [retry, setRetry] = useState(0);
   const [readError, setReadError] = useState(false);
@@ -223,13 +231,16 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
   const currentTarget = target?.entry.slot === 'widget' ? target : selected ?? target;
   const extId = currentTarget?.extension.extId, file = currentTarget?.entry.file;
   useLayoutEffect(() => {
-    if (state.connection === 'ready') onPosition({ view, extId, file });
-  }, [state.connection, view, extId, file, onPosition]);
+    if (state.connection === 'ready') onPosition({ view, extId, file, roleId });
+  }, [state.connection, view, extId, file, roleId, onPosition]);
   useLayoutEffect(() => {
-    if (!restore.current || state.connection !== 'ready') return;
+    // 内置故事独立于扩展连接，离线返回也要立即恢复焦点。
+    if (!restore.current || (!restore.current.fromStory && state.connection !== 'ready')) return;
+    const story = restore.current.fromStory;
     restore.current = undefined;
     setPosition({ view, extId, file });
-    const node = view === 'catalog' ? root.current?.querySelector<HTMLElement>('.extension-catalog') :
+    const node = story ? root.current?.querySelector<HTMLElement>('.extension-story button') :
+      view === 'catalog' ? root.current?.querySelector<HTMLElement>('.extension-catalog') :
       Array.from(root.current?.querySelectorAll<HTMLElement>('[data-desk-file]') ?? [])
         .find(el => el.dataset.deskExtension === extId && el.dataset.deskFile === file);
     node?.focus({ preventScroll: true });
@@ -249,7 +260,7 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
     <header className="extension-heading">
       <h1>扩展与挂件</h1>
       <div className="extension-heading-actions">
-        <Button icon="notebook" variant="primary" onClick={onStories}>互动故事</Button>
+        <RecentJobs onOpenWindow={onOpenWindow}/>
         {hasSlots && <div className="extension-view-switch" role="group" aria-label="扩展视图">
           {(['desk', 'catalog'] as const).map(next => <Button key={next} size="sm" variant={view === next ? 'primary' : 'ghost'}
             aria-pressed={view === next} onClick={() => setPosition({ view: next, extId, file })}>{next === 'desk' ? '台面' : '已安装'}</Button>)}
@@ -259,6 +270,14 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
     <div ref={root} className="extension-layout" data-view={view} data-has-slots={hasSlots || undefined}>
       <section className="extension-catalog" tabIndex={-1} aria-labelledby="extension-catalog-heading">
         <h2 id="extension-catalog-heading"><Icon name="package" size={18}/>已安装扩展</h2>
+        <div className="extension-story">
+          <Icon name="notebook" size={24}/>
+          <div><strong>互动故事</strong><small>内置</small></div>
+          <Button size="sm" aria-label="打开互动故事书架" onClick={() => {
+            onPosition({ view: 'catalog', extId, file, roleId, fromStory: true });
+            onStories();
+          }}>打开书架</Button>
+        </div>
         {status === 'installed' && poolHint && <aside className="extension-pool-hint" data-kind={poolHint.kind} aria-label="工程模型池状态提示">
           <div className="extension-pool-hint-copy">
             <strong>{poolHint.title}</strong>
@@ -267,7 +286,7 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
           {onOpenEngineering && <Button size="sm" variant="primary" onClick={onOpenEngineering}>{poolHint.actionLabel}</Button>}
         </aside>}
         {status === 'empty' ? <div className="extension-invitation">
-          <h3>制作第一个扩展</h3>
+          <h3>制作自己的扩展</h3>
           <p>{seat ? `可以请${seat.displayName}制作工具、挂件或小游戏。` : '主角色就绪后可制作扩展。'}</p>
           {seat && invitation(seat)}
         </div> : status === 'loading' ? <PaperSkeleton label="正在读取扩展…"/>
@@ -280,7 +299,6 @@ export function ExtensionsPage({ state, onStories, roles, seat, seatActivity, im
           {catalog.length ? <ul>{catalog.map(item => <ExtensionRow key={item.extId} item={item} roles={roles} seat={seat}
             repairs={state.repairs}/>)}</ul> : <p>此角色暂无可用工具。</p>}
         </>}
-        <RecentJobs onOpenWindow={onOpenWindow}/>
       </section>
       {hasSlots && <div className="extension-slots">
         {selected && <section aria-label="扩展微页">

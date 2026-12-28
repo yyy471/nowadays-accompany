@@ -173,6 +173,9 @@ export function registerApiRoutes(
     return { status: 200, body: { items: services.managedEngineering.running(), recent: services.managedEngineering.recent(limit) } };
   });
   router.add("GET", "/v1/engineering/settings", () => ({ status: 200, body: services.engineeringPool.settings() }));
+  router.add("GET", "/v1/engineering/executors/:executorId/programs", ({ params }) => ({
+    status: 200, body: services.engineeringPool.programs(params.executorId ?? ""),
+  }));
   router.add("POST", "/v1/engineering/executors/:executorId/probe", async ({ params }) => {
     const local = services.engineeringPool.catalog().find(item => item.id === params.executorId);
     if (!local) throw new AppError(404, "ENGINEERING_EXECUTOR_INVALID", "找不到该工程执行器");

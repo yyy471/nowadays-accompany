@@ -23,7 +23,7 @@ export type EngineeringExecutor = ExecutorProbe & {
   readiness: EngineeringSettings['readiness']; compatibleCount: number; retryAfterSeconds: number | null;
 };
 export type ExecutorPatch = Pick<EngineeringExecutor, 'id'> & Partial<Pick<EngineeringExecutor, 'enabled' | 'allowedMembers'>> &
-  { executablePath?: string | null };
+  { executablePath?: string | null; candidateId?: string };
 export type EngineeringSettings = {
   revision: number;
   enabled: boolean;

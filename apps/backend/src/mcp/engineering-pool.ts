@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { installedExecutable } from "./engineering-registry.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -13,7 +14,7 @@ import type { AppStore, ResourceRecord } from "../storage/core/app-store.js";
 import { runWithDecisionCommit } from "../storage/core/transaction-group.js";
 
 import { engineeringRoute } from "./engineering-route.js";
-import { engineeringCatalog, type EngineeringExecutor } from "./engineering-catalog.js";
+import { engineeringCatalog, programChoices, type EngineeringExecutor } from "./engineering-catalog.js";
 
 type Purpose = "build" | "revise" | "review";
 type ExecutorConfig = { id: string; enabled: boolean; allowedMembers: Source[] | null };
@@ -27,6 +28,7 @@ const memberSchema = z.object({
 const modeSchema = z.enum(["priority", "round_robin"]);
 const executorUpdate = z.object({
   id: z.string().min(1), enabled: z.boolean().optional(),
+  candidateId: z.string().uuid().optional(),
   executablePath: z.string().trim().min(1).max(4096).nullable().optional(),
   allowedMembers: z.array(memberSchema.pick({ resourceId: true, modelName: true })).nullable().optional(),
 }).strict();
@@ -103,6 +105,7 @@ function supportsOptions(executor: EngineeringExecutor, member: Member) {
 
 /** 持久化配置由宿主共享；调度游标和源故障冷却只属于本次运行。 */
 export class EngineeringPool {
+  private readonly discovered = new Map<string, { revision: number; paths: Map<string, string> }>();
   private lastAssigned = new Map<string, string>();
   private cooldowns = new Map<string, number>();
 
@@ -113,6 +116,21 @@ export class EngineeringPool {
     const stored = this.app.db.prepare("SELECT id, executable_path FROM engineering_executors WHERE executable_path IS NOT NULL")
       .all() as { id: string; executable_path: string }[];
     return this.loadCatalog(Object.fromEntries(stored.map(row => [row.id, row.executable_path])));
+  }
+
+  programs(id: string) {
+    const { revision, executors } = this.read();
+    const executor = executors.find(item => item.id === id);
+    if (!executor || executor.driver !== "cli") throw new AppError(404, "ENGINEERING_EXECUTOR_INVALID", "找不到该工程执行器");
+    // 仅向界面返回来源、版本和临时标识，不暴露本机目录。重复查找使旧选择失效。
+    const paths = new Map<string, string>();
+    const items = programChoices(id).map(({ source, version, exe }) => {
+      const candidateId = randomUUID();
+      paths.set(candidateId, exe);
+      return { candidateId, source, version, current: executor.executablePath === exe };
+    });
+    this.discovered.set(id, { revision, paths });
+    return { revision, items };
   }
 
   private read() {
@@ -251,7 +269,16 @@ export class EngineeringPool {
             executor.allowedMembers?.some(item => !keys.has(keyOf(item, models))))
           throw new AppError(409, "ENGINEERING_AUTHORIZATION_REQUIRED", "移除成员会改变执行器授权，请由用户在工程设置中同步调整", impact());
         if (!patch && (delegated || input.expectedRevision !== undefined)) continue;
-        const program = patch?.executablePath === undefined ? executor.customPath : patch.executablePath;
+        let program = patch?.executablePath === undefined ? executor.customPath : patch.executablePath;
+        if (patch?.candidateId !== undefined) {
+          const scan = this.discovered.get(executor.id);
+          const selected = scan?.paths.get(patch.candidateId);
+          if (patch.executablePath !== undefined || !selected || scan?.revision !== prior.revision ||
+              !programChoices(executor.id).some(item => item.exe === selected)) {
+            throw new AppError(409, "ENGINEERING_PROGRAM_CHANGED", "程序选择已失效，请重新查找");
+          }
+          program = selected;
+        }
         if (patch?.executablePath && (executor.driver !== "cli" || !installedExecutable(patch.executablePath)))
           throw new AppError(400, "ENGINEERING_EXECUTABLE_INVALID", "请选择本机可执行文件的绝对路径");
         const allowed = patch?.allowedMembers !== undefined ? patch.allowedMembers :

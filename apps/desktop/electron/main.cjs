@@ -422,6 +422,19 @@ function startDesk() {
     clearTimeout(coverTimer);
     if (!coverShown) { coverShown = true; revealDesk(); }
   });
+  ipcMain.handle("settings:choose-engineering-program", async (event) => {
+    if (!trusted(event)) throw new Error("ENGINEERING_PICKER_DENIED");
+    const win = process.platform === "win32";
+    const result = await dialog.showOpenDialog(window, {
+      title: "选择本机工程程序",
+      properties: ["openFile"],
+      ...(win && { filters: [{ name: "可执行程序", extensions: ["exe"] }] }),
+    });
+    const file = result.filePaths[0];
+    if (result.canceled || !file) return null;
+    if (win && !/^[a-z]:[\\/].+\.exe$/i.test(file)) throw new Error("ENGINEERING_EXECUTABLE_INVALID");
+    return file;
+  });
   ipcMain.handle("settings:choose-transfer-export-directory", async (event) => {
     if (!trusted(event)) {
       throw new Error("SETTINGS_TRANSFER_EXPORT_DENIED");

@@ -343,3 +343,24 @@ test("纯群只读没有成员私信权限，跨渠道引用和带私密原稿�
   host.mobile.addRole(id, f.roleId, false);
   assert.equal((await get("session")).data.chats.length, 3);
 });
+
+test("群聊逐项修改权限，保留其他群与成员，检查版本和历史边界", async t => {
+  const { host, id, a, first, second, get, page } = await pairedGroups(t, false, true);
+  const change = { ...allow(a, false), canSend: true, deviceId: id, expectedScopeVersion: 1, includeHistory: false };
+  const updated = host.mobile.updateRoom(change);
+  assert.equal(updated.device?.scopeVersion, 2);
+  assert.equal(updated.device?.roomGrants[0]?.canSend, true);
+  assert.equal(updated.device?.roomGrants[0]?.canNominate, false);
+  assert.equal(updated.device?.roomGrants[0]?.canContinue, false);
+  assert.equal((await page()).status, 409);
+  assert.equal((await page(first, 2)).status, 200);
+  assert.throws(() => host.mobile.updateRoom(change), { code: "MOBILE_SCOPE_CHANGED" });
+  const saved = host.mobile.updateRoom({ ...change, expectedScopeVersion: 2, includeHistory: true });
+  assert.equal(saved.device?.scopeVersion, 3);
+  assert.equal((await page(first, 3)).status, 403);
+  assert.equal((await page(second, 3)).status, 200);
+  const chats = (await get("session")).data.chats;
+  assert.notEqual(chats[0].chatId, first.chatId);
+  assert.equal(chats[0].title, first.title);
+  assert.deepEqual(chats[1], second);
+});

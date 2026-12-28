@@ -80,7 +80,13 @@
   background: color-mix(in srgb, var(--player-hue) 9%, transparent);
 }
 .player-options button:disabled { opacity: .5; }
-.player-toggle:hover, .player-add button:hover, .player-segments button:hover:enabled,
+@media (hover: hover) {
+  .player-toggle:enabled:hover:not([aria-pressed="true"]),
+  .player-add button:enabled:hover:not([aria-expanded="true"]),
+  .player-segments button:enabled:hover:not([aria-pressed="true"]) {
+    background-color: var(--nd-semantic-color-row-hover);
+  }
+}
 .player-add [aria-expanded="true"], .player-segments [aria-pressed="true"], .player-toggle[aria-pressed="true"] {
   background-color: color-mix(in srgb, currentColor 11%, transparent);
 }

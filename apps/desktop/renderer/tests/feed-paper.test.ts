@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { dailyEvents, publicOutcome, isRoutine } from '../src/feed/reading';
 import assert from 'node:assert/strict';
 import { orderedExchangeTurns, upcomingForRole, awaitingReplyFor, awaitingReplyOf } from '../src/feed/data';
 import { displayOutfit, roleFaceImage } from '../src/components/role-face-image';
@@ -34,6 +35,7 @@ test('只有实际分享出待回复提问的暂停活动才显示等你回复',
   const shared = { messageId: 'message-1', windowId: 'window-1', content: '提问', createdAt: '2026-11-27T00:00:00Z' };
   const pausedShare = { status: 'paused', roleId: 'role-1', taskId: 'task-1', sharedMessageId: 'message-1', sharedMessage: shared };
   assert.deepEqual(awaitingReplyFor(pausedShare as never, task as never), reply);
+  assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessage: { ...shared, channel: 'phone' } } as never, task as never), null);
   // 同一任务较早的暂停活动没有分享（普通消息）或分享的是旧锚点，都不能复用投影。
   assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessageId: null, sharedMessage: null } as never, task as never), null);
   assert.equal(awaitingReplyFor({ ...pausedShare, sharedMessage: null } as never, task as never), null);
@@ -98,4 +100,19 @@ test('loadFeed 会拉取对话行动并保留活动结构化来源与动作清�
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('日常仅合并同角色同安排的结果，不折叠失败或隐藏其他角色的同号事件', () => {
+  const a = { roleId: 'a', wakeId: 'w', status: 'completed', hasError: false };
+  const pending = { ...a, wakeId: 'p', status: 'pending' };
+  const result = { activity: { ...a } };
+  const failed = { type: 'system', wake: { ...a, hasError: true } };
+  const other = { wake: { ...a, roleId: 'b' } };
+  const list = [result, { wake: a }, failed, other, { wake: pending }];
+  assert.deepEqual(dailyEvents(list as never, [pending] as never), [result, failed, other]);
+  assert.equal(isRoutine(failed as never), false);
+  assert.deepEqual(dailyEvents([{ wake: a }] as never, []), [{ wake: a }]);
+  assert.equal(publicOutcome([{ kind: 'diary', status: 'unknown', label: '未确认' }] as never), null);
+  assert.equal(publicOutcome([{ kind: 'web', status: 'completed', label: '阅读网页' },
+    { kind: 'diary', status: 'completed', label: '写了一篇日记' }] as never), '写了一篇日记');
 });

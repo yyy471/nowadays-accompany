@@ -47,9 +47,12 @@
     border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
 
+@media (hover: hover) {
+
 .config-workspace .nd-usage-range-btn:hover:not(.ui-button, [aria-pressed="true"]) {
-  background: color-mix(in srgb, var(--cfg-selection) 40%, transparent);
+  background: var(--nd-semantic-color-row-hover);
   color: var(--cfg-ink);
+}
 }
 
 .config-workspace .nd-usage-range-btn[aria-pressed="true"]:not(.ui-button) {
@@ -282,9 +285,12 @@
     background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
 
+@media (hover: hover) {
+
 .config-workspace .nd-usage-row-btn:hover:not(.ui-button) {
   border-color: var(--cfg-accent);
-  background: color-mix(in srgb, var(--cfg-selection) 32%, var(--cfg-paper));
+  background: var(--nd-semantic-color-row-hover);
+}
 }
 
 .config-workspace .nd-usage-row-btn[aria-pressed="true"]:not(.ui-button) {

@@ -36,6 +36,7 @@ const shareActivity = {
   activityId: 'share', roleId: 'a', wakeId: 'first-activation:a', taskId: 'task', windowId: 'wa', status: 'completed',
   startedAt: sharedMessage.createdAt, finishedAt: sharedMessage.createdAt, sharedMessageId: sharedMessage.messageId, sharedMessage,
   summary: internalIntent,
+  actions: Array.from({ length: 5 }, (_, i) => ({ kind: 'web', status: 'completed', label: '公开行动样例' + i, occurredAt: sharedMessage.createdAt })),
 };
 function route(path, req, res) {
   let body;
@@ -113,13 +114,23 @@ check(async ({cmd, ev, until, errors}) => {
   const cards = await ev("[...document.querySelectorAll('.feed-slip.feed-exchange')].map(card => ({names:[...card.querySelectorAll('.feed-event-title strong')].map(el=>el.textContent), topic:card.querySelector('.feed-exchange-topic').textContent, count:card.querySelector('.feed-turn-count').textContent}))");
   assert.deepEqual(cards, [...sessions].reverse().map(s => ({names:[s.initiatorName, '乙角色'], topic:s.topic, count:s.turnCount + ' 轮'})));
   assert.ok(await ev(slips + ".some(b=>b.textContent.includes('整理笔记'))"));
+  assert.equal(await ev("document.querySelector('.feed-view [aria-pressed=true]').textContent"), '日常');
+  assert.equal(await ev(slips + ".some(b=>b.textContent.includes('下一项安排'))"), false, '待执行项不重复出现在日常');
+  assert.equal(await ev(slips + ".some(b=>b.dataset.feedEvent.includes('first-activation:a'))"), false, '已有同角色活动的首次安排归并');
   assert.equal(await ev("document.querySelector('.feed-scope').textContent.includes('autonomy_share')"), false);
+  assert.equal(await ev("document.querySelector('.feed-letter .feed-detail').textContent"), '查看 5 项行动');
+  assert.equal(await ev("document.querySelector('.feed-letter .feed-letter-text')?.textContent"), sharedMessage.content,
+    '日常折叠后仍提供分享正文，供跳转到对话时的转场使用');
+  assert.equal(await ev("document.querySelector('.feed-letter').innerText.includes('公开行动样例')"), false);
   await ev(slips + ".find(b=>b.classList.contains('feed-letter')).click()");
   await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('首次活动')"), '首次活动来源');
+  assert.equal(await ev("document.querySelectorAll('.feed-dialog .feed-action-list li').length"), 5);
   assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('autonomy_share')"), false, '任务目标与来源均隐藏首次意图');
   assert.equal(await ev("document.querySelector('.feed-dialog').textContent.includes('private-window-facts')"), false, '分享详情不展示内部小结');
   await ev("document.querySelector('.feed-dialog button[aria-label=关闭弹窗]').click()");
   await until(() => ev("!document.querySelector('.feed-dialog')"), '关闭活动详情');
+  await ev("document.querySelector('.feed-view button:last-child').click()");
+  await until(() => ev("!!document.querySelector('[aria-label=类型筛选]')"), '全部记录保留类型筛选');
   await ev("[...document.querySelectorAll('[aria-label=类型筛选] button')].find(b=>b.textContent==='安排').click()");
   await until(() => ev(slips + ".length===6 && " + slips + ".filter(b=>b.querySelector('.feed-event-title').textContent.includes('首次活动')).length===2"), '安排筛选保留两位角色的首次活动');
   const minuteRows = await ev(`[...document.querySelectorAll('.feed-event > time')].map(time => ({
@@ -283,6 +294,19 @@ check(async ({cmd, ev, until, errors}) => {
   await ev("document.querySelector('[aria-label=刷新动态]').click()");
   await until(() => ev("document.querySelectorAll('.feed-slip').length >= 4 && document.querySelector('.feed-scope').textContent.includes('写了日记《雨夜手记》') && document.querySelector('.feed-scope').textContent.includes('对话行动')"), '非分享反思与对话行动上屏');
 
+  // 阅读到中部时只暂缓新条目，现有记录和权限继续使用当前服务快照。
+  const timeline = "document.querySelector('.feed-scroll')";
+  await ev(timeline + '.scrollTop=96');
+  await until(() => ev(timeline + '.scrollTop>24'), '列表可以滚到历史消息');
+  await ev("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))");
+  const scroll = await ev(timeline + '.scrollTop');
+  sessions.push({ ...sessions[0], sessionId: 'extra', topic: '新增的往来事件', startedAt: new Date().toISOString() });
+  await ev("document.dispatchEvent(new Event('visibilitychange'))");
+  await until(() => ev("document.querySelector('.feed-fresh')?.innerText.includes('1 条新动态')"), '阅读时提示有新动态');
+  assert.equal(await ev(timeline + '.scrollTop'), scroll);
+  assert.equal(await ev(timeline + ".innerText.includes('新增的往来事件')"), false);
+  await ev("document.querySelector('.feed-fresh').click()");
+  await until(() => ev(timeline + ".scrollTop===0 && " + timeline + ".innerText.includes('新增的往来事件')"), '主动回到顶部后显示新动态');
   await ev(slips + ".find(b=>b.textContent.includes('写了日记《雨夜手记》')).click()");
   await until(() => ev("document.querySelector('.feed-dialog')?.innerText.includes('独处思考')"), '反思详情展示来源与行动列表');
   assert.equal(await ev("document.querySelectorAll('.feed-dialog .feed-action-list li').length"), 2);

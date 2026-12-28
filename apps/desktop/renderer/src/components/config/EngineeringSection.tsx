@@ -278,7 +278,9 @@ export function EngineeringSection({ newResourceId, onResourceHandled, models, c
                 </li>;
               })}</ol>}
           </section>
-          <EngineeringExecutors settings={settings} blocked={blocked} save={save}/>
+          <EngineeringExecutors settings={settings} blocked={blocked} save={save}
+            refresh={() => setRefresh(value => value + 1)}
+            addModel={() => { if (models.length) openAdd(); else onAddService(); }}/>
         </div>
         <section className="engineering-permissions" aria-label="高级权限">
           <h3><Icon name="shield" size={18}/>高级权限</h3>

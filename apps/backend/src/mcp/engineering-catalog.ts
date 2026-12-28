@@ -20,28 +20,50 @@ function packageVersion(root: string, name: string) {
 }
 
 // 发现阶段只读产品清单和本机文件，避免设置页刷新或模型查询启动用户程序。
-function resolveCli(item: Manifest, custom?: string) {
-  if (custom !== undefined) return { exe: installedExecutable(custom), version: null };
+function* discoverCli(item: Manifest) {
   if (!item.command) return;
   const win = process.platform === "win32";
+  const local = path.join(os.homedir(), ".local", "bin");
   const locations = new Set([
     ...(process.env.PATH ?? "").split(path.delimiter),
-    path.join(os.homedir(), ".local", "bin"),
+    local,
     ...(win && process.env.APPDATA ? [path.join(process.env.APPDATA, "npm")] : []),
   ]);
   const target = process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+  let index = 0;
+  const seen = new Set<string>();
   for (const base of locations) {
+    index++;
     if (!path.isAbsolute(base) || base.startsWith("\\\\")) continue;
     const exe = installedExecutable(path.join(base, item.command + (win ? ".exe" : "")));
-    if (exe) return { exe, version: null };
+    const source = base === local ? "用户安装目录" : "PATH 第 " + index + " 项";
+    if (exe && !seen.has(exe)) {
+      seen.add(exe);
+      yield { exe, source, version: null };
+    }
     if (!win || !item.npmPackage) continue;
     const pkg = path.join(base, "node_modules", item.npmPackage);
     if (!fs.existsSync(pkg)) continue;
     for (const bin of item.windowsBins ?? []) {
       const native = installedExecutable(path.join(pkg, bin.replaceAll("{arch}", process.arch).replaceAll("{target}", target)));
-      if (native) return { exe: native, version: packageVersion(pkg, item.npmPackage) };
+      if (native && !seen.has(native)) {
+        seen.add(native);
+        yield { exe: native, source: "npm · " + item.npmPackage, version: packageVersion(pkg, item.npmPackage) };
+      }
     }
   }
+}
+
+// 多候选查询仅由用户主动发起。正常自动查找命中首项即停止。
+export function programChoices(id: string) {
+  const root = path.join(path.dirname(resolvePiEntry()), "adapters");
+  const adapter = readAdapterCatalog(root, true).find(item => item.id === id);
+  if (!adapter || "reason" in adapter || adapter.manifest.driver !== "cli") return [];
+  return [...discoverCli(adapter.manifest)];
+}
+
+function resolveCli(item: Manifest, custom?: string) {
+  return custom === undefined ? discoverCli(item).next().value : { exe: installedExecutable(custom), version: null };
 }
 
 // 只发现随应用安装的适配器，不能从角色、工作区或工具配置加载模块。

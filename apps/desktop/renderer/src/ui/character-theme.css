@@ -41,11 +41,12 @@
 :where([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) :where(button, a[href], [role="button"], [role="tab"]) {
   --ui-touch-duration: var(--nd-semantic-motion-micro-exit);
   --ui-touch-ease: var(--nd-semantic-motion-ease-in);
-  transition: transform var(--ui-touch-duration) var(--ui-touch-ease);
+  transition: transform var(--ui-touch-duration) var(--ui-touch-ease),
+    background-color var(--ui-touch-duration) var(--ui-touch-ease), color var(--ui-touch-duration) var(--ui-touch-ease),
+    border-color var(--ui-touch-duration) var(--ui-touch-ease);
 }
 @media (hover: hover) {
   :where([data-ui-theme="xiacheng"], [data-ui-palette="xiacheng"]) :where(button, [role="button"], [role="tab"]):hover:where(:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [aria-selected="true"], [aria-pressed="true"])) {
-    background-color: var(--nd-semantic-color-selection);
     --ui-touch-duration: var(--nd-semantic-motion-micro);
     --ui-touch-ease: var(--nd-semantic-motion-ease-out);
   }
@@ -56,14 +57,20 @@
   --ui-touch-ease: var(--nd-semantic-motion-ease-out);
 }
 @media (hover: hover) {
-  [data-ui-theme="xiacheng"] :is(.ui-icon-button, .ui-disclosure-trigger, .ui-switch, .ui-menu-trigger:not(.ui-page-dock *), button.ui-studio-brand, .ui-settings-launcher, .ui-account-choice, .ui-binding-shortcut, .ui-account-tabs button, .ui-segmented-controls button):hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [aria-pressed="true"]) {
-    background-color: var(--nd-semantic-color-selection);
+  [data-ui-theme="xiacheng"] :is(.ui-icon-button, .ui-menu-trigger:not(.ui-page-dock *), button.ui-studio-brand, .ui-settings-launcher, .ui-account-choice, .ui-binding-shortcut, .ui-account-tabs button, .ui-segmented-controls button):hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [aria-pressed="true"]) {
+    background-color: var(--nd-semantic-color-row-hover);
+  }
+  [data-ui-theme="xiacheng"] .ui-switch:hover:not(:disabled,[aria-disabled="true"],[aria-busy="true"]) .ui-switch-track {
+    outline: 3px solid color-mix(in srgb, var(--nd-semantic-color-commit) 12%, transparent);
+  }
+  [data-ui-theme="xiacheng"] .ui-disclosure-trigger:hover:not(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
+    color: var(--nd-semantic-color-entry);
   }
   [data-ui-theme="xiacheng"] .ui-menu-item:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-    background-color: var(--nd-component-menu-selected-background);
+    background-color: var(--nd-semantic-color-row-hover);
   }
   [data-ui-theme="xiacheng"] .error-note .link-btn:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
-    background-color: var(--nd-semantic-color-selection);
+    background-color: var(--nd-semantic-color-row-hover);
   }
 }
 [data-ui-theme="xiacheng"] .btn {
@@ -76,7 +83,9 @@
   font-size: var(--nd-component-button-font-size); line-height: var(--nd-component-button-line-height);
   font-weight: var(--nd-component-button-font-weight); white-space: nowrap; cursor: pointer;
   box-shadow: none; opacity: 1;
-  transition: transform var(--ui-touch-duration) var(--ui-touch-ease);
+  transition: transform var(--ui-touch-duration) var(--ui-touch-ease),
+    background-color var(--ui-touch-duration) var(--ui-touch-ease), color var(--ui-touch-duration) var(--ui-touch-ease),
+    border-color var(--ui-touch-duration) var(--ui-touch-ease);
 }
 [data-ui-theme="xiacheng"] .btn[data-preview-state="hover"] { background: var(--nd-semantic-color-selection); border-color: var(--nd-semantic-color-line-control); }
 [data-ui-theme="xiacheng"] .btn-primary {
@@ -108,11 +117,11 @@
 }
 [data-ui-theme="xiacheng"] .ui-button-end svg { transform: rotate(-90deg); transition: transform var(--nd-component-motion-control) var(--nd-semantic-motion-ease); }
 @media (hover: hover) {
-  [data-ui-theme="xiacheng"] .btn:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background: var(--nd-semantic-color-selection); border-color: var(--nd-semantic-color-line-control); }
+  [data-ui-theme="xiacheng"] .btn:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background: var(--nd-semantic-color-row-hover); border-color: var(--nd-semantic-color-line-control); }
   [data-ui-theme="xiacheng"] .btn-primary:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background: var(--nd-component-button-hover-background); border-color: var(--nd-component-button-hover-background); }
   [data-ui-theme="xiacheng"] .btn-entry:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background: var(--nd-component-entry-button-hover-background); border-color: var(--nd-component-entry-button-hover-background); }
   [data-ui-theme="xiacheng"] .btn-danger:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { color: var(--nd-semantic-color-on-solid); background: var(--nd-semantic-color-danger); border-color: var(--nd-semantic-color-danger); }
-  [data-ui-theme="xiacheng"] .btn-ghost:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { color: var(--nd-semantic-color-commit); background: var(--nd-semantic-color-selection); border-color: var(--nd-semantic-color-transparent); }
+  [data-ui-theme="xiacheng"] .btn-ghost:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { color: var(--nd-semantic-color-commit); background: var(--nd-semantic-color-row-hover); border-color: var(--nd-semantic-color-transparent); }
   [data-ui-theme="xiacheng"] .btn-entry:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [data-preview-state="pressed"]) .ui-button-end { transform: translateX(var(--nd-component-motion-bookmark-reach)); }
   [data-ui-theme="xiacheng"] .btn-entry:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [data-preview-state="pressed"]) .ui-button-end::after { transform: scaleY(1); }
   [data-ui-theme="xiacheng"] .btn-entry:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"], [data-preview-state="pressed"]) .ui-button-end svg { transform: translateX(var(--nd-component-motion-arrow-offset)) rotate(-90deg); }
@@ -320,7 +329,11 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   cursor: pointer;
   transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
-[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:hover:not(:disabled),
+@media (hover: hover){
+[data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:hover:not(:disabled) {
+  background: var(--nd-semantic-color-row-hover);
+}
+}
 [data-ui-theme="xiacheng"] :is(.ui-select, .config-role-switch) option:focus-visible {
   background: color-mix(in srgb, var(--nd-semantic-color-selection) 65%, transparent);
 }
@@ -404,7 +417,9 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
   background: transparent;
   color: var(--nd-semantic-color-text-muted);
 }
-.ui-search-clear:hover { background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-text); }
+@media (hover: hover){
+.ui-search-clear:hover { background: var(--nd-semantic-color-row-hover); color: var(--nd-semantic-color-text); }
+}
 @media (forced-colors: active) {
   [data-ui-theme="xiacheng"] .ui-search { border-color: ButtonText; }
   [data-ui-theme="xiacheng"] .ui-search:has(> input:focus-visible),
@@ -443,7 +458,7 @@ html[data-motion="reduced"] [data-ui-theme="xiacheng"] .ui-button-end::after,
 [data-ui-theme="xiacheng"] .ui-disclosure[data-reserve-space][data-open="false"] { border-block-end-color: var(--nd-semantic-color-transparent); }
 [data-ui-theme="xiacheng"] .ui-disclosure :is(h3, h4) { margin: 0; }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 48px; padding: 12px 16px; text-align: left; border: 0; color: var(--nd-component-disclosure-foreground); background: var(--nd-semantic-color-transparent); font-size: var(--nd-semantic-type-subtitle-size); line-height: var(--nd-semantic-type-subtitle-line); font-weight: var(--nd-semantic-type-emphasis); cursor: pointer; }
-[data-ui-theme="xiacheng"] .ui-disclosure-trigger[aria-expanded="true"] { background: var(--nd-component-disclosure-selected-background); }
+[data-ui-theme="xiacheng"] .ui-disclosure-trigger[aria-expanded="true"] { color: var(--nd-semantic-color-commit); }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger > svg { flex-shrink: 0; transition: transform var(--nd-semantic-motion-disclosure) var(--nd-semantic-motion-ease); }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
 [data-ui-theme="xiacheng"] .ui-disclosure-trigger small { display: block; color: var(--nd-semantic-color-text-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); font-weight: var(--nd-semantic-type-regular); }
@@ -491,11 +506,13 @@ html[data-motion="reduced"] :is([data-ui-theme="xiacheng"], [data-ui-palette="xi
 
 [data-ui-theme="xiacheng"] .ui-button-leading:empty { display:none }
 [data-ui-theme="xiacheng"] :is(.ui-icon-button, .ui-disclosure-trigger, .ui-switch, .ui-menu-item, .ui-menu-trigger, .ui-account-choice, .ui-binding-shortcut, .ui-account-tabs button, .ui-segmented-controls button):is(:disabled, [aria-disabled="true"]:not([aria-busy="true"])) {
-  background: var(--nd-semantic-color-disabled-surface);
+  background: var(--ui-disabled-fill, var(--nd-semantic-color-disabled-surface));
   color: var(--nd-semantic-color-disabled-text);
   cursor: not-allowed;
   opacity: 1;
 }
+[data-ui-theme="xiacheng"] :is(.ui-switch,.ui-disclosure-trigger) { --ui-disabled-fill: transparent; }
+[data-ui-theme="xiacheng"] :is(.btn-ghost,.ui-icon-button,.ui-menu-item,.ui-disclosure-trigger):active:not(:disabled,[aria-disabled="true"],[aria-busy="true"]) { background: var(--nd-semantic-color-row-pressed); }
 [data-ui-theme="xiacheng"] .ui-switch-track {
   transition: transform var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in);
 }

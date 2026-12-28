@@ -2,7 +2,7 @@ import { version as desktopVersion } from '../../../package.json';
 import { describeCapabilities } from '../components/model/model-catalog';
 import { errorText } from '../lib/error-text';
 import { ExtensionCreate } from '../components/config/ExtensionImport';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { api } from '../api';
 import type { RoleDetail, RoleListItem } from '../types';
@@ -74,7 +74,8 @@ import { canRestoreConfigFocus } from '../components/config/restore-focus';
 import { NetworkProxyGroup } from '../components/config/NetworkProxyGroup';
 import { MobileDevicesGroup } from '../components/config/MobileDevicesGroup';
 import { MemoryEmbeddingGroup } from '../components/config/MemoryEmbeddingGroup';
-import { BrowserSettings } from '../components/config/BrowserSettings';
+import { distinguishRoles } from '../components/config/role-labels';
+import { SettingsFinder } from '../components/config/SettingsFinder';
 import { isOrdinaryResource } from '../components/config/engineering-settings';
 import {
   PausedRolesFooter,
@@ -188,8 +189,11 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   const [focusEmbedding, setFocusEmbedding] = useState(false);
   const [pendingPrice, setPendingPrice] = useState('');
   const [returnUsage, setReturnUsage] = useState(false);
+  const mobileVisible = page === 'settings' && settingsSection === 'mobile';
+  const [mobileVisited, setMobileVisited] = useState(false);
+  useEffect(() => { if (mobileVisible) setMobileVisited(true); }, [mobileVisible]);
   const localVisible = page === 'settings' && settingsSection === 'local';
-  const anchorLock = useRef<{ id: string; top: number } | null>(null);
+  const anchorLock = useRef<{ top: number; moving: boolean } | null>(null);
   useEffect(() => {
     if (!localVisible || !window.nowadaysDesk?.desktopInfo) return;
     let active = true;
@@ -205,10 +209,12 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     if (!host || !group) return;
     const navOffset = localNavHeight();
     const targetTop = id === 'appearance' ? 0 : Math.max(0, host.scrollTop + group.getBoundingClientRect().top - host.getBoundingClientRect().top - navOffset);
-    anchorLock.current = { id, top: targetTop };
     const useSmooth = Boolean(options?.smooth && !motion.reduced && typeof host.scrollTo === 'function');
-    if (useSmooth) host.scrollTo({ top: targetTop, behavior: 'smooth' });
-    else host.scrollTop = targetTop;
+    // 末尾分组可能无法滚到吸顶栏下。以实际可达位置为准，滚动途中保留刚点击的分组。
+    const top = Math.min(targetTop, Math.max(0, host.scrollHeight - host.clientHeight));
+    anchorLock.current = { top, moving: useSmooth && Math.abs(host.scrollTop - top) >= 2 };
+    if (useSmooth) host.scrollTo({ top, behavior: 'smooth' });
+    else host.scrollTop = top;
     setLocalAnchor(id);
     // 只横向滚动吸顶栏，避免按钮的 scrollIntoView 取消正文刚启动的平滑滚动。
     const activeAnchor = localNavRef.current?.querySelector<HTMLElement>(`[data-local-anchor="${id}"]`);
@@ -234,7 +240,13 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     if (!host) return;
     goLocal(localAnchor);
     const sync = () => {
-      if (anchorLock.current && Math.abs(anchorLock.current.top - host.scrollTop) < 2) return;
+      if (anchorLock.current) {
+        if (Math.abs(anchorLock.current.top - host.scrollTop) < 2) {
+          anchorLock.current.moving = false;
+          return;
+        }
+        if (anchorLock.current.moving) return;
+      }
       anchorLock.current = null;
       const line = host.getBoundingClientRect().top + localNavHeight() + 24;
       const groups = [...host.querySelectorAll<HTMLElement>('.config-local-page .config-grp[id]')].map(group => ({
@@ -243,8 +255,17 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       }));
       setLocalAnchor(computeActiveLocalAnchor(groups, line, { top: host.scrollTop, clientHeight: host.clientHeight, scrollHeight: host.scrollHeight }));
     };
+    const release = () => { anchorLock.current = null; };
+    const finish = () => { if (anchorLock.current) anchorLock.current.moving = false; };
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    inputs.forEach(name => host.addEventListener(name, release, { passive: true }));
+    host.addEventListener('scrollend', finish);
     host.addEventListener('scroll', sync);
-    return () => host.removeEventListener('scroll', sync);
+    return () => {
+      inputs.forEach(name => host.removeEventListener(name, release));
+      host.removeEventListener('scrollend', finish);
+      host.removeEventListener('scroll', sync);
+    };
   }, [localVisible]);
   const [catalogTests, setCatalogTests] = useState<Record<string, boolean | null>>({});
   const rememberTest = (id: string, next: boolean | null) => setCatalogTests(previous => previous[id] === next ? previous : { ...previous, [id]: next });
@@ -314,8 +335,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     } else if (source === 'embedding') {
       if (binding) setEmbeddingDraft(previous => previous && ({ ...previous, resourceId: binding.resourceId }));
       setFocusEmbedding(true);
-      setLocalAnchor('memory-embedding');
-      setSettingsSection('local');
+      setSettingsSection('embedding');
     } else if (roles.some(role => role.roleId === source.roleId)) {
       setEditId(source.roleId);
       setRoleSection('models');
@@ -551,7 +571,11 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       } else writeController.current?.reportResult(message);
     } catch (e) { setModelError(T32.saveFail('添加', errorText(e))); } finally { setModelBusy(false); finish(); }
   };
+  const roleNames = useMemo(() => new Map(distinguishRoles(roles.map(({ roleId, displayName }) => ({
+    roleId, name: displayName,
+  }))).map(role => [role.roleId, role.name])), [roles]);
   const chosen = roles.find(role => role.roleId === editId);
+  const chosenName = roleNames.get(editId);
   const applyRole = (roleId: string) => {
     if (roleId === '__new') {
       createOrigin.current = 'role';
@@ -581,7 +605,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       const otherChanges = sections.filter(label => label !== '设定').length;
       const count = profileChanges + otherChanges;
       if (roleId !== '__new' && sections.length > 0) {
-        const to = roles.find(role => role.roleId === roleId)?.displayName || '该角色';
+        const to = roleNames.get(roleId) || '该角色';
         setPendingSwitch({ roleId, to, count, sections });
         sheetController.current?.open({ id: 'switch-role', title: '切换角色', shape: 'confirm', focusReturn: switchRef.current });
       } else applyRoleAndFocus(roleId);
@@ -637,7 +661,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       const targets = () => content ? [content] : [];
       animateWorkspaceChange(targets, sequence => {
         if (id !== 'model') { setPendingPrice(''); setReturnUsage(false); }
-        if (id !== 'local') setFocusEmbedding(false);
+        if (id !== 'embedding') setFocusEmbedding(false);
         if (settingsActive) {
           const nextKind: ServiceKind | null = id === 'model' ? modelKind : id === 'mcp' || id === 'skill' ? id : null;
           setWorkbenchState(prev => nextKind ? enterSectionList(prev, nextKind) : applyWorkspaceNavigationIntent(prev, { key: ++navIntentSeq.current, kind: null }));
@@ -730,6 +754,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
     status: serviceStatus(item.enabled, catalogTests[item.serviceId] ?? null),
   })) : filtered.map(item => ({
     id: item.resourceId,
+    readOnly: item.officialSkill,
     name: item.name,
     subtitle: item.kind === 'model' ? `${savedModelNameOf(item) || '未选模型'} · ${serviceHost(String(item.config.baseUrl ?? ''))}`
       : item.kind === 'mcp' ? (() => {
@@ -963,34 +988,35 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
   };
   const source = serviceSource.current?.source;
   const newServiceRole = serviceSource.current?.direct && typeof source === 'object' && source.roleId ? roleDisplayName(roles, source.roleId) : '';
-  const currentRoleName = roles.find(role => role.roleId === currentId)?.displayName;
+  const currentRoleName = currentId && roleNames.get(currentId);
   const sections = roleActive ? roleSections : settingSections;
-  const activeSection = roleActive ? roleSection : settingsSection;
+  const browser = resources.find(item => item.kind === 'mcp' && item.config.command === 'nowadays-browser');
+  const activeSection = roleActive ? roleSection : settingsSection === 'skill' ? 'mcp' : settingsSection === 'embedding' ? 'model' : settingsSection;
   const returnLabel = returnUsage ? '返回用量' : returnFromSettings === 'conversation' ? '返回对话'
     : returnFromSettings === 'story' ? '返回故事' : returnFromSettings === 'extensions' ? '返回扩展'
     : source === 'engineering' ? '返回工程' : source === 'embedding' ? '返回记忆搜索'
     : returnFromSettings ? '返回角色配置' : '角色配置';
   const dirtyScopes = roleDirty[editId];
   const materialActions = roleActive && ((roleSection === 'worldbooks' && dirtyScopes?.worldbooks) || (roleSection === 'presets' && dirtyScopes?.presets));
-  return <WriteProvider roleName={id => roleDisplayName(roles, id)} onActivityChanged={() => setRefreshVersion(v => v + 1)}><SheetProvider controller={sheetController}><TransferContext.Provider value={{ resources, voiceServices, imageServices, onImported: onRefresh, onActivityChanged: readActivities }}><div className="config-workspace" data-ui-theme="xiacheng" data-ui-preset={preset} hidden={!roleActive && !settingsActive}>
+  return <WriteProvider roleName={id => roleNames.get(id) ?? id} onActivityChanged={() => setRefreshVersion(v => v + 1)}><SheetProvider controller={sheetController}><TransferContext.Provider value={{ resources, voiceServices, imageServices, onImported: onRefresh, onActivityChanged: readActivities }}><div className="config-workspace" data-ui-theme="xiacheng" data-ui-preset={preset} hidden={!roleActive && !settingsActive}>
     <LiveAnnouncer/>
     <WriteResultNotice/>
     {(roleActive || settingsActive) && <ConfigThemeTransition/>}
     <PausedRolesFooter roles={roles} controller={writeController}/>
     {footerLeft && roleActive && createPortal(<>
       {currentRoleName && currentId !== editId && <span className="config-current-chat" title={currentRoleName}><Icon name="messages" size={16}/>当前对话 · {currentRoleName}</span>}
-      <RoleFooterIdentity role={chosen} activity={activities.find(item => item.roleId === editId)} error={!!activityError} englishName={drafts[editId]?.payload.englishName}/></>, footerLeft)}
+      <RoleFooterIdentity role={chosen && { ...chosen, displayName: chosenName ?? chosen.displayName }} activity={activities.find(item => item.roleId === editId)} error={!!activityError} englishName={drafts[editId]?.payload.englishName}/></>, footerLeft)}
     {footerRight && roleActive && (!roleListError || roles.length > 0) && createPortal( <div className="config-footer-tools"><span className="config-edit-label">正在编辑</span><Select ref={switchRef as React.RefObject<HTMLSelectElement>} className="config-role-switch" aria-label="正在编辑的角色" value={editId} onChange={event => { const next = event.target.value; event.target.value = editId; switchRole(next); }}>
-      {roles.map(role => { const state = activities.find(item => item.roleId === role.roleId)?.state; return <option key={role.roleId} value={role.roleId}>{role.displayName}{state === 'stopped' ? '（已停止）' : state === 'stopping' ? '（收尾中）' : state === 'active' ? '（活动中）' : ''}</option>; })}
+      {roles.map(role => { const state = activities.find(item => item.roleId === role.roleId)?.state; return <option key={role.roleId} value={role.roleId}>{roleNames.get(role.roleId)}{state === 'stopped' ? '（已停止）' : state === 'stopping' ? '（收尾中）' : state === 'active' ? '（活动中）' : ''}</option>; })}
       {!roleListError && <option value="__new">＋ 新建角色…</option>}
     </Select></div>, footerRight)}
-    <div className="config-book" data-section={activeSection} data-layout={settingsActive ? 'workbench' : 'role'}>
+    <div className="config-book" data-section={roleActive ? roleSection : settingsSection} data-layout={settingsActive ? 'workbench' : 'role'}>
       <div className="config-book-surface" aria-hidden="true"><div className="config-paper-left"/><div className="config-gutter"/><div className="config-paper-right"/><div className="config-grain"/><div className="config-thread"><i/><i/></div></div>
       {roleActive && <aside className="config-stage"><figure className="config-plate">
         <RolePortrait framing="bust" wardrobe={roleSection === 'look'} key={editId} roleId={editId} version={refreshVersion} randomSection={roleSection === 'look' ? undefined : roleSection}
           previewAssetId={stagePreview?.roleId === editId && roleSection === 'look' ? stagePreview.assetId : undefined} />
       </figure>
-        {chosen && <div className="config-byline"><strong title={chosen.displayName}>{chosen.displayName}</strong>
+        {chosen && <div className="config-byline"><strong title={chosenName}>{chosenName}</strong>
           <span>{activities.find(item => item.roleId === editId)?.state === 'stopped' ? '已停止' : activities.find(item => item.roleId === editId)?.state === 'active' ? '活动中' : ''}</span>
         </div>}
       </aside>}
@@ -1000,11 +1026,13 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
         event.preventDefault(); tabs[next]?.focus();
-      }}>{sections.map(({ id, title, hint, icon }) => {
-        const dirty = settingsActive && id === 'local' && (proxyDraft || embeddingDraft)
+      }}>{sections.map(item => {
+        const { id, title, hint, icon } = item;
+        const group = 'group' in item ? item.group : undefined;
+        const dirty = settingsActive && ((id === 'local' && proxyDraft) || (id === 'model' && embeddingDraft))
           || roleActive && (dirtyScopes?.[id as keyof RoleDirty] || (id === 'models' && (dirtyScopes?.voice || dirtyScopes?.image)));
-        const groupStart = roleActive ? id === 'worldbooks' || id === 'quota' : id === 'roles' || id === 'local';
-        return <ControlButton key={id} data-section-id={id} data-group-start={groupStart ? '' : undefined}
+        const groupStart = roleActive ? id === 'worldbooks' || id === 'quota' : !!group && id !== 'model';
+        return <ControlButton key={id} data-section-id={id} data-group={group} data-group-start={groupStart ? '' : undefined}
           aria-current={activeSection === id ? 'page' : undefined} title={hint}
           aria-label={dirty ? `${title}，有未保存的改动` : title} onClick={() => changeSection(id)}>
           <Icon name={icon} size={17}/><strong>{title}</strong>
@@ -1014,12 +1042,19 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
       <section className="config-leaf"><header className="config-leaf-head">
         <h1>{roleActive ? '角色配置' : '设置'}</h1>
         {roleActive ? <>
-        {chosen && <span className="config-edit-name" title={chosen.displayName}>{chosen.displayName}</span>}
+        {chosen && <span className="config-edit-name" title={chosenName}>{chosenName}</span>}
         {chosen && roleSection !== 'look' && <Button className="config-portrait-link" size="sm" variant="ghost" icon="image"
           onClick={() => changeSection('look', undefined, true)}>配置外观<Icon name="chev-right" size={14}/></Button>}
-        {returnTool && roleSection === 'ext' && <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => openSettings('mcp', { resourceId: returnTool }))}><Icon name="chev-left" size={14}/>返回浏览器登录</ControlButton>}
+        {returnTool && roleSection === 'ext' && <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => openSettings('mcp', { resourceId: returnTool }))}><Icon name="chev-left" size={14}/>返回浏览器设置</ControlButton>}
         {roleOrigin && <ControlButton className="config-return-link" onClick={() => navigationGuard?.current?.(roleOrigin, () => onNavigate(roleOrigin))}><Icon name="chev-left" size={14}/>{roleOrigin === 'extensions' ? '返回扩展' : '返回对话'}</ControlButton>}
       </> : <>
+        <SettingsFinder roleNames={roleNames} browserAvailable={!!browser} onSelect={(id, roleId) => {
+          if (id === 'role-browser') {
+            if (browser && roleId && roles.some(role => role.roleId === roleId)) onConfigureResource(roleId, browser.resourceId);
+          } else if (id === 'browser') {
+            afterSheetClose(() => openSettings('mcp', { resourceId: browser?.resourceId }));
+          } else changeSection(id, undefined, true);
+        }}/>
         <ControlButton className="config-return-link" onClick={() => afterSheetClose(() => {
           if (returnUsage) { changeSection('usage'); return; }
           if (returnFromSettings === 'conversation') { navigationGuard?.current?.('conversation', () => onNavigate('conversation')); return; }
@@ -1030,12 +1065,12 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
         <div className="config-leaf-body" ref={contentRef}>
           {roleListError && <p role="alert" className="config-delete-notice">角色列表同步失败：{roleListError} <button type="button" disabled={retryingRoles} aria-busy={retryingRoles} onClick={onRetryRoles}>重试读取角色列表</button></p>}
           {roleActive && createdId && chosen?.roleId === createdId && roleSection === 'profile' &&
-            <div className="config-chat-next"><Button size="sm" icon="messages" onClick={() => configureChat(createdId)}>为{chosen.displayName}配置对话</Button></div>}
-          {visited.filter(id => roles.some(role => role.roleId === id)).map(id => <RoleEditor resourcesReady={catalogReady.resources} key={id} roleId={id} onOpenChat={() => onOpenChat(id)} openPresetDetails={roleOrigin === 'conversation' && requestScene && roleSection === 'presets' && editId === id} editorRequest={editorRequest?.roleId === id ? editorRequest : null} onEditorHandled={() => setEditorRequest(null)} roleCount={roles.length} active={roleActive && editId === id} activity={activities.find(item => item.roleId === id)} activityLoading={!activityError && (!activityReady || activityRefreshing)} voiceServiceVersion={voiceServiceVersion} voiceServiceEpochs={voiceServiceEpochs} imageServiceVersion={imageServiceVersion} imageServiceEpochs={imageServiceEpochs} section={roleSection} draft={drafts[id]} setDraft={draft => setDrafts(previous => ({ ...previous, [id]: draft }))} resources={resources} removedResources={removedResources} resourceError={resourceError} onEditorState={updateEditorState} onOpenSettings={openSettings} onPreviewOutfit={outfit => setStagePreview({ roleId: id, assetId: wardrobeCover(outfit)?.assetId ?? null })} onPreviewAsset={assetId => setStagePreview({ roleId: id, assetId })} onClearPreview={() => setStagePreview(previous => previous?.roleId === id ? null : previous)} onChangeSection={changeSection} onDeleted={async (roleId, keepHistory, filesRemoved) => { const removedIndex = roles.findIndex(item => item.roleId === roleId); const nextRole = roles[removedIndex + 1] ?? roles[removedIndex - 1]; if (nextRole) setEditId(nextRole.roleId); onRoleDeleted(roleId); setStagePreview(previous => previous?.roleId === roleId ? null : previous); const message = keepHistory ? '角色已移除，记忆与对话数据保留在本机目录。' : filesRemoved ? '角色及其本机数据已删除。' : '角色已移除，部分文件尚待清理，后端将继续处理。'; writeController.current?.reportResult(message, !keepHistory && !filesRemoved ? 'warning' : 'success'); await onRefresh(); setDrafts(previous => { const next = { ...previous }; delete next[roleId]; return next; }); setRefreshVersion(v => v + 1); focusSectionHeadingSoon(); }} onRefresh={async () => { await onRefresh(); setRefreshVersion(v => v + 1); }} />)}
+            <div className="config-chat-next"><Button size="sm" icon="messages" onClick={() => configureChat(createdId)}>为{chosenName}配置对话</Button></div>}
+          {visited.filter(id => roles.some(role => role.roleId === id)).map(id => <RoleEditor resourcesReady={catalogReady.resources} key={id} roleId={id} onOpenChat={() => onOpenChat(id)} openPresetDetails={roleOrigin === 'conversation' && requestScene && roleSection === 'presets' && editId === id} editorRequest={editorRequest?.roleId === id ? editorRequest : null} onEditorHandled={() => setEditorRequest(null)} roleNames={roleNames} active={roleActive && editId === id} activity={activities.find(item => item.roleId === id)} activityLoading={!activityError && (!activityReady || activityRefreshing)} voiceServiceVersion={voiceServiceVersion} voiceServiceEpochs={voiceServiceEpochs} imageServiceVersion={imageServiceVersion} imageServiceEpochs={imageServiceEpochs} section={roleSection} draft={drafts[id]} setDraft={draft => setDrafts(previous => ({ ...previous, [id]: draft }))} resources={resources} removedResources={removedResources} resourceError={resourceError} onEditorState={updateEditorState} onOpenSettings={openSettings} onPreviewOutfit={outfit => setStagePreview({ roleId: id, assetId: wardrobeCover(outfit)?.assetId ?? null })} onPreviewAsset={assetId => setStagePreview({ roleId: id, assetId })} onClearPreview={() => setStagePreview(previous => previous?.roleId === id ? null : previous)} onChangeSection={changeSection} onDeleted={async (roleId, keepHistory, filesRemoved) => { const removedIndex = roles.findIndex(item => item.roleId === roleId); const nextRole = roles[removedIndex + 1] ?? roles[removedIndex - 1]; if (nextRole) setEditId(nextRole.roleId); onRoleDeleted(roleId); setStagePreview(previous => previous?.roleId === roleId ? null : previous); const message = keepHistory ? '角色已移除，记忆与对话数据保留在本机目录。' : filesRemoved ? '角色及其本机数据已删除。' : '角色已移除，部分文件尚待清理，后端将继续处理。'; writeController.current?.reportResult(message, !keepHistory && !filesRemoved ? 'warning' : 'success'); await onRefresh(); setDrafts(previous => { const next = { ...previous }; delete next[roleId]; return next; }); setRefreshVersion(v => v + 1); focusSectionHeadingSoon(); }} onRefresh={async () => { await onRefresh(); setRefreshVersion(v => v + 1); }} />)}
           {roleActive && !roleListError && !editId && <p>还没有角色，可以从下方新建一位。</p>}
           {settingsActive && catalogKind && workbenchState.mode === 'list' && <ServiceCatalogList
             kind={catalogKind}
-            heading={settingsSection === 'model' ? '模型服务' : settingsSection === 'mcp' ? 'MCP' : '技能'}
+            heading={settingsSection === 'model' ? '模型服务' : '工具与技能'}
             entries={indexEntries}
             search={getListSnapshot(workbenchState, catalogKind).search}
             onSearchChange={next => setWorkbenchState(prev => updateListSearch(prev, catalogKind, next))}
@@ -1045,13 +1080,27 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
               setCatalogReady(previous => ({ ...previous, [catalogSource]: false }));
               setRefreshVersion(v => v + 1);
             }}
-            categoryTabs={settingsSection === 'model' ? <div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '对话与通用'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div> : undefined}
+            categoryTabs={settingsSection === 'model' ? <div className="config-service-kinds"><div className="config-kind-tabs" role="group" aria-label="模型分类" data-active={modelKind}><i aria-hidden="true"/>{([['model', '对话与通用'], ['voice', '语音'], ['image', '生图']] as const).map(([id, label]) => <ControlButton key={id} aria-pressed={modelKind === id} onClick={() => changeServiceKind(id)}>{label}</ControlButton>)}</div>
+              <Button size="sm" variant="ghost" onClick={() => changeSection('embedding', undefined, true)}>记忆搜索</Button>
+            </div> : <div className="config-service-kinds" role="group" aria-label="工具分类">
+              {(['mcp', 'skill'] as const).map(kind => <Button key={kind} size="sm" variant={kind === settingsSection ? 'primary' : 'ghost'}
+                aria-pressed={kind === settingsSection} onClick={() => changeSection(kind)}>{kind === 'mcp' ? 'MCP' : '技能'}</Button>)}
+            </div>}
             missingNotice={workbenchState.missingNotice?.kind === catalogKind ? workbenchState.missingNotice.message : undefined}
             onDismissMissing={() => setWorkbenchState(prev => ({ ...prev, missingNotice: null }))}
             inlineToggleBusyId={inlineToggleBusyId}
             toggleDisabled={Boolean(writeController.current?.busy || writeController.current?.resuming)}
             onSelect={id => afterSheetClose(() => {
               setWorkbenchState(prev => openServiceDetail(prev, catalogKind, id, contentRef.current?.scrollTop ?? 0));
+            })}
+            onEdit={entry => afterSheetClose(() => {
+              const form = catalogKind === 'mcp' || catalogKind === 'skill' ? 'extension' : catalogKind;
+              const top = contentRef.current?.scrollTop ?? 0;
+              setWorkbenchState(prev => openServiceDetail(prev, catalogKind, entry.id, top));
+              sheetController.current?.open({
+                id: form + '-form:' + entry.id, title: '编辑「' + entry.name + '」', shape: 'full',
+                returnToList: () => setWorkbenchState(prev => returnToList(prev, catalogKind)),
+              });
             })}
             onToggleEnabled={(id, nextEnabled) => void handleInlineToggle(id, nextEnabled)}
             onAdd={addCatalogItem}
@@ -1089,7 +1138,6 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
             const resource = resources.find(item => item.resourceId === selectedResource && item.kind === catalogKind);
             if (!resource) return null;
             return <ResourceDetail key={resource.resourceId} resource={resource}
-              onOpenBrowserSettings={() => changeSection('local', () => setLocalAnchor('browser'))}
               showPrice={pendingPrice === resource.resourceId} onPriceOpened={() => setPendingPrice('')} roles={roles} activities={activities} active canWrite={true} testedOverride={catalogTests[resource.resourceId]} onTested={tested => rememberTest(resource.resourceId, tested)}
               onRemoved={resourceId => { removeCatalogItem(resourceId); setResources(previous => previous.filter(item => item.resourceId !== resourceId)); setRemovedResources(previous => previous.includes(resourceId) ? previous : [...previous, resourceId]); }}
               onUpdated={item => { if (item) setResources(previous => previous.map(existing => existing.resourceId === item.resourceId ? item : existing)); setRefreshVersion(v => v + 1); }}/>;
@@ -1152,10 +1200,27 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
                 setModelKind('model'); setNewModel(true);
               })}/>
           </Suspense>}
+          {(mobileVisible || mobileVisited) && <Activity mode={mobileVisible ? 'visible' : 'hidden'}>
+          <div className="config-prose config-mobile-page" hidden={!mobileVisible}>
+            <header className="config-sec-head"><h2 tabIndex={-1}>手机连接</h2></header>
+            <MobileDevicesGroup/>
+          </div></Activity>}
+          {settingsActive && settingsSection === 'embedding' && <div className="config-prose config-local-page">
+            <header className="config-sec-head"><h2 tabIndex={-1}>记忆搜索</h2>
+              <Button size="sm" variant="ghost" onClick={() => changeSection('model', undefined, true)}>返回模型服务</Button>
+            </header>
+            <MemoryEmbeddingGroup active initialDraft={embeddingDraft} discardToken={draftState.localDiscardToken} onDraftChange={setEmbeddingDraft}
+              onSaving={setEmbeddingSaving} focusOnReturn={focusEmbedding || !!embeddingDraft?.enabled}
+              onAddService={draft => changeSection('model', () => {
+                setEmbeddingDraft(draft);
+                serviceSource.current = { source: 'embedding', direct: true };
+                setModelKind('model'); setNewModel(true);
+              })} models={resources.filter(item => item.kind === 'model' && item.enabled).map(item => ({ resourceId: item.resourceId, name: item.name, protocol: typeof item.config?.protocol === 'string' ? item.config.protocol : undefined }))}/>
+          </div>}
           {settingsActive && settingsSection === 'local' && <div className="config-prose config-local-page" ref={localPageRef}><header className="config-sec-head"><h2 tabIndex={-1}>本机</h2></header>
             <nav className="config-local-nav" ref={localNavRef} aria-label="本机设置分类">
               {LOCAL_ANCHORS.map(({ id, label, shortLabel }) => {
-                const dirty = (id === 'network' && Boolean(proxyDraft)) || (id === 'memory-embedding' && Boolean(embeddingDraft));
+                const dirty = (id === 'network' && Boolean(proxyDraft));
                 return <ControlButton
                   key={id}
                   className="config-local-anchor"
@@ -1179,26 +1244,7 @@ export function SettingsWorkspace({ onOpenChat, page, roles, currentId, roleList
                   onCheckedChange={enabled => { setShareNotifications(enabled); saveShareNotifications(enabled); }}/>
               </div>
             </div>
-            <div className="config-grp" id="config-local-browser">
-              <div className="config-grp-label"><b>浏览器与登录</b><small>路径需保存生效</small></div>
-              <div className="config-grp-fields">
-                {(() => {
-                  const browserResource = resources.find(item => item.kind === 'mcp' && item.config.command === 'nowadays-browser');
-                  if (!catalogReady.resources) return <p role="status" className="nd-usage-caption">正在检测浏览器服务…</p>;
-                  if (!browserResource) return <p className="nd-usage-caption">未检测到内置浏览器服务，可在「MCP」分区查看。</p>;
-                  return <BrowserSettings resource={browserResource} active={localVisible}/>;
-                })()}
-              </div>
-            </div>
             <NetworkProxyGroup active={localVisible} initialDraft={proxyDraft} discardToken={draftState.localDiscardToken} onDraftChange={setProxyDraft} onSaving={setProxySaving}/>
-            <MobileDevicesGroup/>
-            <MemoryEmbeddingGroup active={localVisible} initialDraft={embeddingDraft} discardToken={draftState.localDiscardToken} onDraftChange={setEmbeddingDraft}
-              onSaving={setEmbeddingSaving} focusOnReturn={focusEmbedding || (localAnchor === 'memory-embedding' && !!embeddingDraft?.enabled)}
-              onAddService={draft => changeSection('model', () => {
-                setEmbeddingDraft(draft);
-                serviceSource.current = { source: 'embedding', direct: true };
-                setModelKind('model'); setNewModel(true);
-              })} models={resources.filter(item => item.kind === 'model' && item.enabled).map(item => ({ resourceId: item.resourceId, name: item.name, protocol: typeof item.config?.protocol === 'string' ? item.config.protocol : undefined }))}/>
             <div className="config-grp" id="config-local-connection"><div className="config-grp-label"><b>版本与连接</b></div><div className="config-grp-fields config-local-values">
               <div><span>资源读取</span><StatusDot status={resourceError ? 'error' : catalogReady.resources ? 'ok' : 'off'} label={resourceError ? T26.failed : catalogReady.resources ? T26.connected : '正在读取…'}/>{resourceError && <SettingsRefresh label="重试连接" success="资源读取已刷新" disabled={!catalogReady.resources} onRefresh={async signal => {
                 setCatalogReady(previous => ({ ...previous, resources: false }));

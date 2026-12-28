@@ -101,8 +101,10 @@
   min-width: 0;
   transition: background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
-.config-service-list-row:hover {
-  background: color-mix(in srgb, var(--cfg-selection) 32%, transparent);
+@media (hover: hover) {
+.config-service-list-row:has(.config-service-row-main:enabled:hover) {
+  background: var(--nd-semantic-color-row-hover);
+}
 }
 .config-service-list-row[data-disabled="true"] .config-service-row-copy strong {
   color: var(--cfg-muted);
@@ -188,9 +190,11 @@
   color: var(--cfg-muted);
   font-size: var(--nd-semantic-type-control-size);
 }
+@media (hover: hover) {
 .config-workspace .config-detail-back:not(.ui-button):hover {
   color: var(--cfg-ink);
-  background: color-mix(in srgb, var(--cfg-selection) 45%, transparent);
+  background: var(--nd-semantic-color-row-hover);
+}
 }
 .config-detail-switcher {
   position: relative;
@@ -247,7 +251,11 @@
   text-align: left;
   box-shadow: none;
 }
-.config-workspace button.config-detail-switch-option:not(.ui-button):hover,
+@media (hover: hover) {
+.config-workspace button.config-detail-switch-option:not(.ui-button):hover {
+  background: var(--nd-semantic-color-row-hover);
+}
+}
 .config-workspace button.config-detail-switch-option[aria-current="true"]:not(.ui-button) {
   background: color-mix(in srgb, var(--cfg-selection) 65%, transparent);
 }
@@ -306,9 +314,11 @@
   white-space: nowrap;
   box-shadow: none;
 }
+@media (hover: hover) {
 .config-workspace button.config-local-anchor:not(.ui-button):hover {
-  background: color-mix(in srgb, var(--cfg-selection) 42%, transparent);
+  background: var(--nd-semantic-color-row-hover);
   color: var(--cfg-ink);
+}
 }
 .config-workspace button.config-local-anchor[aria-current="true"]:not(.ui-button) {
   background: var(--nd-semantic-color-surface-raised);
@@ -658,11 +668,6 @@
   line-height: var(--nd-semantic-type-body-line);
   overflow-wrap: anywhere;
 }
-.config-browser-redirect .config-sum-val > span {
-  color: var(--cfg-muted);
-  font-size: var(--nd-semantic-type-control-size);
-  overflow-wrap: anywhere;
-}
 .config-kv-editor {
   display: grid;
   gap: var(--nd-primitive-space-2);
@@ -712,23 +717,25 @@
   overflow-wrap: anywhere;
 }
 
-.config-browser-roles {
-  display: grid;
-  gap: 8px;
-  padding-block: 12px;
-  overflow-wrap: anywhere;
+.config-service-kinds, .config-role-browser {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--nd-primitive-space-2);
 }
-.config-browser-login {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.config-browser-login > .config-browser-role-info {
-  flex: 1 1 12em;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.config-service-kinds .config-kind-tabs { flex: 1 1 240px; max-width: 360px; }
+.config-toggle-row:has(.config-role-browser) { flex-wrap: wrap; }
+.config-toggle-row:has(.config-role-browser) > span { min-width: 0; flex: 1; }
+.config-role-browser { flex-basis: 100%; }
+.config-role-browser p { flex: 1 1 220px; margin: 0; }
+.config-find { padding: var(--nd-semantic-space-panel-inset); }
+.config-find-list { display: grid; padding-block: var(--nd-primitive-space-2); }
+.config-find-list button { justify-content: start; text-align: start; flex-wrap: wrap; }
+.config-find small, .config-find p { font-size: var(--nd-semantic-type-caption-size); color: var(--nd-semantic-color-text-muted); }
+@media (min-width: 961px) and (min-height: 690px) {
+  .config-book .config-tabs button[data-group]:not(.ui-button) {
+    margin-block-start: 28px;
+  }
+  .config-book .config-tabs button[data-group]::after {
+    content: attr(data-group); position: absolute; top: -24px; left: var(--nd-primitive-space-3);
+    font-size: var(--nd-semantic-type-caption-size); color: var(--cfg-muted);
+    height: auto; background: none; text-align: start; pointer-events: none;
+  }
 }

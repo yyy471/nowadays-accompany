@@ -172,10 +172,10 @@
 .config-sum{position:relative;box-sizing:border-box;width:auto;border:0;background:transparent;color:inherit;font:inherit;text-align:left;display:grid;grid-template-columns:clamp(92px, 15%, 132px) minmax(0,1fr) auto;gap:20px;align-items:center;margin:0 -12px;padding:16px 12px;border-radius:var(--nd-semantic-radius-action);cursor:pointer;overflow:hidden;transition:background var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in),box-shadow var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in)}
 /* 角色摘要独占正文宽度，避免悬停底色伸出阅读栏。 */
 .config-role-editor .config-sum { margin-inline: 0; }
-.config-sum:hover,.config-sum:focus-within{background:color-mix(in srgb,var(--cfg-paper) 70%,var(--cfg-selection));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cfg-ink) 10%,transparent),var(--nd-semantic-shadow-rest);transition:background var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),box-shadow var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out)}
+@media (hover: hover) {
+  .config-sum:not(.ro):hover { background: var(--nd-semantic-color-row-hover); transition-duration: var(--nd-semantic-motion-micro); }
+}
 .config-sum+.config-sum:before{content:"";position:absolute;left:12px;right:12px;top:0;border-top:1px solid color-mix(in srgb,var(--cfg-ink) 10%,transparent);transition:opacity var(--nd-semantic-motion-micro)}
-.config-sum:not(:hover):not(:focus-within)+.config-sum:not(:hover):not(:focus-within):before{transition:opacity var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in)}
-.config-sum:hover:before,.config-sum:focus-within:before,.config-sum:hover+.config-sum:before,.config-sum:focus-within+.config-sum:before{opacity:0}
 .config-sum-name strong{display:block;font-size:15px;font-weight:600;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .config-sum-val{min-width:0}
 .config-sum-val>b{display:block;font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -199,11 +199,10 @@
 /* 状态点右侧统一槽位：编辑按钮 / 开关 / 空位同格叠放，宽度由隐形「编辑」撑开。 */
 .config-sum-slot{display:inline-grid;align-items:center;justify-items:end}
 .config-sum-slot>*{grid-area:1/1}
+.config-sum[data-service-group] .config-sum-slot{min-width:48px}
 .config-sum-slot-ghost{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border:1px solid transparent;font:600 12px var(--nd-semantic-font-body);visibility:hidden;pointer-events:none}
 /* 只读行与开关行不抬起、无悬停底色。 */
 .config-sum.ro{cursor:default}
-.config-sum.ro:hover,.config-sum.ro:focus-within{background:transparent;box-shadow:none}
-.config-sum.ro:hover:before,.config-sum.ro:focus-within:before{opacity:1}
 .config-sum.ro+.config-sum:before{opacity:1}
 /* 值 / 参数片段（可点开对应组）：点状下划线悬停显色。 */
 .config-chip-v,.config-chip-k{display:inline;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;border:0;margin:0;padding:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer;border-radius:var(--nd-semantic-radius-tick);text-decoration:underline dotted transparent;text-underline-offset:3px;transition:color var(--nd-semantic-motion-micro),text-decoration-color var(--nd-semantic-motion-micro)}
@@ -393,7 +392,6 @@
 .config-role-name-ctl{flex:0 1 320px;min-width:min(100%,200px);max-width:320px}
 .config-role-name-meta{margin:0;color:var(--cfg-muted);font-size:var(--nd-semantic-type-caption-size);line-height:var(--nd-semantic-type-caption-line)}
 .config-role-profile .config-profile-stack>.config-sum{margin-inline:0;padding:var(--nd-primitive-space-3) var(--nd-primitive-space-3);border-block:1px solid var(--cfg-rule)}
-.config-role-profile .config-profile-stack>.config-sum:is(:hover,:focus-within){border-color:transparent}
 .config-role-profile .config-stage-card-box{margin-top:0}
 .config-role-card-manage{display:grid;gap:var(--nd-primitive-space-3)}
 .config-role-card-action-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--nd-primitive-space-2) var(--nd-primitive-space-3)}
@@ -667,7 +665,6 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
 .config-byline span { flex: none; }
 .config-byline strong { font: 400 var(--nd-semantic-type-section-size)/1.4 var(--nd-semantic-font-title); color: var(--cfg-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .config-role-editor .config-sec-head h2, .config-sec-head h2 { font: 400 var(--nd-semantic-type-page-size)/1.3 var(--nd-semantic-font-title); letter-spacing: .04em; }
-.config-network-dirty { color: var(--cfg-accent); font-size: var(--nd-semantic-type-caption-size); }
 .config-return-link { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .config-role-effort {
   display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
@@ -794,9 +791,11 @@ html[data-motion="reduced"] .studio-shell:is([data-page="role-config"],[data-pag
   text-overflow: ellipsis;
 }
 .config-book .config-tabs:not([data-role-tabs]) button:not([aria-current]):hover { transform: none; }
+@media (hover: hover) {
 .config-book .config-tabs button:not([aria-current]):hover {
-  background: color-mix(in srgb, var(--cfg-selection) 45%, transparent);
+  background: var(--nd-semantic-color-row-hover);
   color: var(--cfg-ink);
+}
 }
 .config-book .config-tabs button[aria-current="page"]:not(.ui-button) {
   background: var(--nd-semantic-color-surface-raised);

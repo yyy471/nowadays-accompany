@@ -360,7 +360,8 @@ async function run() {
   // 无兼容服务时可暂时离开本机设置。取消和新增都交还焦点，只有保存才改变设置。
   await click(element('.ui-page-dock .ui-menu-trigger'));
   await click(button('设置', '.ui-menu-panel:not([inert])'));
-  await nav('本机');
+  await nav('模型服务');
+  await click(button('记忆搜索', '.config-service-kinds'));
   const group = '#config-local-memory-embedding';
   const enable = element(group + ' input[type=checkbox]');
   const model = element(group + ' input[role=combobox]');

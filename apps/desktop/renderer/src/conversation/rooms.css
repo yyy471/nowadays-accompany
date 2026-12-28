@@ -136,7 +136,9 @@
   font: inherit;
   cursor: pointer;
 }
-.room-entry:hover { background: var(--nd-semantic-color-selection); }
+@media (hover: hover) {
+.room-entry:hover { background: var(--nd-semantic-color-row-hover); }
+}
 .room-entry:focus-visible { outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); }
 .room-entry:disabled { cursor: wait; }
 .room-faces {
@@ -277,7 +279,10 @@
 .room-presence tbody th div { display: flex; align-items: center; gap: var(--nd-primitive-space-3); }
 .room-presence .room-member-face { flex: none; }
 .room-presence label { display: grid; place-items: center; min-height: var(--nd-semantic-size-hit); cursor: pointer; }
-.room-presence label:is(:hover, :focus-within) { background: var(--nd-semantic-color-selection); border-radius: var(--nd-semantic-radius-action); }
+@media (hover: hover) {
+.room-presence label:hover { background: var(--nd-semantic-color-row-hover); border-radius: var(--nd-semantic-radius-action); }
+}
+.room-presence label:focus-within { background: var(--nd-semantic-color-selection); border-radius: var(--nd-semantic-radius-action); }
 .room-presence label:has(:disabled) { cursor: not-allowed; }
 .room-presence label:has([aria-disabled="true"]) { cursor: wait; }
 .room-session {
@@ -313,7 +318,9 @@
   color: inherit;
   font-weight: var(--nd-semantic-type-emphasis);
 }
-.room-toolbar .room-title .room-menu-title:hover { background: var(--nd-semantic-color-selection); }
+@media (hover: hover) {
+.room-toolbar .room-title .room-menu-title:hover { background: var(--nd-semantic-color-row-hover); }
+}
 .room-menu-title > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .room-menu-title > svg { flex: none; }
 .room-where {
@@ -365,7 +372,9 @@
   font-size: var(--nd-semantic-type-control-size);
   cursor: pointer;
 }
-.room-channels label:hover { background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-entry); }
+@media (hover: hover) {
+.room-channels label:hover { background: var(--nd-semantic-color-row-hover); color: var(--nd-semantic-color-entry); }
+}
 .room-channels label:has(:checked) { background: var(--nd-semantic-color-commit); color: var(--nd-semantic-color-on-solid); }
 .room-channels label:has(:focus-visible) { outline: var(--nd-component-focus-width) solid var(--nd-component-focus-color); outline-offset: var(--nd-component-focus-offset); }
 .room-channels label:has(:disabled) { cursor: wait; }
@@ -442,7 +451,9 @@
 }
 .room-seat span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .room-seat:focus-visible { outline-offset: -3px; }
-.room-seat:hover:not(:disabled) { background: var(--nd-semantic-color-selection); color: var(--nd-semantic-color-entry); }
+@media (hover: hover) {
+.room-seat:hover:not(:disabled) { background: var(--nd-semantic-color-row-hover); color: var(--nd-semantic-color-entry); }
+}
 .room-seat[aria-pressed="true"] { background: var(--nd-semantic-color-commit); color: var(--nd-semantic-color-on-solid); }
 .room-seat:disabled { color: var(--nd-semantic-color-disabled-text); cursor: not-allowed; }
 .room-dialogue { display: flex; flex-direction: column; gap: var(--nd-primitive-space-3); min-height: 0; min-width: 0; }

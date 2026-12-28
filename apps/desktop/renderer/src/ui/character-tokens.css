@@ -18,6 +18,8 @@
   --nd-primitive-color-navy-deep: #25343B;
   --nd-primitive-color-pink: #D9B2BC;
   --nd-primitive-color-pink-pale: #F5E9EB;
+  --nd-primitive-color-row-hover: #F3EFE6;
+  --nd-primitive-color-row-pressed: #EBE7DE;
   --nd-primitive-color-red: #8C413B;
   --nd-primitive-color-red-deep: #632D29;
   --nd-primitive-color-brass: #795719;
@@ -295,6 +297,8 @@
   --nd-semantic-color-accent-binding: var(--nd-primitive-color-brass);
   --nd-semantic-color-line-binding: var(--nd-primitive-color-brass-rule);
   --nd-semantic-color-selection: var(--nd-primitive-color-pink-pale);
+  --nd-semantic-color-row-hover: var(--nd-primitive-color-row-hover);
+  --nd-semantic-color-row-pressed: var(--nd-primitive-color-row-pressed);
   --nd-semantic-color-accent-decorative: var(--nd-primitive-color-pink);
   --nd-semantic-color-commit: var(--nd-primitive-color-navy);
   --nd-semantic-color-commit-hover: var(--nd-primitive-color-navy-deep);
@@ -835,6 +839,8 @@
   --nd-primitive-color-navy-deep: #D0E2EC;
   --nd-primitive-color-pink: #B78FA0;
   --nd-primitive-color-pink-pale: #343140;
+  --nd-primitive-color-row-hover: #272F3F;
+  --nd-primitive-color-row-pressed: #303745;
   --nd-primitive-color-red: #E8A598;
   --nd-primitive-color-red-deep: #F2C0B5;
   --nd-primitive-color-brass: #DFBA77;
@@ -1112,6 +1118,8 @@
   --nd-semantic-color-accent-binding: var(--nd-primitive-color-brass);
   --nd-semantic-color-line-binding: var(--nd-primitive-color-brass-rule);
   --nd-semantic-color-selection: var(--nd-primitive-color-pink-pale);
+  --nd-semantic-color-row-hover: var(--nd-primitive-color-row-hover);
+  --nd-semantic-color-row-pressed: var(--nd-primitive-color-row-pressed);
   --nd-semantic-color-accent-decorative: var(--nd-primitive-color-pink);
   --nd-semantic-color-commit: var(--nd-primitive-color-navy);
   --nd-semantic-color-commit-hover: var(--nd-primitive-color-navy-deep);

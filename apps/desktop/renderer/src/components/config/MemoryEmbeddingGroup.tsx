@@ -39,6 +39,7 @@ export function MemoryEmbeddingGroup({ active, models, initialDraft, discardToke
   settingsRef.current = settings;
   const [draft, setDraft] = useState(initialDraft ?? emptyDraft);
   const restored = useRef(initialDraft);
+  const lastDiscard = useRef(discardToken);
   const returnToField = useRef(focusOnReturn);
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
@@ -113,7 +114,8 @@ export function MemoryEmbeddingGroup({ active, models, initialDraft, discardToke
 
   // 确认离开配置页并放弃改动时，重置常驻组件的内部草稿到已保存基线。
   useEffect(() => {
-    if (!discardToken) return;
+    if (lastDiscard.current === discardToken) return;
+    lastDiscard.current = discardToken;
     testController.current?.abort();
     testSeq.current += 1;
     restored.current = null;

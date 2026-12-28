@@ -1,3 +1,4 @@
+import { BrowserSettings } from './BrowserSettings';
 import { describeCapabilities, pricingDraft, pricingOf } from '../model/model-catalog';
 import { Disclosure, Select } from '../../ui';
 import { useEffect, useRef, useState } from 'react';
@@ -61,9 +62,8 @@ import {
   type Resource,
 } from './settings-shared';
 
-type ExtensionTarget = { onOpenBrowserSettings?: () => void };
 
-function ResourceDetail({ resource, showPrice, onPriceOpened, onOpenBrowserSettings, roles, activities, active, canWrite, testedOverride, onTested, onRemoved, onUpdated }: ExtensionTarget & { showPrice: boolean; onPriceOpened: () => void; resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; canWrite: boolean; testedOverride?: boolean | null; onTested: (tested: boolean | null) => void; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
+function ResourceDetail({ resource, showPrice, onPriceOpened, roles, activities, active, canWrite, testedOverride, onTested, onRemoved, onUpdated }: { showPrice: boolean; onPriceOpened: () => void; resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; canWrite: boolean; testedOverride?: boolean | null; onTested: (tested: boolean | null) => void; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
   const sheetApi = useSheet();
   const write = useWrite();
   const savedRef = useRef(resource);
@@ -324,7 +324,7 @@ function ResourceDetail({ resource, showPrice, onPriceOpened, onOpenBrowserSetti
     sheetApi.open({ id: sheetId, title: resource.name + ' · 费用估算', shape: 'compact', group: '费用估算' });
     onPriceOpened();
   }, [active, resource.kind, resource.name, sheetId, sheetApi, showPrice, onPriceOpened]);
-  if (resource.kind !== 'model') return <ExtensionManagement onOpenBrowserSettings={onOpenBrowserSettings} resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
+  if (resource.kind !== 'model') return <ExtensionManagement resource={resource} roles={roles} activities={activities} active={active} onRemoved={onRemoved} onUpdated={onUpdated}/>;
   const open = (group?: string, trigger?: HTMLElement) => sheetApi.open({ id: sheetId, title: group ? `${resource.name} · ${group}` : `编辑「${resource.name}」`, shape: group ? 'compact' : 'full', group, anchor: trigger?.closest<HTMLElement>('.config-sum') ?? trigger, focusReturn: trigger?.matches('button') ? trigger : trigger?.querySelector<HTMLElement>('.config-sum-edit') });
   const discard = () => { const saved = savedRef.current; setPrice(pricingDraft(saved.config.pricing)); setDraftName(saved.name); setDraftSafety(vertexSafetyOf(saved.config.vertexSafety)); setDraftAdapter(modelAdapterOf(saved.config)); setDraftUrl(String(saved.config.baseUrl || ''), saved.config.vertexRouting); setModel(savedModelNameOf(saved)); setSecretDraft(createSecretDraft(saved.credential?.status)); setSecretVisible(false); setSecretError(''); setMessage(''); setShowErrors(false); probe.cancelPending(); };
   const secretStatus = !resource.credential?.status || resource.credential.status === 'missing' ? 'none' : resource.credential?.status === 'unavailable' ? 'error' : 'ok';
@@ -639,7 +639,7 @@ function sameExtensionEnv(next: Record<string, string>, saved: unknown): boolean
   return keys.length === Object.keys(baseline).length && keys.every(key => Object.hasOwn(baseline, key) && baseline[key] === next[key]);
 }
 
-function ExtensionManagement({ resource, onOpenBrowserSettings, roles, activities, active, onRemoved, onUpdated }: ExtensionTarget & { resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
+function ExtensionManagement({ resource, roles, activities, active, onRemoved, onUpdated }: { resource: Resource; roles: RoleListItem[]; activities: Activity[]; active: boolean; onRemoved: (id: string) => void; onUpdated: (resource?: Resource) => void }) {
   const [report, setReport] = useState<ResourceReferences | null>(null);
   const [reportError, setReportError] = useState('');
   const sheetApi = useSheet();
@@ -818,11 +818,7 @@ function ExtensionManagement({ resource, onOpenBrowserSettings, roles, activitie
   return <div hidden={!active} className="config-prose">
     <ServiceHeading title={resource.name} address={address} enabled={resource.enabled} onEdit={!isMcp && resource.officialSkill ? undefined : trigger => open(undefined, trigger)}/>
     {isMcp ? <>
-      {browser ? <div className="config-sum ro config-browser-redirect">
-        <span className="config-sum-name"><strong>浏览器与登录</strong></span>
-        <span className="config-sum-val"><span>浏览器路径与账号登录已在「本机 → 浏览器与登录」统一管理</span></span>
-        <span className="config-sum-end">{onOpenBrowserSettings && <Button size="sm" onClick={onOpenBrowserSettings}>前往本机设置</Button>}</span>
-      </div> : remote ? <>
+      {browser ? <BrowserSettings resource={resource} active={active}/> : remote ? <>
         <ServiceRow label="服务地址" value={String(resource.config.url || '')} onOpen={trigger => open('服务地址', trigger)}/>
         <ServiceRow label="请求头" value={headerKeys.join('、') || '无'} status={headerKeys.length ? 'ok' : 'none'} statusText={headerKeys.length ? '已设置' : '未设置'} onOpen={trigger => open('请求头', trigger)}/>
       </> : <>

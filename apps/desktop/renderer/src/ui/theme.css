@@ -77,7 +77,7 @@
   outline-offset: calc(-1 * var(--nd-component-focus-width));
 }
 @media (hover: hover) {
-  .ui-combobox-options > [role="option"]:hover { background: var(--nd-semantic-color-selection); }
+  .ui-combobox-options > [role="option"]:hover { background: var(--nd-semantic-color-row-hover); }
 }
 @media (forced-colors: active) {
   .ui-combobox-options > [data-active] { outline-color: Highlight; }

@@ -24,6 +24,8 @@ export interface SheetState {
   placement?: 'right-center';
   /** 显式焦点返回控件，允许锚定整行与触发按钮分开。 */
   focusReturn?: HTMLElement | null;
+  /** 从清单直接编辑时关闭后恢复清单。已有导航目标优先。 */
+  returnToList?: () => void;
 }
 
 export interface SheetContextValue {
@@ -138,7 +140,7 @@ export function SheetProvider({ children, controller }: { children: ReactNode; c
   const close = useCallback((saved: boolean, after?: () => void, receipt?: string, suspendDraft = false) => {
     const target = current.current;
     if (!target || leaving.current) return;
-    const then = after ?? pendingThen.current;
+    const then = after ?? pendingThen.current ?? target.returnToList;
     pendingThen.current = null;
     leaving.current = true;
     setClosing(true);

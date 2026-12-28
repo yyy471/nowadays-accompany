@@ -10,7 +10,7 @@ type Snapshot = { title: string; url: string; ready: string; blocked: string; te
 const invalid = () => new AppError(400, "BROWSER_ARGUMENTS_INVALID", "请核对操作、标签编号及 browser_read 最近返回的元素编号");
 const result = (data: unknown): McpToolCallResult => ({ isError: false, content: [{ type: "text", text: JSON.stringify(data) }] });
 const blocked = (reason: string) => {
-  throw new AppError(409, "BROWSER_BLOCKED", reason + "，请停止重试并告知用户，在设置 → MCP 的角色浏览器窗口中处理");
+  throw new AppError(409, "BROWSER_BLOCKED", reason + "，请停止重试并告知用户，在「角色配置 → 工具与技能 → MCP」打开该角色的浏览器，亲自处理网站验证");
 };
 
 export class BrowserPages {

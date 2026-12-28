@@ -29,7 +29,7 @@ wavHeader.writeUInt16LE(16, 34); wavHeader.write('data', 36); wavHeader.writeUIn
 fs.writeFileSync(sampleWavPath, wavHeader);
 const roles = ['甲', '乙'].map((name, i) => ({ roleId: i ? 'b' : 'a', displayName: `${name}角色`, status: 'ready' }));
 const browserStatus = { resourceId: 'x90', detectedPath: 'C:/Program Files/Chrome/chrome.exe', customPath: null,
-  effectivePath: 'C:/Program Files/Chrome/chrome.exe', roles: [{ roleId: 'a', name: '甲角色', enabled: true, login: 'closed' }] };
+  effectivePath: 'C:/Program Files/Chrome/chrome.exe', roles: [{ roleId: 'b', name: '乙角色', enabled: true, login: 'closed' }] };
 const resources = [{ resourceId: 'm1', kind: 'model', name: '测试模型', enabled: true, config: { protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:1234', modelName:'local-model' }, credential: { status: 'missing' }, lastTest: null }, { resourceId: 'x1', kind: 'mcp', name: '文件工具', enabled: true, config: { command: 'node', args: [], env: {} } }];
 const roleStates = { a: 'active', b: 'active', c: 'active' };
 const definitions = {};
@@ -381,7 +381,7 @@ const server = http.createServer((req, res) => {
     return json(res, { error: { code: 'SKILL_DIRECTORY_' + skillFailure } }, 400);
   if (p === '/v1/resources/mcp/browser/login') {
     return readRaw(req, raw => {
-      assert.equal(JSON.parse(raw).roleId, 'a');
+      assert.equal(JSON.parse(raw).roleId, 'b');
       browserStatus.roles[0].login = 'open';
       json(res, browserStatus);
     });
@@ -743,10 +743,42 @@ async function run() {
   await tab('工具与技能');
   await openRoleRow('ext:mcp');
   await click(field('[role=switch][aria-label="为角色开启文件工具"]'));
+  await click(field('[role=switch][aria-label="为角色开启角色独立浏览器"]'));
+  assert.equal(await ev("!!document.querySelector('.config-role-browser button')"), false, '草稿未保存不能打开浏览器');
   await save();
   await until(() => bindings.b.some(item => item.capability === 'mcp' && !item.enabled));
   assert.ok(bindings.b.some(item => item.capability === 'chat_model'));
   await closed();
+  await openRoleRow('ext:mcp');
+  await until(() => ev("document.querySelector('.config-role-browser')?.textContent.includes('恢复活动')"), '停机角色不允许打开专用窗口');
+  await close();
+  const changeBrowserRoleState = async state => {
+    await click(element('.ui-page-dock .ui-menu-trigger'));
+    await click(button('设置', '.ui-menu-panel:not([inert])'));
+    await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
+    await tab('角色管理');
+    await click(`${poster('乙角色')}.querySelector('.config-status-actions button')`);
+    await until(() => ev(`${poster('乙角色')}?.dataset.state==='${state}'`));
+  };
+  await changeBrowserRoleState('active');
+  const findBrowserFor = async label => {
+    await click(button('查找设置', '.config-leaf-head'));
+    await until(() => ev("!!document.querySelector('.config-find input[type=search]')"));
+    await ev(setValue(element('.config-find input[type=search]'), '浏览器'));
+    await click("[...document.querySelectorAll('.config-find-list button')].find(item=>item.innerText.includes('为角色打开浏览器'))");
+    await click(button(label, '.config-find-list'));
+  };
+  await findBrowserFor('乙角色');
+  const loginButton = field('.config-role-browser button');
+  await until(() => ev(`${loginButton}?.innerText.includes('打开乙角色的浏览器')`), '登录跟随编辑中的角色');
+  await click(loginButton);
+  await click(button('打开专用窗口', '[role=alertdialog]'));
+  await until(() => ev(`${loginButton}.disabled && ${loginButton}.textContent.includes('专用窗口已打开')`));
+  browserStatus.roles[0].login = 'closed';
+  await until(() => ev(`!${loginButton}.disabled`));
+  await close();
+  await changeBrowserRoleState('stopped');
+  await returnRole();
   await tab('额度');
   const quota = editor + ' [data-edit=quota]';
   const quotaInput = element(quota + ' input[type=number]');
@@ -931,19 +963,18 @@ async function run() {
   await until(() => !resources.some(item => item.resourceId === 'x2'));
   await select('x90');
   await heading('角色独立浏览器');
-  assert.equal(await ev(`!!document.querySelector('${body} .config-browser-login')`), false, '内置浏览器 MCP 不再重复嵌入登录列表');
-  await click(button('前往本机设置', body));
-  await until(() => ev("!!document.querySelector('#config-local-browser .config-browser-login button')"), '跳转至本机浏览器与登录');
-  const browserGroup = '#config-local-browser';
-  const loginButton = element(`${browserGroup} .config-browser-login button`);
+  const browserGroup = body;
   const pathEdit = element(`${browserGroup} [aria-label="编辑浏览器路径"]`);
   await until(() => ev(`!!${pathEdit}`));
+  const sharedBrowser = await ev(`document.querySelector('${browserGroup}').innerText`);
+  assert.match(sharedBrowser, /角色配置 → 工具与技能 → MCP/);
+  assert.doesNotMatch(sharedBrowser, /打开.+的浏览器|打开专用窗口/);
   for (const preset of ['nightwave','daylight']) {
     await click(element(themeControl(preset)));
     await until(() => ev(`document.documentElement.dataset.uiPreset === '${preset}'`));
     for (const [width, height] of [[1440,840],[720,540],[1280,800]]) {
       await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      await until(() => ev(`[${loginButton}, ${pathEdit}].every(node => {
+      await until(() => ev(`[${pathEdit}].every(node => {
         const box = node.getBoundingClientRect();
         return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
       })`), '浏览器操作在正文宽度内');
@@ -961,10 +992,6 @@ async function run() {
   await save();
   await closed();
   assert.equal(browserStatus.customPath, null);
-  await click(loginButton);
-  await until(() => ev(`${loginButton}.disabled && ${loginButton}.textContent.includes('用户操作中')`));
-  browserStatus.roles[0].login = 'closed';
-  await until(() => ev(`!${loginButton}.disabled`));
   await tab('MCP');
   await select('x1');
   await click(button('删除 MCP…'));
@@ -1039,7 +1066,7 @@ async function run() {
   await until(() => ev(`${policy}?.value === 'manual' && !${policy}.disabled && ${address}?.value === 'ftp://invalid'`), '重新进入本机保留未保存的策略和地址');
   assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]')?.getAttribute('aria-label')?.includes('网络代理')"), true);
   assert.equal(await ev("document.querySelector('.config-local-anchor[aria-current]')?.innerText.trim()"), '代理', '窄窗使用单行短标签');
-  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.getAttribute('aria-label')?.includes('记忆搜索'))"), true);
+  assert.equal(await ev("[...document.querySelectorAll('.config-local-anchor')].some(el => el.getAttribute('aria-label')?.includes('记忆搜索'))"), false);
   const proxyLayout = () => ev(`[${element(proxy)}.offsetHeight, (${button('保存', proxy)}).offsetTop]`);
   const beforeError = await proxyLayout();
   await click(button('保存', proxy));
@@ -1058,13 +1085,14 @@ async function run() {
   const embedding = '#config-local-memory-embedding';
   const recallSwitch = element(embedding + ' input[type="checkbox"]');
   const recallName = element(embedding + ' input[role=combobox]');
-  await clickLocalAnchor('记忆搜索');
+  await tab('模型服务');
+  await click(button('记忆搜索', '.config-service-kinds'));
   await until(() => ev(`!!${recallSwitch} && !${recallSwitch}.disabled`));
   await click(recallSwitch);
   await until(() => ev(`!!${recallName}`));
   await ev(setValue(recallName, 'bge-m3'));
   await tab('模型服务');
-  await tab('本机');
+  await click(button('记忆搜索', '.config-service-kinds'));
   await until(() => ev(`${recallName}?.value === 'bge-m3' && !${recallSwitch}?.disabled && ${recallSwitch}.checked === true`), '从模型服务返回仍保留记忆搜索开关和型号');
   assert.ok(await ev(`${element(embedding)}.textContent.includes('未保存') && !!${button('保存', embedding)}`));
   await ev(setValue(recallName, ''));
@@ -1454,13 +1482,19 @@ async function run() {
 
   await pickRole('__new');
   await sheetTitle('新建角色');
-  await setFields([['input', '丙角色'], ['textarea', '丙的设定']]);
+  // 同名角色必须能在查找设置中选对，删除其中一位后不再显示编号。
+  await setFields([['input', '乙角色'], ['textarea', '丙的设定']]);
   await click(sheetButton('创建角色'));
-  await isPicked('丙角色');
+  await isPicked('乙角色 · #c');
   await closed();
   await until(() => ev("document.querySelectorAll('.config-scrim,.config-book-scrim').length===0"));
-  await pickRole('b');
-  await isPicked('乙角色');
+  await click(element('.ui-page-dock .ui-menu-trigger'));
+  await click(button('设置', '.ui-menu-panel:not([inert])'));
+  await until(() => ev("document.querySelector('.studio-shell')?.dataset.page==='settings'"));
+  await findBrowserFor('乙角色 · #b');
+  await isPicked('乙角色 · #b');
+  await until(() => ev("document.querySelector('.config-role-browser')?.textContent.includes('恢复活动')"));
+  await close();
   await tab('设定');
   await expandDisclosure('管理角色卡');
   await openSheet(button('删除角色', editor), '删除角色');
@@ -1475,7 +1509,7 @@ async function run() {
   await click(`document.querySelectorAll('${sheet} input[name=role-delete]')[1]`);
   await click(sheetButton('删除'));
   await until(() => roleDeletes.some(item => item.roleId === 'a' && item.choice === '0'));
-  await isPicked('丙角色');
+  await isPicked('乙角色');
   await until(() => ev("document.querySelector('.config-result-notice')?.textContent.includes('尚待清理')"));
   await expandDisclosure('管理角色卡');
   await until(() => ev(`${button('删除角色', editor)}?.disabled`));

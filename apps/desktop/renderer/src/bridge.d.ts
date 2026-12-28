@@ -16,6 +16,7 @@ interface Window {
     waiting(id: number): void;
     reply(id: number, accepted: boolean): void;
     importSource?: (kind: ImportKind, dropped?: File[]) => Promise<ImportSourceResult | null>;
+    chooseEngineeringProgram?: () => Promise<string | null>;
     chooseRoleExportDirectory?: () => Promise<string | null>;
     openRoleWorkspace?: (roleId: string) => Promise<{ ok: true } | { ok: false; message: string }> };
 }

@@ -108,7 +108,7 @@ export class MobileDevices {
       ...(this.state.identity && { hostName: mobileHostName(this.pin) }),
       roles: this.access.roles(), rooms: this.chats?.rooms?.list() ?? [], ...(this.failure && { error: this.failure }),
       ...(device && { device: {
-        deviceId: device.binding.deviceId, roleIds: device.snapshots.map(r => r.roleId),
+        deviceId: device.binding.deviceId, scopeVersion: device.binding.scopeVersion, roleIds: device.snapshots.map(r => r.roleId),
         ...(this.lastContact?.deviceId === device.binding.deviceId && { lastContactAt: this.lastContact.at }),
         roomGrants: device.binding.grants.flatMap(g => g.kind === "group" ? [{ roomId: g.roomId, title: g.title,
           canSend: g.canSend, canNominate: !!g.canNominate, canContinue: !!g.canContinue, includeHistory: !!g.includeHistory }] : []),
@@ -436,6 +436,60 @@ export class MobileDevices {
       grants: distinguish([...device.binding.grants, grant]) };
     this.save({ ...this.state, device: { ...device, binding, snapshots: [...device.snapshots, snapshot] } });
     return this.status();
+  }
+
+  private editableDevice(deviceId: string, expectedScopeVersion: number) {
+    const device = this.boundDevice(deviceId);
+    if (device.binding.scopeVersion !== expectedScopeVersion) {
+      throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权已更新，请重新核对后再保存");
+    }
+    if (this.calls?.settings.status().current || this.proofs.rotationTicketId) {
+      throw new AppError(409, "MOBILE_GRANT_BUSY", "请先处理通话或密钥更新，再修改授权");
+    }
+    return device;
+  }
+
+  // 校验、计算边界和持久化在同一个同步步骤完成，不先移除会话，也不影响其他授权。
+  private replaceGrant(device: MobileDevice, current: MobileGrant, next: MobileGrant, snapshots = device.snapshots) {
+    const grants = device.binding.grants.map(item => item === current ? next : item);
+    const binding = { ...device.binding, grants, scopeVersion: device.binding.scopeVersion + 1 };
+    this.save({ ...this.state, device: { ...device, binding, snapshots } });
+    return this.status();
+  }
+
+  updateRole(change: { deviceId: string; expectedScopeVersion: number; roleId: string; includeHistory: boolean; allowImages: boolean }) {
+    const { deviceId, expectedScopeVersion, roleId, includeHistory, allowImages } = change;
+    const device = this.editableDevice(deviceId, expectedScopeVersion);
+    const snapshot = device.snapshots.find(item => item.roleId === roleId);
+    const current = device.binding.grants.find(g => g.kind === "direct" && g.peer.roleId === roleId);
+    if (!snapshot || current?.kind !== "direct" || !current.canSend || !this.chats || snapshot.windowId !== current.windowId) {
+      throw unavailable();
+    }
+    const live = this.revalidate(snapshot);
+    const historyChanged = (snapshot.includeHistory ?? device.includeHistory) !== includeHistory;
+    if (!historyChanged && !!current.canImage === allowImages) return this.status();
+    const updated = { ...snapshot, name: live.name, includeHistory };
+    // 历史范围变化需要新会话，防止旧游标与待发消息跨越新边界。只改图片时保持原水位。
+    const next = historyChanged
+      ? { ...this.directGrant(updated, includeHistory, true, { allowImages, allowCalls: !!current.canCall }), ...(current.title && { title: current.title }) }
+      : { ...current, canImage: allowImages };
+    return this.replaceGrant(device, current, next, device.snapshots.map(item => item === snapshot ? updated : item));
+  }
+
+  updateRoom(change: MobileRoomPermission & { deviceId: string; expectedScopeVersion: number; includeHistory: boolean }) {
+    const { deviceId, expectedScopeVersion, includeHistory, roomId, canSend, canContinue, canNominate } = change;
+    const device = this.editableDevice(deviceId, expectedScopeVersion);
+    const rooms = this.chats?.rooms;
+    const current = device.binding.grants.find(g => g.kind === "group" && g.roomId === roomId);
+    if (!rooms || current?.kind !== "group" || rooms.refresh(current) !== current) throw roomChanged();
+    const choice = rooms.select({ roomId, canSend, canContinue, canNominate });
+    const historyChanged = !!current.includeHistory !== includeHistory;
+    if (!historyChanged && current.canSend === canSend && !!current.canContinue === canContinue &&
+        !!current.canNominate === canNominate) return this.status();
+    const next = historyChanged
+      ? { ...rooms.grant(choice, includeHistory), title: current.title }
+      : { ...current, canSend, canContinue, canNominate, audienceVersion: randomUUID() };
+    return this.replaceGrant(device, current, next);
   }
 
   voiceGrant(deviceId: string, roleId: string, allowCalls: boolean) {

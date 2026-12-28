@@ -199,10 +199,15 @@ async function run() {
     await wait("!!document.querySelector('.config-tabs button[aria-label=本机]')", '设置分区');
     await ev("document.querySelector('.config-tabs button[aria-label=本机]').click()");
     await wait("!!document.querySelector('#config-local-connection')", '本机配置');
-    await wait("document.querySelector('#config-local-network select:not(:disabled)')?.value === 'off' && !!document.querySelector('#config-local-memory-embedding input[type=checkbox]:not(:disabled)')", '本机代理和检索配置已读取');
+    await wait("document.querySelector('#config-local-network select:not(:disabled)')?.value === 'off'", '本机代理配置已读取');
     assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('开发版')"), false);
     assert.equal(await ev("document.querySelector('#config-local-connection .config-local-values b').textContent"), require('../../package.json').version);
     assert.equal(await ev("document.querySelector('#config-local-connection').innerText.includes('打开日志目录')"), false);
+    await ev("document.querySelector('.config-tabs button[aria-label=模型服务]').click()");
+    const memory = "[...document.querySelectorAll('.config-service-kinds button')].find(button => button.textContent === '记忆搜索')";
+    await wait('!!' + memory, '模型服务提供记忆搜索入口');
+    await ev(memory + '.click()');
+    await wait("!!document.querySelector('#config-local-memory-embedding input[type=checkbox]:not(:disabled)')", '记忆搜索配置已读取');
     expectingExit = true;
     trayClick('退出 Nowadays');
     return;

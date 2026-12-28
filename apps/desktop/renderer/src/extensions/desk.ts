@@ -3,7 +3,7 @@ import type { RoleListItem } from '../types';
 import { hasExtensionFault } from './repair-request';
 
 export type DeskView = 'desk' | 'catalog';
-export interface DeskPosition { view: DeskView; extId?: string; file?: string }
+export interface DeskPosition { view: DeskView; extId?: string; file?: string; roleId?: string; fromStory?: boolean }
 export function entries(items: Extension[], kind: string) {
   return items.filter(item => item.status === 'enabled').flatMap(extension =>
     extension.ui.filter(entry => entry.slot === kind).map(entry => ({

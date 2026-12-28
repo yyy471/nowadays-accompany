@@ -57,9 +57,10 @@ test('执行器授权按服务和型号匹配，只提交池中仍存在的成�
 
 test('工程执行器控件使用服务清单，新产品、停用与旧设置共存', async () => {
   const { EngineeringExecutors } = await vite.ssrLoadModule('/src/components/config/EngineeringExecutors.tsx');
-  const render = (settings: object) => renderToStaticMarkup(createElement(EngineeringExecutors, {
-    settings, blocked: false, save: async () => true,
-  }));
+  const { ConfirmProvider } = await vite.ssrLoadModule('/src/ui/confirm.tsx');
+  const render = (settings: object) => renderToStaticMarkup(createElement(ConfirmProvider, null, createElement(EngineeringExecutors, {
+    settings, blocked: false, save: async () => true, refresh: () => {}, addModel: () => {},
+  })));
   assert.equal(render({ members: [] }), '');
   const markup = render({ enabled: false, members: [first, { ...second, resourceName: '源 B' }], defaultExecutorId: 'fixture', executors: [{
     id: 'fixture', displayName: '第四个产品', driver: 'cli', modelProtocols: ['fixture-protocol'], installed: false,
@@ -70,7 +71,9 @@ test('工程执行器控件使用服务清单，新产品、停用与旧设置�
   assert.match(markup, /fixture-protocol/);
   assert.match(markup, /工程已关闭/);
   assert.match(markup, /检测版本/);
-  assert.match(markup, /清除自定义位置/);
+  assert.match(markup, /恢复自动查找/);
+  assert.match(markup, /指定位置已失效/);
+  assert.doesNotMatch(markup, /可执行文件的完整路径/);
   assert.match(markup, /已使用自定义位置/);
   assert.match(markup, /源 B · shared/);
   assert.match(markup, /<h4/);

@@ -54,24 +54,21 @@ export const roleSections = [
 export type RoleSection = typeof roleSections[number]['id'];
 
 export const settingSections = [
-  { id: 'model', title: '模型服务', icon: 'slots', hint: '接入的服务可供多个角色选用' },
-  { id: 'mcp', title: 'MCP', icon: 'package', hint: '连接外部工具，再为角色单独启用' },
-  { id: 'skill', title: '技能', icon: 'notebook', hint: '导入技能，再为角色单独启用' },
+  { id: 'model', title: '模型服务', icon: 'slots', hint: '对话、语音、生图、记忆搜索', group: '角色与服务' },
+  { id: 'mcp', title: '工具与技能', icon: 'package', hint: 'MCP、技能和共用浏览器程序' },
   { id: 'roles', title: '角色管理', icon: 'accounts', hint: '新建、导入或管理角色的活动状态' },
-  { id: 'user-profile', title: '我的资料', icon: 'user', hint: '各角色默认使用的称呼和身份' },
-  { id: 'usage', title: '用量', icon: 'activity', hint: '查看模型调用和 Token 消耗' },
-  { id: 'local', title: '本机', icon: 'settings', hint: '外观、通知、网络和移动设备' },
-  { id: 'engineering', title: '工程', icon: 'terminal', hint: '工程模型与任务调度' },
+  { id: 'user-profile', title: '我的资料', icon: 'user', hint: '各角色默认使用的称呼和身份', group: '个人与设备' },
+  { id: 'mobile', title: '手机连接', icon: 'phone', hint: 'Android、安卓、移动设备、配对、授权、通话和外出直连' },
+  { id: 'local', title: '本机', icon: 'settings', hint: '外观、动效、通知、网络代理和版本' },
+  { id: 'engineering', title: '工程', icon: 'terminal', hint: '工程模型与任务调度，Claude Code、Codex CLI 和 Pi', group: '工程与用量' },
+  { id: 'usage', title: '用量', icon: 'activity', hint: '模型调用、价格和 Token 消耗' },
 ] as const;
-export type SettingsSection = typeof settingSections[number]['id'];
+export type SettingsSection = typeof settingSections[number]['id'] | 'skill' | 'embedding';
 
 export const LOCAL_ANCHORS: ReadonlyArray<{ id: string; label: string; shortLabel: string }> = [
   { id: 'appearance', label: '外观与动效', shortLabel: '外观' },
   { id: 'notifications', label: '来信通知', shortLabel: '通知' },
-  { id: 'browser', label: '浏览器与登录', shortLabel: '浏览器' },
   { id: 'network', label: '网络代理', shortLabel: '代理' },
-  { id: 'mobile', label: '移动设备', shortLabel: '手机' },
-  { id: 'memory-embedding', label: '记忆搜索', shortLabel: '记忆搜索' },
   { id: 'connection', label: '版本与连接', shortLabel: '版本' },
 ];
 export const modelBaseUrlPlaceholder = (adapter: string) => defaultModelBaseUrl(adapter) || 'https://…/v1';

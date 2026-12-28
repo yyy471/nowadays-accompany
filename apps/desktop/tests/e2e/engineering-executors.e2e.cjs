@@ -67,6 +67,12 @@ async function run() {
         const sources = await ev(`[...${panel}.querySelectorAll('.engineering-auth-row')].map(node=>node.querySelector('[role=switch]')?.getAttribute('aria-label'))`);
         assert.deepEqual(sources, ['官方地址 · deepseek-offline']);
       }
+      const beforeFind = pool.settings().revision;
+      const find = `[...${codex}.querySelectorAll('button')].find(button=>/查看本机安装|重新查找/.test(button.textContent))`;
+      await press(find, 'Enter', 13);
+      await wait(`!!${codex}.querySelector('.engineering-program-location select') || ${codex}.innerText.includes('未在常用目录找到')`, '只读查找返回候选或明确空态');
+      assert.equal(pool.settings().revision, beforeFind);
+      assert.equal(executor('codex').hasCustomPath, false);
       const authSwitch = codex + '.querySelector(".engineering-auth-row [role=switch]")';
       assert.equal(await ev(authSwitch + '.getAttribute("aria-checked")'), 'false');
       await press(authSwitch, 'Space', 32);
@@ -78,6 +84,8 @@ async function run() {
       assert.equal(await ev('document.activeElement.classList.contains("ui-disclosure-trigger")'), true);
       await ev(setValue(select, 'codex'));
       await until(() => pool.settings().defaultExecutorId === 'codex', '切换默认执行器');
+      assert.equal(await ev(codex + '.querySelector("input[type=text]")===null'), true);
+      await press(codex + '.querySelector(".engineering-program-location [aria-expanded]")', 'Enter', 13);
       const input = codex + '.querySelector("input[type=text]")';
       await wait(`${select}.value==='codex' && !${input}.disabled && !${input}.closest('[inert]')`, '默认项保存完毕');
       await ev(input + '.focus()');
@@ -113,9 +121,19 @@ async function run() {
           assert.ok(overflow.length >= 4 && Math.max(...overflow) <= 1, theme + width + ' 横向溢出 ' + overflow);
         }
       }
+      const manual = codex + '.querySelector(".engineering-program-location [aria-expanded]")';
+      await press(manual, 'Enter', 13);
+      await wait(`${input}===null && ${codex}.innerText.includes("有未保存的位置")`, '收起草稿后提示未保存状态');
+      await press(locationButton('放弃未保存的位置'), 'Enter', 13);
+      await press(manual, 'Enter', 13);
+      await wait(`${input}?.value===''`, '放弃草稿后清空路径');
+      assert.equal(pool.settings().revision, revision);
       await tab('模型服务');
       await tab('工程');
       await wait(`${select}?.value==='codex' && ${authSwitch}?.getAttribute("aria-checked")==='true'`, '重新打开后读回默认项与授权');
+      assert.equal(await ev(input + '===null'), true);
+      await press(codex + '.querySelector(".ui-disclosure-trigger")', 'Enter', 13);
+      await press(codex + '.querySelector(".engineering-program-location [aria-expanded]")', 'Enter', 13);
       assert.equal(await ev(input + '.value'), '');
       await ev("window.realFetch=window.fetch;window.fetch=(url,init)=>String(url).endsWith('/resources/" + official.resourceId + "/models') ? Promise.resolve(Response.json({models:['deepseek-updated']})) : realFetch(url,init)");
       await press(element('.engineering-pool-list li button[aria-label^=编辑]'), 'Enter', 13);

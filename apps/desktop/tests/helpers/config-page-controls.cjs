@@ -58,6 +58,16 @@ function configControls(evaluate, until) {
   }
 
   async function tab(label) {
+    if (label === 'MCP' || label === '技能') {
+      await tab('工具与技能');
+      if (await evaluate("!!document.querySelector('.config-service-head')")) {
+        await click("document.querySelector('.config-tabs [data-section-id=mcp]')");
+      }
+      const kind = `[...document.querySelectorAll('.config-service-kinds button')].find(button=>button.textContent.trim()===${JSON.stringify(label)})`;
+      await click(kind);
+      await until(() => evaluate(`(${kind})?.getAttribute('aria-pressed')==='true' && ${settled}`), 'tool tab ' + label);
+      return;
+    }
     const matching = `[...document.querySelectorAll('.config-tabs button')].find(button=>button.querySelector('.config-tab-label-full, strong')?.textContent.trim()===${JSON.stringify(label)})`;
     let tryAgainAt = 0;
     await until(async () => {
@@ -65,7 +75,7 @@ function configControls(evaluate, until) {
         const control=${matching};
         if(!control || !control.getClientRects().length)return false;
         const ready=${settled};
-        if(control.getAttribute('aria-current')==='page')return ready;
+        if(control.getAttribute('aria-current')==='page' && document.querySelector('.config-book')?.dataset.section!=='embedding')return ready;
         if(${Date.now() < tryAgainAt} || !ready || control.disabled || control.closest('[inert]') || document.querySelector('.config-sheet-confirm'))return false;
         control.click();
         return 'requested';

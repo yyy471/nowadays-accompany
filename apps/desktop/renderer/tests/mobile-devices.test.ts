@@ -257,7 +257,26 @@ test('暂停后仍可给已绑定手机添加群聊，仅可选未授权群，�
   assert.equal(mobileConfirmation({ ...current, device: { ...device, roomGrants: full } }, add()), null);
 });
 
-test('单聊和群聊合计只剩一项时仅能撤销整机，待领取期间禁止增删任何授权', () => {
+test('修改授权显示同名群短编号及撤回后果，过期版本和旧版只读单聊不能提交', () => {
+  const shared = { deviceId: device.deviceId, expectedScopeVersion: 3, includeHistory: true };
+  const context = { ...status, rooms: [...rooms, { ...rooms[0], roomId: 'other' }], device: {
+    ...roomDevice, scopeVersion: 3, roomGrants: [{ ...book, includeHistory: true, canSend: true, canNominate: true }],
+  } };
+  const change = { action: 'update-room', body: { ...shared, ...readOnly } };
+  const confirmation = mobileConfirmation(context, change);
+  assert.match(confirmation.title, /小满 · #book/);
+  assert.match(confirmation.description, /发消息、点名 → 只读.*历史消息范围不变.*草稿.*待确认/);
+  assert.equal(mobileConfirmation(context, { ...change, body: { ...change.body, expectedScopeVersion: 2 } }), null);
+  const edit = { action: 'update-role', body: { ...shared, roleId: 'a', allowImages: false } };
+  const direct = { ...device, scopeVersion: 3, roleGrants: [{ roleId: 'a', canImage: true, includeHistory: true, allowMessages: true }] };
+  assert.match(mobileConfirmation({ ...status, device: direct }, edit).description, /待确认的图片.*通话权限不变/);
+  assert.equal(mobileConfirmation({ ...status, device: direct, rotationTicketId: 'busy' }, edit), null);
+  direct.roleGrants[0].allowMessages = false;
+  assert.equal(mobileConfirmation({ ...status, device: direct }, edit), null);
+  assert.match(access({ device: direct }), /旧授权需撤销后重新配对/);
+});
+
+test('单聊和群聊合计只剩一项时禁止单独移除，待领取期间禁止增删任何授权', () => {
   const current = { ...status, rooms, device: { ...roomDevice, roleIds: ['a'] } };
   const removeRoom = { action: 'remove-room', body: { deviceId: device.deviceId, roomId: 'book' } };
   const removeRole = { action: 'remove-role', body: { deviceId: device.deviceId, roleId: 'a' } };
@@ -335,6 +354,9 @@ test('同名角色用短编号区分，选择、配对、审批和已绑定结�
   const select = access({ roles });
   assert.match(select, /小满 · #9ad312/);
   assert.match(select, /小满 · #8434c1/);
+  const matchingSuffix = access({ roles: [roles[0], { roleId: 'other-9ad312', name: '小满' }] });
+  assert.match(matchingSuffix, /小满 · #example-9ad312/);
+  assert.match(matchingSuffix, /小满 · #other-9ad312/);
   for (const html of [
     access({ roles }, { invitation: { ...invitation, roleIds } }),
     access({ roles, pending: { ...pending, roleIds } }),

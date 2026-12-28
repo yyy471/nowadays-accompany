@@ -140,7 +140,7 @@ export function awaitingReplyOf(task?: Task | null): AwaitingReply | null {
  * 同一任务较早的暂停活动、普通消息或无分享的暂停都不得复用该投影。
  */
 export function awaitingReplyFor(activity: Activity | null | undefined, task?: Task | null): AwaitingReply | null {
-  if (!activity || activity.status !== 'paused' || !activity.sharedMessage || !task) return null;
+  if (!activity || activity.status !== 'paused' || !activity.sharedMessage || activity.sharedMessage.channel === 'phone' || !task) return null;
   const reply = awaitingReplyOf(task);
   if (!reply) return null;
   return activity.taskId === task.taskId && activity.roleId === task.roleId

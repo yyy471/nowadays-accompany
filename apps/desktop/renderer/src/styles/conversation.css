@@ -120,7 +120,9 @@
 .dialogue-pane-switches { position: relative; flex-wrap: wrap; }
 .dialogue-pane-actions { margin-left: auto; flex: none; }
 .dialogue-page .dialogue-pane-icon { display: grid; place-items: center; width: 34px; height: 34px; min-width: 34px; padding: 0; border: 1px solid transparent; border-radius: var(--nd-semantic-radius-action); color: var(--dlg-muted); background: transparent; box-shadow: none; }
-.dialogue-page .dialogue-pane-icon:hover, .dialogue-page .dialogue-pane-icon[aria-expanded="true"] { color: var(--dlg-ink); background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-page .dialogue-pane-icon:hover { color: var(--dlg-ink); background: var(--nd-semantic-color-row-hover); } }
+.dialogue-page .dialogue-pane-icon[aria-expanded="true"] { color: var(--dlg-ink); background: var(--dlg-selection); }
 .dialogue-pane-icon svg { width: 17px; height: 17px; }
 .dialogue-connection { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 34px; flex: none; }
 .dialogue-connection-label { display: none; }
@@ -142,7 +144,8 @@
 .dialogue-connection[data-state="retrying"]::before, .dialogue-connection[data-state="connecting"]::before, .dialogue-connection[data-state="loading"]::before { background: var(--nd-semantic-color-warning); animation: dialogue-connection-pulse var(--nd-semantic-motion-decay) var(--nd-semantic-motion-ease-standard) infinite; }
 .dialogue-connection[data-state="closed"]::before { background: var(--nd-semantic-color-danger); opacity: 1; }
 .dialogue-page .dialogue-role-button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 0 8px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-action); color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); white-space: nowrap; }
-.dialogue-role-button:hover { background: var(--dlg-selection); color: var(--dlg-ink); }
+@media (hover: hover) {
+.dialogue-role-button:hover { background: var(--nd-semantic-color-row-hover); color: var(--dlg-ink); } }
 .dialogue-role-button[aria-expanded="true"] { border-color: var(--dlg-entry); background: var(--dlg-selection); color: var(--dlg-ink); }
 
 /* ---------- Layout ---------- */
@@ -250,7 +253,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   color: var(--dlg-commit);
   font-weight: 600;
 }
-.dialogue-stage-note button:hover { background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-stage-note button:hover { background: var(--nd-semantic-color-row-hover); } }
 .dialogue-layout[data-layout="avg"] .dialogue-stage-note {
   top: var(--theater-top, 4rem);
   bottom: auto;
@@ -290,7 +294,9 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-message.assistant .dialogue-speech .dialogue-bubble { flex: 0 1 auto; min-width: 0; }
 .dialogue-speech:has(.dialogue-speaker) .dialogue-bubble { max-width: min(calc(100% - 40px), 42em); }
 .dialogue-speaker { flex: none; display: grid; place-items: center; width: 36px; min-width: 36px; height: 36px; border: 1px solid transparent; border-radius: var(--nd-semantic-radius-action); color: var(--dlg-muted); }
-.dialogue-speaker:hover, .dialogue-speaker[data-playing] { color: var(--dlg-ink); background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-speaker:hover { color: var(--dlg-ink); background: var(--nd-semantic-color-row-hover); } }
+.dialogue-speaker[data-playing] { color: var(--dlg-ink); background: var(--dlg-selection); }
 .dialogue-speaker[aria-disabled="true"] { opacity: .5; }
 .dialogue-speaker svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .dialogue-direction { position: relative; display: flex; align-items: center; width: 94%; min-height: 24px; margin: 2px 0; padding-left: 38px; color: var(--dlg-cue-ink); }
@@ -319,7 +325,7 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 
 /* Round tools */
 .dialogue-messages[data-scrolled] { mask-image: linear-gradient(to bottom, transparent, currentColor 16px); }
-.dialogue-message:not(:hover):not(:focus-within) [data-history-generate] { opacity: 0; pointer-events: none; }
+@media (hover: hover) { .dialogue-message:not(:hover):not(:focus-within) [data-history-generate] { opacity: 0; pointer-events: none; } }
 .dialogue-round-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding-inline: 2px; }
 .dialogue-scene-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; color: var(--dlg-entry); font-size: 12px; }
 .dialogue-scene-chip:hover { text-decoration: underline; text-underline-offset: 4px; }
@@ -329,9 +335,9 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
   border: 1px solid transparent; border-radius: var(--nd-semantic-radius-action);
   color: var(--dlg-muted); background: transparent; box-shadow: none;
 }
-.dialogue-page .dialogue-round-tools .dialogue-scene-tool:hover,
-.dialogue-page .dialogue-round-tools .dialogue-scene-tool:focus-visible,
-.dialogue-page .dialogue-round-tools .dialogue-scene-tool[aria-pressed="true"] { color: var(--dlg-ink); background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool:hover { color: var(--dlg-ink); background: var(--nd-semantic-color-row-hover); } }
+.dialogue-page .dialogue-round-tools .dialogue-scene-tool:focus-visible, .dialogue-page .dialogue-round-tools .dialogue-scene-tool[aria-pressed="true"] { color: var(--dlg-ink); background: var(--dlg-selection); }
 .dialogue-page .dialogue-round-tools .dialogue-scene-tool[aria-pressed="true"] { border-color: var(--dlg-outline); }
 .dialogue-scene-tool svg { width: 16px; height: 16px; }
 .dialogue-scene-pending { display: inline-flex; align-items: center; gap: 6px; color: var(--dlg-muted); font-size: 13px; }
@@ -380,7 +386,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-advance-meta small { color: var(--dlg-muted); font-size: 12px; }
 .dialogue-advance-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
 .dialogue-page .dialogue-advance-secondary { min-height: 36px; padding: 6px 12px; border: 1px solid var(--dlg-outline); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-paper); color: var(--dlg-ink); font-size: 13px; }
-.dialogue-page .dialogue-advance-secondary:hover { background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-page .dialogue-advance-secondary:hover { background: var(--nd-semantic-color-row-hover); } }
 .dialogue-page .dialogue-advance-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 14px; border: 1px solid var(--dlg-commit); border-radius: var(--nd-semantic-radius-action); background: var(--dlg-commit); color: var(--nd-semantic-color-on-solid); font-size: 13px; font-weight: 600; }
 .dialogue-page .dialogue-advance-primary:hover { background: var(--nd-semantic-color-commit-hover); }
 .dialogue-page[data-motion="reduced"] .dialogue-waiting-dots i,
@@ -505,7 +512,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-history-text { margin: 0; font-size: var(--nd-semantic-type-body-size); line-height: var(--nd-semantic-type-body-line); color: var(--dlg-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialogue-history-state { display: inline-block; margin-left: 8px; font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); color: var(--dlg-entry); }
 .dialogue-history-jump { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 28px; height: 28px; padding: 0 6px; border-radius: var(--nd-semantic-radius-action); color: var(--dlg-muted); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); white-space: nowrap; flex-shrink: 0; }
-.dialogue-history-jump:hover:not(:disabled) { color: var(--dlg-ink); background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-history-jump:hover:not(:disabled) { color: var(--dlg-ink); background: var(--nd-semantic-color-row-hover); } }
 .dialogue-history-hits { display: flex; flex-direction: column; gap: 10px; }
 .dialogue-history-hit { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-field); background: var(--dlg-paper); box-shadow: var(--nd-semantic-shadow-rest); cursor: pointer; }
 .dialogue-history-hit[data-active-hit] { border-color: var(--dlg-entry); background: color-mix(in srgb, var(--dlg-selection) 55%, var(--dlg-paper)); }
@@ -541,11 +549,11 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-snippet-cue + .dialogue-snippet-text { margin-top: 3px; }
 @media (hover: hover) {
   .dialogue-history-entry { transition: background-color var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in); }
-  .dialogue-history-entry:hover { background: color-mix(in srgb, var(--dlg-selection) 52%, var(--dlg-paper)); transition-duration: var(--nd-semantic-motion-micro); transition-timing-function: var(--nd-semantic-motion-ease-out); }
+  .dialogue-history-entry:hover:not(:has(.dialogue-history-jump:hover,.dialogue-history-hit:hover)) { background: var(--nd-semantic-color-row-hover); transition-duration: var(--nd-semantic-motion-micro); transition-timing-function: var(--nd-semantic-motion-ease-out); }
   .dialogue-history-entry .dialogue-history-jump { transition: color var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in), background-color var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in); }
   .dialogue-history-entry:is(:hover, :focus-within) .dialogue-history-jump { transition-duration: var(--nd-semantic-motion-micro); transition-timing-function: var(--nd-semantic-motion-ease-out); }
   .dialogue-history-hit { transition: box-shadow var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in), border-color var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in), transform var(--nd-semantic-motion-micro-exit) var(--nd-semantic-motion-ease-in); }
-  .dialogue-history-hit:hover { border-color: var(--dlg-outline); box-shadow: var(--nd-semantic-shadow-hover); transform: translateY(-1px); transition-duration: var(--nd-semantic-motion-micro); transition-timing-function: var(--nd-semantic-motion-ease-out); }
+  .dialogue-history-hit:hover { border-color: var(--dlg-outline); background: var(--nd-semantic-color-row-hover); transition-duration: var(--nd-semantic-motion-micro); transition-timing-function: var(--nd-semantic-motion-ease-out); }
 }
 .dialogue-page mark { color: var(--dlg-entry); background: color-mix(in srgb, var(--dlg-pink) 28%, var(--dlg-paper)); border-radius: var(--nd-semantic-radius-tick); padding: 0 1px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .dialogue-history-empty { flex: 1; margin: auto; padding: 30px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 150px; }
@@ -716,7 +724,8 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 /* 已接收但未安排回复：等待原因与恢复入口 */
 .dialogue-wait-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 7px; padding: 8px 10px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-action); background: color-mix(in srgb, var(--dlg-selection) 45%, var(--dlg-paper)); color: var(--dlg-ink); font-size: 12px; line-height: 18px; }
 .dialogue-wait-notice button { min-height: 30px; padding: 4px 10px; border: 1px solid var(--dlg-rule); border-radius: var(--nd-semantic-radius-action); font-size: 12px; color: var(--dlg-ink); background: var(--dlg-paper); }
-.dialogue-wait-notice button:hover { background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-wait-notice button:hover { background: var(--nd-semantic-color-row-hover); } }
 /* 对话内轻量取消任务（310 §4.3）：只在存在可取消任务时出现。 */
 .dialogue-page .dialogue-task-cancel{display:flex;align-items:center;gap:6px;height:34px;padding:0 10px;border:1px solid var(--nd-semantic-color-line-control);border-radius:var(--nd-semantic-radius-action);background:var(--nd-semantic-color-surface);color:var(--nd-semantic-color-text-muted);font-family:var(--nd-semantic-font-body);font-size:var(--nd-semantic-type-caption-size);cursor:pointer}
 .dialogue-page .dialogue-task-cancel:hover,.dialogue-page .dialogue-task-cancel:focus-visible{border-color:var(--nd-semantic-color-danger);color:var(--nd-semantic-color-danger)}
@@ -912,7 +921,9 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 }
 .dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar { padding: var(--theater-top-gap); pointer-events: none; border: 0; background: transparent; }
 .dialogue-layout[data-layout="avg"] .dialogue-pane-toolbar .dialogue-role-button { border-color: transparent; color: var(--theater-ink); background: transparent; }
-.dialogue-layout[data-layout="avg"] .dialogue-role-button:is(:hover, [aria-expanded="true"]) { background: var(--dlg-selection); }
+@media (hover: hover) {
+.dialogue-layout[data-layout="avg"] .dialogue-role-button:hover { background: var(--nd-semantic-color-row-hover); } }
+.dialogue-layout[data-layout="avg"] .dialogue-role-button[aria-expanded="true"] { background: var(--dlg-selection); }
 .dialogue-layout[data-layout="avg"] .theater-panel:has(.dialogue-zone > :is(.dialogue-wait-notice, .dialogue-scene-chip),
   .theater-editor:not([hidden]) :is(.dialogue-wait-notice, .dialogue-composer-attachments, .dialogue-reply-error, .player-segments)) {
   height: auto;

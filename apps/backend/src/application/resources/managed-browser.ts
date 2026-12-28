@@ -152,7 +152,7 @@ export class ManagedBrowser {
 
   private async start(id: string, visible: boolean) {
     const { effectivePath } = this.settings();
-    if (!effectivePath && !this.fixture) throw new AppError(409, "BROWSER_NOT_FOUND", "未找到可用浏览器，请在设置 → MCP 检查 Chrome 或 Edge 路径");
+    if (!effectivePath && !this.fixture) throw new AppError(409, "BROWSER_NOT_FOUND", "未找到可用浏览器，请在「设置 → 工具与技能 → MCP」检查 Chrome 或 Edge 路径");
     let handle: RuntimeHandle;
     try {
       handle = this.runtimes.register(id, managedBrowserCommand, {

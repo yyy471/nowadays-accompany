@@ -471,6 +471,8 @@ export function HistoryPanel({
                   ref={element => { if (element) dayButtons.current.set(key, element); else dayButtons.current.delete(key); }}
                   aria-pressed={on} tabIndex={on ? 0 : -1}
                   aria-label={`${dateLabel(key)} ${weekday(key)}，${count} 条消息${searching ? (hitCount ? `，命中 ${hitCount} 处` : '，没有命中') : ''}`}
+                  onFocus={event => { if (event.currentTarget.matches(':focus-visible')) showDayTooltip(key, event.currentTarget); }}
+                  onBlur={() => setHoveredTip(current => current?.key === key ? null : current)}
                   onMouseEnter={event => showDayTooltip(key, event.currentTarget)}
                   onMouseLeave={() => setHoveredTip(current => (current?.key === key ? null : current))}
                   onClick={() => selectDay(key)}>

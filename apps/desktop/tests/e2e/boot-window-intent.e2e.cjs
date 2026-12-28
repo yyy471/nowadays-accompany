@@ -33,7 +33,7 @@ async function session(profile, mode) {
     if (p === '/v1/health' && !healthy) { waiting = res; return; }
     if (p === '/v1/health') return json({ status: 'ok' });
     if (!healthy) early.push(p);
-    // 本机分区按 settings 读取两个对象，不能走下方的空列表兜底。
+    // 代理与记忆搜索分别读取 settings 对象，不能走下方的空列表兜底。
     if (p === '/v1/network/proxy-settings') return json({ settings: {
       mode: 'off', proxyUrl: null, noProxy: null, systemProxyUrl: null,
       effective: { kind: 'direct', source: 'off', proxyUrl: null },

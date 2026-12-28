@@ -39,7 +39,7 @@ async function verifyLongTextAndContrast({ cmd, ev, until, nav, out, errors, lon
   const geometry = [];
   const stability = [];
   const problems = [];
-  const allSections = ['模型服务', 'MCP', '技能', '角色管理', '我的资料', '用量', '本机', '工程'];
+  const allSections = ['模型服务', '工具与技能', '角色管理', '我的资料', '手机连接', '本机', '工程', '用量'];
   for (const theme of ['白昼来信', '晚风电台']) {
     const targetPreset = theme === '晚风电台' ? 'nightwave' : 'daylight';
     await ev(`[...document.querySelectorAll('.ui-theme-switcher button')].find(button=>button.textContent.includes(${JSON.stringify(theme)})).click()`);
@@ -364,6 +364,10 @@ async function verifyLargeCatalogList({ cmd, ev, until, nav }) {
   await until(() => ev("window.__bulkPatches.length === 1 && window.__bulkPatches[0].id === 'bulk-7' && window.__bulkPatches[0].enabled === false"), '行内 Switch 按需 PATCH 停用 bulk-7');
   assert.equal(await ev("!!document.querySelector('.config-catalog-page')"), true, '行内启停留在清单内');
   assert.equal(await ev("window.__bulkRefReads"), 1, '仅点击的那一项按需读取 /references');
+  await click(element('.config-service-list-row[data-resource-id="bulk-7"] button[aria-label^="编辑"]'));
+  await until(() => ev("document.querySelector('.config-sheet h3')?.textContent.includes('重名主力服务')"), '清单直接进入对应服务编辑表单');
+  await click(element('.config-sheet .config-sheet-x'));
+  await until(() => ev("!document.querySelector('.config-sheet') && document.querySelector('.config-catalog-filter input')?.value === 'deepseek-special' && document.activeElement?.closest('.config-service-list-row')?.dataset.resourceId === 'bulk-7'"), '直接编辑后回到清单的搜索结果和焦点');
   // 进入详情并核查「切换服务」控件（>1 项时可见）及返回清单后恢复搜索词与触发行焦点。
   await openService('bulk-7');
   await until(() => ev("document.querySelector('.config-service-head h2')?.textContent === '重名主力服务'"), '进入 bulk-7 详情');

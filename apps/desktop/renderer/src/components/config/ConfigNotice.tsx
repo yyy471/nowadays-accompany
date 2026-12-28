@@ -48,7 +48,10 @@ export function ConfigNotice({ message, noticeKey, tone = 'neutral', onDismiss }
       stopTimer();
       exit?.pause();
     };
-    const resume = () => { if (exit) exit.play(); else schedule(); };
+    const resume = () => {
+      if (element.matches(':hover, :focus-within') || timer !== null) return;
+      if (exit) exit.play(); else schedule();
+    };
     const close = () => { stopTimer(); exit?.cancel(); dismiss.current(); };
     closeRef.current = close;
     finishMotion.current = () => {
@@ -56,8 +59,14 @@ export function ConfigNotice({ message, noticeKey, tone = 'neutral', onDismiss }
       if (exit) close();
     };
     element.addEventListener('mouseenter', pause); element.addEventListener('mouseleave', resume);
-    if (!element.matches(':hover')) schedule();
-    return () => { finishMotion.current = null; closeRef.current = () => dismiss.current(); stopTimer(); enter?.cancel(); exit?.cancel(); element.removeEventListener('mouseenter', pause); element.removeEventListener('mouseleave', resume); };
+    element.addEventListener('focusin', pause); element.addEventListener('focusout', resume);
+    resume();
+    return () => {
+      finishMotion.current = null; closeRef.current = () => dismiss.current();
+      stopTimer(); enter?.cancel(); exit?.cancel();
+      element.removeEventListener('mouseenter', pause); element.removeEventListener('mouseleave', resume);
+      element.removeEventListener('focusin', pause); element.removeEventListener('focusout', resume);
+    };
   }, [message, noticeKey]);
   useLayoutEffect(() => { if (reduced) finishMotion.current?.(); }, [reduced]);
 

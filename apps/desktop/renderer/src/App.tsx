@@ -138,7 +138,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
     if (next === page) return;
     const apply = () => {
       if (next !== 'extensions' && next !== 'settings') showStories(false);
-      if (next === 'extensions') deskPosition.current = { view: 'catalog' };
+      if (next === 'extensions' && !storyMode) deskPosition.current = { view: 'catalog' };
       // 临时离开去补配置时，保留原来的消息与来源页。
       if (!['settings', 'role-config', 'conversation'].includes(next)) setDeskBookmark(undefined);
       setReturnPosition(undefined);
@@ -680,7 +680,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   return <>
     {storyMode && <Activity mode={readingStory ? 'visible' : 'hidden'}>
       <Suspense fallback={<p role="status">正在打开书架…</p>}>
-        <Stories night={preset === 'nightwave'} exit={() => showStories(false)}
+        <Stories night={preset === 'nightwave'} exit={() => { setReturnPosition(deskPosition.current); showStories(false); }}
           configure={() => navigate('settings', () => issueWorkspaceRequest({ kind: 'settings', section: 'model',
             modelKind: 'model', fromExtensions: true, fromStory: true }))}/>
       </Suspense>

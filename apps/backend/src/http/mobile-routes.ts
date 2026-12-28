@@ -41,6 +41,10 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
   }
   post("config", config, data => mobile.configure(data));
   post("pair", scope, data => mobile.issue(data.roleIds, data.includeHistory, data.allowMessages, data.rooms, data));
+  const update = device.extend({ expectedScopeVersion: z.number().int().positive(), includeHistory: z.boolean() });
+  post("update-role", update.extend({ roleId: z.string().min(1).max(128), allowImages: z.boolean() }),
+    data => mobile.updateRole(data));
+  post("update-room", update.extend(room.shape), data => mobile.updateRoom(data));
   post("add-room", room.extend({ deviceId: z.string().uuid(), includeHistory: z.boolean() }),
     ({ deviceId, includeHistory, ...choice }) => mobile.addRoom(deviceId, choice, includeHistory));
   post("remove-room", device.extend({ roomId: z.string().min(1).max(128) }), data => mobile.removeRoom(data.deviceId, data.roomId));

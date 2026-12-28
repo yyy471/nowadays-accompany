@@ -33,7 +33,7 @@ test("独立安装按项隔离坏清单和程序路径，默认项失效不换�
     const dir = path.join(root, id);
     await fs.mkdir(dir, { recursive: true });
     if (id === "empty") continue;
-    const manifest = { id, displayName: id, driver: "cli", nativeResume: false, entry: "index.mjs",
+    const manifest = { id, displayName: id, ...(id === "codex" && { command: "fixturecli" }), driver: "cli", nativeResume: false, entry: "index.mjs",
       modelProtocols: id === "protocol" ? ["unknown"] : ["openai-responses"],
       ...(id === "badbin" && { windowsBins: ["../secret.exe"] }) };
     await fs.writeFile(path.join(dir, "manifest.json"), id === "pi" ? "{secret" : JSON.stringify(manifest));
@@ -65,6 +65,33 @@ test("独立安装按项隔离坏清单和程序路径，默认项失效不换�
     executors: [{ id: "codex", enabled: true, allowedMembers: null, executablePath: process.execPath }] });
   assert.doesNotMatch(JSON.stringify(settings), /secret|engineering install|node\.exe|HOST_IMPORTED/);
   assert.equal(settings.readiness, "unavailable");
+  const pathsBefore = process.env.PATH;
+  const bin = process.platform === "win32" ? "fixturecli.exe" : "fixturecli";
+  const first = path.join(temp.path, bin);
+  const second = path.join(root, bin);
+  await fs.writeFile(first, "never run", { mode: 0o755 });
+  await fs.writeFile(second, "never run", { mode: 0o755 });
+  try {
+    process.env.PATH = [temp.path, root, temp.path].join(path.delimiter);
+    const list = pool.programs("codex");
+    assert.equal(list.items.length, 2);
+    assert.equal(list.revision, settings.revision);
+    assert.doesNotMatch(JSON.stringify(list), /engineering install|adapters|fixturecli/);
+    assert.equal(pool.settings().revision, settings.revision);
+    const select = (candidateId: string) => pool.update({ expectedRevision: settings.revision, executors: [{ id: "codex", candidateId }] });
+    const choices = pool.programs("codex").items;
+    assert.throws(() => select(list.items[0]!.candidateId), { code: "ENGINEERING_PROGRAM_CHANGED" });
+    await fs.unlink(first);
+    assert.throws(() => select(choices[0]!.candidateId), { code: "ENGINEERING_PROGRAM_CHANGED" });
+    assert.equal(select(choices[1]!.candidateId).revision, settings.revision + 1);
+    // 即使套用最新的配置版本，旧扫描也不能再用于切换程序。
+    assert.throws(() => pool.update({ expectedRevision: settings.revision + 1,
+      executors: [{ id: "codex", candidateId: choices[1]!.candidateId }] }), { code: "ENGINEERING_PROGRAM_CHANGED" });
+    assert.equal(pool.catalog().find(c => c.id === "codex")?.executablePath, await fs.realpath(second));
+  } finally {
+    process.env.PATH = pathsBefore;
+    pool.update({ executors: [{ id: "codex", executablePath: process.execPath }] });
+  }
   assert.deepEqual(pool.available(roleId, taskId), { ids: ["codex"], defaultExecutorId: "pi" });
   assert.throws(() => pool.allocate(roleId, taskId), /ENGINEERING_MANIFEST_INVALID/);
   const binding = pool.allocate(roleId, taskId, "codex");

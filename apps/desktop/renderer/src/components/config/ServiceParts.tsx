@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api';
-import { Button, ControlButton, fileDropProps, Icon, type IconName, SearchInput, StatusDot, Switch, type DotStatus } from '../../ui';
+import { Button, ControlButton, fileDropProps, Icon, IconButton, type IconName, SearchInput, StatusDot, Switch, type DotStatus } from '../../ui';
 import type { ProbeNotice } from '../model/model-picker';
 import { SheetHost } from './MediaSheet';
 import { ProbeFeedback, type ProbeFeedbackNotice } from './ProbeFeedback';
@@ -39,6 +39,7 @@ export interface ServiceIndexEntry {
   name: string;
   subtitle: string;
   searchText?: string;
+  readOnly?: boolean;
   enabled: boolean;
   status: [DotStatus, string];
 }
@@ -58,6 +59,7 @@ export function ServiceCatalogList({
   inlineToggleBusyId,
   toggleDisabled,
   onSelect,
+  onEdit,
   onToggleEnabled,
   onAdd,
 }: {
@@ -75,17 +77,18 @@ export function ServiceCatalogList({
   inlineToggleBusyId?: string | null;
   toggleDisabled?: boolean;
   onSelect: (id: string) => void;
+  onEdit: (entry: ServiceIndexEntry) => void;
   onToggleEnabled: (id: string, nextEnabled: boolean) => void;
   onAdd: (anchor: HTMLElement, dropped?: File[]) => void;
 }) {
   const filteredEntries = useMemo(() => filterServiceEntries(entries, search), [entries, search]);
-  const showToolbarAdd = !loading && !error && entries.length > 0;
+  const showToolbarAdd = !loading && !error;
   const skillDrop = kind === 'skill' ? fileDropProps((files, target) => onAdd(target, files)) : {};
   return <div className="config-prose config-catalog-page" {...(kind === 'skill' ? skillDrop : {})}>
     <header className="config-sec-head config-catalog-head">
       <div className="config-catalog-title">
         <h2 tabIndex={-1}>{heading}</h2>
-        {showToolbarAdd && <span className="config-catalog-count">{entries.length} 项</span>}
+        {showToolbarAdd && entries.length > 0 && <span className="config-catalog-count">{entries.length} 项</span>}
       </div>
       <div className="config-catalog-head-actions">
         {kind === 'skill' && <OfficialSkillGuide/>}
@@ -108,9 +111,6 @@ export function ServiceCatalogList({
       <div className="config-catalog-mark" aria-hidden="true"><Icon name={serviceIntro[kind][0]} size={32}/></div>
       <p>{T36.kind(SERVICE_NAMES[kind])}</p>
       <small>{serviceIntro[kind][1]}</small>
-      <Button className="config-catalog-add" variant="primary" finish="framed" icon="plus" size="sm"
-        title={kind === 'skill' ? '选择或拖入 SKILL.md、技能文件夹' : undefined}
-        onClick={event => onAdd(event.currentTarget)}>{serviceAction('添加', kind)}</Button>
     </div> : <>
       <div className="config-catalog-filter">
         <SearchInput
@@ -138,6 +138,8 @@ export function ServiceCatalogList({
                 <Icon name="chev-right" size={16}/>
               </span>
             </ControlButton>
+            {!entry.readOnly && <IconButton icon="edit" label={'编辑' + entry.name} variant="ghost" disabled={toggleDisabled || rowBusy}
+              onClick={() => onEdit(entry)}/>}
             <div className="config-service-row-switch">
               <Switch
                 checked={entry.enabled}
@@ -262,13 +264,13 @@ export function ServiceDetailBar({
 
 export function ServiceHeading({ title, address, enabled, tested, onEdit }: { title: string; address: string; enabled: boolean; tested?: boolean | null; onEdit?: (anchor: HTMLElement) => void }) {
   const [status, label] = serviceStatus(enabled, tested);
-  return <header className="config-sec-head config-service-head"><div className="config-service-line"><h2 tabIndex={-1} title={title}>{title}</h2><StatusDot status={status} label={label} bare faint/>{onEdit && <button type="button" className="config-service-edit" aria-label={ARIA.editItem(title)} onClick={event => onEdit(event.currentTarget)}><Icon name="edit" size={13}/>编辑</button>}<p title={address}>{address}</p></div></header>;
+  return <header className="config-sec-head config-service-head"><div className="config-service-line"><h2 tabIndex={-1} title={title}>{title}</h2><StatusDot status={status} label={label} bare faint/>{onEdit && <button type="button" className="config-service-edit" aria-label={ARIA.editItem(title)} onClick={event => onEdit(event.currentTarget)}><Icon name="edit" size={13}/>编辑服务</button>}<p title={address}>{address}</p></div></header>;
 }
 
 export function ServiceRow({ label, value, fullValue, keys = [], status = 'ok', statusText = '已保存', onOpen, children }: { label: string; value: string; fullValue?: string; keys?: string[]; status?: DotStatus; statusText?: string; onOpen?: (anchor: HTMLElement) => void; children?: ReactNode }) {
   return <div className={`config-sum${onOpen ? '' : ' ro'}${children ? ' config-switch-row' : ''}${fullValue !== undefined ? ' config-use-row' : ''}`} data-service-group={label} onClick={onOpen ? event => onOpen(event.currentTarget) : undefined}>
     <span className="config-sum-name"><strong>{label}</strong></span><span className="config-sum-val"><b title={fullValue || value}>{value}</b>{keys.filter(Boolean).length > 0 && <span className="config-sum-keys">{keys.filter(Boolean).map((key, index) => <span key={index} title={key}>{key}</span>)}</span>}</span>
-    <span className="config-sum-end"><StatusDot status={status} label={statusText} bare={status === 'ok' || status === 'none' || status === 'follow'} faint={status === 'ok' || status === 'none' || status === 'follow'}/><span className="config-sum-slot"><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="edit" size={13}/>编辑</span>{onOpen ? <button type="button" className="config-sum-edit" aria-label={`编辑${label}`} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget); }}><Icon name="edit" size={13}/>编辑</button> : children}</span></span>
+    <span className="config-sum-end"><StatusDot status={status} label={statusText} bare={status === 'ok' || status === 'none' || status === 'follow'} faint={status === 'ok' || status === 'none' || status === 'follow'}/><span className="config-sum-slot"><span className="config-sum-slot-ghost" aria-hidden="true"><Icon name="chev-right" size={14}/></span>{onOpen ? <button type="button" className="config-sum-edit" aria-label={`编辑${label}`} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget); }}><Icon name="chev-right" size={14}/></button> : children}</span></span>
   </div>;
 }
 

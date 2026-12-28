@@ -40,9 +40,11 @@
     color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out),
     border-color var(--nd-semantic-motion-micro) var(--nd-semantic-motion-ease-out);
 }
+@media (hover: hover) {
 .official-skill-topic-item:hover {
-  background: color-mix(in srgb, var(--nd-semantic-color-selection) 40%, transparent);
+  background: var(--nd-semantic-color-row-hover);
   color: var(--nd-semantic-color-text);
+}
 }
 .official-skill-topic-item[aria-current="true"] {
   background: var(--nd-semantic-color-selection);
