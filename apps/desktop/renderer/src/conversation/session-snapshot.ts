@@ -85,6 +85,13 @@ export function buildSnapshot(
     pending?.replyMessageId ?? null, cache);
   const all = pending ? pendingRows(current, pending, idFor) : [];
   const shown = pending ? shownRows(pending, all, pending.shown).filter(row => row.channel !== 'phone') : [];
+  const detachedMessages = new Set<string>();
+  if (current.nextBefore !== null) {
+    for (const { record } of views.visible) {
+      if (record.sequence >= current.nextBefore) break;
+      if (record.channel !== 'phone') detachedMessages.add(record.messageId);
+    }
+  }
   const sceneRows = shown.length ? views.scene.concat(shown) : views.scene;
   const upcoming = all.slice(pending?.shown ?? 0);
   // 只有过场图任务需要原句段，避免每次为历史上每条消息复制一份索引。
@@ -124,6 +131,7 @@ export function buildSnapshot(
     phoneHasOlder: current.phoneBefore !== null,
     phoneLoadingOlder: current.phoneLoading,
     phoneError: current.phoneError,
+    phoneHistoryError: current.phoneHistoryError,
     phoneLiveText: pendingChannel === "phone" ? current.pending?.phoneText : undefined,
     phoneFailed,
     activeId: current.pending === null || pendingChannel === "phone" ? null : (current.pending.replyMessageId ?? '__reply__'),
@@ -145,10 +153,11 @@ export function buildSnapshot(
     windowId: current.windowId,
     windows: current.windows,
     hasOlder: current.nextBefore !== null,
+    ...(detachedMessages.size ? { detachedMessages } : {}),
     loadingOlder: current.loadingOlder,
     historyMessages: views.history,
-    historyLoading: current.historyLoading,
-    historyComplete: current.historyBefore === null,
+    historyLoading: current.historyLoading || current.loadingOlder,
+    historyComplete: current.nextBefore === null,
     historyError: current.historyError,
     waitReason: current.wait?.reason ?? null,
     waitKind: current.wait?.kind ?? null,
@@ -169,7 +178,7 @@ export function buildSnapshot(
     // DL-204：服务端能力优先；发送新消息后尚未刷新时按本地消息保守推导。
     latestTurn: resolveLatestTurn(
       current.latestTurn,
-      views.round,
+      detachedMessages.size ? views.round.filter(record => !detachedMessages.has(record.messageId)) : views.round,
       current.pending !== null || views.regenerating
     ),
     sceneStateRevision: current.sceneStateRevision,
@@ -189,7 +198,7 @@ export function hydratePage(ctx: SessionContext, page: MessagePageView, previous
   if (page.streamCursor !== undefined && !isStreamCursor(page.streamCursor)) throw new Error('INVALID_STREAM_CURSOR');
   current.streamEpoch = page.streamCursor?.streamEpoch;
   current.cursor = current.lastEventId = page.streamCursor?.eventId ?? page.cursor;
-  current.nextBefore = current.historyBefore = page.nextBefore;
+  current.nextBefore = page.nextBefore;
   current.failedReply = page.failedReply ?? null;
   // DL-203：整页重载后从消息快照恢复同一失败续写意图；不可重试时投影为 null。
   applyStoryRetryProjection(current, page.storyRetry);

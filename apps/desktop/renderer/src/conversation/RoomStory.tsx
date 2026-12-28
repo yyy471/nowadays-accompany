@@ -156,6 +156,7 @@ export function RoomStory({ room, path, close, apply }: {
     <div className="room-story room-modal-content">
       {room.premise && <section><h3><Icon name="pen" size={17}/>故事起点</h3><p>{room.premise}</p></section>}
       <section aria-label="故事世界">
+        <h3><Icon name="notebook" size={17}/>故事世界</h3>
         {book && <p className="room-book-status" role={book.stale ? 'alert' : 'status'}>《{book.name}》{book.stale
           ? '已变更或不可用，暂停共享。请重新选择。' : ' · 共享中'}</p>}
         <RoomBookField options={books} members={members} value={selected} disabled={locked || saving}
@@ -174,7 +175,7 @@ export function RoomStory({ room, path, close, apply }: {
           const description = [person.position, person.action, person.holding, person.appearanceDelta, person.mood].filter(Boolean).join(' · ');
           return description && <p key={i}><strong>{roomPersonName(person.name, members)}</strong>　{description}</p>;
         })}
-        <p>同场对话里，换到新一天时可以写「【场景：周六晚上 南河老街】」。用「（心声：……）」写给自己看，只写心声时点「继续故事」让成员接话。群消息会按原文发出。</p>
+        <p className="room-story-hint">同场对话里，换到新一天时可以写「【场景：周六晚上 南河老街】」。用「（心声：……）」写给自己看，只写心声时点「继续故事」让成员接话。群消息会按原文发出。</p>
       </section>
       <section>
         <h3><Icon name="branch" size={17}/>最近的互动</h3>

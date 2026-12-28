@@ -20,6 +20,28 @@ function entry(sequence: number, sender: 'assistant' | 'user' = 'assistant'): Me
     homeAssetId: null, outfitId: null, spriteAssetId: null, annotatedAt: null, createdAt: time }] };
 }
 
+test('跨页定位保留回看游标，补齐后去重且不会越过空缺推导末轮操作', () => {
+  const state = createEmptyState(), id = createRowIdRegistry().id;
+  state.windowId = 'w';
+  state.nextBefore = 90;
+  state.messages.set('m90', entry(90, 'user'));
+  state.messages.set('m3', entry(3, 'user'));
+  const snapshot = () => buildSnapshot(state, id, 'role');
+  const partial = snapshot();
+  assert.deepEqual(partial.detachedMessages, new Set(['m3']));
+  assert.equal(partial.historyComplete, false);
+  assert.equal(partial.latestTurn?.operations.has('m3'), false);
+  assert.equal(partial.latestTurn?.operations.has('m90'), true);
+  const same = entry(3, 'user');
+  mergeMessageIntoState(state, same.record, same.segments);
+  state.messages.set('m4', entry(4));
+  state.nextBefore = null;
+  const complete = snapshot();
+  assert.equal(complete.detachedMessages, undefined);
+  assert.equal(complete.historyComplete, true);
+  assert.deepEqual(complete.historyMessages.map(row => row.messageId), ['m3', 'm4', 'm90']);
+});
+
 // 独立保留原有全量排序、覆盖、分渠道与前缀投影算法，避免将两次缓存命中互相比对。
 function reference(state: SessionState, id: (key: string) => number) {
   const deleted = new Set([...state.locallyDeletedMessageIds, ...state.latestTurn?.deletedMessageIds ?? []]);
@@ -64,13 +86,13 @@ function reference(state: SessionState, id: (key: string) => number) {
     generation: state.rowGeneration ?? state.generation, error: pending?.error || state.error,
     roleId: 'role', connection: state.connection, loading: state.loading, loadError: state.loadError,
     windowId: state.windowId, windows: state.windows, hasOlder: state.nextBefore !== null,
-    loadingOlder: state.loadingOlder, historyLoading: state.historyLoading, historyComplete: state.historyBefore === null,
+    loadingOlder: state.loadingOlder, historyLoading: state.historyLoading || state.loadingOlder, historyComplete: state.nextBefore === null,
     historyError: state.historyError, roleRejected: state.roleRejected, confirmedDraft: state.confirmedDraft,
     openingLocked, canSwitchOpening: !pending && !state.wait && !state.storyRetry && !openingLocked && state.nextBefore === null,
     activeOpeningContent: entries.find(e => e.record.sender === 'assistant' && e.record.isOpening)?.record.content ?? null,
     submission: pending?.submissionKind && !phone ? { kind: pending.submissionKind, awaitingReceipt: pending.awaitingSubmission } : null,
     pendingReceipt: pending?.receiptSummary, pendingStage: pending?.stage, phoneHasOlder: state.phoneBefore !== null,
-    phoneLoadingOlder: state.phoneLoading, phoneError: state.phoneError,
+    phoneLoadingOlder: state.phoneLoading, phoneError: state.phoneError, phoneHistoryError: state.phoneHistoryError,
     phoneMessages: historical.filter(row => row.channel === 'phone'), current, upcoming,
     activeId: pending && !phone ? pending.replyMessageId ?? '__reply__' : null,
     canAdvance: !!pending && pending.shown < pending.segments.length,

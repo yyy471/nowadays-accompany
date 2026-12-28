@@ -48,6 +48,7 @@ import { roomStoryBeat, type RoomStoryBeat } from "./room-story.js";
 import { roomRecollections } from "./room-recollections.js";
 
 interface RoomSetup {
+  avatar?: Buffer | undefined;
   channel?: MessageChannel | undefined;
   premise?: string | undefined;
   sharedWorldbook?: RoomWorldbookRef | null | undefined;
@@ -348,12 +349,27 @@ export class GroupRooms {
     if (director)
       this.deps.validateDirector(director);
     const seats = [...new Set(ids)].map(id => this.deps.seat(id));
-    const info = { metadataRevision: 0, roomId: randomUUID(), name, directorResourceId: director?.resourceId ?? null, directorModelName: director?.modelName ?? null, createdAt: this.deps.now().toISOString() };
+    const info = { metadataRevision: 0, roomId: randomUUID(), name, avatarId: setup.avatar ? randomUUID() : null,
+      directorResourceId: director?.resourceId ?? null, directorModelName: director?.modelName ?? null, createdAt: this.deps.now().toISOString() };
     this.open(info, { seats, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null,
       channel: setup.channel ?? "scene", premise: setup.premise?.trim() ?? "",
       sharedWorldbook: this.resolveWorldbook(seats, setup.sharedWorldbook) }, policy);
-    this.directory.add(info);
+    this.directory.add(info, setup.avatar);
     return this.view(info.roomId);
+  }
+  avatar(id: string, avatarId: string) {
+    return this.directory.avatar(id, avatarId);
+  }
+  setAvatar(id: string, data: Buffer | null, revision: number) {
+    this.directory.get(id);
+    const info = this.directory.setAvatar(id, data ? { avatarId: randomUUID(), data } : null, revision);
+    if (!info) throw conflict("房间信息有变动，请刷新后重新选择头像");
+    const room = this.stores.get(id);
+    if (room) {
+      Object.assign(room.info, info);
+      this.publish(id);
+    }
+    return info;
   }
   rename(id: string, name: string) {
     const room = this.get(id);
@@ -461,7 +477,9 @@ export class GroupRooms {
   private seats(state: State) {
     return state.seats.map(s => {
       const present = s.present && this.deps.exists(s.roleId);
-      return { ...this.publicSeat(s), present, available: this.deps.available(s.roleId),
+      const available = this.deps.available(s.roleId);
+      // 成员可以在场旁听，但只有具备可用对话模型的成员可以被点名。
+      return { ...this.publicSeat(s), present, available, canSpeak: present && available && this.deps.canSpeak(s.roleId),
         scenePresent: present && participates(state, s, "scene"), phonePresent: present && participates(state, s, "phone") };
     });
   }

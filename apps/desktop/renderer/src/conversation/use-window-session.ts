@@ -814,58 +814,73 @@ export function useWindowSession({
     setWindowId(nextWindowId);
   }, []);
 
-  const loadOlder = useCallback(async (): Promise<boolean> => {
+  // 书页和历史共用现场游标。每次用户操作只取一页，切换窗口或取消后不接收迟到的页。
+  const readEarlier = useCallback(async (history: boolean): Promise<boolean> => {
     const current = state.current;
-    const before = current.nextBefore;
-    const targetRole = roleRef.current;
-    const targetWindow = current.windowId;
-    const generation = current.generation;
-    if (before === null || current.loadingOlder || !targetRole || !targetWindow) return false;
-    current.loadingOlder = true;
-    emit({ reason: 'ready' });
+    const { nextBefore: before, windowId, generation } = current;
+    const role = roleRef.current;
+    if (before === null || current.loadingOlder || current.historyLoading || !role || !windowId) return false;
+    const controller = new AbortController();
+    historyRequest.current = controller;
+    current.historyLoading = history;
+    current.loadingOlder = !history;
+    current.historyError = '';
+    const valid = () => !controller.signal.aborted && current === state.current &&
+      role === roleRef.current && generation === current.generation;
+    emit({ reason: history ? 'history' : 'ready' });
     try {
-      const page = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?before=${before}&limit=${LIMIT}`);
-      if (state.current.generation !== generation || roleRef.current !== targetRole) return false;
+      const path = `/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}`;
+      const page = await api<MessagePageView>(`${path}/messages?channel=scene&before=${before}&limit=${LIMIT}`, { signal: controller.signal });
+      if (!valid() || current.nextBefore !== before) return false;
+      if (page.nextBefore !== null && page.nextBefore >= before) throw new Error('历史分页游标没有向前推进');
       const grouped = groupSegments(page.segments);
       for (const message of page.items) {
-        mergeMessageIntoState(state.current, message, grouped.get(message.messageId) ?? []);
+        if (message.windowId === windowId && message.channel !== 'phone') {
+          mergeMessageIntoState(current, message, grouped.get(message.messageId) ?? []);
+        }
       }
-      for (const task of page.sceneImages ?? []) rememberScene(state.current, task);
-      state.current.nextBefore = page.nextBefore;
+      for (const task of page.sceneImages ?? []) rememberScene(current, task);
+      current.nextBefore = page.nextBefore;
       return true;
     } catch (error) {
-      if (state.current.generation === generation && roleRef.current === targetRole) {
-        emit({ reason: 'error', message: errorText(error) });
+      if (valid()) {
+        current.historyError = errorText(error);
+        if (!history) emit({ reason: 'error', message: current.historyError });
       }
       return false;
     } finally {
-      if (state.current.generation === generation && roleRef.current === targetRole) {
-        state.current.loadingOlder = false;
-        emit({ reason: 'ready' });
+      if (historyRequest.current === controller) historyRequest.current = null;
+      if (valid()) {
+        current.loadingOlder = current.historyLoading = false;
+        emit({ reason: history ? 'history' : 'ready' });
       }
     }
   }, [emit]);
+  const loadOlder = useCallback(() => readEarlier(false), [readEarlier]);
+  const loadHistory = useCallback(() => readEarlier(true), [readEarlier]);
 
-  const loadPhoneHistory = useCallback(async (): Promise<void> => {
+  const loadPhoneHistory = useCallback(async (earlier = false): Promise<void> => {
     const current = state.current;
     const role = roleRef.current;
     const windowId = current.windowId;
     const before = current.phoneBefore;
-    if (!role || !windowId || current.phoneLoading || before === null) return;
-    current.phoneError = null;
+    if (!role || !windowId || current.phoneLoading || before === null || (!earlier && before !== undefined)) return;
+    current.phoneHistoryError = null;
     current.phoneLoading = true;
     emit({ reason: 'history', channel: 'phone' });
     try {
       const page = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}/messages?channel=phone&limit=${LIMIT}${before === undefined ? '' : `&before=${before}`}`);
       if (state.current !== current) return;
+      if (before !== undefined && page.nextBefore !== null && page.nextBefore >= before) throw new Error('短信分页游标没有向前推进');
       for (const message of page.items) {
-        if (!current.locallyDeletedMessageIds.has(message.messageId) && message.status !== 'generating') {
+        if (message.windowId === windowId && message.channel === 'phone' &&
+            !current.locallyDeletedMessageIds.has(message.messageId) && message.status !== 'generating') {
           current.historyEntries.set(message.messageId, { record: message, segments: [] });
         }
       }
       current.phoneBefore = page.nextBefore;
     } catch (error) {
-      if (state.current === current) current.phoneError = errorText(error);
+      if (state.current === current) current.phoneHistoryError = errorText(error);
     } finally {
       if (state.current === current) {
         current.phoneLoading = false;
@@ -874,47 +889,9 @@ export function useWindowSession({
     }
   }, [emit]);
 
-  const loadHistory = useCallback(async () => {
-    const current = state.current;
-    const targetRole = roleRef.current;
-    const targetWindow = current.windowId;
-    const generation = current.generation;
-    if (!targetRole || !targetWindow || current.historyLoading || current.historyBefore === null) return;
-    const controller = new AbortController();
-    historyRequest.current = controller;
-    current.historyLoading = true;
-    current.historyError = '';
-    emit({ reason: 'history' });
-    try {
-      while (current.historyBefore !== null) {
-        const before: number = current.historyBefore;
-        const page: MessagePageView = await api<MessagePageView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(targetWindow)}/messages?channel=scene&before=${before}&limit=${LIMIT}`, { signal: controller.signal });
-        if (controller.signal.aborted || state.current.generation !== generation || roleRef.current !== targetRole) return;
-        if (page.nextBefore !== null && page.nextBefore >= before) throw new Error('历史分页游标没有向前推进');
-        const grouped = groupSegments(page.segments);
-        for (const message of page.items) {
-          current.historyEntries.set(message.messageId, { record: message, segments: grouped.get(message.messageId) ?? [] });
-        }
-        for (const task of page.sceneImages ?? []) rememberScene(current, task);
-        current.historyBefore = page.nextBefore;
-        emit({ reason: 'history' });
-      }
-    } catch (error) {
-      if (!controller.signal.aborted && state.current.generation === generation) current.historyError = errorText(error);
-    } finally {
-      if (historyRequest.current === controller) {
-        historyRequest.current = null;
-        if (state.current.generation === generation) {
-          current.historyLoading = false;
-          emit({ reason: 'history' });
-        }
-      }
-    }
-  }, [emit]);
-
   const cancelHistory = useCallback(() => {
     const controller = historyRequest.current;
-    if (!controller) return;
+    if (!controller || !state.current.historyLoading) return;
     historyRequest.current = null;
     controller.abort();
     state.current.historyLoading = false;
@@ -1112,20 +1089,11 @@ export function useWindowSession({
         state.current.locallyDeletedMessageIds.add(id);
       }
     }
-    for (const [id, entry] of [...state.current.historyEntries.entries()]) {
-      if (entry.record.sender === 'assistant' && entry.record.isOpening === true) {
-        state.current.historyEntries.delete(id);
-      }
-    }
     if (result.message) {
       const openingRecord: MessageView = { ...result.message, isOpening: true };
       const openingSegments = Array.isArray(result.segments) ? result.segments : [];
       state.current.locallyDeletedMessageIds.delete(result.message.messageId);
       state.current.messages.set(result.message.messageId, {
-        record: openingRecord,
-        segments: openingSegments,
-      });
-      state.current.historyEntries.set(result.message.messageId, {
         record: openingRecord,
         segments: openingSegments,
       });
@@ -1136,17 +1104,8 @@ export function useWindowSession({
   }, [emit]);
 
 
-  const ensureVisible = useCallback(async (rowId: number): Promise<boolean> => {
-    const generation = state.current.generation;
-    const targetRole = roleRef.current;
-    const target = build().historyMessages.find(row => row.id === rowId);
-    if (!target) return false;
-    while (!state.current.messages.has(target.messageId)) {
-      if (state.current.generation !== generation || roleRef.current !== targetRole) return false;
-      if (!await loadOlder()) return false;
-    }
-    return true;
-  }, [build, loadOlder]);
+  // 历史面板直接使用同一份已载入记录，定位不再重复请求中间页。
+  const visibleRow = useCallback((rowId: number) => build().messages.find(row => row.id === rowId), [build]);
 
   const locateMessage = useCallback(async (messageId: string, segmentId?: string): Promise<PerfRow | null> => {
     const current = state.current;
@@ -1158,31 +1117,27 @@ export function useWindowSession({
     if (!loaded && targetRole && current.windowId) {
       try {
         const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(current.windowId)}/messages/${encodeURIComponent(messageId)}`);
-        if (state.current !== current) return null;
+        if (state.current !== current || roleRef.current !== targetRole || detail.message.messageId !== messageId ||
+            detail.message.windowId !== current.windowId || current.locallyDeletedMessageIds.has(messageId)) return null;
         if (detail.message.channel === 'phone') {
           current.historyEntries.set(messageId, { record: detail.message, segments: [] });
           emit({ reason: 'history', channel: 'phone' });
           return build().phoneMessages?.find(row => row.messageId === messageId) ?? null;
         }
-        // 来信流可先于当前窗口事件到达。新消息直接并入，旧消息仍逐页回溯以保留上下文。
-        if (detail.message.messageId === messageId && detail.message.windowId === current.windowId &&
-            detail.message.status === 'completed' &&
-            [...current.messages.values()].every(entry => entry.record.sequence < detail.message.sequence)) {
+        // 跨页引用直接取目标消息，保留连续记录的分页游标，避免为了定位一条引用拉取整段历史。
+        if (detail.message.status === 'completed' || detail.message.status === 'interrupted') {
           mergeMessageIntoState(current, detail.message, detail.segments ?? []);
+          for (const task of detail.sceneImages ?? []) rememberScene(current, task);
           emit({ reason: 'ready' });
         }
       } catch {
-        // 旧服务端的单条接口不可用时仍可按历史分页定位。
+        return null;
       }
-    }
-    while (!current.messages.has(messageId)) {
-      if (state.current !== current || roleRef.current !== targetRole) return null;
-      if (!await loadOlder()) return null;
     }
     if (state.current !== current || roleRef.current !== targetRole) return null;
     const rows = build().messages.filter(row => row.messageId === messageId);
     return rows.find(row => row.segmentId === segmentId) ?? rows[0] ?? null;
-  }, [build, emit, loadOlder]);
+  }, [build, emit]);
 
   const retry = useCallback(() => {
     if (state.current.windowId && !state.current.resetting && !state.current.loadError && !state.current.loading && roleRef.current) {
@@ -1200,5 +1155,5 @@ export function useWindowSession({
   }, [ctx]);
   const audioEnded = useCallback((anchor: PerformanceAnchor) => ctx.performance?.audioEnded(anchor), [ctx]);
   const canAutoPlay = useCallback((row: PerfRow) => ctx.presentation?.canAutoPlay(row) ?? true, [ctx]);
-  return { snapshot, windowId, captureWaiting, restoreWaiting, sceneUnavailable, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, ensureVisible, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
+  return { snapshot, windowId, captureWaiting, restoreWaiting, sceneUnavailable, selectWindow, retry, send, storyContinue, retryStoryContinue, updateWindowSettings, retryWaiting, retryFailedReply, clearRejection, advance, advanceAll, capture, speaking, audioStarted, audioEnded, canAutoPlay, requestScene, noteTyping, loadOlder, loadPhoneHistory, loadHistory, cancelHistory, visibleRow, locateMessage, refreshMessages, editMessage, deleteMessage, regenerateMessage, sceneStateRevision: snapshot?.sceneStateRevision ?? 0, loadSceneState, saveSceneState, resetSceneState, saveWindowStage, putOpeningGreeting };
 }

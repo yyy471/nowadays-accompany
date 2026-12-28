@@ -626,11 +626,13 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
   }
   function switchConversation(group: boolean, roleId = currentId) {
     dialogue.choose(group ? 'group' : 'single');
-    if (group === rooms) return;
-    if (group) {
+    if (group === rooms && (group || roleId === currentId)) return;
+    if (!rooms) {
+      // 离开单聊或切换角色时，按角色保留草稿与阅读位置。
       captureDirect.current?.();
       setConversationTarget(null);
-    } else if (roleId !== currentId) {
+    }
+    if (!group && roleId !== currentId) {
       const saved = conversationReturn.current;
       if (saved) memberReturns.current.set(saved.roleId, saved);
       conversationReturn.current = memberReturns.current.get(roleId) ?? null;
@@ -726,7 +728,7 @@ function DeskWorkspace({ skipEntry }: { skipEntry: boolean }) {
         {page === 'conversation' && <Suspense fallback={<LoadingNote label="正在打开对话…"/>}>
           <ConversationPage firstVisit={!!currentId && !conversationFromFeed && !visitedMain.current.has(currentId)} messageDrafts={messageDrafts.current} openingDrafts={openingDrafts.current} roles={roles || []} retrying={retryingRoles} onRetry={retryRoles} currentId={currentId} currentOutfit={conversationOutfit} outfits={outfits} outfitHomeUrl={conversationOutfitHomeUrl} appearanceLoading={appearanceLoading} loading={!roles && !error} error={error} hideDock={hideConversationDock} onHideDockChange={setConversationDockHidden}
           dialogueMenu={dialogueMenu} navigation={dialogue} rooms={rooms} roomDrafts={roomDrafts} onExitRooms={() => navigate('home')} returnMemory={conversationReturn}
-          captureDirect={captureDirect} onDirect={roleId => switchConversation(false, roleId)}
+          captureDirect={captureDirect} onDirect={roleId => switchConversation(false, roleId)} onResumeRoom={() => switchConversation(true)}
           onOpenRelations={() => navigate('roles')} onConfigureModel={configureChat}
           onConfigureAppearance={() => navigate('role-config', () => issueWorkspaceRequest({ kind: 'section', roleId: currentId, section: 'look', fromConversation: true }))}
           onConfigureImage={serviceId => serviceId

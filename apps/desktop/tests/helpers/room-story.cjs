@@ -239,12 +239,49 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 840, deviceScaleFactor: 1, mobile: false });
   await ev("document.querySelector('.ui-theme-switcher button[data-theme-choice=daylight]').click()");
   await wait("innerWidth === 1440 && !document.documentElement.hasAttribute('data-switching')", '切换白昼房间目录');
-  await wait("document.querySelectorAll('.room-cover-scene img').length===2 && [...document.querySelectorAll('.room-cover-scene img')].every(img=>img.naturalWidth && img.style.width)", '房间合照按成员取景');
+  await wait("document.querySelector('.room-cover h3')?.textContent==='雨城相约' && !document.querySelector('.room-cover img')", '默认文字排版不拼接立绘');
+  assert.ok(await ev("!document.querySelector('.room-heading [aria-pressed]') && !document.querySelector('.room-entry-copy').innerText.includes('位成员')"),
+    '房间目录省去当前角色筛选和行内成员说明');
   await capture('directory-1440');
+  await ev("document.querySelector('.room-list-row .ui-menu-trigger').click()");
+  await click('上传群头像');
+  await wait("!!document.querySelector('.room-avatar-editor input[type=file]')", '上传入口');
+  await ev(`(async () => {
+    const input = document.querySelector('.room-avatar-editor input[type=file]');
+    const canvas = document.createElement('canvas');
+    canvas.width = 48; canvas.height = 24;
+    canvas.getContext('2d').fillRect(0,0,24,24);
+    const files = new DataTransfer();
+    files.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve))], '测试.png', {type:'image/png'}));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles:true }));
+  })()`);
+  await wait("!!document.querySelector('.room-avatar-editor input[type=range]')", '非方图可调整头像位置');
+  const draft = await ev("document.querySelector('.room-avatar-editor canvas').toDataURL()");
+  const competing = await fetch(base + '/v1/rooms/' + index.roomId + '/avatar', {
+    method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ avatar: await ev("Object.assign(document.createElement('canvas'), { width: 48, height: 48 }).toDataURL()"), metadataRevision: (await read()).metadataRevision })
+  });
+  assert.equal(competing.status, 200);
+  const otherAvatar = (await competing.json()).avatarId;
+  await click('使用头像');
+  await wait("document.querySelector('.room-avatar-conflict img')?.naturalWidth > 0", '保存冲突时先展示最新头像');
+  await click('保留草稿');
+  await wait("!document.querySelector('.room-avatar-conflict')", '回到头像编辑');
+  assert.equal((await read()).avatarId, otherAvatar, '取消覆盖时保留其他窗口保存的头像');
+  assert.equal(await ev("document.querySelector('.room-avatar-editor canvas').toDataURL()"), draft, '原取景仍可使用');
+  await click('使用头像');
+  await click('确认使用');
+  await wait("!document.querySelector('.room-avatar-editor')", '确认采用草稿并完成提交');
+  const savedAvatar = (await read()).avatarId;
+  assert.ok(savedAvatar && savedAvatar !== otherAvatar, '使用最新版本号保存头像');
+  await wait(`document.querySelector('.room-cover img')?.src.endsWith('${savedAvatar}') && document.querySelector('.room-cover img')?.naturalWidth > 0 && document.querySelector('.room-faces img')?.src===document.querySelector('.room-cover img').src`, '头像在封面与列表同步展示');
+  assert.ok(await ev("document.querySelector('.room-preview').textContent.includes('待续')"), '设置头像不消费未读');
   await input('[aria-label=搜索群聊]', '雨城');
   await wait("document.querySelectorAll('.room-entry').length === 1", '按房间名筛选');
   await input('[aria-label=搜索群聊]', '远山');
-  await wait("document.querySelector('.room-name')?.textContent === '新的候车室'", '按成员筛选');
+  await wait("document.querySelector('.room-name')?.textContent === '新的候车室' && document.querySelector('.room-cover h3')?.textContent === '新的候车室'", '按成员搜索时预览跟随结果');
+  assert.equal(await ev("!!document.querySelector('.room-cover img')"), false, '另一间房保持留白');
   await input('[aria-label=搜索群聊]', '');
   await wait("document.querySelectorAll('.room-entry').length === 2", '清空筛选恢复列表');
   await ev("window.storyCommands = []");

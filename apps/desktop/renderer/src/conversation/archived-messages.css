@@ -1,4 +1,6 @@
-.dialogue-archives { overflow-wrap: anywhere; }
+.dialogue-archives { overflow-wrap: anywhere; padding: 0 var(--nd-semantic-space-panel-inset) var(--nd-primitive-space-4); }
+.dialogue-archives > p { color: var(--nd-semantic-color-text-muted); margin: 0 0 var(--nd-primitive-space-3); }
+.dialogue-archive-stream { max-height: 50dvh; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; margin-top: var(--nd-primitive-space-3); }
 .dialogue-archive ~ .dialogue-no-archives { display: none; }
 .dialogue-archive article {
   border-top: 1px solid var(--nd-semantic-color-line-decorative);

@@ -14,6 +14,7 @@ const date = '2026-11-09T10:00:00.000Z';
 const roles = [{ roleId: 'a', displayName: '甲角色', status: 'ready', defaultWindowId: 'w1' }, { roleId: 'b', displayName: '乙角色', status: 'ready', defaultWindowId: 'w1' }];
 const streams = new Set(), requests = [];
 const phonePosts = [];
+const phonePages = [], archivePages = [];
 const acceptedPhone = [];
 let modelReady = false;
 const waitedPosts = [], discarded = [];
@@ -21,6 +22,7 @@ let uploadRound = 0, lateUpload, directStream;
 const fileInfo = id => ({ attachmentId: id, fileName: id + '.csv', kind: 'document', mediaType: 'text/csv', byteSize: 20 });
 let phoneStreamId = 100;
 let holdQueuePage = false;
+const scenePages = [];
 let releaseQueuePage;
 const phoneRecord = (id, sender, content, sequence, submissionId = null) => ({
   messageId: id, windowId: 'w1', sender, content, sequence, channel: 'phone', status: 'completed',
@@ -357,7 +359,12 @@ const server = http.createServer((req, res) => {
   }
   if (p === '/v1/roles/a/windows/w1/messages') {
     const channel = new URL(req.url, 'http://127.0.0.1').searchParams.get('channel');
-    if (channel === 'phone') return json(res, { items: phoneRows, segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: phoneStreamId });
+    if (channel === 'phone') {
+      const before = new URL(req.url, 'http://127.0.0.1').searchParams.get('before');
+      phonePages.push(before);
+      const items = before ? [phoneRecord('old-phone', 'user', '更早的短信。', 4)] : phoneRows;
+      return json(res, { items, segments: [], sceneImages: [], nextAfter: null, nextBefore: before ? null : 5, activeReply: null, cursor: phoneStreamId });
+    }
     const replyDate = '2026-11-09T11:01:00.000Z';
     const legacy = '她叉腰笑道：“上午先从书架找来那本**旧书**。”';
     const replyLines = [
@@ -387,7 +394,14 @@ const server = http.createServer((req, res) => {
       layerMode: 'full_scene', startSegmentId: 'history-0', endSegmentId: 'history-1',
       result: { assetId: 'saved-scene' }, createdAt: replyDate, updatedAt: replyDate,
     }];
-    const reply = () => json(res, { items: channel === 'scene' ? items : [...items, ...phoneRows], segments, sceneImages, nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
+    const params = new URL(req.url, 'http://127.0.0.1').searchParams;
+    const before = params.get('before');
+    if (before) {
+      scenePages.push([before, params.get('limit')]);
+      return json(res, { items: items.slice(0, 1), segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
+    }
+    const reply = () => json(res, { items: channel === 'scene' ? items.slice(1) : [...items.slice(1), ...phoneRows],
+      segments, sceneImages, nextAfter: null, nextBefore: 2, activeReply: null, cursor: 0 });
     if (holdQueuePage) {
       holdQueuePage = false;
       releaseQueuePage = () => json(res, { error: { code: 'UNAVAILABLE', message: '模拟离线' } }, 503);
@@ -395,7 +409,15 @@ const server = http.createServer((req, res) => {
     }
     return reply();
   }
-  if (p.endsWith('/messages')) return json(res, { items: [{ messageId: 'm1', windowId: p.includes('/w2/') ? 'w2' : 'w1', sender: 'user', content: '一条历史消息', sequence: 1, status: 'completed', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
+  if (p.endsWith('/windows/w2/messages')) {
+    const before = new URL(req.url, 'http://127.0.0.1').searchParams.get('before');
+    archivePages.push(before);
+    const sequence = before ? 1 : 2;
+    const content = before ? '上一页原文' : '一条历史消息';
+    const row = { messageId: 'archive-' + sequence, windowId: 'w2', sender: 'user', content, sequence, status: 'completed', createdAt: date };
+    return json(res, { items: [row], segments: [], sceneImages: [], nextBefore: before ? null : 2, activeReply: null, cursor: 0 });
+  }
+  if (p.endsWith('/messages')) return json(res, { items: [{ messageId: 'm1', windowId: 'w1', sender: 'user', content: '一条历史消息', sequence: 1, status: 'completed', sourcePlatform: 'nowadays', submissionId: null, createdAt: date, updatedAt: date }], segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
   return json(res, { error: { message: '测试接口未配置' } }, 404);
 });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -648,6 +670,12 @@ async function verifyHistorySearchFocus() {
 }
 async function verifyHistoryStream() {
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
+  assert.deepEqual(scenePages, [], '打开历史只使用首屏数据');
+  assert.equal(await ev("document.querySelectorAll('.dialogue-history-entry').length"), 3);
+  await ev("document.querySelector('.dialogue-earlier button').click()");
+  await until(() => ev("document.querySelectorAll('.dialogue-history-entry').length === 4"));
+  assert.deepEqual(scenePages, [['2', '40']], '仅请求游标前的一页');
+  assert.equal(await ev("!!document.querySelector('.dialogue-earlier')"), false, '到达最早一页后不再请求');
   for (const [width, height] of [[720, 540], [1280, 800]]) {
     await layoutAt(width, height);
     const streamInfo = await ev(`(() => {
@@ -681,10 +709,11 @@ async function verifyHistoryStream() {
     })()`);
     assert.ok(streamInfo.fits && streamInfo.inertPane, '历史覆盖阅读区，避免误触底层');
     assert.equal(streamInfo.dates, 0, '收起时不创建逐日节点');
-    assert.equal(streamInfo.sessionCount, 2, `当天应拆分为 2 个时段 ${width}×${height}`);
+    assert.equal(streamInfo.sessionCount, 3, `两天记录应拆分为 3 个时段 ${width}×${height}`);
     assert.match(streamInfo.sessionHeads[0], /· 1 条$/);
-    assert.match(streamInfo.sessionHeads[1], /· 2 条$/);
-    assert.equal(streamInfo.entryCount, 3, `当天 3 条消息应全部可见 ${width}×${height}`);
+    assert.match(streamInfo.sessionHeads[1], /· 1 条$/);
+    assert.match(streamInfo.sessionHeads[2], /· 2 条$/);
+    assert.equal(streamInfo.entryCount, 4, `跨日 4 条消息应连续可读 ${width}×${height}`);
     assert.equal(streamInfo.hasAllMessages, true);
     assert.equal(streamInfo.visibleSceneLink, false);
     assert.equal(streamInfo.sourceSceneLink, true);
@@ -713,6 +742,7 @@ async function verifyHistoryStream() {
 
   await ev("document.querySelector('.dialogue-timeline .dialogue-tl-day.has').click()");
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('前天留下的第一条笔记')"));
+  assert.equal(await ev("document.querySelectorAll('.dialogue-history-entry').length"), 1, '按日期只看当天');
   assert.equal(await ev("!!document.querySelector('.dialogue-latest-day')"), true, '切到更早日期后应显示回到最近一天');
   await ev("document.querySelector('.dialogue-latest-day').click(); document.querySelector('.dialogue-date-toggle').click()");
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
@@ -771,8 +801,8 @@ async function verifyVoiceFeedback() {
   await until(() => ev(`${first}.getAttribute('aria-label').startsWith('播放这句')`));
   assert.equal(requests.includes(prefetchedSpeechPath), false, '手动播放成功后，关闭自动播放仍不预取下一句');
   await ev("document.querySelector('[aria-label=演出设置]').click()");
-  await until(() => ev("!!document.querySelector('.dialogue-option input')"));
-  await ev("[...document.querySelectorAll('.dialogue-option')].find(x=>x.textContent.includes('自动播放新台词')).querySelector('input').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-play-options [role=switch]')"));
+  await ev("document.querySelector('.dialogue-play-options [aria-label=自动播放新台词]').click()");
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()");
   await until(() => prefetchedSpeechResponse);
   const second = speaker('s2');
@@ -840,12 +870,17 @@ async function verifyPhoneChannel() {
   await open();
   await until(() => ev("document.querySelector('.dialogue-phone-log')?.textContent.includes('已有的短信历史')"));
   await until(() => ev("localStorage.getItem('nowadays-phone-read:a:w1') === '5'"));
+  await until(() => ev("!!document.querySelector('.dialogue-phone-older:not(:disabled)')"));
   await write('保留的手机草稿');
   await pressKey('Escape', 27);
   await until(() => ev(`!document.querySelector('${panel}')`));
   assert.equal(await ev(`document.activeElement === document.querySelector('${opener}')`), true, '关闭手机应恢复入口焦点');
   await open();
   await until(() => ev(`document.querySelector('${editor}')?.value === '保留的手机草稿'`));
+  assert.deepEqual(phonePages, [null], '重开短信不会自动向前读一页');
+  await ev("document.querySelector('.dialogue-phone-older').click()");
+  await until(() => ev("document.querySelector('.dialogue-phone-log').textContent.includes('更早的短信。')"));
+  assert.deepEqual(phonePages, [null, '5']);
   const portrait = await ev(`(() => {
     const panel = document.querySelector('.dialogue-phone');
     const style = getComputedStyle(panel.parentElement);
@@ -1163,6 +1198,12 @@ async function run() {
   await ev("document.querySelector('.dialogue-scene-reset-buttons button').click()");
   await ev(`${sceneAction('编辑')}.click()`);
   await until(() => ev("!!document.querySelector('.dialogue-scene-state-form')"));
+  await ev(`${sceneAction('取消编辑')}.click()`);
+  await until(() => ev(`document.activeElement === ${sceneAction('编辑')}`));
+  await ev(`${sceneAction('编辑')}.click()`);
+  await until(() => ev("!!document.querySelector('.dialogue-scene-state-form')"));
+  assert.equal(await ev("document.activeElement.closest('.dialogue-scene-groups') !== null"), true, '编辑时焦点进入分组');
+  assert.ok(await ev("!document.querySelector('.dialogue-scene-state-form').innerText.includes('未启用')"));
   await ev(`(() => {
     const label = [...document.querySelectorAll('.dialogue-scene-state-form label')].find(l => l.textContent.trim() === '主地点');
     const loc = document.getElementById(label.getAttribute('for'));
@@ -1179,7 +1220,8 @@ async function run() {
   // 4B：演出设置仅展示精简角色预设摘要、去配置跳链与纯滑块故事开关（无冗余「已开启/已关闭」）。
   await ev("document.querySelector('[aria-label=演出设置]').click()");
   await until(() => ev("!!document.querySelector('.dialogue-preset-summary') && document.querySelector('.dialogue-preset-summary').innerText.includes('雨夜探案预设')"));
-  const layoutSelect = "document.querySelector('.dialogue-settings-options select.ui-select')";
+  assert.ok(await ev("!!document.querySelector('.dialogue-settings-options select[aria-label=切换对话角色]')"), '书页对白从演出设置切换角色');
+  const layoutSelect = "document.querySelector('.dialogue-settings-options select[aria-label=现场布局]')";
   const layoutPanel = "document.querySelector('.dialogue-settings-options').closest('[role=dialog]')";
   assert.deepEqual(await ev(`(() => {
     const select = ${layoutSelect};
@@ -1222,8 +1264,8 @@ async function run() {
   await ev(`${storySwitch}.click()`);
   await until(() => ev(`${storySwitch}.getAttribute('aria-checked') === 'true'`));
   await until(() => ev(`${rowsSelector}.innerText.includes('输入为空时可推进故事')`));
-  const dockLabel = "[...document.querySelectorAll('.dialogue-settings-options .dialogue-option label')].find(label=>label.textContent==='隐藏底部导航栏')";
-  assert.equal(await ev(`${dockLabel}.control?.matches('input[type=checkbox].ui-input-checkbox')`), true, '导航复选框由可点击标签关联');
+  const dockLabel = "document.querySelector('.dialogue-play-options [role=switch][aria-label=隐藏底部导航栏]')";
+  assert.equal(await ev(`${dockLabel}.getAttribute('aria-checked')`), 'false', '底栏开关默认未开启');
   await ev(`${dockLabel}.click()`);
   await until(() => ev("!document.querySelector('.ui-page-dock')"));
   assert.ok(await ev(`document.querySelector('.dialogue-pane').getBoundingClientRect().bottom >= ${layouts.get(1280).pane.bottom} + 60`), '隐藏导航后没有释放对话空间');
@@ -1253,9 +1295,9 @@ async function run() {
   await ev("[...document.querySelectorAll('.ui-dock-item')].find(x=>x.textContent.includes('对话')).click()");
   await until(() => ev("document.querySelector('.dialogue-connection')?.dataset.state==='open' && !document.querySelector('.ui-page-dock')"));
   await ev("document.querySelector('[aria-label=演出设置]').click()");
-  await until(() => ev("!!document.querySelector('.dialogue-option input')"));
+  await until(() => ev("!!document.querySelector('.dialogue-play-options [role=switch]')"));
   assert.equal(await ev(`${layoutSelect}.value`), 'split', '重载后应保留切回的书页对白布局');
-  assert.equal(await ev(`${dockLabel}.control.checked`), true, '重启后未保留对话页导航偏好');
+  assert.equal(await ev(`${dockLabel}.getAttribute('aria-checked')`), 'true', '重启后未保留对话页导航偏好');
   await ev(`${dockLabel}.click()`);
   await until(() => ev("!!document.querySelector('.ui-page-dock')"));
   await ev("document.querySelector('[role=dialog] [aria-label=关闭弹窗]').click()"); await delay(300);
@@ -1264,6 +1306,8 @@ async function run() {
   await until(() => ev("!!document.querySelector('.dialogue-history[data-open]')"));
   assert.deepEqual(await ev("['.dialogue-stage','.dialogue-pane'].map(s=>document.querySelector(s).offsetWidth)"), resting,
     '打开历史不应压缩立绘或拉宽会话');
+  assert.ok(await ev("!document.querySelector('.dialogue-stage-identity, .dialogue-pane-toolbar select') && document.querySelector('.dialogue-kicker')?.textContent === '单聊'"),
+    '单聊顶部只保留模式名称和工具，不展示角色下拉框');
   await verifyHistorySearchFocus();
   await verifyHistoryStream();
   await ev("document.querySelector('.dialogue-history-close').click()");
@@ -1318,6 +1362,16 @@ async function run() {
   await until(() => ev("document.querySelector('.dialogue-archives')?.textContent.includes('一条历史消息')"));
   assert.ok(requests.some(path => path.includes('/roles/b/windows/w2/messages')), '旧记录可单独回看');
   assert.ok(!requests.some(path => path.includes('/roles/b/windows/w2/events')), '旧记录不接管会话');
+  await ev(`(async () => {
+    const host = document.querySelector('.dialogue-archive-stream');
+    host.style.maxHeight = (host.scrollHeight - 12) + 'px';
+    host.scrollTop = host.scrollHeight;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`);
+  assert.deepEqual(archivePages, [null], '小幅溢出时向下贴底不触发旧记录翻页');
+  await ev("document.querySelector('.dialogue-archive-stream').scrollTop = 0");
+  await until(() => ev("document.querySelector('.dialogue-archive-stream')?.textContent.includes('上一页原文')"));
+  assert.deepEqual(archivePages, [null, '2'], '向上翻页只读取一次');
   await pressKey('Escape', 27);
   await until(() => ev("!document.querySelector('.dialogue-archives')"));
   await pressKey('Escape', 27);

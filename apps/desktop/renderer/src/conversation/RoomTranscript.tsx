@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { RoomFace } from './RoomDirectory';
 import { appearanceAssetUrl } from '../types';
-import { Button, ControlButton, Icon } from '../ui';
+import { Button, ControlButton, Icon, SearchInput, Select } from '../ui';
 import { RoomChannels } from './RoomStory';
-import { channelOf, replyTarget, roomChannelLabels, roomHistoryLine, seatPresent } from './room-performance';
-import type { Page, RoomChannel, Snapshot, Turn } from './room-sync';
+import { dateLabel, dayKey } from './history';
+import { channelOf, nominationIssue, replyTarget, roomChannelLabels, roomHistoryLine, seatPresent } from './room-performance';
+import { mergeRoomHistory, type Page, type RoomChannel, type Snapshot, type Turn } from './room-sync';
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -18,50 +19,105 @@ function Time({ value }: { value?: string }) {
 }
 
 export function RoomHistory({ path, room, initial }: { path: string; room: Snapshot; initial: RoomChannel | 'all' }) {
-  const [pages, setPages] = useState<Page[]>([]);
+  const [replay, setReplay] = useState<Page>({ turns: room.turns, nextBefore: room.nextBefore });
+  const before = replay.nextBefore;
+  useLayoutEffect(() => {
+    setReplay(current => mergeRoomHistory(current, { turns: room.turns, nextBefore: room.nextBefore }));
+  }, [room.turns, room.nextBefore]);
   const [filter, setFilter] = useState<RoomChannel | 'all'>(initial);
+  const [query, setQuery] = useState('');
+  const [speaker, setSpeaker] = useState('');
+  const [date, setDate] = useState('');
   const [imageId, setImageId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  // 重连后回看范围可能重置，旧页不能再修改滚动位置或显示上一次的错误。
+  useLayoutEffect(() => {
+    setBusy(false);
+    setError('');
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [before]);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | null>(null);
+  const previousTop = useRef(0);
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
     node.scrollTop = node.scrollHeight - (anchor.current ?? 0);
+    previousTop.current = node.scrollTop;
     anchor.current = null;
-  }, [pages, filter]);
-  const before = pages.length ? pages[0]!.nextBefore : room.nextBefore;
+  }, [before, filter, speaker, date, query]);
   async function older() {
-    if (!before || busy) return;
+    if (!before || busy || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
     setError('');
     try {
       const page = await api<Page>(path + '/history?before=' + before, { signal: controller.signal });
+      if (page.nextBefore !== null && page.nextBefore >= before) throw new Error('无法继续往前读取，请重试。');
       const node = scroller.current;
       if (!controller.signal.aborted && node) {
         anchor.current = node.scrollHeight - node.scrollTop;
-        setPages(items => [page, ...items]);
+        setReplay(current => current.nextBefore === before
+          ? { turns: page.turns.concat(current.turns), nextBefore: page.nextBefore }
+          : current);
       }
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '读取对话失败。');
-    } finally { if (!controller.signal.aborted) setBusy(false); }
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
   }
-  const turns = [...pages.flatMap(page => page.turns), ...room.turns].filter(turn =>
-    roomHistoryLine(turn) && (filter === 'all' || channelOf(turn) === filter));
+  const records = useMemo(() => {
+    return replay.turns.filter(roomHistoryLine).map(turn => ({
+      turn,
+      author: turn.speakerRoleId ? 'role:' + turn.speakerRoleId : turn.kind,
+      day: turn.createdAt ? dayKey(turn.createdAt) : '',
+      text: turn.content.toLocaleLowerCase(),
+    }));
+  }, [replay.turns]);
+  const names = new Map(records.map(({ author, turn }) => [author, turn.name]));
+  const dates = [...new Set(records.map(row => row.day).filter(Boolean))].reverse();
+  const needle = query.trim().toLocaleLowerCase();
+  const filtered = Boolean(needle || speaker || date);
+  const turns = records.filter(row => (filter === 'all' || channelOf(row.turn) === filter) &&
+    (!speaker || row.author === speaker) && (!date || row.day === date) && (!needle || row.text.includes(needle)));
   return <div className="room-replay room-modal-content">
     <RoomChannels label="回看范围" value={filter} all change={value => { setFilter(value); setImageId(''); }}/>
+    <div className="room-history-tools">
+      <SearchInput label="搜索房间发言" placeholder="查找发言内容" value={query} onChange={event => setQuery(event.target.value)}
+        clear={{ label: '清除关键词', onClear: () => setQuery('') }}/>
+      <Select aria-label="发言人" value={speaker} onChange={event => setSpeaker(event.target.value)}>
+        <option value="">全部发言人</option>
+        {[...names].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </Select>
+      <Select aria-label="发言日期" value={date} onChange={event => setDate(event.target.value)}>
+        <option value="">全部日期</option>
+        {dates.map(day => <option key={day} value={day}>{dateLabel(day)}</option>)}
+      </Select>
+    </div>
+    <div className="room-setting">
+      <small role="status">{turns.length} 条发言{before ? ' · 仅检索已加载的记录' : ''}</small>
+      {(filtered || filter !== 'all') && <Button size="sm" variant="ghost" onClick={() => {
+        setDate(''); setSpeaker(''); setQuery(''); setFilter('all'); setImageId('');
+      }}>清空条件</Button>}
+    </div>
     <div className="room-history" ref={scroller} onScroll={event => {
-      if (!error && event.currentTarget.scrollTop <= 24) void older();
+      const top = event.currentTarget.scrollTop;
+      if (!error && !filtered && top < previousTop.current && top <= 64) void older();
+      previousTop.current = top;
     }}>
       {before && <Button size="sm" busy={busy} onClick={() => void older()}>{error ? '重试' : '加载更早的对白'}</Button>}
       {error && <p role="alert">{error}</p>}
-      {turns.length ? turns.map(turn =>
+      {turns.length ? turns.map(({ turn, day }, index) =>
         <article key={turn.turnId}>
+          {day && day !== turns[index - 1]?.day && <h4>{dateLabel(day)}</h4>}
           <header><strong>{turn.name}{turn.status === 'interrupted' && '（已中断）'}</strong>
             <span><Icon name={channelOf(turn) === 'phone' ? 'phone' : 'accounts'} size={15}/>{roomChannelLabels[channelOf(turn)]}</span>
             <Time value={turn.createdAt}/>
@@ -74,7 +130,7 @@ export function RoomHistory({ path, room, initial }: { path: string; room: Snaps
             </Button>
             {imageId === turn.scene.assetId && <img src={path + '/images/' + encodeURIComponent(imageId)} alt="过场图"/>}
           </>}
-        </article>) : <p>{before ? '这段记录里还没有匹配的发言，可以继续往前查看。' : '还没有可以回看的发言。'}</p>}
+        </article>) : <p>{before ? '这段记录里还没有匹配的发言，可以继续往前查看。' : filtered ? '没有符合条件的发言。' : '还没有可以回看的发言。'}</p>}
     </div>
   </div>;
 }
@@ -190,7 +246,7 @@ export function SceneLog({ room, display, nominate, position, directMember }: {
     {entries.map(turn => <p className="room-log-entry" key={turn.turnId}>
       {turn.speakerRoleId && <MessageFace turn={turn} room={room} directMember={directMember}/>}
       <span>
-        {turn.speakerRoleId && room.seats.some(s => s.roleId === turn.speakerRoleId && seatPresent(s, 'scene') && s.available)
+        {turn.speakerRoleId && room.seats.some(s => s.roleId === turn.speakerRoleId && seatPresent(s, 'scene') && !nominationIssue(s))
           ? <ControlButton data-no-advance title={'点名' + turn.name + '接话，会使用模型'} onClick={() => nominate(turn.speakerRoleId!)}>{turn.name}</ControlButton>
           : <strong>{turn.name}</strong>}{turn.status === 'interrupted' && '（已中断）'}　{turn.content}
       </span>

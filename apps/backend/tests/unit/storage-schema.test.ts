@@ -589,6 +589,7 @@ test("app and role stores initialize, persist and reopen", async () => {
       "dialogue_presets",
       "engineering_executors",
       "engineering_settings",
+      "group_room_avatars",
       "group_rooms",
       "image_services",
       "mobile_live_calls",
@@ -728,6 +729,34 @@ test("health endpoint uses the shared local HTTP server", async () => {
     await app?.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("应用库 V27 升级保留旧房间，头像按房间独立存储并通过重开校验", t => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "app.sqlite");
+  const db = openAppDatabase(file).db;
+  db.exec("DROP TABLE group_room_avatars; PRAGMA user_version=27");
+  db.prepare("INSERT INTO group_rooms(roomId,name,createdAt,metadataRevision) VALUES(?,?,?,?)")
+    .run("old", "旧房间", "2026-01-01", 7);
+  // 模拟升级前已有同名但不兼容的表，失败不能推进版本或丢失旧房间。
+  db.exec("CREATE TABLE group_room_avatars(roomId TEXT, avatarId TEXT, data BLOB)");
+  db.close();
+  assert.throws(() => openAppDatabase(file), { code: "SCHEMA_MIGRATION_FAILED" });
+  const legacy = new Database(file);
+  assert.equal(legacy.pragma("user_version", { simple: true }), 27);
+  legacy.exec("DROP TABLE group_room_avatars");
+  legacy.close();
+  const upgraded = openAppDatabase(file).db;
+  assert.deepEqual(upgraded.prepare("SELECT name,metadataRevision FROM group_rooms").get(), { name: "旧房间", metadataRevision: 7 });
+  assert.equal(upgraded.prepare("SELECT count(*) FROM group_room_avatars").pluck().get(), 0);
+  upgraded.prepare("INSERT INTO group_room_avatars(roomId,avatarId,data) VALUES(?,?,?)").run("old", "a", Buffer.from("test"));
+  upgraded.close();
+  const reopened = openAppDatabase(file).db;
+  assert.equal(reopened.prepare("SELECT avatarId FROM group_room_avatars WHERE roomId='old'").pluck().get(), "a");
+  reopened.exec("DELETE FROM group_rooms WHERE roomId='old'");
+  assert.equal(reopened.prepare("SELECT count(*) FROM group_room_avatars").pluck().get(), 0);
+  reopened.close();
 });
 
 test("unsupported schema version is rejected instead of migrated", () => {

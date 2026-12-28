@@ -217,8 +217,8 @@ export function daySnippets(rows: PerfRow[], key: string, query: string): Snippe
 }
 
 /** 将同一天内的句段合并为完整消息，并按时间间隔拆分为多个对话时段。 */
-export function daySessions(rows: PerfRow[], key: string): HistorySession[] {
-  const day = rows.filter(row => dayKey(row.createdAt) === key);
+export function daySessions(rows: PerfRow[], key?: string): HistorySession[] {
+  const day = key ? rows.filter(row => dayKey(row.createdAt) === key) : rows;
   if (!day.length) return [];
 
   const entries: HistoryMessageEntry[] = [];
@@ -245,9 +245,10 @@ export function daySessions(rows: PerfRow[], key: string): HistorySession[] {
   let bucket: HistoryMessageEntry[] = [];
   const flush = () => {
     if (!bucket.length) return;
+    const date = dayKey(bucket[0].createdAt);
     sessions.push({
-      id: `${key}-${bucket[0].targetId}`,
-      key,
+      id: `${date}-${bucket[0].targetId}`,
+      key: date,
       startedAt: bucket[0].createdAt,
       endedAt: bucket.at(-1)!.createdAt,
       messageCount: bucket.length,
@@ -258,7 +259,7 @@ export function daySessions(rows: PerfRow[], key: string): HistorySession[] {
 
   for (const entry of entries) {
     const prev = bucket.at(-1);
-    if (prev && entry.createdAt - prev.createdAt > SESSION_GAP_MS) {
+    if (prev && (entry.createdAt - prev.createdAt > SESSION_GAP_MS || dayKey(prev.createdAt) !== dayKey(entry.createdAt))) {
       flush();
     }
     bucket.push(entry);

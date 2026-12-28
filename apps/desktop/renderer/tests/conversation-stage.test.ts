@@ -41,11 +41,10 @@ function render(props: Record<string, unknown> = {}) {
   }));
 }
 
-test('现场分栏标明当前角色，剧场保留原有发言席签', () => {
-  const roleName = '夏澄';
-  assert.match(render({ roleName }), />夏澄<.*>现场</u);
-  assert.doesNotMatch(render({ roleName, theater: true }), />夏澄<|>现场</u);
-  assert.doesNotMatch(render(), />现场</u);
+test('书页和剧场的立绘层都不叠加角色与现场标签', () => {
+  for (const theater of [false, true]) {
+    assert.doesNotMatch(render({ theater }), /dialogue-stage-identity|>现场</u);
+  }
 });
 
 test('舞台外观缺项可直接配置，换装中和全景图上不展示入口', () => {

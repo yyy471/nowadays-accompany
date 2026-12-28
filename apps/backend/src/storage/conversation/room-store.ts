@@ -59,29 +59,54 @@ function parseTurn(row: Row): RoomTurn {
   return turn;
 }
 
-/** 房名与导演只在全局目录修改。分库离线也允许释放资源引用。 */
+const roomIndexSql = `SELECT r.*, a.avatarId FROM group_rooms r
+  LEFT JOIN group_room_avatars a ON a.roomId=r.roomId`;
+
+/** 房名、头像与导演只在全局目录修改。分库离线也允许释放资源引用。 */
 export class RoomDirectory {
   constructor(private readonly db: Database.Database) {}
   list() {
-    return this.db.prepare("SELECT * FROM group_rooms ORDER BY createdAt DESC").all() as RoomIndex[];
+    return this.db.prepare(roomIndexSql + " ORDER BY r.createdAt DESC").all() as RoomIndex[];
   }
   get(id: string) {
-    const info = this.db.prepare("SELECT * FROM group_rooms WHERE roomId=?").get(id) as RoomIndex | undefined;
+    const info = this.db.prepare(roomIndexSql + " WHERE r.roomId=?").get(id) as RoomIndex | undefined;
     if (!info) throw new AppError(404, "ROOM_NOT_FOUND", "房间不存在");
     return info;
   }
-  add(info: RoomIndex) {
-    this.db.prepare(`INSERT INTO group_rooms(roomId,name,createdAt,directorResourceId,directorModelName)
-      VALUES(@roomId,@name,@createdAt,@directorResourceId,@directorModelName)`).run(info);
+  add(info: RoomIndex, avatar?: Buffer) {
+    this.db.transaction(() => {
+      this.db.prepare(`INSERT INTO group_rooms(roomId,name,createdAt,directorResourceId,directorModelName)
+        VALUES(@roomId,@name,@createdAt,@directorResourceId,@directorModelName)`).run(info);
+      if (avatar) this.db.prepare("INSERT INTO group_room_avatars(roomId,avatarId,data) VALUES(?,?,?)")
+        .run(info.roomId, info.avatarId, avatar);
+    })();
+  }
+  avatar(id: string, avatarId: string) {
+    const row = this.db.prepare("SELECT data FROM group_room_avatars WHERE roomId=? AND avatarId=?")
+      .get(id, avatarId) as { data: Buffer } | undefined;
+    if (!row) throw new AppError(404, "ROOM_AVATAR_NOT_FOUND", "群头像不存在或已更换");
+    return row.data;
+  }
+  setAvatar(id: string, avatar: { avatarId: string; data: Buffer } | null, revision: number) {
+    return this.db.transaction(() => {
+      const result = this.db.prepare(`UPDATE group_rooms SET metadataRevision=metadataRevision+1
+        WHERE roomId=? AND metadataRevision=?`).run(id, revision);
+      if (!result.changes) return undefined;
+      if (avatar) this.db.prepare(`INSERT INTO group_room_avatars(roomId,avatarId,data) VALUES(?,?,?)
+        ON CONFLICT(roomId) DO UPDATE SET avatarId=excluded.avatarId,data=excluded.data`)
+        .run(id, avatar.avatarId, avatar.data);
+      else this.db.prepare("DELETE FROM group_room_avatars WHERE roomId=?").run(id);
+      return this.get(id);
+    })();
   }
   rename(id: string, name: string) {
     return this.db.prepare(`UPDATE group_rooms SET name=?,metadataRevision=metadataRevision+1
       WHERE roomId=? RETURNING roomId,name,metadataRevision`).get(name, id) as Pick<RoomIndex, "roomId" | "name" | "metadataRevision">;
   }
   setDirector(id: string, resourceId: string | null, modelName: string | null, revision: number) {
-    return this.db.prepare(`UPDATE group_rooms SET directorResourceId=?,directorModelName=?,
-      metadataRevision=metadataRevision+1 WHERE roomId=? AND metadataRevision=? RETURNING *`)
-      .get(resourceId, modelName, id, revision) as RoomIndex | undefined;
+    const result = this.db.prepare(`UPDATE group_rooms SET directorResourceId=?,directorModelName=?,
+      metadataRevision=metadataRevision+1 WHERE roomId=? AND metadataRevision=?`).run(resourceId, modelName, id, revision);
+    return result.changes ? this.get(id) : undefined;
   }
 }
 

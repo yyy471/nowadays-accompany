@@ -225,6 +225,7 @@ export interface DirectorBinding {
 }
 export interface RoomIndex {
   metadataRevision: number;
+  avatarId?: string | null;
   directorResourceId: string | null;
   directorModelName: string | null;
   roomId: string;

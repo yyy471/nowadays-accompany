@@ -1,6 +1,6 @@
 import { clipboardFiles, sendOnEnter } from './composer-keys';
 import { PlayerFree, PlayerSegments, PlayerToggle, usePlayerComposer } from '../components/PlayerComposer';
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Button, Disclosure, Field, Icon, IconButton, Select, Textarea, useConfirm, useMotionPolicy } from '../ui';
 import type { StageCardGreeting, StageCardItem } from '../types';
 import { errorText } from '../lib/error-text';
@@ -162,7 +162,12 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   const rows = useRef(new Map<number, HTMLElement>());
   const composing = useRef(false);
   const focusAdvance = useRef(false);
-  const olderAnchor = useRef<{ height: number; top: number } | null>(null);
+  const olderAnchor = useRef<{ height: number; top: number; row?: HTMLElement; offset?: number } | null>(null);
+  const capturePosition = (host: HTMLElement) => {
+    const top = host.getBoundingClientRect().top;
+    const row = [...host.querySelectorAll<HTMLElement>('.dialogue-message')].find(node => node.getBoundingClientRect().bottom > top);
+    return { height: host.scrollHeight, top: host.scrollTop, row, offset: row && row.getBoundingClientRect().top - top };
+  };
   const layers = useModalLayerManager();
   const placedLocation = useRef<DialogueLocation | null>(null);
   const locationScroll = useRef<number | null>(null);
@@ -545,13 +550,32 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   for (const row of snapshot.messages) lastOfRound.set(row.messageId, row.id);
 
   useLayoutEffect(() => {
-    if (olderAnchor.current && !snapshot.loadingOlder && scroller.current) {
-      scroller.current.scrollTop = olderAnchor.current.top + scroller.current.scrollHeight - olderAnchor.current.height;
+    const host = scroller.current;
+    if (snapshot.historyLoading && !followRef.current && host && !olderAnchor.current) {
+      olderAnchor.current = capturePosition(host);
+    }
+    if (olderAnchor.current && !snapshot.historyLoading && host) {
+      const { row, offset, top, height } = olderAnchor.current;
+      if (row?.isConnected && offset !== undefined) {
+        host.scrollTop += row.getBoundingClientRect().top - host.getBoundingClientRect().top - offset;
+      } else host.scrollTop = top + host.scrollHeight - height;
       olderAnchor.current = null;
       return;
     }
     if (!theater && followRef.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-  }, [snapshot.messages, snapshot.loadingOlder, follow, theater]);
+  }, [snapshot.messages, snapshot.historyLoading, follow, theater]);
+
+  // 对话框随窗口、草稿和附件一起重排。只在跟随最新消息时贴底，不抢走回看位置。
+  useLayoutEffect(() => {
+    const host = scroller.current;
+    if (!host || theater) return;
+    const observer = new ResizeObserver(() => {
+      if (followRef.current && !olderAnchor.current && host.clientHeight) host.scrollTop = host.scrollHeight;
+      syncMessageFeather(host);
+    });
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [theater]);
 
   useLayoutEffect(() => {
     if (theater && scroller.current) scroller.current.scrollTop = 0;
@@ -592,18 +616,20 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
     if (scroller.current) syncMessageFeather(scroller.current);
   }, [snapshot.messages, snapshot.loadingOlder, follow, location]);
 
-  const [olderFailed, setOlderFailed] = useState(false);
-  const loadEarlier = async () => {
+  const lastScrollTop = useRef(0);
+  const loadEarlier = () => {
     const element = scroller.current;
-    if (!element || !snapshot.hasOlder || snapshot.loadingOlder || olderAnchor.current) return;
-    olderAnchor.current = { height: element.scrollHeight, top: element.scrollTop };
+    if (!element || !snapshot.hasOlder || snapshot.historyLoading || olderAnchor.current) return;
+    olderAnchor.current = capturePosition(element);
     onScrollFollow(false);
-    setOlderFailed(!await onLoadOlder());
+    void onLoadOlder();
   };
   const onScroll = () => {
     const element = scroller.current;
     if (!element) return;
     syncMessageFeather(element);
+    const movingUp = element.scrollTop < lastScrollTop.current;
+    lastScrollTop.current = element.scrollTop;
     const placedTop = locationScroll.current;
     locationScroll.current = null;
     if (placedTop !== null && element.scrollTop === placedTop) return;
@@ -612,7 +638,8 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
       const top = element.getBoundingClientRect().top;
       const first = !next ? [...rows.current].find(([, node]) => node.getBoundingClientRect().bottom > top) : undefined;
       onScrollFollow(next, first?.[0]);
-      if (!next && element.scrollTop <= 24 && !olderFailed) void loadEarlier();
+      if (snapshot.historyLoading && olderAnchor.current) olderAnchor.current = capturePosition(element);
+      if (movingUp && !next && element.scrollTop <= 24 && !snapshot.historyError && !snapshot.detachedMessages) loadEarlier();
     }
   };
 
@@ -764,6 +791,11 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
   };
 
   let lastDay = '';
+  const olderButton = !theater && snapshot.hasOlder && <div className="dialogue-earlier">
+    <Button size="sm" variant="ghost" disabled={snapshot.historyLoading} onClick={loadEarlier}>
+      {snapshot.historyLoading ? '正在读取…' : snapshot.historyError ? '重试读取' : snapshot.detachedMessages ? '加载中间的记录' : '读取更早的消息'}
+    </Button>
+  </div>;
   const emptyConversation = !snapshot.messages.length && !snapshot.loadingOlder && !waitingText;
   const recoverInEmpty = emptyConversation && !advancing && !theater;
   // 输入为空、故事模式且开启自动推进时才提供一次「推进故事」；有草稿走普通发送。
@@ -783,13 +815,13 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
       data-can-advance={snapshot.canAdvance ? 'true' : undefined}
       aria-keyshortcuts={snapshot.canAdvance ? 'Enter Space' : undefined}
       aria-label={snapshot.canAdvance ? '对话记录，可上下滚动；点击消息、立绘或按空格 / Enter 继续下一句' : '对话记录，可上下滚动'}>
-      {!theater && snapshot.hasOlder && <button type="button" className="dialogue-scene-chip" disabled={snapshot.loadingOlder} onClick={() => void loadEarlier()}>{snapshot.loadingOlder ? '正在读取…' : olderFailed ? '重试读取' : '读取更早的消息'}</button>}
+      {!snapshot.detachedMessages && olderButton}
       {emptyConversation &&
         <div className="dialogue-messages-empty">
           {!theater && <div className="dialogue-empty-title"><Icon name="messages" size={20}/>
             <strong>{roleName ? `与${roleName}的对话` : '开始对话'}</strong>
           </div>}
-          {recovery ? recoverInEmpty && recovery : <span role="status">写一句开头，慢慢聊。</span>}
+          {recovery ? recoverInEmpty && recovery : <span role="status">随时可以开口，也可以发一张照片。</span>}
         </div>}
       {snapshot.messages.map((row, index) => {
         if (theater && row.id !== theaterRowId) return null;
@@ -798,7 +830,9 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
         const speaker = row.role === 'user' ? '你' : row.otherSpeaker ?? roleName;
         const previous = snapshot.messages[index - 1];
         const sameTurn = previous?.messageId === row.messageId && previous.otherSpeaker === row.otherSpeaker;
-        const divider = key !== lastDay;
+        const detached = snapshot.detachedMessages?.has(row.messageId);
+        const gap = !detached && previous && snapshot.detachedMessages?.has(previous.messageId);
+        const divider = key !== lastDay || gap;
         lastDay = key;
         const isLive = liveRowId === row.id;
         const awaitingReply = row.role === 'assistant' && lastOfRound.get(row.messageId) === row.id
@@ -834,7 +868,7 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
             aria-pressed={viewingScene}
             onClick={() => onOpenScene(succeeded)} />}
           {/* 生成中保留重画入口并置为忙碌，既拦截重复提交又不丢焦点；旧图仍可查看，并在下方显示真实阶段进度。 */}
-          {succeeded && <IconButton className="dialogue-scene-tool" icon="refresh" label="重新生成过场图" busy={pending} onClick={() => onRegenerateScene(succeeded)} />}
+          {succeeded && <IconButton className="dialogue-scene-tool" icon="edit" label="重新生成过场图" title="重画过场图" busy={pending} onClick={() => onRegenerateScene(succeeded)} />}
           {pending && pendingPhase ? <span className="dialogue-scene-pending" data-phase={pendingPhase} role="status"><span className="spinner" aria-hidden="true" />{scenePendingLabel(pendingPhase)}</span> : null}
           {failure ? <PhotoDevelopment state="failed" reason={failure.reason}
             actionLabel={needsImageConfig ? '去生图设置' : undefined}
@@ -885,14 +919,18 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
         if (row.status === 'interrupted') {
           parts.push(<div key={`status-${row.id}`} className="dialogue-status dialogue-interrupted"><Icon name="warning" size={13} />未说完</div>);
         }
-        return <article key={row.id} className={`dialogue-message ${row.role}`} data-segment-id={row.segmentId} data-message-id={row.messageId}
+        return <Fragment key={row.id}>
+          {!theater && gap && olderButton}
+          {!theater && detached && previous?.messageId !== row.messageId
+            ? <div className="dialogue-date">{dateCaption(key)} · 已定位原文，附近记录尚未加载</div>
+            : divider && <div className="dialogue-date" aria-hidden="true">{dateCaption(key)}</div>}
+          <article className={`dialogue-message ${row.role}`} data-segment-id={row.segmentId} data-message-id={row.messageId}
           data-speaker={speaker}
           data-same-turn={sameTurn ? '' : undefined}
           ref={element => { if (element) rows.current.set(row.id, element); else rows.current.delete(row.id); }}
           tabIndex={-1}
           data-live={isLive ? '' : undefined} data-located={located?.sequence}
           aria-label={`${speaker || '角色'}，${dateCaption(key)} ${timeLabel(row.createdAt)}`}>
-          {divider ? <div className="dialogue-date" aria-hidden="true">{dateCaption(key)}</div> : null}
           <div className="dialogue-message-content">
             {row.references?.length ? <div className="dialogue-message-references" data-no-advance>
               {row.references.map(ref => (
@@ -965,8 +1003,10 @@ export function ChatPane({ facts, actions, reading, playback, draftInput, select
             </div></TurnActions> : null}
             {located && <span key={located.sequence} className="dialogue-location-ink" data-from-history={located.fromHistory || undefined} aria-hidden="true" />}
           </div>
-        </article>;
+          </article>
+        </Fragment>;
       })}
+      {snapshot.detachedMessages?.has(snapshot.messages.at(-1)?.messageId ?? '') && olderButton}
       {snapshot.canSwitchOpening && !recovery && onSwitchOpeningGreeting && (
         <section className="dialogue-opening-switcher" aria-label="开场白选择">
           <Disclosure title="设置开场白（可选）"

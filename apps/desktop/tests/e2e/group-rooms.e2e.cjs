@@ -266,6 +266,8 @@ async function run(){
       await wait("!document.querySelector('[role=dialog]')","退出回看");
       await click('点名');
       await wait("document.querySelectorAll('.room-seats button').length === 4", "点名包含全部到场成员");
+      assert.equal(await ev("document.querySelector('.room-seats [aria-label=点名小雨]').disabled"), true, '缺少模型的成员仍在场但不能点名');
+      assert.equal(await ev("document.querySelector('.room-seats [aria-label=点名晓枫]').disabled"), false, '可发言成员仍能点名');
       await ev("document.querySelector('.room-seats [aria-label=点名晓枫]').click()");
       await until(async()=>(await snapshot()).pending===secondId,"点名已预约");
       await wait("document.querySelector('.room-pending')?.textContent.includes('晓枫') && !document.querySelector('.room-seats')", "点名后回到当前对白并显示下一位");
@@ -386,6 +388,8 @@ async function run(){
         await ev("document.querySelector('.room-list-row .ui-menu-trigger').focus()");
         await press('ArrowDown', 40);
         await wait("document.activeElement?.textContent.trim()==='重命名'", '键盘打开操作菜单');
+        await press('ArrowDown', 40);
+        await wait("document.activeElement?.textContent.trim()==='上传群头像'", '键盘定位头像');
         await press('ArrowDown', 40);
         await wait("document.activeElement?.textContent.trim()==='群聊经历如何影响单人剧情'", '键盘定位策略');
         await press('Enter', 13);

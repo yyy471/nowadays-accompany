@@ -8,9 +8,11 @@ import { parseBody } from "./validation.js";
 import { readJsonBody } from "./body.js";
 import { startSse } from "./sse.js";
 import { abortSignalFor } from "./request-signal.js";
+import { prepareRoomAvatar } from "../application/media/room-avatar.js";
 import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
 const roomName = z.string().trim().min(1).max(100);
+const roomAvatar = z.string().min(1).max(900_000);
 const channel = z.enum(["scene", "phone"]).optional();
 const members = z.array(id).min(1).max(32);
 const director = z.object({ resourceId: id, modelName: id.trim().min(1) });
@@ -24,10 +26,12 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return { status: 200, body: rooms.worldbooks(roleIds) };
   });
   router.add("POST", "/v1/rooms", async ({ request }) => {
-    const body = parseBody(z.object({ name: roomName, roleIds: members, channel,
+    const body = parseBody(z.object({ name: roomName, roleIds: members, channel, avatar: roomAvatar.optional(),
       premise: z.string().trim().max(2000).optional(), sharedWorldbook: roomWorldbookRefSchema.nullable().optional(),
       directorModelBinding: director.optional(), stageEvidencePolicy: stageEvidencePolicy.optional() }), await readJsonBody(request));
-    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null, body.stageEvidencePolicy, body) };
+    const avatar = body.avatar ? await prepareRoomAvatar(body.avatar) : undefined;
+    return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null, body.stageEvidencePolicy,
+      { channel: body.channel, premise: body.premise, sharedWorldbook: body.sharedWorldbook, avatar }) };
   });
   router.add("PUT", path + "/worldbook", async ({ params, request }) => {
     const body = parseBody(z.object({ sharedWorldbook: roomWorldbookRefSchema.nullable(),
@@ -42,6 +46,15 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
   });
   router.add("GET", path, ({ params }) => ({ status: 200, body: rooms.view(params.roomId!) }));
   router.add("POST", path + "/retry", ({ params }) => ({ status: 200, body: rooms.retry(params.roomId!) }));
+  router.add("GET", path + "/avatar/:avatarId", ({ params }) => ({
+    status: 200, contentType: "image/webp", body: rooms.avatar(params.roomId!, params.avatarId!),
+  }));
+  router.add("PUT", path + "/avatar", async ({ params, request }) => {
+    const body = parseBody(z.object({ avatar: roomAvatar.nullable(), metadataRevision: z.number().int().nonnegative().safe() })
+      .strict(), await readJsonBody(request));
+    const avatar = body.avatar === null ? null : await prepareRoomAvatar(body.avatar);
+    return { status: 200, body: rooms.setAvatar(params.roomId!, avatar, body.metadataRevision) };
+  });
   router.add("POST", path + "/rename", async ({ params, request }) => {
     const { name } = parseBody(z.object({ name: roomName }).strict(), await readJsonBody(request));
     return { status: 200, body: rooms.rename(params.roomId!, name) };

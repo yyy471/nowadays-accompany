@@ -15,40 +15,9 @@
   overscroll-behavior: contain;
 }
 
-/* ---------- 顶部开关 ---------- */
-.dialogue-scene-state-status {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nd-semantic-space-field-hint);
-  padding: var(--nd-semantic-space-field-group);
-  border: 1px solid var(--nd-semantic-color-line-decorative);
-  border-radius: var(--nd-semantic-radius-field);
-  background: var(--nd-semantic-color-canvas);
-}
-.dialogue-scene-state-headline {
-  display: flex;
-  align-items: center;
-  gap: var(--nd-semantic-space-icon-label);
-  color: var(--nd-semantic-color-text);
-  font-size: var(--nd-semantic-type-subtitle-size);
-  line-height: var(--nd-semantic-type-subtitle-line);
-  font-weight: var(--nd-semantic-type-emphasis);
-}
-.dialogue-scene-state-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: var(--nd-semantic-radius-round);
-  background: var(--nd-semantic-color-text-muted);
-}
-.dialogue-scene-state-dot[data-on="true"] { background: var(--nd-semantic-color-success); }
-.dialogue-scene-state-restore { align-self: flex-start; }
-
 /* ---------- 只读与错误提示 ---------- */
-.dialogue-scene-readonly {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--nd-semantic-space-icon-label);
+.dialogue-scene-state-banner {
+  margin: 0;
   padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
   border-radius: var(--nd-semantic-radius-action);
   background: var(--nd-semantic-color-warning-surface);
@@ -56,18 +25,7 @@
   font-size: var(--nd-semantic-type-caption-size);
   line-height: var(--nd-semantic-type-caption-line);
 }
-.dialogue-scene-readonly > svg { flex: none; margin-top: 2px; }
-.dialogue-scene-patch-warning { margin: 0; }
-.dialogue-scene-error {
-  margin: 0;
-  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
-  border-radius: var(--nd-semantic-radius-action);
-  background: var(--nd-semantic-color-danger-surface);
-  color: var(--nd-semantic-color-danger);
-  font-size: var(--nd-semantic-type-caption-size);
-  line-height: var(--nd-semantic-type-caption-line);
-}
-.dialogue-scene-conflict {
+.dialogue-scene-state-conflict {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -78,14 +36,14 @@
   background: var(--nd-semantic-color-danger-surface);
   color: var(--nd-semantic-color-danger);
 }
-.dialogue-scene-conflict p {
+.dialogue-scene-state-conflict p {
   margin: 0;
   min-width: 0;
   flex: 1 1 220px;
   font-size: var(--nd-semantic-type-caption-size);
   line-height: var(--nd-semantic-type-caption-line);
 }
-.dialogue-scene-loading {
+.dialogue-scene-state-loading {
   margin: 0;
   color: var(--nd-semantic-color-text-muted);
   font-size: var(--nd-semantic-type-body-size);
@@ -93,15 +51,15 @@
 }
 
 /* ---------- 分组编辑 ---------- */
-.dialogue-scene-state-body { display: flex; flex-direction: column; }
-.dialogue-scene-grid {
+.dialogue-scene-entry-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(206px, 100%), 1fr));
   gap: var(--nd-semantic-space-field-group);
 }
-.dialogue-scene-wide { grid-column: 1 / -1; }
-.dialogue-scene-grid > * { min-width: 0; }
-.dialogue-scene-list { display: flex; flex-direction: column; gap: var(--nd-semantic-space-field-group); }
+.dialogue-scene-entry-grid > :is(p, .dialogue-scene-kv-editor, :has(textarea)) { grid-column: 1 / -1; }
+.dialogue-scene-entry-grid > * { min-width: 0; }
+.dialogue-scene-list-editor { display: grid; gap: var(--nd-semantic-space-field-group); grid-template-columns: minmax(0,1fr); }
+.dialogue-scene-list-editor > button { justify-self: start; }
 .dialogue-scene-entry {
   display: flex;
   flex-direction: column;
@@ -120,38 +78,13 @@
   font-size: var(--nd-semantic-type-control-size);
   line-height: var(--nd-semantic-type-control-line);
 }
-.dialogue-scene-empty {
+.dialogue-scene-empty,
+.dialogue-scene-state-hint {
   margin: 0;
   color: var(--nd-semantic-color-text-muted);
   font-size: var(--nd-semantic-type-caption-size);
   line-height: var(--nd-semantic-type-caption-line);
 }
-.dialogue-scene-add {
-  align-self: flex-start;
-  margin-top: var(--nd-semantic-space-icon-label);
-}
-.dialogue-scene-lock-note {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--nd-semantic-space-icon-label);
-  margin-bottom: var(--nd-semantic-space-field-group);
-  padding: var(--nd-semantic-space-label-field) var(--nd-semantic-space-field-group);
-  border-radius: var(--nd-semantic-radius-action);
-  background: var(--nd-semantic-color-selection);
-  color: var(--nd-semantic-color-commit);
-  font-size: var(--nd-semantic-type-caption-size);
-  line-height: var(--nd-semantic-type-caption-line);
-}
-.dialogue-scene-lock-note > svg { flex: none; margin-top: 1px; }
-.dialogue-scene-lock-note strong { font-weight: var(--nd-semantic-type-emphasis); }
-.dialogue-scene-count {
-  margin: var(--nd-semantic-space-field-hint) 0 0;
-  color: var(--nd-semantic-color-text-muted);
-  font-size: var(--nd-semantic-type-caption-size);
-  line-height: var(--nd-semantic-type-caption-line);
-  font-variant-numeric: tabular-nums;
-}
-.dialogue-scene-count[data-over="true"] { color: var(--nd-semantic-color-danger); }
 
 /* ---------- 底部操作 ---------- */
 .dialogue-scene-state-footer {
@@ -174,19 +107,35 @@
   align-items: center;
   gap: var(--nd-semantic-space-icon-label);
 }
-.dialogue-scene-state-actions { justify-content: space-between; }
-
-/* ---------- 清空确认 ---------- */
-.dialogue-scene-confirm {
+.dialogue-scene-state-actions-group { width: 100%; }
+.dialogue-scene-state-actions-group > .btn:first-child:not(:only-child) { margin-inline-end: auto; }
+.dialogue-scene-state-form {
+  display: grid;
+  grid-template-columns: 156px minmax(0,1fr);
+  align-items: start;
+  gap: var(--nd-primitive-space-5);
+}
+.dialogue-scene-groups {
+  position: sticky;
+  top: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--nd-semantic-space-field-group);
+  gap: var(--nd-primitive-space-1);
+  max-height: 54vh;
+  overflow: auto;
+  scrollbar-width: thin;
+  border-right: 1px solid var(--nd-semantic-color-line-decorative);
+  padding-right: var(--nd-primitive-space-3);
 }
-.dialogue-scene-confirm-option {
-  display: flex;
-  align-items: center;
-  gap: var(--nd-semantic-space-icon-label);
-  cursor: pointer;
+.dialogue-scene-groups .btn { justify-content: start; min-width: 0; flex: none; white-space: normal; overflow-wrap: anywhere; }
+.dialogue-scene-fields { display: grid; min-width: 0; gap: var(--nd-primitive-space-3); }
+@media (max-width: 780px) {
+  .dialogue-scene-state-form { grid-template-columns: 128px minmax(0,1fr); gap: var(--nd-primitive-space-3); }
+  .dialogue-scene-state-footer { padding-block: var(--nd-primitive-space-2); }
+}
+@media (max-width: 550px) {
+  .dialogue-scene-state-form { grid-template-columns: minmax(0,1fr); }
+  .dialogue-scene-groups { flex-direction: row; position: static; border: 0; }
 }
 
 /* ---------- 2A 只读场景卡片视图与扩展字段编辑 ---------- */

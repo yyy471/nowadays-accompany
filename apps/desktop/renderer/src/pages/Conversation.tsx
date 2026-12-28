@@ -13,7 +13,7 @@ import { useStudyAmbience } from '../conversation/StudyAmbience';
 import { RoomPage } from '../conversation/RoomPage';
 import type { RoomDrafts } from '../conversation/room-drafts';
 import { appearanceAssetUrl } from '../types';
-import { Button, CancelButton, Checkbox, ControlButton, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
+import { Button, CancelButton, Switch, ControlButton, Field, Icon, IconButton, Modal, Select, SettingRow, Textarea, UiThemeScope, readMotionTime, readMotionValue, useMotionPolicy } from '../ui';
 import { useThemePreset } from '../ui/presets';
 import type { PerfScene } from '../conversation/performance';
 import type { PerfRow } from '../conversation/history';
@@ -74,17 +74,20 @@ export interface ConversationReturn {
   discard?: () => void;
 }
 
-export function ConversationPage({ rooms, roomDrafts, onExitRooms, onDirect, navigation, ...direct }: React.ComponentProps<typeof DirectConversation> & {
+export function ConversationPage({ rooms, roomDrafts, onExitRooms, onDirect, onResumeRoom, navigation, ...direct }: Omit<React.ComponentProps<typeof DirectConversation>, 'onDirect' | 'onResumeRoom'> & {
+  onResumeRoom: () => void;
   rooms: boolean; navigation: DialogueNavigation; roomDrafts: RoomDrafts; onExitRooms: () => void; onDirect: (roleId: string) => void;
 }) {
   // 保留建房表单和房间位置。只有正在看的会话可以订阅事件、播放或确认已读。
   return <>
-    {!rooms && <DirectConversation {...direct}/>}
-    <RoomPage active={rooms} navigation={navigation} menuOpen={direct.dialogueMenu} currentId={direct.currentId} roles={direct.roles} drafts={roomDrafts} onBack={onExitRooms} onDirect={onDirect}/>
+    {!rooms && <DirectConversation key={direct.currentId} {...direct} onDirect={onDirect} onResumeRoom={navigation.roomId ? onResumeRoom : undefined}/>}
+    <RoomPage active={rooms} navigation={navigation} menuOpen={direct.dialogueMenu} roles={direct.roles} drafts={roomDrafts} onBack={onExitRooms} onDirect={onDirect}/>
   </>;
 }
 
 function DirectConversation({
+  onDirect,
+  onResumeRoom,
   firstVisit,
   returnMemory,
   captureDirect,
@@ -116,6 +119,8 @@ function DirectConversation({
   onReturnFeed,
   onReturnDesk,
 }: {
+  onDirect: (roleId: string) => void;
+  onResumeRoom?: () => void;
   roles: RoleListItem[];
   returnMemory?: React.RefObject<ConversationReturn | null>;
   dialogueMenu: boolean;
@@ -202,7 +207,6 @@ function DirectConversation({
   const [hasNew, setHasNew] = useState(false);
   const [historyLock, setHistoryLock] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [locatingHistory, setLocatingHistory] = useState(false);
   const [location, setLocation] = useState<DialogueLocation | null>(null);
   const [dateNotice, setDateNotice] = useState<string | null>(null);
   const [scenePreview, setScenePreview] = useState<PerfScene | null>(null);
@@ -251,7 +255,6 @@ function DirectConversation({
   const toastTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
   const locationSequence = useRef(0);
-  const historyLocationRequest = useRef(0);
   const historyButton = useRef<HTMLButtonElement>(null);
   const sceneStateButton = useRef<HTMLButtonElement>(null);
   const frozenScene = useRef<PerfScene | null>(null);
@@ -352,8 +355,6 @@ function DirectConversation({
   const placeLocation = useCallback((rowId: number) => {
     const fromHistory = historyOpenRef.current;
     if (fromHistory) {
-      historyLocationRequest.current += 1;
-      setLocatingHistory(false);
       setHistoryOpen(false);
       session.cancelHistory();
     }
@@ -398,10 +399,8 @@ function DirectConversation({
         setPhoneOpen(row.channel === 'phone');
         setPhoneTarget(row.channel === 'phone' ? row.messageId : null);
         if (row.channel === 'phone') {
-          historyLocationRequest.current += 1;
           session.cancelHistory();
           setHistoryOpen(false);
-          setLocatingHistory(false);
           void session.loadPhoneHistory();
         } else placeLocation(row.id);
       }
@@ -526,8 +525,6 @@ function DirectConversation({
     setReading(null);
     setPhoneOpen(false);
     setPhoneTarget(null);
-    historyLocationRequest.current += 1;
-    setLocatingHistory(false);
     setLocation(null);
     setDateNotice(null);
     setScenePreview(null);
@@ -1021,22 +1018,15 @@ function DirectConversation({
     setLocation(null);
   };
 
-  const locate = async (targetId: number) => {
-    const request = ++historyLocationRequest.current;
-    setLocatingHistory(true);
-    setFollow(false);
-    setHistoryLock(true);
-    setHasNew(snapshot?.activeId != null);
-    const visible = await session.ensureVisible(targetId);
-    if (historyLocationRequest.current !== request) return;
-    setLocatingHistory(false);
-    if (!visible) {
+  const locate = (targetId: number) => {
+    const row = session.visibleRow(targetId);
+    if (!row) {
       showToast('暂时找不到这条消息，请再试一次。');
       return;
     }
+    setHasNew(snapshot?.activeId != null);
     placeLocation(targetId);
-    const row = snapshot?.historyMessages.find(item => item.id === targetId);
-    const key = row ? dayKey(row.createdAt) : '';
+    const key = dayKey(row.createdAt);
     setDateNotice(key ? dateLabel(key) : '');
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => setDateNotice(null), 1650);
@@ -1053,20 +1043,18 @@ function DirectConversation({
       void session.loadPhoneHistory();
     } else if (existing) {
       setPhoneOpen(false);
-      await locate(existing.id);
+      locate(existing.id);
     } else showToast('暂未载入该引用所属消息，请打开历史消息查找。');
   };
 
   const toggleHistory = () => {
     if (historyOpen) {
-      historyLocationRequest.current += 1;
-      setLocatingHistory(false);
       session.cancelHistory();
       setHistoryOpen(false);
     } else {
       setLocation(null);
       setHistoryOpen(true);
-      void session.loadHistory();
+      if (!snapshot?.historyMessages.length && !snapshot?.historyComplete) void session.loadHistory();
       voice.cancelPending();
     }
   };
@@ -1191,7 +1179,7 @@ function DirectConversation({
     // 先铺好同尺寸的舞台和阅读区，实际窗口就绪前不借用其他窗口的立绘、消息或动作。
     return <UiThemeScope theme="xiacheng" motion={motion.reduced ? 'reduced' : 'full'} className="dialogue-host">
       {renderLayout(<>
-        <ConversationStage inert theater={theater} roleName={roleName} actorKey={stageFrameScope}
+        <ConversationStage inert theater={theater} actorKey={stageFrameScope}
           sources={{ backgroundUrl: sources.backgroundUrl }} snapshot={null} current={null} visibleScene={null}
           animateSprite={false} frameLoading live={false} cue={false} regenerating={false} />
         <section className="dialogue-pane" aria-label={`与 ${roleName} 的对话`} aria-busy="true">
@@ -1259,7 +1247,7 @@ function DirectConversation({
     onFocus={() => window.clearTimeout(toastTimer.current)} onBlur={restartToastTimer}>{toast?.message}</div>;
   return <UiThemeScope theme="xiacheng" motion={motion.reduced ? 'reduced' : 'full'} className="dialogue-host">
     {renderLayout(<>
-        <ConversationStage inert={historyOpen} theater={theater} roleName={roleName} snapshot={snapshot} current={visibleStageRow} sources={sources}
+        <ConversationStage inert={historyOpen} theater={theater} snapshot={snapshot} current={visibleStageRow} sources={sources}
           visibleScene={visibleScene} live={stageLive} cue={cue} characterFrame={stageCharacterFrame}
           speaking={session.speaking}
           actorKey={stageFrameScope} animateSprite={liveRowId === visibleStageRow?.id &&
@@ -1281,7 +1269,9 @@ function DirectConversation({
           sceneFailure={sceneState?.error?.reason} />
         <section ref={paneRef} className="dialogue-pane" inert={historyOpen} aria-hidden={historyOpen || undefined} aria-label={`与 ${roleName} 的对话`}>
         <div className="dialogue-pane-toolbar">
-          {(onReturnDesk || onReturnFeed) && <div className="dialogue-pane-switches">
+          {!theater && <span className="dialogue-kicker">单聊</span>}
+          {(onReturnDesk || onReturnFeed || onResumeRoom) && <div className="dialogue-pane-switches">
+          {!onReturnFeed && !onReturnDesk && onResumeRoom && <ControlButton className="dialogue-role-button" onClick={onResumeRoom}><Icon name="chev-left" size={15}/>返回群聊</ControlButton>}
           {onReturnDesk && <ControlButton className="dialogue-role-button" onClick={onReturnDesk}><Icon name="chev-left" size={15}/><span>返回扩展</span></ControlButton>}
           {onReturnFeed && <ControlButton className="dialogue-role-button" onClick={onReturnFeed}><Icon name="chev-left" size={15}/><span>返回动态</span></ControlButton>}
           </div>}
@@ -1290,16 +1280,16 @@ function DirectConversation({
               <Icon name="close" size={14} /><span>{taskCancelLabel(task)}</span>
             </ControlButton> : null}
             <span className="dialogue-connection" data-state={snapshot.loading ? 'loading' : snapshot.connection} role="status" aria-label={snapshot.loading ? '读取中' : connectionText} title={snapshot.loading ? '读取中' : connectionText}><span className="dialogue-connection-label">{snapshot.loading ? '读取中' : connectionText}</span></span>
-            <IconButton ref={sceneStateButton} className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="notebook" label="场景记录" onClick={() => setSceneStateOpen(true)} />
-            <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="tune" label="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }} />
+            <ControlButton ref={sceneStateButton} className="dialogue-pane-icon" aria-label="场景记录" title="场景记录" onClick={() => setSceneStateOpen(true)}><Icon name="notebook"/><span>场景</span></ControlButton>
+            <ControlButton className="dialogue-pane-icon" aria-label="演出设置" title="演出设置" onClick={() => { setSettingsError(''); setPerformanceOpen(true); }}><Icon name="tune"/><span>演出</span></ControlButton>
             {!snapshot.loading && !snapshot.loadError && (snapshot.connection === 'closed' || snapshot.connection === 'retrying') &&
               <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="refresh" label="重试实时连接" onClick={session.retry} />}
             <span className="dialogue-phone-trigger">
-              <IconButton className="dialogue-pane-icon" variant={theater ? 'ghost' : 'default'} icon="phone" label={phoneUnread ? `手机（${phoneUnread} 条未读）` : '手机'}
-                onClick={event => { event.currentTarget.focus(); setPhoneOpen(true); void session.loadPhoneHistory(); }} aria-haspopup="dialog" aria-expanded={phoneOpen} />
+              <ControlButton className="dialogue-pane-icon" title="手机短信" aria-label={phoneUnread ? `手机（${phoneUnread} 条未读）` : '手机'}
+                onClick={event => { event.currentTarget.focus(); setPhoneOpen(true); void session.loadPhoneHistory(); }} aria-haspopup="dialog" aria-expanded={phoneOpen}><Icon name="phone"/><span>短信</span></ControlButton>
               {phoneUnread > 0 && <span className="dialogue-phone-unread" aria-hidden="true">{Math.min(phoneUnread, 99)}</span>}
             </span>
-            <IconButton ref={historyButton} className="dialogue-pane-icon dialogue-history-button" variant={theater ? 'ghost' : 'default'} icon="history" label="历史消息" aria-expanded={historyOpen} onClick={toggleHistory} />
+            <ControlButton ref={historyButton} className="dialogue-pane-icon dialogue-history-button" title="历史消息" aria-label="历史消息" aria-expanded={historyOpen} onClick={toggleHistory}><Icon name="history"/><span>历史</span></ControlButton>
           </div>
         </div>
           {!historyOpen && feedback}
@@ -1349,20 +1339,30 @@ function DirectConversation({
                   }} />}
           </div>
         </section>
-        <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages}
+        <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages} detachedMessages={snapshot.detachedMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
-            loading={snapshot.historyLoading} locating={locatingHistory} complete={snapshot.historyComplete} error={snapshot.historyError}
+            loading={snapshot.historyLoading} complete={snapshot.historyComplete} error={snapshot.historyError}
             openerRef={historyButton}
-            onRetry={() => void session.loadHistory()} onLocate={id => void locate(id)}
-            onClose={() => { historyLocationRequest.current += 1; setLocatingHistory(false); session.cancelHistory(); setHistoryOpen(false); }} />
+            sources={<>
+              <Button size="sm" variant="ghost" icon="phone" onClick={() => {
+                toggleHistory();
+                setPhoneOpen(true);
+                void session.loadPhoneHistory();
+              }}>查找短信</Button>
+              <ArchivedMessages key={currentId} roleId={currentId} roleName={roleName}
+                items={snapshot.windows.filter(item => item.windowId !== mainWindow)}/>
+            </>}
+            onLoadEarlier={() => void session.loadHistory()} onLocate={locate}
+            onClose={toggleHistory} />
     </>)}
 
     <PhoneChat key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
       recovery={recovery(true)} capture={phoneCapture} initial={!restored.current && back?.windowId === session.windowId ? back?.phone : undefined}
       rows={phoneRows} submissionBlocked={snapshot.submissionBlocked} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
-      hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true} errorText={snapshot.phoneError ?? undefined}
+      hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true}
+      historyError={snapshot.phoneHistoryError} errorText={snapshot.phoneError ?? undefined}
       targetMessageId={phoneTarget} onTargetHandled={() => setPhoneTarget(null)} onLocate={messageId => void locateMessage(messageId)}
-      onTyping={session.noteTyping} onClose={() => { setPhoneTarget(null); setPhoneOpen(false); }} onOlder={() => void session.loadPhoneHistory()} onRetry={() => { session.retryFailedReply(); }}
+      onTyping={session.noteTyping} onClose={() => { setPhoneTarget(null); setPhoneOpen(false); }} onOlder={() => void session.loadPhoneHistory(true)} onRetry={() => { session.retryFailedReply(); }}
       onRead={markPhoneRead}
       onSend={(text, attachments, references, receipt) => session.send(text, undefined, null, attachments, references, 'phone', undefined, receipt)} />
     <Modal open={expanded !== null} animate={false} title={<span className="sr-only">过场图</span>}
@@ -1386,23 +1386,30 @@ function DirectConversation({
 
     <Modal open={performanceOpen} title="演出设置" onClose={() => setPerformanceOpen(false)}>
       <div className="dialogue-settings-options">
+        <h3>画面与播放</h3>
         <SettingRow label="现场布局" hint={theater ? '立绘铺满舞台，台词在下方逐句显示。' : '左侧看角色，右侧连续阅读对话。'}><Select aria-label="现场布局" value={theater ? 'avg' : 'split'}
           onChange={event => { const next = event.target.value === 'avg'; setTheater(next); savePreference('avg', next); }}>
           <option value="split">书页对白</option><option value="avg">传统 AVG 剧场</option>
         </Select></SettingRow>
-        {ambience}
         <div className="dialogue-play-options" role="group" aria-label="显示与播放">
-          <SettingRow className="dialogue-option" label="隐藏底部导航栏"><Checkbox checked={hideDock} onChange={event => onHideDockChange(event.target.checked)} /></SettingRow>
-          <SettingRow className="dialogue-option" label="自动播放新台词"><Checkbox checked={voiceAuto} onChange={event => {
-            const next = event.target.checked;
+          <Switch layout="trailing" hideValue label="隐藏底部导航栏" checked={hideDock} onCheckedChange={onHideDockChange} />
+          <Switch layout="trailing" hideValue label="自动播放新台词" checked={voiceAuto} onCheckedChange={next => {
             setVoiceAuto(next); savePreference('voice', next);
             if (!next) voice.cancelPending();
-          }} /></SettingRow>
-          {snapshot?.sceneImagesAvailable && <SettingRow className="dialogue-option" label="自动展示过场图"><Checkbox checked={sceneAuto} onChange={event => {
-            const next = event.target.checked;
+          }} />
+          {snapshot?.sceneImagesAvailable && <Switch layout="trailing" hideValue label="自动展示过场图" checked={sceneAuto} onCheckedChange={next => {
             setSceneAuto(next); savePreference('scene', next);
-          }} /></SettingRow>}
+          }} />}
         </div>
+        {ambience}
+        <h3>当前对话</h3>
+        <SettingRow label="对话角色">
+          <Select truncateLabel aria-label="切换对话角色" title={roleName} value={currentId}
+            onChange={event => onDirect(event.target.value)}>
+            {roles.filter(item => item.status === 'ready' || item.roleId === currentId).map(item =>
+              <option key={item.roleId} value={item.roleId}>{item.displayName}</option>)}
+          </Select>
+        </SettingRow>
         {snapshot && <ArchivedMessages key={currentId} roleId={currentId} roleName={roleName}
           items={snapshot.windows.filter(item => item.windowId !== mainWindow)}/>}
         <DialoguePresetSettings
@@ -1445,6 +1452,7 @@ function DirectConversation({
       description="可编辑正负向提示词直接重画，也可重新规划正向词。负向词用于本次重画。"
       onClose={() => setRegenerateModal(null)}>
       {regenerateModal ? <div className="ui-modal-content dialogue-regenerate-body">
+        {regenerateModal.scene.assetUrl && <img className="dialogue-regenerate-preview" src={regenerateModal.scene.assetUrl} alt="当前过场图" />}
         <Field label="上一次正向提示词" hint="支持直接增删改下方的完整提示词内容"
           error={!regenerateModal.prompt.trim() ? '请先输入正向提示词，或选择重新调用模型生成。' : undefined}>
           <Textarea rows={6} maxLength={64_000} value={regenerateModal.prompt}

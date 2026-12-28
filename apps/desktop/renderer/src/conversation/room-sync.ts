@@ -12,13 +12,13 @@ type Place={roleId:string;location?:string;assetId?:string;category:'indoor'|'st
 
 export type Seat = {
   roleId: string; name: string; present: boolean; scenePresent?: boolean; phonePresent?: boolean;
-  available: boolean; outfitId?: string | null; homeAssetId?: string | null; assetId: string | null;
+  available: boolean; canSpeak?: boolean; outfitId?: string | null; homeAssetId?: string | null; assetId: string | null;
 };
 export type Turn = {seq:number;turnId:string; revision:number; addressedTo?:string[]; speakerRoleId:string|null; name:string; content:string; seatSnapshot?:Seat; before?:{background?:Place|null}; scene?:{assetId:string;layer:'background'|'full_scene'}|null; assetId:string|null;
   channel?: RoomChannel; replyToTurnId?: string | null; replyToRevision?: number; createdAt?: string;
   boundary?: { declaredPlace?: boolean }; afterLedger?: Ledger;
   kind:'role'|'user'|'narrator'; status:string; segments:{segmentId:string;text:string;voice?:string;kind?:string;otherSpeaker?:string;spriteMotion?:import('../types').SpriteMotion;assetId?:string;outfitId?:string;homeAssetId?:string;background?:Place}[]; sealed:boolean; deleted?:boolean};
-export type RoomName = {roomId:string; name:string; metadataRevision:number};
+export type RoomName = {roomId:string; name:string; metadataRevision:number; avatarId?:string|null};
 export type RoomSummary = {
   members: Pick<Seat, 'roleId' | 'name' | 'assetId'>[];
   premise?: string; channel: RoomChannel; activityAt: string; preview: string; unread: boolean;
@@ -30,6 +30,16 @@ export type Snapshot = Index & Page & {version:number; baseVersion?:number; seat
   sharedWorldbook?: (WorldbookOption & { stale: boolean }) | null;
   mediaVersion?: number; imageJob?: {layer:'background'|'full_scene'; status:'queued'|'generating'|'failed'|'succeeded'|'discarded'} | null};
 
+/** 现场只保留最近一页。回看时接上新快照重叠的部分，保留向前翻过的记录和游标。 */
+export function mergeRoomHistory(history: Page, latest: Page): Page {
+  if (history.turns === latest.turns) return history;
+  if (latest.nextBefore === null) return latest;
+  const start = history.turns.findIndex(turn => turn.seq === latest.nextBefore);
+  // 断线太久、两页没有重叠时，从新游标重新分页，避免把不连续的两段当作完整记录。
+  if (start <= 0) return latest;
+  return { turns: history.turns.slice(0, start).concat(latest.turns), nextBefore: history.nextBefore };
+}
+
 export type RoomMergeResult =
   | { kind: 'applied'; snapshot: Snapshot }
   | { kind: 'ignored' }
@@ -40,7 +50,7 @@ export function mergeMetadata<T extends Index>(current: T, patch: RoomName | Ind
   const { name, metadataRevision } = patch;
   const director = 'directorResourceId' in patch
     ? { directorResourceId: patch.directorResourceId, directorModelName: patch.directorModelName } : {};
-  return { ...current, name, metadataRevision, ...director };
+  return { ...current, name, metadataRevision, ...director, ...('avatarId' in patch && { avatarId: patch.avatarId }) };
 }
 
 // 演出和元数据独立推进。命令应答、断线重连和同版本改名允许乱序抵达。

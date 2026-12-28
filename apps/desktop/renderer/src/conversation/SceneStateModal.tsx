@@ -5,12 +5,12 @@
  * 支持一键切换行内编辑态（含 7 组内置账本、B3 自定义结构化字段与起止标签抓取内容）、
  * 乐观锁冲突重载及一键清空重置（可选保留用户锁定区）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api';
+import { useModalLayerManager } from '../ui/modal-layers';
 import {
   Button,
   Checkbox,
-  Disclosure,
   Field,
   Icon,
   IconButton,
@@ -630,10 +630,6 @@ export function SceneStateModal({
     () => view?.visibleBuiltinGroups ?? BUILTIN_SCENE_GROUP_KEYS,
     [view?.visibleBuiltinGroups],
   );
-  const visibleBuiltinSet = useMemo(
-    () => new Set<BuiltinSceneGroupKey>(visibleBuiltinGroups),
-    [visibleBuiltinGroups],
-  );
   const visibleCustomItems = useMemo(
     () => view?.visibleCustomItems ?? [],
     [view?.visibleCustomItems],
@@ -678,7 +674,19 @@ export function SceneStateModal({
   const visibleCardCount =
     nonEmptyBuiltinCards.length + nonEmptyCustomCards.length + nonEmptyCaptureCards.length;
 
+  const [group, setGroup] = useState('');
+  const editor = useRef<HTMLDivElement>(null);
+  const footer = useRef<HTMLElement>(null);
+  const sections = [
+    ...visibleBuiltinGroups.map(key => ({ key, title: BUILTIN_SCENE_GROUP_LABELS[key] })),
+    ...visibleCustomItems.map(item => ({ key: 'custom:' + item.key, title: item.title })),
+    ...visibleCaptureItems.map(item => ({ key: 'capture:' + item.id, title: item.title })),
+  ];
+  const activeGroup = sections.find(item => item.key === group)?.key ?? sections[0]?.key;
+  const canEdit = Boolean(view?.enabled && sections.length);
+
   const enterEdit = () => {
+    setGroup('');
     if (saved) setDraft(cloneWindowSceneState(saved));
     setConflict(false);
     setError('');
@@ -802,18 +810,23 @@ export function SceneStateModal({
 
   const showEditMode = mode === 'edit' && !busyGenerating;
 
-  // 编辑态除预设声明的自定义/抓取项外，保留已有但未声明展示的旧键值，避免误丢。
-  const extraCustomKeys = useMemo(() => {
-    if (!draft?.custom) return [] as string[];
-    const declared = new Set(visibleCustomItems.map(item => item.key));
-    return Object.keys(draft.custom).filter(key => !declared.has(key));
-  }, [draft?.custom, visibleCustomItems]);
-
-  const extraCaptureKeys = useMemo(() => {
-    if (!draft?.capturedBlocks) return [] as string[];
-    const declared = new Set(visibleCaptureItems.map(item => item.id));
-    return Object.keys(draft.capturedBlocks).filter(id => !declared.has(id));
-  }, [draft?.capturedBlocks, visibleCaptureItems]);
+  // 只展示启用的编辑项。保留整个草稿，未展示的历史值随原记录一同保存。
+  const layers = useModalLayerManager();
+  const wasEditing = useRef(false);
+  useLayoutEffect(() => {
+    if (open && showEditMode && editor.current) {
+      const container = editor.current.closest('.dialogue-scene-state');
+      if (container) container.scrollTop = 0;
+      if (!wasEditing.current) editor.current.querySelector<HTMLElement>('[aria-pressed="true"], input, textarea, select')?.focus({ preventScroll: true });
+    } else if (open && wasEditing.current) {
+      const edit = footer.current?.querySelector<HTMLButtonElement>('[data-edit-scene]');
+      // 放弃未保存的草稿时，确认框退场后才会解除场景弹窗的焦点隔离。
+      const top = layers?.top();
+      if (edit && top && edit.closest('[inert]')) top.restoreFocus = edit;
+      else edit?.focus({ preventScroll: true });
+    }
+    wasEditing.current = open && showEditMode;
+  }, [open, showEditMode, activeGroup, layers]);
 
   return (
     <Modal
@@ -822,7 +835,7 @@ export function SceneStateModal({
       description={
         mode === 'view'
           ? '每轮对话结束后，自动更新预设中已启用的场景记录。'
-          : '修改当前窗口的场景。只有你能改动「用户锁定区」。'
+          : '仅显示预设中已开启的记录项。各项修改在保存后一起生效。'
       }
       source={source}
       className="dialogue-scene-state-modal"
@@ -879,7 +892,7 @@ export function SceneStateModal({
                 }
               >
                 <div className="dialogue-stage-controls">
-                  <Field label="当前激活阶段">
+                  <Field label="当前激活阶段" hint="切换或锁定阶段会立即保存。">
                     <Select
                       aria-label="当前激活阶段"
                       value={saved.progression?.currentStageId ?? view.stageCard.defaultStageId}
@@ -985,7 +998,7 @@ export function SceneStateModal({
                   <>
                     <strong>还没有场景记录</strong>
                     <p className="dialogue-scene-state-hint">
-                      可以从「编辑」开始，先写下场景、物品和锁定规则。
+                      {canEdit ? '选择「编辑」写下第一条记录。' : '请在预设中选择要记录并展示的内容。'}
                     </p>
                   </>
                 )}
@@ -993,14 +1006,13 @@ export function SceneStateModal({
             ) : null}
           </div>
         ) : showEditMode && draft ? (
-          <div className="dialogue-scene-state-form">
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.time_and_scene +
-                (visibleBuiltinSet.has('time_and_scene') ? '' : '（未启用）')
-              }
-              defaultOpen={visibleBuiltinSet.has('time_and_scene')}
-            >
+          <div className="dialogue-scene-state-form" ref={editor}>
+            <nav className="dialogue-scene-groups" aria-label="场景记录分组">
+              {sections.map(item => <Button key={item.key} variant={activeGroup === item.key ? 'primary' : 'ghost'} size="sm"
+                aria-pressed={activeGroup === item.key} onClick={() => setGroup(item.key)}>{item.title}</Button>)}
+            </nav>
+            <div className="dialogue-scene-fields">
+            {activeGroup === 'time_and_scene' && <>
               <div className="dialogue-scene-entry-grid">
                 <Field label="时间模式">
                   <Select
@@ -1060,15 +1072,9 @@ export function SceneStateModal({
                   onChange={value => editDraft(next => { next.timeAndScene.fixedAppearance = value; })}
                 />
               </div>
-            </Disclosure>
+            </>}
 
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.present_and_spatial +
-                (visibleBuiltinSet.has('present_and_spatial') ? '' : '（未启用）')
-              }
-              defaultOpen={visibleBuiltinSet.has('present_and_spatial')}
-            >
+            {activeGroup === 'present_and_spatial' && <>
               <div className="dialogue-scene-list-editor">
                 {(() => {
                   const attire = draft.roleAttire ?? {
@@ -1246,14 +1252,9 @@ export function SceneStateModal({
                   添加在场人物
                 </Button>
               </div>
-            </Disclosure>
+            </>}
 
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.character_profiles +
-                (visibleBuiltinSet.has('character_profiles') ? '' : '（未启用）')
-              }
-            >
+            {activeGroup === 'character_profiles' && <>
               <div className="dialogue-scene-list-editor">
                 {draft.characterProfiles.map((entry, index) => (
                   <EntryCard
@@ -1299,14 +1300,9 @@ export function SceneStateModal({
                   添加人物档案
                 </Button>
               </div>
-            </Disclosure>
+            </>}
 
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.goals +
-                (visibleBuiltinSet.has('goals') ? '' : '（未启用）')
-              }
-            >
+            {activeGroup === 'goals' && <>
               <div className="dialogue-scene-list-editor">
                 {draft.goals.map((entry, index) => (
                   <EntryCard
@@ -1340,14 +1336,9 @@ export function SceneStateModal({
                   添加目标
                 </Button>
               </div>
-            </Disclosure>
+            </>}
 
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.relationship_and_tone +
-                (visibleBuiltinSet.has('relationship_and_tone') ? '' : '（未启用）')
-              }
-            >
+            {activeGroup === 'relationship_and_tone' && <>
               <div className="dialogue-scene-entry-grid">
                 <TextField
                   label="氛围基调"
@@ -1364,14 +1355,9 @@ export function SceneStateModal({
                   onChange={value => editDraft(next => { next.relationshipAndTone.relationshipDynamics = value; })}
                 />
               </div>
-            </Disclosure>
+            </>}
 
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.user_locked +
-                (visibleBuiltinSet.has('user_locked') ? '' : '（未启用）')
-              }
-            >
+            {activeGroup === 'user_locked' && <>
               <div className="dialogue-scene-entry-grid">
                 <TextField
                   label="本窗永久规则"
@@ -1396,14 +1382,9 @@ export function SceneStateModal({
                   })}
                 />
               </div>
-            </Disclosure>
+            </>}
 
-            <Disclosure
-              title={
-                BUILTIN_SCENE_GROUP_LABELS.notes +
-                (visibleBuiltinSet.has('notes') ? '' : '（未启用）')
-              }
-            >
+            {activeGroup === 'notes' && <>
               <TextField
                 label="最新便签"
                 hint="每行一条，最多 10 条（超出时服务端裁掉最旧）"
@@ -1413,13 +1394,13 @@ export function SceneStateModal({
                 disabled={editLocked}
                 onChange={value => editDraft(next => { next.notes = linesToList(value, MAX_NOTES); })}
               />
-            </Disclosure>
+            </>}
 
             {visibleCustomItems.map(field => {
+              if (activeGroup !== `custom:${field.key}`) return null;
               const current = draft.custom?.[field.key];
               return (
-                <Disclosure key={`custom:${field.key}`} title={`${field.title}（自定义 · ${field.key}）`} defaultOpen>
-                  <div className="dialogue-scene-entry-grid">
+                  <div key={field.key} className="dialogue-scene-entry-grid">
                     {field.description ? (
                       <p className="dialogue-scene-state-hint">{field.description}</p>
                     ) : null}
@@ -1453,48 +1434,11 @@ export function SceneStateModal({
                       />
                     )}
                   </div>
-                </Disclosure>
               );
             })}
 
-            {extraCustomKeys.map(key => {
-              const current = draft.custom?.[key];
-              if (!current) return null;
-              return (
-                <Disclosure key={`extra-custom:${key}`} title={`历史自定义字段 · ${key}`}>
-                  {current.kind === 'text' ? (
-                    <TextField
-                      label={key}
-                      multiline
-                      rows={2}
-                      disabled={editLocked}
-                      value={current.value}
-                      onChange={value => updateCustomField(key, { kind: 'text', value })}
-                    />
-                  ) : current.kind === 'list' ? (
-                    <TextField
-                      label={key}
-                      hint="每行一项"
-                      multiline
-                      rows={3}
-                      disabled={editLocked}
-                      value={listToLines(current.items)}
-                      onChange={value => updateCustomField(key, { kind: 'list', items: linesToList(value, 64) })}
-                    />
-                  ) : (
-                    <KvFieldEditor
-                      entries={current.entries}
-                      disabled={editLocked}
-                      onChange={entries => updateCustomField(key, { kind: 'kv', entries })}
-                    />
-                  )}
-                </Disclosure>
-              );
-            })}
-
-            {visibleCaptureItems.map(item => (
-              <Disclosure key={`capture:${item.id}`} title={`${item.title}（标签抓取 ${item.open}…${item.close}）`} defaultOpen>
-                <TextField
+            {visibleCaptureItems.map(item => activeGroup === `capture:${item.id}` && (
+                <TextField key={item.id}
                   label={item.title}
                   multiline
                   rows={4}
@@ -1502,21 +1446,8 @@ export function SceneStateModal({
                   value={draft.capturedBlocks?.[item.id] ?? ''}
                   onChange={value => updateCapturedBlock(item.id, value)}
                 />
-              </Disclosure>
             ))}
-
-            {extraCaptureKeys.map(id => (
-              <Disclosure key={`extra-capture:${id}`} title={`历史抓取块 · ${id}`}>
-                <TextField
-                  label={id}
-                  multiline
-                  rows={3}
-                  disabled={editLocked}
-                  value={draft.capturedBlocks?.[id] ?? ''}
-                  onChange={value => updateCapturedBlock(id, value)}
-                />
-              </Disclosure>
-            ))}
+            </div>
           </div>
         ) : null}
 
@@ -1525,7 +1456,7 @@ export function SceneStateModal({
         </p>}
       </div>
 
-      <footer className="dialogue-scene-state-footer">
+      <footer className="dialogue-scene-state-footer" ref={footer}>
         {resetPanelOpen ? (
           <div className="dialogue-scene-reset-panel" role="region" aria-label="确认清空场景">
             <p className="dialogue-scene-reset-title">确认清空当前窗口的场景状态吗？历史消息正文不会被删除。</p>
@@ -1552,8 +1483,8 @@ export function SceneStateModal({
               <Button size="sm" disabled={busy} variant={!view?.enabled && !showEditMode ? 'primary' : 'default'}
                 onClick={() => void leaveEdit(onConfigureDialoguePreset)}>选择要记录的内容</Button>
             ) : null}
-            {(view?.enabled || visibleCardCount > 0 || view?.stageCard) && <>
-            {!resetPanelOpen && visibleCardCount > 0 ? (
+            {(canEdit || visibleCardCount > 0) && <>
+            {!resetPanelOpen && !showEditMode && visibleCardCount > 0 ? (
               <Button
                 size="sm"
                 disabled={!saved || editLocked}
@@ -1575,10 +1506,11 @@ export function SceneStateModal({
                   保存改动
                 </Button>
               </>
-            ) : (
+            ) : canEdit && !resetPanelOpen && (
               <Button
+                data-edit-scene=""
                 size="sm"
-                variant={view?.enabled ? 'primary' : 'default'}
+                variant="primary"
                 disabled={!saved || loading || editLocked}
                 onClick={enterEdit}
               >

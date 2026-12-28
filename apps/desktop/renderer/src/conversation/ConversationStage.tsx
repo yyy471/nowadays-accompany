@@ -102,7 +102,6 @@ function CrossfadeLayer({ src, alt, className, sceneAsset, onDecodeError, onRead
 
 export function ConversationStage({
   theater = false,
-  roleName,
   actorKey,
   animateSprite,
   speaking,
@@ -130,7 +129,6 @@ export function ConversationStage({
   onAdvance,
 }: {
   theater?: boolean;
-  roleName?: string;
   actorKey: string;
   animateSprite: boolean;
   speaking?: PerformanceAnchor | null;
@@ -266,9 +264,6 @@ export function ConversationStage({
     {showFullScene && sceneAsset ? <div className="dialogue-scene-full"><img src={sceneAsset} data-scene-art alt="过场图"
       onLoad={() => setReadySceneAsset(sceneAsset)} onError={() => setFailedFullSceneAsset(sceneAsset)} /></div> : null}
     {visible && sceneAsset && !sceneExpanded && readySceneAsset === sceneAsset && !regenerating && !sceneFailure ? <PhotoDevelopment key={sceneAsset} state="developed" /> : null}
-    {!theater && !showFullScene && roleName && <div className="dialogue-stage-identity">
-      <strong title={roleName}>{roleName}</strong><span>现场</span>
-    </div>}
     {notice && onConfigureAppearance && !showFullScene && !waitingOutfit &&
       <div className="dialogue-stage-note" data-no-advance="">
         <span role="status">{notice}</span>

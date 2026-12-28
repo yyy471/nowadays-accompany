@@ -188,6 +188,9 @@ test("历史检索：按日统计、命中与片段上下文", async () => {
     { id: 4, messageId: "u2", segmentId: "u2-0", ordinal: 0, role: "user", text: "继续聊", action: "", actionVisible: false, sprite: null, status: "completed", createdAt: base + 61_000 + SESSION_GAP_MS + 60_000 },
     { id: 5, messageId: "a2", segmentId: "a2-0", ordinal: 0, role: "assistant", text: "好呀", action: "", actionVisible: false, sprite: null, status: "completed", createdAt: base + 61_000 + SESSION_GAP_MS + 120_000 },
   ];
+  const midnight = new Date(2026, 10, 10).getTime();
+  const overnight = daySessions([{ ...sampleRows[0], createdAt: midnight - 1000 }, { ...sampleRows[1], createdAt: midnight }]);
+  assert.deepEqual(overnight.map(session => session.key), ['2026-11-09', '2026-11-10'], '连续浏览时跨午夜另起时段');
   const sessions = daySessions(sampleRows, dayKeyStr);
   assert.equal(sessions.length, 2, "超过 45 分钟拆分为两个时段");
   assert.equal(sessions[0].messageCount, 2, "同 messageId 多句段合并为一条消息");

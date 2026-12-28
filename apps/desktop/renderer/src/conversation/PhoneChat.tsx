@@ -31,6 +31,7 @@ interface PhoneChatProps {
   failed: boolean;
   hasOlder: boolean;
   loadingOlder: boolean;
+  historyError?: string | null;
   liveText?: string;
   errorText?: string;
   onTyping: () => void;
@@ -48,7 +49,7 @@ function discard(roleId: string, id: string) {
   void api(`/v1/roles/${encodeURIComponent(roleId)}/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
 }
 
-export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, rows, pending, submissionBlocked, failed, hasOlder, loadingOlder, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
+export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, rows, pending, submissionBlocked, failed, hasOlder, loadingOlder, historyError, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
   const [draft, setDraft] = useState(initial?.draft ?? '');
   const [attachments, setAttachments] = useState<MessageAttachmentView[]>(initial?.attachments ?? []);
   const [quoted, setQuoted] = useState<PhoneMemory['quoted']>(initial?.quoted ?? null);
@@ -77,6 +78,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
   }, [roleId]);
   const scrollPosition = useRef<number | null>(initial?.scrollPosition ?? null);
   const olderAnchor = useRef<number | null>(null);
+  const previousTop = useRef(0);
   const [log, setLog] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!capture) return;
@@ -100,6 +102,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
   useLayoutEffect(() => {
     if (!loadingOlder && log && olderAnchor.current !== null) {
       log.scrollTop = log.scrollHeight - olderAnchor.current;
+      previousTop.current = log.scrollTop;
       olderAnchor.current = null;
     }
   }, [loadingOlder, log, rows]);
@@ -115,18 +118,29 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
       const target = document.getElementById(`phone-message-${targetMessageId}`);
       if (!target || !log.contains(target)) return;
       target.scrollIntoView({ block: 'nearest' });
+      previousTop.current = log.scrollTop;
       target.focus({ preventScroll: true });
       onTargetHandled();
     });
     return () => cancelAnimationFrame(frame);
   }, [open, log, targetMessageId, onTargetHandled, rows, query]);
   useLayoutEffect(() => {
-    if (open && log) log.scrollTop = scrollPosition.current ?? log.scrollHeight;
+    if (!open || !log) return;
+    log.scrollTop = scrollPosition.current ?? log.scrollHeight;
+    previousTop.current = log.scrollTop;
   }, [open, log]);
   useLayoutEffect(() => {
     const list = log;
     if (open && list && scrollPosition.current === null) list.scrollTop = list.scrollHeight;
   }, [open, log, latest, query]);
+  useLayoutEffect(() => {
+    if (!open || !log) return;
+    const observer = new ResizeObserver(() => {
+      if (scrollPosition.current === null && olderAnchor.current === null && !targetMessageId) log.scrollTop = log.scrollHeight;
+    });
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, [open, log, targetMessageId]);
   // 只有手机可见、未筛选且实际停在末尾，才推进已读。定位历史时等滚动完成。
   const newest = rows.reduce((max, row) => row.role === 'assistant' ? Math.max(max, row.sequence ?? 0) : max, 0);
   useEffect(() => {
@@ -201,11 +215,14 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
     {query.trim() && <span className="dialogue-phone-scope">仅搜索已加载的短信及附件名称</span>}
     <div ref={setLog} className="dialogue-phone-log" role="log" aria-label="短信消息" onScroll={event => {
       const list = event.currentTarget;
-      if (list.scrollTop <= 24 && !replyError && !query.trim()) loadEarlier();
+      if (loadingOlder && olderAnchor.current !== null) olderAnchor.current = list.scrollHeight - list.scrollTop;
+      if (list.scrollTop < previousTop.current && list.scrollTop <= 24 && !historyError && !query.trim() && !targetMessageId) loadEarlier();
+      previousTop.current = list.scrollTop;
       scrollPosition.current = list.scrollHeight - list.clientHeight - list.scrollTop < 24 ? null : list.scrollTop;
     }}>
-      {hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={loadEarlier}>{loadingOlder ? '正在读取…' : replyError ? '重试读取' : query.trim() ? '继续查找更早短信' : '读取更早短信'}</Button>}
-      {matchingRows.length === 0 && !loadingOlder && !pending && <div className="dialogue-phone-note dialogue-phone-welcome">
+      {hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={loadEarlier}>{loadingOlder ? '正在读取…' : historyError ? '重试读取' : query.trim() ? '继续查找更早短信' : '读取更早短信'}</Button>}
+      {historyError && <p role="alert">{historyError}</p>}
+      {matchingRows.length === 0 && !historyError && !loadingOlder && !pending && <div className="dialogue-phone-note dialogue-phone-welcome">
         <Icon name={query.trim() ? 'search' : 'phone'} size={24}/>
         <strong>{query.trim() ? '没有匹配的短信。' : '还没有短信。'}</strong>
         <span>{query.trim() ? '换个关键词，或清除搜索查看全部。' : '在下方写短信，也可以发送附件。'}</span>

@@ -34,7 +34,7 @@ export function ComposerAttachments({
           {item.status === 'uploading' ? <span className="spinner" aria-hidden="true" /> : null}
         </span>
         <span className="dialogue-composer-attachment-info">
-          <span className="dialogue-composer-attachment-name">{item.fileName}</span>
+          <span className="dialogue-composer-attachment-name" title={item.fileName}>{item.fileName}</span>
           <span className="dialogue-composer-attachment-meta">
             {item.status === 'uploading'
               ? '正在上传…'

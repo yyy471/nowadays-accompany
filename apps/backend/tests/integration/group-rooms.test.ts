@@ -11,6 +11,58 @@ import type { GroupRooms } from "../../src/application/conversation/group-rooms.
 import { RoomStore } from "../../src/storage/conversation/room-store.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
 
+test("群头像随房间保存，按需取图，覆盖和移除校验版本且不推进对话", async t => {
+  const f = createRoomFixture();
+  t.after(() => f.close());
+  const { default: sharp } = await import("sharp");
+  const png = await sharp({ create: { width: 48, height: 48, channels: 3, background: "teal" } }).png().toBuffer();
+  const avatar = "data:image/png;base64," + png.toString("base64");
+  const port = await listen(f.app.server, 0, "127.0.0.1");
+  const base = "http://127.0.0.1:" + port + "/v1/rooms";
+  const rooms = f.app.services.rooms;
+  const other = rooms.create("另一个房间", [f.secondId]);
+  assert.equal(other.avatarId, null);
+  const write = (path: string, body: object) => fetch(base + path, {
+    method: path ? "PUT" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const start = { name: "车站", roleIds: [f.roleId] };
+  assert.equal((await write("", { ...start, avatar: "data:image/png;base64,AAAA" })).status, 400);
+  assert.equal(rooms.list().length, 1);
+  const created = await write("", { ...start, avatar });
+  assert.equal(created.status, 201);
+  const room = await created.json() as ReturnType<GroupRooms["view"]>;
+  assert.ok(room.avatarId);
+  const path = "/" + room.roomId + "/avatar";
+  const source = base + path + "/" + room.avatarId;
+  const image = await fetch(source);
+  assert.equal(image.headers.get("content-type"), "image/webp");
+  const bytes = Buffer.from(await image.arrayBuffer());
+  assert.equal((await sharp(bytes).metadata()).width, 48);
+  assert.equal((await fetch(base + "/" + other.roomId + "/avatar/" + room.avatarId)).status, 404);
+  const listing = await (await fetch(base)).text();
+  assert.ok(listing.includes(room.avatarId) && !listing.includes("base64") && !listing.includes('"type":"Buffer"'));
+  assert.equal((await write(path, { avatar: "invalid", metadataRevision: 0 })).status, 400);
+  assert.equal((await fetch(source)).status, 200);
+  const saved = await write(path, { avatar, metadataRevision: 0 });
+  assert.equal(saved.status, 200);
+  const next = rooms.view(room.roomId);
+  assert.ok(next.avatarId && next.avatarId !== room.avatarId);
+  assert.equal(next.version, room.version);
+  assert.equal((await fetch(source)).status, 404);
+  assert.equal((await write(path, { avatar: null, metadataRevision: 0 })).status, 409);
+  assert.deepEqual(rooms.avatar(room.roomId, next.avatarId), bytes);
+  await f.app.close();
+  const reopened = createBackendApp(f.app.config, { disableMemoryRuntime: true, disablePresetAssistant: true, modelPortFactory: () => f.model });
+  try {
+    const again = reopened.services.rooms;
+    assert.equal(again.view(room.roomId).avatarId, next.avatarId);
+    assert.deepEqual(again.avatar(room.roomId, next.avatarId), bytes);
+    const removed = again.setAvatar(room.roomId, null, next.metadataRevision);
+    assert.equal(removed.avatarId, null);
+    assert.throws(() => again.avatar(room.roomId, next.avatarId!), { code: "ROOM_AVATAR_NOT_FOUND" });
+  } finally { await reopened.close(); }
+});
+
 test("封存只能确认看到的末次发言，版本冲突不写入，重复回执不影响下一场", async t => {
   const f = createRoomFixture();
   t.after(() => f.close());

@@ -7,6 +7,11 @@ export function seatPresent(seat: Seat, channel: RoomChannel) {
   return (channel === 'scene' ? seat.scenePresent : seat.phonePresent) ?? seat.present;
 }
 
+export function nominationIssue(seat: Seat) {
+  if (!seat.available) return '角色暂不可用';
+  return seat.canSpeak === false ? '对话模型不可用' : '';
+}
+
 export function channelOf(turn: Turn): RoomChannel {
   return turn.channel ?? 'scene';
 }

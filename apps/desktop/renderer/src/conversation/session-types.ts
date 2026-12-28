@@ -123,6 +123,7 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   phoneHasOlder?: boolean;
   phoneLoadingOlder?: boolean;
   phoneError?: string | null;
+  phoneHistoryError?: string | null;
   phoneFailed?: boolean;
   pendingReceipt?: string;
   roleId: string;
@@ -136,6 +137,8 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   windowId: string | null;
   windows: WindowView[];
   hasOlder: boolean;
+  /** 通过引用直接定位、尚未与连续分页衔接的消息。 */
+  detachedMessages?: ReadonlySet<string>;
   loadingOlder: boolean;
   historyMessages: PerfRow[];
   historyLoading: boolean;
@@ -213,6 +216,7 @@ export interface SessionState {
   phoneBefore?: number | null;
   phoneLoading?: boolean;
   phoneError?: string | null;
+  phoneHistoryError?: string | null;
   windows: WindowView[];
   windowId: string | null;
   loading: boolean;
@@ -239,7 +243,6 @@ export interface SessionState {
   nextBefore: number | null;
   loadingOlder: boolean;
   historyEntries: MessageEntries;
-  historyBefore: number | null;
   historyLoading: boolean;
   historyError: string;
   /** 已收下但未安排回复：显示可读原因并释放输入区等待。 */
@@ -316,7 +319,8 @@ export type SegmentAnnotationItem = {
   voiceEmotion?: string | null;
 };
 
-export const LIMIT = 200;
+// 首屏与向上翻页使用相同上限，避免在渲染进程构造整窗历史。
+export const LIMIT = 40;
 
 export function createEmptyState(): SessionState {
   return {
@@ -341,7 +345,6 @@ export function createEmptyState(): SessionState {
     nextBefore: null,
     loadingOlder: false,
     historyEntries: new MessageEntries(),
-    historyBefore: null,
     historyLoading: false,
     historyError: '',
     wait: null,

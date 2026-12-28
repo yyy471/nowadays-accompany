@@ -72,14 +72,15 @@ function entryJumpLabel(entry: HistoryMessageEntry, roleName: string): string {
 export function HistoryPanel({
   open,
   feedback,
+  sources,
   messages,
+  detachedMessages,
   roleName,
   story,
   loading,
-  locating,
   complete,
   error,
-  onRetry,
+  onLoadEarlier,
   onLocate,
   onClose,
   onSpeaker,
@@ -87,14 +88,15 @@ export function HistoryPanel({
 }: {
   open: boolean;
   feedback?: ReactNode;
+  sources?: ReactNode;
   messages: PerfRow[];
+  detachedMessages?: ReadonlySet<string>;
   roleName: string;
   story: boolean;
   loading: boolean;
-  locating: boolean;
   complete: boolean;
   error: string;
-  onRetry: () => void;
+  onLoadEarlier: () => void;
   onLocate: (targetId: number) => void;
   onClose: () => void;
   onSpeaker?: (row: PerfRow) => void;
@@ -119,7 +121,10 @@ export function HistoryPanel({
   const dayButtons = useRef(new Map<string, HTMLButtonElement>());
   const opener = useRef<HTMLElement | null>(null);
   const selectedHit = useRef<number | null>(null);
-  const previousDayKey = useRef('');
+  const [byDate, setByDate] = useState(false);
+  const previousTop = useRef(0);
+  const atEnd = useRef(true);
+  const anchor = useRef<{ id: string; offset: number } | null>(null);
   const restoreFocus = () => {
     const focused = document.activeElement;
     if (focused !== document.body && !panel.current?.contains(focused)) return;
@@ -146,20 +151,22 @@ export function HistoryPanel({
   const showingHits = terms.length > 0 && dayHitCount > 0;
   const noHits = terms.length > 0 && hits.length === 0;
   const activeHitId = hitIndex >= 0 ? hits[hitIndex]?.id ?? null : null;
-  const canJumpLatest = Boolean(selectedKey && latestKey && selectedKey !== latestKey && !noHits);
+  const continuous = !byDate && !terms.length;
+  const canJumpLatest = Boolean(latestKey && !continuous && !noHits && (!terms.length || selectedKey !== latestKey));
 
   const hitCards = useMemo(
     () => (selectedKey && showingHits ? daySnippets(filteredMessages, selectedKey, query) : []),
     [filteredMessages, selectedKey, query, showingHits]
   );
   const sessions = useMemo(
-    () => (selectedKey && !showingHits && !noHits ? daySessions(filteredMessages, selectedKey) : []),
-    [filteredMessages, selectedKey, showingHits, noHits]
+    () => (selectedKey && !showingHits && !noHits ? daySessions(filteredMessages, continuous ? undefined : selectedKey) : []),
+    [filteredMessages, selectedKey, showingHits, noHits, continuous]
   );
 
   // 首帧同步打开，记录焦点和阅读位置。退出期间保留同一面板，以便随时反向。
   useLayoutEffect(() => {
     if (!open) {
+      setTimelineOpen(false);
       setHoveredTip(null);
       return;
     }
@@ -199,13 +206,17 @@ export function HistoryPanel({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+          document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
-      onClose();
+      if (timelineOpen) {
+        setTimelineOpen(false);
+        panel.current?.querySelector<HTMLButtonElement>('.dialogue-date-toggle')?.focus();
+      } else onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, timelineOpen]);
 
   useLayoutEffect(() => {
     if (open || !retained) return;
@@ -229,7 +240,7 @@ export function HistoryPanel({
     };
     scroll.addEventListener('wheel', onWheel, { passive: false });
     return () => scroll.removeEventListener('wheel', onWheel);
-  }, [present, days.length]);
+  }, [present, days.length, timelineOpen]);
 
   const syncHitForDay = (key: string) => {
     if (!terms.length) return;
@@ -242,6 +253,7 @@ export function HistoryPanel({
 
   const selectDay = (key: string) => {
     if (!dayMap.has(key)) return;
+    setByDate(true);
     setSelectedKey(key);
     syncHitForDay(key);
   };
@@ -258,6 +270,7 @@ export function HistoryPanel({
 
   const onQuery = (value: string) => {
     const nextTerms = termsFor(value);
+    setByDate(!nextTerms.length && !!selectedDay && selectedDay.key !== latestKey);
     setQuery(value);
     if (!nextTerms.length) {
       selectedHit.current = null;
@@ -287,19 +300,20 @@ export function HistoryPanel({
     if (at < 0) next = delta > 0 ? 0 : keys.length - 1;
     next = Math.max(0, Math.min(keys.length - 1, next));
     const key = keys[next];
-    setSelectedKey(key);
-    syncHitForDay(key);
+    selectDay(key);
     window.setTimeout(() => dayButtons.current.get(key)?.focus({ preventScroll: true }), 0);
   };
 
   const jumpLatestDay = () => {
     if (!latestKey) return;
+    setByDate(false);
     setSelectedKey(latestKey);
     syncHitForDay(latestKey);
   };
 
   const reset = () => {
     selectedHit.current = null;
+    setByDate(false);
     setQuery('');
     setAttachmentFilter('all');
     setHitIndex(-1);
@@ -328,22 +342,48 @@ export function HistoryPanel({
     scroll.scrollTo({ left: Math.max(0, target), behavior: policy.reduced ? 'auto' : 'smooth' });
   }, [selectedKey, present, timelineOpen, policy.reduced]);
 
-  // 搜索命中切换时滚动到当前命中项；普通切日时回到当天顶部。
+  // 连续阅读从末尾开始，选定日期从当天第一条开始。补页不触发这次定位。
   useLayoutEffect(() => {
-    if (!present) return;
-    const dayChanged = previousDayKey.current !== selectedKey;
-    previousDayKey.current = selectedKey;
-    if (showingHits && activeHitId !== null) {
-      const target = listRef.current?.querySelector<HTMLElement>(`[data-target-id="${activeHitId}"]`);
-      if (target) {
-        target.scrollIntoView({ block: 'nearest', behavior: policy.reduced ? 'auto' : 'smooth' });
-        return;
-      }
-    }
-    if (dayChanged && streamScroll.current) {
-      streamScroll.current.scrollTop = 0;
-    }
-  }, [present, selectedKey, showingHits, activeHitId, policy.reduced]);
+    anchor.current = null;
+    const host = streamScroll.current;
+    if (!open || !host) return;
+    const hit = showingHits && activeHitId !== null ?
+      listRef.current?.querySelector<HTMLElement>(`[data-target-id="${activeHitId}"]`) : null;
+    if (hit) hit.scrollIntoView({ block: 'nearest', behavior: policy.reduced ? 'auto' : 'smooth' });
+    else host.scrollTop = continuous ? host.scrollHeight : 0;
+    previousTop.current = host.scrollTop;
+    atEnd.current = continuous;
+  }, [open, continuous, selectedKey, showingHits, activeHitId, attachmentFilter, policy.reduced]);
+
+  useLayoutEffect(() => {
+    const host = streamScroll.current;
+    if (!open || !host || !continuous) return;
+    const resize = new ResizeObserver(() => {
+      if (atEnd.current && !anchor.current) host.scrollTop = host.scrollHeight;
+      previousTop.current = host.scrollTop;
+    });
+    resize.observe(host);
+    return () => resize.disconnect();
+  }, [open, continuous]);
+
+  const readPrevious = () => {
+    const host = streamScroll.current;
+    if (!host || loading || complete || !open || anchor.current) return;
+    const top = host.getBoundingClientRect().top;
+    const first = Array.from(host.querySelectorAll<HTMLElement>('[data-message-id]')).find(row => row.getBoundingClientRect().bottom > top);
+    if (first?.dataset.messageId) anchor.current = { id: first.dataset.messageId, offset: first.getBoundingClientRect().top - top };
+    onLoadEarlier();
+  };
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    const host = streamScroll.current;
+    if (!host || !saved || loading) return;
+    anchor.current = null;
+    const row = host.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(saved.id)}"]`);
+    if (row) host.scrollTop += row.getBoundingClientRect().top - host.getBoundingClientRect().top - saved.offset;
+    previousTop.current = host.scrollTop;
+  }, [loading, messages, error]);
 
   const timelineGroups = useMemo(() => {
     if (!present || !timelineOpen || !days.length) return [];
@@ -412,11 +452,10 @@ export function HistoryPanel({
           <IconButton className="dialogue-hit" variant="ghost" label="下一处" disabled={hitIndex < 0 || hitIndex >= hits.length - 1} onClick={() => gotoHit(hitIndex + 1)} icon="chev-down" />
         </div>
       </div>
-      <span className="dialogue-history-hint" hidden={complete && !locating && !error && !loading} role="status">{locating ? '正在定位消息…' : loading ? '正在读取完整窗口历史…' : error ? '历史读取未完成' : complete ? '当前窗口的已保存消息' : '历史读取已暂停'}</span>
       <IconButton className="dialogue-history-close" variant="ghost" label="关闭历史消息" onClick={onClose} icon="close" />
     </header>
     {feedback}
-    {error && <div role="alert">{error} <Button size="sm" onClick={onRetry}>重试读取</Button></div>}
+    {error && <div role="alert">{error} <Button size="sm" onClick={readPrevious}>重试读取</Button></div>}
     <div className="dialogue-history-filters" role="group" aria-label="按附件与交付筛选">
       {([
         ['all', '全部'],
@@ -425,7 +464,13 @@ export function HistoryPanel({
         ['delivery', '角色交付'],
       ] as const).map(([key, label]) => (
         <span className="dialogue-history-filter" key={key}>
-          <Button size="sm" variant="ghost" aria-pressed={attachmentFilter === key} onClick={() => setAttachmentFilter(key)}>
+          <Button size="sm" variant="ghost" aria-pressed={attachmentFilter === key} onClick={() => {
+            if (attachmentFilter === key) return;
+            selectedHit.current = null;
+            setHitIndex(-1);
+            setByDate(false);
+            setAttachmentFilter(key);
+          }}>
             {label}
           </Button>
         </span>
@@ -433,6 +478,7 @@ export function HistoryPanel({
       {days.length > 0 && <Button className="dialogue-date-toggle" size="sm" icon="calendar" variant="ghost"
         aria-expanded={timelineOpen} aria-controls="dialogue-date-picker" onClick={() => { setTimelineOpen(!timelineOpen); setHoveredTip(null); }}>
         {timelineOpen ? '收起日期' : '选择日期'}</Button>}
+      <div className="dialogue-history-sources">{sources}</div>
     </div>
     {days.length > 0 && <div className="dialogue-timeline" id="dialogue-date-picker" hidden={!timelineOpen} ref={timelineRef} onMouseLeave={() => setHoveredTip(null)}>
       {hoveredTip && hoveredDay && <div className="dialogue-tl-tooltip" aria-hidden="true" style={{ left: `${hoveredTip.left}px` }}>
@@ -487,29 +533,41 @@ export function HistoryPanel({
     </div>}
     {days.length > 0 && <div className="dialogue-history-day">
       <div className="dialogue-day-title">
-        <strong>{selectedDay ? `${dateLabel(selectedDay.key)} · ${weekday(selectedDay.key)}` : ''}</strong>
+        <strong>{continuous ? '现场消息' : selectedDay ? `${dateLabel(selectedDay.key)} · ${weekday(selectedDay.key)}` : ''}</strong>
         <span>{showingHits
           ? `这天命中 ${dayHitCount} 处（共 ${hits.length} 处）`
           : terms.length
             ? '这天没有命中，以下为当天记录'
-            : selectedDay ? `${selectedDay.count} 条消息 · ${sessions.length} 个时段` : ''}</span>
+            : continuous ? `${days.length} 天 · ${days.reduce((count, day) => count + day.count, 0)} 条消息` : selectedDay ? `${selectedDay.count} 条消息 · ${sessions.length} 个时段` : ''}</span>
+        {!complete && <span role="status">仅检索已加载的消息</span>}
       </div>
       <div className="dialogue-day-tools">
         <span className="dialogue-timeline-legend" hidden={!timelineOpen} aria-hidden="true"><i className="tier-1" /><i className="tier-2" /><i className="tier-3" /><span>消息多少</span></span>
-        {canJumpLatest && <button type="button" className="dialogue-latest-day" onClick={jumpLatestDay}>回到最近一天</button>}
+        {canJumpLatest && <button type="button" className="dialogue-latest-day" onClick={jumpLatestDay}>{terms.length ? '回到最近一天' : '回到最新'}</button>}
         {terms.length > 0 && !noHits && <button type="button" className="dialogue-clear-filters" onClick={reset}>清空条件</button>}
       </div>
     </div>}
-    <div className="dialogue-history-stream" ref={streamScroll} data-empty={noHits ? '' : undefined}>
+    <div className="dialogue-history-stream" ref={streamScroll} data-empty={noHits ? '' : undefined}
+      onScroll={({ currentTarget }) => {
+        const top = currentTarget.scrollTop;
+        if (continuous && top < previousTop.current && top <= 80 && !error) readPrevious();
+        previousTop.current = top;
+        atEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - top < 24;
+      }}>
+      {!complete && !error && <div className="dialogue-earlier">
+        <Button size="sm" variant="ghost" disabled={loading} onClick={readPrevious}>
+          {loading ? '正在加载…' : '加载更早消息'}
+        </Button>
+      </div>}
       {loading && !days.length ? <PaperSkeleton label="正在读取历史…" /> : !days.length
         ? <div className="dialogue-history-empty"><Icon name="history" size={30} />
-            <h3>{attachmentFilter === 'image' ? '现场还没有图片' : attachmentFilter === 'document' ? '没有符合条件的文件'
+            <h3>{!complete ? '已加载的消息中没有匹配项' : attachmentFilter === 'image' ? '现场还没有图片' : attachmentFilter === 'document' ? '没有符合条件的文件'
               : attachmentFilter === 'delivery' ? '还没有角色交付' : '还没有可检索的历史。'}</h3>
             {attachmentFilter !== 'all' || terms.length > 0
               ? <Button size="sm" onClick={reset}>显示全部消息</Button>
-              : <p>发出第一条消息后，这里会按日期留下对话。</p>}</div>
+              : complete && <p>发出第一条消息后，这里会按日期留下对话。</p>}</div>
         : noHits
-          ? <div className="dialogue-history-empty"><Icon name="search" size={28} /><h3>这段时间里，还没找到。</h3><p>换一个词试试，或清空条件看看全部日期。</p><button type="button" className="dialogue-empty-reset" onClick={reset}>清空条件</button></div>
+          ? <div className="dialogue-history-empty"><Icon name="search" size={28} /><h3>这段时间里，还没找到。</h3><p>{complete ? '换一个词试试，或清空条件看看全部日期。' : '可以加载更早消息继续查找。'}</p><button type="button" className="dialogue-empty-reset" onClick={reset}>清空条件</button></div>
           : <div key={`${selectedKey}:${showingHits ? 'hits' : 'day'}`} ref={listRef} className="dialogue-history-list" onKeyDown={handleListKeyDown}>
               {showingHits
                 ? <div className="dialogue-history-hits" role="list" aria-label="搜索命中列表">
@@ -519,7 +577,7 @@ export function HistoryPanel({
                       return <article key={card.targetId} role="listitem" className="dialogue-history-hit"
                         data-active-hit={card.targetId === activeHitId ? '' : undefined}
                         data-target-id={card.targetId}
-                        onClick={() => { if (!hasTextSelection() && !locating) onLocate(card.targetId); }}>
+                        onClick={() => { if (!hasTextSelection()) onLocate(card.targetId); }}>
                         <div className="dialogue-history-hit-meta">
                           <span className="dialogue-history-hit-time">
                             <time dateTime={new Date(target.createdAt).toISOString()}>{time(target.createdAt)}</time>
@@ -527,11 +585,9 @@ export function HistoryPanel({
                           </span>
                           <ControlButton className="dialogue-history-jump"
                             aria-label={hitJumpLabel(card, query, roleName)}
-                            aria-busy={locating || undefined}
-                            aria-disabled={locating || undefined}
                             onClick={event => {
                               event.stopPropagation();
-                              if (!locating) onLocate(card.targetId);
+                              onLocate(card.targetId);
                             }}>
                             <Icon name="locate" size={14} />
                             <span>回到这句</span>
@@ -551,27 +607,29 @@ export function HistoryPanel({
                       </article>;
                     })}
                   </div>
-                : <div className="dialogue-history-sessions" aria-label="当天对话记录">
+                : <div className="dialogue-history-sessions" aria-label={continuous ? '已加载的对话记录' : '当天对话记录'}>
                     {sessions.map(session => <section key={session.id} className="dialogue-history-session">
                       <div className="dialogue-history-session-head">
-                        <span>{sessionRange(session.startedAt, session.endedAt)} · {session.messageCount} 条</span>
+                        <span>{continuous && `${dateLabel(session.key)} · `}{sessionRange(session.startedAt, session.endedAt)} · {session.messageCount} 条</span>
                       </div>
                       <div className="dialogue-history-card">
                         {session.entries.map(entry => <article key={entry.messageId} className="dialogue-history-entry"
                           data-role={entry.role} data-message-id={entry.messageId}
-                          onClick={() => { if (!hasTextSelection() && !locating) onLocate(entry.targetId); }}>
+                          onClick={() => { if (!hasTextSelection()) onLocate(entry.targetId); }}>
                           <div className="dialogue-history-who">
                             <span className="dialogue-history-speaker">{entry.role === 'user' ? '你' : roleName}</span>
                             <time dateTime={new Date(entry.createdAt).toISOString()}>{time(entry.createdAt)}</time>
                           </div>
                           <div className="dialogue-history-entry-body">
+                            {detachedMessages?.has(entry.messageId) && <small>已定位原文 · 上下文尚未加载</small>}
                             {entry.segments.map((segment, index) => {
                               const isLast = index === entry.segments.length - 1;
                               const showIncomplete = isLast && entry.status === 'interrupted';
                               const showFallback = !segment.text && !segment.actionVisible;
                               return <div key={segment.id} className="dialogue-history-segment">
                                 {onSpeaker && isSpeakable(segment) &&
-                                  <button type="button" className="dialogue-scene-chip" onClick={event => { event.stopPropagation(); onSpeaker(segment); }}>播放这句</button>}
+                                  <IconButton className="dialogue-history-voice" variant="ghost" size={16} icon="speaker" label="播放这句"
+                                    onClick={event => { event.stopPropagation(); onSpeaker(segment); }} />}
                                 {segment.actionVisible && segment.action
                                   ? <p className="dialogue-history-cue"><span className="sr-only">动作：</span>{entry.role === 'assistant' ? <InlineDialogue text={segment.action} /> : segment.action}</p>
                                   : null}
@@ -593,11 +651,9 @@ export function HistoryPanel({
                           </div>
                           <ControlButton className="dialogue-history-jump"
                             aria-label={entryJumpLabel(entry, roleName)}
-                            aria-busy={locating || undefined}
-                            aria-disabled={locating || undefined}
                             onClick={event => {
                               event.stopPropagation();
-                              if (!locating) onLocate(entry.targetId);
+                              onLocate(entry.targetId);
                             }}>
                             <Icon name="locate" size={14} />
                           </ControlButton>

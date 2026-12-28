@@ -7,7 +7,15 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 27;
+export const APP_SCHEMA_VERSION = 28;
+// 头像单独存放。房间目录和对话快照只读取图片标识。
+const APP_V28_SQL = `
+CREATE TABLE IF NOT EXISTS group_room_avatars (
+  roomId TEXT PRIMARY KEY NOT NULL REFERENCES group_rooms(roomId) ON DELETE CASCADE,
+  avatarId TEXT NOT NULL,
+  data BLOB NOT NULL
+);
+`;
 // 独占槽覆盖建会前登记至最终结算。状态表不保存转写和音频，手动选中的片段另存密文。
 const APP_V27_SQL = `
 CREATE TABLE IF NOT EXISTS mobile_live_calls (
@@ -62,7 +70,7 @@ const APP_V20_SQL = `CREATE TABLE IF NOT EXISTS group_rooms (roomId TEXT PRIMARY
 export const APP_TABLES = [
   "roles",
   "resources",
-  "group_rooms",
+  "group_rooms", "group_room_avatars",
   "pending_token_usage",
   "mobile_live_calls", "mobile_live_notes",
   "story_library", "story_project", "story_resource_refs", "story_calls", "story_studio_images",
@@ -382,6 +390,7 @@ const APP_COLUMNS: readonly RequiredColumns[] = [
   { table: "story_resource_refs", columns: ["owner_id", "slot", "resource_id"] },
   { table: "story_calls", columns: ["call_id", "owner_id", "volume", "purpose", "status", "usage_json", "actual_usd", "estimated_usd"] },
   { table: "group_rooms", columns: ["metadataRevision"] },
+  { table: "group_room_avatars", columns: ["roomId", "avatarId", "data"], primaryKey: ["roomId"] },
   { table: "dialogue_presets", columns: ["preset_id", "name", "definition_json"] },
   { table: "engineering_settings", columns: ["id", "mode", "members_json", "allow_shell", "default_executor_id", "revision"] },
   { table: "engineering_executors", columns: ["id", "enabled", "executable_path", "allowed_members_json"] },
@@ -490,7 +499,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL + APP_V27_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL + APP_V27_SQL + APP_V28_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -516,6 +525,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       24: (db) => db.exec(APP_V25_SQL),
       25: db => addColumnIfMissing(db, "story_project", "checkpoint_json", "TEXT"),
       26: db => db.exec(APP_V27_SQL),
+      27: db => db.exec(APP_V28_SQL),
       22: db => {
         db.exec(APP_V23_SQL);
         addColumnIfMissing(db, "group_rooms", "metadataRevision", "INTEGER NOT NULL DEFAULT 0");

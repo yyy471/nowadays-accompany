@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bookCast, replyTarget, roomPerformance, roomPersonName, roomPortrait } from '../src/conversation/room-performance';
 import { createDialogueNavigation } from '../src/conversation/dialogue-navigation';
-import { createRoomSync, mergeMetadata, mergeRoom, type Snapshot, type Turn } from '../src/conversation/room-sync';
+import { createRoomSync, mergeMetadata, mergeRoom, mergeRoomHistory, type Snapshot, type Turn } from '../src/conversation/room-sync';
 
 function turn(seq: number, revision = 1): Turn {
   return { seq, revision, turnId: String(seq), kind: 'user', name: '我', speakerRoleId: null, content: String(seq),
@@ -11,6 +11,19 @@ function turn(seq: number, revision = 1): Turn {
 const initial: Snapshot = { roomId: 'room', name: '初名', metadataRevision: 0, directorResourceId: null, directorModelName: null,
   version: 40, seats: [], turns: Array.from({ length: 40 }, (_, i) => turn(i + 1)), used: 0,
   nextBefore: null, pending: null, presented: null, waitReason: null };
+
+test('回看时保留从现场首屏移出的发言，修订和删除以上游新快照为准，断层不拼接', () => {
+  const read = { turns: [turn(2), turn(3), turn(4), turn(5)], nextBefore: 2 };
+  const updated = mergeRoomHistory(read, { turns: [turn(5, 2), turn(6)], nextBefore: 5 });
+  assert.deepEqual(updated.turns.map(row => row.seq), [2, 3, 4, 5, 6]);
+  assert.equal(updated.turns[3].revision, 2);
+  assert.equal(updated.nextBefore, 2);
+  const removed = mergeRoomHistory(updated, { turns: [{ ...turn(6, 2), deleted: true }, turn(7)], nextBefore: 6 });
+  assert.equal(removed.turns.find(row => row.seq === 6)?.deleted, true);
+  const gap = { turns: [turn(20), turn(21)], nextBefore: 20 };
+  assert.deepEqual(mergeRoomHistory(removed, gap), gap);
+  assert.equal(mergeRoomHistory(initial, { turns: [turn(40), turn(41)], nextBefore: 40 }).nextBefore, null);
+});
 
 test('在场立绘按身份与句内服饰取图，不借用同名成员、旧发言或末段换装图', () => {
   const a = { roleId: 'a', name: '甲', present: true, available: true, outfitId: 'day', assetId: 'smile', homeAssetId: 'day-home' };
@@ -76,6 +89,14 @@ test('同版本旧快照和较晚到达的改名不会覆盖最新名称，元�
   assert.equal(conflict.name, '更名');
   assert.equal(mergeRoom(initial, { ...initial, roomId: 'foreign' }).kind, 'ignored');
   assert.equal(mergeRoom({ ...initial, mediaVersion: 2 }, { ...initial, mediaVersion: 1 }).kind, 'ignored');
+});
+
+test('群头像随元数据更新，改名保持头像，移除后迟到的快照不会恢复旧图', () => {
+  const uploaded = mergeMetadata(initial, { ...initial, avatarId: 'first', metadataRevision: 2 });
+  const renamed = mergeMetadata(uploaded, { roomId: 'room', name: '车站', metadataRevision: 3 });
+  assert.equal(renamed.avatarId, 'first');
+  const removed = mergeMetadata(renamed, { ...renamed, avatarId: null, metadataRevision: 4 });
+  assert.equal(apply(removed, { ...uploaded, version: 42 }).avatarId, null);
 });
 
 test('增量按序号替换修订与封存，最多保留最近一页，跳版要求完整快照', () => {
