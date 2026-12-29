@@ -43,7 +43,16 @@ export interface CallRecord {
   reviewedAt?: number;
 }
 
+// 只供 Live 使用的本地档案，不能将桌面合成服务的音色当作上游参数。
+export interface VoiceProfile {
+  voiceProfileId: string; profileVersion: number;
+  speedBand: "slow" | "normal" | "brisk";
+  expressiveness: "gentle" | "balanced" | "lively";
+  supportedModes: ("style" | "live")[];
+}
+
 export interface LiveOptions {
+  voiceProfiles?: Record<string, VoiceProfile>;
   version: number;
   enabled: boolean;
   limitSeconds: number;

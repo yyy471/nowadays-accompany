@@ -609,6 +609,8 @@ function autoSummary(
  * - 最终变化标记结合前后差异与补丁显式标记。
  */
 export interface ScenePatchMergeOptions {
+  /** 仅单聊现场启用情绪计龄。群聊交棒和独立账本读取保留原有语义。 */
+  decayEmotion?: boolean;
   /** 仅由宿主按本轮公开原文给出。空集合表示没有确认移动的人，缺省沿用整场切换语义。 */
   movedActors?: ReadonlySet<SceneMovingActor> | undefined;
   /** 仅允许写入当前执行冻结预设启用的系统分组；缺省保持对所有可写内置分组放行。 */
@@ -750,14 +752,17 @@ export function prepareSceneForNextTurn(
   const groups = options.allowedBuiltinGroups;
   const spatial = !groups || groups.has("present_and_spatial");
   if (laterScene) {
-    // 新一天不沿用上一场的时段、光照和天气。固定陈设、携带物与人物关系仍可延续。
+    // 新一天不沿用上一场的时段、光照和天气。保留固定陈设、长期约定与锁定约束。
     const next = !groups || groups.has("time_and_scene")
       ? { ...state, timeAndScene: { ...state.timeAndScene, storyTime: "", lightingAndEnv: "", weather: "" } }
       : state;
-    if (!spatial) return next;
+    const relation = options.decayEmotion && (!groups || groups.has("relationship_and_tone"))
+      ? { ...next, relationshipAndTone: { ...next.relationshipAndTone, tone: "" } } : next;
+    if (!spatial) return relation;
     return {
-      ...next, contactPresence: "unknown", spatialRelations: "",
-      present: state.present.map(({ actionOngoing: _ongoing, ...entry }) => ({ ...entry, action: "", position: "" })),
+      ...relation, contactPresence: "unknown", spatialRelations: "",
+      present: state.present.map(({ actionOngoing: _ongoing, ...entry }) => ({ ...entry, action: "", position: "",
+        ...(options.decayEmotion && { mood: "", subtext: "" }) })),
     };
   }
   if (!spatial) return state;
@@ -942,6 +947,11 @@ export function mergeSceneLedgerPatch(
     if (relocated) {
       scene.subLocation = "";
       scene.fixedAppearance = "";
+      if (!options.room && allowGroup("relationship_and_tone")) next.relationshipAndTone.tone = "";
+      if (!options.room && allowGroup("present_and_spatial")) for (const person of next.present) {
+        person.mood = "";
+        person.subtext = "";
+      }
       scene.lightingAndEnv = "";
     }
     const moved = options.movedActors;

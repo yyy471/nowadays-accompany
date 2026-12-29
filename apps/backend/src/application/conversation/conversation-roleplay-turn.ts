@@ -50,11 +50,18 @@ export function prepareRoleplayTurn(input: {
       ? activeMainStage(db, roleId) : null;
   const frozenSceneState = resumedStage ? resumedStage.sceneState : sceneStateRecord?.state ?? null;
   // 演出与阶段回执保留原快照。只有提示、世界书及接话读取待核对字段的投影。
+  const fields = new SceneFieldStore(db, roleId);
   const projection = frozenSceneState && sceneStateRecord && resolvedPreset
-    ? new SceneFieldStore(db, roleId).project(frozenSceneState, {
+    ? fields.project(frozenSceneState, {
         windowId, stageEntryId: sceneStateRecord.stageEntryId, lastMessageId: sceneStateRecord.lastMessageId,
         definitionRevision: initialRoleMeta.definitionRevision, presetVersion: resolvedPreset.version,
       }) : null;
+  const own = projection?.state.present.find(p => p.kind === "role");
+  const emotionAges = {
+    mood: own?.mood ? fields.emotionalAge(windowId, "mood:role") : 0,
+    subtext: own?.subtext ? fields.emotionalAge(windowId, "subtext:role") : 0,
+    tone: projection?.state.relationshipAndTone.tone ? fields.emotionalAge(windowId, "relationship:tone") : 0,
+  };
   const cardRuntime = cards.create(initialRoleMeta,
     resumedStage?.stageId ?? frozenSceneState?.progression?.currentStageId ?? autonomyStageId,
     { roleId, definitionRevision: initialRoleMeta.definitionRevision });
@@ -90,7 +97,7 @@ export function prepareRoleplayTurn(input: {
   };
   return {
     resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState,
-    promptScene: projection?.state ?? frozenSceneState, uncertainKeys: projection?.uncertainKeys ?? [],
+    emotionAges, promptScene: projection?.state ?? frozenSceneState, uncertainKeys: projection?.uncertainKeys ?? [],
     cardRuntime, replyStageId, cardRevision, stageHistory, stageVerificationStore,
     frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot, roomHandoff,
   };

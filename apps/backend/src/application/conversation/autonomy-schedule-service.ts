@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type Database from "better-sqlite3";
+import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { directPlayerClauses } from "../../domain/direct-player-clauses.js";
 import { AppError } from "../../domain/errors.js";
 import { AutonomyScheduleStore, delegated, reminderDecision, reminderSubject, scheduleTopic, type Schedule } from "../../storage/conversation/autonomy-schedule-store.js";
@@ -30,6 +31,23 @@ function authorizes(text: string, op: string, topic: string) {
   // 只能用原话中实际出现的事项授权，不能靠一个公共词顺带给另一事项提权。
   const subject = reminderSubject(topic);
   return subject.length >= 2 && clauses.some(clause => explicit.test(clause) && scheduleTopic(clause).includes(subject));
+}
+
+/** 每次调度与投递都重读委托原件，改稿、撤回或无关句中的时刻不能授权夜间联系。 */
+export function schedulePermitsContact(db: Database.Database, now: string, zone?: string, schedule?: Schedule) {
+  const policy = new AutonomyQuietPolicy(zone);
+  if (!policy.quiet(now) || schedule?.origin !== "direct_user") return policy.permits(now, schedule);
+  const original = db.prepare(`SELECT m.content,m.created_at createdAt FROM autonomy_schedules s
+    JOIN experience_references x ON x.role_id=s.role_id AND x.source_id=s.source_message_id
+      AND x.source_revision=s.source_revision AND x.content_hash=s.source_hash
+    JOIN messages m ON m.message_id=x.source_id
+    WHERE s.schedule_id=? AND s.revision=? AND s.origin='direct_user' AND s.due_at=? AND x.scope_kind='direct'
+      AND x.status='completed' AND x.actor_id='player' AND m.deleted_at IS NULL AND m.sender='user'`)
+    .get(schedule.scheduleId, schedule.revision, schedule.dueAt) as { content: string; createdAt: string } | undefined;
+  if (!original || sha256(original.content) !== schedule.sourceHash) return false;
+  const clause = directPlayerClauses(original.content).clauses.reverse().find(line =>
+    authorizes(line, "create", schedule.topicKey) || authorizes(line, "update", schedule.topicKey));
+  return policy.permits(now, schedule, clause, original.createdAt);
 }
 
 export class AutonomyScheduleService {
@@ -81,6 +99,11 @@ export class AutonomyScheduleService {
           .run(randomUUID(), this.roleId, c.operation, c.executionId, c.stepKey, JSON.stringify(result), now);
         return result;
       }
+      if (c.operation !== "cancel" && this.db.prepare(`SELECT 1 FROM executions x JOIN windows w USING(window_id)
+        LEFT JOIN window_scene_states s ON s.window_id=w.window_id
+        WHERE x.execution_id=? AND x.role_id=? AND w.source<>'nowadays-autonomy'
+          AND coalesce(json_extract(s.state_json,'$.timeAndScene.clockMode'),w.dialogue_mode)='story'`)
+        .get(c.executionId,this.roleId)) throw new AppError(409,"STORY_CLOCK_SCHEDULE","剧情约定只在剧情中接续");
       const previous = c.operation === "create" ? undefined : this.store.mutable(c.scheduleId ?? "", c.expectedRevision ?? -1);
       const intent = (c.intent ?? previous?.intent ?? "").trim();
       if (!intent || intent.length > 2000) throw new AppError(400, "INVALID_TOOL_ARGUMENTS", "需要清楚的日程目标");

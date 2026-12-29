@@ -17,7 +17,7 @@ import { MOBILE_MEDIA_SCHEMA, MOBILE_MEDIA_TRIGGERS } from "../../src/storage/co
 import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
 import { AutonomyArbitrationStore } from "../../src/storage/conversation/autonomy-arbitration-store.js";
 import { ReflectionOpportunityStore } from "../../src/storage/conversation/reflection-opportunity-store.js";
-import { AutonomyScheduleService } from "../../src/application/conversation/autonomy-schedule-service.js";
+import { AutonomyScheduleService, schedulePermitsContact } from "../../src/application/conversation/autonomy-schedule-service.js";
 import { scheduleTopic } from "../../src/storage/conversation/autonomy-schedule-store.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { MemoryService } from "../../src/application/memory/memory-service.js";
@@ -67,7 +67,7 @@ test("V78 原库无损升级，两次打开不重复，兼容旧预约且不提�
   for (let i = 0; i < 2; i++) {
     const { db, schemaVersion } = openBusinessDatabase(path, { create: false, timeZone: "Asia/Shanghai" });
     try {
-      assert.equal(schemaVersion, 80);
+      assert.equal(schemaVersion, 83);
       assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "保留原件");
       assert.deepEqual(db.prepare("SELECT origin FROM autonomy_schedules ORDER BY origin").pluck().all(), ["desktop_user", "legacy_independent"]);
       assert.equal(db.prepare("SELECT schedule_id FROM reminder_deliveries").pluck().get(), reminder);
@@ -643,4 +643,26 @@ test("领取前输入让路不耗次数，重启重审过期委托不发消息",
   assert.deepEqual(row(), { status: "expired", attempt_count: 0, terminal_reason: "REMINDER_EXPIRED" });
   assert.equal(app.conversation.runDueAutonomy(roleId), false);
   assert.equal(model.requests.length, 0);
+});
+
+test("夜间投递只认同一委托句的时刻和未修改原件", t => {
+  const zone = "Asia/Shanghai", dueAt = "2026-12-08T17:00:00.000Z";
+  for (const [content, expected] of [["明天凌晨一点提醒我取书。", true], ["明早九点提醒我取书。", false],
+    ["一点也不着急，记得提醒我取书。", false], ["凌晨一点提醒我喝水。明早九点提醒我取书。", false]] as const) {
+    const { role, roleId, db, windowId } = roleFixture(t);
+    const msg = role.submitMessage(roleId, windowId, { content, sourcePlatform: "nowadays", submissionId: randomUUID() }).message;
+    db.prepare("UPDATE messages SET created_at=? WHERE message_id=?").run(now, msg.messageId);
+    const turns = new ConversationStore(db, roleId);
+    const executionId = turns.beginExecution({ windowId, now })!.execution.executionId;
+    const schedules = new AutonomyScheduleService(db, roleId, zone);
+    const cmd = schedules.command({ operation: "create", executionId, stepKey: "test", wakeAt: dueAt, intent: "提醒我取书" }, now);
+    turns.commitConversation({ executionId, content: "好。", statePatch: {}, now });
+    schedules.store.activate(executionId, now);
+    assert.ok("scheduleId" in cmd);
+    const schedule = schedules.store.get(String(cmd.scheduleId))!;
+    assert.equal(schedule.origin, "direct_user");
+    assert.equal(schedulePermitsContact(db, dueAt, zone, schedule), expected, content);
+    db.prepare("UPDATE messages SET content=content||'已编辑' WHERE message_id=?").run(msg.messageId);
+    assert.equal(schedulePermitsContact(db, dueAt, zone, schedule), false);
+  }
 });

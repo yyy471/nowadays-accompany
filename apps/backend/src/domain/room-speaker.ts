@@ -1,3 +1,4 @@
+import { repeatedBehavior } from "./room-behavior.js";
 import { observationHash, publishedForHistory, roomSourceHash } from "./room-observation.js";
 import { sharedWith } from "./experience-visibility.js";
 import { adjacentTopicAnchors } from "./memory-query-tokens.js";
@@ -73,6 +74,7 @@ export function rankSpeakers(eligible: readonly string[], audience: readonly str
   const window = "replyable" in history ? history : buildReplyWindow(history, audience);
   const shared = window.replyable;
   const latest = latestShared(window);
+  const repeat = repeatedBehavior(shared);
   const links = topicLinks(shared, latest);
   const spoken = shared.filter(turn => turn.speakerRoleId).length;
   const speaking = new Set(shared.flatMap(t => t.speakerRoleId ? [t.speakerRoleId] : []));
@@ -96,7 +98,9 @@ export function rankSpeakers(eligible: readonly string[], audience: readonly str
     const involvement = topicLink === "exchanged" ? 7 : topicLink ? 5 : 0;
     // 两人已经有来有往时，让还没说过话的同伴更容易插上话。点名和待回应的问题仍优先。
     const invitation = speaking.size >= 2 && !speaking.has(roleId) ? 6 : 0;
-    const score = (addressed ? 30 : 0) + (current?.kind === "question" ? 8 : 0) + (handoff ? 16 : 0) +
+    // 已有同向重复时优先让有问题、交接或具体话题关联的成员接话。
+    const repetition = repeat && !addressed && !topicLink && !pending.length ? 6 : 0;
+    const score = -repetition + (addressed ? 30 : 0) + (current?.kind === "question" ? 8 : 0) + (handoff ? 16 : 0) +
       Math.min(4, pending.length) * 8 + tendency + involvement +
       invitation + gap - 10 * recentSpeakingShare - 5 * profile.consecutiveTurns;
     const source = current ?? (latest?.kind === "user" || addressed ? undefined : pending[0]);

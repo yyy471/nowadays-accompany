@@ -174,6 +174,18 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     }
   }
 
+  private readonly burstTimers = new Map<string, NodeJS.Timeout>();
+  private armBurst(roleId: string, deadline: number | null) {
+    clearTimeout(this.burstTimers.get(roleId));
+    this.burstTimers.delete(roleId);
+    if (!deadline) return;
+    const timer = setTimeout(() => {
+      this.burstTimers.delete(roleId);
+      if (!this.state.closed) this.schedule(roleId);
+    }, Math.max(1, deadline - Date.now())).unref();
+    this.burstTimers.set(roleId, timer);
+  }
+
   private readonly waitingForOutfit = new Map<string, Promise<void>>();
 
   private available(roleId: string) {
@@ -221,6 +233,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     } catch {
       return false;
     }
+    if (pending.some(w => w.mobileCount)) this.armBurst(roleId,
+        this.ctx.withConversationStore(roleId, store => store.nextBurstDeadline()));
     const outfit = guards.outfitPreparation;
     if (outfit.state(roleId) !== "idle") {
       if (!pending.some(w => w.messageCount > w.mobileCount &&
@@ -493,7 +507,9 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     const now = this.ctx.now().getTime();
     const typing=this.ctx.inputStates.list(roleId).length>0;
     const paused=autonomy.reconcileReminders(roleId,false,typing);
+    // 反思只能从下方 dueReflection 续领，不能作为独立的额度唤醒接回。
     return autonomy.pendingWakes(roleId).filter(w => Number.isFinite(Date.parse(w.scheduledAt)) &&
+      !(w.kind === "budget_resume" && w.reflectionOpportunityId) &&
       !((w.wakeId.startsWith("user-reminder:") || w.kind==="budget_resume" && w.scheduleId) && Date.parse(w.scheduledAt)<=now && (paused || typing)) &&
       (!w.wakeId.startsWith("role-exchange:contact:") || !autonomy.peerBlocked(roleId,w.wakeId)) &&
       this.canStartAutonomyWake(roleId,w)).sort((a,b) =>

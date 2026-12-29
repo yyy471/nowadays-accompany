@@ -1,3 +1,4 @@
+import { emotionalCause } from "./dialogue-excerpt.js";
 import { readNumber } from "./novel.js";
 
 // 限于可直接对照的计量单位。避开日期、相对时长、数量词和世界时间推算。
@@ -405,4 +406,95 @@ export function supportedSentences(text: string, allows: (sentence: string, unch
     return allows(text, text === previous) ? text : "";
   }
   return parts.filter(part => !part.trim() || allows(part, old.has(part.trim()))).join("").trim();
+}
+
+export interface SummarySource {
+  sequence: number;
+  speaker: "用户" | "角色";
+  channel: string;
+  text: string;
+  excerpt: string;
+  interrupted: boolean;
+  spans: readonly { start: number; end: number }[];
+  paired: number[];
+}
+
+export interface CausalUnit {
+  text: string;
+  sources: number[];
+  grade: "A" | "B" | "C";
+}
+
+function summaryParts(text: string) {
+  return text.split("\n").flatMap(line => {
+    // 绝不把引号、条件或同一组带出处的因果陈述拆为独立结论。
+    if (/[“”「」『』"]|如果|除非|假设|只要|^#\d+/u.test(line)) return [line];
+    return line.split(/(?<=[。！？；])/u);
+  }).map(s => s.trim()).filter(Boolean);
+}
+
+const motive = /(?:玩家|用户|对方).{0,20}(?:心里|其实|内心|故意|因为|想要|害怕|怕|担心|在意|动机|意图|犹豫|吃醋|生气|不安|希望|原谅|感到|觉得|喜欢|讨厌|伤心|失望|后悔)/u;
+function supportsUnit(text: string, sources: SummarySource[], prior: string) {
+  const original = sources.map(s => s.text).join("\n");
+  // 编号只充当出处，不能用它为数值、次数或金额作证。
+  const claimBody = text.replace(/#\d+/gu, "");
+  if (!summarySupported(claimBody, () => prior + "\n" + original)) return false;
+  if (emotionalCause.test(claimBody) && !emotionalCause.test(original) && !prior.includes(claimBody.trim())) return false;
+  if (/(?:用户|玩家).{0,8}(?:道歉|认错|补偿|拒绝|答应|承诺)/u.test(claimBody) &&
+      !sources.some(s => s.speaker === "用户" && /抱歉|对不起|道歉|错了|补偿|拒绝|不|没|答应|承诺/u.test(s.text))) return false;
+  if (motive.test(text)) {
+    const claim = text.replace(/^.*?(?:玩家|用户|对方)(?:说|表示|自述)?[：:“「]?/u, "").replace(/[。！？」”]+$/u, "");
+    if (!claim || !sources.some(s => s.speaker === "用户" && s.text.includes(claim) &&
+        !/他以为|她以为|猜测|假如|如果|不是因为|并不|[？?]/u.test(s.text))) return false;
+  }
+  const acceptance = /(?:接受|原谅|同意|答应|和好)/u;
+  if (acceptance.test(text) && !/没|未|拒绝|不|是否|尚待|[？?]/u.test(text)) {
+    const speaker = /用户|玩家/u.test(text) ? "用户" : /角色/u.test(text) ? "角色" : null;
+    if (!sources.some(s => (!speaker || s.speaker === speaker) && !s.interrupted && acceptance.test(s.text) &&
+      !/没|未|不|拒绝|假如|如果|[？?]/u.test(s.text))) return false;
+  }
+  return true;
+}
+
+/** 原话必须由本批可见原件的完整区间重新拼出，不能转用模型给出的摘录。 */
+export function archiveCausalUnit(s: SummarySource): CausalUnit {
+  const prefix = "#" + s.sequence + " [" + s.speaker + "·" + s.channel + (s.interrupted ? "·中断未完成" : "") + "] ";
+  const safe = !!s.excerpt && !!s.spans.length && s.spans.every((r, i) => r.start >= (s.spans[i - 1]?.end ?? 0) &&
+    r.end <= s.text.length && r.start < r.end);
+  const body = safe ? s.spans.map(r => s.text.slice(r.start, r.end)).join("［中段省略］") : "";
+  return { text: prefix + (body ? "原话 " + JSON.stringify(body) : "原文未展开，history_lookup 回查"),
+    grade: body ? "B" : "C", sources: [s.sequence] };
+}
+
+/** A 保留核实的单元，B 退回这几句带身份和序号的原话，C 才留下回查索引。 */
+export function verifyCausalUnits(summary: string, sources: SummarySource[], previous = ""): CausalUnit[] {
+  const units: CausalUnit[] = [];
+  const byId = new Map(sources.map(s => [s.sequence, s]));
+  const restored = new Set<number>();
+  for (const text of summaryParts(summary)) {
+    const ids = [...new Set(Array.from(text.matchAll(/#(\d+)/gu), m => Number(m[1])))];
+    const local = ids.length ? sources.filter(s => ids.includes(s.sequence)) : sources;
+    if ((!ids.length || ids.every(id => byId.has(id))) && supportsUnit(text, local, ids.length ? "" : previous)) {
+      units.push({ text, grade: "A", sources: local.map(s => s.sequence) });
+      continue;
+    }
+    const selected = new Set<number>();
+    const target = local.length ? local : sources;
+    // 兼容旧的无编号输出。用连续原词定位失败单元，只用相似度选择回退原话，绝不据此认定事实。
+    const words = text.replace(/#\d+|用户|角色|玩家/gu, "").match(/[\p{L}\d]{2,}/gu) ?? [];
+    const cues = words.flatMap(w => Array.from({ length: w.length - 1 }, (_, i) => w.slice(i, i + 2)));
+    for (const s of target) {
+      if (ids.length || cues.some(c => s.text.includes(c)) || (emotionalCause.test(text) && emotionalCause.test(s.text))) {
+        selected.add(s.sequence);
+        for (const id of s.paired) selected.add(id);
+      }
+    }
+    if (!selected.size) for (const s of target) selected.add(s.sequence);
+    for (const s of sources) {
+      if (!selected.has(s.sequence) || restored.has(s.sequence)) continue;
+      restored.add(s.sequence);
+      units.push(archiveCausalUnit(s));
+    }
+  }
+  return units;
 }

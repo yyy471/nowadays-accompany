@@ -1,3 +1,5 @@
+import { imageTopic } from "../../storage/role/mobile-images.js";
+import { isAdminSeat } from "../../domain/admin-seat.js";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { open } from "node:fs/promises";
@@ -210,12 +212,11 @@ export function cleanupMobileImages(storage: RoleStorage, executionId?: string, 
         .run(row.messageId, row.revision);
       // 只从用户自己的配文摘取主题；绝不写入模型识图结果或 OCR。
       if (row.retention === "rememberTopic" && row.state === "replied" && row.content !== "[图片]") {
-        const id = "topic:" + row.messageId;
-        db.prepare("INSERT OR IGNORE INTO mobile_cognition_sources VALUES(?,?,?,?,'imageTopic',?,?,?,NULL)")
-          .run(id,row.chatId,row.chatId,row.chatId,row.messageId,row.revision + 1,row.ordinal);
-        db.prepare("INSERT OR IGNORE INTO mobile_cognition_items VALUES(?,?,?,'imageTopic','confirmed',?,NULL,?)")
-          .run(id,row.chatId,row.chatId,Array.from(row.content).slice(0,80).join(""),now);
-        db.prepare("INSERT OR IGNORE INTO mobile_cognition_dependencies VALUES(?,?)").run(id,id);
+        const role = db.prepare(`SELECT w.role_id, r.builtin_key FROM messages m JOIN windows w USING(window_id)
+          JOIN roles r ON w.role_id=r.role_id WHERE m.message_id=? AND m.deleted_at IS NULL`).get(row.messageId) as
+          { role_id: string; builtin_key: string | null } | undefined;
+        if (role && isAdminSeat(role.builtin_key)) imageTopic(db,role.role_id,row.chatId,row.messageId,row.revision + 1,
+          Array.from(row.content).slice(0,80).join(""),now);
       }
     })();
   }

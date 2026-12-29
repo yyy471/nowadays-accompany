@@ -234,9 +234,11 @@ for (const mode of ["滚动摘要", "摘要失败", "缩小过的见证范围", 
     for (let i = 0; i < 500 && !actors.length; i++) await delay(10);
     assert.equal(directors.length, 1);
     assert.equal(actors.length, 1);
-    assert.equal(summaries.length, 1);
+    assert.equal(summaries.length, 0, "前台不用等待摘要");
+    for (let i = 0; i < 500 && !summaries.length; i++) await delay(10);
+    assert.equal(summaries.length, 1, "空闲后预热");
     const chunk = JSON.parse(String(summaries[0]!.messages[0]!.content));
-    assert.equal(chunk.turns[0].sequence, mode === "千条记录前的约定" ? 1001 : 1);
+    assert.equal(chunk.turns[0].sequence, 1, "独立检查点从完整授权前缀开始");
     assert.ok(chunk.turns.length <= 60);
     assert.ok(JSON.stringify(actors[0]!.messages).includes(mode === "千条记录前的约定" ? "从第1167条街" : "从第167条街"));
     const directions = JSON.parse(String(directors[0]!.messages[0]!.content));

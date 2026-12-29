@@ -44,6 +44,7 @@ export function invalidateRoomWorldbook(db: Database.Database, roleId: string, r
 }
 
 export type ActivationScope = {kind:"direct"; id:string}
+  | {kind:"autonomy"; id:string; logicalTurnId:string}
   | {kind:"room"; id:string; turnId:string; turnSeq:number; channel:"scene" | "phone"; stageId:string | null};
 
 export class WorldbookActivationStore {
@@ -63,7 +64,12 @@ export class WorldbookActivationStore {
     const scope = this.scope;
     let turn: number;
     let earlierDeliveries: string[] = [];
-    if (scope.kind === "room") {
+    if (scope.kind === "autonomy") {
+      const prior = this.db.prepare(`SELECT turn_no FROM worldbook_autonomy_turns
+        WHERE role_id=? AND scope_key=? AND logical_turn_id=?`).pluck().get(this.roleId,this.key,scope.logicalTurnId);
+      turn = Number(prior ?? this.db.prepare(`SELECT coalesce(max(turn_no),0)+1 FROM worldbook_autonomy_turns
+        WHERE role_id=? AND scope_key=?`).pluck().get(this.roleId,this.key));
+    } else if (scope.kind === "room") {
       const current = this.db.prepare(`SELECT room_turn_revision AS revision, trigger_type AS triggerType FROM executions
         WHERE role_id=? AND room_id=? AND room_turn_id=? AND execution_id=? AND status='running'`)
         .get(this.roleId, scope.id, scope.turnId, executionId) as { revision: number; triggerType: string } | undefined;
@@ -100,9 +106,21 @@ export class WorldbookActivationStore {
   }
 
   commit(executionId:string, changes: ReadonlyMap<string,WorldbookActivationState>, now:string,
-    previous?: ReadonlyMap<string,WorldbookActivationState>) {
+    previous?: ReadonlyMap<string,WorldbookActivationState>, turn?:number) {
+    if (!this.db.inTransaction) {
+      this.db.transaction(() => this.commit(executionId,changes,now,previous,turn)).immediate();
+      return;
+    }
     const scope = this.scope;
-    if (scope.kind === "room") {
+    if (scope.kind === "autonomy") {
+      // 只在完成事务里推进，失败、并发重放及同一活动的工具续轮均不能多占轮次。
+      const next = turn ?? this.prepare(executionId).turn;
+      const result = this.db.prepare(`INSERT OR IGNORE INTO worldbook_autonomy_turns
+        SELECT ?,?,?,?,?,?,'committed',? WHERE EXISTS (SELECT 1 FROM executions
+          WHERE execution_id=? AND role_id=? AND status='completed')`)
+        .run(this.roleId,this.key,scope.logicalTurnId,next,this.revision,executionId,now,executionId,this.roleId);
+      if (!result.changes) return;
+    } else if (scope.kind === "room") {
       // 与本席完成执行同事务留存回滚所需的最小前值。等待中的工具不在此推进或消费粘性轮次。
       const saved: RoomActivation = {
         seq: scope.turnSeq, scope: this.key, version: this.revision,

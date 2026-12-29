@@ -6,6 +6,23 @@ import type { RoleplayPromptInput } from "./prompt-input.js";
 import { canExtractScene } from "./scene-extraction/index.js";
 import type { ChannelKind } from "./runtime-types.js";
 
+export type PresentationMode = "direct_scene" | "direct_phone" | "task_working" | "task_return" |
+  "task_waiting" | "task_failed" | "internal";
+
+// 仅决定说话方式，不能借展示状态派发、续行或结算任务。
+function presentation(input: RoleplayPromptInput, direct: boolean, phone: boolean): PresentationMode {
+  if (!direct) return "internal";
+  const { taskBrief: task, segmentHalt: stop, toolOutcome } = input;
+  if (stop === "pause_requested" || task?.status === "paused") return "task_waiting";
+  if (stop === "circuit_breaker" || task?.status === "failed" || toolOutcome === "failed") return "task_failed";
+  if (input.hasUnsettledAction || stop === "continue_requested" || toolOutcome === "pending") return "task_working";
+  const last = task?.toolCalls.at(-1);
+  if (last?.status === "failed") return "task_failed";
+  if (toolOutcome === "success" || (last?.status === "success" && (task?.settledForegroundRead ||
+      task?.status === "completed" || input.continuation || stop))) return "task_return";
+  return task || input.continuation ? "task_working" : phone ? "direct_phone" : "direct_scene";
+}
+
 /** 授权与恢复只由执行器决定。这里再核对投影渠道和预设，不能把评测选项当成模型授权。 */
 export function resolveRpOutputMode(input: RoleplayPromptInput, kind: ChannelKind): RpOutputMode {
   const { sceneOutputMode: mode, dialoguePreset: preset } = input;
@@ -13,7 +30,7 @@ export function resolveRpOutputMode(input: RoleplayPromptInput, kind: ChannelKin
       preset?.captureSpecs.length) return "inline";
   if (mode === "prose_experiment") return input.comparisonEvaluation === true ? mode : "inline";
   if (!preset || !canExtractScene(preset)) return "inline";
-  return mode === "assisted" || mode === "deferred" || mode === "shadow" ? mode : "inline";
+  return mode === "assisted" || mode === "assisted_once" || mode === "deferred" || mode === "shadow" ? mode : "inline";
 }
 
 /** 角色身份、运行环境和文本渠道是独立维度。群聊共享手机及现场表达规则，私有写入权限各自独立。 */
@@ -39,7 +56,7 @@ export class ChannelPolicyFactory {
     const sceneFeatureActive = sceneReply && (resolvedPreset?.hasAnySceneFeatureForGuardrails ?? input.sceneLedger?.enabled === true);
     const outputMode = resolveRpOutputMode(input, kind);
     const proseOnly = outputMode === "prose_experiment";
-    const lightweight = outputMode === "assisted" || outputMode === "deferred";
+    const lightweight = outputMode === "assisted" || outputMode === "assisted_once" || outputMode === "deferred";
     const writableSceneOutput = sceneReply && !lightweight && !proseOnly &&
       (resolvedPreset?.hasAnyWritableSceneOutput ?? input.sceneLedger?.enabled === true);
     const guardrailsEnabled = input.autonomy === null && (resolvedPreset?.guardrailsEnabled ?? true);
@@ -57,6 +74,7 @@ export class ChannelPolicyFactory {
     const roleplay = (directCharacterReply || groupChat) && !adminSeat && !input.autonomy && !exchange &&
       !input.continuation && (!input.taskBrief || !!shortForegroundTask);
     return {
+      presentationMode: presentation(input, directCharacterReply, phoneReply),
       kind, cardChannel, channelScope, adminSeat, groupChat, exchange, phoneReply, sceneReply, directCharacterReply,
       resolvedPreset, promptPresetItems, sceneFeatureActive, writableSceneOutput, guardrailsEnabled, activeGuardrailRules,
       antiOmniscience: guardrailsEnabled && (resolvedPreset?.guardrailRules.antiOmniscience ?? true),

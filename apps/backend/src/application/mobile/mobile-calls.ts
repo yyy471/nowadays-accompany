@@ -20,6 +20,7 @@ const contextConsent = z.strictObject({ useDesktopExperiences: z.boolean().optio
   useSavedCalls: z.boolean().optional(), usePreferences: z.boolean().optional() });
 const start = target.extend({ contextConsent: contextConsent.optional(), callId: token, offer: z.string().min(1).max(48_000), remember: z.boolean(),
   captions: z.boolean(), recall: z.boolean().optional(), consentLimitSeconds: z.number().int().min(30).max(3600) });
+const interruption = version.extend({ interactionId: token, expectedOutputGeneration: z.number().int().positive() });
 const heartbeat = version.extend({ media: z.enum(["connecting", "connected", "disconnected"]) });
 const memory = version.extend({ segmentIds: z.array(token).max(80), selectionVersion: z.literal(1).optional(),
   uses: z.array(destinations).min(1).max(4).optional(), expiresAt: z.number().int().positive().nullable().optional(),
@@ -214,7 +215,7 @@ export class MobileCalls {
     return {
       scopeVersion: binding.scopeVersion, chatId: grant.chatId,
       enabled: state.enabled && state.credential === "stored" && this.deps.ready(grant.peer.roleId),
-      supportsRecall: true,
+      supportsRecall: true, liveUpdates: true, voiceProfile: this.settings.profile(grant.peer.roleId),
       limitSeconds: state.limitSeconds, remainingSeconds: state.remainingSeconds,
       busy: !!state.current && state.current.status !== "unconfirmed", blocked: state.current?.status === "unconfirmed",
       ...(last && { last: this.present(binding, grant, last, true) }),
@@ -262,7 +263,11 @@ export class MobileCalls {
       const release = shared.watch(controller);
       void call.done.then(release, release);
     }
-    void call.create(offer, instructions, () => {
+    const profile = this.settings.profile(roleId);
+    const style = profile?.supportedModes.includes("style")
+      ? "\n说话风格：" + ({ slow: "舒缓", normal: "自然", brisk: "轻快" })[profile.speedBand] +
+        "，" + ({ gentle: "温和", balanced: "平实", lively: "活泼" })[profile.expressiveness] + "。" : "";
+    void call.create(offer, instructions + style, () => {
       const live = context();
       return instructions === live.instructions && revision === live.revision;
     });
@@ -300,7 +305,7 @@ export class MobileCalls {
     return update;
   }
 
-  receive(binding: MobileBinding, packet: MobilePacket, paused: ReadonlySet<string>) {
+  receive(binding: MobileBinding, packet: MobilePacket, paused: ReadonlySet<string>, verify = () => binding) {
     const { method, path, body } = packet;
     const check = /^\/mobile\/v1\/calls\?scopeVersion=([1-9]\d{0,8})&chatId=([a-f0-9-]{36})$/.exec(path);
     if (check && method === "GET") return this.check(binding, granted(binding, paused, Number(check[1]), check[2]!));
@@ -309,7 +314,19 @@ export class MobileCalls {
       if (!data) throw malformed();
       return this.create(binding, granted(binding, paused, data.scopeVersion, data.chatId), data);
     }
-    const route = /^\/mobile\/v1\/calls\/([a-f0-9-]{36})(?:\?scopeVersion=([1-9]\d{0,8})|\/(heartbeat|memory|end))$/.exec(path);
+    const updates = /^\/mobile\/v1\/calls\/([a-f0-9-]{36})\/updates\?scopeVersion=([1-9]\d{0,8})&after=(0|[1-9]\d{0,14})$/.exec(path);
+    if (updates && method === "GET") {
+      const call = this.active;
+      if (!call || call.record.callId !== updates[1]) throw missing();
+      const guard = () => {
+        const current = verify(), source = match(current, call.record.owner);
+        if (!source) throw liveDenied();
+        granted(current, paused, Number(updates[2]), source.chatId);
+      };
+      guard();
+      return call.updates(Number(updates[3]), guard, packet.signal).then(value => ({ ...value, scopeVersion: binding.scopeVersion }));
+    }
+    const route = /^\/mobile\/v1\/calls\/([a-f0-9-]{36})(?:\?scopeVersion=([1-9]\d{0,8})|\/(heartbeat|memory|end|interrupt))$/.exec(path);
     if (!route || !token.safeParse(route[1]).success || (route[2] ? method !== "GET" : method !== "POST")) throw malformed();
     const callId = route[1]!, op = route[3];
     const scope = route[2] ? Number(route[2]) : z.object(version.shape).safeParse(body).data?.scopeVersion;
@@ -331,6 +348,12 @@ export class MobileCalls {
     if (!source || ending && ending.chatId !== source.chatId) throw liveDenied();
     const grant = granted(binding, paused, scope, source.chatId);
     const call = this.active?.record.callId === callId ? this.active : undefined;
+    if (op === "interrupt") {
+      const data = interruption.safeParse(body).data;
+      if (!data) throw malformed();
+      if (!call) throw missing();
+      return { scopeVersion: scope, ...call.interrupt(data.interactionId, data.expectedOutputGeneration) };
+    }
     if (op === "heartbeat") {
       const data = heartbeat.safeParse(body).data;
       if (!data) throw malformed();

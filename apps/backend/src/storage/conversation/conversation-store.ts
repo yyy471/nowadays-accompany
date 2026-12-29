@@ -1,3 +1,4 @@
+import { StoryChoiceStore } from "./story-choice-store.js";
 import { ConcernSignalStore } from "../memory/concern-signal-store.js";
 import { AutonomyRecordStore } from "./autonomy-record-store.js";
 import { AutonomyStore } from "./autonomy-store.js";
@@ -105,17 +106,20 @@ const dispatchableInputSql = `(m.execution_id IS NULL OR ${mobileSubmissionSql} 
   SELECT 1 FROM mobile_cognition_deliveries d JOIN executions ex ON ex.execution_id=d.execution_id
   WHERE d.execution_id=m.execution_id AND ex.status='failed'))`;
 
-// 预判、领取和失败重试对准同一批。手机每条单独领取，桌面失败阻塞时只准越过它领取手机消息。
+// 预判、领取和失败重试对准同一批。旧版手机每条单独领取，桌面失败阻塞时只准越过它领取手机消息。
 const firstPendingBatchSql = (mobileOnly = false) => `
   WITH pending AS MATERIALIZED (
-    SELECT m.message_id, m.sequence, m.channel, m.source_platform, r.request_id,
+    SELECT m.message_id, m.sequence, m.channel, m.source_platform, r.request_id, burst.batch_id AS burst_id, burst.due_at,
            CASE WHEN ${mobileSubmissionSql} THEN COALESCE(NULLIF(m.submission_id,''), '${MOBILE_SUBMISSION_PREFIX}') END AS mobile_submission_id
       FROM messages m JOIN windows w ON w.window_id = m.window_id
+      LEFT JOIN mobile_reply_batch_inputs bi ON bi.message_id=m.message_id
+      LEFT JOIN mobile_bursts burst ON burst.batch_id=bi.batch_id
       LEFT JOIN task_reply_requests r ON r.window_id = m.window_id
        AND r.reply_message_id = m.message_id AND r.status = 'settled'
      WHERE m.window_id = @windowId AND w.role_id = @roleId AND m.sender = 'user'
        AND m.status <> 'transfer_interrupted' AND m.deleted_at IS NULL
        AND m.processed_by_execution_id IS NULL AND m.claimed_by_execution_id IS NULL
+       AND (burst.phase IS NULL OR burst.phase IN ('collecting','frozen'))
        AND ${dispatchableInputSql}
        ${mobileOnly ? `AND ${mobileSubmissionSql}` : ""}
   ), head AS (
@@ -123,11 +127,18 @@ const firstPendingBatchSql = (mobileOnly = false) => `
   ), boundary AS (
     SELECT MIN(p.sequence) AS next_sequence FROM pending p CROSS JOIN head h
      WHERE p.channel <> h.channel OR p.source_platform <> h.source_platform
-        OR p.request_id IS NOT h.request_id OR p.mobile_submission_id IS NOT h.mobile_submission_id
-        OR (h.mobile_submission_id IS NOT NULL AND p.message_id <> h.message_id)
+        OR p.request_id IS NOT h.request_id
+        OR (h.burst_id IS NULL AND (p.mobile_submission_id IS NOT h.mobile_submission_id
+          OR (h.mobile_submission_id IS NOT NULL AND p.message_id <> h.message_id)))
+        OR (h.burst_id IS NOT NULL AND (p.burst_id IS NOT h.burst_id OR EXISTS (
+          SELECT 1 FROM messages x LEFT JOIN mobile_reply_batch_inputs xi ON xi.message_id=x.message_id
+          WHERE x.window_id=@windowId AND x.sequence BETWEEN h.sequence AND p.sequence
+            AND (xi.batch_id IS NOT h.burst_id OR x.claimed_by_execution_id IS NOT NULL
+              OR x.processed_by_execution_id IS NOT NULL OR x.deleted_at IS NOT NULL))))
   ), batch AS (
     SELECT p.* FROM pending p CROSS JOIN boundary b
-     WHERE b.next_sequence IS NULL OR p.sequence < b.next_sequence
+     WHERE (b.next_sequence IS NULL OR p.sequence < b.next_sequence)
+       AND coalesce((SELECT due_at FROM head),0) <= CAST(round(unixepoch('subsec')*1000) AS INTEGER)
   )`;
 
 interface PendingMessage {
@@ -137,6 +148,7 @@ interface PendingMessage {
   source_platform: string;
   request_id: string | null;
   mobile_submission_id: string | null;
+  burst_id: string | null;
 }
 
 export interface PendingBatch {
@@ -776,6 +788,14 @@ export class ConversationStore {
     return taskId && !this.isMobileTask(taskId) ? { taskId, paused: paused !== null } : null;
   }
 
+  nextBurstDeadline() {
+    return this.db.prepare(`SELECT min(b.due_at) FROM mobile_bursts b JOIN mobile_reply_batch_inputs i USING(batch_id)
+      JOIN messages m USING(message_id) JOIN windows w USING(window_id)
+      WHERE b.phase='collecting' AND b.due_at>? AND w.role_id=? AND m.deleted_at IS NULL
+      AND m.processed_by_execution_id IS NULL AND m.claimed_by_execution_id IS NULL`).pluck()
+      .get(Date.now(), this.roleId) as number | null;
+  }
+
   pendingBatch(windowId: string, mobileOnly = false): PendingBatch | null {
     const head = this.db.prepare(`${firstPendingBatchSql(mobileOnly)}
       SELECT *, (SELECT MAX(sequence) FROM batch) AS through FROM batch ORDER BY sequence LIMIT 1`)
@@ -825,6 +845,10 @@ export class ConversationStore {
       const expected = input.expectedBatch;
       if (expected && (first.message_id !== expected.messageId ||
           first.mobile_submission_id !== expected.mobileSubmissionId || taskId !== expected.taskId)) return null;
+      if (first.burst_id) {
+        this.db.prepare("UPDATE mobile_bursts SET phase='frozen' WHERE batch_id=? AND phase='collecting'").run(first.burst_id);
+        this.db.prepare("UPDATE mobile_bursts SET phase='claimed' WHERE batch_id=? AND phase='frozen'").run(first.burst_id);
+      }
       if (task?.paused) {
         // 用户回复即是接回信号：与原任务续行同一语义，保留进度与资源延续。
         this.db
@@ -2247,6 +2271,10 @@ export class ConversationStore {
         });
       }
       const hydratedReply = this.getMessage(replyMessage.messageId);
+      if (observedBatch && hydratedReply.channel === "scene" && execution.triggerType === "user_message" &&
+          this.getExecutionStoryContext(input.executionId).dialogueMode === "story") {
+        new StoryChoiceStore(this.db, this.roleId).commit(windowId, input.executionId, now);
+      }
       const beforeComplete = input.onBeforeComplete?.({
         replyMessage: hydratedReply,
         now,
@@ -2503,6 +2531,10 @@ export class ConversationStore {
         !this.db.prepare("SELECT 1 FROM model_calls WHERE role_id = ? AND execution_id = ? LIMIT 1")
           .get(this.roleId, input.executionId);
       if (mobile) {
+        this.db.prepare(`UPDATE mobile_bursts SET phase=? WHERE batch_id IN (SELECT i.batch_id FROM mobile_reply_batch_inputs i
+          JOIN mobile_execution_inputs e USING(message_id) WHERE e.execution_id=?) AND phase<>'committed'`)
+          .run(mayRequeue ? "frozen" : input.reason === "MOBILE_AUTHORIZATION_REVOKED" ? "cancelled" :
+            input.reason === "PROCESS_INTERRUPTED" ? "unconfirmed" : input.status === "paused" ? "interrupted" : "failed", input.executionId);
         this.db.prepare(`UPDATE messages AS m SET processed_by_execution_id =
           CASE WHEN ? THEN NULL ELSE claimed_by_execution_id END,
           claimed_by_execution_id = NULL, updated_at = ?

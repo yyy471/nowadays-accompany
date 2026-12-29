@@ -709,12 +709,16 @@ function selectForWire(
 
   let reminderChars = 0;
   if (input.prompt.remindWhenWorldbookAbsent && projected.size > 0) {
-    worldbookAbsenceReminder = "设定只证明它明确提到的内容。其余细节，没听说过就说自己没听说过，不能断言不存在，或虚构自己亲眼见过。";
+    const partial = [...worldbookSelection.values()].some(item => item.status === "budget_omitted");
+    worldbookAbsenceReminder = (partial ? "部分设定因预算未装入。" : "") +
+      "设定只证明明写之事。未提及不等于不存在，听说不算亲历。";
     reminderChars = worldbookAbsenceReminder.length;
     if (!fits()) worldbookAbsenceReminder = "";
-  } else if (input.prompt.remindWhenWorldbookAbsent) {
+  } else if (input.prompt.remindWhenWorldbookAbsent && (input.prompt.worldbookQuestion !== false ||
+      worldbookSelection.size > 0 || groups.some(g => g.messages.some(m => m.role === "tool" && m.toolName === WORLDBOOK_LOOKUP_TOOL)))) {
     // 最近历史与本轮输入已优先保留；根据实际装入结果补充近端状态。
     worldbookAbsenceReminder =
+      worldbookSelection.size ? "本轮额外世界设定未装入，不能据此认定事实或编造亲历。" :
       "本轮没有可引用的额外世界设定。角色卡、上文和确实取回的经历才可支撑已有事实；名字的字面联想或临时编出的回忆都不是角色亲历。用角色自己的话说出知道多少，仍可即兴演绎当下。";
     reminderChars = worldbookAbsenceReminder.length;
     if (!fits()) {

@@ -34,6 +34,8 @@ export const groupContext: ContextProvider = ({ input, policy, sceneExpression }
   }
   if (room.summary) draft.add("cycleStable", "group.summary", "本人可见的房间摘要",
     "【本人在此房间的早前亲历摘要】\n" + room.summary);
+  if (room.continuity) draft.add("optional", "group.continuity", "共同经历与待核对事项",
+    "以下只记录共同见证的原话与最后所见。后来的改口优先，过往约定须核实，递向不算交接，道歉不等于原谅。\n" + room.continuity, 16);
   const earlier = room.earlier;
   if (earlier?.length) {
     const render = (covered: (key: string) => boolean) => {
@@ -83,6 +85,8 @@ export function groupTurn(frame: RoleplayFrame, draft: ContextDraft, goals: Para
   const lines = [input.roomPlayerLine ?? ""];
   const pacing = resolvedPreset?.replyPacing ?? "auto";
   let text = "";
+  if (input.room?.behavior && !input.taskBrief && !input.continuation) draft.add("optional", "group.behavior", "接话提醒",
+    "同一话题已有两人" + input.room.behavior + "。有新依据或行动再补充。依人设自然回应，立场相同、简答或必要确认都可以。", 1);
   draft.add("optional", "group.voice", "同伴间的重复", groupVoice(frame), 2);
   if (guardrailsEnabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
     const choice = input.room?.peerLine || lines[0]!;

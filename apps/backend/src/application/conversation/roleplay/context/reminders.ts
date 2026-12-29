@@ -21,12 +21,9 @@ export const reminders: ContextProvider = (frame, draft) => {
   const hasBoundaryOrRevision = Boolean(
     input.laterScene || input.recentBoundary || input.previousProposal || asking || userMessages.some(possibleRevision),
   );
-  const hasTools = input.tools.length > 0;
-  const hasMemoryCheck = input.tools.some(t => t.name === "memory_query") || input.recallBriefs.length > 0;
-  const hasForensicRisk = Boolean(
-    hasBoundaryOrRevision || frame.gap || input.continuity?.checkingProgress || activeGoals.length > 0 || input.recallBriefs.length > 0 || hasTools,
-  );
-  // 阶段二 #6：普通日常连续对话收敛重复的防御尾注，首轮或存在事实/边界/未决目标/召回/工具风险及手机/群聊场景保留完整核对提醒。
+  const hasTools = frame.risk.hasActualToolCalls || frame.risk.hasToolReceipts;
+  const hasMemoryCheck = frame.risk.hasRetrievedEvidence;
+  const hasForensicRisk = frame.risk.profile === "forensic" || frame.risk.profile === "restricted";
   const knownFactsReminder = antiOmniscience && !examples
     ? inStyle
       ? "认清原话里的我是谁。转述只算听说，允许去做也可能还没做。"
@@ -120,8 +117,8 @@ export const reminders: ContextProvider = (frame, draft) => {
     const mode = frame.writingMode;
     if (inStyle && phoneReply) requiredFooter += "对方只要一句，就在答到的地方收住。";
     if (mode !== "short" && directCharacterReply && !groupChat && !input.storyContinue && userMessages.length) {
-      const voice = projection.stageVoice;
-      const samples = projection.voiceSamples;
+      const voice = frame.voice.stageVoice;
+      const samples = frame.voice.voiceSamples;
       speaker = [
         voice && "当前交情与说话习惯｜" + voice,
         samples && "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + samples,
@@ -134,8 +131,8 @@ export const reminders: ContextProvider = (frame, draft) => {
       // 普通群聊短信不携带示例原句。手机群通过 readonlyCognition 另做公开称谓过滤。
       const samples = mode === "short" ? undefined : groupVoiceSamples(frame);
       if (samples) speaker = "角色原声语感（只参考用词和断句，不照搬示例中的称呼、关系或情节）｜" + samples;
-    } else if (projection.voiceSamples) {
-      speaker = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + projection.voiceSamples;
+    } else if (frame.voice.voiceSamples) {
+      speaker = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + frame.voice.voiceSamples;
     }
     const playerContext = [input.room?.peerLine, input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
     const recentContext = frame.stage?.entering ? "" : (input.recentReplies ?? []).slice(-2).join("\n");
@@ -170,11 +167,15 @@ export const reminders: ContextProvider = (frame, draft) => {
     }
   }
   draft.add("requiredFooter", "dialogue.reminders", "当前输出约束与临场提醒", requiredFooter);
+  if (!speaker && roleplay && directCharacterReply && sceneReply && !groupChat && (frame.voice.stageVoice || frame.voice.voiceSamples)) {
+    speaker = [frame.voice.stageVoice, frame.voice.voiceSamples && "原声只取用词与节奏，不作经历｜" + frame.voice.voiceSamples].filter(Boolean).join("\n");
+  }
   if (speaker) {
     // 刻意放在通用文风示例之后重申人物说话分寸与原声语感（紧邻用户发言，避免通用示例压过角色声纹）；极小窗口才降级。
     draft.add("requiredFooter", "dialogue.speaker", "本轮双方的说话位置", speaker, 0, { reductionPolicy: "bounded" });
     const core = [
-      projection.stageVoice && "当前交情与说话习惯｜" + projection.stageVoice,
+      frame.voice.stageVoice ? "当前交情与说话习惯｜" + frame.voice.stageVoice :
+        frame.voice.voiceSamples && "原声只取口吻｜" + frame.voice.voiceSamples.split("／")[0],
       "只演" + input.roleContext.displayName + "，沿用当前称呼与口吻，不替对方行动。提议不等于做过。",
     ].filter(Boolean).join("\n");
     if (!groupChat && core.length < speaker.length) draft.reductions.push({

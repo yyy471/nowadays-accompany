@@ -1,7 +1,7 @@
 import { worldbookImageId } from "../../domain/worldbook-image-id.js";
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import { embeddedWorldbook, worldbookEntryKey, worldbooksSchema, type Worldbook, type WorldbookImage,
+import { boundedWorldbookRegex, embeddedWorldbook, worldbookEntryKey, worldbooksSchema, type Worldbook, type WorldbookImage,
   type WorldbookRuntimeSnapshot, type WorldbookSelection, type WorldbookSnapshot } from "../../domain/worldbook.js";
 
 export function readWorldbookImage(db: Database.Database, roleId: string, imageId: string): WorldbookImage | undefined {
@@ -27,7 +27,16 @@ export function readWorldbooks(db: Database.Database, roleId: string): Worldbook
 export function readWorldbookRuntime(db: Database.Database, roleId: string): WorldbookRuntimeSnapshot {
   const row = db.prepare("SELECT revision, books_json FROM role_worldbooks WHERE role_id = ?").get(roleId) as
     { revision: number; books_json: string } | undefined;
-  if (row) return { revision: row.revision, books: JSON.parse(row.books_json) as WorldbookRuntimeSnapshot["books"] };
+  if (row) {
+    const books=JSON.parse(row.books_json) as WorldbookRuntimeSnapshot["books"];
+    // 旧库、整包导入和手工编辑也走同一正则门禁，不能通过按标题回查重新启用危险规则。
+    for (const book of books) for (const entry of book.entries) {
+      if (entry.activation?.useRegex && (!entry.keywords.length || entry.keywords.some(k=>!boundedWorldbookRegex(k)))) {
+        entry.enabled=false;
+      }
+    }
+    return { revision: row.revision, books };
+  }
   const card = db.prepare(`SELECT definition_revision AS revision,
     COALESCE(json_extract(definition_payload_json, '$.data.character_book'),
       json_extract(definition_payload_json, '$.character_book')) AS embedded
@@ -95,6 +104,7 @@ export function replaceWorldbooks(db: Database.Database, roleId: string, expecte
     db.prepare(`INSERT INTO role_worldbooks (role_id, revision, books_json) VALUES (?, ?, ?)
       ON CONFLICT(role_id) DO UPDATE SET revision = excluded.revision, books_json = excluded.books_json`)
       .run(roleId, revision, JSON.stringify(storedBooks));
+    // 自主活动的逻辑轮次与条目修订分开，换书只清理过期条目状态。
     db.prepare("DELETE FROM worldbook_activation_states WHERE role_id=? AND entry_version<>?").run(roleId,revision);
     // 正在执行的回复可能已取旧图但尚未落句段，待角色空闲再按引用清理。
     collectUnusedWorldbookImages(db, roleId);

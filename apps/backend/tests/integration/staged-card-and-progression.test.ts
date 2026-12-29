@@ -28,7 +28,7 @@ import {
   transferColumns,
 } from "../../src/application/transfer/role-transfer-data.js";
 import { BUSINESS_SCHEMA_VERSION, openBusinessDatabase } from "../../src/storage/core/schema.js";
-import { deferred } from "../fixtures/conversation-fixture.js";
+import { daytimeTestZone, deferred } from "../fixtures/conversation-fixture.js";
 
 test("AI 整理提示的双阶段 JSON 示例可通过阶段卡领域校验", () => {
   const request = buildAssistNormalizeModelRequest({ modelName: "offline", rawText: "角色原稿" });
@@ -872,7 +872,7 @@ test("1.B 通用复核器：拒绝后维持原阶段、通过后原子推进且 
     assert.match(negativeMaterial, /\[较早回溯\]\n#\d+ 用户：[\s\S]*铜铸密令上的记录已经核对完毕。"\n#\d+ 角色："归档已登记。"/u);
     assert.ok(negativeMaterial.includes(`\\n角色：听说北坡真的打起来了？\\n${negativeTail}`), "消息正文内冒充的说话人保持在用户引用中，长尾否定完整保留");
 
-    // 轮次 2：复核器稍有延迟但批准（8s 内应等待收敛，Turn 3 直接吃上阶段 2）
+    // 轮次 2：复核器稍有延迟但批准（预算内应等待收敛，Turn 3 直接吃上阶段 2）
     verifierApprove = true;
     verifierDelayMs = 80;
     app.services.conversation.submitMessage(role.roleId, winId, {
@@ -1046,9 +1046,9 @@ test("DL-236 正式现场入口：漏提名、同目标规则、假设与转述�
 
     assert.equal((await postScene("廊下的雨声轻了一点。")).status, 201);
     assert.equal(verifierMaterials.length, 0, "无关来句不必发起补判");
-    assert.match(sceneRequests.at(-1)!, /文风只决定表达/);
-    assert.doesNotMatch(sceneRequests.at(-1)!, /屋里冷吗|外面又下雨了|scene_examples/);
-    // 同一张卡切回原卡写法后，仍需验证原示例顺序与流转逻辑。
+    assert.doesNotMatch(sceneRequests.at(-1)!, /文风只决定表达/);
+    assert.match(sceneRequests.at(-1)!, /scene_examples[\s\S]*屋里冷吗/);
+    // 同一张卡显式恢复原声后，仍需验证原示例顺序与流转逻辑。
     app.services.roles.saveRoleDialoguePreset(roleId, { writing: null });
 
     const hypotheticalSubmission = randomUUID();
@@ -1516,7 +1516,7 @@ test("DL-235 P2R-01~05 / P2R-11 / P2R-14：version=0 手切阶段、墓碑锁与
   }
 });
 
-test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、手机渠道隔离与自主/互聊读主窗口阶段", { timeout: 25_000 }, async (t) => {
+test("DL-235 P2R-10 / P2R-15：前台有界等待、迟到重判、删改取消、手机渠道隔离与自主/互聊读主窗口阶段", { timeout: 25_000 }, async (t) => {
   const appRoot = makeTempRoot("nowadays-p2r-1b-");
   const baseWarCard = buildWarAdventureCardSet();
   const warCard: NowadaysStageCardSet = {
@@ -1552,7 +1552,7 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
   let nextWindowWait: ReturnType<typeof deferred<AbortController>> | undefined;
   t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
-    if (milliseconds !== 8_000 || !nextWindowWait) return realTimeout(milliseconds);
+    if (![120, 500, 1_200].includes(milliseconds) || !nextWindowWait) return realTimeout(milliseconds);
     const deadline = new AbortController();
     nextWindowWait.resolve(deadline);
     nextWindowWait = undefined;
@@ -1567,6 +1567,7 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     disableMemoryRuntime: true,
     disablePresetAssistant: true,
     now: () => new Date(clockMs),
+    timeZone: daytimeTestZone(),
     modelPortFactory: () => ({
       async *stream(req: ModelRequest) {
         if (req.system.includes("StageCounterCheck")) {
@@ -1690,7 +1691,7 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     assert.equal(waiting, true);
     deadline.abort();
     await boundedWait;
-    assert.equal(app.services.conversation.isStageVerificationBusy(roleA.roleId), true, "等待满 8 秒只放行当前等待");
+    assert.equal(app.services.conversation.isStageVerificationBusy(roleA.roleId), true, "前台预算耗尽只放行当前等待");
 
     const latestAssistant = app.roleAccess.withStore(roleA.roleId, (storage) => {
       return storage.business.db
@@ -1709,7 +1710,7 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
       "camp_prep",
     );
 
-    // 2. P2R-15：8s 有界等待 — 在途慢复核审批通过后，下一轮真实用户消息须见到新阶段 truce_negotiation
+    // 2. P2R-15：前台有界等待 — 在途慢复核审批通过后，下一轮真实用户消息须见到新阶段 truce_negotiation
     verifierMode = "slow_then_approve";
     verifierEntered = resetVerifierGate();
     app.services.conversation.submitMessage(roleA.roleId, winA, {
@@ -1734,7 +1735,7 @@ test("DL-235 P2R-10 / P2R-15：8s 有界等待、迟到重判、删改取消、�
     await app.services.conversation.waitForQuiescent(roleA.roleId);
     assert.ok(
       seenChatPrompts.at(-1)?.includes("在篝火帐篷内与敌方特使核对停火条款"),
-      "8s 有界等待后，新消息提示词必须立即拿到推进后的 truce_negotiation 阶段",
+      "前台有界等待后，新消息提示词必须立即拿到推进后的 truce_negotiation 阶段",
     );
     assert.equal(
       app.services.conversation.getWindowSceneState(roleA.roleId, winA).state.progression?.currentStageId,

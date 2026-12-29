@@ -93,7 +93,7 @@ export function playerAddress(text: string, cast: readonly Member[]) {
   const silent = new Set<string>();
   const names = [...aliases.keys()].sort((a, b) => b.length - a.length);
   const message = playerSpeech(text);
-  let ambiguous = false;
+  let ambiguous = false, exclusive = false, restricted = false;
   for (const sentence of message.split(/[。!?;\n]+/u)) {
     // 逗号后可能接上一个人的问句，也可能另起一个呼语。分开核对，避免先读到的姓名吞掉后续要求。
     const parts = sentence.split(/[,、]+/u).map(part => part.trim()).filter(Boolean);
@@ -106,7 +106,9 @@ export function playerAddress(text: string, cast: readonly Member[]) {
         const excluded = aliases.get(exclusion[1]!.replace(/^@/u, "").trim());
         if (excluded) { silent.add(excluded); continue; }
       }
-      const clause = item.replace(/^(?:请问|我想问问?|我问|回复|答复|只让|只请)[:\s]*/u, "");
+      const final = /^(?:最后|接下来|然后|再由)\s*/u.test(item) && called.size > 0;
+      const only = /^只(?:许|让|请|准|要|能由)/u.test(item);
+      const clause = item.replace(/^(?:请问|请|我想问问?|我问|回复|答复|只让|只请|只许|只准|只要|只能由|最后|接下来|然后|再由)[:\s]*/u, "");
       const at = clause.startsWith("@");
       const address = at ? clause.slice(1).trimStart() : clause;
       const match = names.find(name => address.startsWith(name));
@@ -119,6 +121,8 @@ export function playerAddress(text: string, cast: readonly Member[]) {
       const id = aliases.get(match);
       if (!id) { ambiguous = true; continue; }
       const rest = address.slice(match.length);
+      if (final && !rest) { called.set(id,"following"); continue; }
+      if (only) exclusive = true;
       const next = parts[index + 1] ?? "";
       if (!rest && !at && names.some(name => next.startsWith(name))) {
         listed.push(id);
@@ -133,13 +137,14 @@ export function playerAddress(text: string, cast: readonly Member[]) {
         continue;
       }
       if (silence.test(request)) {
+        if (/(?:替|帮)/u.test(request)) restricted = true;
         silent.add(id);
         if (/都|你们|你俩|您二位/u.test(spoken)) for (const earlier of listed) silent.add(earlier);
       } else if (!listed.length && !/^(?:你们|你俩|您二位|你和|你跟|大家)/u.test(spoken) && !rest.includes("@")) {
-        const order = first.test(request) ? "first" : following.test(request) ? "following" : "unspecified";
+        const order = final ? "following" : first.test(request) ? "first" : following.test(request) ? "following" : "unspecified";
         if ((at && (!rest || /^[:\s]/u.test(rest))) || (!rest && spoken) || order !== "unspecified" ||
             /^(?::\s*\S|你|您|请|来答|来说|呢$)/u.test(rest) ||
-            (/^只[让请]/u.test(item) && /^(?:来)?(?:说|讲|答|回答|发言)/u.test(rest))) called.set(id, order);
+            (only && /^(?:来)?(?:说|讲|答|回答|发言)/u.test(rest.trim()))) called.set(id, order);
       }
       listed.length = 0;
     }
@@ -147,7 +152,11 @@ export function playerAddress(text: string, cast: readonly Member[]) {
   const targets = ambiguous ? [] : [...called.keys()].filter(id => !silent.has(id));
   // 只有明确指定先后顺序时才直接排队，多人提问通常仍需要导演判断谁先接话。
   const ordered = targets.length > 1 && targets.every((id, i) => called.get(id) === (i ? "following" : "first"));
-  return { called: targets.length === 1 ? targets[0] : undefined, targets, ordered, silent };
+  const calledId = targets.length === 1 ? targets[0] : undefined;
+  const kind = ordered ? "ordered" : calledId ? exclusive || /(?:其他人|别人|其余人)(?:都)?(?:别|不要|不许)/u.test(message)
+    ? "exclusive" : called.get(calledId) === "first" ? "first" : "direct"
+    : silent.size ? restricted ? "restricted" : "silent" : "open";
+  return { called: calledId, targets, ordered, silent, kind } as const;
 }
 
 /** 只为临场提醒选取明确对本人说的部分。历史正文、导演选人和角色可见范围不变。 */

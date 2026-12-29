@@ -285,11 +285,11 @@ export interface AgentReplyStageContext {
   sceneState: WindowSceneState | null;
 }
 
-export type RpOutputMode = "inline" | "shadow" | "assisted" | "deferred" | "prose_experiment";
+export type RpOutputMode = "inline" | "shadow" | "assisted" | "assisted_once" | "deferred" | "prose_experiment";
 
 /** 仅显式启用的双模型执行写入。旧检查点缺省使用原内联协议，恢复时不得改投新目标。 */
 export interface AgentSceneOutputContext {
-  readonly mode: Extract<RpOutputMode, "shadow" | "assisted" | "deferred">;
+  readonly mode: Extract<RpOutputMode, "shadow" | "assisted" | "assisted_once" | "deferred">;
   readonly bindingKey: string;
   readonly sourceKey: string;
   readonly version: number;

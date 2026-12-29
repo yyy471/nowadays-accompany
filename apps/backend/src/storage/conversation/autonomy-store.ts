@@ -798,7 +798,7 @@ export class AutonomyStore {
   }
 
   markMemoryReflection(formedAt: string, immediate: boolean, formationKey = formedAt, sourceIds: readonly string[] = []): void {
-    new ReflectionOpportunityStore(this.db,this.roleId).mark(formationKey,formedAt,immediate,sourceIds);
+    new ReflectionOpportunityStore(this.db, this.roleId, this.timeZone).mark(formationKey,formedAt,immediate,sourceIds);
   }
 
   listFeedWakes(limit = 100, offset = 0): FeedWake[] {
@@ -830,18 +830,6 @@ export class AutonomyStore {
     return row === undefined ? null : mapWake(row);
   }
 
-  listDueWakes(nowIso: string): AutonomyWakeRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM autonomy_wakes
-          WHERE role_id = ? AND status = 'pending'
-            AND julianday(scheduled_at) <= julianday(?)
-          ORDER BY julianday(scheduled_at) ASC, created_at ASC`,
-      )
-      .all(this.roleId, nowIso) as WakeRow[];
-    return rows.map(mapWake);
-  }
-
   completeWake(input: {
     wakeId: string;
     errorCode?: string | null;
@@ -854,8 +842,8 @@ export class AutonomyStore {
         WHERE wake_id=? AND role_id=? AND status='claimed'`)
         .run(now,input.errorCode ?? null,now,input.wakeId,this.roleId);
       if (changed.changes) new ReminderDeliveryStore(this.db,this.roleId).finish(input.wakeId,now,input.errorCode);
-      if (changed.changes && input.wakeId.startsWith("reflection:"))
-        new ReflectionOpportunityStore(this.db,this.roleId).finish(input.wakeId,now,!!input.errorCode,input.errorCode);
+      if (changed.changes && (input.wakeId.startsWith("reflection:") || this.getWake(input.wakeId).reflectionOpportunityId))
+        new ReflectionOpportunityStore(this.db, this.roleId, this.timeZone).finish(input.wakeId,now,!!input.errorCode,input.errorCode);
       return this.getWake(input.wakeId);
     })();
   }
@@ -1240,6 +1228,8 @@ export class AutonomyStore {
       if (running) {
         return null;
       }
+      const opportunities = new ReflectionOpportunityStore(this.db, this.roleId, this.timeZone);
+      opportunities.retireDuplicateResumes(now);
       const wakeRow = input.coplay && !input.selectedWakeId ? undefined : this.db.prepare(`SELECT * FROM autonomy_wakes
         WHERE role_id=? AND status='pending' AND julianday(scheduled_at)<=julianday(?) AND (? IS NULL OR wake_id=?)
         ORDER BY schedule_id IS NULL,julianday(scheduled_at),created_at LIMIT 1`)
@@ -1267,9 +1257,10 @@ export class AutonomyStore {
       }
 
       const reflectionId = !wakeRow && input.coplay?.wakeId.startsWith("reflection:") ? input.coplay.wakeId : undefined;
-      const opportunities = new ReflectionOpportunityStore(this.db,this.roleId);
-      const attempt = reflectionId && opportunities.retry(reflectionId)?.attempts;
-      const physicalId = attempt ? reflectionId+":retry:"+attempt : input.coplay?.wakeId;
+      // 物理次数与消耗的失败预算分离，维护让路后也必须使用新编号。
+      const prior = reflectionId ? Number(this.db.prepare(`SELECT count(*) FROM autonomy_wakes
+        WHERE role_id=? AND (reflection_opportunity_id=? OR wake_id=?)`).pluck().get(this.roleId,reflectionId,reflectionId)) : 0;
+      const physicalId = prior ? reflectionId+":retry:"+prior : input.coplay?.wakeId;
       if (reflectionId && !opportunities.claim(reflectionId,now,physicalId)) return null;
       // 共玩只在领取事务中落库，忙时后续点击仍可更新该批。
       const wake = wakeRow ? mapWake(wakeRow) : this.createWake({
@@ -1405,7 +1396,7 @@ export class AutonomyStore {
         )
         .run(activityId, now, now, wake.wakeId);
       if (reflectionId) this.db.prepare(`UPDATE autonomy_wakes SET reflection_opportunity_id=?,attempt_no=?
-        WHERE wake_id=?`).run(reflectionId,Number(attempt || 0)+1,wake.wakeId);
+        WHERE wake_id=?`).run(reflectionId,prior+1,wake.wakeId);
       this.db.prepare("UPDATE roles SET last_opportunity_at=? WHERE role_id=?").run(now,this.roleId);
 
       return {

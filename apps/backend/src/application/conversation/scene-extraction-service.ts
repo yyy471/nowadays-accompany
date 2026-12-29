@@ -108,9 +108,11 @@ export class SceneExtractionService {
   private readonly options: SceneExtractionOptions | null;
   get hostExperiment() { return this.options !== null; }
   private get mode() { return this.options?.mode ?? "assisted"; }
+  private get background() { return this.mode === "deferred" || this.mode === "assisted_once"; }
   private readonly shutdown = new AbortController();
   private readonly worker: DeferredSceneExtraction;
   private readonly pending = new Map<string, {
+    windowId?: string;
     stop: AbortController;
     work: Promise<SceneExtractionResult>;
   }>();
@@ -120,12 +122,23 @@ export class SceneExtractionService {
     this.worker = new DeferredSceneExtraction({
       ...deps,
       signal: this.shutdown.signal,
-      enabled: roleId => this.options?.mode === "deferred" && this.options.roleIds.includes(roleId),
+      enabled: roleId => this.background && !!this.options?.roleIds.includes(roleId),
       bindingKey: roleId => this.forRole(roleId)?.bindingKey,
       extract: (job, input) => this.extract(job.roleId, job.executionId, job.bindingKey,
         input, this.shutdown.signal, job),
       transport: roleId => this.pending.get(roleId)?.work,
     });
+  }
+
+  /** 新轮冻结前同步撤销旧单次任务的写权。真实传输结束前不释放并发槽。 */
+  beforeTurn(roleId: string, windowId: string) {
+    if (this.mode !== "assisted_once") return;
+    const expired = this.deps.roleAccess.withStore(roleId, ({ business }) =>
+      new SceneExtractionStore(business.db, roleId).expireOnce(this.deps.now().toISOString(), windowId));
+    if (!expired.length) return;
+    const pending = this.pending.get(roleId);
+    if (pending?.windowId === windowId) pending.stop.abort();
+    this.deps.onSettled?.(roleId, windowId);
   }
 
   schedule(roleId: string): void {
@@ -142,7 +155,7 @@ export class SceneExtractionService {
 
   cancelRole(roleId: string): void {
     this.pending.get(roleId)?.stop.abort();
-    if (this.mode === "deferred") this.worker.cancelRole(roleId);
+    if (this.background) this.worker.cancelRole(roleId);
   }
 
   forRole(roleId: string): RoleSceneExtraction | null {
@@ -166,8 +179,8 @@ export class SceneExtractionService {
 
   private resolve(roleId: string, dispatch = false): SceneExtractionBinding | null {
     const mode = this.mode;
-    if (this.shutdown.signal.aborted || (mode !== "shadow" && mode !== "assisted" && mode !== "deferred") ||
-        ((dispatch || mode !== "deferred") &&
+    if (this.shutdown.signal.aborted || (mode !== "shadow" && mode !== "assisted" && !this.background) ||
+        ((dispatch || !this.background) &&
           (this.pending.has(roleId) || this.pending.size >= SCENE_EXTRACTION_CONCURRENCY)) ||
         !this.deps.canStart(roleId)) return null;
     let binding: SceneExtractionBinding | null;
@@ -175,7 +188,7 @@ export class SceneExtractionService {
       const { roleIds, resourceId, modelName } = this.options;
       if (!roleIds.includes(roleId) || !resourceId.trim() || !modelName.trim() ||
           this.deps.isUnderMaintenance?.(resourceId)) return null;
-      binding = this.deps.bindings.resolveSceneExtraction(resourceId, modelName.trim(), mode === "deferred");
+      binding = this.deps.bindings.resolveSceneExtraction(resourceId, modelName.trim(), this.background);
     } else {
       binding = this.deps.savedBinding?.(roleId) ?? null;
       if (!binding || this.deps.isUnderMaintenance?.(binding.resourceId)) return null;
@@ -188,7 +201,7 @@ export class SceneExtractionService {
     input: SceneExtractionInput, parent: AbortSignal, job?: SceneExtractionJob): Promise<SceneExtractionResult> {
     if (parent.aborted) return rejected("SCENE_EXTRACTION_CANCELLED");
     // 后台模式允许下一轮在前一轮提取期间继续规划，但公开路由不能用任意正文发起调用。
-    if ((this.mode === "deferred") !== !!job) return rejected("SCENE_EXTRACTION_UNAVAILABLE");
+    if (this.background !== !!job || (job && job.strategy !== this.mode)) return rejected("SCENE_EXTRACTION_UNAVAILABLE");
     const stop = new AbortController();
     const timeout = new AbortController();
     const signal = AbortSignal.any([parent, stop.signal, timeout.signal, this.shutdown.signal]);
@@ -210,7 +223,7 @@ export class SceneExtractionService {
         this.pending.delete(roleId);
         if (!job) this.deps.onIdle?.(roleId, executionId);
       });
-      this.pending.set(roleId, { stop, work });
+      this.pending.set(roleId, { stop, work, ...(job && { windowId: job.windowId }) });
       // 即使适配器忽略取消，前台也按时交付。维护和删除仍等真实流收尾、计量再释放。
       return await untilAbort(work, signal);
     } catch {

@@ -1,3 +1,4 @@
+import { StoryChoiceStore } from "./story-choice-store.js";
 import { AutonomyScheduleStore } from "./autonomy-schedule-store.js";
 import { ConcernSignalStore } from "../memory/concern-signal-store.js";
 import { replaceRevisedEvidence } from "../memory/evidence.js";
@@ -367,6 +368,7 @@ export class LatestMessageOperations {
         new ConcernSignalStore(this.db,this.roleId,this.timeZone).capture(target.message_id,now);
         const owner = ownerExecutionId(target);
         if (owner) new SceneFieldStore(this.db, this.roleId).invalidate(now, target.window_id, owner);
+        new StoryChoiceStore(this.db, this.roleId).rebuild(target.window_id, now);
         input.onMutated?.({
           messageId: target.message_id,
           operation: "edit",
@@ -424,6 +426,7 @@ export class LatestMessageOperations {
       const updatedRound = this.resolveTarget(updated);
       const owner = ownerExecutionId(target);
       if (owner) new SceneFieldStore(this.db, this.roleId).invalidate(now, target.window_id, owner);
+      new StoryChoiceStore(this.db, this.roleId).rebuild(target.window_id, now);
       input.onMutated?.({
         messageId: target.message_id,
         operation: "delete",
@@ -548,6 +551,7 @@ export class LatestMessageOperations {
         )
         .run(now, ...users.map((message) => message.messageId));
       new SceneFieldStore(this.db, this.roleId).invalidate(now, round.windowId, executionId);
+      new StoryChoiceStore(this.db, this.roleId).rebuild(round.windowId, now);
       input.onMutated?.({
         messageId: reply.messageId,
         operation: "regenerate",
@@ -747,6 +751,7 @@ export class LatestMessageOperations {
               AND status = ?`,
         )
         .run(now, windowId, previousExecutionId, REGENERATE_REPLY_DELETED_STATUS);
+      new StoryChoiceStore(this.db, this.roleId).rebuild(windowId, now);
       if (restored.changes) {
         const ids = this.db.prepare(`SELECT message_id FROM messages WHERE window_id=? AND execution_id=?
           AND sender='assistant' AND deleted_at IS NULL AND status='completed'`).pluck().all(windowId, previousExecutionId) as string[];

@@ -24,7 +24,7 @@ import { ConversationStore } from "../../src/storage/conversation/conversation-s
 import {
   addBinding,
   appendRoundBoundary,
-  createFixtureWithModel,
+  createFixtureWithModel, createDaytimeFixtureWithModel,
   deferred,
   ScriptedChatModel,
   setFaceToFace,
@@ -1363,7 +1363,7 @@ async function attachOutfitWithSprite(fixture: Fixture, name: string): Promise<s
 
 test("删除收尾期间拒绝该角色的新过场图任务", { timeout: 60_000 }, async () => {
   const model = new HangingAnnotationModel();
-  const fixture = createFixtureWithModel(model);
+  const fixture = createDaytimeFixtureWithModel(model);
   try {
     await attachOutfitWithSprite(fixture, "删除期服饰");
     const port = await listen(fixture.app.server, 0, "127.0.0.1");
@@ -1694,7 +1694,7 @@ test("规划模型调用在途时计入占用并阻挡服务修改", { timeout: 
 
 test("句段标注在途时计入占用并阻挡服务修改", { timeout: 60_000 }, async () => {
   const model = new HangingAnnotationModel();
-  const fixture = createFixtureWithModel(model);
+  const fixture = createDaytimeFixtureWithModel(model);
   let patch: Promise<Response> | null = null;
   try {
     await attachOutfitWithSprite(fixture, "标注在途");

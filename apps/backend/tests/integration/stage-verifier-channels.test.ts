@@ -14,7 +14,7 @@ import type { StageTransitionRule } from "../../src/domain/stage-card.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { StageVerificationStore } from "../../src/storage/conversation/stage-verification-store.js";
-import { addBinding, createFixtureWithModel, deferred, type Fixture, withStorage } from "../fixtures/conversation-fixture.js";
+import { addBinding, createFixtureWithModel, createDaytimeFixtureWithModel, deferred, type Fixture, withStorage } from "../fixtures/conversation-fixture.js";
 
 function verdict(prompt: string, approved: boolean, ruleId = "rule-1"): string {
   const sequence = Number(prompt.match(/#(\d+) 用户："/u)?.[1]);
@@ -41,7 +41,7 @@ for (const phoneConfirms of [false, true]) {
     const entered = deferred<void>();
     const release = deferred<void>();
     const evidenceRequests: string[] = [];
-    const fixture = createFixtureWithModel({
+    const fixture = createDaytimeFixtureWithModel({
       async *stream(request) {
         if (request.system.includes("严格复核器（Verifier）")) {
           assert.match(request.system, /玩家直接叙述眼前正在发生的场面/u);

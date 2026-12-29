@@ -3,7 +3,7 @@ import { stageRuleScope, type StageEvidenceMessage, type StageEvidenceRule } fro
 import { retracts, usableStageQuote } from "./evidence-source.js";
 import { stageSources } from "./evidence-speech.js";
 import {
-  approvedProof, readStageAnswer, type StageActor, type StageProof, type StageQuote, type StageRejection,
+  approvedProof, readStageAnswer, stageCriteria, stageSourceRanges, type StageActor, type StageProof, type StageQuote, type StageRejection,
 } from "./verification-contract.js";
 
 export interface StageProofScope {
@@ -58,16 +58,25 @@ function locate(text: string, quote: string, source: string, ranges: StageEviden
 function triggerParts(rule: StageEvidenceRule, proof: StageProof): (StageActor | undefined)[] | null {
   // 只允许条件边界的引号、连接标点和空白差异。数字、否定、占位符及内部标点均保留。
   const edge = /^[\s，,。.;；、！？!?：“”‘’「」『』"'()（）]+|[\s，,。.;；、！？!?：“”‘’「」『』"'()（）]+$/gu;
-  let remaining = rule.trigger.replace(edge, "");
+  // 只统一相邻分句之间的连接标点。小数、数字分隔、引号和括号内部均按原文核验。
+  const normalize = (value: string) => value.replace(edge, "").replace(/(?<![\d])\s*[，,；;、]\s*(?![\d])/gu, "，");
+  const criteria = stageCriteria(rule);
+  let remaining = normalize(rule.trigger);
   const parts: (StageActor | undefined)[] = [];
   for (const check of proof.criteriaChecks) {
-    const part = check.criterion.replace(edge, "");
+    const part = normalize(check.criterion);
+    if (check.criterionId) {
+      const source = criteria.find(c => c.criterionId === check.criterionId);
+      if (!source || normalize(rule.trigger.slice(source.start, source.end)) !== part ||
+          normalize(rule.trigger.slice(source.start)) !== remaining) return null;
+    }
     if (!part || !remaining.startsWith(part)) return null;
     if (check.speechAct && !part.includes(check.speechAct)) return null;
     // 按作者原句识别主语，模型不能将主语拆成两截以改变归属。
     const subject = namedSubject(remaining);
     const tail = remaining.slice(part.length);
     if (subject && subject !== namedSubject(part) ||
+        /(?:不|未|没有|从未|不得|必须|至少|除非|禁止|不能|亲自|当面)$/u.test(part) && tail && !/^[，。]/u.test(tail) ||
         /[\p{Script=Latin}\d]$/u.test(part) && /^[\p{Script=Latin}\d]/u.test(tail) ||
         /\d$/u.test(part) && /^[.,]\d/u.test(tail)) return null;
     parts.push(subject);
@@ -103,6 +112,12 @@ function checkProof(input: StageProofScope, rule: StageEvidenceRule, proof: Stag
   }
   const parts = triggerParts(rule, proof);
   if (!parts) return "CRITERION_MISMATCH";
+  for (const check of proof.criteriaChecks) {
+    for (const clause of check.criterion.split(/[，,；;、。\n]/u)) {
+      const actor = namedSubject(clause.trim());
+      if (actor && !check.requiredActors.includes(actor)) return "ACTOR_MISMATCH";
+    }
+  }
   const covered = new Set<number>();
   const source = new Map(input.messages.map(turn => [turn.sequence, turn]));
   const originals = stageSources(input.messages, input.roleName, rule.trigger);
@@ -126,9 +141,11 @@ function checkProof(input: StageProofScope, rule: StageEvidenceRule, proof: Stag
       const receipt = item.receiptId ? input.receipts.find(row => row.id === item.receiptId &&
         row.anchorSequence === item.sequence) : undefined;
       if (item.receiptId && !receipt) return "INVALID_EVIDENCE_SEQUENCE";
+      const hostRange = item.sourceRangeId && stageSourceRanges(turn).find(r => r.sourceRangeId === item.sourceRangeId);
+      if (item.sourceRangeId && (!hostRange || receipt)) return "QUOTE_MISMATCH";
       const located = receipt
         ? locate(receipt.value, item.quote, "receipt:" + receipt.id, undefined)
-        : locate(turn.content, item.quote, turn.message_id, turn.visibleRanges);
+        : locate(turn.content, item.quote, turn.message_id, hostRange ? [[hostRange.start, hostRange.end]] : turn.visibleRanges);
       if (typeof located === "string") return located;
       if (item.criterionIndexes.some(index => !conditions[index])) return "CRITERION_MISMATCH";
       if (item.purpose === "contradiction") return "UNRESOLVED_CONTRADICTION";

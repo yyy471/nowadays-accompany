@@ -121,9 +121,13 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
 };
 
 export function addInteractionHints(
-  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences">,
+  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences" | "lifeProject" | "relationshipGuidance">,
   draft: ContextDraft,
 ) {
+  if (input.lifeProject) draft.add("optional","memory.project","自己的兴趣",
+    "只在想继续或话题相关时自然接续。计划和尝试都不证明结果，时间过去不算进展。" + input.lifeProject,-2);
+  if (input.relationshipGuidance?.length) draft.add("optional","memory.relationship","相处分寸",
+    "只作参考。优先尊重用户此刻的意愿、作者硬约束和现行可信事实，不推断新的许可。"+input.relationshipGuidance.join("\n"),-3);
   if (input.promiseHistory) draft.add("optional","memory.promiseHistory","旧约定及改变依据",
     "【承诺回查】仅作历史原话核对，不推断后来履行情况。" + input.promiseHistory);
   for (const [index,line] of (input.characterThreads ?? []).entries()) {
@@ -215,10 +219,12 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
       facts.push("说到自己确知的地方为止，自己未见推不出别人没做。没交代的事，发生与否都未知。");
     }
   }
-  draft.add("requiredFooter", "dialogue.grounding", "本轮当事人、行动和进度的依据", facts.join(""));
+  draft.add("requiredFooter", "dialogue.grounding", "本轮当事人、行动和进度的依据", facts.join(""), 0,
+    { sourceKey: "rule:turn-evidence", ruleAudience: policy.kind, ruleStrength: "boundary" });
   if (!guidedScene && defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
     draft.add("requiredFooter", "dialogue.beat", "无作者节拍时按本轮对话需要收束",
-      "按人物一贯的说法接住眼前的话，长短随当下情境自然收束。");
+      "按人物一贯的说法接住眼前的话，长短随当下情境自然收束。", 0,
+      { sourceKey: "rule:pacing", ruleAudience: policy.kind, ruleStrength: "guidance" });
   }
   if (userMessages.some(line => /nd-continuity/iu.test(line))) {
     draft.add("requiredFooter", "dialogue.literal", "协议字面量转义", "讨论标签时把尖括号写成全角，勿输出真实私密标签。");

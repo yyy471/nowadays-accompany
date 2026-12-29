@@ -1,3 +1,9 @@
+import { LearnedPreferenceService } from "../memory/learned-preference-service.js";
+import { RelationshipEvolutionService } from "../memory/relationship-evolution-service.js";
+import { LifeProjectService } from "../memory/life-project-service.js";
+import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
+import { experienceClock } from "../../domain/experience-clock.js";
+import { projectEmotionalInertia, settlesConflict } from "../../domain/scene-field-overlay.js";
 import { ConcernCaptureService } from "../memory/concern-capture-service.js";
 import { selectAutonomyContext } from "../../storage/conversation/autonomy-record-store.js";
 import { AutonomyScheduleService } from "./autonomy-schedule-service.js";
@@ -52,7 +58,7 @@ import { TaskLifecycle } from "./task-lifecycle.js";
 import type { ExecutionRecord, TaskRecord } from "../../storage/role/role-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import { prepareModelWebReadings, readWebHistoryProjection, recordAcceptedWebReadings } from "../../storage/conversation/web-reading.js";
-import { matchableWorldbookEntries } from "../../domain/worldbook.js";
+import { matchableWorldbookEntries, WORLDBOOK_LOOKUP_TOOL } from "../../domain/worldbook.js";
 import { turnWorldbook } from "./turn-worldbook.js";
 import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
 import { acquireTurnModel } from "./turn-model.js";
@@ -355,6 +361,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
             now: this.ctx.now().toISOString(),
           });
+          // 必须在 commitConversation 标记全部输入已处理之后、同一事务提交之前结算。
           if (mobile) indexCompletedSms(storage.business.db, execution.executionId);
           return committed;
         })();
@@ -465,6 +472,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? Promise.resolve({ briefs: [], warning: null }) : this.ctx.prompt.autoRecall(
         roleId, execution.executionId, pendingMessages, recent, behavior.recallQuery(extraQuery, roundNowIso),
         storyClock, signal, new Date(roundNowIso), audience);
+      if (directDialogue) this.ctx.sceneExtraction?.beforeTurn(roleId, windowId);
       const verifier = directDialogue && replyChannel === "scene" ? this.ctx.stageVerifier : null;
       const borrowed = replyToolSource || peer ? undefined : cachedCatalog?.catalog;
       catalog = borrowed ?? null;
@@ -531,9 +539,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           });
         },
         recall: directDialogue && replyChannel === "scene" && recallNeedsClock(pendingMessages)
-          ? { kind: "afterFreeze", run: (turn, signal) => recallFor(signal,
-              turn.frozenSceneState?.timeAndScene.clockMode === "story" &&
-              turn.resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true) }
+          ? { kind: "afterFreeze", run: (turn, signal) => {
+              const ledger = turn.frozenSceneState?.timeAndScene;
+              if (ledger?.clockMode === "story" && turn.resolvedPreset?.enabledBuiltinGroups.has("time_and_scene"))
+                audience.storyTime = ledger.storyTime ?? "";
+              return recallFor(signal, audience.storyTime !== undefined);
+            } }
           : { kind: "independent", run: recallFor },
         authorize: (_, directory, context) => {
           checkDispatch();
@@ -627,8 +638,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 预设只控制可选的事实提示。直聊目标既然要写入，仍须按原消息核对依据。
       const verifyGoals = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask;
       const checkFacts = verifyGoals && resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
-      const storyClock = locationTracking && frozenSceneState?.timeAndScene.clockMode === "story";
-      if (storyClock) audience.storyTime = frozenSceneState.timeAndScene.storyTime;
+      const clock = experienceClock(roundNowIso, locationTracking && frozenSceneState?.timeAndScene.clockMode === "story"
+        ? frozenSceneState.timeAndScene.storyTime ?? "" : undefined,windowId);
+      const storyClock = clock.timeDomain === "story";
+      if (storyClock) audience.storyTime = clock.at;
       const localDate = (iso: string) => Number.isFinite(Date.parse(iso))
         ? localDateFromIso(iso, this.ctx.timeZone) : undefined;
       const previousDate = !storyClock && previousUserAt ? localDate(previousUserAt) : undefined;
@@ -650,10 +663,14 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
       const resetScene = laterScene && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
-      const promptSceneState = resetScene && arrivedState && sceneGroups
-        ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups }, true) : arrivedState;
+      const gap = !!previousDate && !!firstDate && previousDate < firstDate;
+      const carried = resetScene && arrivedState && sceneGroups
+        ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups, decayEmotion: true }, true) : arrivedState;
+      const inertia = carried && projectEmotionalInertia(carried, roleplayTurn.emotionAges,
+        { gap, laterScene: !!laterScene, repaired: settlesConflict(pendingLines) });
+      const promptSceneState = inertia?.state ?? null;
       const uncertainKeys = roleplayTurn.uncertainKeys.filter(key =>
-        !(interruptedPlace && key === "place") && !(resetScene && /^(time$|spatial$|position:|action:)/u.test(key)));
+        !(interruptedPlace && key === "place") && !(resetScene && /^(time$|spatial$|position:|action:|holding:|mood:|subtext:|relationship:tone)/u.test(key)));
       if (locationTracking && worldbookSnapshot) {
         const ledger = frozenSceneState?.timeAndScene;
         if (interruptedBackground !== undefined) {
@@ -713,7 +730,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             }))),
       ];
       const booksForTurn = worldbookSnapshot && turnWorldbook(storage.business.db, roleId, execution.executionId, worldbookSnapshot, input.resume, {
-        ...(directDialogue && {scope:{kind:"direct",id:windowId}}), channel:replyChannel, sources:worldbookSources,
+        ...(directDialogue ? {scope:{kind:"direct" as const,id:windowId}} : autonomy && !peer ? {
+          scope:{kind:"autonomy" as const,id:"solo",logicalTurnId:autonomy.activityId ?? autonomy.wakeId ?? execution.executionId},
+        } : {}), channel:replyChannel, sources:worldbookSources,
       });
       const worldbookEnabled = hasKnownWorldbook && booksForTurn?.enabled;
       const includeReflection = autonomy !== null && exchangeContext === null &&
@@ -750,6 +769,20 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         lastRoundText = "";
         const latest = round > 0 ? [...messages].reverse().find((message) => message.role === "assistant" && message.toolCalls?.length) : undefined;
         const calls = latest?.role === "assistant" ? latest.toolCalls ?? [] : [];
+        const toolReceipts = messages.filter((m): m is Extract<ModelMessage, { role: "tool" }> => m.role === "tool" && calls.some(c => c.callId === m.toolCallId));
+        // 工具调用成功不代表异步事务已完成，仍在执行的回执不能作为交付凭证。
+        const outcomes = toolReceipts.map(m => {
+          try {
+            const body = JSON.parse(m.content) as { status?: string; result?: { state?: string; status?: string } };
+            const state = body.result?.state ?? body.result?.status;
+            if (state && ["pending", "running", "scheduled", "queued"].includes(state)) return "pending";
+            if (state && ["failed", "cancelled", "interrupted_unknown", "timed_out"].includes(state)) return "failed";
+            return body.status;
+          } catch { return undefined; }
+        });
+        const settledJobs = receipts as { status: string; verification: string }[];
+        const jobOutcome = settledJobs.length === 0 ? undefined :
+          settledJobs.some(r => r.status !== "completed" || r.verification === "failed") ? "failed" : "success";
         const step = recallStepTopic(calls);
         // 从已命中的事件下钻到原文或非主题检索类工具均保留既有 activeRecall，不误清空或重算（B-02）。
         const readingEvidence = calls.length > 0 && calls.every(isMemoryDetailCall);
@@ -777,6 +810,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           : null;
         const prompt: AgentRoundPrompt = roleplay!.assembleRound({
           roleState: effectiveRoleContext,
+          hasActualToolCalls: calls.length > 0, hasToolReceipts: toolReceipts.length > 0 || receipts.length > 0,
+          hasUnsettledAction: calls.length > toolReceipts.length || outcomes.some(s => s === "pending" || s === "running"),
+          hasWorldbookQuestion: calls.some(c => c.name === WORLDBOOK_LOOKUP_TOOL),
+          ...(calls.length ? { toolOutcome: outcomes.includes("failed") ? "failed" as const :
+            outcomes.length === calls.length && outcomes.every(s => s === "success") ? "success" as const : "pending" as const } : jobOutcome ? { toolOutcome: jobOutcome } : {}),
           ...behavior.create(activeRecall, this.ctx.now().toISOString(), round),
           // 日记写入在工具轮间已提交，按同一受众重读，失败仍投影原件。
           ...(includeReflection && { reflectionContext:
@@ -796,6 +834,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
           recentBoundary,
           laterScene: !!laterScene,
+          ...(inertia?.emotionalResidue && sceneGroups?.has("present_and_spatial") &&
+            { emotionalResidue: inertia.emotionalResidue }),
           returningFromPhone: directDialogue && adjacent && replyChannel === "scene" && recent.at(-1)?.channel === "phone",
           ...(previousUserAt ? { previousUserAt } : {}),
           ...(playerTime ? { playerTime } : {}),
@@ -1098,6 +1138,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           const savedRecord=store.commitAutonomyOutcome({executionId:execution.executionId,outcome:peer?"peer":finish!.outcome,
             digest,now,taskDecision,statePatch:this.ctx.prompt.validateOutfitStatePatch(storage,roleId,result.statePatch)});
           lifecycle.apply(taskDecision,execution.executionId,now,autonomy.activityId);
+          if (!peer) {
+            booksForTurn?.commit(now);
+            new LifeProjectService(storage.business.db,roleId).record(execution.executionId,now);
+          }
           return savedRecord;
         }).immediate();
         this.ctx.onFeedChange?.("activity",roleId);
@@ -1194,7 +1238,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
             initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
             sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
-            verifyGoals, checkProgress, pendingMessages,
+            verifyGoals, checkProgress, pendingMessages, gap,
           })(context);
         },
         taskDecision,
@@ -1210,6 +1254,26 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         return reply;
       })() : commitReply();
       if (concern) signalStore.mark(concern.signalId,"evaluated");
+      // 这里只处理已提交原件。投影异常不能把已经送达的前台回复重新判成失败。
+      const at=this.ctx.now().toISOString();
+      const project=(code:string,run:()=>void)=>{
+        try { run(); } catch (error) { logReflectionFailure(code,roleId,error); }
+      };
+      if (autonomy && !peer) project("LIFE_PROJECT_CAPTURE_FAILED",()=>
+        new LifeProjectService(storage.business.db,roleId).record(execution.executionId,at));
+      if (directDialogue && !mobile) {
+        project("RELATIONSHIP_CAPTURE_FAILED",()=>new RelationshipEvolutionService(storage.business.db,roleId)
+          .capture(windowId,execution.executionId,at,audience.storyTime));
+        if (!storyClock) {
+          project("PREFERENCE_RELEARN_FAILED",()=>new LearnedPreferenceService(storage.business.db,roleId)
+            .capture(windowId,execution.executionId,at));
+          project("THREAD_FEEDBACK_FAILED",()=>{
+            const feedback=new ThreadFeedbackService(storage.business.db,roleId);
+            feedback.reconcile(at);
+            feedback.resume(windowId,execution.executionId,at);
+          });
+        }
+      }
       if (sceneOutput.deferReady) this.ctx.sceneExtraction?.schedule(roleId);
       const stageCandidate = stageVerificationStore?.get(committed.replyMessage.messageId);
       if (stageCandidate?.status === "pending") {

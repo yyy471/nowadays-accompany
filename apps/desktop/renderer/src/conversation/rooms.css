@@ -344,6 +344,10 @@
   border-radius: var(--nd-semantic-radius-round);
 }
 .room-member-face img { position: absolute; max-width: none; }
+.room-position { border-block-start: 1px solid var(--nd-semantic-color-line-decorative); }
+.room-position summary { padding-block: var(--nd-primitive-space-3); cursor: pointer; }
+.room-position > div { display: grid; gap: var(--nd-primitive-space-3); grid-template-columns: minmax(0, 1fr); }
+.room-position p { color: var(--nd-semantic-color-text-muted); }
 .room-presence { display: grid; gap: var(--nd-primitive-space-3); grid-template-columns: minmax(0, 1fr); }
 .room-presence p { margin: 0; line-height: var(--nd-component-theater-line-height); font-size: var(--nd-semantic-type-control-size); }
 .room-presence small { display: block; color: var(--nd-semantic-color-text-muted); }
@@ -365,13 +369,13 @@
 .room-presence tbody th { padding-block: var(--nd-primitive-space-2); font-weight: var(--nd-semantic-type-regular); }
 .room-presence tbody th div { display: flex; align-items: center; gap: var(--nd-primitive-space-3); }
 .room-presence .room-member-face { flex: none; }
-.room-presence label { display: grid; place-items: center; min-height: var(--nd-semantic-size-hit); cursor: pointer; }
+.room-presence table label { display: grid; place-items: center; min-height: var(--nd-semantic-size-hit); cursor: pointer; }
 @media (hover: hover) {
-.room-presence label:hover { background: var(--nd-semantic-color-row-hover); border-radius: var(--nd-semantic-radius-action); }
+.room-presence table label:hover { background: var(--nd-semantic-color-row-hover); border-radius: var(--nd-semantic-radius-action); }
 }
-.room-presence label:focus-within { background: var(--nd-semantic-color-selection); border-radius: var(--nd-semantic-radius-action); }
-.room-presence label:has(:disabled) { cursor: not-allowed; }
-.room-presence label:has([aria-disabled="true"]) { cursor: wait; }
+.room-presence table label:focus-within { background: var(--nd-semantic-color-selection); border-radius: var(--nd-semantic-radius-action); }
+.room-presence table label:has(:disabled) { cursor: not-allowed; }
+.room-presence table label:has([aria-disabled="true"]) { cursor: wait; }
 .room-session {
   position: relative;
   isolation: isolate;

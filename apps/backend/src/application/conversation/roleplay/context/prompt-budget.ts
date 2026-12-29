@@ -3,7 +3,7 @@ import {
   memorySource, messageSource, roomSource, type PromptBlock, type PromptBudgetReport, type PromptSources,
 } from "../../../../domain/prompt-budget.js";
 import type { DialogueRecall } from "../../dialogue-recall-projection.js";
-import type { ContextBlock, ContextTraceEntry } from "./context-block.js";
+import { ruleScope, type ContextBlock, type ContextTraceEntry } from "./context-block.js";
 
 const layers = {
   stablePrefix: "core", sessionStable: "session", cycleStable: "cycle",
@@ -15,7 +15,8 @@ export function budgetBlock(block: ContextBlock): PromptBlock {
   const { id, required, content, recall, evidenceIds } = block;
   return {
     id, content, required, layer: layers[block.layer],
-    sourceKey: block.sourceKey ?? (recall ? memorySource(recall.type, recall.id) : id),
+    sourceKey: block.sourceKey?.startsWith("rule:") ? ruleScope(block) ?? id
+      : block.sourceKey ?? (recall ? memorySource(recall.type, recall.id) : id),
     priority: block.priority,
     ...(evidenceIds?.length && { evidenceIds }),
     reductionPolicy: block.reductionPolicy ?? (required ? "never" : "whole"),

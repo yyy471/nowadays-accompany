@@ -43,7 +43,7 @@ import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { resolveCredential } from "../../src/model/credentials.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import {
-  createFixture,
+  createFixture, createDaytimeFixture,
   createFixtureWithModel,
   deferred,
   GatedChatModel,
@@ -678,7 +678,7 @@ test("an interrupted reply preserves its published segments before the interrupt
 });
 
 test("a proactive share also stores segments and publishes them before completion", { timeout: 30_000 }, async () => {
-  const fixture = createFixture([]);
+  const fixture = createDaytimeFixture([]);
   try {
     setFaceToFace(fixture);
     const execution = withStorage(fixture, (storage) =>
@@ -718,7 +718,7 @@ test("a proactive share also stores segments and publishes them before completio
 });
 
 test("未知相处状态下主动联系以手机消息送达，有可用差分也不标注或扣点", async () => {
-  const fixture = createFixture([]);
+  const fixture = createDaytimeFixture([]);
   try {
     const outfit = await importOutfit(fixture, "手机联系测试服饰", ["微笑"]);
     fixture.app.services.roles.setState(fixture.roleId, { state: { outfitId: outfit.outfitId } });
@@ -749,7 +749,7 @@ test("未知相处状态下主动联系以手机消息送达，有可用差分�
 test("自主分享的标注从已提交服饰选择差分并忽略未知标识", { timeout: 60_000 }, async () => {
   const ids = { black: "", blackSprite: "", blackHome: "", white: "", whiteSprite: "" };
   // DL-206：直接对话改为内联差分，异步标注仅在自主分享等无内联能力的特殊通道发生。
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     (request) => {
       assert.match(request.system, /立绘标注器/);
       assert.match(request.system, /黑白长裙/);
@@ -915,7 +915,7 @@ test("自主分享的标注从已提交服饰选择差分并忽略未知标识",
 
 test("SSE replays segments before completion and late annotations after it", { timeout: 30_000 }, async () => {
   const ids = { outfit: "", sprite: "" };
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -1065,7 +1065,7 @@ test("自主分享的异步标注为推理和完整 JSON 保留有限输出空�
     return JSON.stringify({ segments: [{ segmentId: payload.segments[0]!.segmentId, spriteAssetId: payload.sprites[0]!.spriteAssetId }] });
   };
   // DL-206：直接对话改为内联差分，异步标注仅在自主分享等特殊通道发生。
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     request => {
       assert.ok(request.maxOutputTokens && request.maxOutputTokens <= 4096);
       if (request.maxOutputTokens < 1800) return [{ type: "completed", stopReason: "length" }];
@@ -1342,7 +1342,7 @@ test("message list returns the newest page and pages backwards with before", { t
 test("自主分享的句段保留提交时服饰，即使标注省略", { timeout: 60_000 }, async () => {
   const ids = { black: "", blackSprite: "", white: "", whiteSprite: "" };
   // DL-206：直接对话改为内联差分，异步标注仅在自主分享等特殊通道发生。
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -1493,7 +1493,7 @@ test("自主分享的句段保留提交时服饰，即使标注省略", { timeou
 
 test("autonomous annotation respects the budget and records its model call", { timeout: 60_000 }, async () => {
   const ids = { outfit: "", sprite: "" };
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -1637,7 +1637,7 @@ test("autonomous annotation respects the budget and records its model call", { t
 
 test("a failed annotation registration rolls back the autonomy point", { timeout: 60_000 }, async () => {
   const ids = { outfit: "", sprite: "" };
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     (request) => {
       const payload = JSON.parse(userContent(request)) as {
         segments: Array<{ segmentId: string }>;
@@ -1756,7 +1756,7 @@ test("a failed annotation registration rolls back the autonomy point", { timeout
 
 test("annotation with a missing model credential keeps points and call records untouched", { timeout: 30_000 }, async () => {
   let appRoot = "";
-  const fixture = createFixture([], {
+  const fixture = createDaytimeFixture([], {
     modelPortFactory: (binding) => {
       resolveCredential(appRoot, binding.config.credentialRef);
       throw new Error("unreachable model factory");
@@ -1829,7 +1829,7 @@ test("annotation with a missing model credential keeps points and call records u
 });
 
 test("an autonomous annotation failure after dispatch keeps its failed call and point", { timeout: 30_000 }, async () => {
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     () => {
       throw new Error("offline annotation failed");
     },

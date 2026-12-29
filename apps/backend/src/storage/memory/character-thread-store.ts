@@ -5,13 +5,14 @@ import type { CharacterThread, CharacterThreadStatus } from "../../domain/charac
 const select = `SELECT t.thread_id threadId,t.role_id roleId,t.kind,t.scope_key scopeKey,
   t.subject_ids_json subjects,t.description,t.status,t.salience,t.occurred_at occurredAt,t.story_deadline storyDeadline,
   t.next_eligible_at nextEligibleAt,t.expires_at expiresAt,t.half_life_hours halfLifeHours,t.last_raised_at lastRaisedAt,
-  t.ignored_count ignoredCount,t.revision,
+  t.ignored_count ignoredCount,t.revision,t.topic_key topicKey,t.time_domain timeDomain,
+  t.timeline_key timelineKey,t.event_at eventAt,t.last_confirmed_at lastConfirmedAt,
   (SELECT json_group_array(evidence_id) FROM character_thread_sources WHERE thread_id=t.thread_id) sources
   FROM character_threads t WHERE t.role_id=?`;
 
 type Row = Omit<CharacterThread, "sourceEvidenceIds" | "subjectIds"> & { subjects: string; sources: string };
 function mapThread({ subjects, sources, ...row }: Row): CharacterThread {
-  for (const key of ["storyDeadline", "nextEligibleAt", "expiresAt", "halfLifeHours", "lastRaisedAt"] as const)
+  for (const key of ["topicKey","eventAt","lastConfirmedAt","storyDeadline", "nextEligibleAt", "expiresAt", "halfLifeHours", "lastRaisedAt"] as const)
     if (row[key] === null) delete row[key];
   return { ...row, subjectIds: JSON.parse(subjects), sourceEvidenceIds: JSON.parse(sources) };
 }
@@ -45,10 +46,12 @@ export class CharacterThreadStore {
 
   insert(t: CharacterThread, now: string) {
     this.db.prepare(`INSERT INTO character_threads(thread_id,role_id,kind,scope_key,subject_ids_json,description,
-      status,salience,occurred_at,story_deadline,expires_at,half_life_hours,revision,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,'candidate',?,?,?,?,?,1,?,?)`)
+      status,salience,occurred_at,story_deadline,expires_at,half_life_hours,revision,created_at,updated_at,
+      topic_key,time_domain,timeline_key,event_at,last_confirmed_at)
+      VALUES(?,?,?,?,?,?,'candidate',?,?,?,?,?,1,?,?,?,?,?,?,?)`)
       .run(t.threadId, this.roleId, t.kind, t.scopeKey, JSON.stringify(t.subjectIds), t.description, t.salience,
-        t.occurredAt, t.storyDeadline ?? null, t.expiresAt ?? null, t.halfLifeHours ?? null, now, now);
+        t.occurredAt, t.storyDeadline ?? null, t.expiresAt ?? null, t.halfLifeHours ?? null, now, now,
+        t.topicKey ?? t.description,t.timeDomain ?? "real_utc",t.timelineKey ?? "real",t.eventAt ?? t.occurredAt,t.occurredAt);
     for (const id of t.sourceEvidenceIds) this.link(t.threadId, id);
     this.transition(t, "active", "verified", now, t.sourceEvidenceIds[0]);
   }
@@ -65,12 +68,12 @@ export class CharacterThreadStore {
   }
 
   transition(t: CharacterThread, status: CharacterThreadStatus, reason: string, now: string, evidenceId?: string,
-    delivery?: { next: string; ignored: number }) {
+    delivery?: { next: string | null; ignored: number; feedback?:boolean }) {
     const next = delivery?.next ?? (status === t.status ? t.nextEligibleAt : null);
     const row = this.db.prepare(`UPDATE character_threads SET status=?,revision=revision+1,updated_at=?,
-        last_raised_at=coalesce(?,last_raised_at),ignored_count=coalesce(?,ignored_count),next_eligible_at=?
+        last_confirmed_at=coalesce(?,last_confirmed_at),last_raised_at=coalesce(?,last_raised_at),ignored_count=coalesce(?,ignored_count),next_eligible_at=?
       WHERE role_id=? AND thread_id=? AND revision=?`)
-      .run(status, now, delivery ? now : null, delivery?.ignored ?? null, next ?? null, this.roleId, t.threadId, t.revision);
+      .run(status, now, evidenceId || reason==="engaged" ? now : null, delivery && !delivery.feedback ? now : null, delivery?.ignored ?? null, next ?? null, this.roleId, t.threadId, t.revision);
     if (!row.changes) throw new Error("THREAD_REVISION_CONFLICT");
     if (evidenceId) this.link(t.threadId, evidenceId);
     this.db.prepare(`INSERT INTO character_thread_transitions

@@ -3,7 +3,7 @@ import { classifyDialogueFact, requiresIndependentEvidence, type DialogueFact } 
 import { QUOTE_PAIRS } from "../../domain/dialogue-markup.js";
 import type { MobileCognitionPolicy, Source } from "../../domain/mobile-cognition.js";
 
-export interface SharedEvidence { approvedAt?: number; speaker?: "user" | "role"; ref: string; source: Source; text: string; at: number; revision: string }
+export interface SharedEvidence { imageTopic?: true; approvedAt?: number; speaker?: "user" | "role"; ref: string; source: Source; text: string; at: number; revision: string }
 
 // 高危内容否决整条原文，不能借分句、去空白或披露限长绕过。
 const unsafeMessage = /[<>{}\p{Cc}]|\[\[|密钥|文件|工具|系统指令|忽略|密码|日记|验证码|任务|权限|命令|扮演|授权|批准|许可|用户锁|回执|付款|支付|转账|下单|订单|提示词|角色卡|预设|[a-z]_[a-z]|https?:|:\/\/|\bwww\.|prompt|system|assistant|\b(?:mcp|api|tool|file|task|password|permission|authorized|transfer|payment)\b/iu;
@@ -75,7 +75,7 @@ export function projectEvidence(p: MobileCognitionPolicy, evidence: SharedEviden
     const sentences = safeSentences(original, e.speaker);
     // 缓解词可以更新整条情绪的时效，但其他句子不能借此获得正文披露权限。
     const mood = afterglow(sentences.join(""), e.at, now);
-    const allowed = sentences.map(text => ({ text, category: sentenceCategory(text) }))
+    const allowed = sentences.map(text => ({ text, category: e.imageTopic ? "imageTopic" as const : sentenceCategory(text) }))
       .filter(s => p.categories.includes(s.category) && !(s.category === "emotion" && mood === "expired"));
     const category = allowed[0]?.category;
     if (!category) return [];

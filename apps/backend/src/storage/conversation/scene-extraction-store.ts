@@ -5,6 +5,7 @@ import type { DialogueMode } from "../../domain/scene-ledger.js";
 import { SceneFieldStore } from "./scene-field-store.js";
 
 interface SceneExtractionAnchor {
+  strategy?: "deferred" | "assisted_once";
   executionId: string;
   messageId: string;
   windowId: string;
@@ -25,6 +26,7 @@ type Settlement = "applied" | "empty" | "failed" | "stale";
 
 export interface SceneExtractionJob extends SceneExtractionAnchor {
   roleId: string;
+  strategy: "deferred" | "assisted_once";
   status: "pending" | "running" | Settlement;
   expectedVersion: number;
   appliedVersion: number | null;
@@ -38,7 +40,7 @@ interface JobRow extends Omit<SceneExtractionJob, "resetScene" | "protectPlace">
   protectPlace: number;
 }
 
-const COLUMNS = `message_id AS messageId, execution_id AS executionId, role_id AS roleId, window_id AS windowId,
+const COLUMNS = `strategy, message_id AS messageId, execution_id AS executionId, role_id AS roleId, window_id AS windowId,
   sequence, dialogue_mode AS dialogueMode, binding_key AS bindingKey, source_key AS sourceKey, reply_key AS replyKey,
   stage_entry_id AS stageEntryId, definition_revision AS definitionRevision, preset_version AS presetVersion,
   version, expected_version AS expectedVersion, applied_version AS appliedVersion, reset_scene AS resetScene,
@@ -63,19 +65,19 @@ export class SceneExtractionStore {
   enqueue(input: SceneExtractionAnchor & { now: string }): boolean {
     return this.db.transaction(() => {
       const params = {
-        ...input, roleId: this.roleId, resetScene: Number(input.resetScene), protectPlace: Number(input.protectPlace),
+        ...input, strategy: input.strategy ?? "deferred", roleId: this.roleId, resetScene: Number(input.resetScene), protectPlace: Number(input.protectPlace),
       };
       const inserted = this.db.prepare(`INSERT INTO scene_extraction_jobs
-        (message_id, execution_id, role_id, window_id, sequence, dialogue_mode, binding_key, source_key, reply_key,
+        (strategy, message_id, execution_id, role_id, window_id, sequence, dialogue_mode, binding_key, source_key, reply_key,
          stage_entry_id, definition_revision, preset_version, version, expected_version, reset_scene, protect_place,
          created_at, updated_at)
-        SELECT @messageId, @executionId, @roleId, @windowId, @sequence, @dialogueMode, @bindingKey, @sourceKey, @replyKey,
+        SELECT @strategy, @messageId, @executionId, @roleId, @windowId, @sequence, @dialogueMode, @bindingKey, @sourceKey, @replyKey,
           @stageEntryId, @definitionRevision, @presetVersion, @version, @version, @resetScene, @protectPlace, @now, @now
         ${ANCHOR} ON CONFLICT DO NOTHING`).run(params);
       if (!inserted.changes) return false;
       this.db.prepare(`UPDATE scene_extraction_jobs SET expected_version = @version, updated_at = @now
         WHERE role_id = @roleId AND window_id = @windowId AND sequence < @sequence AND ${OPEN}
-          AND expected_version = @version - 1`).run(params);
+          AND strategy='deferred' AND @strategy='deferred' AND expected_version = @version - 1`).run(params);
       return true;
     })();
   }
@@ -103,7 +105,7 @@ export class SceneExtractionStore {
     // 先明确开放状态集合再限定 pending，让 SQLite 命中局部索引，不遍历历史终态。
     const row = this.db.prepare(`UPDATE scene_extraction_jobs SET status = 'running', attempt = attempt + 1, updated_at = ?
       WHERE message_id = (
-        SELECT j.message_id FROM scene_extraction_jobs j WHERE j.role_id = ? AND j.${OPEN} AND j.status = 'pending'
+        SELECT j.message_id FROM scene_extraction_jobs j WHERE j.role_id = ? AND j.${OPEN} AND j.status = 'pending' AND (j.strategy='deferred' OR j.attempt=0)
           AND NOT EXISTS (SELECT 1 FROM scene_extraction_jobs p WHERE p.role_id = j.role_id AND p.window_id = j.window_id
             AND p.${OPEN} AND p.sequence < j.sequence
             AND (p.status='pending' OR ?=0 OR NOT EXISTS (
@@ -113,18 +115,35 @@ export class SceneExtractionStore {
     return row ? toJob(row) : null;
   }
 
-  /** 只在原工作进程退出后恢复。重新领取会增加 attempt，同一时钟刻度下也能辨认迟到结果。 */
-  recover(now: string): void {
+  /** 单次作业丢失当轮写权后，不再领取。返回受影响窗口以唤醒等待结算的消费者。 */
+  expireOnce(now: string, windowId?: string): string[] {
+    return this.db.transaction(() => {
+      const rows = this.db.prepare(`UPDATE scene_extraction_jobs SET status='failed', updated_at=?
+        WHERE role_id=? AND strategy='assisted_once' AND ${OPEN} AND (? IS NULL OR window_id=?)
+        RETURNING message_id, window_id`).all(now, this.roleId, windowId ?? null, windowId ?? null) as Array<{message_id: string; window_id: string}>;
+      const fields = new SceneFieldStore(this.db, this.roleId);
+      for (const { message_id: id } of rows) {
+        fields.failPending(id, now);
+        fields.mark(id, "invalidated", now);
+      }
+      return [...new Set(rows.map(row => row.window_id))];
+    })();
+  }
+
+  recover(now: string): string[] {
+    const expired = this.expireOnce(now);
     this.db.prepare(`UPDATE scene_extraction_jobs SET status = 'pending', updated_at = ?
-      WHERE role_id = ? AND ${OPEN} AND status = 'running'`).run(now, this.roleId);
+      WHERE role_id = ? AND ${OPEN} AND strategy='deferred' AND status = 'running'`).run(now, this.roleId);
+    return expired;
   }
 
   discardOpen(now: string): string[] {
     return this.db.transaction(() => {
+      const expired = this.expireOnce(now);
       new SceneFieldStore(this.db, this.roleId).invalidate(now);
       const rows = this.db.prepare(`UPDATE scene_extraction_jobs SET status = 'stale', updated_at = ?
         WHERE role_id = ? AND ${OPEN} RETURNING window_id`).pluck().all(now, this.roleId) as string[];
-      return [...new Set(rows)];
+      return [...new Set([...expired, ...rows])];
     })();
   }
 
@@ -146,7 +165,7 @@ export class SceneExtractionStore {
 
   /** 必须在补写事务内按原领取次数和窗口当前版本比较更新，不能为旧领取放宽结算等式。 */
   relocate(job: SceneExtractionJob, version: number, now: string): boolean {
-    if (!this.db.inTransaction || version < job.expectedVersion) return false;
+    if (!this.db.inTransaction || version < job.expectedVersion || (job.strategy === "assisted_once" && version !== job.version)) return false;
     return this.db.prepare(`UPDATE scene_extraction_jobs SET expected_version=?, updated_at=?
       WHERE role_id=? AND window_id=? AND message_id=? AND execution_id=? AND status='running'
         AND attempt=? AND expected_version=? AND ?=(SELECT version FROM window_scene_states WHERE window_id=? AND role_id=?)`)
@@ -175,16 +194,16 @@ export class SceneExtractionStore {
         WHERE role_id = @roleId AND message_id = @messageId AND status = 'running'
           AND (@attempt IS NULL OR attempt = @attempt)
           AND (@appliedVersion IS NULL OR expected_version + 1 = @appliedVersion)
-        RETURNING window_id, sequence`).get({
+        RETURNING window_id, sequence, strategy`).get({
           roleId: this.roleId, messageId, status, now, attempt: attempt ?? null, appliedVersion: appliedVersion ?? null,
-        }) as { window_id: string; sequence: number } | undefined;
+        }) as { window_id: string; sequence: number; strategy: string } | undefined;
       if (!row) return false;
       const fields = new SceneFieldStore(this.db, this.roleId);
-      if (status === "failed" || (status !== "stale" && rejected?.size)) fields.failPending(messageId, now, rejected);
+      if ((row.strategy === "assisted_once" && status === "stale") || status === "failed" || (status !== "stale" && rejected?.size)) fields.failPending(messageId, now, rejected);
       fields.mark(messageId, status === "stale" ? "invalidated" : "skipped", now);
       if (appliedVersion !== undefined) {
         this.db.prepare(`UPDATE scene_extraction_jobs SET expected_version = ?, updated_at = ?
-          WHERE role_id = ? AND window_id = ? AND sequence > ? AND ${OPEN} AND expected_version = ?`)
+          WHERE role_id = ? AND window_id = ? AND sequence > ? AND strategy='deferred' AND ${OPEN} AND expected_version = ?`)
           .run(appliedVersion, now, this.roleId, row.window_id, row.sequence, appliedVersion - 1);
       }
       return true;

@@ -154,7 +154,7 @@ export class MobileServer implements MobileListener {
         checkRequest(req);
         const data = await packet(req);
         if (this.server !== server || res.destroyed) throw denied();
-        if (data.path.startsWith("/mobile/v1/changes?")) {
+        if (data.path.startsWith("/mobile/v1/changes?") || data.path.includes("/updates?")) {
           const connection = new AbortController();
           res.once("close", () => connection.abort());
           data.signal = connection.signal;

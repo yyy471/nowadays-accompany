@@ -1,8 +1,13 @@
+import { episodeBasis } from "../memory/relationship-evolution-service.js";
+import { patterns,type EpisodeKind } from "../../domain/relationship-episode.js";
+import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
 import { backfillAutonomyHistory } from "../../storage/core/business-v79-backfill.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { directAudience } from "../../domain/experience-visibility.js";
-import { suppressionKey } from "../../domain/learned-preference.js";
+import { threadMatches } from "../../domain/character-thread.js";
+import { activeProject,type ProjectStatus } from "../../domain/life-project.js";
+import { preferenceKey,suppressionKey } from "../../domain/learned-preference.js";
 import { interactionSources } from "../../storage/memory/interaction-evidence.js";
 import { preferenceFingerprint } from "../../storage/memory/learned-preference-store.js";
 import { backfillExperienceReferences } from "../../storage/memory/experience-reference-store.js";
@@ -26,7 +31,10 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // V66/V67 两组可选扩展。v1 只能重建直聊原件，群房的权限快照和依赖它的投影留在源机。
 export const THREAD_TABLES = ["character_threads","character_thread_sources","character_thread_transitions"] as const;
 export const PREFERENCE_TABLES = ["learned_preferences","learned_preference_sources","preference_suppressions"] as const;
-export const INTERACTION_TABLES: readonly string[] = [...THREAD_TABLES,...PREFERENCE_TABLES];
+// 观察、重试与世界书轮次属于本机。只导出经过原件核验的叙事及其证明。
+export const NARRATIVE_TABLES = ["life_projects","life_project_steps","relationship_episode_versions",
+  "learned_preference_versions","projection_dependencies"] as const;
+export const INTERACTION_TABLES: readonly string[] = [...THREAD_TABLES,...PREFERENCE_TABLES,...NARRATIVE_TABLES];
 const PROJECTION = {
   roles: "role_id display_name definition_text definition_payload_json definition_revision state_json state_version created_at updated_at builtin_key bio_text first_activation_pending",
   windows: "window_id role_id kind source created_at updated_at dialogue_mode story_auto_continue scene_ledger_enabled dialogue_preset_json",
@@ -85,6 +93,8 @@ const PROJECTION = {
   role_scene_references: "role_id outfit_id asset_id relative_path media_type updated_at",
   role_scene_image_settings: "role_id model_type base_prompt art_style_json negative_prompt outfit_prompts_json width height steps cfg sampler scheduler seed updated_at auto_generate_enabled auto_cooldown_minutes",
   // DL-203 / DL-208：故事续写轮次身份与待回复任务/消息锚点。整表在旧包中缺失时保持原指纹。
+  // 单次提取队列、调用授权与临时写权留在本机。只随角色携带有原件的选择。
+  story_player_choices: "choice_id role_id window_id source_message_id source_sequence question status evidence_message_id evidence updated_at",
   story_continue_intents: "intent_id role_id window_id submission_id status execution_id error_code dialogue_mode created_at updated_at",
   task_reply_requests: "request_id role_id task_id window_id message_id status reply_message_id created_at updated_at settled_at closed_at",
   // DL-210：窗口级场景账本与消息快照。旧包整表缺失时保持既有时间线指纹。
@@ -93,11 +103,16 @@ const PROJECTION = {
   // 角色级对话预设与执行冻结版本。未自定义或旧包缺失时保持原时间线指纹。
   role_dialogue_presets: "role_id version config_json updated_at",
   role_dialogue_preset_versions: "role_id version config_json created_at",
-  character_threads: "thread_id role_id kind scope_key subject_ids_json description status salience occurred_at story_deadline next_eligible_at expires_at half_life_hours last_raised_at ignored_count revision created_at updated_at",
+  character_threads: "thread_id role_id kind scope_key subject_ids_json description status salience occurred_at story_deadline next_eligible_at expires_at half_life_hours last_raised_at ignored_count revision created_at updated_at topic_key time_domain timeline_key event_at last_confirmed_at",
   character_thread_sources: "thread_id evidence_id",
   character_thread_transitions: "transition_id thread_id from_status to_status reason evidence_id revision created_at",
   learned_preferences: "preference_id role_id subject_id canonical_key description scope_key confidence status revision created_at updated_at",
   learned_preference_sources: "preference_id evidence_id",
+  life_projects:"project_id role_id topic_key title motivation status next_question next_review_at revision created_at updated_at",
+  life_project_steps:"step_id project_id role_id execution_id step_kind description result_state occurred_at revision",
+  relationship_episode_versions:"episode_version_id episode_id role_id subject_id scope_key time_domain timeline_key theme_key episode_kind before_text change_text current_guidance status valid_from valid_to revision previous_version_id updated_at",
+  learned_preference_versions:"version_id preference_id role_id revision description confidence value_key effective_from effective_to status reason",
+  projection_dependencies:"target_kind target_id dependency_kind dependency_id dependency_revision",
   preference_suppressions: "suppression_id role_id canonical_key scope_key evidence_fingerprint created_at",
 } as const;
 
@@ -113,6 +128,7 @@ const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, Tra
   // 只携带历史。工作区、派工键、会话、验收原文和模型授权参数留在源机。
   engineering_jobs: { executor_id: "pi", executor_version: null, parent_job_id: null, review_job_id: null,
     purpose: "build", continuation_mode: "fresh", input_digest: null, output_digest: null, verification: "not_run" },
+  character_threads:{topic_key:null,time_domain:"real_utc",timeline_key:"real",event_at:null,last_confirmed_at:null},
   windows: { dialogue_mode: "chat", story_auto_continue: 0, scene_ledger_enabled: null, dialogue_preset_json: null },
   executions: { dialogue_mode: "chat", story_intent_id: null, dialogue_preset_version: null },
   window_scene_states: { section_meta_json: null },
@@ -285,6 +301,8 @@ export function portableTransferTables(tables: TransferTables): TransferTables {
 /** 撤销、缺件或混有外部作用域的整条投影都不出机。删除只带抑制凭证，不带被删文案。 */
 export function filterInteractionTransfer(db: Database.Database, tables: TransferTables) {
   // 同一份派生文本不能在丢失授权证明后被目标机当作普通桌面历史。
+  // 撤改后的问句只保留本机失效状态，不能借角色包复制已撤原话。
+  tables.story_player_choices = (tables.story_player_choices ?? []).filter(row => row.status !== "invalidated");
   const shared = new Set(db.prepare("SELECT execution_id FROM mobile_cognition_deliveries").pluck().all());
   if (shared.size) {
     const protectedMessages = new Set<TransferCell | undefined>();
@@ -293,6 +311,8 @@ export function filterInteractionTransfer(db: Database.Database, tables: Transfe
       row.content = "（共享回复仅在原设备可用）";
       row.deleted_at = row.updated_at ?? row.created_at ?? null;
     }
+    tables.story_player_choices = (tables.story_player_choices ?? []).filter(row =>
+      !protectedMessages.has(row.source_message_id) && !protectedMessages.has(row.evidence_message_id));
     tables.message_segments = tables.message_segments.filter(s => !protectedMessages.has(s.message_id));
     tables.message_scene_snapshots = tables.message_scene_snapshots.filter(s => !protectedMessages.has(s.message_id));
     tables.message_references = tables.message_references.filter(r =>
@@ -320,6 +340,7 @@ export function filterInteractionTransfer(db: Database.Database, tables: Transfe
     tables.learned_preferences = unsuppressedPreferences(tables, tables.preference_suppressions);
   const prefs = new Set(tables.learned_preferences.map(row => row.preference_id));
   tables.learned_preference_sources = tables.learned_preference_sources.filter(row => prefs.has(row.preference_id));
+  filterNarratives(db,tables,roleId,prefs);
 }
 
 /** 用户曾在目标机删除的语义不能随时间线回退而重生。预检和发布使用同一份合并结果。 */
@@ -334,6 +355,9 @@ export function preservePreferenceSuppressions(incoming: TransferTables, local?:
   const ids = new Set(preferences.map(p => p.preference_id));
   return {
     ...incoming, preference_suppressions: suppressions, learned_preferences: preferences,
+    learned_preference_versions:(incoming.learned_preference_versions ?? []).filter(v=>ids.has(v.preference_id)),
+    projection_dependencies:(incoming.projection_dependencies ?? []).filter(d=>d.target_kind!=="preference_version" ||
+      incoming.learned_preference_versions?.some(v=>v.version_id===d.target_id && ids.has(v.preference_id))),
     learned_preference_sources: (incoming.learned_preference_sources ?? []).filter(row => ids.has(row.preference_id)),
   };
 }
@@ -365,4 +389,82 @@ export function rebuildTransferMemorySearch(db: Database.Database): void {
   memory.rebuildDiarySearch();
   restoreAutonomyShareLinks(db);
   backfillAutonomyHistory(db);
+}
+
+/** 不导出整张派生图。接收方从已安装的原件重新判定范围、版本、双方发言及成果类型。 */
+function filterNarratives(db:Database.Database,t:TransferTables,roleId:string,prefs:Set<TransferCell|undefined>) {
+  const links=db.prepare(`SELECT d.evidence_id,d.target_kind,d.target_id,r.source_revision
+    FROM experience_derivations d JOIN experience_references r USING(evidence_id)
+    WHERE r.role_id=? AND d.target_kind IN ('project_step','relationship_episode','preference_version')`)
+    .all(roleId) as TransferRow[];
+  const references=new ExperienceReferenceStore(db).many(roleId,links.map(d=>String(d.evidence_id)));
+  const accepted=new Set<TransferRow>();
+  const basis=(kind:string,key:TransferCell|undefined)=>links.filter(d=>d.target_kind===kind && d.target_id===key);
+  const keep=(list:TransferRow[])=>{ for (const row of list) accepted.add(row); return true; };
+  const original=(link:TransferRow)=>references.get(String(link.evidence_id));
+  t.learned_preference_versions=(t.learned_preference_versions ?? []).filter(v=>{
+    if (!prefs.has(v.preference_id) || v.status==="revoked" || v.status==="deleted") return false;
+    const rows=basis("preference_version",v.version_id);
+    const valid=interactionSources(db,roleId,rows.map(d=>String(d.evidence_id)),directAudience(roleId,"","scene"));
+    return rows.length>0 && valid.length===rows.length && valid.every(r=>r.scopeKey==="direct") && keep(rows);
+  });
+  const steps=t.life_project_steps ?? [];
+  const validSteps=steps.filter(step=>{
+    const rows=basis("project_step",step.step_id);
+    return rows.length && rows.every(d=>{
+      const ref=original(d);
+      if (!ref || ref.status!=="completed" || ref.scope.kind!=="autonomy" || ref.actorId!==roleId) return false;
+      const proof=db.prepare(`SELECT e.source_kind kind,e.source_id source,m.content,t.tool_name name,tr.status result
+        FROM evidence_records e JOIN executions x USING(execution_id,role_id)
+        JOIN autonomy_activities a ON a.execution_id=x.execution_id AND a.role_id=x.role_id
+        LEFT JOIN messages m ON m.message_id=e.source_id LEFT JOIN tool_calls t ON t.tool_call_id=e.source_id
+        LEFT JOIN tool_results tr ON tr.tool_call_id=t.tool_call_id
+        WHERE e.evidence_id=? AND e.execution_id=? AND e.role_id=? AND x.status='completed' AND a.wake_id NOT LIKE 'role-exchange:%'`)
+        .get(ref.evidenceId,step.execution_id,roleId) as {kind:string;source:string;content:string|null;name:string;result:string}|undefined;
+      if (!proof) return false;
+      if (step.result_state==="planned") return proof.kind==="message" && !!proof.content?.includes(String(step.description));
+      if (step.result_state==="observed") return proof.source.startsWith("web-reading:") &&
+        !!db.prepare("SELECT 1 FROM web_reading_deliveries WHERE execution_id=? AND accepted_at IS NOT NULL").get(step.execution_id);
+      return proof.result==="success" && (step.result_state==="produced" ? ["material","app_material"].includes(proof.name)
+        : /workspace_(write|edit)$/u.test(proof.name));
+    });
+  });
+  t.life_projects=(t.life_projects ?? []).filter(p=>{
+    const all=steps.filter(s=>s.project_id===p.project_id);
+    // 卡片种子没有跨机经历。下一次独处可从当地卡片重新发现它。
+    if (!all.length || preferenceKey(String(p.title))!==p.topic_key || p.role_id!==roleId ||
+        all.length+1!==p.revision || p.status==="seed") return false;
+    const resultFor:Record<string,string>={thought:"planned",decision:"planned",attempt:"attempted",blocked:"attempted",
+      read:"observed",revision:"produced",draft:"produced"};
+    return all.sort((a,b)=>Number(a.revision)-Number(b.revision)).every((s,i)=>
+      validSteps.includes(s) && s.revision===i+2 && s.role_id===roleId && typeof s.description==="string" &&
+      s.description.length<=180 && threadMatches(String(p.title),s.description) &&
+      resultFor[String(s.step_kind)]===s.result_state &&
+      (p.status!=="completed" || i<all.length-1 || ["produced","observed"].includes(String(s.result_state))));
+  });
+  if (t.life_projects.filter(p=>activeProject(p.status as ProjectStatus)).length>3) throw Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
+  t.life_project_steps=validSteps.filter(s=>t.life_projects.some(p=>p.project_id===s.project_id) &&
+    keep(basis("project_step",s.step_id)));
+  const dependencies=t.projection_dependencies ?? [];
+  t.relationship_episode_versions=(t.relationship_episode_versions ?? []).filter(e=>{
+    if (e.scope_key!=="direct" || e.subject_id!=="player" || e.status==="revoked" || e.status==="disputed") return false;
+    const rows=basis("relationship_episode",e.episode_version_id);
+    const refs=rows.map(original), first=refs[0];
+    if (!first || first.scope.kind!=="direct") return false;
+    const deps=dependencies.filter(d=>d.target_kind==="relationship_episode" && d.target_id===e.episode_version_id);
+    if (deps.length!==rows.length || !refs.every(r=>r && deps.some(d=>d.dependency_kind==="experience" &&
+      d.dependency_id===r.evidenceId && d.dependency_revision===r.sourceRevision))) return false;
+    const kind=e.episode_kind as EpisodeKind;
+    if (!Object.hasOwn(patterns,kind) || e.current_guidance!==patterns[kind].guidance ||
+        !["尚未形成稳定习惯","双方曾这样交流","双方曾澄清误会","双方多次这样相处"].includes(String(e.before_text)) ||
+        !["双方曾这样交流","双方曾澄清误会","双方多次这样相处"].includes(String(e.change_text))) return false;
+    const a=directAudience(roleId,first.scope.windowId,first.scope.channel);
+    if (e.time_domain==="story") a.storyTime=refs.map(r=>r?.storyTime ?? "").sort().at(-1)!;
+    const result=episodeBasis(db,roleId,a,kind,rows.map(r=>String(r.evidence_id)));
+    return result && result.timeline===e.timeline_key && (e.status!=="active" || result.active) && keep(rows);
+  });
+  t.projection_dependencies=links.filter(d=>accepted.has(d)).map(d=>({
+    target_kind:d.target_kind!,target_id:d.target_id!,dependency_kind:"experience",dependency_id:d.evidence_id!,
+    dependency_revision:d.source_revision!,
+  }));
 }

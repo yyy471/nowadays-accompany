@@ -1,3 +1,9 @@
+import { LifeProjectService } from "../../src/application/memory/life-project-service.js";
+import { RelationshipEvolutionService } from "../../src/application/memory/relationship-evolution-service.js";
+import { relationshipGuidance } from "../../src/application/memory/relationship-projection.js";
+import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
+import { AutonomyRecordStore } from "../../src/storage/conversation/autonomy-record-store.js";
+import { interactionMessage } from "../fixtures/interaction-evidence.js";
 import { CharacterThreadService } from "../../src/application/memory/character-thread-service.js";
 import { LearnedPreferenceService } from "../../src/application/memory/learned-preference-service.js";
 import { INTERACTION_TABLES } from "../../src/application/transfer/role-transfer-data.js";
@@ -1227,4 +1233,61 @@ test("V61 角色包只迁移已发布的消息和句段，五张本机运行态�
     assert.equal(db.prepare("SELECT text FROM message_segments").pluck().get(), "已经说完。");
     assert.deepEqual(db.pragma("foreign_key_check"), []);
   } finally { restored.close(); }
+});
+
+test("V82 项目步骤与双方相处叙事随原件往返，拒绝篡改修订、成果、指引，不重放本机观察", async t => {
+  const source = installation(), target = installation();
+  const app = createBackendApp(source, options);
+  t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
+  const {roleId,defaultWindowId:windowId} = app.services.roles.createRole(roleInput);
+  app.roleAccess.withStore(roleId,({business})=>{
+    const {db}=business;
+    const conversation=new ConversationStore(db,roleId,"UTC");
+    for (const time of ["2026-11-17T11:00:00.000Z","2026-11-18T11:00:00.000Z"]) {
+      const id=interactionMessage(business,roleId,windowId,"晚安",time);
+      const {executionId}=business.createExecution({roleId,windowId,triggerType:"user_message"});
+      db.prepare("UPDATE messages SET processed_by_execution_id=? WHERE message_id=(SELECT source_id FROM evidence_records WHERE evidence_id=?)")
+        .run(executionId,id);
+      db.prepare("UPDATE executions SET status='completed' WHERE execution_id=?").run(executionId);
+      conversation.appendProactiveMessage({windowId,content:"晚安。",executionId,now:time});
+      new RelationshipEvolutionService(db,roleId).capture(windowId,executionId,time);
+    }
+    const solo=business.createWindow({roleId,kind:"custom",source:"nowadays-autonomy"});
+    const store=new AutonomyStore(db,roleId,"UTC");
+    const wake=store.createWake({kind:"scheduled",scheduledAt:NOW,intent:"琢磨一下版画。",now:NOW});
+    const begun=store.beginDueWake({windowId:solo.windowId,selectedWakeId:wake.wakeId,now:NOW})!;
+    const {executionId}=begun.execution;
+    const content="我想试试版画。";
+    conversation.appendProactiveMessage({windowId:solo.windowId,content,executionId,now:NOW});
+    db.prepare("UPDATE executions SET status='completed' WHERE execution_id=?").run(executionId);
+    store.updateActivity({activityId:begun.activity.activityId,status:"completed",summary:content,now:NOW});
+    store.completeWake({wakeId:wake.wakeId,now:NOW});
+    new AutonomyRecordStore(db,roleId).record(executionId,content,NOW);
+    const projects=new LifeProjectService(db,roleId);
+    assert.equal(projects.record(executionId,NOW)?.result,"planned");
+    assert.equal(projects.record(executionId,NOW),undefined);
+  });
+  const pkg=captureRoleTransfer(source,roleId);
+  assert.equal(pkg.tables.life_projects.length,1);
+  assert.equal(pkg.tables.life_project_steps.length,1);
+  assert.equal(pkg.tables.relationship_episode_versions.filter(r=>r.status==="active").length,1);
+  for (const key of ["thread_delivery_observations","reflection_opportunities","worldbook_autonomy_turns"])
+    assert.ok(!Object.hasOwn(pkg.tables,key));
+  const file=path.join(source.appRoot,"v82.json");
+  writeRoleTransferPackage(file,pkg);
+  assert.equal(applyRoleTransfer(target,file,preflightRoleTransfer(target,file).token).outcome,"published");
+  const restored=RoleStorage.openExisting(rolePaths(target.dataRoot,roleId));
+  try {
+    const {db}=restored.business;
+    assert.match(new LifeProjectService(db,roleId).project(NOW,"版画")!,/仅有念头/);
+    assert.equal(relationshipGuidance(db,roleId,directAudience(roleId,windowId,"scene"),"晚安",NOW).length,1);
+    assert.deepEqual(db.pragma("foreign_key_check"),[]);
+  } finally {restored.close();}
+  for (const [table,key,value] of [["projection_dependencies","dependency_revision",999],
+    ["life_project_steps","result_state","produced"],["relationship_episode_versions","current_guidance","无原件的说法"]] as const) {
+    const bad=structuredClone(pkg);
+    bad.tables[table][0]![key]=value;
+    bad.timelineFingerprint=roleTransferTimelineFingerprint(bad);
+    assert.throws(()=>writeRoleTransferPackage(path.join(source.appRoot,"bad-"+table+".json"),roleTransferWithAncestors(bad,[])),/ROLE_TRANSFER_/);
+  }
 });

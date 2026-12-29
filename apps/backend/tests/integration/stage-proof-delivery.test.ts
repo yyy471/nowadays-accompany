@@ -9,7 +9,7 @@ import { createFixtureWithModel, deferred } from "../fixtures/conversation-fixtu
 import { scriptedProof } from "../fixtures/stage-proof.js";
 
 function workflow(t: TestContext, minimum: number, options: {
-  counter?: () => Promise<string>; enabled?: boolean; cap?: number; truncate?: boolean; requiresReceipt?: boolean;
+  counter?: () => Promise<string>; enabled?: boolean; cap?: number; truncate?: boolean; truncateCounter?: boolean; requiresReceipt?: boolean;
 } = {}) {
   const proofs: ModelRequest[] = [], counters: ModelRequest[] = [], performances: ModelRequest[] = [];
   const model: ModelPort = {
@@ -17,6 +17,7 @@ function workflow(t: TestContext, minimum: number, options: {
       let text = "";
       if (req.system.includes("StageCounterCheck")) {
         counters.push(req);
+        if (options.truncateCounter) { yield { type: "completed", stopReason: "length" }; return; }
         text = await (options.counter?.() ?? '{"confirmed":true}');
       } else if (req.system.includes("严格复核器")) {
         proofs.push(req);
@@ -138,21 +139,25 @@ test("提供方报告输出截断时记预算原因，半份证词不能提交�
 });
 
 for (const [mode, code] of [
-  ["reject", "COUNTER_CHECK_REJECTED"], ["failure", "COUNTER_CHECK_FAILED"],
+  ["reject", "COUNTER_CHECK_REJECTED"], ["conflict", "COUNTER_CHECK_REJECTED"], ["failure", "COUNTER_CHECK_FAILED"],
   ["malformed", "COUNTER_CHECK_FAILED"], ["off", null],
 ] as const) {
   test("高门槛批准后独立反证结算 " + mode, async t => {
     const f = workflow(t, 3, { enabled: mode !== "off", counter: async () => {
       if (mode === "failure") throw new Error("SIMULATED_OUTAGE");
+      if (mode === "conflict") return '{"confirmed":true,"unresolvedContradiction":true}';
       return mode === "malformed" ? '{"approved":true}' : '{"confirmed":false}';
     } });
     await f.send(1);
     await f.send(2);
     await f.send(3);
-    assert.equal(f.proofs.length, 3);
-    assert.equal(f.counters.length, code ? 1 : 0);
+    const attempts = mode === "failure" || mode === "malformed" ? 3 : 1;
+    assert.equal(f.proofs.length, 2 + attempts);
+    assert.equal(f.counters.length, code ? attempts : 0);
     assert.equal(f.stage(), code ? "entry" : "next");
     assert.equal(f.details().traces.at(-1).rejectionCode, code);
+    if (mode !== "off") assert.equal(f.details().traces.at(-1).outcome,
+      code === "COUNTER_CHECK_REJECTED" ? "semantic_rejected" : mode === "malformed" ? "repairable_format" : "technical_retryable");
   });
 }
 
@@ -189,4 +194,29 @@ test("阶段提名依赖回执但未举证，按独立复核和宿主判定分�
   await f.reopen();
   assert.equal(f.proofs.length, 1);
   assert.equal(f.stage(), "entry");
+});
+
+test("反证传输中断后重新核验，成功前不推进，重试成功只生效一次", async t => {
+  let attempts = 0;
+  const f = workflow(t, 3, { counter: async () => {
+    assert.equal(f.stage(), "entry");
+    if (++attempts === 1) throw new Error("OFFLINE_TRANSPORT_FAILED");
+    return '{"confirmed":true}';
+  } });
+  for (let n = 1; n <= 3; n++) await f.send(n);
+  assert.equal(f.counters.length, 2);
+  assert.equal(f.stage(), "next");
+  assert.equal(f.details().used, "entry");
+  assert.equal(f.details().traces.filter(trace => trace.finalDecision === "applied").length, 1);
+});
+
+test("反证输出截断保留预算错误，重开不重试初审或反证", async t => {
+  const f = workflow(t,3,{ truncateCounter:true });
+  for (let i=1;i<=3;i++) await f.send(i);
+  assert.equal(f.stage(),"entry");
+  assert.equal(f.details().traces.at(-1).rejectionCode,"EVIDENCE_BUDGET_EXCEEDED");
+  assert.deepEqual(f.details().budget?.ruleIds,["rule-1"]);
+  await f.reopen();
+  assert.equal(f.proofs.length,3);
+  assert.equal(f.counters.length,1);
 });

@@ -141,6 +141,11 @@ export interface RolePresetDraft {
   itemOverrides: RolePresetItemOverride[];
 }
 
+/** 沿用草稿保存时的版本检查。只有原来有文风的角色才会提交 writing: null。 */
+export function restoreRoleVoice({ writing: _writing, ...draft }: RolePresetDraft): RolePresetDraft {
+  return draft;
+}
+
 export function cloneBuiltinGroups(groups: RoleBuiltinGroupsConfig): RoleBuiltinGroupsConfig {
   return {
     time_and_scene: { ...groups.time_and_scene },

@@ -16,6 +16,8 @@ export type WorldbookEntry = {
   id: string;
   title: string;
   keywords: string[];
+  constant?: boolean;
+  activation?: { constant?: boolean };
   content: string;
   enabled: boolean;
   visibility: WorldbookVisibility;
@@ -46,6 +48,10 @@ export type WorldbookIssue = {
   message: string;
 };
 
+export function isConstantEntry(entry: WorldbookEntry) {
+  return entry.constant === true || entry.activation?.constant === true;
+}
+
 /** 校验单条世界书条目字段，供整书保存与编辑弹窗共用。 */
 export function worldbookEntryIssues(bookId: string, entry: WorldbookEntry): WorldbookIssue[] {
   const issues: WorldbookIssue[] = [];
@@ -61,7 +67,7 @@ export function worldbookEntryIssues(bookId: string, entry: WorldbookEntry): Wor
     });
   }
   const keywords = entry.keywords.map(key => key.trim()).filter(Boolean);
-  if (keywords.length === 0) {
+  if (keywords.length === 0 && !isConstantEntry(entry)) {
     issues.push({ bookId, entryId: entry.id, field: 'keywords', message: '请至少填写一个关键词。' });
   } else if (keywords.length > WORLDBOOK_KEYWORDS_MAX) {
     issues.push({

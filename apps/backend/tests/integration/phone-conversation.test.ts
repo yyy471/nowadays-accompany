@@ -9,7 +9,7 @@ import { ModelRequestFailedError, ModelRequestTimeoutError } from "../../src/dom
 import { SceneLedgerStore } from "../../src/storage/conversation/scene-ledger-store.js";
 import { phoneSpeech } from "../../src/domain/phone-speech.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
-import { createFixtureWithModel, deferred, GatedChatModel, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, createDaytimeFixtureWithModel, deferred, GatedChatModel, ScriptedChatModel, withStorage } from "../fixtures/conversation-fixture.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 
 const serialize = (request: ModelRequest) => serializeModelRequest("openai-chat", "https://offline.invalid/v1", request);
@@ -314,7 +314,7 @@ test("短信失败原位补答沿用角色、窗口、原提交和渠道", async
 });
 
 test("主动联系遵循相处状态，旧账本与明确分开走短信，面对面沿用现场", async () => {
-  const fixture = createFixtureWithModel(new ScriptedChatModel([]));
+  const fixture = createDaytimeFixtureWithModel(new ScriptedChatModel([]));
   try {
     const executionId = withStorage(fixture, (storage) => {
       storage.business.submitMessage(fixture.roleId, fixture.windowId, {

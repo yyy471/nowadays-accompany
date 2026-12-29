@@ -354,7 +354,7 @@ test("世界书模块预检以草稿索引处理重名，保留配图和停用�
     path.join(backend, "examples/role-materials/nowadays-files/outfits/everyday/home.webp"), "base64",
   ) };
   const name = "旧城";
-  const entry = { title: "地图", keywords: ["地图"], content: "旧城地图", constant: true, place: { image } };
+  const entry = { title: "地图", keywords: ["(旧城+)+"], content: "旧城地图", use_regex: true, place: { image } };
   fs.writeFileSync(path.join(source, "a.json"), JSON.stringify({ name, entries: [{ ...entry, title: "第一版" }] }));
   fs.writeFileSync(path.join(source, "b.json"), JSON.stringify({ name, entries: [{ ...entry, title: "第二版" }] }));
   const { roleId } = app.services.roles.createRole({ displayName: "甲", definition: { text: "甲的设定" } });
@@ -390,7 +390,7 @@ test("世界书模块预检以草稿索引处理重名，保留配图和停用�
   assert.equal(replaced.draftBookEdits?.[0]?.entries[0]?.title, "第二版");
   assert.equal(replaced.draftBookEdits?.[0]?.entries[0]?.enabled, false);
   assert.deepEqual(replaced.draftBookEdits?.[0]?.entries[0]?.place?.image, image);
-  assert.deepEqual(replaced.draftBookDisabledRules, [{ bookName: name, entryIndex: 0, reasons: ["常驻(constant)"] }]);
+  assert.deepEqual(replaced.draftBookDisabledRules, [{ bookName: name, entryIndex: 0, reasons: ["正则(use_regex)超出安全子集"] }]);
   assert.match(replaced.items[1]?.warnings?.[0] ?? "", /停用「第二版」/);
 
   const renamed = await preview({ ...draftRequest, options: { bookConflicts: { [first]: "rename", [second]: "skip" } } });

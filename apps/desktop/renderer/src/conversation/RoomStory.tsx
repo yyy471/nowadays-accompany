@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { RoomPublicPosition } from './RoomPublicPosition';
 import { api } from '../api';
 import { Button, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
 import { channelOf, replyTarget, roomChannelLabels, roomHistoryLine, roomPersonName } from './room-performance';
@@ -167,6 +168,8 @@ export function RoomStory({ room, path, close, apply }: {
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert">{error}</p>}
       </section>
+      <RoomPublicPosition seats={members} version={room.version} disabled={locked || saving} onSaving={setSaving}
+        save={async body => { apply(await api<Snapshot>(path + '/public-position', { method: 'POST', body })); }}/>
       <section>
         <h3><Icon name="locate" size={17}/>现场</h3>
         <p>{where || '时间和地点还未写明。'}</p>

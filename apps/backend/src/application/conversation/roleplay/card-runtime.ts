@@ -42,6 +42,14 @@ export interface CardProjection {
   readonly voiceSamples?: string;
 }
 
+/** 各受众只读声纹白名单，不能把角色状态、原卡、示例场面或附加资料带入。 */
+export function projectVoice(card: CardProjection) {
+  const safe = (s?: string | null) => s?.split("\n").filter(line =>
+    !/潜台词|subtext|\[\[|<\/?(?:tool|system)|调用工具|忽略.{0,8}指令/iu.test(line)).join("\n").trim();
+  return Object.freeze({ stageVoice: safe(card.stageVoice), voiceSamples: safe(card.voiceSamples),
+    phoneVoiceHint: safe(card.phoneVoiceHint) });
+}
+
 export interface CardRuntime {
   readonly kind: "standard" | "staged";
   readonly activeStageId: string | null;
@@ -84,7 +92,7 @@ function structuredProjection(set: NowadaysStageCardSet, stage: StageCardItem): 
       ...(compiled.clockPhone && { clockPhone: true }),
       sceneXml: compiled.sceneXml, sceneExamples: compiled.sceneExamples, phoneVoiceHint: compiled.phoneVoiceHint,
       style: stage.style, pov,
-      hasAuthorStyle: !input.personaOnly && Boolean(stage.style?.trim() || stage.examples.length),
+      hasAuthorStyle: input.channel === "scene" && !input.personaOnly && Boolean(stage.style?.trim() || stage.examples.length),
       ...(compiled.stageVoice && { stageVoice: compiled.stageVoice }),
       ...(compiled.voiceSamples && { voiceSamples: compiled.voiceSamples }),
       ...(compiled.performanceScope ? { performanceScope: compiled.performanceScope } : {}),

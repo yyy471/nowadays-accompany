@@ -1,3 +1,4 @@
+import { AppError } from "../../domain/errors.js";
 import { isCallTerminal, LiveRejected, type CallRecord, type CallSegment, type LiveControl, type LiveSignal,
   type LiveTransport } from "../../domain/mobile-live.js";
 import { OUTBOUND_CONNECT_TIMEOUT_MS } from "../../model/outbound-network.js";
@@ -45,6 +46,88 @@ export class MobileLiveCall {
     this.transcript = new MobileTranscript(captions, record.memory === "pending");
     this.timer = setInterval(() => this.tick(), 1000);
     this.timer.unref();
+  }
+
+  private sequence = 1;
+  private revision = 1;
+  private output = 0;
+  private speaker = "listening";
+  private gapAt = 0;
+  private interrupted = false;
+  private lastInteraction?: { id: string; output: number };
+  private silence?: NodeJS.Timeout;
+  private readonly listeners = new Set<() => void>();
+  private readonly deltas: { sequence: number; id: string; text: string; speaker: "user" | "role" }[] = [];
+
+  private changed(gap = false) {
+    this.sequence++;
+    if (gap) {
+      this.gapAt = this.sequence;
+      this.deltas.length = 0;
+      this.speaker = "listening";
+      clearTimeout(this.silence);
+    }
+    for (const wake of this.listeners) wake();
+  }
+
+  private speech(event: Extract<LiveSignal,{ type: "transcript" }>) {
+    if (!this.transcript.receive(event) || this.record.status === "closing") return;
+    const speaker = event.speaker === "role" ? "roleSpeaking" : "userSpeaking";
+    if (this.speaker !== speaker && event.speaker === "role") {
+      this.output++;
+      this.interrupted = false;
+    }
+    this.speaker = speaker;
+    if (this.transcript.captions) {
+      const line = this.transcript.recent().at(-1);
+      if (line) this.deltas.push({ ...line, sequence: this.sequence + 1 });
+      if (this.deltas.length > 32) this.gapAt = this.deltas.shift()!.sequence;
+    }
+    clearTimeout(this.silence);
+    this.silence = setTimeout(() => { this.speaker = "listening"; this.changed(); }, 1500).unref();
+    this.changed();
+  }
+
+  async updates(after: number, verify: () => void, signal?: AbortSignal) {
+    if (this.listeners.size >= 2) throw new AppError(429,"MOBILE_TRY_LATER","正在等待语音状态");
+    if (after === this.sequence && !this.terminal && !signal?.aborted) {
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          clearTimeout(timer);
+          this.listeners.delete(wake);
+          signal?.removeEventListener("abort", wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, 3000).unref();
+        this.listeners.add(wake);
+        signal?.addEventListener("abort", wake, { once: true });
+      });
+    }
+    signal?.throwIfAborted();
+    verify();
+    if (!this.deps.authorized()) throw new AppError(403,"MOBILE_ACCESS_DENIED","本次通话权限已失效");
+    const gap = after < this.gapAt || after > this.sequence;
+    return { callId: this.record.callId, eventSequence: this.sequence, callRevision: this.revision,
+      speakerState: this.speaker, outputGeneration: this.output, status: this.record.status,
+      captionDeltas: this.terminal || !this.transcript.captions ? [] : gap ? this.transcript.recent() :
+        this.deltas.filter(d => d.sequence > after),
+      interruptionState: this.interrupted ? "localSuppressionOnly" : "none", mediaState: this.media, gap };
+  }
+
+  interrupt(id: string, generation: number) {
+    const replay = this.lastInteraction?.id === id && this.lastInteraction.output === generation;
+    if (this.terminal || this.record.status !== "connected" || !this.deps.authorized() ||
+        generation !== this.output || !generation || (!replay && (this.speaker !== "roleSpeaking" ||
+          this.interrupted || this.lastInteraction?.id === id))) {
+      throw new AppError(409,"MOBILE_CALL_OUTPUT_CHANGED","当前发声已结束或变化");
+    }
+    if (!replay) {
+      this.lastInteraction = { id, output: generation };
+      this.interrupted = true;
+      this.changed();
+    }
+    return { callId: this.record.callId, interactionId: id, outputGeneration: generation,
+      interruptionState: "localSuppressionOnly", upstreamCancelled: false };
   }
 
   extra() {
@@ -100,6 +183,8 @@ export class MobileLiveCall {
   }
 
   private persist() {
+    this.revision++;
+    this.changed(this.record.status === "closing");
     try { this.deps.save(this.record); }
     catch {
       if (this.record.status !== "closing") this.end("MOBILE_CALL_UNAVAILABLE");
@@ -133,6 +218,7 @@ export class MobileLiveCall {
 
   private lost() {
     this.attempt++;
+    this.changed(true);
     this.transcript.invalidate();
     const previous = this.control;
     this.control = undefined;
@@ -156,8 +242,8 @@ export class MobileLiveCall {
         if (!Number.isSafeInteger(event.seconds) || event.seconds! < this.record.usageSeconds) this.unknown();
         else this.finish("ended", event.seconds!);
         break;
-      case "transcript": this.transcript.receive(event); break;
-      case "incomplete": this.transcript.invalidate(); break;
+      case "transcript": this.speech(event); break;
+      case "incomplete": this.changed(true); this.transcript.invalidate(); break;
       case "disconnected": this.lost(); break;
       case "error": this.transcript.invalidate(); this.end("MOBILE_CALL_INTERRUPTED"); break;
       case "started": break;
@@ -167,7 +253,7 @@ export class MobileLiveCall {
   heartbeat(media: MediaState) {
     if (this.terminal || this.record.status === "closing") return;
     this.lastSeen = this.deps.now();
-    this.media = media;
+    if (this.media !== media) { this.media = media; this.changed(); }
     this.update();
   }
 
@@ -243,6 +329,8 @@ export class MobileLiveCall {
     this.terminal = true;
     clearInterval(this.timer);
     this.record.status = status;
+    this.revision++;
+    this.changed(true);
     this.record.finishedAt = this.deps.now();
     this.record.usageSeconds = seconds;
     this.record.usageFinal = status !== "unconfirmed";

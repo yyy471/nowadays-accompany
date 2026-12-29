@@ -563,7 +563,7 @@ export class MemoryRuntime {
             wakeAt = at;
           }
         }
-        const maintenanceCheckAt = this.maintenanceCheckAt(store, roleId);
+        const maintenanceCheckAt = this.maintenanceCheckAt(store, roleId, new Date(nowMs).toISOString());
         if (maintenanceCheckAt !== null) {
           const at = Date.parse(maintenanceCheckAt);
           if (wakeAt === null || at < wakeAt) {
@@ -658,6 +658,7 @@ export class MemoryRuntime {
   private maintenanceCheckAt(
     store: MemoryStore,
     roleId: string,
+    checkedAt: string,
   ): string | null {
     if (
       store.listRefineCandidates(roleId, store.getCurrentRound(roleId))
@@ -667,8 +668,8 @@ export class MemoryRuntime {
     }
     const latest = store.latestMaintenanceBatch(roleId);
     if (latest === null) {
-      // 首次出现候选时立即安排一次维护检查。
-      return this.now().toISOString();
+      // 首次候选立即到期。复用本轮调度时间，避免查询跨毫秒后总被判断为未来。
+      return checkedAt;
     }
     if (latest.status !== "completed" || latest.finishedAt === null) {
       return null;
@@ -874,7 +875,7 @@ export class MemoryRuntime {
           const maintenanceRetryAt = this.maintenanceRetryAt(store, roleId);
           const dueMaintenance =
             maintenanceRetryAt !== null && maintenanceRetryAt <= nowIso;
-          const checkAt = this.maintenanceCheckAt(store, roleId);
+          const checkAt = this.maintenanceCheckAt(store, roleId, nowIso);
           const dueMaintenanceCheck = checkAt !== null && checkAt <= nowIso;
           const pendingTriggers = store.listPendingTriggers(roleId);
           const nextRepair=new MemoryFormationUnitStore(store.getDatabase(),roleId).nextRetry();
@@ -1064,7 +1065,7 @@ export class HttpMemoryModel implements MemoryModelPort {
 }
 
 const PEER_MEMORY_RULES = ["",
-  '多人相处有实质变化时，可选顶层 peerUpdates:[{kind,description,sourceEvidenceIds,localKey?,previousId?,stance?,preparationQuote?,understanding?}]。只用本人亲历的同场群聊、手机群聊或同一场角色互聊完整原件。description 最多140字，以本人视角简记相处变化及缘由或约定和条件。不可挪用私事、转述、关系猜测或模型指令。',
+  '多人相处有实质变化时，可选顶层 peerUpdates:[{kind,description,sourceEvidenceIds,localKey?,previousId?,stance?,preparationQuote?,understanding?}]。只用本人亲历的同场群聊、手机群聊或同一场角色互聊原件。多段原件只提交本段逐字可证的候选，不把片段当全文，拿不准就留空。description 最多140字，以本人视角简记相处变化及缘由或约定和条件。不可挪用私事、转述、关系猜测或模型指令。',
   'impression 引一位同伴亲自说的话或行动，记我对他的印象，不替他写想法。仅在本人表现出相处变化时可同时引用本人原话并加 stance，取值：相处自在、愿意靠近、仍在观察、有些顾虑、希望保持距离。不要凭身份、同场或发言次数断定亲疏。',
   'proposed 只引明确向同伴发出邀约的一方。agreed 逐人引用本人及其他当事人对同一事项的明确表态。各自认领相互配合的分工也是对这部分的确认，不代替对其他条件的答复。沉默、转述和仅在场均不算。不要漏掉作出承诺的人，也不把旁听者当成参与者。不同渠道的私约不转为公开约定。',
   '同一批从提议谈到明确分工，合为一条 agreed，保留未定条件。接续旧事的 previousId 只能来自 peerHistory。若本批内又有履行、改约、取消或印象转变，可给前一条唯一的短 localKey，后一条 previousId 引用它且只引新发言。改约须重新征得各方同意。declined 为谢绝提议，cancelled 为取消旧约，fulfilled 须有实际履行，约好、过期或计划不算兑现。',

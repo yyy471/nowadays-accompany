@@ -1,3 +1,4 @@
+import { rerankMemories } from "./memory-salience-reranker.js";
 import { submitRethink } from "./memory-rethink.js";
 import type { MemoryRethinkResult } from "../../domain/memory-rethink.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
@@ -566,8 +567,12 @@ export class MemoryQueryService {
           }];
         })
         .sort(compareHybridItems);
-      const visible = new ExperienceResolver(db, roleId, context.audience).select(
-        ranked, request.limit ?? 20, context.mode === "manual", limitCompoundHits(terms));
+      const limit=request.limit ?? 20;
+      const reorder=context.mode==="auto" && !request.dateFrom && !request.dateTo && !!request.query?.trim() &&
+         !/查找|查一下|搜索|检索|原话|原文|哪天|几号|什么时候/u.test(request.query);
+      const legal = new ExperienceResolver(db, roleId, context.audience).select(
+        ranked, reorder ? limit*3 : limit, context.mode === "manual", limitCompoundHits(terms));
+      const visible=reorder ? rerankMemories(db,roleId,legal,request.query!,limit) : legal;
       const items = searchResults(store, roleId, visible, tokens, context, this.timeZone, true);
       const retrievalId = randomUUID();
       signal?.throwIfAborted();
@@ -1224,8 +1229,12 @@ export class MemoryQueryService {
       });
     }
     items.sort(compareSearchItems);
-    const visible = new ExperienceResolver(db, roleId, context.audience).select(
-      items, request.limit ?? 20, mode === "manual", limitCompoundHits(terms));
+    const limit=request.limit ?? 20;
+    const reorder=context.mode==="auto" && !request.dateFrom && !request.dateTo && !!request.query?.trim() &&
+       !/查找|查一下|搜索|检索|原话|原文|哪天|几号|什么时候/u.test(request.query);
+    const legal = new ExperienceResolver(db, roleId, context.audience).select(
+      items, reorder ? limit*3 : limit, context.mode === "manual", limitCompoundHits(terms));
+    const visible=reorder ? rerankMemories(db,roleId,legal,request.query!,limit) : legal;
     return searchResults(store, roleId, visible, tokens, context, this.timeZone);
   }
 

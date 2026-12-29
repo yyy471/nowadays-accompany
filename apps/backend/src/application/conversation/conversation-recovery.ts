@@ -1,3 +1,4 @@
+import { ReflectionOpportunityStore } from "../../storage/conversation/reflection-opportunity-store.js";
 import { logReflectionFailure } from "./autonomy-reflection.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
@@ -297,6 +298,7 @@ export class ConversationRecovery {
     }
     try {
       autonomyStore.reconcileTerminalActivities(now);
+      new ReflectionOpportunityStore(storage.business.db, roleId, this.ctx.timeZone).reconcile(now);
     } catch {
       // 活动收尾失败保留原记录，下次启动重试。
     }

@@ -21,7 +21,7 @@ export interface ExperienceReference {
 
 /** 这些投影只能引用 L0，不能相互引用来增加独立来源数。 */
 export type ExperienceDerivation = "fact" | "event" | "daily_summary" | "diary" | "reflection" | "stage" | "thread" | "preference"
-  | "concern_signal" | "schedule" | "share_candidate" | "formation_unit";
+  | "concern_signal" | "schedule" | "share_candidate" | "formation_unit" | "project_step" | "relationship_episode" | "preference_version" | "thread_observation";
 export const PLAYER_ID = "player";
 
 /** 只使用原件记录的渠道，群消息不作同场见闻。 */

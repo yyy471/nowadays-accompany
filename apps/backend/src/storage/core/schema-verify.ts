@@ -31,6 +31,9 @@ export interface RequiredIndex {
 }
 
 export interface RequiredColumns {
+  /** 新增表共用新建与升级 DDL，逐字面量核对约束，避免同名残表绕过 IF NOT EXISTS。 */
+  strictDefinition?: boolean;
+  addedColumns?: Readonly<Record<string, string>>;
   primaryKey?: readonly string[];
   table: string;
   columns: readonly string[];
@@ -95,7 +98,7 @@ export function openVersionedDatabase(
       assertTables(db, requiredTables);
       options.ensureCompatibility?.(db);
       // 缺列时相关索引也无法存在，先报告需要修复的表结构。
-      assertColumns(db, requiredColumns);
+      assertColumns(db, requiredColumns, schemaSql);
       assertIndexes(db, requiredIndexes);
       if (requiredTriggers.length) {
         const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='trigger'").pluck().all());
@@ -269,19 +272,61 @@ export function assertFtsIndex(db: Database.Database): void {
   }
 }
 
+// 从仓库内冻结的建表语句取得 SQLite 自身解析的列、默认值、主键与外键，按 DDL 缓存。
+const tableShapes = new Map<string, string>();
+function tableShape(db: Database.Database, table: string) {
+  return JSON.stringify([db.pragma(`table_info("${table}")`), db.pragma(`foreign_key_list("${table}")`)]);
+}
+function requiredShape(table: string, ddl: string) {
+  const saved = tableShapes.get(ddl);
+  if (saved) return saved;
+  const reference = new Database(":memory:");
+  try {
+    reference.exec(ddl);
+    const shape = tableShape(reference, table);
+    tableShapes.set(ddl, shape);
+    return shape;
+  } finally { reference.close(); }
+}
+
 function assertColumns(
   db: Database.Database,
   requiredColumns: readonly RequiredColumns[],
+  schemaSql: string,
 ): void {
   for (const spec of requiredColumns) {
     const rows = db.pragma(`table_info("${spec.table}")`) as Array<{
       name: string;
+      notnull: number;
+      dflt_value: string | null;
       pk: number;
     }>;
     const existing = new Set(rows.map((row) => row.name));
     for (const column of spec.columns) {
       if (!existing.has(column)) {
         throw new Error(`SCHEMA_COLUMN_MISSING:${spec.table}.${column}`);
+      }
+    }
+    if (spec.strictDefinition || spec.addedColumns) {
+      const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
+        .pluck().get(spec.table) as string;
+      if (spec.strictDefinition) {
+        const start = "CREATE TABLE IF NOT EXISTS " + spec.table + " (";
+        const offset = schemaSql.indexOf(start);
+        const expected = schemaSql.slice(offset, schemaSql.indexOf(";", offset)).replace("IF NOT EXISTS ", "");
+        if (offset < 0 || normalizeSql(sql, true) !== normalizeSql(expected, true) ||
+            tableShape(db, spec.table) !== requiredShape(spec.table, expected))
+          throw new Error("SCHEMA_TABLE_DEFINITION_INVALID:" + spec.table);
+      }
+      // V81/V82 的 ADD COLUMN 声明可能出现在不同位置。只核对此次新增的列。
+      const actual = normalizeSql(sql.replace(/"([a-z_]+)"/gu, "$1"), true);
+      for (const [column, definition] of Object.entries(spec.addedColumns ?? {})) {
+        const clause = normalizeSql("," + column + " " + definition, true);
+        const info = rows.find(row => row.name === column);
+        const defaultValue = /\bDEFAULT\s+('[^']*'|\S+)/iu.exec(definition)?.[1] ?? null;
+        if (!info || info.notnull !== Number(/\bNOT NULL\b/iu.test(definition)) || info.dflt_value !== defaultValue ||
+            !actual.includes(clause + ",") && !actual.endsWith(clause + ")"))
+          throw new Error("SCHEMA_COLUMN_DEFINITION_INVALID:" + spec.table + "." + column);
       }
     }
     if (spec.primaryKey) {
@@ -296,7 +341,7 @@ function extractWhereClause(sql: string): string | null {
   return match?.[1] ?? null;
 }
 
-function normalizeSql(sql: string): string {
+function normalizeSql(sql: string, keepParens = false): string {
   let normalized = "";
   let index = 0;
   while (index < sql.length) {
@@ -320,7 +365,7 @@ function normalizeSql(sql: string): string {
       }
       continue;
     }
-    if (char === ";" || /\s/.test(char) || char === "(" || char === ")") {
+    if (char === ";" || /\s/.test(char) || !keepParens && (char === "(" || char === ")")) {
       index += 1;
       continue;
     }

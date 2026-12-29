@@ -5,7 +5,7 @@ import { writingGuide } from "../../../domain/writing-style.js";
 import { matchWorldbooks, type WorldbookRuntimeSnapshot } from "../../../domain/worldbook.js";
 import { RoleDialoguePresetStore } from "../../../storage/role/role-dialogue-preset-store.js";
 import { readWorldbookRuntime } from "../../../storage/role/worldbook-store.js";
-import type { CardProjection } from "./card-runtime.js";
+import { projectVoice, type CardProjection } from "./card-runtime.js";
 import { groupVoiceSamples } from "./context/group-voice.js";
 
 type Channel = "direct" | "live" | "room";
@@ -31,9 +31,10 @@ export function readonlyCognition(db: Database.Database, roleId: string, builtin
     preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getVersionConfig(null))) {
   const room = channel === "room";
   const projection = isAdminSeat(builtinKey) ? undefined : card;
-  const identity = projection ? spoken([projection.coreText, projection.clockCore, projection.phoneVoiceHint,
-    projection.stageVoice].filter(Boolean).join("\n"), room) : "";
-  const samples = projection && (room ? groupVoiceSamples({ projection }) : projection.voiceSamples);
+  const voice = projection && projectVoice(projection);
+  const identity = projection ? spoken([projection.coreText, projection.clockCore, voice?.phoneVoiceHint,
+    voice?.stageVoice].filter(Boolean).join("\n"), room) : "";
+  const samples = projection && (room ? groupVoiceSamples({ projection }) : voice?.voiceSamples);
   const guide = writingGuide(preset.writing, "short", focus,
     { includeSceneExample: false, includeSceneHint: false, includeTechniqueSample: false });
   const style = spoken([...filterPresetItemsByChannel([...preset.promptItems, ...preset.recencyItems], "phone")

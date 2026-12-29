@@ -10,7 +10,7 @@ import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig } from "../../src/bootstrap/config.js";
 import { localDecision, rankSpeakers } from "../../src/domain/room-speaker.js";
 import { playerAddress, playerLineForActor } from "../../src/application/conversation/room-address.js";
-import { enrichRoomActor, type RoomActorInput } from "../../src/application/conversation/room-actor.js";
+import { enrichRoomActor, warmRoomSummary, type RoomActorInput } from "../../src/application/conversation/room-actor.js";
 import type { RoomTurn } from "../../src/domain/room-turn.js";
 import { replaceWorldbooks } from "../../src/storage/role/worldbook-store.js";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -488,9 +488,9 @@ test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核�
         entry(17, "user", "我递给山岚第二封信封。"),
       ],
     };
-    const review = (answer: typeof respond, summary = async () => "") => {
+    const review = (answer: typeof respond) => {
       respond = answer;
-      return enrichRoomActor(input, f.app.roleAccess, summary, f.app.conversation.stageVerifier);
+      return enrichRoomActor(input, f.app.roleAccess, f.app.conversation.stageVerifier);
     };
     const check = (...sequences: number[]) => review(raw => scriptedProof(raw, sequences));
     input.seat.stageLocked = true;
@@ -566,11 +566,14 @@ test("群聊阶段只认亲历和当事人，能跨棒累计，锁定或复核�
     assert.equal(input.seat.enteredAfter, 19);
     input.history = Array.from({ length: 80 }, (_, i) => entry(i + 18, "user", "车还没来。"));
     input.turn.seq = 98;
-    await review(respond, async () => { throw new Error("TEST_SUMMARY_FAILURE"); });
+    await review(respond);
+    assert.equal(input.seat.summarizedThrough, undefined, "前台不推进预热游标");
+    const batch = input.history.slice(0,60);
+    await assert.rejects(warmRoomSummary("山岚","",batch,async () => { throw new Error("TEST_SUMMARY_FAILURE"); }));
     assert.equal(input.seat.summarizedThrough, undefined);
-    await review(respond, async () => "在车站等车。");
-    assert.equal(input.seat.summarizedThrough, 77);
-    assert.equal(input.seat.summary, "在车站等车。");
+    const summary = await warmRoomSummary("山岚","",batch,async () => "在车站等车。");
+    assert.equal(batch[summary!.count-1]!.seq, 77);
+    assert.equal(summary?.text, "在车站等车。");
   } finally { await f.close(); }
 });
 

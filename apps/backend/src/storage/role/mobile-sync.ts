@@ -1,3 +1,6 @@
+import { stripPhoneControls } from "../../domain/phone-speech.js";
+import { activeImageTopics } from "./mobile-images.js";
+import { segmented } from "../../domain/mobile-segments.js";
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
@@ -12,6 +15,7 @@ const upsert = `INSERT INTO mobile_read_marks(message_id,revision) VALUES (?,?)
 
 export interface VisibleIndex {
   entries: MobileMessage[];
+  pending?: Map<string,boolean>;
   unread: number;
   cursor: string;
 }
@@ -38,6 +42,7 @@ export function messageCursor(chatId: string, rows: readonly MobileMessage[], co
     const m = rows[i]!;
     hash.update(JSON.stringify([m.messageId, m.revision, m.senderName, m.replyTo]));
     if (m.invite) hash.update(m.invite);
+    if (m.topicSelected) hash.update("imageTopic");
   }
   return "v1_" + count + "_" + hash.digest("base64url");
 }
@@ -53,6 +58,10 @@ export function visibleIndex(db: Database.Database, binding: MobileBinding, gran
     chatId: grant.chatId, protocolVersion: 1 };
   const sources = directSources(db, grant);
   const entries = mobileMessages(binding, request, sources);
+  if (grant.canImage) {
+    const topics = new Map(activeImageTopics(db, grant.chatId).map(t => [t.id,t.revision]));
+    for (const row of entries) if (row.sender === "user" && topics.get(row.messageId) === row.revision) row.topicSelected = true;
+  }
   // 只标注已通过手机可见性检查的正式分享。任务关闭不改动原文修订，交互状态另计入游标。
   const shares = new Set(sources.filter(s => s.origin?.kind === "proactive").map(s => s.messageId));
   if (shares.size) {
@@ -68,8 +77,12 @@ export function visibleIndex(db: Database.Database, binding: MobileBinding, gran
     JOIN messages m USING(message_id) WHERE m.window_id=?`).all(grant.windowId)
     .map(row => { const item = row as { id: string; revision: number }; return [item.id, item.revision] as const; }));
   let unread = 0;
-  for (const row of entries) if (row.sender === "role" && read.get(row.messageId) !== row.revision) unread++;
-  const snapshot = { entries, unread, cursor: messageCursor(grant.chatId, entries) };
+  const pending = new Map<string,boolean>();
+  for (const row of entries) if (row.sender === "role" && read.get(row.messageId) !== row.revision) {
+    unread++;
+    pending.set(row.messageId, false);
+  }
+  const snapshot = { entries, pending, unread, cursor: messageCursor(grant.chatId, entries) };
   if (!db.inTransaction) cache.set(db, { key, snapshot });
   return snapshot;
 }
@@ -84,7 +97,7 @@ export function hydrate(db: Database.Database, entries: MobileMessage[], preview
     const text = content.get(entry.messageId);
     if (entry.image && !text?.trim()) return { ...entry, text: "[图片]" };
     if (!text?.trim()) throw changed();
-    return { ...entry, text };
+    return { ...entry, text: entry.sender === "role" ? stripPhoneControls(text).trim() || "[消息不可用]" : text };
   });
 }
 
@@ -110,7 +123,7 @@ export function messagePage({ entries, unread, cursor }: VisibleIndex, binding: 
     start = count;
     mode = "append";
   }
-  let messages = load(entries.slice(start, end));
+  let messages = load(entries.slice(start, end)).map(segmented);
   // 防止巨大的历史正文撑爆手机解码限额。若增量放不下，以最新完整页替换。
   let bytes = 0;
   for (let i = messages.length - 1; i >= 0; i--) {

@@ -1,3 +1,4 @@
+import { atOrBeforeStory } from "../../domain/experience-clock.js";
 import { createHash } from "node:crypto";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
@@ -55,6 +56,7 @@ export class ExperienceResolver {
   private permits(ref: ExperienceReference): boolean {
     if (this.db.prepare("SELECT 1 FROM autonomy_evidence_policy WHERE role_id=? AND evidence_id=? AND disposition='excluded'")
       .get(this.roleId,ref.evidenceId)) return false;
+    if (!atOrBeforeStory(ref.storyTime,this.audience?.storyTime)) return false;
     const rights = experiencePermission(ref, this.audience ?? {
       actorId: this.roleId, scope: ref.scope, presentIds: [], recipientIds: [],
     });

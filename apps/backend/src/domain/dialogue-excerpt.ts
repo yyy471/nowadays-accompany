@@ -25,7 +25,8 @@ const quoteEnd: Record<string, string> = { "“": "”", "「": "」", "『": "�
 const gap = "［中段省略］";
 
 /** 展示按码点计，回查区间使用 UTF-16。只在成对引号之外选取完整分句，遇到歧义宁可回查。 */
-export function selectDialogueSpans(text: string, limit = 65) {
+export const emotionalCause = /因为|所以|缘故|害怕|担心|在意|犹豫|纠结|争执|生气|误会|冲突|失望|道歉|对不起|抱歉|补偿|弥补|原谅|接受|和好|释怀|仍然|改口|撤回|拒绝|不答应/u;
+export function selectDialogueSpans(text: string, limit = 65, policy: "dialogue" | "compaction" = "dialogue") {
   const unknown = () => ({ spans: [] as DialogueSpan[], display: "原文未展开，结论待核对", truncated: true, stancePreserved: false });
   const size = (value: string) => Array.from(value).length;
   if (size(text) <= limit) return { spans: [{ start: 0, end: text.length }], display: text, truncated: false, stancePreserved: true };
@@ -91,8 +92,23 @@ export function selectDialogueSpans(text: string, limit = 65) {
     }
     if (pivot < last && !/[。！？!?\n]$/u.test(fragment(clauses[pivot]!)) && !add(pivot + 1)) return unknown();
   }
+  if (policy === "compaction") {
+    // 优先取可核对的金额与成对的起因、转折或修复。联动分句放不下就不把结论单独摘出。
+    for (let i = last; i >= 0; i--) {
+      const part = fragment(clauses[i]!);
+      if (stance.test(part) || /金额|转账|付款|退款|[0-9]+\s*(?:万|千|元|块)/u.test(part)) add(i);
+    }
+    for (let i = last; i >= 0; i--) {
+      const part = fragment(clauses[i]!);
+      if (!emotionalCause.test(part)) continue;
+      const pair = /因为|担心|犹豫|冲突|对不起|道歉|补偿/u.test(part) ? i + 1 : i - 1;
+      const first = chosen.has(i);
+      if (!add(i)) continue;
+      if (pair >= 0 && pair <= last && !add(pair) && !first) chosen.delete(i);
+    }
+  }
   // 终句与关键立场都完整时，才允许补充前提。过长、无分界的高风险原件只给定位。
-  if (!add(last)) return unknown();
+  if (!add(last) && (policy !== "compaction" || !chosen.size)) return unknown();
   let tail = 0;
   for (let i = last; i >= 0; i--) {
     const length = size(fragment(clauses[i]!));

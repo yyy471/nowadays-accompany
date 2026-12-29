@@ -38,12 +38,12 @@ function activePlan(plan: PeerRecord) {
 
 /** 本人的已确认分工。普通约见、过期版本、剧情时钟下的活动不生成现实时间的联系机会。 */
 export function ownPlans(memory: PeerMemoryStore, owner: string, peers: string[]) {
-  return memory.records(peers,24,"agreed").filter(r => activePlan(r) && r.preparationQuote &&
-    r.sources.some(s => s.actorId === owner && s.text.includes(r.preparationQuote!)));
+  return memory.recordsForAudience(peers,r => !!activePlan(r) && !!r.preparationQuote &&
+    r.sources.some(s => s.actorId === owner && s.text.includes(r.preparationQuote!)),2,"agreed");
 }
 
 export function matchingPlan(other: PeerMemoryStore, owner: string, plan: PeerRecord, mine: PeerMemoryStore) {
-  return other.records([owner],24,"agreed").find(record => activePlan(record) && sameAgreement(plan,mine,record,other));
+  return other.recordsForAudience([owner],record => !!activePlan(record) && sameAgreement(plan,mine,record,other),1,"agreed")[0];
 }
 
 export function planContext(db: Database.Database, owner: string, peerId: string, now: string, plan: PeerRecord) {

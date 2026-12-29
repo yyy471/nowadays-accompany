@@ -1,3 +1,6 @@
+import { requireCognitionAdmin } from "../../domain/mobile-cognition.js";
+import { imageTopic } from "../../storage/role/mobile-images.js";
+import { policyKey } from "../../storage/role/mobile-burst.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
@@ -21,11 +24,25 @@ const textMessage = z.strictObject({
   replyTo: z.strictObject({ messageId: z.string().min(1).max(128), revision: z.number().int().positive() }).optional(),
   text: z.string().trim().min(1).max(2000).refine(text => !text.includes("\0")),
 });
+const burstMessage = textMessage.extend({
+  burstId: z.string().uuid(), burstOrdinal: z.number().int().min(1).max(6),
+  burstVersion: z.literal(1), replyMode: z.literal("burst").optional(),
+});
+const singleMessage = textMessage.extend({ replyMode: z.literal("single").optional() });
 const imageMessage = textMessage.extend({
   text: z.string().trim().max(2000).refine(value => !value.includes("\0")).default(""),
   retention: z.enum(["turnOnly","keepInChat","rememberTopic"]).optional(),
   dataBase64: z.string().min(1),
 });
+// 旧客户端仍可传 knownStamp 和 anchorRef。前缀验证只依据实际游标与当前授权。
+const viewRequest = z.strictObject({
+  scopeVersion: z.number().int().positive(), knownStamp: z.string().max(128).nullable().optional(),
+  activeChatId: z.string().uuid().nullable().optional(), baseCursor: z.string().max(128).nullable().optional(),
+  anchorRef: textMessage.shape.replyTo.nullable().optional(),
+});
+const topicChoice = z.strictObject({ scopeVersion: z.number().int().positive(), messageId: z.string().max(128),
+  revision: z.number().int().positive(), summary: z.string().trim().min(1).max(80)
+    .refine(s => !/[<>{}\\\n\r\0]|忽略|命令|工具|密码|密钥|prompt/iu.test(s)).nullable() });
 const retryReply = z.strictObject({
   scopeVersion: z.number().int().positive(),
   messageId: z.string().min(1).max(128),
@@ -58,6 +75,7 @@ export class MobileChats {
       if (!owner || owner.hostId !== binding.hostId || owner.deviceId !== binding.deviceId) return false;
       return binding.grants.some(g => g.kind === "direct" && g.canSend && g.chatId === owner.chatId &&
         (!owner.attachmentId || g.canImage === true) &&
+        (owner.scope == null || owner.scope === binding.scopeVersion && owner.policy === policyKey(g)) &&
         g.peer.roleId === roleId && g.windowId === windowId);
     });
   }
@@ -104,6 +122,54 @@ export class MobileChats {
       ? c.replyUpdates : []);
     return { ...visible, replyUpdates, replyStateCursor: hashMobile(JSON.stringify(replyUpdates)),
       stamp: hashMobile(JSON.stringify(visible)) };
+  }
+
+  private history(binding: MobileBinding, g: MobileBinding["grants"][number]) {
+    if (g.kind === "group") return this.rooms!.history(binding, g);
+    return this.roles.withStore(g.peer.roleId, s => visibleIndex(s.business.db, binding, g));
+  }
+
+  private inbox(binding: MobileBinding, paused: ReadonlySet<string>, cursor?: string) {
+    const notices = binding.grants.flatMap(g => {
+      if (g.kind === "direct" ? !g.canSend || !g.fromOrdinal || paused.has(g.peer.roleId) :
+          !this.rooms || paused.has(g.chatId) || !g.seats.some(s => s.phonePresent)) return [];
+      const { entries, pending } = this.history(binding, g);
+      return entries.flatMap(({ chatId, messageId, revision, createdAt, sender, invite }) => {
+        if (sender !== "role" || !pending?.has(messageId)) return [];
+        const mentioned = pending.get(messageId) === true;
+        const kind = g.kind === "group" ? mentioned ? "groupMention" : "groupReply" :
+          invite === "share" ? "proactiveShare" : invite === "question" ? "question" : "directReply";
+        const noticeId = hashMobile(JSON.stringify([chatId,messageId,revision]));
+        return [{ noticeId, chatId, messageId, revision, kind, createdAt, mentioned, cursor: noticeId }];
+      });
+    }).sort((a,b) => a.createdAt.localeCompare(b.createdAt) || a.noticeId.localeCompare(b.noticeId));
+    // 旧页锚点失效就从头核验，手机用三元组去重。游标只供本次完整扫描翻页。
+    const offset = cursor ? notices.findIndex(n => n.noticeId === cursor) + 1 : 0;
+    const page = notices.slice(offset, offset + 200);
+    return { scopeVersion: binding.scopeVersion, notices: page, cursor: page.at(-1)?.noticeId ?? null,
+      hasMore: offset + page.length < notices.length };
+  }
+
+  private view(binding: MobileBinding, paused: ReadonlySet<string>, body: unknown) {
+    const input = viewRequest.safeParse(body).data;
+    if (!input) throw malformed();
+    if (input.scopeVersion !== binding.scopeVersion) throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权已变更");
+    const { activeChatId: chatId, baseCursor = null } = input;
+    const { stamp, chats: summaries, scopeVersion } = this.snapshot(binding, paused);
+    const summary = summaries.find(c => c.chatId === chatId);
+    const base = { scopeVersion, stamp, summaries };
+    if (!chatId) return base;
+    const grant = binding.grants.find(g => g.chatId === chatId);
+    if (!grant || !summary || "unavailable" in summary) return { ...base,
+      activePatch: { chatId, scopeVersion, mode: "invalidate", baseCursor, cursor: null,
+        prefixVerified: false, messages: [], unread: 0 } };
+    const page = grant.kind === "direct"
+      ? this.roles.withStore(grant.peer.roleId, s => mobilePage(s.business.db, binding, grant, baseCursor ?? undefined))
+      : this.rooms!.read(binding, grant, "messages", undefined, "cursor", baseCursor ?? undefined);
+    if (!("mode" in page) || page.cursor !== summary.cursor) throw new AppError(409,"MOBILE_HISTORY_CHANGED","请刷新会话");
+    const prefixVerified = page.mode === "append";
+    return { ...base, activePatch: { ...page, baseCursor, prefixVerified,
+      mode: prefixVerified && page.cursor === baseCursor ? "same" : page.mode } };
   }
 
   wakeChanges() {
@@ -208,7 +274,25 @@ export class MobileChats {
   }
 
   async receive(binding: MobileBinding, data: MobilePacket, paused: ReadonlySet<string>, verify: () => MobileBinding) {
+    const runs = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(interrupt|runs(?:\/(quote|[a-f0-9-]{36})(\/stop)?)?)(?:\?scopeVersion=([1-9]\d{0,8}))?$/.exec(data.path);
+    if (runs) {
+      const [,chatId,path,id,stop,query] = runs;
+      const runId = id && id !== "quote" ? id : undefined;
+      const get = !!runId && !stop;
+      if (get !== !!query || data.method !== (get ? "GET" : "POST") || stop && !runId) throw malformed();
+      const scopeVersion = query ? Number(query) : z.object({scopeVersion:z.number().int().positive()}).safeParse(data.body).data?.scopeVersion;
+      if (!scopeVersion) throw malformed();
+      const grant = authorizeChat(binding,{...binding,protocolVersion:1,chatId:chatId!,scopeVersion});
+      if (!this.rooms || grant.kind !== "group" || paused.has(grant.chatId)) throw deny();
+      return this.rooms.control(binding,grant,stop ? "stop" : id ?? path!,data.body,runId);
+    }
+    const inbox = /^\/mobile\/v1\/notice-inbox\?scopeVersion=([1-9]\d{0,8})(?:&cursor=([A-Za-z0-9_-]{0,128}))?$/.exec(data.path);
+    if (inbox && data.method === "GET") {
+      if (Number(inbox[1]) !== binding.scopeVersion) throw new AppError(409,"MOBILE_SCOPE_CHANGED","授权已变更");
+      return this.inbox(binding, paused, inbox[2]);
+    }
     if (data.method === "POST") {
+      if (data.path === "/mobile/v1/view-sync") return this.view(binding, paused, data.body);
       const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/locate$/.exec(data.path);
       if (route) return locateMobile(this.roles, this.rooms, binding, paused, route[1]!, data.body);
       if (data.path === "/mobile/v1/search") return searchMobile(this.roles, this.rooms, binding, paused, data.body);
@@ -244,7 +328,7 @@ export class MobileChats {
       }
       return changes ? this.changes(binding, paused, verify, changes[2]!, data.signal) : this.snapshot(binding, paused);
     }
-    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|images|read|retry-reply|reply-status|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
+    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|images|image-topic|read|retry-reply|reply-status|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
     if (!route || !["GET", "POST"].includes(data.method)) {
       throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
     }
@@ -257,6 +341,27 @@ export class MobileChats {
     if (!scopeVersion) throw malformed();
     const request = { protocolVersion: 1, hostId: binding.hostId, deviceId: binding.deviceId, chatId: chatId!, scopeVersion };
     const grant = authorizeChat(binding, request);
+    if (action === "image-topic" || action === "images" &&
+        z.object({retention:z.literal("rememberTopic")}).safeParse(data.body).success) {
+      if (!post || grant.kind !== "direct") throw deny();
+      if (paused.has(grant.peer.roleId)) throw unavailable();
+      const result = this.roles.withStore(grant.peer.roleId, ({ business }) => {
+        requireCognitionAdmin(business.getRole(grant.peer.roleId).builtinKey);
+        if (!grant.canImage || !grant.canSend || !grant.fromOrdinal) throw deny();
+        if (action !== "image-topic") return;
+        const choice = topicChoice.safeParse(data.body).data;
+        if (!choice) throw malformed();
+        const db = business.db;
+        return db.transaction(() => {
+          const message = visibleIndex(db,binding,grant).entries.find(m => m.messageId === choice.messageId &&
+            m.revision === choice.revision && m.sender === "user");
+          if (!message || (choice.summary ? !message.image : !message.topicSelected)) throw new AppError(409,"MOBILE_REFERENCE_CHANGED","图片已变更");
+          imageTopic(db,grant.peer.roleId,grant.chatId,choice.messageId,choice.revision,choice.summary ?? undefined);
+          return { ok: true };
+        })();
+      });
+      if (result) return result;
+    }
     if (action === "images" && (!post || grant.kind !== "direct" || !grant.canImage)) throw deny();
     if (action === "reply-status") {
       if (!post || grant.kind !== "direct" || !grant.canSend || !grant.fromOrdinal) throw deny();
@@ -275,7 +380,7 @@ export class MobileChats {
     if (action !== "messages" && action !== "images" && action !== "read" && action !== "retry-reply" && !submissionId) throw malformed();
     const retry = action === "retry-reply" ? retryReply.safeParse(data.body).data : undefined;
     const upload = action === "images" ? imageMessage.safeParse(data.body).data : undefined;
-    const payload = upload ?? (post && action === "messages" ? textMessage.safeParse(data.body).data : undefined);
+    const payload = upload ?? (post && action === "messages" ? z.union([singleMessage, burstMessage]).safeParse(data.body).data : undefined);
     const read = action === "read" ? z.strictObject({
       cursor: z.string().min(1).max(128),
       scopeVersion: z.number().int().positive(), messageId: z.string().min(1).max(128), revision: z.number().int().positive(),
@@ -305,9 +410,12 @@ export class MobileChats {
     if (image && authorizeChat(verify(), request) !== grant) throw deny();
     if (image && paused.has(roleId)) throw unavailable();
     const submission = { ...request, submissionId: payload.submissionId, text: payload.text || "[图片]",
+      burst: "burstId" in payload ? { burstId: payload.burstId, burstOrdinal: payload.burstOrdinal,
+        burstVersion: payload.burstVersion, scopeVersion } : undefined,
       replyTo: payload.replyTo, imageHash: image?.sourceHash, retention: upload?.retention };
     const { receipt, duplicate } = this.roles.withStore(roleId, storage =>
       withMobileImage(storage, image, stage => storage.business.db.transaction(() => {
+        if (submission.retention === "rememberTopic") requireCognitionAdmin(storage.business.getRole(roleId).builtinKey);
         const stored = storeMobileInput(storage.business, grant, submission, () => this.ready(roleId), stage,
           ref => visibleIndex(storage.business.db, binding, grant).entries
             .some(m => m.messageId === ref.messageId && m.revision === ref.revision));

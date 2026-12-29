@@ -19,7 +19,7 @@ test("故事只引用中断前已闭合的句子，问句保留到玩家再次�
   assert.deepEqual(projectStoryProgress("w", lines, 8, [], []).pendingPlayerChoices, []);
 });
 
-test("阶段三 #10：窗口故事待选跨环境闲聊与追问保持存活，明确表态清除且三轮未重提自然淡出", () => {
+test("阶段三 #10：窗口故事待选跨环境闲聊与追问保持存活，明确表态清除且不因轮次自动过期", () => {
   const base: StoryLine[] = [
     { sequence: 1, sender: "assistant", status: "completed", createdAt: "2026-12-01", content: "桌上有封蓝信。你要不要拆开那封蓝信？" },
   ];
@@ -44,14 +44,14 @@ test("阶段三 #10：窗口故事待选跨环境闲聊与追问保持存活，�
   ], 1, [], []);
   assert.deepEqual(afterDecide.pendingPlayerChoices, []);
 
-  // 后续 3 轮正文未再重提，旧待选自然过期避免僵尸滞留
+  // 后续 3 轮正文未再重提也不能代替玩家决定
   const aged = projectStoryProgress("w", [
     ...base,
     { sequence: 2, sender: "assistant", status: "completed", createdAt: "2026-12-02", content: "雨越下越大。" },
     { sequence: 3, sender: "assistant", status: "completed", createdAt: "2026-12-03", content: "壶里的水开了。" },
     { sequence: 4, sender: "assistant", status: "completed", createdAt: "2026-12-04", content: "天色渐渐暗下来。" },
   ], 1, [], []);
-  assert.deepEqual(aged.pendingPlayerChoices, []);
+  assert.deepEqual(aged.pendingPlayerChoices, ["你要不要拆开那封蓝信？"]);
 
   // Codex M10-1：反例矩阵（程度副词“好”、无关/同色不同对象动作、微信/短信子串与明确决定、纯观赏/需要陈述、否定离场、条件句与犹豫句须保留）
   for (const keepInput of [
@@ -113,7 +113,7 @@ test("阶段三 #10：窗口故事待选跨环境闲聊与追问保持存活，�
     ...dualBase,
     { sequence: 3, sender: "user", status: "received", createdAt: "2026-12-03", content: "我决定了。" },
   ], 1, [], []);
-  assert.deepEqual(decidedLatest.pendingPlayerChoices, ["你要不要拆开那封蓝信？"], "无额外无关客体的“我决定了。”应仅消解最近一条待选");
+  assert.deepEqual(decidedLatest.pendingPlayerChoices, ["你要不要拆开那封蓝信？", "你要不要打开蓝色盒子？"], "未说明对象的决定不能消解多项待选");
   // 同动词不同对象、无关对象明确决定、纯需要陈述、纯赞美与纯观察均不得误清待选
   for (const boxKeep of [
     "我打开窗户。",
@@ -140,13 +140,13 @@ test("阶段三 #10：窗口故事待选跨环境闲聊与追问保持存活，�
     ], 1, [], []);
     assert.deepEqual(cleared.pendingPlayerChoices, [], `应清除待选: ${clearInput}`);
   }
-  // 两个待选并存时，简短表态仅消解最近一条待选
+  // 两个待选并存时，未指明对象的简短表态不能替玩家消解其中一项
   const twoChoices = projectStoryProgress("w", [
     { sequence: 1, sender: "assistant", status: "completed", createdAt: "2026-12-01", content: "你要不要拆开那封蓝信？" },
     { sequence: 2, sender: "assistant", status: "completed", createdAt: "2026-12-02", content: "你要先喝杯热茶吗？" },
     { sequence: 3, sender: "user", status: "received", createdAt: "2026-12-03", content: "好。" },
   ], 1, [], []);
-  assert.deepEqual(twoChoices.pendingPlayerChoices, ["你要不要拆开那封蓝信？"]);
+  assert.deepEqual(twoChoices.pendingPlayerChoices, ["你要不要拆开那封蓝信？", "你要先喝杯热茶吗？"]);
 });
 
 test("主动分享只把同话题的明确答复算作已解决，问句、未完成和无关话题仍可跟进", () => {

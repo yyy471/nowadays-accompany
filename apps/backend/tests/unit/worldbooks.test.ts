@@ -5,7 +5,7 @@ import test from "node:test";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { rolePaths } from "../../src/bootstrap/config.js";
-import { matchWorldbooks, prepareWorldbooks, worldbookEntryKey, worldbooksSchema, type Worldbook } from "../../src/domain/worldbook.js";
+import { embeddedWorldbook, matchableWorldbookEntries, matchWorldbooks, prepareWorldbooks, worldbookEntryKey, worldbooksSchema, type Worldbook } from "../../src/domain/worldbook.js";
 import { type ModelRequest } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
@@ -338,7 +338,7 @@ test("地点配图单书往返、热保存、历史保留与角色迁移均以�
 });
 
 test("DL-227 取消单本 64 条上限并支持按角色隔离的独立世界书 JSON 导入", async () => {
-  const { embeddedWorldbook, parseImportedWorldbook } = await import("../../src/domain/worldbook.js");
+  const { parseImportedWorldbook } = await import("../../src/domain/worldbook.js");
 
   // 1. 取消每本 64 条上限（80 条卡片内嵌书 & 独立导入均不截断在 64）。
   const cardEntries = Array.from({ length: 80 }, (_, index) => ({
@@ -351,7 +351,7 @@ test("DL-227 取消单本 64 条上限并支持按角色隔离的独立世界书
   assert.equal(cardBook?.entries.length, 80);
   assert.deepEqual(cardBook?.entries.map(item => item.visibility).slice(0, 2), ["author_only", "author_only"]);
 
-  // 2. 酒馆字典格式 JSON：未标知情默认 known、常驻/正则/选择条件保留但停用、缺词或超 1800 字不截断并记录跳过。
+  // 2. 酒馆字典格式 JSON：未标知情默认 known、常驻保留，作者停用仍有效、缺词或超 1800 字不截断并记录跳过。
   const stImport = parseImportedWorldbook({
     fileName: "雾港风土记.json",
     data: {
@@ -359,7 +359,7 @@ test("DL-227 取消单本 64 条上限并支持按角色隔离的独立世界书
         "10": { uid: 10, key: ["尾声"], comment: "第十条", content: "排序应在第九条之后。", disable: false },
         "0": { uid: 0, key: ["灯塔", "雾港"], comment: "灯塔守则", content: "雾夜亮起两盏绿灯。", disable: false },
         "1": { uid: 1, key: ["暗门"], comment: "关着的条目", content: "原文就是停用的。", disable: true },
-        "2": { uid: 2, key: ["警戒"], comment: "常驻规则", content: "常驻条件条目默认停用。", constant: true, disable: false },
+        "2": { uid: 2, key: ["警戒"], comment: "常驻规则", content: "常驻条件条目。", constant: true, disable: false },
         "3": { uid: 3, key: [], comment: "无词常驻", content: "没有触发关键词。", constant: true, disable: false },
         "4": { uid: 4, key: ["超长正文"], comment: "超长设定", content: "字".repeat(1805), disable: false },
         "5": {
@@ -374,19 +374,18 @@ test("DL-227 取消单本 64 条上限并支持按角色隔离的独立世界书
   });
   assert.ok(stImport.book);
   assert.equal(stImport.book.name, "雾港风土记");
-  assert.equal(stImport.importedCount, 5);
-  assert.deepEqual(stImport.book.entries.map(item => item.title), ["灯塔守则", "关着的条目", "常驻规则", "过多关键词", "第十条"]);
+  assert.equal(stImport.importedCount, 6);
+  assert.deepEqual(stImport.book.entries.map(item => item.title), ["灯塔守则", "关着的条目", "常驻规则", "无词常驻", "过多关键词", "第十条"]);
   assert.equal(stImport.book.entries[0]!.visibility, "known");
   assert.equal(stImport.book.entries[0]!.enabled, true);
   assert.equal(stImport.book.entries[1]!.enabled, false);
-  assert.equal(stImport.book.entries[2]!.enabled, false);
-  assert.equal(stImport.disabledByRuleCount, 1);
-  assert.equal(stImport.disabledByRuleDetails[0]!.entryId, stImport.book.entries[2]!.id);
-  assert.equal(stImport.book.entries[3]!.keywords.length, 16);
+  assert.equal(stImport.book.entries[2]!.enabled, true);
+  assert.equal(stImport.disabledByRuleCount, 0);
+  assert.deepEqual(stImport.book.entries[3]!.keywords, []);
+  assert.equal(stImport.book.entries[4]!.keywords.length, 16);
   assert.equal(stImport.adjustedDetails.length, 1);
-  assert.equal(stImport.skippedDetails.length, 2);
-  assert.match(stImport.skippedDetails[0]!.reason, /缺少关键词/);
-  assert.match(stImport.skippedDetails[1]!.reason, /1805 字，超过 1800 字上限/);
+  assert.equal(stImport.skippedDetails.length, 1);
+  assert.match(stImport.skippedDetails[0]!.reason, /1805 字，超过 1800 字上限/);
 
   // 3. 角色卡 JSON 与 Nowadays 导出 JSON（保留显式 author_only），异常文件给出可读拒绝。
   const cardJson = parseImportedWorldbook({
@@ -450,4 +449,13 @@ test("P1-6 世界书按来源相关性排序：当前玩家短关键词优先于
     { text: entries.slice(0, 6).map(e => e.keywords[0]).join(" "), priority: 10 },
   ]);
   assert.equal(matches[0]?.title, "车票规则");
+});
+
+test("停用嵌入书的常驻条目不能参与匹配", () => {
+  const data = { entries: [{ constant: true, name: "雾港", content: "港口", visibility: "known" }] };
+  for (const enabled of [false, true]) {
+    const book = embeddedWorldbook({ ...data, enabled })!;
+    assert.equal(book.enabled, enabled);
+    assert.equal([...matchableWorldbookEntries({ revision: 1, books: [book] })].length, Number(enabled));
+  }
 });

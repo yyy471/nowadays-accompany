@@ -55,11 +55,19 @@ export interface RoleplayPromptInput extends ExperienceContext {
   roomMemories?: readonly { turnId: string; complete: boolean; text: string }[];
   characterThreads?: readonly string[];
   learnedPreferences?: readonly string[];
+  lifeProject?: string;
+  relationshipGuidance?: readonly string[];
   promiseHistory?: string;
   recallWarning: string | null;
   skillBriefs: readonly SkillBrief[];
   warnings: readonly string[];
   tools: readonly ConversationTool[];
+  /** 本次执行已经发生的操作，不能由工具目录推断。 */
+  hasActualToolCalls?: boolean;
+  hasToolReceipts?: boolean;
+  hasUnsettledAction?: boolean;
+  hasWorldbookQuestion?: boolean;
+  toolOutcome?: "success" | "failed" | "pending";
   pendingMessages: readonly ClaimedMessage[];
   dialogueRecallEnabled?: boolean;
   taskBrief: TaskPromptBrief | null;
@@ -90,6 +98,8 @@ export interface RoleplayPromptInput extends ExperienceContext {
     /** 只用于接续同伴交来的选择，不可当作玩家输入。 */
     peerLine?: string;
     /** 本轮同幕、同渠道且共同见证的近期同伴正文。只判别表达是否趋同，不重复投递。 */
+    continuity?: string;
+    behavior?: string;
     recentPeerReplies?: readonly string[];
     quotedTurnId?: string;
     suggestion?: string;
@@ -110,6 +120,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   previousUserAt?: string;
   playerTime?: string;
   laterScene?: boolean;
+  emotionalResidue?: string;
   /** 切回现场时，手机聊天前的最后一幕仅作上次记录，不据此重置存档。 */
   returningFromPhone?: boolean;
   dialoguePreset?: ResolvedDialoguePreset | null;

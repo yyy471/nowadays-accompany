@@ -121,14 +121,8 @@ test("autonomy wakes persist, claim into tasks and activities, and resume paused
       now: "2026-11-04T02:00:00.000Z",
     });
     assert.equal(store.nextPendingWake()?.wakeId, wake.wakeId);
-    assert.equal(
-      store.listDueWakes("2026-11-04T02:30:00.000Z").length,
-      0,
-    );
-    assert.equal(
-      store.listDueWakes("2026-11-04T03:00:00.000Z").length,
-      1,
-    );
+    assert.equal(store.beginDueWake({ windowId: fixture.autonomyWindowId, now: "2026-11-04T02:30:00.000Z" }), null);
+    assert.equal(store.pendingWakes().length, 1);
 
     const begun = store.beginDueWake({
       windowId: fixture.autonomyWindowId,
@@ -273,16 +267,13 @@ test("wake times with offsets are normalized before ordering and due checks", ()
     });
     assert.equal(crossDay.scheduledAt, "2026-11-05T04:30:00.000Z");
 
-    assert.equal(store.listDueWakes("2026-11-04T03:00:00.999Z").length, 0);
-    assert.deepEqual(
-      store
-        .listDueWakes("2026-11-04T03:00:01.000Z")
-        .map((wake) => wake.wakeId),
-      [first.wakeId, sameInstant.wakeId],
-    );
+    assert.equal(store.beginDueWake({ windowId: fixture.autonomyWindowId, now: "2026-11-04T03:00:00.999Z" }), null);
+    assert.deepEqual(store.pendingWakes().map(w => w.wakeId), [first.wakeId, sameInstant.wakeId, crossDay.wakeId]);
     assert.equal(store.nextPendingWake()?.wakeId, first.wakeId);
-    assert.equal(store.listDueWakes("2026-11-05T04:29:59.999Z").length, 2);
-    assert.equal(store.listDueWakes("2026-11-05T04:30:00.000Z").length, 3);
+    const claim = (now: string) => store.beginDueWake({
+      windowId: fixture.autonomyWindowId, selectedWakeId: crossDay.wakeId, now });
+    assert.equal(claim("2026-11-05T04:29:59.999Z"), null);
+    assert.equal(claim("2026-11-05T04:30:00.000Z")?.wake.wakeId, crossDay.wakeId);
   } finally {
     fixture.storage.close();
     fs.rmSync(fixture.root, { recursive: true, force: true });

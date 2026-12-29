@@ -1,3 +1,4 @@
+import { daytimeTestZone } from "../fixtures/conversation-fixture.js";
 import { APP_SCHEMA_VERSION, BUSINESS_SCHEMA_VERSION } from "../../src/storage/core/schema.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -1264,6 +1265,7 @@ test("包1：任务用量汇总跨轮累计、保留失败前 usage、严格排�
   ]);
   seedLegacyPresetAssistant(config);
   const app = createBackendApp(config, {
+    timeZone:daytimeTestZone(),
     modelPortFactory: () => scriptedModel,
     memoryModelFactory: () => memoryModel,
     memoryIdleMs: 50,

@@ -19,7 +19,7 @@ import {
 } from "./role-transfer-bindings.js";
 import { installCredentialValues, RoleTransferCredentialFilter } from "./role-transfer-credentials.js";
 import {
-  filterInteractionTransfer, INTERACTION_TABLES, THREAD_TABLES, PREFERENCE_TABLES,
+  filterInteractionTransfer, INTERACTION_TABLES, THREAD_TABLES, PREFERENCE_TABLES, NARRATIVE_TABLES,
   canonicalJson, isDefaultTransferColumn, normalizeExecutionFacts, optionalTransferColumns, portableTransferTables,
   rebuildTransferMemorySearch, sha256, sortedRows, TRANSFER_TABLES,
   transferColumns, type TransferRow, type TransferTables,
@@ -90,7 +90,7 @@ export function captureRoleTransfer(
 
 function captureTables(db: Database.Database): TransferTables {
   const tables = Object.fromEntries(TRANSFER_TABLES.map((table) => {
-    if (table === "web_reading_deliveries" && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table)) {
+    if (((NARRATIVE_TABLES as readonly string[]).includes(table) || table === "story_player_choices" || table === "web_reading_deliveries") && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table)) {
       return [table, []];
     }
     let columns = transferColumns(table);
@@ -324,12 +324,12 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   const hasAttachments = Object.hasOwn(tables, "message_attachments");
   const hasReferences = Object.hasOwn(tables, "message_references");
   let absent = 0;
-  for (const group of [THREAD_TABLES,PREFERENCE_TABLES]) {
+  for (const group of [THREAD_TABLES,PREFERENCE_TABLES,NARRATIVE_TABLES]) {
     const count = group.filter(name => Object.hasOwn(tables,name)).length;
     if (count === 0) absent += group.length;
     else if (count !== group.length) throw new Error("ROLE_TRANSFER_TABLE_INVALID");
   }
-  const tableCount = TRANSFER_TABLES.length - absent - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) - (hasPlans ? 0 : 2) -
+  const tableCount = TRANSFER_TABLES.length - (Object.hasOwn(tables, "story_player_choices") ? 0 : 1) - absent - (hasJobs ? 0 : 2) - (hasBooks ? 0 : 2) - (hasPlans ? 0 : 2) -
     (Object.hasOwn(tables, "worldbook_images") ? 0 : 1) -
     (Object.hasOwn(tables, "role_scene_references") ? 0 : 1) - (hasStoryIntents ? 0 : 1) - (hasTaskReplies ? 0 : 1) -
     (hasSceneStates ? 0 : 1) - (hasSceneSnapshots ? 0 : 1) - (hasRolePresets ? 0 : 1) - (hasRolePresetVersions ? 0 : 1) -
@@ -337,7 +337,7 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
   if (Object.keys(tables).length !== tableCount || Object.hasOwn(tables, "engineering_wakes") !== hasJobs || Object.hasOwn(tables, "worldbook_usage") !== hasBooks ||
       Object.hasOwn(tables, "task_step_attempts") !== hasPlans ||
       !TRANSFER_TABLES.every(table => Object.hasOwn(tables, table) || INTERACTION_TABLES.includes(table) || isWorldbookTable(table) || isEngineeringTable(table) || isTaskPlanTable(table) || table === "worldbook_images" ||
-        table === "role_scene_references" || table === "story_continue_intents" || table === "task_reply_requests" ||
+        table === "role_scene_references" || table === "story_player_choices" || table === "story_continue_intents" || table === "task_reply_requests" ||
         table === "window_scene_states" || table === "message_scene_snapshots" ||
         table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
         table === "message_attachments" || table === "message_references")) {
@@ -382,6 +382,21 @@ function validateOwnership(roleId: string, builtinKey: unknown, tables: Transfer
         try { readRoleDialoguePresetConfig(row.config_json); }
         catch { throw new Error("ROLE_TRANSFER_DIALOGUE_PRESET_INVALID"); }
       }
+    }
+  }
+  if (tables.story_player_choices?.length) {
+    const messages = new Map(tables.messages.map(row => [row.message_id, row]));
+    for (const choice of tables.story_player_choices) {
+      const source = messages.get(choice.source_message_id);
+      const evidence = messages.get(choice.evidence_message_id);
+      if (!source || source.window_id !== choice.window_id || source.sequence !== choice.source_sequence ||
+          source.sender !== "assistant" || source.status !== "completed" || source.channel !== "scene" ||
+          source.deleted_at || typeof choice.question !== "string" || !choice.question ||
+          !String(source.content).includes(choice.question) ||
+          (choice.evidence_message_id !== null && (!evidence || evidence.window_id !== source.window_id ||
+            evidence.channel !== "scene" || evidence.deleted_at || Number(evidence.sequence) <= Number(source.sequence) ||
+            (choice.status !== "open" && (evidence.sender !== "user" || typeof choice.evidence !== "string" ||
+              !String(evidence.content).includes(choice.evidence)))))) throw new Error("ROLE_TRANSFER_STORY_CHOICE_INVALID");
     }
   }
   validateWorldbookAssets(tables);
@@ -450,7 +465,7 @@ function timelineProjection(pkg: Pick<RoleTransferPackage, "roleId" | "tables" |
   const tables = Object.fromEntries(TRANSFER_TABLES.filter((table) => table !== "execution_stream_events" &&
     (!(INTERACTION_TABLES.includes(table) || isEngineeringTable(table) || isTaskPlanTable(table) || isWorldbookTable(table) || table === "role_scene_references" ||
       table === "worldbook_images" ||
-      table === "story_continue_intents" || table === "task_reply_requests" ||
+      table === "story_player_choices" || table === "story_continue_intents" || table === "task_reply_requests" ||
       table === "window_scene_states" || table === "message_scene_snapshots" ||
       table === "role_dialogue_presets" || table === "role_dialogue_preset_versions" ||
       table === "message_attachments" || table === "message_references") || pkg.tables[table]?.length)).map((table) => {
@@ -503,11 +518,20 @@ function writeBusinessFacts(
       if (INTERACTION_TABLES.some(name => tables[name as keyof TransferTables]?.length)) {
         // 外键和反向派生触发器都需要目标机重建后的原件。验包沙箱与实际安装走同一条路径。
         backfillExperienceReferences(db);
-        for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES]) insertRows(db,table,tables[table] ?? []);
+        for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES,...NARRATIVE_TABLES]) insertRows(db,table,tables[table] ?? []);
+        // 只恢复白名单内的直接原件关系。验证全部边的类型和冻结修订，绝不导入本机派生队列。
+        for (const edge of tables.projection_dependencies ?? []) {
+          if (edge.dependency_kind!=="experience" ||
+            !["project_step","relationship_episode","preference_version"].includes(String(edge.target_kind)) ||
+            !db.prepare(`SELECT 1 FROM experience_references WHERE role_id=? AND evidence_id=?
+              AND status='completed' AND source_revision=?`).get(pkg.roleId,edge.dependency_id,edge.dependency_revision))
+            throw Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
+          db.prepare("INSERT INTO experience_derivations VALUES(?,?,?)").run(edge.dependency_id,edge.target_kind,edge.target_id);
+        }
         const checked = {...tables};
-        for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES]) checked[table] ??= [];
+        for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES,...NARRATIVE_TABLES]) checked[table] ??= [];
         filterInteractionTransfer(db,checked);
-        if ([...THREAD_TABLES,...PREFERENCE_TABLES].some(name => checked[name].length !== (tables[name]?.length ?? 0)))
+        if ([...THREAD_TABLES,...PREFERENCE_TABLES,...NARRATIVE_TABLES].some(name => checked[name].length !== (tables[name]?.length ?? 0)))
           throw new Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
       }
       if ((db.pragma("foreign_key_check") as unknown[]).length !== 0) throw new Error("ROLE_TRANSFER_RELATION_INVALID");

@@ -65,7 +65,8 @@ export function sceneFields(state: WindowSceneState): Map<string, unknown> {
   const { location, subLocation, backgroundCategory, fixedAppearance, ...time } = state.timeAndScene;
   const fields = new Map<string, unknown>([
     ["place", { location, subLocation, backgroundCategory }], ["time", time], ["fixedAppearance", fixedAppearance],
-    ["spatial", [state.spatialRelations, state.contactPresence]], ["relationship", state.relationshipAndTone],
+    ["spatial", [state.spatialRelations, state.contactPresence]], ["relationship:tone", state.relationshipAndTone.tone],
+    ["relationship:agreement", state.relationshipAndTone.relationshipDynamics],
     ["attire", state.roleAttire], ["userLocked", state.userLocked],
   ]);
   for (const person of state.present) {
@@ -76,7 +77,8 @@ export function sceneFields(state: WindowSceneState): Map<string, unknown> {
     if (position) fields.set("position:" + id, position);
     if (holding) fields.set("holding:" + id, holding);
     if (action) fields.set("action:" + id, [action, actionOngoing]);
-    if (mood || subtext) fields.set("mood:" + id, [mood, subtext]);
+    if (mood) fields.set("mood:" + id, mood);
+    if (subtext && id === "role") fields.set("subtext:role", subtext);
   }
   for (const entry of state.characterProfiles) fields.set(profileKey(entry.name), entry);
   for (const entry of state.goals) {
@@ -164,7 +166,8 @@ export function pendingSceneSignals(state: WindowSceneState, groups: ReadonlySet
     if (!goals.length) mark("goalCandidate");
     for (const goal of goals) mark(goalField(state, goal));
   }
-  if (groups.has("relationship_and_tone") && /语气|口气|关系|态度|和好|决裂|分手|冷淡|亲密|疏远|约定|说定|说好|约好|规矩|取消|撤销|撤回|作废|改成|改为/u.test(text)) mark("relationship");
+  if (groups.has("relationship_and_tone") && /语气|口气|关系|态度|和好|决裂|分手|冷淡|亲密|疏远/u.test(text)) mark("relationship:tone");
+  if (groups.has("relationship_and_tone") && /约定|说定|说好|约好|规矩|取消|撤销|撤回|作废|改成|改为/u.test(text)) mark("relationship:agreement");
   if (groups.has("notes") && /便签|记下|线索|秘密|伏笔|别忘了/u.test(text)) {
     const notes = state.notes.filter(n => text.includes(n));
     if (!notes.length) mark("noteCandidate");
@@ -213,13 +216,21 @@ export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: read
       delete entry.actionOngoing;
     }
     if (dirty.has("holding:" + id)) entry.holding = "";
-    if (dirty.has("mood:" + id)) entry.mood = entry.subtext = "";
+    if (dirty.has("mood:" + id)) entry.mood = "";
+    if (id !== "role" || dirty.has("subtext:" + id)) entry.subtext = "";
     return [entry];
   });
   state.characterProfiles = state.characterProfiles.filter(p => !dirty.has(profileKey(p.name)));
   state.goals = state.goals.filter(g => !dirty.has(goalField(confirmed, g)));
   state.notes = state.notes.filter(n => !dirty.has(noteKey(n)));
-  if (dirty.has("relationship")) state.relationshipAndTone = { tone: "", relationshipDynamics: standingTerms(state.relationshipAndTone.relationshipDynamics) };
+  if (dirty.has("relationship") || dirty.has("relationship:tone") || dirty.has("relationship:agreement")) {
+    const { tone, relationshipDynamics } = state.relationshipAndTone;
+    state.relationshipAndTone = {
+      tone: dirty.has("relationship") || dirty.has("relationship:tone") ? "" : tone,
+      relationshipDynamics: dirty.has("relationship") || dirty.has("relationship:agreement")
+        ? standingTerms(relationshipDynamics) : relationshipDynamics,
+    };
+  }
   state.custom = Object.fromEntries(Object.entries(state.custom).filter(([key]) => !dirty.has("custom:" + key)));
   return { state, uncertainKeys: [...dirty] };
 }
@@ -227,7 +238,7 @@ export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: read
 export function describeUncertainFields(keys: readonly string[]): string {
   const labels: Record<string, string> = {
     place: "地点", time: "时间、天气与光照", fixedAppearance: "场景陈设", spatial: "相对位置",
-    position: "站位", action: "动作", mood: "神情与情绪", present: "在场人物", holding: "手持物", profile: "人物档案", profileCandidate: "人物档案",
+    position: "站位", action: "动作", mood: "神情与情绪", subtext: "个人想法", present: "在场人物", holding: "手持物", profile: "人物档案", profileCandidate: "人物档案",
     goal: "目标进展", goals: "目标进展", goalCandidate: "新目标或进展", relationship: "关系与语气",
     note: "便签", noteCandidate: "新线索", custom: "自定义信息",
   };
@@ -244,7 +255,7 @@ export interface SceneTrustDelta {
   reasons: string[];
 }
 
-const volatile = /^(?:holding|position|action|mood):/u;
+const volatile = /^(?:holding|position|action|mood|subtext):/u;
 export function volatileSceneKeys(state: WindowSceneState): string[] {
   return [...sceneFields(state).keys()].filter(key => volatile.test(key) || key === "present" ||
     (key === "spatial" && !!(state.spatialRelations || (state.contactPresence && state.contactPresence !== "unknown"))));
@@ -270,14 +281,18 @@ export function confirmedSceneKeys(state: WindowSceneState, patch: SceneLedgerPa
       const id = personId(state, person);
       if (!id) continue;
       keys.add("present:" + id);
-      for (const field of ["position", "holding", "action", "mood"] as const) {
+      for (const field of ["position", "holding", "action", "mood", "subtext"] as const) {
         if (update[field] !== undefined && update[field] === person[field]) keys.add(field + ":" + id);
       }
     }
   }
   const relation = patch.relationshipAndTone;
   if (allow("relationship_and_tone") && relation?.tone !== undefined && relation.tone === state.relationshipAndTone.tone) {
-    keys.add("relationship");
+    keys.add("relationship:tone");
+  }
+  if (allow("relationship_and_tone") && relation?.relationshipDynamics !== undefined &&
+      relation.relationshipDynamics === state.relationshipAndTone.relationshipDynamics) {
+    keys.add("relationship:agreement");
   }
   if (allow("character_profiles")) for (const entry of patch.characterProfiles ?? []) {
     if (state.characterProfiles.some(p => p.name === entry.name)) keys.add(profileKey(entry.name));
@@ -294,7 +309,7 @@ export function rejectedExtractionKeys(state: WindowSceneState, groups: Readonly
     if (rejected.has("fixedAppearance")) dirty.add("fixedAppearance");
     if (rejected.has("storyTime") || rejected.has("weather") || rejected.has("lightingAndEnv")) dirty.add("time");
   }
-  if (groups.has("relationship_and_tone") && rejected.has("tone")) dirty.add("relationship");
+  if (groups.has("relationship_and_tone") && rejected.has("tone")) dirty.add("relationship:tone");
   if (groups.has("present_and_spatial")) {
     for (const key of volatileSceneKeys(state)) {
       const field = key.split(":")[0]!;
@@ -322,7 +337,7 @@ export function sceneTrustKeys(state: WindowSceneState, groups: ReadonlySet<Buil
     if (state.timeAndScene.fixedAppearance) dirty.add("fixedAppearance");
   }
   if (groups.has("relationship_and_tone") && (rejected.has("relationshipAndTone") ||
-      (whole && state.relationshipAndTone.tone))) dirty.add("relationship");
+      (whole && state.relationshipAndTone.tone))) dirty.add("relationship:tone");
   for (const key of fields.keys()) {
     if (rejected.has("characterProfiles") && groups.has("character_profiles") && key.startsWith("profile:")) dirty.add(key);
     if (groups.has("goals") && (rejected.has("upsertGoals") || rejected.has("goals") || rejected.has("removeGoalTitles")) &&
@@ -330,8 +345,29 @@ export function sceneTrustKeys(state: WindowSceneState, groups: ReadonlySet<Buil
     if (rejected.has("custom") && key.startsWith("custom:")) dirty.add(key);
   }
   for (const { key } of signals) {
-    if (whole && (volatile.test(key) || ["place", "time", "fixedAppearance", "spatial", "relationship", "present"].includes(key)) &&
+    if (whole && (volatile.test(key) || ["place", "time", "fixedAppearance", "spatial", "relationship:tone", "present"].includes(key)) &&
         fields.has(key)) dirty.add(key);
   }
   return dirty;
+}
+
+/** 只采信直接、无条件的修复表态。道歉本身、猜测和未接受均不能代替当事人释怀。 */
+export function settlesConflict(lines: readonly string[]) {
+  return lines.some(line => /^(?:[“「"])?(?:我(?:已经)?(?:原谅你了|不生气了|接受你的道歉|没事了)|咱们和好了|我们和好了|误会解开了)[。！!啦吧”」"\s]*$/u.test(line.trim()));
+}
+
+/** 只读表演投影。余韵没有场记写权，也不成为下轮事实来源。 */
+export function projectEmotionalInertia(scene: WindowSceneState, ages: { mood: number; subtext: number; tone: number },
+    flags: { gap: boolean; laterScene: boolean; repaired: boolean }) {
+  const { gap, laterScene, repaired } = flags;
+  const stop = laterScene || repaired;
+  const own = scene.present.find(p => p.kind === "role");
+  const emotionalResidue = !stop && own?.mood && (gap || ages.mood >= 2) && ages.mood < (gap ? 3 : 5)
+    ? own.mood : undefined;
+  const state = { ...scene, present: scene.present.map(entry => entry.kind !== "role" ? { ...entry, subtext: "" } : {
+    ...entry, mood: stop || gap || ages.mood >= 2 ? "" : entry.mood,
+    subtext: stop || gap || ages.subtext >= 2 ? "" : entry.subtext,
+  }), relationshipAndTone: { ...scene.relationshipAndTone,
+    tone: stop || gap || ages.tone >= 2 ? "" : scene.relationshipAndTone.tone } };
+  return { state, emotionalResidue };
 }

@@ -74,7 +74,8 @@ export class SceneOutputDraft {
   constructor(readonly plan: OutputPlan) {}
 
   get mode(): Exclude<RpOutputMode, "prose_experiment"> { return this.plan.checkpoint?.mode ?? "inline"; }
-  get external() { return this.mode === "assisted" || this.mode === "deferred"; }
+  get background() { return this.mode === "assisted_once" || this.mode === "deferred"; }
+  get external() { return this.mode === "assisted" || this.background; }
 
   get trustDelta(): SceneTrustDelta {
     const missingRequiredBlock = this.required && !this.blocks.length && !this.patches.length;
@@ -165,7 +166,7 @@ export class SceneOutputDraft {
       if (this.external) this.invalid = true;
       return;
     }
-    if (this.mode === "deferred") {
+    if (this.background) {
       // 只标记当前稿件可入队。正文和消息编号以随后同一笔提交事务为准。
       this.deferReady = true;
       return;

@@ -96,3 +96,16 @@ export function schedule(lines: readonly RoomRecallSource[]) {
   if (deadline) candidates.unshift(deadline);
   return [...new Set(candidates)].slice(0, 4).sort((a, b) => a.seq - b.seq);
 }
+
+/** 时间和证据的强度分开标记。次日只提供核对线索，不能靠相同的星期重启旧约。 */
+export function continuityLabel(f: import("../../domain/room-continuity.js").ContinuityFact) {
+  if (f.validity === "terminal") return "已变更或终止，不沿用旧约";
+  if (f.validity === "conditional") return "跨日有条件延续，须核对日期";
+  if (f.validity === "verify") return "上次所见，现状须核实";
+  if (f.domain === "item") return { placed:"最后放置",held:"最后持有",offered:"仅递向，未确认接收",returned:"已归还" }[f.state];
+  if (f.domain === "journey") return { preparing:"准备中",departed:"本人出发",arrived:"本人到达",split:"分头行动",
+    reunited:"会合",day:"时间变化" }[f.state];
+  if (f.state === "agreed") return "受邀者逐一确认，尚未证明履行或到场";
+  if (f.state === "accepted") return "部分受邀者表态，仍待确认";
+  return f.state === "responsibility" ? "本人认领" : "当时表态，不代他人确认或证明到场";
+}

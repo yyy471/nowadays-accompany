@@ -15,7 +15,7 @@ export class MobileTranscript {
   constructor(readonly captions: boolean, readonly remember: boolean) {}
 
   receive(item: Delta) {
-    if (this.discarded || (!this.captions && (!this.remember || !this.valid)) || this.seen.has(item.eventId)) return;
+    if (this.discarded || this.seen.has(item.eventId)) return;
     if (!item.eventId || this.seen.size >= 16384 || item.endMs < item.startMs || item.delta.length > 4096 ||
         item.delta.includes("\0")) {
       this.invalidate();
@@ -29,6 +29,7 @@ export class MobileTranscript {
       this.append(this.lines, item);
       if (this.lines.length > 3) this.lines.shift();
     }
+    return true;
   }
 
   private append(lines: Line[], item: Delta) {

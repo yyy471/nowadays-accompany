@@ -1,3 +1,4 @@
+import { preferenceValue } from "../../domain/learned-preference.js";
 import { BUSINESS_V80_SQL } from "./schema-mobile-cognition.js";
 import { migrateAutonomyV79 } from "./business-v79-backfill.js";
 import { engineeringPendingSql } from "./schema-engineering-pending.js";
@@ -29,6 +30,7 @@ import {
   type OpenedDatabase,
 } from "./schema-verify.js";
 import {
+  BUSINESS_V81_TABLES_SQL, EXTRACTION_STRATEGY_COLUMN, V82_THREAD_COLUMNS, BUSINESS_V82_SQL, BUSINESS_V82_TABLES_SQL,
   BUSINESS_V79_SQL, V79_COLUMNS, V79_TABLES_SQL,
   BUSINESS_SCHEMA_V22_SQL,
   BUSINESS_SCHEMA_VERSION,
@@ -1610,6 +1612,28 @@ export const BUSINESS_SCHEMA_V75_SQL = BUSINESS_SCHEMA_V74_SQL +
   `ALTER TABLE peer_memories ADD COLUMN preparation_quote ${partColumn};
    ALTER TABLE peer_memories ADD COLUMN understanding ${understandingColumn};` + BUSINESS_V75_SQL;
 
+// V83 仅为协商了连续短消息的提交建立时限。旧批次不补造许可。
+const expireImageTopic = `
+  UPDATE mobile_cognition_items SET state='revoked',summary=''
+    WHERE category='imageTopic' AND item_id='topic:' || OLD.message_id;
+  UPDATE mobile_cognition_sources SET revoked_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+    WHERE kind='imageTopic' AND source_id='topic:' || OLD.message_id AND revoked_at IS NULL;`;
+export const BUSINESS_V83_SQL = `
+CREATE TRIGGER IF NOT EXISTS invalidate_mobile_image_topic AFTER UPDATE OF revision ON mobile_message_versions
+WHEN OLD.revision<>NEW.revision BEGIN ${expireImageTopic} END;
+CREATE TRIGGER IF NOT EXISTS delete_mobile_image_topic AFTER DELETE ON mobile_message_versions
+BEGIN ${expireImageTopic} END;
+CREATE TABLE IF NOT EXISTS mobile_bursts (
+  batch_id TEXT PRIMARY KEY REFERENCES mobile_reply_batches(batch_id) ON DELETE CASCADE,
+  scope_version INTEGER NOT NULL, policy_key TEXT NOT NULL, started_at INTEGER NOT NULL,
+  due_at INTEGER NOT NULL, input_count INTEGER NOT NULL CHECK(input_count BETWEEN 1 AND 6),
+  characters INTEGER NOT NULL CHECK(characters BETWEEN 1 AND 4000),
+  phase TEXT NOT NULL CHECK(phase IN ('collecting','frozen','claimed','dispatched','committed',
+    'cancelled','interrupted','failed','unconfirmed'))
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_batch_inputs ON mobile_reply_batch_inputs(batch_id);
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1617,7 +1641,8 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA + MOBILE_MEDIA_SCHEMA + MOBILE_MEDIA_TRIGGERS + BUSINESS_V79_SQL + BUSINESS_V80_SQL,
+    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA + MOBILE_MEDIA_SCHEMA + MOBILE_MEDIA_TRIGGERS + BUSINESS_V79_SQL + BUSINESS_V80_SQL +
+      "ALTER TABLE scene_extraction_jobs ADD COLUMN strategy " + EXTRACTION_STRATEGY_COLUMN + ";" + BUSINESS_V81_TABLES_SQL + BUSINESS_V82_SQL + BUSINESS_V83_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1756,6 +1781,34 @@ export function openBusinessDatabase(
       75: db => db.exec(MOBILE_MESSAGE_SCHEMA),
       76: db => db.exec(MOBILE_SYNC_SCHEMA),
       79: db => db.exec(BUSINESS_V80_SQL),
+      82: db => db.exec(BUSINESS_V83_SQL),
+      81: db => {
+        for (const [name, type] of Object.entries(V82_THREAD_COLUMNS)) addColumnIfMissing(db,"character_threads",name,type);
+        db.exec(BUSINESS_V82_TABLES_SQL);
+        const initial = db.prepare("SELECT version_id,description FROM learned_preference_versions WHERE reason='migration'")
+          .all() as {version_id:string;description:string}[];
+        const setValue = db.prepare("UPDATE learned_preference_versions SET value_key=? WHERE version_id=?");
+        for (const row of initial) setValue.run(preferenceValue(row.description),row.version_id);
+      },
+      80: db => {
+        addColumnIfMissing(db, "scene_extraction_jobs", "strategy", EXTRACTION_STRATEGY_COLUMN);
+        db.exec(BUSINESS_V81_TABLES_SQL);
+        // 旧合并键保留供历史快照回查。两条新锚点分别继承其版本、原件与锁定状态。
+        for (const [old, key] of [["relationship","relationship:tone"], ["relationship","relationship:agreement"],
+          ["mood:role","subtext:role"]] as const) {
+          // 旧版情绪字段同时承载潜台词，保留计龄、人工修订与可信状态。
+          db.prepare(`INSERT OR IGNORE INTO scene_field_versions
+            (window_id,field_key,role_id,revision,manual_revision,source_sequence,source_message_id,status,updated_at)
+            SELECT window_id,?,role_id,revision,manual_revision,source_sequence,source_message_id,status,updated_at
+            FROM scene_field_versions WHERE field_key=?`).run(key, old);
+        }
+        db.exec(`INSERT OR IGNORE INTO pending_scene_fields
+          (message_id,field_key,role_id,window_id,sequence,stage_entry_id,definition_revision,preset_version,
+           base_revision,base_manual_revision,operation,status,created_at,updated_at)
+          SELECT message_id,'subtext:role',role_id,window_id,sequence,stage_entry_id,definition_revision,preset_version,
+            base_revision,base_manual_revision,operation,status,created_at,updated_at
+          FROM pending_scene_fields WHERE field_key='mood:role' AND status='pending'`);
+      },
       78: db => {
         for (const [table, fields] of Object.entries(V79_COLUMNS))
           for (const [name,type] of Object.entries(fields)) addColumnIfMissing(db,table,name,type);

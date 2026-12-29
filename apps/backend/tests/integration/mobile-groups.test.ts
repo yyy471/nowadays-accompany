@@ -7,19 +7,29 @@ import type { RoomTurn } from "../../src/domain/room-turn.js";
 import { ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 import { loopbackHost, testPhone } from "../fixtures/mobile-host.js";
 import { createRoomFixture } from "../fixtures/room-fixture.js";
+import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
 import { answer } from "../fixtures/paired-chat.js";
 
 const allow = (roomId: string, enabled = true) => ({
   roomId, canSend: enabled, canNominate: enabled, canContinue: enabled,
 });
 
-async function pairedGroups(t: TestContext, direct = true, readOnly = false) {
-  const model = new ScriptedChatModel(Array.from({ length: 10 }, () => answer("听见了。")));
+async function pairedGroups(t: TestContext, direct = true, readOnly = false, six = false) {
+  const relay = ["晓枫", "小溪", "小竹", "小云", "小月", "阿澄"];
+  const model = new ScriptedChatModel(Array.from({ length: 10 }, (_, i) =>
+    answer(six ? relay[i % relay.length] + "，你来回答好吗？" : "听见了。")));
   const f = createRoomFixture(model);
   const { rooms } = f.app.services;
   const host = await loopbackHost(f);
   t.after(() => host.close());
   const ids = [f.roleId, f.secondId];
+  if (six) for (const displayName of relay.slice(1, 5)) {
+    const { roleId } = createLegacyRole(f.app, { displayName, definition: { text: "你是" + displayName } });
+    const { resourceId } = f.app.services.resources.listBindings(f.roleId)[0]!;
+    f.app.services.resources.replaceBindings(roleId, [{ resourceId, modelName: "offline-chat", enabled: true, capability: "chat_model" }]);
+    f.app.services.activity.resume(roleId);
+    ids.push(roleId);
+  }
   const create = () => rooms.create("同名群", ids, null, "isolated", { channel: "phone", premise: "现场秘密不外发" }).roomId;
   const a = create(), b = create();
   assert.ok((await host.open()).running);
@@ -46,6 +56,123 @@ async function pairedGroups(t: TestContext, direct = true, readOnly = false) {
   }
   return { f, rooms, host, phone, model, id, a, b, get, post, page, path, first, second, session, until };
 }
+
+function priced(f: ReturnType<typeof createRoomFixture>) {
+  const binding=f.app.services.resources.listBindings(f.roleId)[0]!;
+  f.app.appStore.updateResource({resourceId:binding.resourceId,config:{protocol:"openai-chat",
+    baseUrl:"http://offline.invalid/v1",maxInputTokens:8192,maxOutputTokens:512,
+    pricing:{model:"offline-chat",currency:"CNY",input:1,output:3}}});
+}
+test("群许可拒绝无价和篡价，确认后自然结束只计真实调用，重复确认不重派",async t=>{
+  const {f,model,get,path,first,post,page}=await pairedGroups(t,false);
+  const room=(await page()).data.room;
+  const request={roomVersion:room.version,expected:room.expected,audienceToken:room.audienceToken,maxTurns:3};
+  assert.equal((await post(request,"runs/quote")).data.available,false);
+  priced(f);
+  assert.equal((await post({...request,maxTurns:6},"runs/quote")).status,400);
+  const quote=(await post(request,"runs/quote")).data;
+  assert.equal(quote.maxCostMicros,29184,JSON.stringify(quote));
+  assert.equal(model.requests.length,0);
+  const body={...request,submissionId:randomUUID(),quoteId:quote.quoteId,maxCalls:3,
+    maxCostMicros:quote.maxCostMicros,expiresAt:quote.expiresAt,currency:"CNY",confirmed:true};
+  assert.equal((await post({...body,maxCostMicros:1},"runs")).status,409);
+  const approved=await post(body,"runs");
+  assert.equal(approved.status,200,JSON.stringify(approved.data));
+  await delay(300);
+  const status=(await get(path(first)+"runs/"+quote.runId+"?scopeVersion=1")).data;
+  assert.equal(status.calls,model.requests.length);
+  assert.ok(status.calls>0 && status.calls<=2,JSON.stringify(status));
+  assert.equal(status.reservedMicros,status.calls*9728);
+  assert.equal(status.remainingCalls,0);
+  assert.equal((await post(body,"runs")).data.calls,status.calls);
+  assert.equal(model.requests.length,status.calls);
+});
+for(const stop of [true,false]) test("生成中停止或插话，延迟原稿不得发布，不再计费 stop="+stop,async t=>{
+  const {f,model,post,page,get,first,path}=await pairedGroups(t,false);
+  priced(f);
+  let release!:()=>void;
+  const stalled=new Promise<void>(resolve=>{release=resolve;});
+  t.after(()=>release());
+  const stream=model.stream.bind(model);
+  model.stream=async function*(req) {
+    req.beforeDispatch?.();
+    await stalled;
+    yield* stream(req);
+  };
+  const room=(await page()).data.room;
+  const request={roomVersion:room.version,expected:null,audienceToken:room.audienceToken,maxTurns:2};
+  const quote=(await post(request,"runs/quote")).data;
+  const body={...request,submissionId:randomUUID(),quoteId:quote.quoteId,maxCalls:2,
+    maxCostMicros:quote.maxCostMicros,expiresAt:quote.expiresAt,currency:"CNY",confirmed:true};
+  assert.equal((await post(body,"runs")).status,200);
+  const active=(await page()).data.room;
+  assert.ok(active.activeTurnToken);
+  const interrupt={action:"redirect",replyPolicy:"hold",submissionId:randomUUID(),roomVersion:active.version,
+    activeTurnToken:active.activeTurnToken,audienceToken:active.audienceToken,text:"先听我说"};
+  assert.equal((await post({...interrupt,activeTurnToken:"expired"},"interrupt")).status,409);
+  const result=stop ? await post({},"runs/"+quote.runId+"/stop") : await post(interrupt,"interrupt");
+  assert.equal(result.status,200,JSON.stringify(result.data));
+  release();
+  await delay(100);
+  assert.deepEqual((await page()).data.messages.map((m:MobileMessage)=>m.text),stop ? [] : ["先听我说"]);
+  const status=(await get(path(first)+"runs/"+quote.runId+"?scopeVersion=1")).data;
+  assert.equal(status.calls,1);
+  assert.equal(status.remainingCalls,0);
+  assert.equal(status.state,stop ? "cancelled" : "paused");
+});
+
+test("生成中插话只沿用剩余一次许可，旧输出迟到不入库、原请求重放不加费",async t=>{
+  const {f,model,post,page,get,first,path}=await pairedGroups(t,false);
+  priced(f);
+  let release!:()=>void;
+  const stalled=new Promise<void>(resolve=>{release=resolve;});
+  t.after(()=>release());
+  let calls=0;
+  model.stream=async function*(req) {
+    req.beforeDispatch?.();
+    const first = ++calls === 1;
+    if (first) {
+      yield { type:"usage", inputTokens:17, outputTokens:3 };
+      await stalled;
+    }
+    yield {type:"text_delta",text:first ? "旧的" : "这次听清了。"};
+    yield {type:"completed",stopReason:"stop"};
+  };
+  const room=(await page()).data.room;
+  const request={roomVersion:room.version,expected:null,audienceToken:room.audienceToken,maxTurns:2};
+  const quote=(await post(request,"runs/quote")).data;
+  const body={...request,submissionId:randomUUID(),quoteId:quote.quoteId,maxCalls:2,
+    maxCostMicros:quote.maxCostMicros,expiresAt:quote.expiresAt,currency:"CNY",confirmed:true};
+  assert.equal((await post(body,"runs")).status,200);
+  const active=(await page()).data.room;
+  const redirect={action:"redirect",replyPolicy:"useRemainingAllowance",submissionId:randomUUID(),
+    roomVersion:active.version,activeTurnToken:active.activeTurnToken,audienceToken:active.audienceToken,text:"换个话题"};
+  assert.equal((await post({...redirect,audienceToken:"old"},"interrupt")).status,400);
+  const reply=await post(redirect,"interrupt");
+  assert.equal(reply.status,200,JSON.stringify(reply.data));
+  assert.equal((await post(redirect,"interrupt")).data.messageId,reply.data.messageId);
+  assert.equal(calls,1);
+  // 上游故意忽略取消信号。新用户棒已经可见时，旧调用必须只结算一次并保留已有用量。
+  const ledger = () => [f.roleId,f.secondId].flatMap(role => f.app.roleAccess.withStore(role, ({business}) =>
+    business.db.prepare("SELECT status,error_code,usage_json,finished_at FROM model_calls WHERE purpose='user_chat'").all() as
+      { status:string;error_code:string | null;usage_json:string | null;finished_at:string | null }[]));
+  const frozen = ledger();
+  assert.equal(frozen.length,1);
+  assert.equal(frozen[0]!.status,"failed");
+  assert.equal(frozen[0]!.error_code,"ROOM_MODEL_INTERRUPTED");
+  assert.ok(frozen[0]!.finished_at);
+  assert.deepEqual(JSON.parse(frozen[0]!.usage_json!),{inputTokens:17,outputTokens:3});
+  release();
+  for(let i=0;i<40 && calls<2;i++) await delay(25);
+  const final=(await get(path(first)+"runs/"+quote.runId+"?scopeVersion=1")).data;
+  assert.equal(calls,2);
+  assert.equal(final.calls,2);
+  assert.equal(ledger().length,2);
+  assert.deepEqual(ledger().filter(row => row.error_code === "ROOM_MODEL_INTERRUPTED"),frozen);
+  assert.equal(final.remainingCalls,0);
+  assert.equal(final.reservedMicros,quote.maxCostMicros);
+  assert.deepEqual((await page()).data.messages.map((m:MobileMessage)=>m.text),["换个话题","这次听清了。"]);
+});
 
 test("全局搜索与定位只读取授权的群聊正文，不替用户确认已读或继续接话", async t => {
   const { phone, id, first, second, post, page, model, until, session, host, a } = await pairedGroups(t);
@@ -363,4 +490,38 @@ test("群聊逐项修改权限，保留其他群与成员，检查版本和历�
   assert.notEqual(chats[0].chatId, first.chatId);
   assert.equal(chats[0].title, first.title);
   assert.deepEqual(chats[1], second);
+});
+
+for (const maxTurns of [2, 5]) test("六人手机群桌面末段回执、迟到回执与重启不超发 " + maxTurns, async t => {
+  const { f, host, model, post, page, until, a } = await pairedGroups(t, false, false, true);
+  priced(f);
+  const room = (await page()).data.room;
+  const request = { roomVersion: room.version, expected: null, audienceToken: room.audienceToken, maxTurns };
+  const quote = (await post(request, "runs/quote")).data;
+  const result = await post({ ...request, submissionId: randomUUID(), quoteId: quote.quoteId, maxCalls: maxTurns,
+    maxCostMicros: quote.maxCostMicros, expiresAt: quote.expiresAt, currency: "CNY", confirmed: true }, "runs");
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  await until(maxTurns);
+  const receipt = () => {
+    const rooms = f.app.services.rooms, store = rooms.mobileStore(a);
+    const last = store.latest()!;
+    assert.equal(store.read().mobileRun?.state, "completed");
+    assert.equal(last.seq, maxTurns);
+    return (turn = last) => rooms.progress(a, "desktop", { turnId: turn.turnId, revision: turn.revision,
+      throughOrdinal: turn.segments.length - 1, finalSegmentId: turn.segments.at(-1)!.segmentId }, store.read().version);
+  };
+  const acknowledge = receipt();
+  const firstTurnId = f.app.services.rooms.mobileStore(a).db
+    .prepare("SELECT turnId FROM group_turns ORDER BY seq ASC LIMIT 1").pluck().get() as string;
+  const firstTurn = f.app.services.rooms.mobileStore(a).find(firstTurnId)!;
+  assert.equal(firstTurn.seq, 1);
+  acknowledge(firstTurn);
+  acknowledge();
+  await delay(150);
+  assert.equal(model.requests.length, maxTurns);
+  await host.reopenDatabase();
+  receipt()();
+  await delay(150);
+  assert.equal(model.requests.length, maxTurns);
+  assert.equal(f.app.services.rooms.mobileStore(a).read().ready, false);
 });

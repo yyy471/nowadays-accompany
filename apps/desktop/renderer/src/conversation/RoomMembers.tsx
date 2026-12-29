@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { RoomPublicPosition, type PositionRequest } from './RoomPublicPosition';
 import { RoomFace } from './RoomDirectory';
 import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../components/home/onboarding-steps';
 import { useRoleFaces } from '../components/use-role-faces';
@@ -56,8 +57,9 @@ export function RoomMembers({ roles, checked, onChange, disabled = false }: {
 
 const channels = ['scene', 'phone'] as const;
 
-export function RoomPresence({ room, roles, channel, locked, save, close, onDirect }: {
+export function RoomPresence({ room, roles, channel, locked, save, savePosition, close, onDirect }: {
   room: Snapshot; roles: RoleListItem[]; channel: RoomChannel; locked: boolean;
+  savePosition: (request: PositionRequest) => Promise<void>;
   save: (body: { idempotencyKey: string; roleId: string; channel: RoomChannel; present: boolean }) => Promise<void>;
   close: () => void;
   onDirect: (roleId: string) => void;
@@ -118,6 +120,7 @@ export function RoomPresence({ room, roles, channel, locked, save, close, onDire
           })}</tbody>
         </table>
       </div>
+      <RoomPublicPosition seats={room.seats} version={room.version} disabled={saving || locked} save={savePosition} onSaving={setSaving}/>
       {error ? <small role="alert">{error}</small> : <small role="status">{locked ? '正在安排发言，结束后可调整名单。'
         : saving ? '正在更新名单…' : '调整立即生效。两边都取消勾选，成员就会暂离房间。'}</small>}
     </div>

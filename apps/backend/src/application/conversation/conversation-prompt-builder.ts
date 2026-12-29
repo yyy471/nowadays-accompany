@@ -1,3 +1,4 @@
+import { experienceClock } from "../../domain/experience-clock.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { messageOrigin } from "../../domain/model.js";
 import type { MemoryFactVersion } from "../../domain/memory-fact.js";
@@ -84,7 +85,8 @@ export class ConversationPromptBuilder {
     const query = recallContextQuery(pendingMessages, recent, extraQuery);
     if (!query) return { briefs: [], warning: null };
     // 借来的上一轮台词、故事上下文和文件名不能给本次回忆强加日期。
-    const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), now, this.ctx.timeZone, storyClock);
+    const clock = experienceClock(now.toISOString(),audience?.storyTime ?? (storyClock ? "" : undefined));
+    const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), now, this.ctx.timeZone, clock.timeDomain === "story");
     try {
       const result = await this.ctx.memory.searchHybrid(
         roleId,
@@ -360,7 +362,7 @@ function recallsToday(text: string): boolean {
 }
 
 /** 只判依赖，不提前按设备日期过滤剧情经历。与下方日期语法共用相对日期集合。 */
-const relativeDay = /今天|昨天|大?前天/u;
+const relativeDay = /今天|明天|昨天|大?前天/u;
 export function recallNeedsClock(messages: readonly ClaimedMessage[]) {
   return messages.some(message => relativeDay.test(message.content));
 }
@@ -383,6 +385,10 @@ export function extractDateRange(
   const today = localDateFromIso(now.toISOString(), timeZone);
   if (text.includes("今天")) {
     return recallsToday(text) ? { dateFrom: today, dateTo: today } : {};
+  }
+  if (text.includes("明天")) {
+    const date = shiftDate(today, 1);
+    return { dateFrom: date, dateTo: date };
   }
   if (text.includes("昨天")) {
     const date = shiftDate(today, -1);

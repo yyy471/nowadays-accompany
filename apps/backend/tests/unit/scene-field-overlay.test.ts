@@ -97,7 +97,7 @@ test("地点三项和时间天气光照各自原子变化，目标引证和状�
 test("排雷回归：取消或修改相处约定会标记 relationship 待核对信号", () => {
   const state = cafe();
   const signals = pendingSceneSignals(state, groups, "“行。”", ["取消合照的约定。"], false);
-  assert.ok(signals.some(s => s.key === "relationship"));
+  assert.ok(signals.some(s => s.key === "relationship:agreement"));
 });
 
 test("阶段二 #9：外显神情 mood 独立分键，遮蔽旧情绪时不清空人物在场信息", () => {

@@ -103,7 +103,7 @@ import {
 } from "./autonomy-reflection.js";
 import { estimateTextTokens, StaticTokenCountCache } from "./context-budget.js";
 import {
-  adjustWindowContextAfterMutation,
+  adjustWindowContextAfterMutation, compactionSources,
   getWindowContextState,
   listStoryContinuationMessageIds,
   readCompactablePrefix,
@@ -116,7 +116,8 @@ import {
 import { randomUUID } from "node:crypto";
 import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
 import { messageOrigin, originName, type ModelUsage } from "../../domain/model.js";
-import { summarySupported } from "../../domain/summary-evidence.js";
+import { selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
+import { archiveCausalUnit, verifyCausalUnits } from "../../domain/summary-evidence.js";
 import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import {
   readStageCardSetFromPayload,
@@ -686,9 +687,7 @@ export class ConversationService {
   /** 手机提交已在角色库落盘。只唤醒调度，不中断在途执行，也不解除桌面失败阻塞。 */
   notifyMobileMessage(roleId: string, windowId: string): void {
     if (this.state.closed || this.state.running.has(roleId)) return;
-    if (this.context.withConversationStore(roleId, store => store.pendingBatch(windowId, true))) {
-      this.scheduler.schedule(roleId);
-    }
+    this.scheduler.schedule(roleId);
   }
 
   setSceneImageService(service: import("../media/scene-image-service.js").SceneImageService): void {
@@ -1730,65 +1729,11 @@ export class ConversationService {
     const rawBody = formatMessageWithAttachments(msg.content, msg.attachments, trailer, msg.references);
     let body = rawBody;
     let truncated = false;
-    // 单条极端超长消息超过单批安全上限时按句界保留首尾与中段关键表态/金额句，防止误丢否定或陷入零推进。
     if (maxBodyChars !== undefined && maxBodyChars >= 120 && rawBody.length > maxBodyChars) {
       truncated = true;
-      const marker = "\n[超长原话中段省略，如需核对请用 history_lookup 回查]\n";
-      const room = Math.max(60, maxBodyChars - marker.length);
-      const snapHead = (target: number): number => {
-        const hi = Math.min(rawBody.length, target + 24);
-        const lo = Math.max(24, target - 48);
-        const slice = rawBody.slice(lo, hi);
-        const boundary = [...slice.matchAll(/[。！？!?\n；;]/gu)].at(-1);
-        if (boundary?.index !== undefined) return lo + boundary.index + 1;
-        const clause = [...slice.matchAll(/[，,、]/gu)].at(-1);
-        if (clause?.index !== undefined) return lo + clause.index + 1;
-        return target;
-      };
-      const snapTail = (target: number): number => {
-        const lo = Math.max(0, target - 24);
-        const hi = Math.min(rawBody.length - 24, target + 48);
-        if (hi <= lo) return target;
-        const slice = rawBody.slice(lo, hi);
-        const boundary = /[。！？!?\n；;]/u.exec(slice);
-        if (boundary?.index !== undefined) return lo + boundary.index + 1;
-        const clause = /[，,、]/u.exec(slice);
-        if (clause?.index !== undefined) return lo + clause.index + 1;
-        return target;
-      };
-      const baseHeadLen = Math.floor(room * 0.48);
-      const baseTailLen = Math.floor(room * 0.36);
-      const headEnd = Math.min(Math.floor(rawBody.length * 0.6), snapHead(baseHeadLen));
-      const tailStart = Math.max(headEnd, snapTail(rawBody.length - baseTailLen));
-      const middle = rawBody.slice(headEnd, tailStart);
-      const keyMiddleBudget = Math.max(0, room - headEnd - (rawBody.length - tailStart) - marker.length);
-      const keyFactCue = /(?:不同意|没同意|没有同意|未同意|不答应|没答应|没有答应|未答应|拒绝|反对|取消|撤回|改口|不再|不要|金额|转账|付款|收款|退款|约定|说定|\d+\s*(?:元|块|万|千|百))/u;
-      const keySentences: string[] = [];
-      let keyChars = 0;
-      if (keyMiddleBudget >= 30 && middle.length > 0) {
-        for (const sent of middle.split(/(?<=[。！？!?\n；;])/u)) {
-          const trimmed = sent.trim();
-          if (!trimmed || !keyFactCue.test(trimmed)) continue;
-          let piece = trimmed;
-          if (piece.length > keyMiddleBudget) {
-            // 超长关键句保留句首与关键否定/金额所在的局部窗口，避免切掉句末表态或数字。
-            const hit = keyFactCue.exec(piece);
-            const focusCenter = hit ? hit.index + Math.floor(hit[0].length / 2) : Math.floor(piece.length / 2);
-            const windowStart = Math.max(0, Math.min(piece.length - keyMiddleBudget, focusCenter - Math.floor(keyMiddleBudget / 2)));
-            piece = piece.slice(windowStart, windowStart + keyMiddleBudget)
-              .replace(/^[\uDC00-\uDFFF]/u, "")
-              .replace(/[\uD800-\uDBFF]$/u, "");
-          }
-          if (keyChars + piece.length + (keySentences.length ? 1 : 0) > keyMiddleBudget) break;
-          keySentences.push(piece);
-          keyChars += piece.length + (keySentences.length > 1 ? 1 : 0);
-        }
-      }
-      const headPart = rawBody.slice(0, headEnd).replace(/[\uD800-\uDBFF]$/u, "");
-      const tailPart = rawBody.slice(tailStart).replace(/^[\uDC00-\uDFFF]/u, "");
-      body = keySentences.length
-        ? `${headPart}${marker}[中段关键原文摘录] ${keySentences.join(" ")}${marker}${tailPart}`
-        : `${headPart}${marker}${tailPart}`;
+      const marker = "[超长原话节选，history_lookup 可回查]";
+      const selected = selectDialogueSpans(rawBody, maxBodyChars - marker.length, "compaction");
+      body = marker + selected.display;
     }
     return {
       line: `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: ${body}`,
@@ -1798,13 +1743,6 @@ export class ConversationService {
 
   private formatWindowCompactionLine(msg: CycleMessage, maxBodyChars?: number): string {
     return this.formatWindowCompactionEntry(msg, maxBodyChars).line;
-  }
-
-  private formatWindowCompactionArchiveLine(msg: CycleMessage): string {
-    const { localDate, localTime } = localDateTimeLabelFromIso(msg.createdAt, this.timeZone);
-    const speaker = msg.sender === "user" ? "用户" : "角色";
-    const channel = msg.autonomous ? "自主记录" : originName(messageOrigin(msg));
-    return `#${msg.sequence} [发送时间 ${localDate} ${localTime}] [${speaker}·${channel}]: [超长原话留档未展开，核对具体表态/条件/数字请用 history_lookup 回查原件]`;
   }
 
   private singleMessageCharCap(maxTokens: number, maxChars: number): number {
@@ -2065,13 +2003,11 @@ export class ConversationService {
     const lines = priorEntries.map(e => e.line);
     const material = [...lines, transcript].join("\n");
     const previous = rebuild ? "" : input.previousSummary.trim();
-    // 事实核验始终基于未裁剪的完整原件，防止中段否定或金额被省略后放行错误摘要或误杀正确数字。
-    const fullMaterial = [
-      ...priorEntries.map(e => this.formatWindowCompactionLine(e.msg)),
-      ...input.evictedMessages.map(msg => this.formatWindowCompactionLine(msg)),
-    ].join("\n");
+    // 局部核验始终读取未裁剪原件，不能凭节选内缺失的否定或金额通过核验。
+    const sources = compactionSources([...priorEntries.map(e => e.msg), ...input.evictedMessages]);
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请将对话压缩成 800 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
+      "按因果单元分行，每行开头用 #序号 标注直接出处，涉及多条则并列。成对保留冲突起因、犹豫、道歉或补偿与是否接受、最新立场。角色对玩家心理的猜测只能标为角色猜测。",
       "按序号理清谁说了什么、做了什么。发送时间只用于核对先后，剧情时间以原文为准。保留各条原话的渠道，区分亲历和转述。",
       "保留角色自己的打算、已有动机和未决事项。记录重要选择时连同当时在意的得失和后来改主意的缘由，不把一次选择写成固定性格。分清提议、约定和实际进展，勿将计划写成已完成。对方只同意一部分时留下范围和条件，未回应的请求仍是单方提议。中断的回复只记已说出的部分，勿补写后文。",
       "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体回应、转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
@@ -2089,22 +2025,9 @@ export class ConversationService {
     const firstLimit = Math.min(2_048, ceiling);
     const truncated = new Error("WINDOW_COMPACTION_TRUNCATED");
     const buildArchiveFallback = (): string => {
-      const archiveLines = input.evictedMessages.map((msg, idx) =>
-        evictedEntries[idx]!.truncated
-          ? this.formatWindowCompactionArchiveLine(msg)
-          : this.formatWindowCompactionLine(msg),
-      );
-      const candidate = previous
-        ? `${previous}\n${archiveLines.join("\n")}`
-        : archiveLines.join("\n");
-      if (candidate.length <= Math.min(1200, prefixCharBudget) &&
-          summarySupported(candidate, () => previous + "\n" + fullMaterial)) {
-        return candidate;
-      }
-      const compactArchive = input.evictedMessages
-        .map(msg => this.formatWindowCompactionArchiveLine(msg))
-        .join("\n");
-      return previous ? `${previous}\n${compactArchive}` : compactArchive;
+      // 两次输出都触顶时，也逐条保留可核对的原话，只有不能安全节选的消息才留回查索引。
+      const archive = sources.slice(priorEntries.length).map(s => archiveCausalUnit(s).text);
+      return [previous, ...archive].filter(Boolean).join("\n");
     };
     const attempt = (maxOutputTokens: number) => withModelClaim(
       this.claimModelCall(input.roleId, binding.resourceId),
@@ -2128,15 +2051,10 @@ export class ConversationService {
               ? truncated : new Error("WINDOW_COMPACTION_INCOMPLETE"),
             onUsage: value => { usage = value; },
           });
-          // 事实核验基于完整原件；小段未裁剪原件可原样保留。若单条超长消息经裁剪后仍无法安全生成摘要，使用确定性的可回查留档占位推进，避免永久零推进。
-          if (!summarySupported(summaryText, () => previous + "\n" + fullMaterial)) {
-            if (!anyTruncated) {
-              const exact = previous ? previous + "\n" + transcript : material;
-              if (exact.length > Math.min(1200, prefixCharBudget)) throw new Error("WINDOW_COMPACTION_UNSUPPORTED");
-              summaryText = exact;
-            } else {
-              summaryText = buildArchiveFallback();
-            }
+          const units = verifyCausalUnits(summaryText, sources, previous);
+          if (units.some(unit => unit.grade !== "A")) {
+            const recovered = [...new Set(units.map(unit => unit.text))].join("\n");
+            summaryText = [previous && !recovered.includes(previous) ? previous : "", recovered].filter(Boolean).join("\n");
           }
           succeeded = true;
           return { summaryText, coveredUntilSequence: input.targetCoveredUntilSequence };
@@ -2289,6 +2207,8 @@ export class ConversationService {
     signal: TurnMutationSignal,
     now: string,
   ): void {
+    // 选择由消息操作事务重放，旧的续写投影一并失效。
+    db.prepare("DELETE FROM story_progress_projections WHERE window_id=?").run(windowId);
     adjustWindowContextAfterMutation(db, windowId, signal.sequence, now);
     if (signal.executionId === null) {
       return;

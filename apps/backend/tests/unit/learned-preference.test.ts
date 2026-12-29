@@ -1,3 +1,4 @@
+import { PreferenceAuthorityProjection } from "../../src/domain/learned-preference.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -92,23 +93,23 @@ test("锁定项撤回原件后不向模型或管理列表披露旧文案，仍�
   assert.equal(service.manage(item.preferenceId, locked.revision, "delete", later).status, "deleted");
 });
 
-test("反证和改卡均重查冲突，保持 L4 原稿，锁定项退出模型视图但用户仍能管理", t => {
+test("角色饮食不会否决用户偏好，单方原话不证明双方都喜欢，锁定仍保留", t => {
   const { business, roleId, windowId, service, proposal, store, audience } = setup(t);
   const item = service.propose(proposal, now)!;
-  const locked = service.propose({ ...proposal, subjectId: "shared" }, now)!;
-  const saved = service.manage(locked.preferenceId, locked.revision, "lock", now);
+  const shared = service.propose({ ...proposal, subjectId: "shared" }, now)!;
+  assert.equal(shared.status,"candidate");
+  assert.throws(()=>service.manage(shared.preferenceId,shared.revision,"lock",now));
+  const locked=service.manage(item.preferenceId,item.revision,"lock",now);
   const before = business.getRole(roleId);
   const text = "旅人从不喝红茶。";
-  business.updateDefinition({ roleId, definitionText: text, expectedRevision: before.definitionRevision });
-  assert.equal(store.get(item.preferenceId)?.status, "candidate");
-  assert.equal(store.get(locked.preferenceId)?.revision, saved.revision);
-  assert.equal(service.list()[0]?.effective, false);
-  assert.deepEqual(service.list(audience), []);
-  assert.equal(business.getRole(roleId).definition.text, text);
-  assert.equal(business.getRole(roleId).definitionRevision, before.definitionRevision + 1);
-  business.updateDefinition({ roleId, definitionText: "旅人" });
-  const reverses = interactionMessage(business, roleId, windowId, "我不喜欢红茶", later);
-  assert.equal(service.propose({ ...proposal, sourceEvidenceIds: [reverses] }, later)?.status, "candidate");
+  business.updateDefinition({ roleId, definitionText:text, expectedRevision:before.definitionRevision });
+  assert.equal(store.get(item.preferenceId)?.revision,locked.revision);
+  assert.equal(service.list(audience)[0]?.effective,true);
+  assert.equal(business.getRole(roleId).definition.text,text);
+  assert.equal(business.getRole(roleId).definitionRevision,before.definitionRevision+1);
+  service.manage(item.preferenceId,locked.revision,"unlock",now);
+  const reversal=interactionMessage(business,roleId,windowId,"我不喜欢红茶",later);
+  assert.equal(service.propose({...proposal,sourceEvidenceIds:[reversal]},later)?.status,"candidate");
 });
 
 test("锁定阻断后台写，删除在同一事务回滚；换文案、规范化键、相同指纹、晚到整理均不得复活", async t => {
@@ -140,7 +141,7 @@ test("锁定阻断后台写，删除在同一事务回滚；换文案、规范�
   assert.equal(service.propose({ ...proposal, subjectId: " USER ", canonicalKey: " 饮 品：红 茶 ", description: "还是爱红茶", sourceEvidenceIds: [extra] }, later), undefined);
   assert.equal(service.propose({ ...proposal, canonicalKey: "口味:红茶", sourceEvidenceIds: [...proposal.sourceEvidenceIds].reverse() }, later), undefined);
   assert.deepEqual(service.list(), []);
-  assert.equal(service.propose({ ...proposal, subjectId: "shared" }, later)?.status, "active");
+  assert.equal(service.propose({ ...proposal, subjectId: "shared" }, later)?.status, "candidate");
 });
 
 test("后台候选只能用本次提交的原件，越界偏好回滚，同批合法关注线保留", async t => {
@@ -161,4 +162,15 @@ test("后台候选只能用本次提交的原件，越界偏好回滚，同批�
   assert.equal(batch.issues?.[0]?.path,"learnedPreferences.0");
   assert.equal(db.prepare("SELECT count(*) FROM learned_preferences").pluck().get(),0);
   assert.equal(db.prepare("SELECT count(*) FROM character_threads").pluck().get(),1);
+});
+
+test("过敏、忌口、禁忌与不能碰只否决本人正向偏好", () => {
+  const p = { roleId: "r", subjectId: "r", canonicalKey: "饮食:花生", description: "喜欢花生" };
+  for (const text of ["我对花生过敏", "我忌口花生", "花生是我的禁忌", "我不能碰花生"]) {
+    const card = new PreferenceAuthorityProjection(text, {});
+    assert.equal(card.veto(p), true, text);
+    assert.equal(card.veto({ ...p, description: "不吃花生" }), false);
+    assert.equal(card.veto({ ...p, subjectId: "player" }), false);
+  }
+  assert.equal(new PreferenceAuthorityProjection("朋友对花生过敏", {}).veto(p), false);
 });

@@ -1,3 +1,6 @@
+import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
+import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
+import { roomReflectionProjection } from "../memory/room-reflection-projection.js";
 import { addDaysToIsoDate,localDateAndHourFromMs,localDateHourMs } from "../../domain/autonomy-clock.js";
 export {localDateAndHourFromMs,localDateHourMs} from "../../domain/autonomy-clock.js";
 import { ConcernSignalStore } from "../../storage/memory/concern-signal-store.js";
@@ -205,7 +208,8 @@ export class AutonomyReflectionCoordinator {
   /** 私聊机会与空闲反思使用同一开关和本地静默时段。 */
   canContactPeer(): boolean {
     const now = this.deps.now().getTime();
-    return this.enabled && !this.closed && this.deferPastQuietHours(now, now) === now;
+    return this.enabled && !this.closed && !new AutonomyQuietPolicy(this.deps.timeZone).quiet(now) &&
+      this.deferPastQuietHours(now, now) === now;
   }
 
   private readCandidate(roleId: string): ReflectionCandidate | null {
@@ -238,6 +242,7 @@ export class AutonomyReflectionCoordinator {
         .get(roleId) as { first_activation_pending: number; last_opportunity_at:string|null; pending_reflection_seq:number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
       if (!role || role.first_activation_pending !== 0) return null;
       new ReflectionOpportunityStore(db,roleId).expire(nowIso);
+      new ThreadFeedbackService(db,roleId).reconcile(nowIso);
       if (db.prepare("SELECT 1 FROM executions WHERE role_id=? AND status='running' LIMIT 1").get(roleId)) return null;
       const budget = new AutonomyStore(db, roleId, this.deps.timeZone).getBudget(nowIso);
       if (!budget.unlimited && budget.usedPoints >= budget.dailyLimit) return null;
@@ -339,7 +344,8 @@ export class AutonomyReflectionCoordinator {
         .get(roleId, `${REFLECTION_EVENING_WAKE_PREFIX}${todayLocalDate}:%`) as
         | { max_created_at: string | null }
         | undefined;
-      const todayEveningWakeMaxMs = parseMs(eveningRow?.max_created_at ?? null);
+      const pendingEvening = new ReflectionOpportunityStore(db,roleId).retry(REFLECTION_EVENING_WAKE_PREFIX+todayLocalDate+":"+roleId);
+      const todayEveningWakeMaxMs = pendingEvening?.retryAt ? null : parseMs(eveningRow?.max_created_at ?? null);
 
       const signals=new ConcernSignalStore(db,roleId);
       signals.expire(nowIso);
@@ -350,6 +356,7 @@ export class AutonomyReflectionCoordinator {
         immediate: role.pending_reflection_immediate === 1,
         dbLastDirectMs,
         lastRoomMs: parseMs(lastRoomAt),
+        sharedRoomMs: parseMs(roomReflectionProjection(db,roleId,todayLocalDate,nowIso).latest),
         dbLastAutonomyMs,
         todayDirectChatMaxMs,
         todayOtherActivityMaxMs,
@@ -376,7 +383,7 @@ export class AutonomyReflectionCoordinator {
     // 1) DL-225：晚间日终回顾（21:00–23:00，当日有真实直聊或非首活自主活动且未写或滞后于当日最新互动，且直聊静默 ≥10 分钟）
     const todayRealActivityMs = maxNullableMs(
       snapshot.todayDirectChatMaxMs,
-      snapshot.todayOtherActivityMaxMs,
+      maxNullableMs(snapshot.todayOtherActivityMaxMs,snapshot.sharedRoomMs),
     );
     if (
       todayRealActivityMs !== null &&
@@ -395,7 +402,7 @@ export class AutonomyReflectionCoordinator {
         this.eveningEndHour,
         this.deps.timeZone,
       );
-      const silenceAnchorMs = lastDirectMs;
+      const silenceAnchorMs = Math.max(lastDirectMs,snapshot.sharedRoomMs ?? 0);
       const eveningDueMs = Math.max(
         eveningStartMs,
         silenceAnchorMs + this.postMemorySilenceMs,
@@ -504,6 +511,9 @@ export class AutonomyReflectionCoordinator {
           .get(roleId,c.due.wakeId)) {candidates.splice(i,1);continue;}
         const retry = opportunities.retry(c.due.wakeId);
         if (retry?.retryAt) c.wakeAtMs=Math.max(c.wakeAtMs,Date.parse(retry.retryAt));
+        const effective=Math.max(nowMs,c.wakeAtMs);
+        const quiet=new AutonomyQuietPolicy(this.deps.timeZone);
+        if (quiet.quiet(effective)) c.wakeAtMs=quiet.next(effective);
         c.dueKey += ":"+c.due.wakeId+":"+snapshot.generation+":"+(retry?.attempts ?? 0);
         if (arbitration.findBlockingWake(roleId,new Date(Math.max(nowMs,c.wakeAtMs)).toISOString(),c.due.kind))
           candidates.splice(i,1);
@@ -699,6 +709,9 @@ export function buildReflectionProjection(db: Database.Database, input: Reflecti
   const lines: string[] = [
     `今日回顾材料（业务本地日期 ${today}，仅供私下回顾，不代表必须对用户说话或必须动笔）：`,
   ];
+
+  const sharedRoom = roomReflectionProjection(db,input.roleId,today,input.nowIso);
+  if (sharedRoom.block) lines.push(sharedRoom.block);
 
   // 1) 今日日记与近期日记索引
   const todayDiaries = db

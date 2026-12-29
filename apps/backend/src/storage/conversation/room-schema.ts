@@ -220,3 +220,47 @@ export function verifyRoomV8(db: Database.Database) {
   index(db, "room_fact_sources", "room_fact_origin", "turn_id,revision");
   index(db, "room_audience_events", "room_audience_epoch", "audience_epoch,after_sequence");
 }
+
+/** V10 的投影可以由原件重建。摘要和用户公开定位独立于调度行。 */
+export const roomV10 = `
+  CREATE TABLE room_public_profiles(
+    role_id TEXT PRIMARY KEY NOT NULL, public_role TEXT NOT NULL CHECK(length(public_role)<=48),
+    public_interest TEXT NOT NULL CHECK(length(public_interest)<=36),
+    visible_style TEXT NOT NULL CHECK(length(visible_style)<=36)
+  ) WITHOUT ROWID;
+  CREATE TABLE room_relation_pulses(
+    turn_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
+    from_role_id TEXT NOT NULL, to_role_id TEXT NOT NULL CHECK(from_role_id<>to_role_id),
+    seq INTEGER NOT NULL CHECK(seq>0), payload TEXT NOT NULL CHECK(json_valid(payload)),
+    PRIMARY KEY(turn_id,revision,to_role_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_pulse_direction ON room_relation_pulses(from_role_id,to_role_id,seq);
+  CREATE TABLE room_continuity_index(
+    seq INTEGER PRIMARY KEY, turn_id TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL CHECK(revision>0),
+    source_hash TEXT NOT NULL, priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 5),
+    interaction INTEGER NOT NULL CHECK(interaction IN (0,1)), act_json TEXT CHECK(json_valid(act_json))
+  );
+  CREATE INDEX room_continuity_priority ON room_continuity_index(priority,seq);
+  CREATE INDEX room_continuity_interaction ON room_continuity_index(interaction,seq);
+  CREATE TABLE room_continuity_facts(
+    seq INTEGER NOT NULL REFERENCES room_continuity_index(seq) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK(ordinal>=0), domain TEXT NOT NULL CHECK(domain IN ('plan','journey','item')),
+    fact_key TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), PRIMARY KEY(seq,ordinal)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_continuity_lookup ON room_continuity_facts(domain,fact_key,seq);
+  CREATE TABLE room_summary_checkpoints(
+    role_id TEXT NOT NULL, scope_key TEXT NOT NULL, through_seq INTEGER NOT NULL CHECK(through_seq>0),
+    summary TEXT NOT NULL CHECK(length(summary)>0), source_hash TEXT NOT NULL,
+    witness_ids TEXT NOT NULL CHECK(json_type(witness_ids)='array'), audience_epoch INTEGER NOT NULL,
+    PRIMARY KEY(role_id,scope_key)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_summary_through ON room_summary_checkpoints(through_seq);`;
+
+export function verifyRoomV10(db: Database.Database) {
+  verifyDeclarations(db, roomV10);
+  index(db, "room_relation_pulses", "room_pulse_direction", "from_role_id,to_role_id,seq");
+  index(db, "room_continuity_index", "room_continuity_priority", "priority,seq");
+  index(db, "room_continuity_index", "room_continuity_interaction", "interaction,seq");
+  index(db, "room_continuity_facts", "room_continuity_lookup", "domain,fact_key,seq");
+  index(db, "room_summary_checkpoints", "room_summary_through", "through_seq");
+}

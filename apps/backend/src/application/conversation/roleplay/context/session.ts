@@ -14,16 +14,18 @@ export const privateSession: ContextProvider = (_, draft) => {
   ]);
 };
 
-export const phoneSession: ContextProvider = ({ projection, policy }, draft) => {
+export const phoneSession: ContextProvider = ({ projection, policy, voice }, draft) => {
   const { activeGuardrailRules, directCharacterReply } = policy;
   const sessionLines: string[] = [];
   sessionLines.push(...activeGuardrailRules);
   sessionLines.push(
     "使用纯口语短消息回应。角色卡内的舞台动作、现场描写与演出格式仅用于面对面现场。手机正文不带动作、场景叙述、心理旁白、星号动作或演出标记。",
   );
-  if (projection.phoneVoiceHint) {
-    if (projection.clockPhone) draft.add("turnRequired", "card.phoneClock", "本轮的手机口吻", projection.phoneVoiceHint);
-    else sessionLines.push(projection.phoneVoiceHint);
+  if (voice.phoneVoiceHint) {
+    if (projection.clockPhone) draft.add("turnRequired", "card.phoneClock", "本轮的手机口吻", voice.phoneVoiceHint);
+    else sessionLines.push(voice.phoneVoiceHint);
+  } else if (directCharacterReply && voice.stageVoice) {
+    sessionLines.push("沿用本人的说话习惯｜" + voice.stageVoice);
   }
   if (directCharacterReply) sessionLines.push("沿用人物的年代、亲疏和用词习惯。称谓不改变整句语体。只接短信里能知道的事，不遥写对方的表情、姿态或意图。");
   draft.add("sessionStable", "channel.phone", "短信表达与可见范围", sessionLines);
@@ -56,7 +58,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     );
   }
   // 群聊保留现场的故事格式。缺省节奏按一棒发言处理，避免每个席位各写一段完整情节。
-  if (useSceneExample && pacing === "auto") {
+  if (useSceneExample && !hasAuthorStyle && pacing === "auto") {
     sessionLines.push("以人物此刻的反应为主，顺着正在做的事展开一轮现场互动。需要细写时，用连贯段落写清动作怎么变、话怎么说出口，写到对方可以接话的地方。简单应答可以收短。");
   } else if (naturalGroupTurn) {
     sessionLines.push("接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。");
@@ -73,7 +75,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
       : presetPov;
   sessionLines.push(
     buildSceneReplyFormatInstruction({
-      ...(resolvedPreset?.writing && { pooled: true }),
+      ...(resolvedPreset?.writing && !hasAuthorStyle && { pooled: true }),
       ...(sceneExpression && { expression: sceneExpression }),
       ...(resolvedPreset === null
         ? { narrationPov: effectivePov }
@@ -86,7 +88,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     }),
   );
   const pooled = !!resolvedPreset?.writing && !policy.adminSeat;
-  if ((examples || sceneExpression?.speechOnly || pooled) && activeGuardrailRules.length) {
+  if ((examples || sceneExpression?.speechOnly || pooled || (stage && policy.directCharacterReply)) && activeGuardrailRules.length) {
     // 写法已有明确来源。逐项保留用户启用的边界，避免重新指定卡内文风。
     const rules = resolvedPreset?.guardrailRules;
     if (sceneFeatureActive && (rules?.spatialContinuity ?? true)) sessionLines.push(sceneExpression?.speechOnly
@@ -94,7 +96,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     if (rules?.antiOmniscience ?? true) draft.add("sessionStable", "channel.authorCausality", "当前写法下的事实边界",
       pooled ? "即兴只写眼前。旧事、路线、物件来历和旁人说过的话要有依据。没听清就留着，提议、答应、做到是三件事。" :
         "即兴限于当下，旧事以本人见闻和确证为准。承诺不等于履行，若有跳时则留白。",
-      0, { sourceKey: "rule:causality" });
+      0, { sourceKey: "rule:causality", ruleAudience: policy.kind, ruleStrength: "boundary" });
     // 分阶段角色已有当轮文风、人物取舍与重复话题提示，不重复指定应该如何表演。
     const staged = pooled && stage && policy.directCharacterReply && !sceneExpression?.speechOnly;
     if (rules?.antiRepetition ?? true) {
@@ -216,10 +218,10 @@ export const directSession: ContextProvider = ({ input, policy }, draft) => {
     draft.add("sessionStable", "dialogue.causality", "发言、行动和时间省略的界限", [
       "即兴范围限于此刻。过去按原文，只有明确演出的行动才算做过。你说出口的要求、承诺、打算，无论多笃定，都只是当时说的话。",
       "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。",
-    ], 0, { sourceKey: "rule:causality" });
+    ], 0, { sourceKey: "rule:causality", ruleAudience: policy.kind, ruleStrength: "boundary" });
   }
   const hasTools = input.tools.length > 0;
-  draft.add("sessionStable", "channel.direct", hasTools ? "查证和查阅后的对话衔接" : "日常对话衔接", [
+  const directRules = [
     "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
     ...(hasTools
       ? [
@@ -229,7 +231,11 @@ export const directSession: ContextProvider = ({ input, policy }, draft) => {
             : "查完回到眼前的人和情绪，接上已说的台词，沿用角色的口吻、视角和表达方式。自然带出事实，省去工具口吻、清单和内部字段。",
         ]
       : ["本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。未实际做完的事不要写成已完成。"]),
-  ]);
+  ].join("\n");
+  draft.add("sessionStable", "channel.direct", hasTools ? "查证和查阅后的对话衔接" : "日常对话衔接", directRules, 0,
+    { sourceKey: "rule:lookup", ruleAudience: policy.kind, ruleStrength: "boundary" });
+  draft.reductions.push({ blockId: "channel.direct", pressure: "L3", variant: "compact", full: directRules,
+    compact: "旧事有疑先核对，仍有歧义就问。按本次约定行事，只有真实成功回执才算办成。用角色口吻接话。" });
 };
 
 export const presetItems: ContextProvider = ({ input, policy, localClock, macroContext }, draft) => {

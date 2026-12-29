@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createFixtureWithModel, deferred, type Fixture } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, createDaytimeFixtureWithModel, deferred, type Fixture } from "../fixtures/conversation-fixture.js";
 import { seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
@@ -82,7 +82,7 @@ test("主角色发布定向书签扩展后自选往来征求反馈，双方存�
     }
     yield {type: "completed", stopReason: "stop"};
   }};
-  const f = createFixtureWithModel(model);
+  const f = createDaytimeFixtureWithModel(model);
   const {app, roleId} = f;
   targetRoleId = roleId;
   try {

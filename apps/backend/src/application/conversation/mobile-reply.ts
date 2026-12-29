@@ -1,3 +1,5 @@
+import { recordDelivery } from "../../storage/role/mobile-cognition-store.js";
+import { verifyBurst } from "../../storage/role/mobile-burst.js";
 import { readOnlyCapabilities } from "../../domain/mobile-cognition.js";
 import { readonlyCognition } from "./roleplay/readonly-cognition.js";
 import type { AgentRunResult } from "../../domain/conversation.js";
@@ -42,7 +44,7 @@ export function prepareMobileReply(
     }
     const claimed = store.listClaimedMessages(executionId);
     const message = claimed[0];
-    if (claimed.length !== 1 || !message || message.messageId !== execution.triggerMessageId ||
+    if (!message || (desktop ? claimed.length !== 1 : !verifyBurst(db, executionId, message.messageId, claimed.length)) || message.messageId !== execution.triggerMessageId ||
         message.windowId !== windowId || message.channel !== (desktop ? "scene" : "phone") || message.sourcePlatform !== "nowadays" ||
         (message.references?.length ?? 0) > 1 || store.hasAssistantAttachment(executionId)) forbidden();
     if (desktop) {
@@ -50,13 +52,29 @@ export function prepareMobileReply(
       if (message.attachments?.length || message.references?.length || running.mobileAuthorized) forbidden();
       return { message, image: undefined };
     }
+    // 桌面模型视图会隐藏手机引用。只核对引用关系，正文仍须经过手机可见性与修订投影。
+    const reference = db.prepare(`SELECT s.reply_message_id FROM mobile_submissions s
+      LEFT JOIN message_references r ON r.source_message_id=s.message_id
+      WHERE s.message_id=? GROUP BY s.message_id
+      HAVING (s.reply_message_id IS NULL AND count(r.reference_id)=0)
+        OR (count(r.reference_id)=1 AND r.role_id=? AND r.window_id=? AND r.target_kind='message'
+          AND r.target_message_id=s.reply_message_id AND r.target_attachment_id IS NULL)`).pluck();
+    for (const item of claimed) {
+      if (reference.get(item.messageId,roleId,windowId) === undefined) forbidden();
+      if (item.windowId !== windowId || item.channel !== "phone" || item.sourcePlatform !== "nowadays" ||
+          (item.references?.length ?? 0) > 1 || claimed.length > 1 && (item.attachments?.length ||
+          mobileReplyAttachment(db, executionId, item.messageId) !== null)) forbidden();
+    }
     const attachmentId = mobileReplyAttachment(db, executionId, message.messageId);
     const attachments = message.attachments ?? [];
     if (attachmentId === undefined || attachments.length !== (attachmentId === null ? 0 : 1)) forbidden();
     const image = attachmentId ? mobileImageInfo(db, roleId, message.windowId, message.messageId) : undefined;
     if (attachmentId !== null &&
         (image?.attachmentId !== attachmentId || attachments[0]?.attachmentId !== attachmentId)) forbidden();
-    return { message, image };
+    const ref = reference.get(message.messageId,roleId,windowId);
+    if (ref && !mobileQuotedEvidence(db, executionId)) forbidden();
+    return { message: claimed.length === 1 ? message : { ...message,
+      content: claimed.map(m => m.content).join("\n") }, image };
   }
 
   const { message: current, image } = authorize();
@@ -105,6 +123,7 @@ export function prepareMobileReply(
   ].join("\n") : [
     `你是角色「${displayName}」，正在与对方单独发短信。`,
     portrait.identity, portrait.style, portrait.known,
+    store.listClaimedMessages(executionId).length > 1 && "这些是对方按顺序连发的短信。结合最后一句理解整段情绪变化，只整体回复一次。",
     remembered, shared?.text, history.topic, quoted?.image && "引用短信只有图片标记和配文，未重新发送被引原图，不能编造其内容。", captionOnly && "图片未识别，本轮只根据配文继续，不得编造画面。",
     "只接这段短信里能知道的事。沿用自己的称呼和口吻，直接发简短口语，不写动作、旁白、心理、渠道标签或演出标记。",
     "本次只能回复文字，不能查其他会话、操作电脑、修改状态或代发消息。不要声称完成了这些操作。",
@@ -156,7 +175,15 @@ export function prepareMobileReply(
         beforeModelDispatch();
         // 在首个模型请求前写依赖证明，崩溃后不可把共享检查点作为有工具的普通执行恢复。
         shared?.publish(executionId);
+        if (history.topicRefs.length && owner) recordDelivery(db,roleId,executionId,
+          "topic:" + owner.chatId,1,"futureSms",history.topicRefs);
         if (owner) ctx.mobileCognition?.reserve(owner.chatId, executionId);
+        if (db.prepare(`SELECT 1 FROM mobile_bursts JOIN mobile_reply_batch_inputs USING(batch_id)
+          WHERE message_id=?`).get(current.messageId)) {
+          const firstDispatch = db.prepare(`UPDATE mobile_bursts SET phase='dispatched' WHERE phase='claimed' AND batch_id IN
+            (SELECT batch_id FROM mobile_reply_batch_inputs WHERE message_id=?)`).run(current.messageId);
+          if (firstDispatch.changes !== 1) forbidden();
+        }
         return modelCalls.start(call);
       },
     },

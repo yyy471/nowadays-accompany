@@ -4,7 +4,8 @@ import { MemoryFormationUnitStore } from "../../storage/memory/memory-formation-
 import { reconcileCognitionInvalidations } from "../../storage/role/mobile-cognition-store.js";
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
-import { applyPeerUpdates, peerHistory } from "./peer-memory.js";
+import { peerRanges, settlePeers } from "./peer-review.js";
+import { peerHistory } from "./peer-memory.js";
 import type { FactAuthority, MemoryDecision } from "../../domain/memory-fact.js";
 import { outcomeEvidence } from "../../storage/memory/memory-outcome-evidence.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
@@ -480,7 +481,8 @@ export class MemoryService {
     try {
       while (true) {
         // 候选与关联事件会随操作变化，逐轮按最新内容重测预算。
-        const context = this.prepareBatchContext(roleId, batch.evidence.map(item => item.content.slice(0, 2000)).join("\n").slice(0, 16000).toLowerCase(),batch.roomId);
+        const context = this.prepareBatchContext(roleId, batch.evidence.map(item => item.content.slice(0, 2000)).join("\n").slice(0, 16000).toLowerCase(),
+          batch.roomId, batch.evidence.map(item => item.evidence.evidenceId));
         const social = batch.evidence.filter(({evidence:e}) => e.sourceKind === "group_turn" || e.sourceKind === "role_exchange");
         if (social.length) context.peerHistory = peerHistory(this.store.getDatabase(),roleId,this.now().toISOString(),
           social.map(item => item.evidence.evidenceId));
@@ -521,6 +523,7 @@ export class MemoryService {
           if (repairClues.length) modelInput.repairClues=repairClues;
           this.assertRequestCapacity(modelInput);
           modelInvoked = true;
+          const ranges = peerRanges(this.store.getDatabase(),roleId,this.now().toISOString(),next);
           const raw = await this.model.form(modelInput, {
             onUsage: (usage) => {
               callUsage = usage;
@@ -530,7 +533,7 @@ export class MemoryService {
             },
           });
           const parsed=parseFormationResponse(raw,this.capacity?.maxOutputChars);
-          const result=this.applyResponse(roleId,batch,next,parsed,context);
+          const result=this.applyResponse(roleId,batch,next,parsed,context,ranges);
           response=result.applied;
           uncovered ||= result.uncovered;
           issues.push(...parsed.issues);
@@ -795,7 +798,7 @@ export class MemoryService {
     return delays[index] ?? 3_600_000;
   }
 
-  private prepareBatchContext(roleId: string, evidenceText = "", roomId?: string | null): BatchContext {
+  private prepareBatchContext(roleId: string, evidenceText = "", roomId?: string | null, evidenceIds?: readonly string[]): BatchContext {
     const currentRound = this.store.getCurrentRound(roleId);
     const refineCandidates = this.store.listRefineCandidates(
       roleId,
@@ -814,7 +817,7 @@ export class MemoryService {
     return {
       roleName: this.store.roleName(roleId),
       openThreads: evidenceText ? new CharacterThreadService(this.store.getDatabase(), roleId)
-        .review(evidenceText, this.now().toISOString(), roomId) : [],
+        .review(evidenceText, this.now().toISOString(), roomId, evidenceIds) : [],
       currentRound,
       refineCandidates: refineCandidates.filter(e => allowed.has("event:" + e.eventId)),
       summaryCandidates: summaryCandidates.filter(s => allowed.has("daily_summary:" + s.summaryId)),
@@ -914,13 +917,14 @@ export class MemoryService {
     return records;
   }
 
-  private applyResponse(roleId:string,batch:StartedBatch,next:NextSegment[],parsed:ReturnType<typeof parseFormationResponse>,context:BatchContext) {
+  private applyResponse(roleId:string,batch:StartedBatch,next:NextSegment[],parsed:ReturnType<typeof parseFormationResponse>,context:BatchContext,ranges:ReturnType<typeof peerRanges>) {
     const db=this.store.getDatabase();
     const applied:MemoryFormationResponse={operations:[]};
     return db.transaction(()=>{
       const resolver=new ExperienceResolver(db,roleId);
       for (const item of next) if (!resolver.evidence(item.evidence.evidenceId))
         throw new MemoryOperationInvalidError("本批原件已失效",{evidenceId:item.evidence.evidenceId});
+      const peerGroups: NonNullable<MemoryFormationResponse["peerUpdates"]>[] = [];
       const localKeys=new Set<string>();
       let committed=0;
       for (const {path,value} of parsed.groups) {
@@ -931,6 +935,7 @@ export class MemoryService {
           this.applyGroup(roleId,batch,next,value,context);
           db.exec("RELEASE formation_group");
           if (op?.op==="create_event") localKeys.add(op.localKey);
+          if (value.peerUpdates) peerGroups.push(value.peerUpdates);
           applied.operations.push(...value.operations);
           committed++;
         } catch (error) {
@@ -949,6 +954,7 @@ export class MemoryService {
       const uncovered=new MemoryFormationUnitStore(db,roleId).settle(next,batch.batch.batchId,now,coversClue);
       for (const item of next) if (!deferredEvidence.has(item.evidence.evidenceId))
         this.store.markSegmentProcessed(item.evidence.evidenceId,item.segment.segmentIndex,now);
+      settlePeers(db,roleId,now,batch.batch.batchId,next,ranges,peerGroups,deferredEvidence,context.peerHistory);
       return {applied,uncovered};
     }).immediate();
   }
@@ -977,11 +983,6 @@ export class MemoryService {
       const now = this.now().toISOString();
       const threads = new CharacterThreadService(db,roleId);
       const preferences = new LearnedPreferenceService(db,roleId);
-      if (response.peerUpdates?.length) {
-        const complete = new Set(next.filter(s => s.segmentCount === 1 &&
-          (s.evidence.sourceKind === "group_turn" || s.evidence.sourceKind === "role_exchange")).map(s => s.evidence.evidenceId));
-        applyPeerUpdates(db,roleId,now,response.peerUpdates,complete,context.peerHistory);
-      }
       for (const proposal of [...response.characterThreads ?? [], ...response.learnedPreferences ?? []]) {
         if (proposal.sourceEvidenceIds.some(id => !submitted.has(id)))
           throw new MemoryOperationInvalidError("关注线或偏好的依据超出本次可见片段");

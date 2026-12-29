@@ -961,7 +961,7 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
       onSaved={saved => sync.current?.metadata(saved)}/>}
     {membersOpen && room && <RoomPresence room={room} roles={roles} channel={channel} onDirect={onDirect} close={() => setMembersOpen(false)}
       locked={requesting || sending || otherDraft.sending || current?.status === 'generating' || (!!room.ready && !room.waitReason)}
-      save={body => command('presence', body)}/>}
+      savePosition={body => command('public-position', body)} save={body => command('presence', body)}/>}
     <Modal className="room-options-modal" open={imageMenu} title="房间过场图" onClose={()=>setImageMenu(false)}>
       <div className="room-options room-modal-content">
         {sceneOptions?.reason && <p>{sceneOptions.reason}</p>}

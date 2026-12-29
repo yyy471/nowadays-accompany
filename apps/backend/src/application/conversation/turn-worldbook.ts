@@ -10,9 +10,9 @@ export function turnWorldbook(db: Database.Database, roleId: string, executionId
   snapshot: WorldbookRuntimeSnapshot, resume = false,
   activation?: { scope?: ActivationScope; channel:"scene" | "phone"; sources:WorldbookSource[]; isCurrent?: () => boolean }) {
   const hasPolicies = snapshot.books.some(book => book.entries.some(e => e.activation));
-  const store = activation?.scope && (hasPolicies || activation.scope.kind === "room")
+  const store = activation?.scope && (hasPolicies || activation.scope.kind !== "direct")
     ? new WorldbookActivationStore(db,roleId,activation.scope,snapshot.revision) : undefined;
-  const state = hasPolicies ? store?.prepare(executionId) : undefined;
+  const state = hasPolicies || activation?.scope?.kind==="autonomy" ? store?.prepare(executionId) : undefined;
   const plan = prepareWorldbooks(snapshot,activation?.sources ?? [],{
     channel:activation?.channel ?? "scene", turn:state?.turn ?? 1, states:state?.states ?? new Map(),
   });
@@ -49,7 +49,7 @@ export function turnWorldbook(db: Database.Database, roleId: string, executionId
     enabled, accept, automatic:plan.matches,
     commit(now:string) {
       if (store && isCurrent()) {
-        store.commit(executionId, plan.changes(deliveredKeys), now, state?.states);
+        store.commit(executionId, plan.changes(deliveredKeys), now, state?.states,state?.turn);
       }
     },
     access: {

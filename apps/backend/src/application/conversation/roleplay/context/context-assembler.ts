@@ -1,5 +1,5 @@
 import type { AgentSystemPrompt, SessionReduction } from "../../agent-system-prompt.js";
-import { CONTEXT_LAYERS, type ContextBlock, type ContextTraceEntry } from "./context-block.js";
+import { CONTEXT_LAYERS, ruleScope, type ContextBlock, type ContextTraceEntry } from "./context-block.js";
 
 /** 只编排候选顺序。预算、示例压缩及实际送达均在 selectAgentContext 中决定。 */
 export class ContextAssembler {
@@ -12,16 +12,23 @@ export class ContextAssembler {
     }
     // 只有提供方明确标注同一职责的规则才能合并。作者原文、同名预设和不同权限的块不按文本猜测。
     const rules = new Map<string, ContextBlock>();
+    const keyOf = (block: ContextBlock) => {
+      const scope = ruleScope(block);
+      return scope && JSON.stringify([scope, block.required]);
+    };
     for (const block of active) {
-      if (!block.sourceKey?.startsWith("rule:")) continue;
-      const previous = rules.get(block.sourceKey);
-      if (!previous || (block.required && !previous.required) ||
-          (block.required === previous.required && block.content.length < previous.content.length)) {
-        rules.set(block.sourceKey, block);
-      }
+      const key = keyOf(block);
+      if (!key) continue;
+      const previous = rules.get(key);
+      if (!previous || block.content.length < previous.content.length) rules.set(key, block);
     }
-    const duplicates = active.filter(b => b.sourceKey?.startsWith("rule:") && rules.get(b.sourceKey) !== b);
-    const kept = active.filter(block => !block.sourceKey?.startsWith("rule:") || rules.get(block.sourceKey) === block);
+    const duplicates: ContextBlock[] = [];
+    const kept = active.filter(block => {
+      const key = keyOf(block);
+      if (!key || rules.get(key) === block) return true;
+      duplicates.push(block);
+      return false;
+    });
     const ordered = CONTEXT_LAYERS.flatMap(layer => kept
       .filter(block => block.layer === layer)
       .sort((a, b) => b.priority - a.priority));

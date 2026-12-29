@@ -78,7 +78,11 @@ function patchUnits(state: WindowSceneState, input: SceneAmendmentInput, protect
     add(goalField(state, goal), p => { (p.upsertGoals ??= []).push(goal); });
   }
   if (allowed.has("relationship_and_tone") && patch.relationshipAndTone) {
-    add("relationship", p => { p.relationshipAndTone = patch.relationshipAndTone; });
+    const { tone, relationshipDynamics } = patch.relationshipAndTone;
+    if (tone !== undefined) add("relationship:tone", p => { (p.relationshipAndTone ??= {}).tone = tone; });
+    if (relationshipDynamics !== undefined) add("relationship:agreement", p => {
+      (p.relationshipAndTone ??= {}).relationshipDynamics = relationshipDynamics;
+    });
   }
   if (allowed.has("notes")) for (const note of patch.appendNotes ?? []) {
     add(noteKey(note), p => { (p.appendNotes ??= []).push(note); });

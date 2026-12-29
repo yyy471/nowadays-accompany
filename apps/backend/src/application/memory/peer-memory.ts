@@ -88,20 +88,33 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
   if (!room) peers = mentionedPeers(peers,focus.userLine);
   if (!peers.length) return;
   const ids = peers.map(p => p.roleId);
-  const records = store.records(ids,24);
+
   // 同一批当事人可以有多件事。仅按亲历事实链中的原件阻止失效约定回流，不能连带抹掉别的约定。
-  const rows = records.filter(r => (!room || !focus.canUsePlan || (r.kind !== "agreed" && r.kind !== "proposed") ||
+  const visible = (r: PeerRecord) => (!room || !focus.canUsePlan || (r.kind !== "agreed" && r.kind !== "proposed") ||
       r.sources.every(s => focus.canUsePlan!(s.sourceId))) &&
     r.participants.every(id => id === owner || id === PLAYER_ID || ids.includes(id)) &&
-    r.sources.every(s => s.scope.kind === "room" && sharedWith(s.witnessIds,audience.presentIds,audience.recipientIds)));
+    r.sources.every(s => s.scope.kind === "room" && sharedWith(s.witnessIds,audience.presentIds,audience.recipientIds));
+  // 同一位同伴的多条旧印象不占用其他关系的展示名额。
+  const impressions = new Set<string>();
+  const rows = store.recordsForAudience(ids,r => {
+    if (!visible(r)) return false;
+    if (r.kind !== "impression") return true;
+    const peer = r.participants.find(id => id !== owner);
+    if (!peer || impressions.has(peer)) return false;
+    impressions.add(peer);
+    return true;
+  });
   const seen = rows.flatMap(row => row.sources);
   const versions = [...rows];
   const listeners = [...new Set([...audience.presentIds,...audience.recipientIds])];
   const circles = sharedCircle(store,owner,ids,listeners,room,seen);
   // 只有作者在原约定的当事人面前可重新使用自己的成果。私约、私人收件内容和剧情时钟均不接受此投影。
-  const preparations = !room || audience.storyTime !== undefined ? [] : rows.filter(r =>
-    r.preparationQuote && r.kind === "agreed" && sharedWith(r.participants,listeners)).slice(0,2).flatMap(r => {
-      const work = new PeerOutreachStore(db,owner).preparations(r.id,store)[0];
+  const outreach = new PeerOutreachStore(db,owner);
+  const preparations = !room || audience.storyTime !== undefined ? [] : store.recordsForAudience(ids,r =>
+    !!r.preparationQuote && sharedWith(r.participants,listeners) && visible(r) &&
+      !!outreach.preparations(r.id,store).length,2,"agreed").flatMap(r => {
+      const work = outreach.preparations(r.id,store)[0];
+      versions.push(r); seen.push(...r.sources);
       if (!work) return [];
       seen.push(work.source);
       return [{共同约定:r.description,本人准备的材料:work.text}];
@@ -116,7 +129,7 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
       channels.push(roomExperienceLabel(other));
       seen.push(second);
     }
-    const impression = latestStance(store,p.roleId,records);
+    const impression = latestStance(store,p.roleId,rows);
     if (impression?.stance) {
       seen.push(...impression.sources);
       versions.push(impression);
@@ -154,7 +167,7 @@ export function peerConversationContext(db: Database.Database, owner: string, pe
   if (!together.length) return;
   const prior = [owner,peer].flatMap(actor => store.recent(actor,actor === owner ? peer : owner,"exchange",3))
     .filter(s => samePair(s,owner,peer));
-  const records = store.records([peer],24).filter(r => r.id !== ongoing?.id && r.participants.every(id => id === owner || id === peer) &&
+  const records = store.recordsForAudience([peer], r => r.id !== ongoing?.id && r.participants.every(id => id === owner || id === peer) &&
     r.sources.every(s => s.scope.kind === "room" ? sharedWith(s.witnessIds,[owner,peer]) : samePair(s,owner,peer)));
   const lines = [...together,...store.recent(owner,peer,"room",3),...prior].sort(chronological);
   const circles = sharedCircle(store,owner,[peer],[owner,peer],false);
@@ -178,9 +191,9 @@ export function peerHistory(db: Database.Database, owner: string, now: string, i
   const store = new PeerMemoryStore(db,owner,now);
   const current = [...store.sources(ids).values()];
   const peers = unique(current.flatMap(s => s.witnessIds)).filter(id => id !== owner && id !== PLAYER_ID);
-  return store.records(peers,20).filter(r => ["impression","agreed","proposed"].includes(r.kind) &&
+  return store.recordsForAudience(peers, r => ["impression","agreed","proposed"].includes(r.kind) &&
     current.some(s => permittedScope(s,r.participants,r.sources[0]?.scope.kind === "exchange") &&
-      r.sources.every(old => sharedWith(old.witnessIds,s.witnessIds)))).slice(0,5)
+      r.sources.every(old => sharedWith(old.witnessIds,s.witnessIds))))
     .map(r => ({ id:r.id, kind:r.kind, participants:participantNames(r,owner), description:r.description,
       ...(r.understanding && {understanding:r.understanding}) }));
 }
@@ -209,10 +222,10 @@ export function applyPeerUpdates(db: Database.Database, owner: string, now: stri
     if (ref && !previousId) continue;
     const ids = unique(update.sourceEvidenceIds);
     const incoming = ids.flatMap(id => available.get(id) ?? []).sort(chronological);
-    if (incoming.length !== ids.length || /[\p{Cc}<>\[\]{}]/u.test(description)) continue;
+    if (!ids.length || incoming.length !== ids.length || /[\p{Cc}<>\[\]{}]/u.test(description)) continue;
     const speakers = unique(incoming.map(s => s.actorId));
     const peers = unique(incoming.flatMap(s => s.witnessIds)).filter(id => id !== owner && id !== PLAYER_ID);
-    const before = previousId ? store.records(peers,20).find(r => r.id === previousId) : undefined;
+    const before = previousId ? store.current(peers,previousId) : undefined;
     if (previousId && (!before || before.occurredAt > incoming[0]!.occurredAt ||
         incoming.some(s => before.sources.some(old => old.evidenceId === s.evidenceId)))) continue;
     const privatePair = incoming[0]!.scope.kind === "exchange";

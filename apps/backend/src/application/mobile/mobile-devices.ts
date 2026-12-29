@@ -1,3 +1,4 @@
+import { revokeTopics } from "../../storage/role/mobile-images.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { activePolicy, choices, requireCognitionAdmin, scopeChanged } from "../../domain/mobile-cognition.js";
 import { reconcileCognitionInvalidations } from "../../storage/role/mobile-cognition-store.js";
@@ -97,6 +98,11 @@ export class MobileDevices {
       if (old.kind === "group" && (current?.kind !== "group" || current.audienceVersion !== old.audienceVersion)) {
         this.chats?.rooms?.invalidate(old);
       }
+      if (old.kind === "direct" && old.canImage && (current?.kind !== "direct" || !current.canImage ||
+          current.cognition?.grantId !== old.cognition?.grantId)) {
+        try { this.chats?.roles.withStore(old.peer.roleId, ({business:{db}}) =>
+          db.transaction(() => revokeTopics(db,old.chatId))()); } catch { /* 授权版本已变，旧投影不可读。 */ }
+      }
       if (old.kind !== "direct" || !old.cognition?.enabled || current?.cognition?.enabled &&
           current.cognition.grantId === old.cognition.grantId && current.cognition.version === old.cognition.version) continue;
       this.cognition.invalidate(old.cognition.grantId);
@@ -108,6 +114,7 @@ export class MobileDevices {
       this.events?.stream.close();
       this.lastForegroundAt = undefined;
       this.chats?.wakeChanges();
+      this.chats?.rooms?.disconnect();
     } else if (this.events?.external && previous?.remote !== next.device?.remote) this.events.stream.close();
     this.calls?.changed(next.device?.binding);
   }
@@ -763,6 +770,8 @@ export class MobileDevices {
       const { address, port } = this.state.config;
       const chats = session.chats.map((chat, i) => ({ ...chat, rp: this.rp(binding.grants[i]!) }));
       return { ...session, features: { cognition: chats.some(c => c.rp.crossDeviceAllowed), replyStatus: true, replyUpdates: true, imageRetention: true,
+        burst: { version: 1, quietMs: 800, maxWaitMs: 3000, maxMessages: 6, maxCharacters: 4000 },
+        segments: true, imageTopics: true, viewSync: true, noticeInbox: true, roomRuns: true, liveUpdates: true,
         singleAttempt: true, roomInteraction: true, contextConsent: true, callMemoryUses: true },
         chats, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true, events: true }),
         ...(this.remote && { endpoints: { via: external ? "ipv6" : "lan",
@@ -788,7 +797,6 @@ export class MobileDevices {
       if (!data.success) throw new AppError(400, "MOBILE_INVALID_REQUEST", "请检查认知请求");
       return this.manageCognition(action, { ...data.data, chatId, deviceId: binding.deviceId } as CognitionCommand, true);
     }
-    if (this.calls && /^\/mobile\/v1\/calls(?:[/?]|$)/.test(path)) return this.calls.receive(binding, data, paused);
     const verify = () => {
       // 图片解码和同步等待期间可以调整另一入口。仅在当前监听、签名身份与授权全部保持时继续。
       if (!this.available(external) || generation !== (external ? this.remote?.generation : this.homeGeneration)) throw offline();
@@ -802,6 +810,7 @@ export class MobileDevices {
       if (live !== binding) throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权范围已变更");
       return live;
     };
+    if (this.calls && /^\/mobile\/v1\/calls(?:[/?]|$)/.test(path)) return this.calls.receive(binding, data, paused, verify);
     const chats = this.chats;
     if (chats && data.upgrade) {
       const target = /^\/mobile\/v1\/events\?scopeVersion=([1-9]\d{0,8})&mode=(foreground|background)$/.exec(path);
@@ -810,6 +819,7 @@ export class MobileDevices {
       mobileSession(binding, client);
       return data.upgrade(stream => {
         // 一个已绑定设备只保留最新连接。切换前后台或网络时，旧连接的迟到心跳不能覆盖新状态。
+        if (this.events?.foreground) chats.rooms?.disconnect();
         this.events?.stream.close();
         const wake = chats.subscribe(binding, paused, verify, stream);
         if (stream.signal.aborted) return;
@@ -817,7 +827,10 @@ export class MobileDevices {
         this.events = active;
         if (active.foreground) this.lastForegroundAt = active.at;
         stream.signal.addEventListener("abort", () => {
-          if (this.events === active) this.events = undefined;
+          if (this.events === active) {
+            this.events = undefined;
+            if (active.foreground) chats.rooms?.disconnect();
+          }
         }, { once: true });
         stream.onHeartbeat(() => {
           if (this.events !== active || !this.available(external) || stream.signal.aborted) return stream.close();

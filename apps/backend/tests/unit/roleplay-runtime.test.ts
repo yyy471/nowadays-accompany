@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ChannelPolicyFactory } from "../../src/application/conversation/roleplay/channel-policy.js";
+import { createFrame } from "../../src/application/conversation/roleplay/roleplay-frame.js";
 import { RoleplayRuntimeFactory } from "../../src/application/conversation/roleplay/roleplay-runtime.js";
 import type { CardExtensionSlot } from "../../src/application/conversation/roleplay/card-runtime.js";
 import type { RoleContext, RoleplayPromptInput } from "../../src/application/conversation/roleplay/prompt-input.js";
@@ -282,7 +284,7 @@ test("文风保留作者的条件和例外，改名或改写题材不触发另�
   assert.equal(new Set(prompts).size, 1);
 });
 
-test("选择文风后，私聊与群聊不再从卡片拾取动作比例，纯台词和手机均使用短句规则", () => {
+test("选择文风后，现场直聊保留作者节奏，群聊隔离原始场面，纯台词和手机均使用短句规则", () => {
   const runtime = new RoleplayRuntimeFactory(settings);
   const dialoguePreset = { ...resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig()),
     writing: { card: { ...builtinWritingStyles[0]!, core: "先描写晨雾。", short: "短消息用常用词。" }, extra: "不要擅自送礼。" } };
@@ -293,7 +295,8 @@ test("选择文风后，私聊与群聊不再从卡片拾取动作比例，纯�
     assert.match(turn.requiredFooter!, /先描写晨雾/);
     assert.match(turn.requiredFooter!, /不要擅自送礼/);
     assert.match(JSON.stringify(turn), /禁止模糊化描写/);
-    assert.doesNotMatch(JSON.stringify(turn), /按作者的一对一节拍|先想这句话平时会怎么说|<scene_examples>|「回声。」/);
+    if ("groupChat" in args) assert.doesNotMatch(turn.sessionStable!, /按作者的一对一节拍|<scene_examples>/);
+    else assert.match(turn.sessionStable!, /动作和台词1:1[\s\S]*「回声。」/);
   }
   const lines = runtime.create({ ...input(structured(true, "只写台词。不写旁白。")), dialoguePreset });
   const phone = runtime.create({ ...base, replyChannel: "phone" });
@@ -314,7 +317,8 @@ test("正常陪伴现场从文风库取整段示例，手机、纯台词、简�
   for (const replyPacing of ["auto", "balanced", "rich"] as const) {
     const result = runtime.create({ ...base, dialoguePreset: { ...dialoguePreset, replyPacing } });
     assert.ok(result.requiredFooter!.includes(sample));
-    assert.doesNotMatch(result.requiredFooter!, /回声。|押韵句式/);
+    assert.match(result.requiredFooter!, /原声语感.*回声。/);
+    assert.match(result.sessionStable!, /押韵句式/);
     const reduction = result.sessionReductions!.find(red => red.full.includes(sample))!;
     assert.ok(!reduction.compact.includes(sample) && reduction.compact.includes(card.core));
     assert.match(reduction.compact, /禁止模糊描写/);
@@ -356,7 +360,8 @@ test("完整情景范例后重申当前人物的说话分寸，手机、已切�
   const phone = runtime.create({ ...base, dialoguePreset, replyChannel: "phone" });
   assert.match(phone.requiredFooter!, /分清提出、接受和真正动手/);
   assert.doesNotMatch(phone.requiredFooter!, /现场示例|本轮只演/);
-  assert.doesNotMatch(footer, /五段旁白|单轮一次|回声。/);
+  assert.doesNotMatch(footer, /五段旁白|单轮一次/);
+  assert.match(footer, /回声。/);
   const after = runtime.create({ ...base, dialoguePreset, activeStageId: "b" });
   assert.doesNotMatch(JSON.stringify(after), /先问清他的意思|叫小何/);
   for (const other of [runtime.create(base), runtime.create({ ...base, dialoguePreset, replyChannel: "phone" })]) {
@@ -497,7 +502,7 @@ test("现场的明确对白范围由卡片、节奏和近端提醒共用，普�
 });
 
 
-test("排雷回归：角色上一轮措辞不单独激活新手法，简洁与默认群聊不泄露手法例句，且文风池保留声线语速同时滤净混写格式指令", () => {
+test("排雷回归：角色上一轮措辞不单独激活新手法，简洁与默认群聊不泄露手法例句，且现场保留作者明确的声线与节奏", () => {
   const runtime = new RoleplayRuntimeFactory(settings);
   const style = [
     "说话习惯：语气温柔，回答总是慢半拍。每轮五段，动作和台词1:1，句尾押韵。",
@@ -513,9 +518,9 @@ test("排雷回归：角色上一轮措辞不单独激活新手法，简洁与�
     dialoguePreset,
     recentReplies: ["“没必要。”"],
   });
-  assert.match(greet.stablePrefix!, /语气温柔.*回答总是慢半拍/u);
-  assert.match(greet.stablePrefix!, /声线沙哑低沉/u);
-  assert.match(greet.stablePrefix!, /语速很慢/u);
+  assert.match(greet.sessionStable!, /语气温柔.*回答总是慢半拍/u);
+  assert.match(greet.sessionStable!, /声线沙哑低沉/u);
+  assert.match(greet.sessionStable!, /语速很慢/u);
   assert.doesNotMatch(greet.stablePrefix!, /五段|排版三段|1:1|押韵/u);
   assert.doesNotMatch(greet.requiredFooter!, /各有打算时/u);
 
@@ -578,4 +583,67 @@ test("阶段二 #6：普通日常连续直聊收敛重复尾部防御词，边�
     sceneLedger: { enabled: true, state: doneGoalState },
   });
   assert.doesNotMatch(doneGoalCasual.requiredFooter!, /如果先前的打算/u);
+});
+
+test("只读声纹无执行依赖，不展开原卡、在场人私密信息和未激活阶段", () => {
+  const runtime = new RoleplayRuntimeFactory({ ...settings, now: () => assert.fail("只读无需执行时钟") });
+  const roleContext = { ...structured(true), state: { subtext: "私密想法" } };
+  for (const channel of ["scene", "phone", "autonomy"] as const) {
+    const projection = runtime.projectVoice({ roleContext }, channel);
+    assert.ok(Object.isFrozen(projection));
+    assert.deepEqual(Object.keys(projection).sort(), ["phoneVoiceHint","stageVoice","voiceSamples"]);
+    assert.doesNotMatch(JSON.stringify(projection), /私密想法|传入会场|听得见吗|只接收信号/u);
+    if (channel === "scene") assert.match(projection.voiceSamples!, /回声/u);
+  }
+});
+
+test("同场常驻工具不升风险，真实工具续轮和任务表演按结果升级", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const policy = new ChannelPolicyFactory();
+  const role = structured(true);
+  const card = runtime.cards.create(role, "a");
+  const base: RoleplayPromptInput = { ...input(role, "晚饭吃什么？"), previousUserAt: "2026-12-16T02:55:00Z",
+    tools: [{ source: "autonomy", name: "history_lookup", description: "", inputSchema: {},
+      execute: async () => { throw new Error("UNEXPECTED_TOOL"); } }] };
+  const frame = (patch: Partial<RoleplayPromptInput>) => createFrame({ ...base, ...patch }, settings, card, policy);
+  assert.equal(frame({}).risk.profile, "low");
+  assert.equal(frame({}).risk.toolsAvailable, true);
+  assert.equal(frame({ replyChannel: "phone" }).risk.profile, "restricted");
+  assert.equal(frame({ hasActualToolCalls: true }).risk.profile, "forensic");
+  assert.equal(frame({ hasToolReceipts: true }).risk.profile, "forensic");
+  assert.equal(frame({ hasWorldbookQuestion: true }).risk.profile, "forensic");
+  assert.equal(frame({ toolOutcome: "pending" }).policy.presentationMode, "task_working");
+  assert.equal(frame({ toolOutcome: "success" }).policy.presentationMode, "task_return");
+  assert.equal(frame({ toolOutcome: "failed" }).policy.presentationMode, "task_failed");
+  assert.equal(frame({ segmentHalt: "pause_requested" }).policy.presentationMode, "task_waiting");
+  assert.equal(frame({ autonomy: { intent: "散步", resumed: false } }).policy.presentationMode, "internal");
+  const turn = runtime.forExecution(base);
+  const round = { ...base, roleState: role };
+  assert.doesNotMatch(turn.assembleRound(round).requiredFooter!, /勿虚构工具调用|从实际回执接话/u);
+  const reply = turn.assembleRound({ ...round, hasToolReceipts: true, hasActualToolCalls: true, toolOutcome: "success" });
+  assert.match(reply.requiredFooter!, /从实际回执接话/u);
+  assert.match(reply.requiredFooter!, /本条起止/u);
+});
+
+test("自主分享只指导原声，私聊不携带用户私称或分享样句",()=>{
+  const runtime=new RoleplayRuntimeFactory(settings);
+  const args={...input(structured(true)),userCallName:"只对用户的昵称",autonomy:{intent:"整理",resumed:false}};
+  const voice=runtime.create(args).contextBlocks?.find(b=>b.id==="activity.voice")?.content ?? "";
+  assert.match(voice,/只借说话节奏/);
+  assert.ok(voice.length>=220 && voice.length<=420);
+  const exchange=runtime.create({...args,tools:[{source:"autonomy",name:"role_chat_reply",description:"",inputSchema:{},
+    execute:async()=>({status:"success",adaptedResult:{}})}]});
+  assert.ok(!exchange.contextBlocks?.some(b=>b.id==="activity.voice"));
+});
+
+test("群聊原话、承诺、私密交接和同伴上下文分别提升取证风险", () => {
+  const role = structured(true);
+  const card = new RoleplayRuntimeFactory(settings).cards.create(role,"a");
+  for (const evidence of [{roomMemories:[{turnId:"t", complete:true, text:"原话"}]},
+    {promiseHistory:"答应过"}, {privateHandoff:"转交"}, {peerContext:"同伴"}]) {
+    const frame = createFrame({ ...input(role,"晚饭吃什么？"), previousUserAt:"2026-12-16T02:55:00Z", ...evidence },
+      settings,card,new ChannelPolicyFactory());
+    assert.equal(frame.risk.hasRetrievedEvidence,true);
+    assert.equal(frame.risk.profile,"forensic");
+  }
 });

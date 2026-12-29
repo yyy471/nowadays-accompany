@@ -45,6 +45,7 @@ import {
   countRolePresetChanges,
   createEmptyTemplateItem,
   createRolePresetDraft,
+  restoreRoleVoice,
   createTemplateEditorDraft,
   DEFAULT_GUARDRAIL_RULES,
   isScenePresetItem,
@@ -271,6 +272,17 @@ function PresetToggleRow({
       />
     </div>
   );
+}
+
+export function RestoreRoleVoiceButton({ hasWriting, preview, busy, conflict, onRestore }: {
+  hasWriting: boolean;
+  preview: boolean;
+  busy: boolean;
+  conflict: boolean;
+  onRestore: () => void;
+}) {
+  if (!hasWriting || preview) return null;
+  return <Button size="sm" variant="ghost" disabled={busy || conflict} onClick={onRestore}>恢复角色原声</Button>;
 }
 
 export function DialoguePresetPanel({ modelHost, model, onOpenModel, openDetails, roleId, roleName, active, guardWrite, onDraftChange }: Props) {
@@ -1291,7 +1303,7 @@ export function DialoguePresetPanel({ modelHost, model, onOpenModel, openDetails
                   const replyPacing = event.target.value as ReplyPacing;
                   setDraft(previous => previous ? { ...previous, replyPacing } : previous);
                 }}>
-                <option value="auto">{draft.writing ? '自动（跟随文风）' : '跟随角色卡'}</option><option value="concise">简短</option>
+                <option value="auto">自动（角色卡优先）</option><option value="concise">简短</option>
                 <option value="balanced">适中</option><option value="rich">丰富</option>
               </Select>
             </Field>
@@ -1301,6 +1313,11 @@ export function DialoguePresetPanel({ modelHost, model, onOpenModel, openDetails
             </div>
           </div>
         </section>
+        <RestoreRoleVoiceButton hasWriting={!!draft.writing} preview={!!preview} busy={busy} conflict={conflict}
+          onRestore={() => {
+            setDraft(previous => previous && restoreRoleVoice(previous));
+            setNotice('已恢复角色原声，保存后生效。');
+          }} />
         <WritingPicker roleId={roleId} value={draft.writing} disabled={!!preview || busy} mode="scene"
           onChange={writing => setDraft(prev => prev ? { ...prev, writing } : prev)} />
         {draft.presetSnapshot && <section className="config-material-group">

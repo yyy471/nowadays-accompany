@@ -12,7 +12,7 @@ import { ConversationStore } from "../../src/storage/conversation/conversation-s
 import { MemoryStore } from "../../src/storage/memory/memory-store.js";
 import { RoleAccess } from "../../src/application/role/role-access.js";
 import { createAdminTools } from "../../src/application/role/admin-tools.js";
-import { createFixtureWithModel, ScriptedChatModel, setFaceToFace } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, createDaytimeFixtureWithModel, ScriptedChatModel, setFaceToFace } from "../fixtures/conversation-fixture.js";
 import { seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
 
 const reply = (text: string): ModelEvent[] => [
@@ -219,7 +219,7 @@ test("收端登记后源端确认前强制退出子进程，重启复用同一�
 });
 
 test("正式分享提交后可独立订阅和重放，只发送分享且保留句段标注入口", async t => {
-  const f = createFixtureWithModel(new ScriptedChatModel([]), {disablePresetAssistant: false, typingMs: 30_000});
+  const f = createDaytimeFixtureWithModel(new ScriptedChatModel([]), {disablePresetAssistant: false, typingMs: 30_000});
   const app = f.app;
   const abort = new AbortController();
   try {

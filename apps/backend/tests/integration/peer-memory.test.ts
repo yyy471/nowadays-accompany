@@ -379,3 +379,43 @@ test("分区证据只承认显式的玩家见证，旧调用默认保留玩家",
   const legacy = store.get(me, said(other, "原有同场发言。"))!;
   assert.equal(experiencePermission(legacy, directAudience(me, "window", "scene")).mayDisclose, true);
 });
+
+test("关系按最新版本验真后翻页，32 条不可见新记录不挤出旧交集，隐蔽取消不复活旧约",t=>{
+  const {db,me,other,third,said,group,record,store}=setup(t);
+  const a=said(me,"我们约好去车站。",{witnesses:[me,other,third]});
+  const b=said(other,"好，我去车站。",{witnesses:[me,other,third]});
+  record({kind:"agreed",description:"共同约好去车站",sourceEvidenceIds:[a,b]});
+  const id=store.records([other],1)[0]!.id;
+  for(let i=0;i<35;i++) record({kind:"impression",description:"不公开的印象"+i,
+    sourceEvidenceIds:[said(other,"仅两人的经历"+i)]});
+  assert.match(group([other,third])!,/共同约好去车站/);
+  assert.doesNotMatch(group([other,third])!,/不公开的印象/);
+  const cancel=said(other,"取消车站见面。");
+  applyPeerUpdates(db,me,now,[{kind:"cancelled",previousId:id,sourceEvidenceIds:[cancel],description:"私下取消车站约定"}],
+    new Set([cancel]),[{id,kind:"agreed",description:"共同约好去车站",participants:["本人","晓枫"]}]);
+  assert.equal(store.current([other],id),undefined);
+  assert.doesNotMatch(group([other,third])!,/共同约好去车站|私下取消车站约定/);
+});
+
+for (const mode of ["首段候选","末段候选","中途延后","见证改变"] as const)
+  test("多段关系归并只接受同版全覆盖的非延后片段 · "+mode,async t=>{
+    const {db,me,other,room,said,store}=setup(t);
+    const id=said(other,"第一句我是领队。" + "💡沿着河岸散步。".repeat(20)+"我愿意一起走。");
+    const memory = new MemoryStore(db);
+    const seen:number[]=[];
+    const service=new MemoryService(memory,{ async form(input) {
+      const part=input.evidence[0]!;
+      seen.push(part.segmentIndex);
+      assert.equal(store.records([other],5).length,0);
+      if (mode==="见证改变" && part.segmentIndex===1)
+        db.prepare("INSERT INTO experience_participants(evidence_id,participant_id,relation) VALUES(?,?,'witness')").run(id,randomUUID());
+      if (mode==="中途延后" && part.segmentIndex===1)
+        return {operations:[{op:"defer",evidenceIds:[id]}]};
+      return { operations:[], peerUpdates:part.segmentIndex===(mode==="末段候选"?part.segmentCount-1:0)
+        ? [{kind:"impression",description:"一起散步",sourceEvidenceIds:[id]}] : [] };
+    }},{budgetChars:48,outputReserveChars:0,now:()=>new Date(now)});
+    const result=await service.runBatch(me,{scope:{kind:"room",roomId:room,throughSequence:memory.pendingRoomEvidenceStats(me)[0]!.lastSequence}});
+    assert.ok(seen.length>=2,JSON.stringify(result));
+    assert.notEqual(result.status,"failed",JSON.stringify(result));
+    assert.equal(store.records([other],5).length,mode==="首段候选" || mode==="末段候选" ? 1 : 0);
+  });

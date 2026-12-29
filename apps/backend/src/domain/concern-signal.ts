@@ -19,7 +19,7 @@ export function concernTopics(text: string): ConcernTopic[] {
   const stop = refuse.test(speech);
   for (const clause of clauses) {
     if (/[他她你](?:也|的|有点|最近|又|今天)?(?:头|胃|发|要|不舒服)/u.test(clause)) continue;
-    if (/(?:别人|人家|小[\p{Script=Han}])(?:说|现在|今天|又|有点|最近|要|的)?(?:头|胃|发烧|感冒|不舒服|面试)/u.test(clause) || /[?？]|可能会|会不会|似乎|没准|听别人说/u.test(clause)) continue;
+    if (/(?:别人|人家|小[\p{Script=Han}])(?:说|现在|今天|又|有点|最近|要|的)?(?:头|胃|发烧|感冒|不舒服|面试)/u.test(clause) || /[?？]|如果|假如|要是|的话|可能会|会不会|似乎|没准|听别人说/u.test(clause)) continue;
     for (const [topicKey, pattern] of health) {
       if (!pattern.test(clause)) continue;
       const closed = stop || /不疼|不痛|退烧|好了|好转|痊愈|没事了|舒服多了|没(?:有)?(?:再)?(?:头疼|头痛|胃疼|发烧|感冒|不舒服)/u.test(clause);

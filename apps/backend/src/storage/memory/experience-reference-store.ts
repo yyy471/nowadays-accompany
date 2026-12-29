@@ -61,7 +61,7 @@ function reference(row: AnchorRow): ExperienceReference {
     : row.scope_kind === "exchange" ? { kind: "exchange", sessionId: id } : { kind: "autonomy", wakeId: id };
   return {
     evidenceId: row.evidence_id, roleId: row.role_id, scope, sourceId: row.source_id, sourceRevision: row.source_revision,
-    ...(row.actor_id && { actorId: row.actor_id }), occurredAt: row.occurred_at, ...(row.story_time && { storyTime: row.story_time }),
+    ...(row.actor_id && { actorId: row.actor_id }), occurredAt: row.occurred_at, ...(row.story_time !== null && { storyTime: row.story_time }),
     contentHash: row.content_hash, status: row.status, witnessIds: JSON.parse(row.witnesses), recipientIds: JSON.parse(row.recipients),
   };
 }
@@ -166,9 +166,17 @@ export class ExperienceReferenceStore {
       actor = roleId;
       if (er.source_kind === "message") {
         const m = this.db.prepare(`SELECT m.window_id,m.channel,m.sender,m.status,m.deleted_at,m.content,w.source,
-            CASE WHEN json_extract(s.snapshot_json,'$.timeAndScene.clockMode')='story'
-              THEN json_extract(s.snapshot_json,'$.timeAndScene.storyTime') END story_time
-          FROM messages m JOIN windows w USING(window_id) LEFT JOIN message_scene_snapshots s ON s.message_id=m.message_id
+            CASE WHEN m.channel='phone' THEN NULL
+              WHEN json_extract(s.snapshot_json,'$.timeAndScene.clockMode')='story'
+                THEN coalesce(json_extract(s.snapshot_json,'$.timeAndScene.storyTime'),'')
+              WHEN s.message_id IS NULL AND x.dialogue_mode='story' THEN '' END story_time
+          FROM messages m JOIN windows w USING(window_id)
+          LEFT JOIN executions x ON x.execution_id=coalesce(m.processed_by_execution_id,m.execution_id,m.claimed_by_execution_id)
+          LEFT JOIN message_scene_snapshots s ON s.message_id=coalesce(
+            (SELECT ms.message_id FROM message_scene_snapshots ms WHERE ms.message_id=m.message_id),
+            (SELECT reply.message_id FROM messages reply JOIN message_scene_snapshots snap ON snap.message_id=reply.message_id
+              WHERE m.sender='user' AND reply.execution_id=x.execution_id AND reply.sender='assistant'
+                AND reply.window_id=m.window_id AND reply.channel='scene' ORDER BY reply.sequence LIMIT 1))
           WHERE m.message_id=? AND w.role_id=?`).get(sourceId, roleId) as
           {window_id: string; channel: "scene" | "phone"; sender: string; status: string; deleted_at: string | null;
            content: string; source: string; story_time: string | null} | undefined;
@@ -219,7 +227,7 @@ export class ExperienceReferenceStore {
     const saved = this.db.prepare(`INSERT INTO experience_references
       (evidence_id,role_id,scope_kind,scope_id,channel,source_id,source_revision,actor_id,occurred_at,story_time,content_hash,status,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(evidence_id) DO NOTHING`).run(evidenceId, roleId, kind, scopeId, channel,
-        sourceId, revision, actor ?? null, er.occurred_at, storyTime || null, createHash("sha256").update(content).digest("hex"),
+        sourceId, revision, actor ?? null, er.occurred_at, storyTime ?? null, createHash("sha256").update(content).digest("hex"),
         status, er.created_at, er.created_at);
     if (!saved.changes) return;
     // V63 旧库原件回填也走本入口，当时尚无此列。仅为新封存的本次修订记录渠道。

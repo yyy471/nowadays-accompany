@@ -34,6 +34,7 @@ import { resolveTurnModel } from "./turn-model.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { roomTurnWorldbook } from "./room-worldbook.js";
 import { recentPeerReplies, roomProposalView, roomStoryBeat, roomStoryDirection, roomStoryProgress } from "./room-story.js";
+import { repeatedBehavior } from "../../domain/room-behavior.js";
 import { roomRecallEvidence, type EarlierRoomLines } from "./room-recollections.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
@@ -54,6 +55,8 @@ import type { GoalEvidenceContext } from "../../domain/goal-evidence.js";
 import { appendTurnBlock } from "./roleplay/context/context-assembler.js";
 
 export const ROOM_STAGE_HISTORY_LIMIT = 80;
+const beatLabels = { answer:"回应问题",challenge:"提出疑问",support:"回应支持的理由",counter:"指出不同意见",
+  mediate:"协调分歧",clarify:"澄清",act:"以行动接续",return:"回应同伴刚才的交接",yield:"" };
 
 // 房间发言只借用当前任务的资源，续行和投递仍由原房间负责。
 interface RoomActorDeps extends Pick<ConversationContext,
@@ -96,7 +99,8 @@ export interface RoomActorInput {
   seat: RoomSeat;
   history: RoomTurn[];
   readEarlier?: EarlierRoomLines;
-  readSummaryBatch?: (after: number, limit: number) => readonly RoomTurn[];
+  continuity?: string;
+  coverage?: import("../../domain/room-continuity.js").SummaryCoverage;
   hasEarlierSpeech?: () => boolean;
   readProposals?: (sequences: readonly number[]) => readonly RoomTurn[];
   replySource?: RoomTurn;
@@ -114,8 +118,14 @@ function permittedSummary(seat: RoomSeat, turn: RoomTurn) {
   return !isRoomSummaryHiddenByWitness(seat, turn) ? seat.summary : undefined;
 }
 
-function coveredThrough(seat: RoomSeat, turn: RoomTurn) {
-  return permittedSummary(seat, turn) ? seat.summarizedThrough ?? 0 : 0;
+export function deliverableRoomSummary({ seat, turn, coverage, constraints }: Pick<RoomActorInput,
+  "seat" | "turn" | "coverage" | "constraints">) {
+  if (constraints?.some(c => c === "do_not_reaffirm" || c === "do_not_reoffer")) return;
+  const summary = permittedSummary(seat, turn);
+  const through = summary ? seat.summarizedThrough ?? 0 : 0;
+  if (coverage?.summary && coverage.through > through && coverage.through < turn.seq)
+    return { summary: coverage.summary, through: coverage.through };
+  return summary ? { summary, through } : undefined;
 }
 
 /** 短暂离场回来后，最近的共同原件里通常已有同一批听众的进度。
@@ -226,7 +236,7 @@ export function projectRoomHistory(input: RoomActorInput, limit: number): RoomHi
   const { seat, turn } = input;
   const target = replyTarget(input);
   // 缺少见证记录的旧摘要也不可见，允许回填当前听众共同见证的原文。
-  const cutoff = coveredThrough(seat, turn);
+  const cutoff = deliverableRoomSummary(input)?.through ?? 0;
   const visible = witnessedHistory(input).filter(t => t.seq > cutoff);
   const recent = visible.slice(Math.max(0, visible.length - Math.max(0, limit)));
   const latest = recent.at(-1);
@@ -290,22 +300,11 @@ export function roomReplyHint(anchor: RoomReplyAnchor | undefined): string {
 }
 
 export async function enrichRoomActor(input: RoomActorInput, access: ConversationContext["roleAccess"],
-    model: (system: string, content: string) => Promise<string>, verifier: Pick<StageProgressionVerifier, "reviewSeatEvidence">) {
+    verifier: Pick<StageProgressionVerifier, "reviewSeatEvidence">) {
   const { seat, turn } = input;
   input.checkDisclosure?.();
   const history = witnessedHistory(input);
   const actor = speakerName(turn, seat.roleId) ?? seat.name;
-  const review = async (system: string, data: object): Promise<{ text: string; contextExceeded: boolean }> => {
-    try {
-      return { text: await model(system, JSON.stringify(data)), contextExceeded: false };
-    } catch (error) {
-      input.signal.throwIfAborted();
-      const code = error instanceof Error && "code" in error ? String(error.code) : error instanceof Error ? error.name : "MODEL_ERROR";
-      // 辅助请求失败时记录清晰诊断并保留原阶段和摘要进度，本棒仍可正常发言。
-      console.warn("ROOM_ENRICH_REVIEW_FAILED", seat.roleId, code);
-      return { text: "", contextExceeded: code === "ROOM_MODEL_CONTEXT_EXCEEDED" };
-    }
-  };
   const role = access.withStore(seat.roleId, s => s.business.getRole(seat.roleId));
   const set = readStageCardSetFromPayload(role.definition.payload);
   const stage = set && resolveActiveStage(set, { currentStageId: seat.stageId ?? null });
@@ -360,37 +359,29 @@ export async function enrichRoomActor(input: RoomActorInput, access: Conversatio
   }
   // 先核对最近的同组进度。没有可沿用的摘要时才从共同历史起点重算。
   resumeSummary(seat, turn, history);
-  const summaryCutoff = coveredThrough(seat, turn);
-  const unsummarized = history.filter(t => t.seq > summaryCutoff);
-  if (unsummarized.length >= ROOM_STAGE_HISTORY_LIMIT) {
-    // 遇到小上下文模型触发 ROOM_MODEL_CONTEXT_EXCEEDED 时自适应缩批重试，确保摘要游标可稳步推进。
+}
+
+/** 仅供空闲预热调用。缩批只在本地上下文容量预检失败时发生，不跳过长原件的中间部分。 */
+export async function warmRoomSummary(actor: string, previous: string, candidate: readonly RoomTurn[],
+    model: (system:string,content:string) => Promise<string>) {
     const summarySystem = "更新 actor 亲历的简短摘要。结合 previous 与按时间排列的 turns，保留仍有用的旧约定及准确称呼、数字、例外。写清谁对谁说过什么，谁提出异议、改了主意或兑现了承诺，因为什么。记下有后续的物件最后由谁放在哪里、本人和同伴各自的打算与未决问题。区分群消息、转述与现场亲见，约好不等于到场。分开后写清谁跟谁在一起，别把两人的经历写成大家共同目睹。勿猜测他人心意。不必逐条复述。";
-    const previous = permittedSummary(seat, turn) ?? "";
-    const candidate = input.readSummaryBatch?.(summaryCutoff, 60)
-      .filter(t => t.seq > summaryCutoff && witnessed(input, t)) ?? unsummarized.slice(0, 60);
-    for (const [maxBatchChars, excerptRadius] of [[12_000, 240], [5_000, 160], [2_400, 100]] as const) {
-      const older: RoomTurn[] = [];
-      const olderExcerpts: Array<ReturnType<typeof describeTurn>["excerpt"]> = [];
-      let batchChars = 0;
-      for (const item of candidate) {
-        const ex = describeTurn(item, excerptRadius).excerpt;
-        const cost = JSON.stringify(ex).length + 2;
-        if (older.length >= 4 && batchChars + cost > maxBatchChars) break;
-        older.push(item);
-        olderExcerpts.push(ex);
-        batchChars += cost;
-      }
-      if (!older.length) break;
-      const outcome = await review(summarySystem, { actor, previous, turns: olderExcerpts });
-      if (outcome.text.trim()) {
-        input.checkDisclosure?.(outcome.text);
-        seat.summaryEpoch = turn.audienceSnapshot?.audienceEpoch ?? 0;
-        seat.summaryWitnessIds = turn.witnesses.filter(id => older.every(t => t.witnesses.includes(id)));
-        seat.summary = outcome.text;
-        seat.summarizedThrough = older.at(-1)!.seq;
-        break;
-      }
-      if (!outcome.contextExceeded) break;
+  for (const max of [12000,5000,2400]) {
+    const turns: Array<ReturnType<typeof describeTurn>["excerpt"]> = [];
+    let chars = 0;
+    for (const t of candidate) {
+      const excerpt = describeTurn(t,Number.MAX_SAFE_INTEGER).excerpt;
+      const cost = JSON.stringify(excerpt).length + 2;
+      if (turns.length && chars+cost > max) break;
+      turns.push(excerpt);
+      chars += cost;
+    }
+    if (!turns.length) return;
+    try {
+      const text = await model(summarySystem,JSON.stringify({ actor,previous,turns }));
+      if (text.trim()) return { text,count:turns.length };
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ROOM_MODEL_CONTEXT_EXCEEDED") || turns.length === 1) throw error;
     }
   }
 }
@@ -436,7 +427,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const continuationResourceIds = taskId ? ctx.scheduler.grantTaskResources(storage, roleId, taskId) : [];
     const receipts = taskId ? new EngineeringJobs(db).receipts(taskId, executionId) : [];
     const clock = phone ? undefined : turn.before?.ledger?.timeAndScene;
-    const listeners: ExperienceAudience = { actorId: roleId, scope: {kind: "room", roomId, revision: turn.revision},
+    const listeners: ExperienceAudience = { actorId: roleId, scope: {kind: "room", roomId, revision: turn.revision, channel},
       ...(clock?.clockMode === "story" && {storyTime: clock.storyTime}),
       presentIds: turn.audienceSnapshot?.playerWitnessed === false ? turn.witnesses : [...turn.witnesses, "player"], recipientIds: turn.addressedTo ?? [] };
     const target = replyTarget(input);
@@ -462,6 +453,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const decisionReplies = history.filter(t => t.status === "completed" && !t.historicalAgreement && t.speakerRoleId === roleId && (t.channel ?? "scene") === channel &&
       (!t.addressedTo?.length || t.addressedTo.some(id => turn.addressedTo?.includes(id))))
       .slice(-4).map(roomOwnSpeech).filter(Boolean);
+    const repetition = repeatedBehavior(history);
     const beat = roomStoryBeat(turn, history, { roleId, activePlayerTurnId: input.activePlayerTurnId });
     // 投影里的近史仍可能被请求预算裁掉。让预算器先保留问到的原话和直接答复，只给没能装入的原件补引文。
     const earlier = input.pendingTask ? [] : roomRecallEvidence(
@@ -599,8 +591,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const buildPrompt = (_messages: readonly ModelMessage[], round: number) => {
       holdOutput = lifecycle.holdsOutput(taskId);
       const taskBrief = ctx.prompt.buildTaskBrief(storage, roleId, taskId, executionId);
-      const summary = input.constraints?.some(c => c === "do_not_reaffirm" || c === "do_not_reoffer")
-        ? undefined : permittedSummary(seat, turn);
+      const summary = deliverableRoomSummary(input)?.summary;
       const prompt = ctx.prompt.buildSystemPrompt({
         ...userProfile,
         roleContext: { ...role, state: roleState }, ...behavior.create(recall, now(), round),
@@ -628,10 +619,13 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
           stageChanged: seat.enteredAfter === turn.seq - 1,
           ...(peerLine && { peerLine }),
           recentPeerReplies: recentPeerReplies(turn, history),
+          ...(input.continuity && {continuity:input.continuity}),
+          ...(repetition && { behavior: repetition.function }),
           ...(earlier.length && { earlier }),
           ...(projection.ownAddresses && { ownAddresses: projection.ownAddresses }),
           ...(projection.anchor?.quotedText && { quotedTurnId: projection.anchor.turnId }),
-          ...(turn.beatIntent && { suggestion: turn.beatIntent }),
+          ...((turn.beatIntent || turn.beatFunction) && { suggestion:
+            [turn.beatFunction && beatLabels[turn.beatFunction],turn.beatIntent].filter(Boolean).join("，") }),
           ...(summary && { summary }),
         },
         ...(roomPlayerLine ? { roomPlayerLine, laterScene } : {}),

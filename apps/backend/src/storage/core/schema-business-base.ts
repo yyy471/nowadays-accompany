@@ -22,7 +22,7 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 80;
+export const BUSINESS_SCHEMA_VERSION = 83;
 
 export const BUSINESS_TABLES = [
   "mobile_cognition_sources",
@@ -31,6 +31,7 @@ export const BUSINESS_TABLES = [
   "mobile_cognition_links",
   "mobile_cognition_deliveries",
   "mobile_reply_batches",
+  "mobile_bursts",
   "mobile_reply_batch_inputs",
   "mobile_reply_attempts",
   "task_plans", "task_step_attempts",
@@ -40,7 +41,7 @@ export const BUSINESS_TABLES = [
   "window_context_states",
   "window_scene_states",
   "message_scene_snapshots",
-  "scene_extraction_jobs",
+  "scene_extraction_jobs", "story_player_choices",
   "scene_field_versions", "pending_scene_fields", "scene_field_dependencies",
   "window_stage_verification_scopes",
   "stage_verification_candidates",
@@ -94,6 +95,13 @@ export const BUSINESS_TABLES = [
   "reflection_opportunities",
   "proactive_share_candidates",
   "character_threads",
+  "thread_delivery_observations",
+  "life_projects",
+  "life_project_steps",
+  "relationship_episode_versions",
+  "projection_dependencies",
+  "learned_preference_versions",
+  "worldbook_autonomy_turns",
   "character_thread_sources",
   "character_thread_transitions",
   "learned_preferences",
@@ -846,3 +854,123 @@ CREATE INDEX IF NOT EXISTS idx_formation_effect_unit ON memory_formation_effects
 export const BUSINESS_V79_SQL = Object.entries(V79_COLUMNS).flatMap(([table, fields]) =>
   Object.entries(fields).map(([name, type]) => `ALTER TABLE ${table} ADD COLUMN ${name} ${type};`)
 ).join("\n") + V79_TABLES_SQL;
+
+// V81 只增加派生状态。旧队列保持原有的跨轮结算语义。
+export const EXTRACTION_STRATEGY_COLUMN = "TEXT NOT NULL DEFAULT 'deferred' CHECK(strategy IN ('deferred','assisted_once'))";
+export const BUSINESS_V81_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS story_player_choices (
+  choice_id TEXT PRIMARY KEY,
+  role_id TEXT NOT NULL REFERENCES roles(role_id),
+  window_id TEXT NOT NULL REFERENCES windows(window_id) ON DELETE CASCADE,
+  source_message_id TEXT NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+  source_sequence INTEGER NOT NULL, question TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('open','resolved','declined','deferred','skipped','invalidated')),
+  evidence_message_id TEXT REFERENCES messages(message_id) ON DELETE SET NULL,
+  evidence TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_story_choices_window ON story_player_choices(role_id,window_id,status,source_sequence);
+CREATE INDEX IF NOT EXISTS idx_scene_once_open ON scene_extraction_jobs(role_id,window_id,strategy)
+  WHERE status IN ('pending', 'running');
+`;
+
+// V82 新建库和迁移共享结构，运行态只保存在本机。
+export const V82_THREAD_COLUMNS = {
+  "topic_key": "TEXT",
+  "time_domain": "TEXT NOT NULL DEFAULT 'real_utc' CHECK(time_domain IN ('real_utc','story'))",
+  "timeline_key": "TEXT NOT NULL DEFAULT 'real'",
+  "event_at": "TEXT",
+  "last_confirmed_at": "TEXT"
+} as const;
+export const BUSINESS_V82_TABLES_SQL = `
+DROP TRIGGER IF EXISTS experience_message_story;
+CREATE TRIGGER experience_message_story AFTER INSERT ON message_scene_snapshots
+WHEN json_extract(NEW.snapshot_json,'$.timeAndScene.clockMode')='story' BEGIN
+  UPDATE experience_references SET story_time=coalesce(json_extract(NEW.snapshot_json,'$.timeAndScene.storyTime'),'')
+    WHERE role_id=NEW.role_id AND scope_kind='direct' AND scope_id=NEW.window_id AND channel='scene'
+      AND (source_id=NEW.message_id OR source_id IN (
+        SELECT u.message_id FROM messages u JOIN messages reply ON u.processed_by_execution_id=reply.execution_id
+        WHERE reply.message_id=NEW.message_id AND u.sender='user' AND u.window_id=NEW.window_id))
+      AND status<>'revoked' AND coalesce(story_time,'')='';
+END;
+UPDATE experience_references AS r SET story_time=coalesce(json_extract(s.snapshot_json,'$.timeAndScene.storyTime'),'')
+  FROM messages m JOIN executions x ON x.execution_id=coalesce(m.processed_by_execution_id,m.execution_id)
+    LEFT JOIN messages reply ON reply.execution_id=x.execution_id AND reply.sender='assistant' AND reply.window_id=m.window_id
+    LEFT JOIN message_scene_snapshots s ON s.message_id=coalesce(reply.message_id,m.message_id)
+  WHERE r.scope_kind='direct' AND r.source_id=m.message_id AND r.story_time IS NULL AND r.channel='scene'
+    AND (json_extract(s.snapshot_json,'$.timeAndScene.clockMode')='story' OR s.message_id IS NULL AND x.dialogue_mode='story');
+UPDATE experience_references AS r SET story_time='' WHERE r.scope_kind='direct' AND r.story_time IS NULL AND r.channel='scene'
+  AND EXISTS (SELECT 1 FROM message_scene_snapshots s WHERE s.message_id=r.source_id AND s.window_id=r.scope_id
+    AND json_extract(s.snapshot_json,'$.timeAndScene.clockMode')='story');
+CREATE TABLE IF NOT EXISTS thread_delivery_observations (
+  observation_id TEXT PRIMARY KEY NOT NULL, role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL REFERENCES character_threads(thread_id) ON DELETE CASCADE,
+  thread_revision INTEGER NOT NULL, message_id TEXT NOT NULL UNIQUE, scope_key TEXT NOT NULL,
+  raised_at TEXT NOT NULL, observe_until TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('awaiting_response','engaged','declined','unanswered','unobserved','revoked')),
+  response_evidence_id TEXT, settled_at TEXT, UNIQUE(thread_id,thread_revision)
+);
+CREATE INDEX IF NOT EXISTS idx_observation_pending ON thread_delivery_observations(role_id,status,observe_until);
+CREATE TABLE IF NOT EXISTS life_projects (
+  project_id TEXT PRIMARY KEY NOT NULL, role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  topic_key TEXT NOT NULL, title TEXT NOT NULL, motivation TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('seed','exploring','working','completed','paused','blocked','reconsidered','resumed','abandoned')),
+  next_question TEXT NOT NULL, next_review_at TEXT, revision INTEGER NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(role_id,topic_key)
+);
+CREATE TABLE IF NOT EXISTS life_project_steps (
+  step_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES life_projects(project_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE, execution_id TEXT NOT NULL,
+  step_kind TEXT NOT NULL CHECK(step_kind IN ('thought','draft','read','attempt','blocked','revision','decision')),
+  description TEXT NOT NULL, result_state TEXT NOT NULL CHECK(result_state IN ('planned','attempted','observed','produced')),
+  occurred_at TEXT NOT NULL, revision INTEGER NOT NULL, UNIQUE(project_id,revision), UNIQUE(role_id,execution_id)
+);
+CREATE TABLE IF NOT EXISTS relationship_episode_versions (
+  episode_version_id TEXT PRIMARY KEY NOT NULL, episode_id TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE, subject_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL, time_domain TEXT NOT NULL CHECK(time_domain IN ('real_utc','story')),
+  timeline_key TEXT NOT NULL, theme_key TEXT NOT NULL,
+  episode_kind TEXT NOT NULL CHECK(episode_kind IN ('shared_ritual','communication_pattern','boundary_adjustment','trust_change','misunderstanding','repair','shared_meaning')),
+  before_text TEXT NOT NULL, change_text TEXT NOT NULL, current_guidance TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('candidate','active','superseded','disputed','revoked')),
+  valid_from TEXT NOT NULL, valid_to TEXT, revision INTEGER NOT NULL, previous_version_id TEXT,
+  updated_at TEXT NOT NULL, UNIQUE(episode_id,revision)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_episode_current ON relationship_episode_versions(role_id,subject_id,scope_key,timeline_key,theme_key)
+  WHERE status='active';
+CREATE TABLE IF NOT EXISTS projection_dependencies (
+  target_kind TEXT NOT NULL, target_id TEXT NOT NULL, dependency_kind TEXT NOT NULL, dependency_id TEXT NOT NULL,
+  dependency_revision INTEGER NOT NULL, PRIMARY KEY(target_kind,target_id,dependency_kind,dependency_id,dependency_revision)
+);
+CREATE INDEX IF NOT EXISTS idx_projection_source ON projection_dependencies(dependency_kind,dependency_id,dependency_revision);
+CREATE TABLE IF NOT EXISTS learned_preference_versions (
+  version_id TEXT PRIMARY KEY NOT NULL, preference_id TEXT NOT NULL REFERENCES learned_preferences(preference_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+  description TEXT NOT NULL, confidence REAL NOT NULL, value_key TEXT NOT NULL,
+  effective_from TEXT NOT NULL, effective_to TEXT, status TEXT NOT NULL, reason TEXT NOT NULL,
+  UNIQUE(preference_id,revision)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_preference_current ON learned_preference_versions(preference_id) WHERE effective_to IS NULL;
+CREATE TABLE IF NOT EXISTS worldbook_autonomy_turns (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE, scope_key TEXT NOT NULL, logical_turn_id TEXT NOT NULL,
+  turn_no INTEGER NOT NULL, entry_version INTEGER NOT NULL, execution_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('reserved','committed')), committed_at TEXT,
+  PRIMARY KEY(role_id,scope_key,logical_turn_id), UNIQUE(role_id,scope_key,turn_no)
+);
+
+INSERT OR IGNORE INTO learned_preference_versions
+  SELECT lower(hex(randomblob(16))),preference_id,role_id,revision,description,confidence,description,
+    created_at,CASE WHEN status='deleted' THEN updated_at END,status,'migration'
+  FROM learned_preferences;
+INSERT OR IGNORE INTO experience_derivations
+  SELECT s.evidence_id,'preference_version',v.version_id FROM learned_preference_sources s
+    JOIN learned_preference_versions v USING(preference_id) WHERE v.reason='migration' AND v.effective_to IS NULL;
+UPDATE character_threads SET topic_key=description,event_at=occurred_at,last_confirmed_at=occurred_at
+  WHERE topic_key IS NULL;
+UPDATE character_threads AS t SET time_domain='story', timeline_key='story:' || (
+  SELECT r.scope_id FROM character_thread_sources s JOIN experience_references r USING(evidence_id)
+  WHERE s.thread_id=t.thread_id AND r.story_time IS NOT NULL LIMIT 1)
+  WHERE EXISTS (SELECT 1 FROM character_thread_sources s JOIN experience_references r USING(evidence_id)
+    WHERE s.thread_id=t.thread_id AND r.story_time IS NOT NULL);
+`;
+export const BUSINESS_V82_SQL = Object.entries(V82_THREAD_COLUMNS).map(([key, type]) =>
+  "ALTER TABLE character_threads ADD COLUMN " + key + " " + type + ";").join("") + BUSINESS_V82_TABLES_SQL;

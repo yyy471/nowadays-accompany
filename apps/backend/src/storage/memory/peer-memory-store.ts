@@ -23,7 +23,7 @@ type Snapshot = { id: string; name: string; content: string };
 type Row = Omit<PeerRecord, "participants" | "sources"> & { participants: string; sources: string; fingerprint: string };
 
 // 每次使用都核对修订、见证和持有者。只留下支撑整段变化的原件编号和指纹，后来的改约不能脱离原约单独生效。
-function stamp(sources: PeerSource[]) {
+export function stamp(sources: PeerSource[]) {
   return sha256(JSON.stringify(sources.map(s => [s.evidenceId, s.contentHash, s.sourceRevision, s.scope, s.actorId,
     s.occurredAt, s.storyTime, [...s.witnessIds].sort(), [...s.recipientIds].sort()])));
 }
@@ -155,21 +155,42 @@ export class PeerMemoryStore {
   }
 
   records(peers: string[], limit: number, filter?: "agreed" | "stance") {
-    if (!peers.length) return [];
-    // 先筛选明确表态再取近期记录，避免无关印象或普通约定挤掉相处分寸。
+    return this.recordsForAudience(peers, () => true, limit, filter);
+  }
+
+  /** 先定位版本链末端，再分批查验全部原件。不可见的改约也会使旧版失效。 */
+  recordsForAudience(peers: string[], visible: (record: PeerRecord) => boolean, limit = 5,
+      filter?: "agreed" | "stance", exactId?: string) {
+    if (!peers.length || limit < 1) return [];
     const condition = filter === "stance" ? "AND stance IS NOT NULL" : filter === "agreed" ? "AND kind='agreed'" : "";
-    const rows = this.db.prepare(`SELECT id,kind,stance,previous_id previousId,preparation_quote preparationQuote,understanding,
+    const query = this.db.prepare(`SELECT id,kind,stance,previous_id previousId,preparation_quote preparationQuote,understanding,
       description,participants,sources,fingerprint,occurred_at occurredAt FROM peer_memories m
       WHERE role_id=? AND occurred_at<=? AND NOT EXISTS (SELECT 1 FROM peer_memories n WHERE n.previous_id=m.id)
-        ${condition}
+        ${condition} ${exactId ? "AND m.id=?" : ""}
         AND EXISTS (SELECT 1 FROM json_each(m.participants) WHERE value IN (SELECT value FROM json_each(?)))
-      ORDER BY occurred_at DESC,rowid DESC LIMIT ?`).all(this.roleId,this.now,JSON.stringify(peers),limit) as Row[];
-    const records = rows.map(r => ({ ...r, sources: JSON.parse(r.sources) as string[], participants: JSON.parse(r.participants) as string[] }));
-    const refs = this.sources([...new Set(records.flatMap(r => r.sources))]);
-    return records.flatMap(({ fingerprint, ...r }): PeerRecord[] => {
-      const sources = r.sources.flatMap(id => refs.get(id) ?? []);
-      return sources.length === r.sources.length && stamp(sources) === fingerprint ? [{ ...r, sources }] : [];
-    });
+      ORDER BY occurred_at DESC,rowid DESC LIMIT 32 OFFSET ?`);
+    const missing = new Set(peers), reserved: PeerRecord[] = [], rest: PeerRecord[] = [];
+    for (let offset=0; ; offset+=32) {
+      const rows = query.all(this.roleId,this.now,...(exactId ? [exactId] : []),JSON.stringify(peers),offset) as Row[];
+      const records = rows.map(r => ({ ...r, sources: JSON.parse(r.sources) as string[], participants: JSON.parse(r.participants) as string[] }));
+      const refs = this.sources([...new Set(records.flatMap(r => r.sources))]);
+      for (const { fingerprint, ...r } of records) {
+        const sources = r.sources.flatMap(id => refs.get(id) ?? []);
+        if (!sources.length || sources.length !== r.sources.length || stamp(sources) !== fingerprint) continue;
+        const row = { ...r,sources };
+        if (!visible(row)) continue;
+        if (row.participants.some(id => missing.has(id))) {
+          reserved.push(row);
+          for (const id of row.participants) missing.delete(id);
+        } else if (rest.length < limit) rest.push(row);
+      }
+      if (rows.length < 32 || reserved.length >= limit || !missing.size && reserved.length + rest.length >= limit) break;
+    }
+    return [...reserved,...rest].slice(0,limit);
+  }
+
+  current(peers: string[], id: string) {
+    return this.recordsForAudience(peers, r => r.id === id, 1, undefined, id)[0];
   }
 
   append(record: PeerRecord) {

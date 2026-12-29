@@ -10,7 +10,9 @@ type Ledger = {
 };
 type Place={roleId:string;location?:string;assetId?:string;category:'indoor'|'street'|'outdoor'|'cafe'|'neutral'};
 
+export type PublicPosition = { publicRole: string; publicInterest: string; visibleStyle: string };
 export type Seat = {
+  publicPosition?: Partial<PublicPosition>;
   roleId: string; name: string; present: boolean; scenePresent?: boolean; phonePresent?: boolean;
   available: boolean; canSpeak?: boolean; outfitId?: string | null; homeAssetId?: string | null; assetId: string | null;
 };

@@ -27,6 +27,11 @@ export interface CharacterThread {
   roleId: string;
   kind: CharacterThreadKind;
   scopeKey: string;
+  topicKey?: string;
+  timeDomain?: "real_utc" | "story";
+  timelineKey?: string;
+  eventAt?: string;
+  lastConfirmedAt?: string;
   subjectIds: readonly string[];
   description: string;
   sourceEvidenceIds: readonly string[];
@@ -84,8 +89,10 @@ const genericWords = new Set([
 ]);
 
 export function threadMatches(description: string, query: string): boolean {
-  const text = description.normalize("NFKC").toLowerCase();
-  for (const token of adjacentTopicAnchors(query)) {
+  const canonical = (text:string) => text.normalize("NFKC").toLowerCase().replaceAll("头痛","头疼")
+    .replaceAll("胃痛","胃疼").replaceAll("发热","发烧").replaceAll("不舒服","身体不适");
+  const text = canonical(description);
+  for (const token of adjacentTopicAnchors(canonical(query))) {
     if (!genericWords.has(token) && text.includes(token)) return true;
   }
   return false;
@@ -97,6 +104,6 @@ export function confirmsPromiseChange(description: string, content: string, stat
   const explicit = status === "abandoned" ? /取消|作废|不必|不用|算了|放弃|做不到|不再|撤销|解除/u
     : /完成了|已(?:经)?.{0,10}(?:完成|交付|带来|送到|做好|办妥|归还|兑现)|做好了|兑现了|办妥了|交了|收到了|还了|带来了/u;
   return content.split(/[。！；\n.!;]+/u).some(sentence =>
-    !/[?？]|吗|是否|如果|要是|还没|没能|未能|尚未|没有|没做|不曾|并未|不能取消|不要取消|没取消|别取消/u.test(sentence)
+    !/[?？]|吗|是否|如果|要是|假如|的话|我不是说|还没|没能|未能|尚未|没有|没做|不曾|并未|不能取消|不要取消|没取消|别取消/u.test(sentence)
     && explicit.test(sentence) && threadMatches(description, sentence));
 }

@@ -29,7 +29,7 @@ export interface CompileStageCardInput extends StageMacroInput {
   userMessages?: readonly string[] | undefined;
   /** 对话运行时按槽位隔离时钟宏。单独预览仍返回完整渲染结果。 */
   splitClock?: boolean;
-  /** 使用文风池时，卡内只保留当前人物的反应倾向与硬约束。 */
+  /** 受限渠道只保留当前人物的反应倾向与硬约束。 */
   personaOnly?: boolean;
 }
 
@@ -350,13 +350,13 @@ function compileActiveStage(
   }
 
   const scope = boundary || profile;
-  const voice = input.personaOnly && (input.channel === "scene" || input.channel === "phone") ? prepareSlotText(stageVoice(stage), macros) : "";
-  const rawSamples = input.personaOnly && (input.channel === "scene" || input.channel === "phone")
-    ? prepareSlotText(voiceSamples(stage), macros) : "";
+  const voice = input.channel !== "exchange" ? prepareSlotText(stageVoice(stage), macros) : "";
+  const rawSamples = input.channel === "scene" || (input.channel === "phone" && input.personaOnly)
+    ? prepareSlotText(voiceSamples(stage, charName), macros) : "";
   // 短消息只借用说话节奏，去掉例句里的后续事件、请托和场面指令。
-  const samples = input.channel !== "phone" ? rawSamples : rawSamples.split("／").flatMap(value => {
+  const samples = input.channel === "scene" ? rawSamples : rawSamples.split("／").flatMap(value => {
     const phrase = value.slice(1, -1).split(/[，,；;]|(?<=[。！？])/u)[0]?.trim();
-    return phrase && phrase.length >= 3 && phrase.length <= 24 && !/[<>*]|指令|工具|命令|旁白|动作|管理卡/u.test(phrase)
+    return phrase && phrase.length >= 1 && phrase.length <= 24 && !/[<>*]|指令|工具|命令|旁白|动作|管理卡|请|出示|需要|接下来|务必|交给/u.test(phrase)
       ? ["「" + phrase + "」"] : [];
   }).join("／");
   return {

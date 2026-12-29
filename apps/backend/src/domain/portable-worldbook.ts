@@ -17,7 +17,22 @@ export function parsePortableWorldbook(raw: unknown, id: string, file: string) {
   if (!Array.isArray(source.entries) || "id" in source || source.entries.some(entry => "id" in record(entry))) {
     throw invalid("世界书材料须声明条目且不能包含运行时 ID", { file });
   }
-  const entries = source.entries.map((entry, index) => ({ ...record(entry), id: String(index) }));
+  const entries = source.entries.map((entry, index) => {
+    const raw=record(entry);
+    const value:Record<string,unknown>={...(raw.constant===true || record(raw.activation).constant===true ? {keywords:[]} : {}),...raw};
+    // 兼容作者使用的激活字段。仅归一化显式支持的条件，其余字段仍由严格材料格式校验。
+    if (raw.use_regex===true || raw.selective===true) {
+      const parsed=parseImportedWorldbook({fileName:file,data:{entries:[raw]}});
+      const normalized=parsed.book?.entries[0];
+      if (!normalized || parsed.disabledByRuleCount || parsed.skippedDetails.length || parsed.adjustedDetails.length)
+        throw invalid("世界书激活规则无效",{file,index,diagnostics:parsed.disabledByRuleDetails});
+      value.activation=normalized.activation;
+      value.enabled=normalized.enabled;
+      for (const key of ["use_regex","selective","secondary_keys","secondaryKeys","keysecondary","keySecondary",
+        "selectiveLogic","selective_logic","disable","disabled"]) delete value[key];
+    }
+    return {...value,id:String(index)};
+  });
   const result = worldbooksSchema.safeParse([{ ...source, id, entries }]);
   if (!result.success) throw invalid("材料格式错误", { file, issues: result.error.issues.slice(0, 10) });
   const [book] = result.data;

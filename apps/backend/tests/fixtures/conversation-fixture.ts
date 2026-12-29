@@ -83,6 +83,12 @@ export interface Fixture {
   close(): Promise<void>;
 }
 
+// 真实计时器用例保持时长不变，固定在白天启动。时钟边界用例显式传入 now 和业务时区。
+export function daytimeTestZone() {
+  const offset=new Date().getUTCHours()-12;
+  return "Etc/GMT"+(offset>=0?"+":"")+offset;
+}
+
 export function createFixtureWithModel(
   model: ModelPort,
   { presetAssetsDir, ...options }: BackendAppOptions & { presetAssetsDir?: string } = {},
@@ -145,6 +151,14 @@ export function createFixture(
   options: BackendAppOptions = {},
 ): Fixture {
   return createFixtureWithModel(new ScriptedChatModel(scripts), options);
+}
+
+export function createDaytimeFixture(scripts: Parameters<typeof createFixture>[0], options: BackendAppOptions = {}) {
+  return createFixture(scripts, { timeZone: daytimeTestZone(), ...options });
+}
+
+export function createDaytimeFixtureWithModel(model: ModelPort, options: BackendAppOptions = {}) {
+  return createFixtureWithModel(model, { timeZone: daytimeTestZone(), ...options });
 }
 
 /** 显式进入现场，供需要异步画面演出的主动分享用例。 */

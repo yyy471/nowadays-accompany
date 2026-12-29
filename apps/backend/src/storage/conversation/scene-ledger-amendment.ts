@@ -105,7 +105,7 @@ function nextFrame(before: WindowSceneState, after: WindowSceneState, stored: Fr
   const protectedPlace = turn.protectPlace || place.location !== before.timeAndScene.location ||
     place.subLocation !== before.timeAndScene.subLocation;
   const advance = (state: WindowSceneState) => {
-    const ready = prepareSceneForNextTurn(state, options, turn.resetScene);
+    const ready = prepareSceneForNextTurn(state, { ...options, decayEmotion: true }, turn.resetScene);
     if (!protectedPlace) return { state: ready, changeFlags: stored.changeFlags };
     return mergeSceneLedgerPatch(ready, {
       timeAndScene: {

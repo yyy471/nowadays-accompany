@@ -1,3 +1,4 @@
+import { MobileRoomRun, runChanged } from "../conversation/mobile-room-run.js";
 import { requireCognitionAdmin, type MobileCognitionPolicy, type Destination } from "../../domain/mobile-cognition.js";
 import { observationHash } from "../../domain/room-observation.js";
 import { invalidateMobileRoom } from "../../storage/conversation/mobile-room-interactions.js";
@@ -27,6 +28,14 @@ const next = command.extend({ expected: ref.nullable() });
 const nominate = next.extend({ memberId: z.string().uuid() });
 const present = request.extend({ ...ref.shape, segmentId: token });
 const read = ref.extend({ scopeVersion: version, cursor: token });
+const quoteSchema = request.extend({ expected: ref.nullable(), maxTurns: z.number().int().min(1).max(5),
+  audienceToken: token });
+const confirmSchema = quoteSchema.extend({ quoteId:z.string().uuid(), submissionId:z.string().uuid(),
+  maxCalls:z.number().int().min(1).max(5), maxCostMicros:z.number().int().nonnegative(),
+  currency:z.enum(["CNY","USD"]), expiresAt:version, confirmed:z.literal(true) });
+const interruptSchema = command.extend({ audienceToken:token, activeTurnToken:token,
+  action:z.enum(["pause","redirect"]), replyPolicy:z.enum(["hold","useRemainingAllowance","confirmedSingleReply"]),
+  text:text.shape.text.optional(), confirmCharge:z.literal(true).optional() });
 const malformed = () => new AppError(400, "MOBILE_INVALID_REQUEST", "请检查群聊操作");
 const missing = () => new AppError(409, "MOBILE_REFERENCE_CHANGED", "被引用的消息已经失效");
 
@@ -68,7 +77,92 @@ function receipt(binding: MobileBinding, grant: GroupGrant, room: RoomStore, sco
 }
 
 export class MobileRooms extends MobileRoomGrants {
+  private readonly runs = new Map<string,MobileRoomRun>();
+  private completedByUser(scope: MobileRoomScope) {
+    for (const prior of this.runs.values()) {
+      if (prior.state === "waitingForUser" && prior.matches(scope)) prior.state = "completed";
+    }
+  }
+
+  disconnect() {
+    for (const run of this.runs.values()) {
+      if (run.active) this.rooms.stopRun(run);
+      if (run.state === "quoted") run.state = "cancelled";
+    }
+  }
+
+  control(binding: MobileBinding, grant: GroupGrant, action:string, input:unknown, runId?:string) {
+    const room = this.rooms.mobileStore(grant.roomId);
+    if (action === "interrupt") {
+      if (!grant.canSend) throw roomDenied();
+      const data = parse(interruptSchema,input);
+      if (data.audienceToken !== grant.audienceVersion ||
+          (data.action === "pause" ? data.text || data.replyPolicy !== "hold" : !data.text) ||
+          data.replyPolicy === "confirmedSingleReply" && !data.confirmCharge) throw malformed();
+      const scope = roomScope(binding,grant,"send");
+      const digest = createHash("sha256").update(JSON.stringify(data)).digest("hex");
+      const original = receipt(binding,grant,room,scope,data.submissionId,digest);
+      if (original) return original;
+      const messageId = this.rooms.interruptMobile(scope,data.roomVersion,data.activeTurnToken,
+        data.action,data.replyPolicy,data.text,(store,turn) => recordRoomRequest(store,scope,data.submissionId,digest,turn.turnId));
+      return { status:"accepted",chatId:grant.chatId,submissionId:data.submissionId,messageId };
+    }
+    if (!grant.canContinue) throw roomDenied();
+    const scope = roomScope(binding,grant,"continue");
+    for (const [id,run] of this.runs) {
+      if (run.expired && run.active) {
+        this.rooms.stopRun(run, "expired");
+      }
+      if (Date.now() > run.expiresAt + 60000) this.runs.delete(id);
+    }
+    if (runId) {
+      const run = this.runs.get(runId);
+      if (!run || !run.matches(scope) || !run.submissionId) throw runChanged();
+      if (action === "stop") {
+        parse(z.strictObject({scopeVersion:version}),input);
+        if (run.active) this.rooms.stopRun(run);
+      } else run.touch();
+      return run.publicState();
+    }
+    if (action === "quote") {
+      const data = parse(quoteSchema,input);
+      const state = roomSummary(room,binding,grant).room;
+      if (data.roomVersion !== state.version || data.audienceToken !== grant.audienceVersion ||
+          !["idle","awaiting","interrupted"].includes(state.status) ||
+          JSON.stringify(data.expected) !== JSON.stringify(state.expected)) throw roomChanged();
+      const price = this.rooms.mobilePrice(grant.roomId);
+      if (!price) return { available:false, maxCalls:0, reason:"MOBILE_PRICE_UNAVAILABLE" };
+      const run = new MobileRoomRun(scope,data.roomVersion,data.expected,data.maxTurns,price);
+      this.runs.set(run.runId,run);
+      return { available:true, ...run.publicState() };
+    }
+    const data = parse(confirmSchema,input);
+    const run = [...this.runs.values()].find(r => r.quoteId === data.quoteId && r.matches(scope));
+    if (!run || run.roomVersion !== data.roomVersion || data.audienceToken !== grant.audienceVersion ||
+        data.expiresAt !== run.expiresAt || data.maxCalls !== run.maxCalls || data.maxTurns !== run.maxCalls ||
+        data.currency !== run.price.currency || data.maxCostMicros !== run.maxCalls*run.price.cost ||
+        JSON.stringify(run.expected) !== JSON.stringify(data.expected)) throw runChanged();
+    if (run.submissionId === data.submissionId) return run.publicState();
+    if (run.state !== "quoted" || [...this.runs.values()].some(r => r.submissionId === data.submissionId)) throw runChanged();
+    run.touch();
+    if (run.state !== "quoted") throw runChanged();
+    run.state = "authorized";
+    run.check(this.rooms.mobilePrice(grant.roomId));
+    run.submissionId = data.submissionId;
+    try {
+      this.rooms.mobileCommand(scope,{kind:"continue",expectedVersion:run.roomVersion,
+        expected:run.expected ? reference(run.expected) : null},{
+        replay: store => { if (roomRequest(store,scope,data.submissionId)) throw runChanged(); return undefined; },
+        validate: store => { if (run.expected && !visible(store,binding,grant,run.expected)) throw missing(); },
+        record: store => recordRoomRequest(store,scope,data.submissionId,run.quoteId),
+      },run);
+      this.completedByUser(scope);
+    } catch (error) { run.state = "cancelled"; throw error; }
+    return run.publicState();
+  }
+
   invalidate(grant: GroupGrant) {
+    for (const run of this.runs.values()) if (run.scope.chatId === grant.chatId && run.active) this.rooms.stopRun(run);
     try { invalidateMobileRoom(this.rooms.mobileStore(grant.roomId), grant.chatId); }
     catch { /* 房间删除或不可用时，密文授权已先失效。 */ }
   }
@@ -224,7 +318,7 @@ export class MobileRooms extends MobileRoomGrants {
     const digest = createHash("sha256").update(JSON.stringify(change)).digest("hex");
     const accepted = (store: RoomStore) => receipt(binding, grant, store, scope, id, digest);
     // 查重、核对原文、房间状态变更与写回执位于同一事务中。重试不再唤醒调度。
-    return this.rooms.mobileCommand(scope, change, {
+    const result = this.rooms.mobileCommand(scope, change, {
       replay: accepted,
       validate: store => {
         const target = change.kind === "send" ? change.replyTo : change.expected;
@@ -237,5 +331,7 @@ export class MobileRooms extends MobileRoomGrants {
         return saved;
       },
     });
+    this.completedByUser(scope);
+    return result;
   }
 }

@@ -138,6 +138,13 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return { status: 200, body: rooms.move(params.roomId!, body.idempotencyKey, body.expectedVersion,
       { members: body.members, destination: body.destination, ...(body.links && { links: body.links }) }) };
   });
+  router.add("POST", path + "/public-position", async ({ params, request }) => {
+    const field = (max: number) => z.string().trim().refine(text => Array.from(text).length <= max &&
+      !/[\p{Cc}\[\]{}<>]/u.test(text)).default("");
+    const b = parseBody(key.extend({ roleId: id, expectedVersion: z.int().nonnegative(),
+      publicRole: field(48), publicInterest: field(36), visibleStyle: field(36) }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.setPublicPosition(params.roomId!, b.idempotencyKey, b.roleId, b.expectedVersion, b) };
+  });
   router.add("POST", path + "/presence", async ({ params, request }) => {
     const b = parseBody(key.extend({ roleId: id, present: z.boolean(), channel }), await readJsonBody(request));
     return { status: 200, body: rooms.presence(params.roomId!, b.idempotencyKey, b.roleId, b.present, b.channel) };

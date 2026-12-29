@@ -10,7 +10,7 @@ function sanitizePresentValue(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   const entry = value as Record<string, unknown>;
   // 故事续写只看角色可见投影，不暴露 NPC 或用户的私有潜台词。
-  if (entry.kind !== "role" && "subtext" in entry) {
+  if ("subtext" in entry) {
     const { subtext: _private, ...visible } = entry;
     return visible;
   }

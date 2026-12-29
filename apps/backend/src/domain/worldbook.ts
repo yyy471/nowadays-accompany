@@ -44,6 +44,8 @@ const turnCount = z.number().int().min(0).max(10_000);
 const terms = z.array(text(WORLDBOOK_KEYWORD_MAX)).max(WORLDBOOK_KEYWORDS_MAX);
 export const worldbookActivationPolicySchema = z.object({
   stickyTurns: turnCount.optional(), cooldownTurns: turnCount.optional(), delayTurns: turnCount.optional(),
+  constant: z.boolean().optional(), useRegex: z.boolean().optional(),
+  requireAny: terms.optional(), excludeAll: terms.optional(),
   requireAll: terms.optional(), excludeAny: terms.optional(),
   matchMode: z.enum(["substring","token","exact"]).optional(),
   recursion: z.enum(["disabled","bounded"]).optional(),
@@ -53,7 +55,8 @@ export type WorldbookActivationPolicy = z.infer<typeof worldbookActivationPolicy
 const entryFields = z.object({
   id: text(96),
   title: text(WORLDBOOK_TITLE_MAX),
-  keywords: z.array(text(WORLDBOOK_KEYWORD_MAX)).min(1).max(WORLDBOOK_KEYWORDS_MAX),
+  keywords: terms,
+  constant: z.boolean().optional(),
   content: text(WORLDBOOK_CONTENT_MAX),
   enabled: z.boolean(),
   visibility: z.enum(["known", "author_only"]),
@@ -61,10 +64,11 @@ const entryFields = z.object({
   mobileVisibility: z.enum(["disabled", "direct", "directAndLive", "approvedRoom"]).optional(),
   channels: z.array(z.enum(["scene","phone"])).min(1).max(2).optional(),
 }).strict();
+const hasTrigger = (e: z.infer<typeof entryFields>) => e.keywords.length > 0 || !!e.constant || !!e.activation?.constant;
 const entrySchema = entryFields.extend({ place: placeSchema.optional(),
-  visuals: visualSet(visualInfo.extend({ image: worldbookImageSchema })).optional() });
+  visuals: visualSet(visualInfo.extend({ image: worldbookImageSchema })).optional() }).refine(hasTrigger, "非常驻条目须有关键词");
 const runtimeEntrySchema = entryFields.extend({ place: runtimePlaceSchema.optional(),
-  visuals: visualSet(visualInfo.extend({ image: worldbookImageReferenceSchema })).optional() });
+  visuals: visualSet(visualInfo.extend({ image: worldbookImageReferenceSchema })).optional() }).refine(hasTrigger, "非常驻条目须有关键词");
 const bookFields = z.object({
   id: text(96),
   name: text(WORLDBOOK_TITLE_MAX),
@@ -143,7 +147,8 @@ export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot)
       yield {
         revision: book.sourceRevision ?? snapshot.revision, bookId: book.id, entryId: entry.id,
         title: entry.title, content: entry.content, messageIds: [],
-        keywords: entry.keywords, ...(entry.activation && { activation:entry.activation }),
+        keywords: entry.keywords, ...(entry.constant ? { activation: { ...entry.activation, constant:true } } :
+          entry.activation && { activation:entry.activation }),
       };
     }
   }
@@ -205,6 +210,26 @@ function resolveDisplayTitle(entry: Record<string, unknown>, fallbackKeyword: st
   return `未命名条目 ${index + 1}`;
 }
 
+/** 仅允许平坦备选、字符类和单个重复。单次输入及每次检索总扫描量另外封顶。 */
+export function boundedWorldbookRegex(raw:string) {
+  if (!raw || raw.length > WORLDBOOK_KEYWORD_MAX) return;
+  const literal = /^\/(.+)\/([iu]*)$/u.exec(raw);
+  if (raw.startsWith("/") && !literal) return;
+  const body = literal?.[1] ?? raw;
+  const flags = literal ? literal[2]! : "iu";
+  const plain = body.replace(/\\[dswDSWbB.*+?^$|{}[\]\\/()-]|\[(?:\\.|[^\]\\])+\]/gu,"x");
+  if (/[()\\]/u.test(plain) || plain.split("|").length>8 || /(^|\|)(\||$)/u.test(plain)) return;
+  const repeat = plain.match(/[?*+]|\{\d{1,2}(?:,\d{1,2})?\}/gu) ?? [];
+  if (repeat.length>1 || repeat.some(item=>item.match(/\d+/gu)?.some(n=>Number(n)>32))) return;
+  if (/[{}]/u.test(plain.replace(/\{\d{1,2}(?:,\d{1,2})?\}/gu,""))) return;
+  try {
+    // 单个未锚定的长重复也可能在每个起点重新扫描。超出子集时禁用，避免改变作者语义。
+    if (repeat.some(item=>item==="*" || item==="+")) return;
+    const pattern = new RegExp(body, flags);
+    if (!pattern.test("")) return pattern;
+  } catch { /* 非法模式只保留诊断，不能回落成字面命中。 */ }
+}
+
 function normalizeBookEntries(
   rawEntries: readonly unknown[],
   options: {
@@ -233,22 +258,23 @@ function normalizeBookEntries(
       }
       continue;
     }
-    if (options.requireKeysArray && !Array.isArray(entry.keys)) continue;
+    const constant = entry.constant === true || asRecord(entry.activation)?.constant === true;
+    if (!constant && options.requireKeysArray && !Array.isArray(entry.keys)) continue;
 
     const rawKeywordsSource = entry.keywords ?? entry.keys ?? entry.key;
-    const rawKeywords = extractRawKeywords(rawKeywordsSource);
+    // 正则的量词和字符类可能含有逗号，单个表达式不能按关键词列表拆分。
+    const rawKeywords = extractRawKeywords(entry.use_regex===true && typeof rawKeywordsSource==="string"
+      ? [rawKeywordsSource] : rawKeywordsSource);
     const displayTitle = clipUtf16(resolveDisplayTitle(entry, rawKeywords[0], index), WORLDBOOK_TITLE_MAX);
     const validKeywords = rawKeywords.filter(key => key.length <= WORLDBOOK_KEYWORD_MAX);
     const droppedOverlong = rawKeywords.length - validKeywords.length;
-    if (validKeywords.length === 0) {
+    if (validKeywords.length === 0 && !constant) {
       if (!options.requireKeysArray) {
         skippedDetails.push({
           title: displayTitle,
           reason: droppedOverlong > 0
             ? `关键词长度均超过 ${WORLDBOOK_KEYWORD_MAX} 字符`
-            : entry.constant === true
-              ? "仅常驻且缺少关键词，无法按关键词触发"
-              : "缺少有效关键词",
+            : "缺少有效关键词",
         });
       }
       continue;
@@ -280,10 +306,22 @@ function normalizeBookEntries(
     }
 
     const ruleReasons: string[] = [];
-    if (entry.constant === true) ruleReasons.push("常驻(constant)");
-    if (entry.use_regex === true) ruleReasons.push("正则(use_regex)");
-    if (entry.selective === true) ruleReasons.push("选择条件(selective)");
-    const rawEnabled = entry.enabled !== false && entry.disable !== true;
+    const policy = { ...asRecord(entry.activation) };
+    if (entry.use_regex === true) policy.useRegex = true;
+    if (entry.selective === true) {
+      const secondary = extractRawKeywords(entry.secondary_keys ?? entry.secondaryKeys ?? entry.keysecondary ?? entry.keySecondary);
+      const logic = entry.selectiveLogic ?? entry.selective_logic ?? 0;
+      const modes:Record<string,string> = { "0":"requireAny", "1":"excludeAll", "2":"excludeAny", "3":"requireAll",
+        any:"requireAny", all:"requireAll", exclude:"excludeAny", and_any:"requireAny", and_all:"requireAll",
+        not_any:"excludeAny", not_all:"excludeAll" };
+      const key = String(logic).toLowerCase();
+      if (!secondary.length || !terms.safeParse(secondary).success || !Object.hasOwn(modes,key) || !keywords.length)
+        ruleReasons.push("选择条件(selective)缺少有效主词、辅助词或逻辑");
+      else policy[modes[key]!] = secondary;
+    }
+    if (policy.useRegex && (droppedOverlong || !keywords.length || rawKeywords.length>WORLDBOOK_KEYWORDS_MAX ||
+      keywords.some(k=>!boundedWorldbookRegex(k)))) ruleReasons.push("正则(use_regex)超出安全子集");
+    const rawEnabled = entry.enabled !== false && entry.disable !== true && entry.disabled !== true;
     const enabled = rawEnabled && ruleReasons.length === 0;
     const visibility: "known" | "author_only" = entry.visibility === "known"
       ? "known"
@@ -308,7 +346,8 @@ function normalizeBookEntries(
       content,
       enabled,
       visibility,
-      ...(entry.activation !== undefined && {activation:entry.activation}),
+      ...(constant && {constant:true}),
+      ...(Object.keys(policy).length && {activation:policy}),
       ...(entry.channels !== undefined && {channels:entry.channels}),
     });
     if (!candidate.success) {
@@ -362,7 +401,7 @@ export function embeddedWorldbook(value: unknown): Worldbook | undefined {
   });
   if (!entries.length) return undefined;
   const name = text(WORLDBOOK_TITLE_MAX).safeParse(source.name);
-  return { id: "card-worldbook", name: name.success ? name.data : "角色卡世界书", enabled: true, entries };
+  return { id: "card-worldbook", name: name.success ? name.data : "角色卡世界书", enabled: source.enabled !== false, entries };
 }
 
 function collectDictEntries(record: Record<string, unknown>): unknown[] | null {
@@ -598,7 +637,9 @@ export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources:
       if (!policy) return true;
       const has = (term:string, requireSpeech = false) => tests.some(({ test, contextOnly }) =>
         (!requireSpeech || !contextOnly) && test(normalize(term),policy.matchMode));
-      if (policy.excludeAny?.some(term => has(term)) || policy.requireAll?.some(term => !has(term, true))) return false;
+      if (policy.excludeAny?.some(term => has(term)) || policy.excludeAll?.length && policy.excludeAll.every(term => has(term)) ||
+        policy.requireAny?.length && !policy.requireAny.some(term => has(term,true)) ||
+        policy.requireAll?.some(term => !has(term, true)) || policy.useRegex && entry.keywords.some(k=>!boundedWorldbookRegex(k))) return false;
       const key = worldbookEntryKey({revision:book.sourceRevision ?? snapshot.revision,bookId:book.id,entryId:entry.id});
       const state = states.get(key);
       if ((state?.cooldownUntilTurn ?? 0) >= turn && (state?.stickyUntilTurn ?? 0) < turn) return false;
@@ -734,14 +775,22 @@ function findWorldbookMatches<T extends WorldbookSource>(
 ): WorldbookMatch[] {
   const inputs = sources.filter(source => source.text).map(source => ({ source, text: normalize(source.text), test:matcher(source.text) }));
   const matches: { match: WorldbookMatch; sourcePriority: number; specificity: number }[] = [];
+  let regexBudget = 128 * 2048;
   for (const { keywords, activation, ...entry } of matchableWorldbookEntries(snapshot)) {
-    let specificity = 0;
-    let sourcePriority = -Infinity;
+    const always = !includeTitle && activation?.constant;
+    let specificity = always ? 1 : 0;
+    let sourcePriority = always ? Number.MAX_SAFE_INTEGER : -Infinity;
     const messageIds = new Set<string>();
     const title = includeTitle ? normalize(entry.title) : "";
-    for (const keyword of new Set((title ? [...keywords, title] : keywords).map(normalize))) {
+    for (const raw of new Set(title ? [...keywords, title] : keywords)) {
+      const regex = activation?.useRegex && raw !== title;
+      const pattern = regex ? boundedWorldbookRegex(raw) : undefined;
+      const keyword = normalize(raw);
       for (const { source, test } of inputs) {
-        if (activation && source.historical || !test(keyword,activation?.matchMode)) continue;
+        if (activation && source.historical) continue;
+        if (regex) {
+          if (!pattern || source.text.length>2048 || (regexBudget-=source.text.length)<0 || !pattern.test(source.text)) continue;
+        } else if (!test(keyword,activation?.matchMode)) continue;
         const prio = source.priority ?? 0;
         if (prio > sourcePriority) {
           sourcePriority = prio;

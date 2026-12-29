@@ -6,6 +6,7 @@ const actor = z.enum(["user", "role", "third_party", "environment"]);
 const indexes = z.array(z.number().int().nonnegative()).min(1).max(64);
 const sequence = z.number().int().positive().safe();
 const check = z.object({
+  criterionId: z.string().min(1).max(160).optional(),
   criterion: z.string().trim().min(1).max(8_000),
   // 作者要求的事件是发问、表态本身时，另引条件中对应的言语谓词。
   speechAct: z.string().trim().min(1).max(96).optional(),
@@ -16,6 +17,7 @@ const quote = z.object({
   criterionIndexes: indexes,
   actor,
   sequence,
+  sourceRangeId: z.string().min(1).max(512).optional(),
   receiptId: z.string().min(1).max(256).optional(),
   quote: z.string().min(1).max(8_000).refine(text => text.trim().length > 0),
   purpose: z.enum(["direct_action", "response", "background", "contradiction"]),
@@ -72,7 +74,7 @@ export const proofInstructions = [
   "每件事只交最能证明条件的原话。引文分清已发生的言行和所问、假设或计划的内容，不拼接、不改标点、不跨旁白和台词。较早的独立事件也写 new_event。渐进变化需区分原本就有的特征和各次新增进展。",
   "每件独立事件单列一项，distinctBasis 写客观区别。只列 new_event；禁止把转述、续写、更正、同一行动的回话另计。每项都要引用本阶段的 direct_action，角色表态可用 response。双方互动每件事都要双方各自原话。背景不能单独作证。至少一件有本批新正证。",
   "已交付的工具操作须引 environment 并附 receiptId，sequence 用对应 anchorSequence，quote 从回执的 value 中逐字摘取。角色口述不能代替回执。",
-  "quote 必须逐字复制唯一连续短句，保留原字符，不含消息编号。重复短句要多引邻文以消歧。注意区分拒绝、问句、意愿、虚构、主语、转述和事后撤销。排除项命中或反证未解决都须否决。",
+  "可将宿主 criterionId 附在对应原句条件上。quote 必须逐字复制连续短句，保留原字符，不含消息编号。重复时在 evidence 附宿主提供的 sourceRangeId，仍不唯一再多引邻文。注意区分拒绝、问句、意愿、虚构、主语、转述和事后撤销。排除项命中或反证未解决都须否决。",
   '{"requiresReceipt":false,"approved":true,"ruleId":"rule-1","criteriaChecks":[{"criterion":"触发原句","requiredActors":["user"],"satisfied":true}],"events":[{"distinctBasis":"本次事实依据","relationToPrior":"new_event","contradictingSequences":[],"evidence":[{"criterionIndexes":[0],"actor":"user","sequence":42,"quote":"原文","purpose":"direct_action"}]}],"excluded":false,"unresolvedContradiction":false}',
 ].join("\n");
 
@@ -81,3 +83,32 @@ export const counterCheckSystem = [
   "重新读作者原始规则和原话，主动寻找先前证词的误判。查漏掉的前提、主体代写、排除项、相反分支、复述凑数、先后顺序、未成立的态度变化、改口和锚后撤销。",
   "若证词确实完整、各事件独立、逐项符合且未被推翻，仅输出 {\"confirmed\":true}。有反证或无法确认则输出 {\"confirmed\":false}。",
 ].join("\n");
+
+/** 定位符只由宿主从实际送审区间生成，模型不能自报偏移或越过省略边界。 */
+export function stageSourceRanges(turn: Pick<import("./evidence.js").StageEvidenceMessage,
+  "message_id" | "sequence" | "content" | "visibleRanges">) {
+  const result: Array<{ sourceRangeId: string; start: number; end: number }> = [];
+  for (const [from, to] of turn.visibleRanges ?? [[0, turn.content.length]]) {
+    const pieces = turn.content.slice(from, to).split(/(?<=[。！？!?；;，,\n”」』])/u);
+    let start = from;
+    for (const part of pieces) {
+      const end = start + part.length;
+      if (part.trim() && result.length < 64) result.push({
+        sourceRangeId: turn.message_id + "@" + turn.sequence + ":" + start + "-" + end, start, end,
+      });
+      start = end;
+    }
+  }
+  return result;
+}
+
+export function stageCriteria(rule: { ruleId: string; trigger: string }) {
+  const result = [];
+  for (const match of rule.trigger.matchAll(/[^，；、。\n;,]+/gu)) {
+    const value = match[0].trim();
+    if (!value) continue;
+    const start = match.index + match[0].indexOf(value), end = start + value.length;
+    result.push({ criterionId: rule.ruleId + ":" + start + "-" + end, start, end });
+  }
+  return result;
+}

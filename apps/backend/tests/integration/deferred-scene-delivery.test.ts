@@ -25,6 +25,7 @@ const empty = '{"changes":[],"goals":[]}';
 const script = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
 
 async function openConversation(t: TestContext, options: {
+  once?: boolean;
   staged?: boolean;
   blockSecond?: boolean;
   handoff?: boolean;
@@ -103,7 +104,7 @@ async function openConversation(t: TestContext, options: {
   };
   const open = (modelName: string | null = "offline-scene") => createBackendApp(fixture.app.config, {
     disableMemoryRuntime: true, disablePresetAssistant: true,
-    ...(modelName ? { sceneExtraction: { mode: "deferred" as const, roleIds: [roleId], resourceId, modelName, timeoutMs: 20_000 } } : {}),
+    ...(modelName ? { sceneExtraction: { mode: options.once ? "assisted_once" as const : "deferred" as const, roleIds: [roleId], resourceId, modelName, timeoutMs: 20_000 } } : {}),
     modelPortFactory: binding => binding.capability === "scene_extraction" ? extractor : actor,
   });
   let app = open();
@@ -427,3 +428,53 @@ test("前轮持物迟于本轮交出，空候选也要按原文核对本轮的�
   assert.equal(f.ledger().state.present.find(p => p.kind === "role")?.holding, "");
   assert.equal(f.ledger().state.present.some(p => p.kind === "protagonist" && p.holding === "纸袋"), false);
 });
+
+test("assisted_once 正文先完成，原轮仅允许一次场记写入", { timeout: 12_000 }, async t => {
+  const f = await openConversation(t, { once: true });
+  f.send(first);
+  await f.begun.promise;
+  await f.idle();
+  const id = f.replies()[0]!.messageId;
+  assert.equal(f.job(id)?.strategy, "assisted_once");
+  assert.equal(f.job(id)?.attempt, 1);
+  assert.equal(f.job(id)?.status, "running");
+  assert.equal(f.events().filter(e => e.type === "message_completed").length, 1);
+  assert.ok(f.snapshot(id));
+  f.release.resolve();
+  await f.settled();
+  assert.equal(f.job(id)?.status, "applied");
+  assert.equal(f.ledger().state.timeAndScene.location, "车站");
+  assert.equal(f.aux.length, 1);
+  assert.equal(f.events().filter(e => e.type === "message_completed").length, 1);
+});
+
+for (const path of ["新轮冻结", "崩溃重开"] as const) {
+  test("assisted_once " + path + "作废未决写权，不跨轮追写或重发原话", { timeout: 12_000 }, async t => {
+    const f = await openConversation(t, { once: true, blockSecond: true });
+    const old = f.ledger();
+    old.state.timeAndScene.location = "待更新旧地点";
+    f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { state: old.state, expectedVersion: old.version });
+    f.send(first);
+    await f.begun.promise;
+    const id = f.replies()[0]!.messageId;
+    const version = f.job(id)!.expectedVersion;
+    if (path === "新轮冻结") {
+      f.send(second);
+      await f.secondTurn.promise;
+      assert.doesNotMatch(f.primary[1]!.turnContext ?? "", /待更新旧地点|她走进车站/u);
+    } else await f.restart();
+    assert.equal(f.job(id)?.status, "failed");
+    f.app.roleAccess.withStore(f.roleId, ({ business }) => {
+      const status = business.db.prepare("SELECT status FROM scene_field_versions WHERE window_id=? AND field_key='place'")
+        .pluck().get(f.windowId);
+      assert.equal(status, "uncertain");
+    });
+    f.release.resolve();
+    f.continueTurn.resolve();
+    await f.settled();
+    assert.equal(f.job(id)?.attempt, 1);
+    assert.equal(f.job(id)?.expectedVersion, version);
+    assert.notEqual(f.ledger().state.timeAndScene.location, "车站");
+    assert.equal(f.aux.filter(req => String(req.messages[0]?.content).includes(first)).length, 1);
+  });
+}

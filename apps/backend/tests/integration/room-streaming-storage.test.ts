@@ -8,6 +8,7 @@ import { RoomStore } from "../../src/storage/conversation/room-store.js";
 
 const info = { roomId: "station", name: "站台", directorModelName: null, directorResourceId: null, metadataRevision: 0, createdAt: "2026-12-17" };
 const state = { version: 12, ready: false, pending: null, used: 0, presented: null, waitReason: null, seats: [] };
+const v10Tables = ["room_continuity_facts", "room_continuity_index", "room_public_profiles", "room_relation_pulses", "room_summary_checkpoints"];
 const v9Tables = ["room_mobile_run_steps", "room_mobile_runs", "room_mobile_exports", "room_mobile_topics",
   "room_mobile_activity", "room_mobile_interactions", "room_mobile_witnesses", "room_mobile_cognition"];
 const v8Tables = ["room_interaction_resolutions", "room_interaction_parts", "room_fact_sources",
@@ -36,6 +37,7 @@ function fixture(t: TestContext) {
     room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
       name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
       deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 10) for (const table of v10Tables) room.db.exec("DROP TABLE " + table);
     if (version < 9) for (const table of v9Tables) room.db.exec("DROP TABLE " + table);
     if (version < 8) for (const table of v8Tables) room.db.exec("DROP TABLE " + table);
     if (version < 7) room.db.exec("DROP TABLE room_mobile_requests; DROP TABLE room_mobile_reads");
@@ -53,16 +55,16 @@ function fixture(t: TestContext) {
   return { open, prepare, path };
 }
 
-for (const version of [0,1,2,3,4,5,6,7,8,9]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+for (const version of [0,1,2,3,4,5,6,7,8,9,10]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
   const { open, prepare } = fixture(t);
   prepare(version);
   for (let i = 0; i < 2; i++) {
     const room = open();
-    assert.equal(room.db.pragma("user_version", { simple: true }), 9);
+    assert.equal(room.db.pragma("user_version", { simple: true }), 10);
     assert.ok(room.db.prepare("SELECT turn_id,revision FROM room_mobile_reads"));
     assert.ok(room.db.prepare("SELECT chat_id,host_id,device_id,submission_id,request_hash FROM room_mobile_requests"));
     assert.ok(room.db.prepare("SELECT turn_id,original_text FROM room_player_inputs"));
-    for (const table of [...interactionTables, ...v8Tables, ...v9Tables]) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
+    for (const table of [...interactionTables, ...v8Tables, ...v9Tables, ...v10Tables]) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
     assert.equal(room.stagePolicy().policy, "isolated");
     assert.equal(room.stagePolicy().revision, 1);
     assert.deepEqual(room.pendingStageDeliveries(), []);
@@ -94,9 +96,9 @@ test("旧房间重开忽略手选单聊引用，正常保存时只清理过期�
   assert.equal(room.latest()?.content, "等车");
 });
 
-test("新建 V9 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
+test("新建 V10 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
-  assert.equal(room.db.pragma("user_version", { simple: true }), 9);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 10);
   for (const update of ["id=2", "policy='other'", "revision=0", "revision=1.5"])
     assert.throws(() => room.db.exec("UPDATE room_stage_policy SET " + update), /CHECK/);
   const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
@@ -153,11 +155,11 @@ for (const [version, damage] of [
   [8, "DROP INDEX room_fact_origin"],
   ...v9Tables.map(name => [9, "DROP TABLE " + name] as const),
   [9, "DROP INDEX room_mobile_scope"],
-  [10, ""],
+  [11, ""],
 ] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
   const { open, prepare } = fixture(t);
   prepare(version, damage);
-  assert.throws(() => open(), { code: version > 9 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+  assert.throws(() => open(), { code: version > 10 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
 });
 
 test("V4 升级冲突回滚，保留既有策略和修订，排障后可重开", t => {
@@ -208,3 +210,12 @@ test("V7 升 V8 原样保留旧消息，首次访问按见证回填，重开不�
     next.db.close();
   }
 });
+
+for (const damage of ["DROP TABLE room_public_profiles", "DROP INDEX room_summary_through",
+  "DROP INDEX room_pulse_direction", "DROP INDEX room_continuity_lookup", "DROP TABLE room_continuity_index"]) {
+  test("V10 拒绝损坏投影 " + damage, t => {
+    const { open, prepare } = fixture(t);
+    prepare(10, damage);
+    assert.throws(() => open(), { code: "ROOM_STORAGE_DAMAGED" });
+  });
+}

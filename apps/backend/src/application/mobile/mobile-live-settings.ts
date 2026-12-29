@@ -4,7 +4,13 @@ import type { CredentialResolver } from "../resources/credential-resolver.js";
 import type { MobileLiveStore } from "../../storage/core/mobile-live-store.js";
 
 const credential = "mobile:gpt-live:v1";
+const profile = z.strictObject({
+  voiceProfileId: z.string().uuid(), profileVersion: z.number().int().positive(),
+  speedBand: z.enum(["slow","normal","brisk"]), expressiveness: z.enum(["gentle","balanced","lively"]),
+  supportedModes: z.array(z.enum(["style","live"])).max(2),
+});
 export const liveConfig = z.strictObject({
+  voiceProfiles: z.record(z.string().min(1).max(128), profile).optional(),
   version: z.number().int().positive(), enabled: z.boolean(),
   limitSeconds: z.number().int().min(30).max(3600), dailySeconds: z.number().int().min(30).max(86400),
   apiKey: z.string().trim().regex(/^[!-~]{1,512}$/).optional(), clearKey: z.literal(true).optional(),
@@ -18,6 +24,12 @@ export const liveDenied = () => new AppError(403, "MOBILE_ACCESS_DENIED", "没�
 export class MobileLiveSettings {
   constructor(readonly store: MobileLiveStore, private readonly credentials: CredentialResolver,
     readonly now: () => number = Date.now) {}
+
+  profile(roleId: string) {
+    const value = profile.safeParse(this.store.options().voiceProfiles?.[roleId]).data;
+    // 当前适配器没有验证指定上游音色，仅投影允许的语气档位。
+    return value && { ...value, supportedModes: value.supportedModes.filter(m => m === "style") };
+  }
 
   key() {
     try {
@@ -50,7 +62,8 @@ export class MobileLiveSettings {
       if (data.clearKey) this.credentials.clearSecret(credential);
       if (data.apiKey) this.credentials.setSecret(credential, data.apiKey, new Date(this.now()).toISOString());
       if (data.enabled) this.key();
-      this.store.configure({ version: data.version + 1, enabled: data.enabled, limitSeconds: data.limitSeconds,
+      const voiceProfiles = data.voiceProfiles ?? this.store.options().voiceProfiles;
+      this.store.configure({ ...(voiceProfiles && { voiceProfiles }), version: data.version + 1, enabled: data.enabled, limitSeconds: data.limitSeconds,
         dailySeconds: data.dailySeconds });
     });
   }

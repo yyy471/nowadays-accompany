@@ -31,7 +31,7 @@ function setup(t: TestContext) {
   return { roleId, db, source, service, proposal, store: new CharacterThreadStore(db, roleId), audience: directAudience(roleId, windowId, "scene") };
 }
 
-test("剧情期限不安排现实唤醒，提及才冷却，重复交付幂等，忽略降权但承诺不会自动完成", t => {
+test("剧情期限不安排现实唤醒，提及才冷却，重复交付幂等，回应不会静默核销承诺", t => {
   const { db, service, proposal, store, audience } = setup(t);
   const item = service.propose(proposal, start)!;
   assert.equal(item.nextEligibleAt, undefined);
@@ -40,15 +40,14 @@ test("剧情期限不安排现实唤醒，提及才冷却，重复交付幂等�
   assert.equal(service.propose(proposal, start)?.threadId, item.threadId);
   assert.equal(service.project(audience, start, "天气", false).length, 0);
   assert.equal(service.project(audience, start, "合唱谱", false).length, 1);
-  service.delivered(item, start, false);
-  service.delivered(item, start, false);
+  service.delivered(item, start);
+  service.delivered(item, start);
   const once = store.get(item.threadId)!;
-  assert.equal(once.ignoredCount, 1);
+  assert.equal(once.ignoredCount, 0);
+  assert.equal(once.revision, item.revision + 1);
   assert.deepEqual(service.project(audience, start, "合唱谱", false), []);
-  assert.ok(threadWeight(once, day) < threadWeight(item, day));
-  service.delivered(once, day, false);
-  assert.equal(store.get(item.threadId)?.status, "cooled_off");
-  assert.equal(service.project(audience, later, "", true).length, 0);
+  service.delivered(once, day);
+  assert.equal(store.get(item.threadId)?.status, "active");
   assert.equal(service.project(audience, later, "合唱谱", false).length, 1);
   assert.equal(db.prepare("SELECT count(*) FROM autonomy_wakes").pluck().get(), 0);
 });
@@ -56,7 +55,7 @@ test("剧情期限不安排现实唤醒，提及才冷却，重复交付幂等�
 test("同一承诺有新原话时只补依据，不能靠换标点重置冷却或重复催促", t => {
   const { service, proposal, store, source, audience } = setup(t);
   const first = service.propose(proposal, start)!;
-  service.delivered(first, start, false);
+  service.delivered(first, start);
   const cooled = store.get(first.threadId)!;
   const other = source("记得带上合唱谱。");
   const again = { ...proposal, description: proposal.description + "！", sourceEvidenceIds: [other] };
@@ -97,12 +96,13 @@ test("履行承诺需独立原话，回查保留剧情时间而不据此安排�
     .run("冬至前夜", proposal.sourceEvidenceIds[0]);
   const item = service.propose(proposal, start)!;
   const evidenceId = source("合唱谱我已经带来了。", day);
+  db.prepare("UPDATE experience_references SET story_time=? WHERE evidence_id=?").run("冬至前夜", evidenceId);
   const resolved = service.change({
     threadId: item.threadId, expectedRevision: item.revision, status: "resolved", evidenceId, reason: "带来了谱子",
   }, day);
   assert.equal(resolved?.status, "resolved");
   assert.equal(resolved?.nextEligibleAt, undefined);
-  assert.match(service.recallPromise("说好的合唱谱呢", audience, later)!, /剧情时间 冬至前夜.*已经带来了/);
+  assert.match(service.recallPromise("说好的合唱谱呢", { ...audience, storyTime: "冬至前夜" }, later)!, /剧情时间 冬至前夜.*已经带来了/);
   assert.deepEqual(service.project(audience, later, "合唱谱", false), []);
 });
 
@@ -139,4 +139,21 @@ test("牵挂注明涉及对象，回查单列真实发言者和晚于句首的�
   assert.match(history, /用户原话.*我带合唱谱.*［中段省略］.*说错了/u);
   assert.doesNotMatch(history, /[\uD800-\uDFFF]/u);
   assert.ok(![roleId, thread.threadId, ...thread.sourceEvidenceIds].some(id => (history + hint).includes(id)));
+});
+
+test("第三幕原话不能复核、检索或核销现实承诺", t => {
+  const { db, service, proposal, source, audience } = setup(t);
+  const real = service.propose(proposal, start)!;
+  const evidenceId = source("合唱谱我已经带来了。", day);
+  db.prepare("UPDATE experience_references SET story_time='第三幕' WHERE evidence_id=?").run(evidenceId);
+  const story = { ...audience, storyTime: "第三幕" };
+  assert.equal(service.propose({ ...proposal, sourceEvidenceIds: [...proposal.sourceEvidenceIds, evidenceId] }, day), undefined);
+  assert.deepEqual(service.review("合唱谱", day, null, [evidenceId]), []);
+  assert.equal(service.review("合唱谱", day, null, proposal.sourceEvidenceIds).length, 1);
+  assert.equal(service.change({ threadId: real.threadId, expectedRevision: real.revision, status: "resolved",
+    evidenceId, reason: "剧情中带来了谱子" }, day), undefined);
+  assert.deepEqual(service.project(story, day, "合唱谱", false), []);
+  assert.equal(service.history(real.threadId, story), undefined);
+  assert.equal(service.recallPromise("说好的合唱谱", story, day), undefined);
+  assert.match(service.recallPromise("说好的合唱谱", audience, later)!, /我们说好明天带合唱谱/);
 });

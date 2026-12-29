@@ -1,10 +1,40 @@
+import { localDateAndHourFromMs, localDateHourMs } from "../../domain/autonomy-clock.js";
+import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { AutonomyArbitrationStore } from "./autonomy-arbitration-store.js";
 import type Database from "better-sqlite3";
 import type { ReflectionOpportunity } from "../../domain/reflection-opportunity.js";
 
 /** 机会只记录资格与消费回执。定时、活动和重启结算复用 autonomy_wakes。 */
 export class ReflectionOpportunityStore {
-  constructor(private readonly db: Database.Database, private readonly roleId: string) {}
+  constructor(private readonly db: Database.Database, private readonly roleId: string, private readonly zone?: string) {}
+
+  private afterBudget(at: string) {
+    const day = localDateAndHourFromMs(Date.parse(at), this.zone).localDate;
+    return new AutonomyQuietPolicy(this.zone).next(localDateHourMs(day, 24, this.zone));
+  }
+
+  /** 升级前可能同时写过独立恢复任务和机会重试。只保留原机会的重试资格。 */
+  retireDuplicateResumes(now: string) {
+    this.db.transaction(() => {
+      const stale = this.db.prepare(`SELECT w.wake_id wakeId,p.reflection_opportunity_id id,p.completed_at ended
+        FROM autonomy_wakes w JOIN autonomy_activities a ON a.task_id=w.task_id AND a.role_id=w.role_id
+        JOIN autonomy_wakes p ON p.wake_id=a.wake_id AND p.role_id=w.role_id
+        WHERE w.role_id=? AND w.kind='budget_resume' AND w.status='pending'
+          AND (p.reflection_opportunity_id IS NOT NULL OR p.wake_id LIKE 'reflection:%')`)
+        .all(this.roleId) as { wakeId: string; id: string | null; ended: string | null }[];
+      for (const row of stale) {
+        this.db.prepare(`UPDATE autonomy_wakes SET status='cancelled',completed_at=?,updated_at=?,last_error_code='REFLECTION_RETRY_ONLY'
+          WHERE role_id=? AND wake_id=? AND status='pending'`).run(now, now, this.roleId, row.wakeId);
+        if (!row.id || !row.ended) continue;
+        const retry = new Date(this.afterBudget(row.ended)).toISOString();
+        this.db.prepare(`UPDATE reflection_opportunities SET updated_at=?,
+          status=CASE WHEN expires_at<=? THEN 'skipped' ELSE status END,
+          next_retry_at=CASE WHEN expires_at<=? THEN NULL ELSE max(coalesce(next_retry_at,?),?) END
+          WHERE role_id=? AND opportunity_id=? AND status='pending' AND last_error_code='AUTONOMY_BUDGET_EXHAUSTED'`)
+          .run(now, retry, retry, retry, retry, this.roleId, row.id);
+      }
+    })();
+  }
 
   expire(now: string) {
     this.db.prepare(`UPDATE reflection_opportunities SET status='expired',updated_at=?
@@ -62,21 +92,47 @@ export class ReflectionOpportunityStore {
         attempt_count=attempt_count+1,next_retry_at=NULL,claimed_through_seq=CASE WHEN kind<>'idle'
           THEN (SELECT pending_reflection_seq FROM roles WHERE role_id=?) END
         WHERE role_id=? AND opportunity_id=? AND status='pending' AND eligible_at<=?
-          AND (next_retry_at IS NULL OR next_retry_at<=?) AND (expires_at IS NULL OR expires_at>?)`)
-        .run(now,wakeId,this.roleId,this.roleId,id,now,now,now).changes===1;
+          AND (next_retry_at IS NULL OR next_retry_at<=?) AND (expires_at IS NULL OR expires_at>?)
+          AND (last_error_code IS NOT 'AUTONOMY_BUDGET_EXHAUSTED' OR ?=0)`)
+        .run(now,wakeId,this.roleId,this.roleId,id,now,now,now,Number(new AutonomyQuietPolicy(this.zone).quiet(now))).changes===1;
     }).immediate();
+  }
+
+  reconcile(now:string) {
+    this.retireDuplicateResumes(now);
+    const orphaned=this.db.prepare(`SELECT o.active_wake_id id,w.last_error_code error,w.status FROM reflection_opportunities o
+      LEFT JOIN autonomy_wakes w ON w.wake_id=o.active_wake_id AND w.role_id=o.role_id
+      WHERE o.role_id=? AND o.status='claimed' AND (w.status IS NULL OR w.status IN ('cancelled','completed'))`)
+      .all(this.roleId) as {id:string;error:string|null;status:string|null}[];
+    for (const row of orphaned) this.finish(row.id,now,row.status!=="completed" || !!row.error,row.error);
   }
 
   finish(wakeId:string, now:string, failed:boolean, errorCode?:string|null) {
     this.db.transaction(() => {
-      const row = this.db.prepare(`SELECT opportunity_id AS id,claimed_through_seq AS seq,kind
+      const row = this.db.prepare(`SELECT opportunity_id AS id,claimed_through_seq AS seq,kind,
+        attempt_count AS attempts,expires_at AS expires
         FROM reflection_opportunities WHERE role_id=? AND active_wake_id=? AND status='claimed'`)
-        .get(this.roleId,wakeId) as {id:string;seq:number|null;kind:string}|undefined;
+        .get(this.roleId,wakeId) as {id:string;seq:number|null;kind:string;attempts:number;expires:string|null}|undefined;
       if (!row) return;
-      const retry = failed && row.kind==="post_memory";
-      this.db.prepare(`UPDATE reflection_opportunities SET status=?,updated_at=?,next_retry_at=?,last_error_code=?
-        WHERE role_id=? AND opportunity_id=?`).run(retry?"pending":failed?"skipped":"completed",now,
-          retry?new Date(Date.parse(now)+300_000).toISOString():null,errorCode ?? null,this.roleId,row.id);
+      // 已交付的外部效果即为消费凭据。后续收尾失败也不能开启另一轮输出。
+      const applied = failed && this.db.prepare(`SELECT 1 FROM autonomy_activities a WHERE a.role_id=? AND a.wake_id=? AND (
+        a.shared_message_id IS NOT NULL
+        OR EXISTS (SELECT 1 FROM proactive_share_candidates c WHERE c.execution_id=a.execution_id AND c.status IN ('pending','delivered'))
+        OR EXISTS (SELECT 1 FROM autonomy_schedule_commands c WHERE c.execution_id=a.execution_id AND c.status='applied' AND c.operation<>'list')
+        OR EXISTS (SELECT 1 FROM tool_calls t WHERE t.execution_id=a.execution_id AND t.tool_name='memory_write'
+          AND t.status='success' AND json_extract(t.args_json,'$.action')='diary'))`).get(this.roleId,wakeId);
+      if (applied) failed=false;
+      const busy=failed && /MAINTENANCE|UNBOUND|NO_BINDING|MODEL_NOT_BOUND|FOREGROUND|BUSY|TYPING|USER_MESSAGE/u.test(errorCode ?? "");
+      const delays=row.kind==="evening" ? [5,15] : row.kind==="post_memory" ? [5,20,60] : [];
+      const delay=busy ? 1 : delays[row.attempts-1];
+      const budget = errorCode === "AUTONOMY_BUDGET_EXHAUSTED";
+      const earliest = budget ? this.afterBudget(now) : 0;
+      const next = failed && delay ? new Date(Math.max(earliest, Date.parse(now) + delay * 60_000)).toISOString() : null;
+      const retryAt=next && (!row.expires || next<row.expires) ? next : null;
+      this.db.prepare(`UPDATE reflection_opportunities SET status=?,updated_at=?,next_retry_at=?,last_error_code=?,
+        attempt_count=max(0,attempt_count-?),active_wake_id=NULL
+        WHERE role_id=? AND opportunity_id=? AND active_wake_id=? AND status='claimed'`)
+        .run(retryAt?"pending":failed?"skipped":"completed",now,retryAt,errorCode ?? null,Number(busy),this.roleId,row.id,wakeId);
       // 消费上限由领取事务冻结，执行期间新到的代际继续待处理。
       if (!failed && row.seq) {
         this.db.prepare(`UPDATE reflection_inputs SET consumed_by=?,consumed_at=?

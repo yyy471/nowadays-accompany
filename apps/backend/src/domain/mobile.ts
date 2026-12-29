@@ -1,3 +1,4 @@
+import { stripPhoneControls } from "./phone-speech.js";
 import type { MessageChannel, MessageRecord } from "./conversation-records.js";
 import { AppError } from "./errors.js";
 import type { RoomTurn } from "./room-turn.js";
@@ -41,6 +42,9 @@ export type MobileMessage = MobileReference & {
   chatId: string;
   text: string;
   invite?: "share" | "question";
+  topicSelected?: true;
+  segmentsVersion?: 1;
+  segments?: { segmentId: string; ordinal: number; startOffset: number; endOffset: number; pauseAfterMs: number }[];
   image?: { width: number; height: number };
   createdAt: string;
   replyTo?: MobileReference;
@@ -225,7 +229,7 @@ export function mobileMessages(
       }
     } else continue;
     const message: MobileMessage = peer
-      ? { ...base, sender: "role", senderName: peer.name, memberId: peer.memberId }
+      ? { ...base, text: stripPhoneControls(content).trim() || "[消息不可用]", sender: "role", senderName: peer.name, memberId: peer.memberId }
       : { ...base, sender: "user", senderName: "我",
           ...(row.kind === "direct" && grant.kind === "direct" && grant.canImage && row.image &&
             { image: { width: row.image.width, height: row.image.height } }) };

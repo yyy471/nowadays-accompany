@@ -1,3 +1,4 @@
+import { collectBurst, type Burst } from "./mobile-burst.js";
 import type { RoleStore } from "./role-store.js";
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
@@ -133,6 +134,7 @@ export function directSources(db: Database.Database, grant: DirectGrant, before 
 interface Submission {
   hostId: string; deviceId: string; chatId: string; submissionId: string; text: string;
   replyTo?: MobileReference | undefined;
+  burst?: Burst | undefined;
   imageHash?: string | undefined;
   retention?: "turnOnly" | "keepInChat" | "rememberTopic" | undefined;
 }
@@ -152,11 +154,13 @@ export function findMobileInput(db: Database.Database, grant: DirectGrant, input
 
 export function mobileOwner(db: Database.Database, windowId: string, internalId: string) {
   if (!internalId.startsWith(MOBILE_SUBMISSION_PREFIX)) return undefined;
-  return db.prepare(`SELECT s.host_id AS hostId, s.device_id AS deviceId, s.chat_id AS chatId, s.attachment_id AS attachmentId
+  return db.prepare(`SELECT s.host_id AS hostId, s.device_id AS deviceId, s.chat_id AS chatId, s.attachment_id AS attachmentId,
+    b.scope_version AS scope, b.policy_key AS policy
     FROM messages m JOIN mobile_submissions s ON m.message_id=s.message_id
+    LEFT JOIN mobile_reply_batch_inputs i ON i.message_id=m.message_id LEFT JOIN mobile_bursts b USING(batch_id)
     WHERE m.window_id=? AND m.submission_id=? AND m.source_platform='nowadays' AND m.channel='phone'
     AND m.deleted_at IS NULL AND m.sender='user'`).get(windowId, internalId) as
-    (Pick<Submission, "hostId" | "deviceId" | "chatId"> & { attachmentId: string | null }) | undefined;
+    (Pick<Submission, "hostId" | "deviceId" | "chatId"> & { attachmentId: string | null; scope: number | null; policy: string | null }) | undefined;
 }
 
 export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Submission, ready: () => boolean,
@@ -166,7 +170,7 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
   // 纯文字保持旧摘要，引用和图片把原稿摘要与被引版本一并绑定到原提交编号。
   const base = input.replyTo || input.imageHash ? "\0" + JSON.stringify([input.text, input.imageHash ?? null,
     input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null, ...(input.retention ? [input.retention] : [])]) : input.text;
-  const hash = createHash("sha256").update(base).digest("hex");
+  const hash = createHash("sha256").update(input.burst ? JSON.stringify([base,input.burst]) : base).digest("hex");
   const existing = db.prepare(`SELECT m.message_id AS id, s.submission_hash AS hash FROM messages m
     LEFT JOIN mobile_submissions s ON s.message_id=m.message_id WHERE m.window_id=? AND m.submission_id=?`)
     .get(grant.windowId, id) as { id: string; hash: string | null } | undefined;
@@ -179,6 +183,8 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
     if (input.replyTo && !checkQuote?.(input.replyTo))
       throw new AppError(409, "MOBILE_REFERENCE_CHANGED", "引用的消息已撤回或修改，请重新选择");
     if (input.imageHash && (!grant.canImage || !stage)) throw new AppError(403, "MOBILE_ACCESS_DENIED", "未授权图片");
+    const now = Date.now();
+    const burst = input.burst && collectBurst(db, grant, input, input.burst, now);
     const attachmentId = input.imageHash ? stage!() : null;
     const { message } = store.submitMessage(grant.peer.roleId, grant.windowId, {
       content: input.text, submissionId: id, sourcePlatform: "nowadays", channel: "phone",
@@ -192,10 +198,9 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(messageId, input.hostId, input.deviceId, input.chatId,
       input.submissionId, hash, grant.fromSequence, grant.fromOrdinal ?? 1,
       attachmentId, input.imageHash ?? null, input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null, Number(!!grant.canImage));
-    const batch = createHash("sha256").update(id).digest("base64url");
+    const batch = burst ?? createHash("sha256").update(id).digest("base64url");
     const retention = attachmentId ? input.retention ?? "keepInChat" : null;
-    const now = Date.now();
-    db.prepare(`INSERT INTO mobile_reply_batches(batch_id,chat_id,state,state_version,retention,expires_at,updated_at)
+    if (!burst) db.prepare(`INSERT INTO mobile_reply_batches(batch_id,chat_id,state,state_version,retention,expires_at,updated_at)
       VALUES(?,?,'queued',1,?,?,?)`).run(batch, grant.chatId, retention,
         retention && retention !== "keepInChat" ? now + 600000 : null, now);
     db.prepare(`INSERT INTO mobile_reply_batch_inputs SELECT message_id,?,?,revision
@@ -249,6 +254,8 @@ export function mobileQuotedEvidence(db: Database.Database, executionId: string)
     { ...identity, protocolVersion: 1, chatId: row.chat_id }, rows.map(item => toSource(db, item, grant.canImage)));
   const target = entries.find(item => item.messageId === row.reply_message_id && item.revision === row.reply_revision);
   if (!target) return;
+  if (!target.image && db.prepare("SELECT 1 FROM mobile_submissions WHERE message_id=? AND image_hash IS NOT NULL").get(target.messageId))
+    return { text: "[发送过一张图片，原图不可用]", image: true, revision: target.revision };
   const text = db.prepare("SELECT substr(content,1,600) FROM messages WHERE message_id=?").pluck().get(target.messageId) as string;
   return { text: target.image && !text.trim() ? "[图片]" : text, image: !!target.image, revision: target.revision };
 }
@@ -258,6 +265,17 @@ export function mobileReplyIndex(db: Database.Database, executionId: string, inc
   const scope = executionScope(db, executionId);
   if (!scope) return [];
   const { identity, grant, row } = scope;
+  // 结算只额外纳入本次冻结且已提交、仍为同一修订的原话。不能用最大序号扩大授权范围。
+  const inputs = includeCurrent ? db.prepare(`SELECT m.message_id, m.sequence FROM mobile_execution_inputs i
+    JOIN messages m ON m.message_id=i.message_id AND m.processed_by_execution_id=i.execution_id
+    JOIN mobile_message_versions v ON v.message_id=m.message_id AND v.revision=i.revision
+    JOIN mobile_submissions s ON s.message_id=m.message_id
+    WHERE i.execution_id=? AND m.window_id=? AND m.sender='user' AND s.host_id=? AND s.device_id=? AND s.chat_id=?`)
+    .all(executionId, grant.windowId, row.host_id, row.device_id, row.chat_id) as { message_id:string; sequence:number }[] : [];
+  const ids = new Set(inputs.map(input => input.message_id));
+  const before = Math.max(row.sequence, ...inputs.map(input => input.sequence + 1));
+  const sources = directSources(db, grant, before, true).filter(source =>
+    source.sequence < row.sequence || ids.has(source.messageId));
   return mobileMessages({ ...identity, active: true, grants: [grant] },
-    { ...identity, protocolVersion: 1, chatId: row.chat_id }, directSources(db, grant, row.sequence + Number(includeCurrent), true));
+    { ...identity, protocolVersion: 1, chatId: row.chat_id }, sources);
 }

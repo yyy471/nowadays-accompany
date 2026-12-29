@@ -8,6 +8,7 @@ import {
   countRolePresetChanges,
   createEmptyTemplateItem,
   createRolePresetDraft,
+  restoreRoleVoice,
   createTemplateEditorDraft,
   effectivePresetItemFlags,
   resolveSystemPresetDetails,
@@ -225,4 +226,15 @@ describe('dialogue-preset-helpers', () => {
       close: '</inner>',
     });
   });
+});
+
+it('恢复角色原声只清除额外文风，保留其他草稿和原版本', () => {
+  const saved = { ...makeSavedRolePreset(), writing: { card: builtinWritingStyles[0]!, extra: '旧要求' } };
+  const draft = createRolePresetDraft(saved);
+  const restored = restoreRoleVoice(draft);
+  assert.equal(countRolePresetChanges(saved, restored), 1);
+  assert.equal(buildSaveRolePresetPayload(saved, restored).writing, null);
+  assert.deepEqual(restored.builtinGroups, saved.builtinGroups);
+  assert.equal(draft.writing?.extra, '旧要求');
+  assert.deepEqual(restoreRoleVoice(restored), restored);
 });

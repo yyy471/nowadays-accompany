@@ -1,3 +1,4 @@
+import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { AutonomyArbitrationStore } from "../../storage/conversation/autonomy-arbitration-store.js";
 import type Database from "better-sqlite3";
 import { isAdminSeat } from "../../domain/admin-seat.js";
@@ -88,7 +89,7 @@ export class PeerContacts {
   }
 
   private ready(id: string, mode: Parameters<PeerAvailability>[1], now: string, points: number, excludeWakeId?:string) {
-    if (!this.ordinary(id) || !this.available(id, mode)) return false;
+    if (new AutonomyQuietPolicy(this.timeZone).quiet(now) || !this.ordinary(id) || !this.available(id, mode)) return false;
     return this.access.withStore(id, ({business: {db}}) => {
       if (new AutonomyArbitrationStore(db).findBlockingWake(id,now,"peer",excludeWakeId)) return false;
       const budget = new AutonomyStore(db, id, this.timeZone).getBudget(now);

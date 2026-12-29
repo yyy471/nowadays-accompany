@@ -1,3 +1,5 @@
+import { emotionalCause, selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
+import type { SummarySource } from "../../domain/summary-evidence.js";
 import type Database from "better-sqlite3";
 import type { ConversationMessageView } from "../../domain/conversation.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
@@ -28,6 +30,20 @@ export interface WindowCyclePolicy {
 
 /** 同一份消息供近期原话和滚动摘要使用，来源由持久窗口决定，不能按本轮任务的计费类型反推。 */
 export type CycleMessage = ConversationMessageView & { readonly autonomous?: true; readonly interactionKey?: string };
+
+/** 出处来自已发表原件。把冲突前因、回应和修复的相邻原话绑定给局部核验使用。 */
+export function compactionSources(messages: readonly CycleMessage[]): SummarySource[] {
+  return messages.map((m, index) => {
+    const span = selectDialogueSpans(m.content, 156, "compaction");
+    const paired = [messages[index - 1], messages[index + 1]].flatMap(other =>
+      other && m.channel === other.channel && !!m.autonomous === !!other.autonomous &&
+      (emotionalCause.test(m.content) || emotionalCause.test(other.content)) ? [other.sequence] : []);
+    return { sequence: m.sequence, speaker: m.sender === "user" ? "用户" : "角色", text: m.content,
+      channel: m.autonomous ? "自主记录" : m.channel === "phone" ? "短信" : "现场",
+      interrupted: m.status === "interrupted", paired, spans: span.spans,
+      excerpt: span.stancePreserved && span.spans.length ? span.display : "" };
+  });
+}
 
 export interface ProposedWindowCompaction {
   windowId: string;

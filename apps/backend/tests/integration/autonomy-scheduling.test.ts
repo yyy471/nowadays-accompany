@@ -15,8 +15,8 @@ import { configFetch } from "../fixtures/config-write.js";
 import {
   ScriptedChatModel,
   addBinding,
-  createFixture,
-  createFixtureWithModel,
+  createDaytimeFixture,
+  createFixtureWithModel, createDaytimeFixtureWithModel,
   deferred,
   disableResourceDirect,
   type Fixture,
@@ -97,7 +97,7 @@ async function runConfigCli(
 }
 
 test("a soon due wake starts without manual scheduling", { timeout: 20_000 }, async () => {
-  const fixture = createFixture([
+  const fixture = createDaytimeFixture([
     [
       { type: "text_delta", text: "到点自己整理好了。" },
       { type: "completed", stopReason: "stop" },
@@ -205,7 +205,7 @@ test("disabling a skill excludes it from the next autonomous task chain", { time
       ];
     },
   ]);
-  const fixture = createFixtureWithModel(model);
+  const fixture = createDaytimeFixtureWithModel(model);
   try {
     const skill = fixture.app.services.resources.create({
       kind: "skill",
@@ -252,7 +252,7 @@ test("disabling a skill excludes it from the next autonomous task chain", { time
 
 test("a user message supersedes autonomy first and the autonomous task continues afterwards", { timeout: 20_000 }, async () => {
   const model = new SupersedeModel();
-  const fixture = createFixtureWithModel(model);
+  const fixture = createDaytimeFixtureWithModel(model);
   try {
     fixture.app.services.autonomy.scheduleWake(fixture.roleId, {
       wakeAt: new Date(Date.now() + 100).toISOString(),

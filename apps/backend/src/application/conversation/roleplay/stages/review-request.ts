@@ -6,7 +6,7 @@ import { geminiVerifierSampling } from "../../../../model/sampling-compat.js";
 import type { ResolvedModelBinding } from "../../../resources/model-binding-resolver.js";
 import { estimateTextTokens, estimateWireRequestTokens, getTokenEstimationMeta } from "../../context-budget.js";
 import { planEarlierStageEvidence, stageEvidenceTerms, type StageEvidenceMessage, type StageEvidenceRule } from "./evidence.js";
-import { proofInstructions } from "./verification-contract.js";
+import { proofInstructions, stageCriteria, stageSourceRanges } from "./verification-contract.js";
 
 export const RECENT_ROUND_COUNT = 6;
 const MAX_EVIDENCE_ROUND_COUNT = 3;
@@ -69,7 +69,8 @@ function project(turn: StageEvidenceMessage, radius: number | undefined, terms: 
 
 function formatRound(turns: StageEvidenceMessage[], correctionOnly = false) {
   // 原文按 JSON 单行编码。显示的省略标记本身不对应任何可引用的区间。
-  return turns.map(({ sequence, sender, channel, content, visibleRanges }) => {
+  return turns.map(turn => {
+    const { sequence, sender, channel, content, visibleRanges } = turn;
     const display = visibleRanges?.map(([start, end]) => content.slice(start, end)).join("\n[原文中段省略]\n") ?? content;
     const origin = sender === "user" ? "用户" : "角色";
     return "#" + sequence + " " + origin + (channel === "phone" ? "[短信]" : correctionOnly ? "[待答]" : "") +
@@ -176,7 +177,7 @@ function buildBatch(
     `【本次入阶段】消息序号 #${material.stageEnteredAfterSequence} 之后。现场锚 #${material.anchorSequence}，本批待审范围为 #${Math.max(material.stageEnteredAfterSequence, material.freshAfterSequence)} 之后至现场锚（含）。`,
   ];
   const required = [
-    `【候选规则】\n${material.rules.map((rule) => JSON.stringify(rule)).join("\n")}`,
+    `【候选规则】\n${material.rules.map(rule => JSON.stringify({ ...rule, criteria: stageCriteria(rule) })).join("\n")}`,
     ...(material.guardrails.length ? [`【当前启用的守则】\n${material.guardrails.join("\n")}`] : []),
     ...(material.proposal && material.rules.some(rule => rule.toStageId === material.proposal?.to) ? [`【主模型提名依据】${JSON.stringify(material.proposal)}`] : []),
     ...(material.receipts.length ? [
@@ -228,7 +229,8 @@ function buildBatch(
     const evidenceTimes = rounds.flat().map(({ sequence, created_at, story_time }) =>
       `#${sequence} ${created_at}${story_time ? `（剧情时间 ${JSON.stringify(story_time)}）` : ""}`,
     ).join("、");
-    const content = `${materialHeader}\n\n【近期真实对话上下文】\n${dialogue}\n\n【消息时间】${evidenceTimes}`;
+    const locator = rounds.flat().map(turn => [turn.sequence, ...stageSourceRanges(turn).map(s => s.sourceRangeId)]);
+    const content = `${materialHeader}\n【sourceRangeId，依消息及分句顺序】${JSON.stringify(locator)}\n\n【近期真实对话上下文】\n${dialogue}\n\n【消息时间】${evidenceTimes}`;
     if (budget.fits(content)) return { request: budget.request, messages: rounds.flat() };
   }
   return null;

@@ -1,3 +1,4 @@
+import { RelationshipEpisodeStore } from "../../storage/memory/relationship-episode-store.js";
 import { AutonomyScheduleStore } from "../../storage/conversation/autonomy-schedule-store.js";
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
@@ -56,7 +57,27 @@ export class MemoryInvalidationService {
         WHERE role_id=? AND state='pending' ORDER BY created_at,rowid LIMIT ?`).all(this.roleId, limit) as Pending[];
       for (const job of jobs) {
         const {target_kind: kind, target_id: id} = job;
-        if (kind==="concern_signal") {
+        // 仅追踪发生变化的原件修订或不可变版本。旧版本的失效不得回退到更早的叙事。
+        const episodes=new RelationshipEpisodeStore(this.db,this.roleId);
+        const affected = this.db.prepare(`SELECT target_id FROM projection_dependencies
+          WHERE target_kind='relationship_episode' AND dependency_kind='experience' AND dependency_id=?
+            AND dependency_revision=(SELECT source_revision FROM experience_references
+              WHERE evidence_id=? AND role_id=? AND status='revoked')`)
+          .pluck().all(job.evidence_id, job.evidence_id, this.roleId) as string[];
+        for (const version of affected) episodes.close(version,"revoked",now);
+        if (kind==="relationship_episode") {
+          episodes.close(id,"revoked",now);
+        } else if (kind==="project_step") {
+          this.db.prepare(`UPDATE life_projects SET status='blocked',revision=revision+1,updated_at=?,next_review_at=NULL
+            WHERE role_id=? AND project_id IN (SELECT project_id FROM life_project_steps WHERE step_id=?)
+              AND status NOT IN ('blocked','abandoned')`).run(now,this.roleId,id);
+        } else if (kind==="preference_version") {
+          this.db.prepare(`UPDATE learned_preference_versions SET status='revoked',reason='source_revoked',
+            effective_to=coalesce(effective_to,?) WHERE version_id=? AND role_id=?`).run(now,id,this.roleId);
+        } else if (kind==="thread_observation") {
+          this.db.prepare(`UPDATE thread_delivery_observations SET status='revoked',settled_at=?
+            WHERE role_id=? AND observation_id=? AND status<>'revoked'`).run(now,this.roleId,id);
+        } else if (kind==="concern_signal") {
           this.db.prepare("UPDATE concern_signals SET status='revoked',revision=revision+1 WHERE role_id=? AND signal_id=? AND status<>'revoked'")
             .run(this.roleId,id);
         } else if (kind==="schedule") {
@@ -74,7 +95,8 @@ export class MemoryInvalidationService {
         } else if (kind === "thread") {
           new CharacterThreadService(this.db,this.roleId).invalidate(id,now);
         } else if (kind === "preference") {
-          new LearnedPreferenceService(this.db,this.roleId).invalidate(id,now);
+          if (this.db.prepare("SELECT 1 FROM learned_preference_sources WHERE preference_id=? AND evidence_id=?")
+            .get(id,job.evidence_id)) new LearnedPreferenceService(this.db,this.roleId).invalidate(id,now);
         } else if (kind === "fact") {
           // 一条独立原件仍可证明同一原子事实。不得给已关闭的版本重新赋予有效期。
           this.db.prepare(`UPDATE memory_fact_versions SET status='revoked', recorded_to=max(recorded_from,?),reason='source_revoked'

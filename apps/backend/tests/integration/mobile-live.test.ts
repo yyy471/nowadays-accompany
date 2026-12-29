@@ -8,7 +8,7 @@ import { ProactiveShareStore } from "../../src/storage/conversation/proactive-sh
 import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { callOwner } from "../../src/storage/core/mobile-live-store.js";
-import { createFixture, type ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createDaytimeFixture, type ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 import { answer } from "../fixtures/paired-chat.js";
 import { loopbackHost, testPhone } from "../fixtures/mobile-host.js";
 import { OfflineLive, offlineVoiceSettings } from "../fixtures/mobile-live.js";
@@ -19,7 +19,7 @@ const session = "/mobile/v1/session";
 async function paired(t: TestContext, enabled = true, allowed = true, onPrepared?: () => void) {
   let now = Date.now();
   const engine = new OfflineLive();
-  const f = createFixture([answer("知道了。"), answer("这次也收到了。")], !onPrepared ? {} : {
+  const f = createDaytimeFixture([answer("知道了。"), answer("这次也收到了。")], !onPrepared ? {} : {
     createTurnEngine(deps, checkpoints) {
       return new AgentGraphRunner({
         ...deps, async prepareModelMessages(messages) {
@@ -67,6 +67,34 @@ async function paired(t: TestContext, enabled = true, allowed = true, onPrepared
   return { f, h, p, id, engine, get, post, check, callId, chatId, start, payload, state, beat, end, memory, sendText,
     initial, delayCreation, now: () => now, advance: (ms: number) => { now += ms; } };
 }
+
+for (const captions of [true,false]) test("独立语音更新、受控打断和档案隔离 captions="+captions,async t=>{
+  const { f,h,engine,check,start,beat,end,post,get,callId }=await paired(t);
+  const profile={voiceProfileId:randomUUID(),profileVersion:1,speedBand:"slow" as const,
+    expressiveness:"gentle" as const,supportedModes:["style" as const,"live" as const]};
+  h.mobile.calls!.settings.configure({...offlineVoiceSettings,version:2,voiceProfiles:{[f.roleId]:profile,other:{...profile,profileVersion:9}}});
+  const state=(await check()).data;
+  assert.deepEqual(state.voiceProfile,{...profile,supportedModes:["style"]});
+  assert.doesNotMatch(JSON.stringify(state),/test-live-only|other|voiceProfiles/);
+  await start({captions}); await beat();
+  const base=root+"/"+callId;
+  const updates=(after:number,scope=1)=>get(base+"/updates?scopeVersion="+scope+"&after="+after);
+  assert.equal((await updates(0,2)).status,409);
+  const cursor=(await updates(0)).data.eventSequence;
+  const waiting=updates(cursor);
+  engine.events[0]!({type:"transcript",speaker:"role",eventId:"one",delta:"听见了",startMs:0,endMs:300});
+  const result=(await waiting).data;
+  assert.equal(result.captionDeltas.length,Number(captions));
+  assert.equal(result.speakerState,"roleSpeaking");
+  const body={interactionId:randomUUID(),expectedOutputGeneration:result.outputGeneration};
+  assert.equal((await post(base+"/interrupt",{...body,scopeVersion:2})).status,409);
+  assert.equal((await post(base+"/interrupt",{...body,text:"禁止"})).status,400);
+  assert.equal((await post(base+"/interrupt",{...body,expectedOutputGeneration:99})).status,409);
+  assert.equal((await post(base+"/interrupt",body)).data.upstreamCancelled,false);
+  assert.equal((await post(base+"/interrupt",body)).data.interruptionState,"localSuppressionOnly");
+  assert.equal(engine.created,1);
+  await end();
+});
 
 test("双重授权、单机占位和前置取消。未授权角色不能借会话号拨打、查询或结束", async t => {
   const { id, f, h, engine, check, get, post, initial, start, payload } = await paired(t, false, false);

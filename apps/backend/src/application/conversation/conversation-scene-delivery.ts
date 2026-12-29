@@ -10,7 +10,7 @@ import type { ConversationStore, CommitConversationInput } from "../../storage/c
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
-import { pendingSceneSignals } from "../../domain/scene-field-overlay.js";
+import { pendingSceneSignals, settlesConflict } from "../../domain/scene-field-overlay.js";
 import type { PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
 import type { OutfitBrief } from "./roleplay/prompt-input.js";
 import type { SceneOutputDraft } from "./roleplay/scene-output.js";
@@ -88,6 +88,7 @@ export function commitTurnScene(input: SceneTurn & {
   inheritedBackgroundCount: number;
   interruptedPlace: SceneLedgerPatch | undefined;
   resetScene: boolean;
+  gap?: boolean;
   verifyGoals: boolean;
   checkProgress: boolean;
   pendingMessages: readonly ClaimedMessage[];
@@ -221,6 +222,12 @@ export function commitTurnScene(input: SceneTurn & {
       }
       if (verified !== undefined) collectedScenePatches.push({ relationshipAndTone: { relationshipDynamics: verified } });
     }
+    if (baseVersion === current.version && (input.gap || settlesConflict([...source.userLines, source.reply]))) {
+      // 先消退旧情绪，再合入本轮确证的新状态。手工修订和正式约定不参与自动清除。
+      const actor = current.state.present.find(p => p.kind === "role");
+      collectedScenePatches.unshift({ ...(actor && { upsertPresent: [{ name: actor.name, kind: "role" as const, mood: "", subtext: "" }] }),
+        relationshipAndTone: { tone: "" } });
+    }
     const grounded = resetScene ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
     const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);
     const hasPlace = lastArrival !== undefined || placement.patches.some(patch => patch.timeAndScene?.location !== undefined);
@@ -269,9 +276,10 @@ export function commitTurnScene(input: SceneTurn & {
       invalidScenePatch,
       now,
     });
-    if (checkpoint?.mode === "deferred" && sceneOutput.deferReady) {
+    if ((checkpoint?.mode === "deferred" || checkpoint?.mode === "assisted_once") && sceneOutput.deferReady) {
       // 不存双份正文。与消息、前台可靠事实、复核候选同成同败，后台按出处重取。
       const anchor = {
+        strategy: checkpoint.mode,
         windowId, dialogueMode, executionId: execution.executionId, messageId: replyMessage.messageId,
         sequence: replyMessage.sequence, sourceKey: checkpoint.sourceKey, replyKey: sceneReplyKey(replyMessage.content, input.outputEpoch),
         bindingKey: checkpoint.bindingKey, stageEntryId: updated.stageEntryId, version: updated.version,

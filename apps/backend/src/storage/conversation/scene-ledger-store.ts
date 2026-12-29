@@ -417,6 +417,7 @@ export class SceneLedgerStore {
       let changeFlags: SceneChangeFlags = { ...EMPTY_CHANGE_FLAGS };
       changeFlags.outfitChanged = input.outfitChanged === true;
       const mergeOptions: ScenePatchMergeOptions = {
+        decayEmotion: true,
         relationshipEvidence: input.relationshipEvidence ?? {},
         ...(input.goalEvidence ? { goalEvidence: input.goalEvidence } : {}),
         ...(input.allowedBuiltinGroups === undefined

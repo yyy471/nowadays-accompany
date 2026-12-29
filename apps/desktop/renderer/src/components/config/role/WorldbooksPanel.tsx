@@ -9,6 +9,7 @@ import { MediaStateRow, RoleSaveActions } from '../MediaSheet';
 import { RoleModuleImportModal, useMaterialImportSource, type WorldbookImportPreview } from '../RoleModuleImportModal';
 import {
   filterWorldbookEntries,
+  isConstantEntry,
   PLACE_CATEGORY_LABELS,
   PLACE_IMAGE_BYTES_MAX,
   PLACE_IMAGE_TYPES,
@@ -529,10 +530,14 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               onChange={event => updateModalDraft({ title: event.target.value })}
             />
           </Field>
+          <Switch label="常驻条目" layout="trailing" hideValue checked={isConstantEntry(entryModal.draft)}
+            disabled={busy} onCheckedChange={constant => updateModalDraft({
+              constant, ...(entryModal.draft.activation && { activation: { ...entryModal.draft.activation, constant } }),
+            })} />
           <Field
             label="关键词"
             error={modalFieldError('keywords')}
-            hint="每行一个，命中任意关键词即触发（最多 16 个）。"
+            hint={isConstantEntry(entryModal.draft) ? '常驻条目可留空。' : '每行一个，命中任意关键词即触发（最多 16 个）。'}
           >
             <Textarea
               rows={3}
@@ -770,7 +775,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           </p>}
           <p className="config-worldbook-content">{selectedEntry.content}</p>
           <dl className="config-worldbook-fields">
-            <div><dt>关键词</dt><dd>{selectedEntry.keywords.join('、')}</dd></div>
+            <div><dt>关键词</dt><dd>{isConstantEntry(selectedEntry) ? '常驻' : selectedEntry.keywords.join('、')}</dd></div>
             {selectedEntry.place?.aliases?.length ? <div><dt>地点别名</dt><dd>{selectedEntry.place.aliases.join('、')}</dd></div> : null}
             {selectedEntry.place?.category && <div><dt>地点类别</dt><dd>{PLACE_CATEGORY_LABELS[selectedEntry.place.category]}</dd></div>}
           </dl>

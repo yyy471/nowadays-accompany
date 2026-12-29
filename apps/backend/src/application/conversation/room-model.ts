@@ -11,6 +11,9 @@ import type { RoleAccess } from "../role/role-access.js";
 import type { ModelBindingResolver } from "../resources/model-binding-resolver.js";
 import type { ModelCallClaim } from "../resources/model-maintenance.js";
 import type { ChatModelPortFactory } from "./turn-model.js";
+/** 仅交给本次手机群演员的槽位，用于上游未返回时同步封账。 */
+export interface MobileActorMeter { settleInterrupted?: () => void }
+
 export function createRoomModel(deps: {
   access: RoleAccess;
   bindings: ModelBindingResolver;
@@ -19,7 +22,7 @@ export function createRoomModel(deps: {
   record(event: TokenUsageCallEvent): void;
 }) {
   return async (owner: string | DirectorBinding, system: string, content: string, purpose: "director" | "review",
-    signal: AbortSignal, beforeDispatch?: () => void) => {
+    signal: AbortSignal, beforeDispatch?: () => void, mobileMeter?: MobileActorMeter) => {
     const roleId = typeof owner === "string" ? owner : null;
     const binding = typeof owner === "string"
       ? deps.bindings.resolveChat(owner)
@@ -31,6 +34,25 @@ export function createRoomModel(deps: {
       const modelCallId = roleId === null ? randomUUID() : withStore(roleId, store => store.startModelCall({ executionId: null, resourceId: binding.resourceId,
         modelName: binding.modelName, protocol: binding.config.protocol, purpose: "user_chat", counted: false, now: new Date().toISOString() }));
       let complete = false, usage: ModelUsage | null = null, failureCode: string | null = null;
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        const status = complete ? "succeeded" : "failed";
+        const occurredAt = new Date().toISOString();
+        try {
+          if (roleId !== null) withStore(roleId, store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? (failureCode ?? "ROOM_MODEL_INCOMPLETE") : null, usage, now: occurredAt }));
+        } finally {
+          deps.record({ sourceCallId: roleId === null ? `director:${modelCallId}` : `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
+            protocol: binding.config.protocol, modelName: binding.modelName, category: "dialogue", status, occurredAt, usage });
+        }
+      };
+      if (mobileMeter) mobileMeter.settleInterrupted = () => {
+        if (settled) return;
+        complete = false;
+        failureCode = "ROOM_MODEL_INTERRUPTED";
+        settle();
+      };
       const incomplete = () => new AppError(502, "ROOM_MODEL_INCOMPLETE", "发言未生成完整");
       try {
         // Gemini 的推理与可见正文共用上限。给短 JSON 留足空间，演员正文仍遵从角色自己的预设。
@@ -72,14 +94,7 @@ export function createRoomModel(deps: {
         throw error;
       }
       finally {
-        const status = complete ? "succeeded" : "failed";
-        const occurredAt = new Date().toISOString();
-        try {
-          if (roleId !== null) withStore(roleId, store => store.finishModelCall({ modelCallId, status, errorCode: status === "failed" ? (failureCode ?? "ROOM_MODEL_INCOMPLETE") : null, usage, now: occurredAt }));
-        } finally {
-          deps.record({ sourceCallId: roleId === null ? `director:${modelCallId}` : `role:${roleId}:${modelCallId}`, roleId, resourceId: binding.resourceId,
-            protocol: binding.config.protocol, modelName: binding.modelName, category: "dialogue", status, occurredAt, usage });
-        }
+        settle();
       }
     });
   };

@@ -19,7 +19,7 @@ import {
 import type { VoiceCapabilities } from "../../src/domain/voice.js";
 import { UnifiedTtsClient } from "../../src/tts/unified-tts-client.js";
 import {
-  createFixture,
+  createFixture, createDaytimeFixture,
   withStorage,
   type Fixture,
 } from "../fixtures/conversation-fixture.js";
@@ -662,7 +662,7 @@ test("voice can be disabled and enabled without losing the saved config", async 
 
 test("按表情绑定语气，已落盘的对白在改绑后仍用当时的语气合成", async () => {
   const fake = await startFakeUnifiedTts();
-  const fixture = createFixture([[
+  const fixture = createDaytimeFixture([[
     { type: "text_delta", text: "[[nd:sprite=微笑;voice=严肃]]“你好呀。”\n（她挥手）" },
     { type: "completed", stopReason: "stop" },
   ]]);

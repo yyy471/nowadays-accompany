@@ -120,3 +120,12 @@ test('DL-227 不设每本条目数上限，支持筛选汇总与单条弹窗校�
   assert.equal(entryKeywordsSummary(['甲', '乙', '丙', '丁']), '甲、乙、丙 等 4 个');
   assert.equal(previewEntryContent('第一行\n  第二行', 20), '第一行 第二行');
 });
+
+test('常驻条目允许无关键词，保存保留两种常驻字段，普通条目仍校验', () => {
+  for (const flags of [{ constant: true }, { activation: { constant: true } }]) {
+    const books = [book({ entries: [entry({ ...flags, keywords: [' '] })] })];
+    assert.deepEqual(worldbookIssues(books), []);
+    assert.deepEqual(sanitizeWorldbookDraftForSave(books)[0].entries[0], entry({ ...flags, keywords: [] }));
+  }
+  assert.equal(worldbookEntryIssues('book', entry({ keywords: [] }))[0].field, 'keywords');
+});

@@ -8,6 +8,7 @@ import { buildVerificationRequest } from "../../src/application/conversation/rol
 import {
   verifyStageProof, type ProofDiagnostic, type StageProofScope,
 } from "../../src/application/conversation/roleplay/stages/verification.js";
+import { stageCriteria, stageSourceRanges } from "../../src/application/conversation/roleplay/stages/verification-contract.js";
 import { evidenceQuote, proofOf } from "../fixtures/stage-proof.js";
 
 const binding: ResolvedModelBinding = {
@@ -80,6 +81,14 @@ test("共同条件各自验齐参与人，分开负责的步骤可以分别计�
     { criterion: "角色封箱", requiredActors: ["role"], satisfied: true },
   ];
   assert.equal(evaluate(separate, rows, steps).decision, true);
+  const ids = stageCriteria(separate);
+  steps.criteriaChecks.forEach((check, i) => {
+    check.criterionId = ids[i]!.criterionId;
+    check.criterion = "  " + check.criterion + "； ";
+  });
+  assert.equal(evaluate(separate, rows, steps).decision, true);
+  steps.criteriaChecks[1]!.criterionId = ids[0]!.criterionId;
+  assert.equal(evaluate(separate, rows, steps).code, "CRITERION_MISMATCH");
 });
 
 test("表态也须互斥，旧表态附加最新背景、跨阶段重复和待答正证均不计", () => {
@@ -105,6 +114,14 @@ test("同条现场消息可证明两件事，重叠区间、歧义重复、未�
   assert.equal(check(west.quote).decision, true);
   assert.equal(check("东门的警报").code, "EVIDENCE_OVERLAP");
   assert.equal(check("我拆掉了").code, "AMBIGUOUS_QUOTE");
+  const ranges = stageSourceRanges(rows[0]!);
+  const targeted = (sourceRangeId: string) => evaluate(rule, rows, proofOf(rule.trigger,
+    [[east], [{ ...west, quote: "我拆掉了", sourceRangeId }]]));
+  assert.equal(targeted(ranges[1]!.sourceRangeId).decision, true);
+  assert.equal(targeted(ranges[0]!.sourceRangeId).code, "EVIDENCE_OVERLAP");
+  assert.equal(targeted("other@1:0-3").code, "QUOTE_MISMATCH");
+  const emoji = message(7, "🌿。我同意。");
+  assert.equal(stageSourceRanges(emoji)[1]!.sourceRangeId, "m7@7:3-7");
   assert.equal(check("我拆掉了南门的警报").code, "QUOTE_MISMATCH");
   const proof = proofOf(rule.trigger, [[east], [west]]);
   proof.events[1]!.relationToPrior = "retelling";

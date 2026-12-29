@@ -1,3 +1,4 @@
+import { turnToken } from "../conversation/mobile-room-run.js";
 import { AppError } from "../../domain/errors.js";
 import { mobileMessages, type MobileBinding, type MobileGroupSource, type MobileMessage, type MobileReference } from "../../domain/mobile.js";
 import { mobileInteractionState } from "../../storage/conversation/mobile-room-interactions.js";
@@ -13,6 +14,7 @@ export interface RoomPhoneHistory {
   cursor: string;
   unread: number;
   mentioned: boolean;
+  pending: Map<string,boolean>;
 }
 
 const indexes = new WeakMap<RoomStore, { key: string; history: RoomPhoneHistory }>();
@@ -46,7 +48,7 @@ export function roomHistory(room: RoomStore, binding: MobileBinding, grant: Grou
     unread++;
     if (pending.get(entry.messageId)) mentioned = true;
   }
-  const history = { entries, unread, mentioned, cursor: messageCursor(grant.chatId, entries) };
+  const history = { entries, unread, mentioned, pending, cursor: messageCursor(grant.chatId, entries) };
   // 房间回执在事务中核对。未提交的正文不能在回滚后通过缓存重新出现。
   if (!room.db.inTransaction) indexes.set(room, { key, history });
   return history;
@@ -59,9 +61,10 @@ function roomActivity(room: RoomStore, binding: MobileBinding, grant: GroupGrant
   const end = entries.at(-1);
   const expected = end && last && end.messageId === last.turnId && end.revision === last.revision
     ? { messageId: end.messageId, revision: end.revision } : null;
-  const base: { version: number; expected: typeof expected; interaction?: { kind: string; memberId: string;
+  const base: { version: number; expected: typeof expected; audienceToken?: string; interaction?: { kind: string; memberId: string;
     messageId: string; revision: number } } = { version: state.version, expected };
   const scope = roomScope(binding, grant, "send");
+  if (grant.audienceVersion) base.audienceToken = grant.audienceVersion;
   const visible = grant.seats.filter(s => s.phonePresent);
   if (!visible.length) return { ...base, status: "busy" };
   const turns = roomPhoneRows(room, scope, { limit: 16 }).map(r => r.turn).filter(t =>
@@ -70,10 +73,13 @@ function roomActivity(room: RoomStore, binding: MobileBinding, grant: GroupGrant
   const member = open && visible.find(s => open.targetIds.includes(s.roleId));
   if (open && member) base.interaction = { kind: open.kind, memberId: member.memberId,
     messageId: open.sourceTurnId, revision: open.sourceRevision };
+  // 只根据当前手机棒产生短时提示；不向模型询问是否正在倾听。
+  const age = last ? Date.now() - Date.parse(last.createdAt) : Infinity;
+  const recent = !!last?.mobile && sameMobileRoom(scope,last.mobile) && age >= 0 && age < 12_000;
   if (last && !last.deleted && !last.sealed && last.status === "completed" && state.presented !== last.turnId + "/" + last.revision) {
     const segmentId = last.segments.at(-1)?.segmentId;
     if (expected && segmentId && last.kind === "role" && grant.canContinue) {
-      return { ...base, status: "awaiting", presentation: { ...expected, segmentId } };
+      return { ...base, status: "awaiting", ...(recent && {presence:"yielding"}), presentation: { ...expected, segmentId } };
     }
     if (expected && (grant.canSend || grant.canNominate) && last.kind === "role" && last.channel === "phone")
       return { ...base, status: "idle" };
@@ -86,17 +92,21 @@ function roomActivity(room: RoomStore, binding: MobileBinding, grant: GroupGrant
     (last.mobile ? sameMobileRoom(scope, last.mobile) && sharedWith(last.mobileWitnesses ?? [], audience)
       : last.mobileWitnesses === undefined && sharedWith(last.witnesses, audience));
   if (last?.status === "generating") {
-    if (!inScope) return { ...base, status: "busy" };
-    return { ...base, status: "replying", next: visible.find(s => s.roleId === last.speakerRoleId)!.memberId };
+    if (!inScope) return { version: state.version, expected, status: "busy" };
+    const interruptible = grant.canSend && last.mobile && last.mobile.scopeVersion === scope.scopeVersion &&
+      last.mobile.audienceVersion === scope.audienceVersion && !last.segments.length;
+    return { ...base, status: "replying", ...(recent && {presence:"typing"}),
+      ...(interruptible && { activeTurnToken: turnToken(scope,last) }), next: visible.find(s => s.roleId === last.speakerRoleId)!.memberId };
   }
   if (state.ready || state.pending) {
     const phone = (state.pendingChannel ?? state.channel) === "phone" &&
       (!state.mobile || sameMobileRoom(scope, state.mobile));
     const next = phone && visible.find(s => s.roleId === state.pending)?.memberId;
-    return { ...base, status: phone ? "replying" : "busy", ...(next && { next }) };
+    return { ...base, status: phone ? "replying" : "busy", ...(phone && (recent || !last) && { presence: last?.kind === "user" ? "listening" : "considering" }), ...(next && { next }) };
   }
-  if (inScope && (last.status === "interrupted" || last.status === "failed")) return { ...base, status: "interrupted" };
-  return { ...base, status: "idle" };
+  if (inScope && (last.status === "interrupted" || last.status === "failed"))
+    return { ...base, status: "interrupted", ...(recent && { presence: last.status === "failed" ? "declined" : "quiet" }) };
+  return { ...base, status: "idle", ...(recent && expected && state.waitReason === "PLAYER" && { presence:"quiet" }) };
 }
 
 export function roomSummary(room: RoomStore, binding: MobileBinding, grant: GroupGrant) {

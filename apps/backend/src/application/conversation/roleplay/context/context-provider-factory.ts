@@ -8,7 +8,7 @@ import {
   attire, channelEntry, continuity, currentInput, rollingSummary, sceneEntry, sceneState, stagePerformance,
   stageReference, stateAndClock,
 } from "./turn.js";
-import { autonomy, closing, task } from "./activity.js";
+import { autonomy, closing, task, taskPerformance } from "./activity.js";
 import { experience, experienceBoundary, recall, turnGrounding } from "./evidence.js";
 import { reminders } from "./reminders.js";
 import { groupContext } from "./group-turn.js";
@@ -41,6 +41,10 @@ export class ContextProviderFactory {
     if (stage) providers.push(stageReference);
     providers.push(currentInput);
     if (input.taskBrief || input.continuation) providers.push(task);
+    if (["task_return", "task_waiting", "task_failed"].includes(policy.presentationMode)) {
+      providers.push(taskPerformance);
+      if (stage && (!normalReply || !policy.roleplay)) providers.push(stagePerformance);
+    }
     if (input.autonomy) providers.push(autonomy);
     providers.push(attire);
     if (policy.directCharacterReply && policy.roleplay && policy.antiOmniscience) providers.push(experience);

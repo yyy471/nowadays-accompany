@@ -32,7 +32,8 @@ interface DeferredDeps {
 /** 后续正文可以推进 expectedVersion。原任务身份和领取次数从领取到补写都不能变。 */
 export function ownsExtraction(current: SceneExtractionJob | null | undefined,
   job: SceneExtractionJob): current is SceneExtractionJob {
-  return current?.status === "running" && current.attempt === job.attempt &&
+  return current?.status === "running" && current.strategy === job.strategy &&
+    (job.strategy !== "assisted_once" || (job.attempt === 1 && current.expectedVersion === job.version)) && current.attempt === job.attempt &&
     current.roleId === job.roleId && current.windowId === job.windowId && current.executionId === job.executionId &&
     current.messageId === job.messageId && current.sequence === job.sequence && current.version === job.version &&
     current.dialogueMode === job.dialogueMode && current.bindingKey === job.bindingKey &&
@@ -57,6 +58,7 @@ function material(db: Database.Database, queue: SceneExtractionStore, job: Scene
   const chain = queue.amendmentChain(head);
   const ledger = new SceneLedgerStore(db, roleId);
   const latest = ledger.getWindowState(windowId, dialogueMode);
+  if (job.strategy === "assisted_once" && (chain.length !== 1 || latest.version !== head.version)) return null;
   if (latest.version < head.expectedVersion || latest.stageEntryId !== head.stageEntryId ||
       chain[0]?.messageId !== head.messageId || latest.lastMessageId !== chain.at(-1)?.messageId) return null;
   const fields = new SceneFieldStore(db, roleId);
@@ -178,10 +180,11 @@ export class DeferredSceneExtraction {
       this.cancelRole(roleId);
       return;
     }
-    const open = this.withQueue(roleId, queue => {
-      queue.recover(this.deps.now().toISOString());
-      return queue.hasOpen();
+    const { open, settled } = this.withQueue(roleId, queue => {
+      const expired = queue.recover(this.deps.now().toISOString());
+      return { open: queue.hasOpen(), settled: expired.filter(id => !queue.hasOpen(id)) };
     });
+    for (const id of settled) this.deps.onSettled?.(roleId, id);
     if (open) this.schedule(roleId);
   }
 

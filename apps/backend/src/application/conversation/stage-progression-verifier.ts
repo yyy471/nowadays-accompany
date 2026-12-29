@@ -94,6 +94,23 @@ type VerificationDecision =
   | { approved: true; ruleId: string; evidenceMessageIds: string[] };
 
 type AbortReason = "CALL_TIMEOUT" | "EVIDENCE_CHANGED" | "SUPERSEDED" | "ABORTED";
+export type StageReviewOutcome = "approved" | "semantic_rejected" | "insufficient" | "repairable_format" |
+  "technical_retryable" | "budget_exceeded" | "evidence_changed" | "superseded";
+
+export function reviewOutcome(code: VerificationDiagnostic["rejectionCode"], approved = false): StageReviewOutcome {
+  switch (code) {
+    case "MODEL_REJECTED": case "COUNTER_CHECK_REJECTED": case "UNRESOLVED_CONTRADICTION":
+      return "semantic_rejected";
+    case "INVALID_JSON": case "INVALID_PROOF": case "INVALID_EVIDENCE_SEQUENCE": case "AMBIGUOUS_QUOTE":
+      return "repairable_format";
+    case "COUNTER_CHECK_FAILED": case "CALL_FAILED": case "CALL_TIMEOUT": return "technical_retryable";
+    case "EVIDENCE_BUDGET_EXCEEDED": return "budget_exceeded";
+    case "EVIDENCE_CHANGED": return "evidence_changed";
+    case "ABORTED": case "SUPERSEDED": return "superseded";
+    default: return approved && !code ? "approved" : "insufficient";
+  }
+}
+
 interface VerificationDiagnostic extends ProofDiagnostic {
   purpose: "stage_verification";
   anchorMessageId: string | null;
@@ -103,6 +120,7 @@ interface VerificationDiagnostic extends ProofDiagnostic {
   finalDecision: "approved" | "applied" | "insufficient" | "failed" | "retry" | "aborted";
   rejectionCode: AbortReason | StageRejection | "CALL_FAILED" | null;
   step?: "proof" | "counter";
+  formatFault?: boolean;
   skippedRuleIds?: string[];
   elapsedMs: number;
   abortReason: AbortReason | null;
@@ -127,13 +145,17 @@ interface InflightVerificationEntry {
   nextAnchorMessageId: string | null;
   request?: { evidence: StageEvidenceVersion; controller: AbortController };
   nominated: boolean;
+  checkingCounter?: boolean;
   controller: AbortController;
   promise: Promise<void>;
 }
 
-const DEFAULT_AWAIT_VERIFICATION_MS = 8_000;
+/** 接话预算只管等待，不取消仍有资格的后台复核。 */
+export function foregroundReviewMs(pending: boolean, nominated: boolean, checkingCounter: boolean) {
+  return !pending ? 0 : checkingCounter ? 1_200 : nominated ? 500 : 120;
+}
 // 留出短暂的合并窗口。连续输入、已返回的初审和提前结束的等待不额外中断。
-const RECHECK_GRACE_MS = 150;
+const RECHECK_GRACE_MS = 40;
 const EARLIER_ROUND_COUNT = 90;
 const MAX_EVIDENCE_RECHECKS = 4;
 const VERIFIER_CALL_TIMEOUT_MS = 30_000;
@@ -238,9 +260,6 @@ function buildSceneDiffSummary(
         parts.push(
           `关系=${[snap.relationshipAndTone.tone, snap.relationshipAndTone.relationshipDynamics].filter(Boolean).join("/")}`,
         );
-      }
-      for (const actor of snap.present) {
-        if (actor.kind === "role" && actor.subtext) parts.push(`${actor.name}潜台词=${actor.subtext}`);
       }
       if (Object.keys(snap.custom).length) parts.push(`自定义状态=${JSON.stringify(snap.custom)}`);
       // 旧内联摘要是自由文本，可能复述同一行被隐藏的目标。只保留可分组的字段。
@@ -358,15 +377,17 @@ export class StageProgressionVerifier {
     roleId: string,
     windowId: string,
     parentSignal: AbortSignal,
-    timeoutMs = DEFAULT_AWAIT_VERIFICATION_MS,
+    timeoutMs?: number,
   ): Promise<void> {
     const key = windowKey(roleId, windowId);
     const pending = () => this.inflightByWindow.get(key)?.promise ?? this.nominations.get(key)?.closed ??
       this.roomReviews.get(key)?.values().next().value;
     let current = pending();
     if (!current) return;
-    const bounded = AbortSignal.any([parentSignal, AbortSignal.timeout(timeoutMs)]);
     const active = this.inflightByWindow.get(key);
+    const budget = timeoutMs ?? foregroundReviewMs(true, !!active?.nominated || this.nominations.has(key), !!active?.checkingCounter);
+    if (budget <= 0) return;
+    const bounded = AbortSignal.any([parentSignal, AbortSignal.timeout(budget)]);
     const request = active?.request;
     // 仅当来信已落库且旧证据不再有提交资格，才提前停止旧请求。外层候选仍按原事务重判。
     // 只取消这一份快照，后续重判、其他窗口和房间复核都不受计时器影响。
@@ -637,7 +658,7 @@ export class StageProgressionVerifier {
         guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules, "verification") : [],
         earlierRounds, earlierAnchorId, recentRounds, corrections, receipts,
         sceneLedgerContext: formatSceneStateForPrompt({
-          ...projected.snapshot, goals: stageGoals(projected.snapshot, goalsEnabled),
+          ...projected.snapshot, present: projected.snapshot.present.map(p => ({ ...p, subtext: "" })), goals: stageGoals(projected.snapshot, goalsEnabled),
         }, { directDialogue: true }),
         sceneDiffSummary: buildSceneDiffSummary(db, roleId, windowId, ledgerStore, anchorRow.sequence, goalsEnabled),
       };
@@ -668,7 +689,10 @@ export class StageProgressionVerifier {
         const controller = new AbortController();
         entry.request = { evidence, controller };
         const attemptSignal = AbortSignal.any([signal, controller.signal]);
-        const call = await this.invokeVerifierModel(roleId, material, attemptSignal, running.attemptCount).catch(() => null);
+        const call = await this.invokeVerifierModel(roleId, material, attemptSignal, running.attemptCount, () => {
+          entry.checkingCounter = true;
+        }).catch(() => null);
+        delete entry.checkingCounter;
         delete entry.request;
         const decision = call?.decision;
         // 在有界等待超时后，主模型可能已经用旧卡起笔。让它先交付，再在同一事务重查证据和锚点。
@@ -695,14 +719,14 @@ export class StageProgressionVerifier {
           if (call?.budgetRejected?.length) {
             store.recordBudgetRejection(anchorMessageId, evidence.version, call.budgetRejected);
           }
-          if (!decision) {
+          if (!decision || (!decision.approved && decision.reason === "COUNTER_CHECK_FAILED")) {
             const exhausted = (store.get(anchorMessageId)?.attemptCount ?? maxCalls) >= maxCalls;
             store.finishAttempt(anchorMessageId, evidence.version, exhausted ? "failed" : "retry", now());
             return exhausted ? settle() : "RETRY";
           }
           if (!decision.approved) {
             store.finishAttempt(anchorMessageId, evidence.version,
-              decision.reason === "EVIDENCE_BUDGET_EXCEEDED" || decision.reason === "COUNTER_CHECK_FAILED"
+              decision.reason === "EVIDENCE_BUDGET_EXCEEDED"
                 ? "failed" : "insufficient", now());
             return settle();
           }
@@ -835,6 +859,7 @@ export class StageProgressionVerifier {
     material: VerificationMaterial,
     parentSignal: AbortSignal,
     attempt: number,
+    checkingCounter: () => void,
   ): Promise<VerificationCall | null> {
     const timeout = AbortSignal.timeout(VERIFIER_CALL_TIMEOUT_MS);
     const signal = AbortSignal.any([parentSignal, timeout]);
@@ -850,7 +875,7 @@ export class StageProgressionVerifier {
       messages: built.messages, freshAfterSequence: material.freshAfterSequence,
       stageEnteredAfterSequence: material.stageEnteredAfterSequence, anchorSequence: material.anchorSequence,
       receipts: material.receipts,
-    });
+    }, checkingCounter);
     if (call) {
       const rejected = !call.decision?.approved && call.decision?.reason === "EVIDENCE_BUDGET_EXCEEDED"
         ? call.budgetRejected ?? built.rules.map(rule => rule.ruleId) : [];
@@ -861,7 +886,7 @@ export class StageProgressionVerifier {
 
   /** 两次请求共用外层时限，每次单独领取和结算。只有最后的结果能申请事务提交。 */
   private async reviewProof(roleId: string, binding: ResolvedModelBinding, request: ModelRequest, signal: AbortSignal,
-      timeout: AbortSignal, trace: VerificationDiagnostic, scope: StageProofScope): Promise<VerificationCall | null> {
+      timeout: AbortSignal, trace: VerificationDiagnostic, scope: StageProofScope, checkingCounter?: () => void): Promise<VerificationCall | null> {
     trace.step = "proof";
     const first = await this.adjudicate(roleId, binding, request, signal, timeout, trace,
       text => verifyStageProof(text, scope, trace));
@@ -869,6 +894,7 @@ export class StageProgressionVerifier {
     const verdict = first.decision;
     const rule = scope.rules.find(r => r.ruleId === verdict.ruleId)!;
     if (!needsStageCounterCheck(rule, !!rule.backEdge)) return first;
+    checkingCounter?.();
     const audit = diagnostic(trace.anchorMessageId, trace.evidenceVersion, trace.freshAfterSequence, trace.attempt);
     audit.step = "counter";
     audit.modelRuleId = verdict.ruleId;
@@ -884,17 +910,31 @@ export class StageProgressionVerifier {
     if (request.beforeDispatch) budget.request.beforeDispatch = request.beforeDispatch;
     const second = signal.aborted ? null : await this.adjudicate(roleId, binding, budget.request, signal, timeout, audit, text => {
       const answer = readStageAnswer(text);
-      if (typeof answer?.confirmed !== "boolean") {
+      // 明示否决或反证未消除，优先于互相冲突的肯定字段，不作为格式问题重试。
+      if (answer && (answer.confirmed === false || answer.approved === false ||
+          answer.unresolvedContradiction === true || answer.excluded === true)) {
+        audit.modelApproved = false;
+        audit.rejectionCode = "COUNTER_CHECK_REJECTED";
+        return { approved: false };
+      }
+      if (answer?.confirmed !== true) {
+        audit.formatFault = true;
         audit.rejectionCode = "COUNTER_CHECK_FAILED";
         return null;
       }
-      audit.modelApproved = answer.confirmed;
-      if (answer.confirmed) return verdict;
-      audit.rejectionCode = "COUNTER_CHECK_REJECTED";
-      return { approved: false };
+      audit.modelApproved = true;
+      return verdict;
     }).catch(() => null);
+    if (audit.rejectionCode === "EVIDENCE_BUDGET_EXCEEDED") {
+      second?.finish();
+      trace.rejectionCode = audit.rejectionCode;
+      first.decision = { approved: false, reason: audit.rejectionCode };
+      first.budgetRejected = [rule.ruleId];
+      return first;
+    }
     if (!second?.decision) {
       second?.finish();
+      if (audit.formatFault) trace.formatFault = true;
       trace.rejectionCode = "COUNTER_CHECK_FAILED";
       return { decision: { approved: false, reason: "COUNTER_CHECK_FAILED" },
         finish: outcome => first.finish(outcome === "APPLIED" ? "ABORTED" : outcome) };
@@ -960,7 +1000,7 @@ export class StageProgressionVerifier {
         trace.abortReason = !signal.aborted ? null : timeout.aborted && signal.reason === timeout.reason ? "CALL_TIMEOUT" :
           signal.reason === "EVIDENCE_CHANGED" ? "EVIDENCE_CHANGED" :
           signal.reason === "SUPERSEDED" ? "SUPERSEDED" : "ABORTED";
-        trace.rejectionCode = trace.abortReason ?? (trace.step === "counter" ? "COUNTER_CHECK_FAILED" : trace.rejectionCode ?? "CALL_FAILED");
+        trace.rejectionCode = trace.rejectionCode ?? trace.abortReason ?? (trace.step === "counter" ? "COUNTER_CHECK_FAILED" : "CALL_FAILED");
         trace.finalDecision = trace.abortReason === "EVIDENCE_CHANGED" ? "retry" : signal.aborted ? "aborted" : "failed";
         this.finishCall(roleId, modelCallId, "failed", signal.aborted ? "VERIFICATION_ABORTED" :
           trace.rejectionCode === "EVIDENCE_BUDGET_EXCEEDED" ? trace.rejectionCode : "VERIFICATION_FAILED", trace, usage);
@@ -989,7 +1029,7 @@ export class StageProgressionVerifier {
           modelCallId,
           status,
           errorCode,
-          rawResponse: trace,
+          rawResponse: { ...trace, outcome: trace.formatFault && trace.rejectionCode === "COUNTER_CHECK_FAILED" ? "repairable_format" : reviewOutcome(trace.rejectionCode, trace.hostSupported === true || trace.modelApproved === true) },
           ...(usage === undefined ? {} : { usage }),
           now: this.deps.now().toISOString(),
         });

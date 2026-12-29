@@ -8,7 +8,7 @@ export const reconnectGapMs = 30 * dayMs;
 
 /** 交谈时的分寸和后台能否联系使用同一份本人表态，仍须通过原件和版本核验。 */
 export function latestStance(memory: PeerMemoryStore, peer: string, recent?: PeerRecord[]) {
-  return recent?.find(r => r.stance && r.participants.includes(peer)) ?? memory.records([peer],24,"stance")[0];
+  return recent?.find(r => r.stance && r.participants.includes(peer)) ?? memory.records([peer],1,"stance")[0];
 }
 
 export function prefersDistance(memory: PeerMemoryStore, other: string) {

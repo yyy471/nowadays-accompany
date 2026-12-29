@@ -1,4 +1,7 @@
+import type { SummaryCoverage } from "../../domain/room-continuity.js";
+import { sharedWith } from "../../domain/experience-visibility.js";
 import { createHash } from "node:crypto";
+import { RoomContinuityStore } from "./room-continuity-store.js";
 import { RoomKnowledgeStore } from "./room-knowledge-store.js";
 import { isArrangement, publicTurn, type PersonalKnowledgeFrame, type PublicDisclosureFrame } from "../../domain/room-knowledge.js";
 import Database from "better-sqlite3";
@@ -10,7 +13,7 @@ import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
 import { MAX_SCENE_GOALS } from "../../domain/scene-ledger.js";
 import { RoomInteractionStore } from "./room-interaction-store.js";
 import type { FactSource, RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomRecallSource, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import { roomV3, roomV4, roomV5, roomV6, roomV7, roomV8, roomV9,
+import { roomV3, roomV4, roomV5, roomV6, roomV7, roomV8, roomV9, roomV10, verifyRoomV10,
   verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5, verifyRoomV6, verifyRoomV7, verifyRoomV8, verifyRoomV9 } from "./room-schema.js";
 import type { MainStageScope, RoomStageDelivery, RoomStagePolicyState, StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 
@@ -19,7 +22,7 @@ const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMA
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 9;
+const version = 10;
 const published = `json_extract(data,'$.status') IN ('completed','interrupted')
   AND coalesce(json_extract(data,'$.deleted'),0)=0 AND json_extract(data,'$.content')<>''`;
 const observable = published + " AND json_extract(data,'$.mobile') IS NULL";
@@ -122,11 +125,13 @@ export class RoomDirectory {
 export class RoomStore {
   readonly db: Database.Database;
   readonly interactions: RoomInteractionStore;
+  readonly continuity: RoomContinuityStore;
   readonly knowledge: RoomKnowledgeStore;
   private initialized = false;
   private backfilled = false;
   constructor(path: string, readonly info: RoomIndex, initial?: RoomState, policy: StageEvidencePolicy = "isolated") {
     this.db = new Database(path, { fileMustExist: !initial });
+    this.continuity = new RoomContinuityStore(this.db, ref => this.resolveObservation(ref));
     this.knowledge = new RoomKnowledgeStore(this.db, ref => this.resolveObservation(ref));
     this.interactions = new RoomInteractionStore(this.db, info.roomId, ref => this.resolveObservation(ref));
     try {
@@ -151,6 +156,7 @@ export class RoomStore {
         if (previous >= 7) verifyRoomV7(this.db);
         if (previous >= 8) verifyRoomV8(this.db);
         if (previous >= 9) verifyRoomV9(this.db);
+        if (previous >= 10) verifyRoomV10(this.db);
       }
       if (previous < version) this.db.transaction(() => {
         if (previous === 0) this.db.exec(schema);
@@ -178,6 +184,8 @@ export class RoomStore {
         if (previous < 8) this.db.exec(roomV8);
         if (previous < 9 && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='room_mobile_cognition'").get())
           this.db.exec(roomV9);
+        if (previous < 10) this.db.exec(roomV10);
+        verifyRoomV10(this.db);
         verifyRoomV2(this.db);
         verifyRoomV3(this.db);
         verifyRoomV4(this.db);
@@ -206,6 +214,15 @@ export class RoomStore {
     const save = this.db.prepare("INSERT INTO room_audience_events VALUES(?,?,?,?,?,?,?,?)");
     for (const roleId of roleIds) save.run(roomSourceHash([epoch, roleId]), sequence, epoch, state.boundary?.generation ?? 0,
       kind, roleId, state.spatialState?.assignments[roleId] ?? null, source);
+  }
+  position(id: string) {
+    return this.db.prepare("SELECT public_role publicRole, public_interest publicInterest, visible_style visibleStyle FROM room_public_profiles WHERE role_id=?")
+      .get(id) as import("../../domain/room-turn.js").RoomPublicPosition | undefined;
+  }
+  setPosition(id: string, position: import("../../domain/room-turn.js").RoomPublicPosition) {
+    if (!Object.keys(position).length) this.db.prepare("DELETE FROM room_public_profiles WHERE role_id=?").run(id);
+    else this.db.prepare("INSERT OR REPLACE INTO room_public_profiles VALUES(?,?,?,?)")
+      .run(id,position.publicRole ?? "",position.publicInterest ?? "",position.visibleStyle ?? "");
   }
   changeStamp() {
     return this.db.prepare("SELECT total_changes() || '/' || data_version FROM pragma_data_version").pluck().get() as string;
@@ -337,6 +354,7 @@ export class RoomStore {
           unit.startOffset!, unit.endOffset!, hash, scope);
     }
     this.knowledge.record(item);
+    this.continuity.record(item);
     return item;
   }
   /** 升级事务只建表。首次认知读取按序分批修补缺失的旧版索引，始终以原件而非缓存为准。 */
@@ -344,8 +362,9 @@ export class RoomStore {
     if (this.backfilled) return;
     let after = 0;
     const batch = this.db.prepare(`SELECT seq,data FROM group_turns t WHERE seq>? AND ${observable}
-      AND NOT EXISTS (SELECT 1 FROM room_observation_index i WHERE i.turn_id=t.turnId
-        AND i.revision=json_extract(t.data,'$.revision')) ORDER BY seq LIMIT 128`);
+      AND (NOT EXISTS (SELECT 1 FROM room_observation_index i WHERE i.turn_id=t.turnId
+        AND i.revision=json_extract(t.data,'$.revision')) OR NOT EXISTS (
+        SELECT 1 FROM room_continuity_index c WHERE c.seq=t.seq)) ORDER BY seq LIMIT 128`);
     for (;;) {
       const rows = batch.all(after) as (Row & { seq: number })[];
       if (!rows.length) break;
@@ -353,6 +372,10 @@ export class RoomStore {
       after = rows.at(-1)!.seq;
     }
     this.backfilled = true;
+  }
+  pulses(audience: readonly string[]) {
+    this.ensureKnowledge();
+    return this.continuity.pulses(audience);
   }
   personalHistory(roleId: string, before: number, limit = 80): PersonalKnowledgeFrame {
     this.ensureKnowledge();
@@ -391,6 +414,7 @@ export class RoomStore {
   }
   invalidate(turn: RoomTurn, now: string) {
     this.knowledge.invalidate(turn);
+    this.continuity.invalidate(turn);
     this.interactions.invalidate(turn, this.recent(turn.seq, ROOM_INTERACTION_WINDOW, true), now);
     this.db.prepare(`UPDATE room_stage_evidence_outbox SET status='cancelled',updated_at=?
       WHERE turn_id=? AND revision=?`).run(now, turn.turnId, turn.revision);
@@ -516,6 +540,60 @@ export class RoomStore {
   summaryBatch(roleId: string, audience: readonly string[], after: number, before: number, limit: number) {
     return this.witnessedTurns(roleId, audience, after, before, limit, "ASC");
   }
+  /** 与历史投影完全一致的授权流。校验旧前缀，避免改版或见证变化后沿用失效摘要。 */
+  private coverageHash(roleId: string, audience: readonly string[], through: number) {
+    const ids = [...new Set([roleId,...audience])];
+    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<=? AND ${observable}
+      AND ${playerVisible} AND ${witnessedByAll(ids)} ORDER BY seq`).iterate(through,...ids) as Iterable<Row>;
+    const hash = createHash("sha256");
+    for (const t of this.observations(rows)) hash.update(observationHash(t));
+    return hash.digest("hex");
+  }
+
+  summaryFor(roleId: string, audience: string[], epoch: number): SummaryCoverage {
+    const scopeKey = roomSourceHash([epoch,[...audience].sort()]);
+    const row = this.db.prepare(`SELECT through_seq through, summary, source_hash sourceHash, witness_ids ids
+      FROM room_summary_checkpoints WHERE role_id=? AND scope_key=? AND audience_epoch=?`)
+      .get(roleId,scopeKey,epoch) as { through:number; summary:string; sourceHash:string; ids:string } | undefined;
+    const base = { roleId,scopeKey,epoch,witnessIds:[...audience] };
+    if (row && audience.includes(roleId) && sharedWith(JSON.parse(row.ids),audience) &&
+        sharedWith(audience,JSON.parse(row.ids)) && row.sourceHash === this.coverageHash(roleId,audience,row.through))
+      return {...base,through:row.through,summary:row.summary,sourceHash:row.sourceHash};
+    return {...base,through:0,summary:"",sourceHash:""};
+  }
+
+  prepareSummary(roleId: string, audience: string[], limit = 60) {
+    const state = this.read();
+    const seat = state.seats.find(s => s.roleId === roleId && s.present);
+    if (!seat || !audience.includes(roleId)) return;
+    const epoch = state.audienceEpoch ?? 0;
+    const previous = this.summaryFor(roleId,audience,epoch);
+    const turns = this.summaryBatch(roleId,audience,previous.through,Number.MAX_SAFE_INTEGER,limit);
+    const roleHash = roomSourceHash([seat,state.channel,state.channelOnly,state.spatialState]);
+    return { previous,roleHash,turns };
+  }
+
+  summaryCurrent(job: NonNullable<ReturnType<RoomStore["prepareSummary"]>>, count = job.turns.length) {
+    const { previous:p } = job;
+    const current = this.prepareSummary(p.roleId,p.witnessIds,count);
+    return !!current && current.roleHash === job.roleHash && roomSourceHash(current.previous) === roomSourceHash(p) &&
+      current.turns.length === count && current.turns.every((t,i) => observationHash(t) === observationHash(job.turns[i]!));
+  }
+
+  commitSummary(job: NonNullable<ReturnType<RoomStore["prepareSummary"]>>, count: number, text: string) {
+    if (!text.trim() || !Number.isSafeInteger(count) || count < 1 || count > job.turns.length) return false;
+    return this.db.transaction(() => {
+      const { previous:p } = job;
+      if (!this.summaryCurrent(job,count)) return false;
+      const through = job.turns[count-1]!.seq;
+      const hash = this.coverageHash(p.roleId,p.witnessIds,through);
+      // 旧前缀损坏时从头覆盖。读比较和写都持有同一 IMMEDIATE 事务。
+      this.db.prepare(`INSERT OR REPLACE INTO room_summary_checkpoints VALUES(?,?,?,?,?,?,?)`)
+        .run(p.roleId,p.scopeKey,through,text.trim(),hash,JSON.stringify(p.witnessIds),p.epoch);
+      return true;
+    }).immediate();
+  }
+
   private witnessedTurns(roleId: string, audience: readonly string[], after: number, before: number,
       limit: number, direction: "ASC" | "DESC") {
     const ids = [...new Set([roleId, ...audience])];
@@ -594,9 +672,11 @@ export class RoomStore {
   }
   update(turn: RoomTurn) {
     this.db.prepare("UPDATE group_turns SET data=? WHERE turnId=?").run(JSON.stringify(turn), turn.turnId);
-    if (this.initialized && !turn.mobile && !turn.deleted && (turn.status === "completed" || turn.status === "interrupted") &&
-        !this.db.prepare("SELECT 1 FROM room_observation_index WHERE turn_id=? AND revision=? LIMIT 1").get(turn.turnId, turn.revision))
-      this.indexObservation(turn);
+    if (this.initialized && !turn.mobile && !turn.deleted && (turn.status === "completed" || turn.status === "interrupted")) {
+      if (!this.db.prepare("SELECT 1 FROM room_observation_index WHERE turn_id=? AND revision=? LIMIT 1").get(turn.turnId, turn.revision))
+        this.indexObservation(turn);
+      else if (turn.status === "completed") this.continuity.record(turn);
+    }
     if (turn.deleted && turn.kind === "user") this.db.prepare("DELETE FROM room_player_inputs WHERE turn_id=?").run(turn.turnId);
   }
   insert(turn: RoomTurn, original?: string) {

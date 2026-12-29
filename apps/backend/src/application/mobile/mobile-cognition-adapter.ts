@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { activeImageTopics } from "../../storage/role/mobile-images.js";
 import { requireCognitionAdmin } from "../../domain/mobile-cognition.js";
 import type { MobileBinding } from "../../domain/mobile.js";
 import type { Destination, MobileCognitionPolicy } from "../../domain/mobile-cognition.js";
@@ -9,7 +10,7 @@ import { projectEvidence, type SharedEvidence } from "../memory/cognition-projec
 export type Supplement = (binding: MobileBinding, grant: DirectGrant, policy: MobileCognitionPolicy,
   destination: Destination) => SharedEvidence[];
 
-/** 不读角色全局记忆、工具事件或任何摘要。仅投影主窗、已结算、无任务且未删除的用户原话。 */
+/** 投影主窗已结算的用户原话。图片仅限明确选留、单独授权的摘要，不共享原图和 OCR。 */
 export function cognitionProjection(db: Database.Database, binding: MobileBinding, grant: DirectGrant,
     p: MobileCognitionPolicy, destination: Destination, now: number, supplement?: Supplement) {
   requireCognitionAdmin(db.prepare("SELECT builtin_key FROM roles WHERE role_id=?").pluck().get(grant.peer.roleId) as string | null);
@@ -25,12 +26,22 @@ export function cognitionProjection(db: Database.Database, binding: MobileBindin
       AND m.deleted_at IS NULL AND m.is_opening=0 AND e.status='completed' AND e.trigger_type='user_message'
       AND NOT EXISTS(SELECT 1 FROM execution_tasks t WHERE t.execution_id=e.execution_id)
       AND NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.message_id=m.message_id)
-      AND ${desktop ? "m.channel='phone' AND s.host_id=? AND s.device_id=? AND s.chat_id=? AND v.ordinal>=?" :
+      AND ${desktop ? "m.channel='phone' AND s.image_hash IS NULL AND s.host_id=? AND s.device_id=? AND s.chat_id=? AND v.ordinal>=?" :
         "m.channel='scene' AND " + DESKTOP_MODEL_MESSAGE_SQL}
     ORDER BY m.sequence DESC LIMIT 32`).all(grant.peer.roleId, grant.windowId, Math.max(grant.fromSequence,p.fromSequence),
       ...(desktop ? [binding.hostId,binding.deviceId,grant.chatId,Math.max(p.fromOrdinal,grant.fromOrdinal ?? 1)] : [])) as
       { ref: string; text: string; revision: string; created: string }[];
   const evidence: SharedEvidence[] = rows.map(row => ({ ...row, at: Date.parse(row.created), source: origin }));
+  if (destination === "desktopRp" && grant.canImage && p.sources.includes("mobileSms") &&
+      p.destinations.includes(destination) && p.categories.includes("imageTopic")) {
+    for (const t of activeImageTopics(db,grant.chatId)) {
+      if (t.roleId !== grant.peer.roleId || t.windowId !== grant.windowId || t.host !== binding.hostId ||
+          t.device !== binding.deviceId || t.sequence < Math.max(grant.fromSequence,p.fromSequence) ||
+          t.ordinal < Math.max(grant.fromOrdinal ?? 1,p.fromOrdinal)) continue;
+      evidence.push({ source:"mobileSms", ref:t.id, revision:String(t.revision), text:t.summary,
+        at:Date.parse(t.createdAt), imageTopic:true });
+    }
+  }
   evidence.push(...(supplement?.(binding, grant, p, destination) ?? []));
   const projected = projectEvidence(p, evidence.sort((a, b) => (b.approvedAt ?? b.at) - (a.approvedAt ?? a.at)), now);
   const override = db.prepare("SELECT state,summary FROM mobile_cognition_items WHERE grant_id=? AND chat_id=? AND item_id=?");

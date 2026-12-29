@@ -20,12 +20,21 @@ export class SceneFieldStore {
   anchors(windowId: string, keys?: readonly string[]): SceneFieldAnchor[] {
     // 常规取材只读涉及的键。历史上已删除的便签、目标也有防止迟到复活的版本，不逐轮全读。
     if (keys?.length === 0) return [];
+    const mapped = keys && [...keys,
+      ...(keys.some(k => k.startsWith("relationship:")) ? ["relationship"] : []),
+      ...(keys.includes("subtext:role") ? ["mood:role"] : [])];
     const rows = this.db.prepare(`SELECT field_key AS key, revision, manual_revision AS manualRevision,
       source_sequence AS sourceSequence, source_message_id AS sourceMessageId, status FROM scene_field_versions
       WHERE window_id=? AND role_id=?${keys ? " AND field_key IN (SELECT value FROM json_each(?))" : ""}`)
-      .all(windowId, this.roleId, ...(keys ? [JSON.stringify(keys)] : [])) as
+      .all(windowId, this.roleId, ...(keys ? [JSON.stringify(mapped)] : [])) as
       (Omit<SceneFieldAnchor, "sourceMessageId"> & { sourceMessageId: string | null })[];
-    return rows.map(({ sourceMessageId, ...anchor }) => sourceMessageId ? { ...anchor, sourceMessageId } : anchor);
+    const legacy = rows.find(a => a.key === "relationship");
+    if (legacy) for (const key of ["relationship:tone", "relationship:agreement"]) {
+      if ((!keys || keys.includes(key)) && !rows.some(a => a.key === key)) rows.push({ ...legacy, key });
+    }
+    const mood = rows.find(a => a.key === "mood:role");
+    if (mood && !rows.some(a => a.key === "subtext:role")) rows.push({ ...mood, key: "subtext:role" });
+    return rows.filter(a => !keys || keys.includes(a.key)).map(({ sourceMessageId, ...anchor }) => sourceMessageId ? { ...anchor, sourceMessageId } : anchor);
   }
 
   pending(windowId: string, failedTail?: string | null): PendingSceneOverlay[] {
@@ -60,7 +69,7 @@ export class SceneFieldStore {
   }
 
   unverified(windowId: string): string[] {
-    return this.db.prepare("SELECT field_key FROM scene_field_versions WHERE role_id=? AND window_id=? AND status IN ('uncertain','pending')")
+    return this.db.prepare("SELECT field_key FROM scene_field_versions WHERE role_id=? AND window_id=? AND field_key<>'relationship' AND status IN ('uncertain','pending')")
       .pluck().all(this.roleId, windowId) as string[];
   }
 
@@ -71,6 +80,19 @@ export class SceneFieldStore {
     const keys = [...this.unverified(scope.windowId), ...pending.flatMap(p => p.fields.map(f => f.key))];
     const legacy = this.legacyUnverified(scope.windowId, scope.lastMessageId, state);
     return projectSceneForPrompt(state, this.anchors(scope.windowId, keys), pending, [...extra, ...legacy], currentFrame);
+  }
+
+  /** 按已交付现场回复计龄，忽略来信、工具调用、中断、重答旧稿和手机记录。 */
+  emotionalAge(windowId: string, key: "mood:role" | "subtext:role" | "relationship:tone") {
+    const source = this.anchors(windowId, [key])[0];
+    if (!source || source.status === "locked") return 0;
+    // 用户手填的相处分寸是同场基线。只有本人当下的情绪、潜台词与演出产生的语气按轮计龄。
+    if (key === "relationship:tone" && source.manualRevision === source.revision) return 0;
+    return this.db.prepare(`SELECT COUNT(*) FROM (SELECT 1 FROM messages m JOIN executions e
+      ON e.execution_id=m.execution_id AND e.role_id=? AND e.trigger_type='user_message'
+      WHERE m.window_id=? AND m.sequence>? AND m.channel='scene' AND m.sender='assistant'
+        AND m.status='completed' AND m.deleted_at IS NULL AND m.is_opening=0 LIMIT 5)`)
+      .pluck().get(this.roleId, windowId, source.sourceSequence) as number;
   }
 
   /** 老快照只有损坏标志。代入保守基线时，仍以该轮以后实际发生的手改为准。 */
@@ -199,6 +221,11 @@ export class SceneFieldStore {
         manual_revision=max(manual_revision,excluded.manual_revision), source_sequence=excluded.source_sequence,
         source_message_id=excluded.source_message_id, status=excluded.status, updated_at=excluded.updated_at`);
     const changed = new Set(keys);
+    // 历史快照以及旧角色包里，关系仍以单键保存。恢复时沿用同一来源，之后分别演进。
+    if (changed.delete("relationship")) {
+      changed.add("relationship:tone");
+      changed.add("relationship:agreement");
+    }
     for (const key of changed) {
       // 仅 userLocked 保持永久 locked；attire 已开放给延迟提取安全更新（仍受 baseOutfitId 保护与 manualRevision/sourceSequence 冲突校验）。
       save.run({ ...source, roleId: this.roleId, key, manual: manual ? source.version : 0,
@@ -221,14 +248,20 @@ export class SceneFieldStore {
     for (const key of accepted) changed.add(key);
     if (protectPlace) changed.add("place");
     if (outfit) changed.add("attire");
-    if (reset) {
+    const moved = !!before.timeAndScene.location && before.timeAndScene.location !== after.timeAndScene.location;
+    if (reset || moved) {
+      for (const key of ["mood:role", "subtext:role", "holding:role", "relationship:tone",
+        "holding:protagonist", "mood:protagonist", ...volatileSceneKeys(before), ...volatileSceneKeys(after)]) {
+        if (reset || /^(?:mood|subtext|holding|relationship):/u.test(key)) changed.add(key);
+      }
       // 即使旧值已经为空，也必须阻止迟到的旧时段、动作和站位复活。
       for (const key of ["time", "spatial", "position:role", "position:protagonist", "action:role", "action:protagonist"]) {
         changed.add(key);
       }
       this.db.prepare(`UPDATE pending_scene_fields SET status='invalidated',updated_at=?
         WHERE role_id=? AND window_id=? AND sequence<? AND status='pending'
-        AND (field_key IN ('time','spatial') OR field_key LIKE 'position:%' OR field_key LIKE 'action:%')`)
+        AND (field_key IN ('time','spatial','relationship:tone') OR field_key LIKE 'position:%' OR field_key LIKE 'action:%'
+          OR field_key LIKE 'holding:%' OR field_key LIKE 'subtext:%' OR field_key LIKE 'mood:%')`)
         .run(source.now, this.roleId, source.windowId, source.sequence);
     }
     for (const key of changed) uncertain.delete(key);

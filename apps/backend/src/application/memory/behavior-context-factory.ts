@@ -1,3 +1,5 @@
+import { relationshipGuidance } from "./relationship-projection.js";
+import { LifeProjectService } from "./life-project-service.js";
 import type Database from "better-sqlite3";
 import { threadMatches, type CharacterThread } from "../../domain/character-thread.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
@@ -96,6 +98,11 @@ export class BehaviorContextFactory {
         this.gentleThreadId = this.projected[0]!.threadId;
       }
     }
+    const projects=new LifeProjectService(this.db,this.roleId);
+    if (!round && focus.mode==="autonomy") projects.fromCard(now);
+    const project=focus.mode!=="room" && this.audience.storyTime===undefined ?
+      projects.project(now,focus.mode==="autonomy" ? undefined : query) : undefined;
+    const guidance=focus.mode==="autonomy" ? [] : relationshipGuidance(this.db,this.roleId,this.audience,query,now);
     const preferences = this.preferences.relevant(this.audience, query);
     const roomRapport = focus.mode === "room" && roomRapportHint(this.db, this.roleId, this.audience, focus.channel);
     const roomMemories = focus.mode === "direct"
@@ -109,6 +116,8 @@ export class BehaviorContextFactory {
     return {
       ...visible,
       recallBriefs: this.choices(visible.recallBriefs, query, now),
+      ...(project && {lifeProject:project}),
+      ...(guidance.length && {relationshipGuidance:guidance}),
       ...(roomRapport && { roomRapport }),
       ...(peers && { peerContext: peers }),
       ...(privateHandoff && { privateHandoff }),
@@ -134,7 +143,7 @@ export class BehaviorContextFactory {
           // 轻浮现后登记 6 小时冷却，不误增忽略次数，也不误记为 engaged（Codex M10-2）。
           this.threads.considered(thread, now);
         } else if (threadMatches(thread.description, this.focus.userLine)) {
-          this.threads.delivered(thread, now, true);
+          this.threads.delivered(thread, now);
         }
       }
     }

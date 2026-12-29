@@ -1,5 +1,6 @@
 import { createFrame } from "./roleplay-frame.js";
-import { CardRuntimeFactory, type CardExtensionSlot } from "./card-runtime.js";
+import { CardRuntimeFactory, projectVoice, type CardExtensionSlot } from "./card-runtime.js";
+export { projectVoice } from "./card-runtime.js";
 import { ChannelPolicyFactory } from "./channel-policy.js";
 import { ContextAssembler } from "./context/context-assembler.js";
 import { ContextProviderFactory } from "./context/context-provider-factory.js";
@@ -28,6 +29,14 @@ export class RoleplayRuntimeFactory {
     this.cards = new CardRuntimeFactory(extension);
   }
 
+  /** 无执行副作用。共享调用者可复用已冻结的角色卡，不读取任何会话资料。 */
+  projectVoice(input: Pick<RoleplayPromptInput, "roleContext" | "cardRuntime" | "activeStageId" | "userCallName">,
+    channel: "scene" | "phone" | "autonomy" = "scene") {
+    const card = input.cardRuntime ?? this.cards.create(input.roleContext, input.activeStageId);
+    return projectVoice(card.project({ channel, displayName: input.roleContext.displayName, userMessages: [],
+      userCallName: input.userCallName, personaOnly: true }));
+  }
+
   forExecution(snapshot: RoleplayTurnSnapshot) {
     const { roleContext, ...fixed } = snapshot;
     const nowIso = fixed.nowIso ?? this.settings.now().toISOString();
@@ -50,7 +59,7 @@ export class RoleplayRuntimeFactory {
     return {
       ...this.assembler.assemble(draft.blocks),
       ...(draft.reductions.length ? { sessionReductions: draft.reductions } : {}),
-      ...(antiOmniscience ? { remindWhenWorldbookAbsent: true } : {}),
+      ...(antiOmniscience ? { remindWhenWorldbookAbsent: true, worldbookQuestion: frame.risk.hasWorldbookQuestion } : {}),
       ...(sceneClockIsStory ? {} : { dialogueClock: {
         today: frame.localClock.localDate, timeZone: this.settings.timeZone,
       } }),

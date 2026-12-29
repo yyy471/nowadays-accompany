@@ -138,7 +138,7 @@ function Library({ value, mode, model, onChange, close, roleId }: Props & { clos
             <div className="writing-line">
               {page === 'select' ? <>
                 <Button size="sm" variant="ghost" disabled={!value || busy} onClick={() => { onChange(undefined); close(); }}>
-                  {mode === 'story' ? '不加文风' : '恢复旧版角色卡写法'}
+                  {mode === 'story' ? '不加文风' : '恢复角色原声'}
                 </Button>
                 <div className="writing-actions">
                   <Button size="sm" disabled={busy || !data} onClick={() => navigate('trial')}>对照试写</Button>
@@ -159,7 +159,7 @@ function Library({ value, mode, model, onChange, close, roleId }: Props & { clos
 export function WritingPicker(props: Props) {
   const [open, show] = useState(false);
   return <div className="writing-picker">
-    <div><strong>文风</strong><span>{props.value?.card.name ?? (props.mode === 'story' ? '不加文风' : '旧版角色卡写法')}</span></div>
+    <div><strong>文风</strong><span>{props.value?.card.name ?? (props.mode === 'story' ? '不加文风' : '角色原声')}</span></div>
     <Button size="sm" disabled={props.disabled} onClick={() => show(true)}>文风库与试写</Button>
     {open && <Library {...props} close={() => show(false)} />}
   </div>;

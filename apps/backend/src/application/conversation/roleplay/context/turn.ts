@@ -46,6 +46,9 @@ export const stateAndClock: ContextProvider = ({ input, policy, localClock, prev
       `当前状态（版本 ${input.roleContext.stateVersion}）：${JSON.stringify(visibleState)}`,
     );
   }
+  if (sceneClockIsStory) {
+    turnRequiredLines.push("昨天、明天只按剧情时刻理解。时刻未定就保留未知，现实跨日不推进剧情，不补写离线经历，也不把剧情约定设为现实提醒。");
+  }
   if (input.playerTime && !phoneReply) {
     turnRequiredLines.push("本幕时间：" + input.playerTime);
   } else if (policy.groupChat && input.room) {
@@ -78,6 +81,10 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   if (input.sceneLedger?.incomplete) {
     const scope = describeUncertainFields(input.sceneLedger.uncertainKeys ?? []);
     turnRequiredLines.push((scope || "最近一幕") + "尚待核对，空白不表示已经清空或离场。以原话和实际动作接续，未交代的结果留空。");
+  }
+  if (policy.kind === "scene" && !input.laterScene && input.emotionalResidue) {
+    draft.add("optional", "performance.residue", "本人上次心情，仅供接戏",
+      "先前情绪余韵（不是当前神情，随眼前回应自然变化，不作事实）" + JSON.stringify(input.emotionalResidue));
   }
   const prior = !input.room?.declaredPlace && (!!input.laterScene || !!input.returningFromPhone);
   const formattedScene = formatSceneStateForPrompt(scene, {

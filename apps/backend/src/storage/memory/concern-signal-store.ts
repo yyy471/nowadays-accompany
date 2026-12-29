@@ -36,11 +36,11 @@ export class ConcernSignalStore {
         AND m.source_platform='nowadays' AND m.submission_id IS NOT NULL`).get(this.roleId, messageId) as
       { content: string; win: string; id: string; revision: number; hash: string; story: string | null; at: string } | undefined;
     if (!r) return;
-    const scope = "direct:" + r.win, domain = r.story ? "story" : "real_utc";
+    const scope = "direct:" + r.win, domain = r.story !== null ? "story" : "real_utc";
     for (const item of concernTopics(r.content)) {
       const { kind, topicKey, clause } = item;
       const observed = Date.parse(r.at);
-      const event = kind === "event" && !r.story ? eventTime(clause, r.at, this.zone) : null;
+      const event = kind === "event" && r.story===null ? eventTime(clause, r.at, this.zone) : null;
       const eligible = event === null ? observed + 45 * 60_000 : Math.max(observed + 30 * 60_000, event - 90 * 60_000);
       const expires = event === null ? observed + 24 * 3_600_000 : event + 6 * 3_600_000;
       if (this.db.prepare(`SELECT 1 FROM concern_signals WHERE role_id=? AND evidence_id=? AND topic_key=?

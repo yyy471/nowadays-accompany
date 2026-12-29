@@ -47,7 +47,7 @@ test("V28、V79 原库迁移后保留绑定和原角色，外键完整，重复�
     const one = openAppDatabase(app).db, two = openBusinessDatabase(business).db;
     try {
       assert.equal(one.pragma("user_version",{simple:true}),29);
-      assert.equal(two.pragma("user_version",{simple:true}),80);
+      assert.equal(two.pragma("user_version",{simple:true}), 83);
       assert.equal(one.prepare("SELECT value FROM app_meta WHERE key='mobile-link:v1'").pluck().get(),"保留原密文");
       assert.equal(two.prepare("SELECT definition_text FROM roles").pluck().get(),"保留原角色");
       assert.ok(scope.every(k=>tables(one).includes(k)));
@@ -99,6 +99,13 @@ test("V8 群库迁移保存既有表，手机见证和交棒只属于原始受�
   const room = new RoomStore(":memory:",{ roomId:"r",name:"茶室",createdAt:now,metadataRevision:0,
     directorModelName:null,directorResourceId:null }, initial);
   t.after(()=>room.db.close());
+  if (room.db.pragma("user_version",{simple:true}) === 10) {
+    installMobileRoomSchema(room.db);
+    assert.equal(room.db.pragma("user_version",{simple:true}),10);
+    for (const table of ["room_continuity_facts","room_continuity_index","room_public_profiles","room_relation_pulses","room_summary_checkpoints"])
+      room.db.exec("DROP TABLE "+table);
+    room.db.pragma("user_version=9");
+  }
   if (room.db.pragma("user_version",{simple:true}) === 9) {
     for (const table of ["run_steps","runs","exports","topics","activity","interactions","witnesses","cognition"])
       room.db.exec("DROP TABLE room_mobile_"+table);

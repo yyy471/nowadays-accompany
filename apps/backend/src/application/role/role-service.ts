@@ -15,7 +15,6 @@ import type { RoleRecord, WindowRecord, WindowSettingsInput } from "../../storag
 import type { RoleAccess } from "./role-access.js";
 import { writingPortrait } from "./role-card-compiler.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
-import { builtinWritingStyles } from "../../domain/writing-style.js";
 import {
   buildStageCardSummaryText,
   parseNowadaysStageCardSet,
@@ -291,12 +290,11 @@ export class RoleService {
       const created = storage.business.createRoleRecord(input);
       const { role } = created;
       const structured = !!readStageCardSetFromPayload(role.definition.payload);
-      if (!role.builtinKey && (structured || input.definitionText.trim() || Object.keys(role.definition.payload).length)) {
+      if (!role.builtinKey && structured) {
         const defaults = defaultStageCardDialoguePresetConfig(role.createdAt);
         new RoleDialoguePresetStore(db, role.roleId).saveConfig({
-          writing: { card: builtinWritingStyles[0]!, extra: "" },
-          ...(structured && { builtinGroups: defaults.builtinGroups, guardrailsEnabled: defaults.guardrailsEnabled,
-            guardrailRules: defaults.guardrailRules }),
+          builtinGroups: defaults.builtinGroups, guardrailsEnabled: defaults.guardrailsEnabled,
+          guardrailRules: defaults.guardrailRules,
         }, null, defaults.updatedAt);
       }
       return created;

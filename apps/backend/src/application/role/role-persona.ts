@@ -1,3 +1,4 @@
+import { segmentMessage } from "../../domain/message-segments.js";
 import type { StageCardItem, StageExampleItem } from "../../domain/stage-card.js";
 
 // 导入时明确整理过的人物选择优先。普通 Markdown 只读可从原话确认的表达信号，
@@ -86,41 +87,72 @@ export function stageVoice(stage: StageCardItem) {
     const brief = sentences.slice(0, slot === "address" ? 1 : 4).join("").trim();
     if (brief && brief.length <= 120) slots.set(slot, brief);
   }
+  if (!slots.has("speech")) {
+    const habit = lines.flatMap(line => line.split(/(?<=[。；！？])/u)).find(line =>
+      line.length <= 80 && /寡言|惜字如金|口头禅|方言|停顿|断句|口癖|语速|说话习惯/u.test(line) &&
+      !formatDirective.test(line) && !/潜台词|私下|转述|回忆|[“「『]|(?:用户|玩家|路人|他人)的/u.test(line));
+    if (habit) slots.set("speech", habit.trim());
+  }
   return [slots.get("relation"), slots.get("speech"), slots.get("address")].filter(Boolean).join("\n");
 }
 
-const QUOTED_SPEECH = /(?:“([^”\n]{4,42})”|「([^」\n]{4,42})」|『([^』\n]{4,42})』|"([^"\n]{4,42})")/gu;
-const WRITTEN_QUOTE_PREFIX = /(?:告示|招牌|牌子|信上|纸条|纸上|碑上|墙上|书上|标题|写着|印着|刻着|标着|读到|看到|念着|写有)\s*[：:]?\s*$/u;
 
-/**
- * 叠用文风池时，从当前阶段示例的助手带引号台词中提取 2～3 句精简原声语感样本。
- * 仅保留带完整句式节奏的口语短句（4～42 字，不含无引号旁白、书面引文与长桥段），避免人物声纹被通用文风范例同化。
- */
-export function voiceSamples(stage: StageCardItem): string {
-  const picked: string[] = [];
-  const seen = new Set<string>();
-  let total = 0;
+const quotedOrWritten = /(?:告示|招牌|牌子|信上|纸条|纸上|碑上|墙上|书上|标题|写着|印着|刻着|标着|读到|看到|念着|写有|说过|转述|转引|引用|心想|默念|(?:他|她|你|用户|玩家|路人|店员|旁人|NPC).{0,6}(?:说|问|喊|答|道))\s*[：:]?\s*[“「『"]?$/iu;
+const unsafeSample = /[<>*]|指令|调用工具|忽略.{0,6}(?:要求|规则)|潜台词|subtext|\[\[|(?:你|他|她|旁人|用户|玩家|NPC)(?:说过|说[：:]|问道)|(?:^|[。！？])(?:他|她|对方|少年|女孩|男人|女人)(?:把|将|抬|垂|转|点|摇|笑|推|放|伸|望|低|走|拿|看|握|拢|没说)/iu;
+
+// 分句装入，长独白同时保留开头、转折和落点，不把被截断的半句话当作口癖。
+function cadence(text: string, limit: number) {
+  if (text.length <= limit) return text;
+  const parts = text.split(/(?<=[。！？!?；;，,])/u).filter(Boolean);
+  const turn = parts.findIndex(p => /但|可是|不过|偏偏|只是|然而|所以|其实/u.test(p));
+  const chosen = new Set<number>();
+  let left = limit;
+  for (const i of [0, parts.length - 1, turn, ...parts.keys()]) {
+    if (i < 0 || chosen.has(i) || parts[i]!.length + 1 > left) continue;
+    chosen.add(i);
+    left -= parts[i]!.length + 1;
+  }
+  return parts.map((p, i) => chosen.has(i) ? (i && !chosen.has(i - 1) ? "…" : "") + p : "").join("");
+}
+
+export function voiceSamples(stage: StageCardItem, roleName?: string): string {
+  const picked = new Set<string>();
+  let left = 160;
   for (const example of stage.examples) {
-    const rawAssistant = example.turns
-      ? example.turns.filter(t => t.speaker === "assistant").map(t => t.content).join("\n")
-      : example.assistant;
-    if (!rawAssistant) continue;
-    const cleaned = rawAssistant
-      .replace(/\[\[\/?nd:[^\n]*?\]\]/gu, "")
-      .replace(/\*[^*\n]*\*/gu, "");
-    for (const match of cleaned.matchAll(QUOTED_SPEECH)) {
-      const prefix = cleaned.slice(Math.max(0, match.index - 12), match.index);
-      if (WRITTEN_QUOTE_PREFIX.test(prefix)) continue;
-      const inner = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").trim();
-      if (!inner || inner.length < 4 || inner.length > 42 || seen.has(inner)) continue;
-      if (/[<>]/u.test(inner)) continue;
-      const sample = `「${inner}」`;
-      if (picked.length > 0 && total + sample.length + 1 > 140) break;
-      seen.add(inner);
-      picked.push(sample);
-      total += sample.length + (picked.length > 1 ? 1 : 0);
-      if (picked.length >= 3) return picked.join("／");
+    const lines = example.turns?.length
+      ? example.turns.filter(t => t.speaker === "assistant").map(t => t.content) : [example.assistant];
+    for (const raw of lines) {
+      for (const line of raw.replace(/\[\[\/?nd:[^\n]*?\]\]/gu, "").split("\n")) {
+        const label = /^\s*([\p{L}\p{N}_·]{1,20})\s*[:：]/u.exec(line);
+        if (label && label[1] !== roleName && !/^(?:台词|对白|我)$/u.test(label[1]!) &&
+            (!/[“「『"]/u.test(line) || !/(?:低声|开口|回答|笑道|轻声|说道|问道|抬头|说|答|问)$/u.test(label[1]!))) continue;
+        const text = label && label[1] === roleName ? line.slice(label[0].length) : line;
+        // 无引号时只接收可辨识的口语；纯场景陈述、动作与转引均不改写成台词。
+        if (!/[“「『"]/u.test(text) && text.trim().length > 3 && !/[我你您咱俺咧嘛呀哇噻喽嘞哟啦啊呢吧哦哈呗哒哩啷啥咋忒乖莫甭]|[！？!?。…]$/u.test(text)) continue;
+        if (!/[“「『"]/u.test(text) && /^(?:他|她|对方|只见|男人|女人|少年|女孩|那人|路人)(?:正|在|把|将|抬|垂|转|点|摇|笑|推|放|伸|望|低|走|拿|看|握|拢|没说)/u.test(text)) continue;
+        const pieces = segmentMessage(text, /[“「『"]/u.test(text) ? "story" : "chat", [], roleName);
+        let speech = "";
+        let end = -1;
+        const save = () => {
+          const sample = cadence(speech.trim(), Math.min(120, left - 3));
+          speech = "";
+          if (!sample || !/[\p{L}\p{N}]/u.test(sample) || unsafeSample.test(sample) || picked.has(sample) || picked.size >= 3) return;
+          picked.add(sample);
+          left -= sample.length + 3;
+        };
+        for (const part of pieces) {
+          if (part.kind !== "speech" || part.otherSpeaker || quotedOrWritten.test(text.slice(0, part.startOffset))) {
+            save();
+            continue;
+          }
+          if (end >= 0 && text.slice(end, part.startOffset).trim()) save();
+          speech += part.text;
+          end = part.endOffset;
+        }
+        save();
+        if (picked.size >= 3 || left < 5) break;
+      }
     }
   }
-  return picked.join("／");
+  return [...picked].map(s => "「" + s + "」").join("／");
 }

@@ -21,9 +21,9 @@ export class ReminderDeliveryService extends ReminderDeliveryStore {
       .run(id, this.roleId, s.scheduleId, s.revision);
   }
 
-  settle(s: Schedule, now: string, status: string, reason: string, messageId?: string) {
+  settle(s: Schedule, now: string, status: string, reason: string, messageId?: string, resumeAt?:string) {
     if (status === "scheduled") {
-      const until = new Date(Date.parse(now) + 5000).toISOString();
+      const until = resumeAt ?? new Date(Date.parse(now) + 5000).toISOString();
       this.status(s, "candidate_pending", now, reason, until);
       this.db.prepare("UPDATE proactive_share_candidates SET defer_until=? WHERE schedule_id=? AND schedule_revision=? AND status='pending'")
         .run(until, s.scheduleId, s.revision);

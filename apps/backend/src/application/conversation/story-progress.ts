@@ -1,3 +1,4 @@
+import { StoryChoiceStore } from "../../storage/conversation/story-choice-store.js";
 import type Database from "better-sqlite3";
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import { projectStoryProgress } from "../../domain/story-progress.js";
@@ -18,6 +19,14 @@ export function rebuildStoryProgress(db: Database.Database, roleId: string, wind
     const visible = new Set(sources.filter(s => s.scopeKey === "direct").map(s => s.evidenceId));
     const ids = threads.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id))).map(t => t.threadId);
     const p = projectStoryProgress(windowId,lines,generation,changes,ids);
+    if (channel === "scene") {
+      const stored = new StoryChoiceStore(db, roleId).project(windowId, now, p.recentChanges);
+      // 无执行快照的旧消息沿用可见窗口，已结算的问句不能由短窗口复活。
+      if (stored.pendingPlayerChoices.length || stored.choiceBoundaries.length ||
+          db.prepare("SELECT 1 FROM story_player_choices WHERE role_id=? AND window_id=? LIMIT 1").get(roleId, windowId)) {
+        Object.assign(p, stored);
+      }
+    }
     store.save(p,now);
     return p;
   })();

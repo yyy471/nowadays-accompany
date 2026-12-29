@@ -484,6 +484,7 @@ test("手机群回流同时验证主角色席位、原始见证、版本和显�
 
 test("只记住话题不保留原图，用户删掉来源后不再为后续短信提供话题", async t => {
   const f = createFixture([answer("收到啦。"),answer("是照片的配文。"),answer("想不起来了。")]);
+  seat(f,"xiacheng");
   const paired = await pairedChat(t,f,{allowImages:true});
   const {phone,id,route,send} = paired;
   const dataBase64 = (await sharp({create:{width:100,height:120,channels:3,background:"blue"}}).jpeg().toBuffer()).toString("base64");
@@ -504,6 +505,42 @@ test("只记住话题不保留原图，用户删掉来源后不再为后续短�
   await send("那张图片还记得吗？");
   await f.app.conversation.waitForIdle(f.roleId);
   assert.doesNotMatch(JSON.stringify(calls[2]),/小桥青瓦/);
+});
+
+test("主角色明确选留图片短摘要才可共享，撤销选留和撤回图片即时使原证明失效", async t => {
+  const f = createFixture([answer("知道啦。")]);
+  seat(f,"xiacheng");
+  const { host,id,phone,chat,route,get } = await pairedChat(t,f,{allowImages:true});
+  host.mobile.manageCognition("update-cognition",{...command(id,chat.chatId),categories:["imageTopic"]});
+  const dataBase64 = (await sharp({create:{width:80,height:90,channels:3,background:"green"}}).jpeg().toBuffer()).toString("base64");
+  const image = await phone.signed(id,"POST",route.replace(/messages$/,"images"),{
+    submissionId:randomUUID(),text:"未选留的原始配文",scopeVersion:2,retention:"keepInChat",dataBase64});
+  assert.equal(image.status,200,JSON.stringify(image.data));
+  await f.app.conversation.waitForIdle(f.roleId);
+  const page = async () => (await get(2)).data;
+  const before = await page();
+  const ref = before.messages[0];
+  const select = (summary:string|null) => phone.signed(id,"POST",route.replace(/messages$/,"image-topic"),{
+    scopeVersion:2,messageId:ref.messageId,revision:ref.revision,summary});
+  const project = () => f.app.roleAccess.withStore(f.roleId,({business:{db}}) =>
+    host.mobile.cognition.prepare(db,f.roleId,f.windowId,"desktopRp")?.items);
+  assert.deepEqual(project() ?? [],[]);
+  assert.equal((await select("我们一起拍了青石桥。")).status,200);
+  const selected = await page();
+  assert.equal(selected.messages[0].topicSelected,true);
+  assert.notEqual(selected.cursor,before.cursor);
+  assert.match(JSON.stringify(project()),/青石桥/);
+  assert.doesNotMatch(JSON.stringify(project()),/原始配文/);
+  assert.equal((await select(null)).status,200);
+  assert.deepEqual(project() ?? [],[]);
+  assert.equal((await page()).messages[0].topicSelected,undefined);
+  assert.equal((await select("我们一起拍了青石桥。")).status,200);
+  f.app.roleAccess.withStore(f.roleId,({business:{db}})=>{
+    db.prepare("UPDATE message_attachments SET status='deleted' WHERE message_id=?").run(ref.messageId);
+    assert.equal(db.prepare("SELECT summary FROM mobile_cognition_items WHERE category='imageTopic'").pluck().get(),"");
+  });
+  assert.deepEqual(project() ?? [],[]);
+  assert.equal((await select("恢复旧图")).status,409);
 });
 
 test("会话保留仅本次进程有效，即使密文仍在重启也不能恢复", async t => {

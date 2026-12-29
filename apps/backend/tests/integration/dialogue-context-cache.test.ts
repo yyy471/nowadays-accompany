@@ -1081,8 +1081,8 @@ test("Gate 9 (P1-07)：超长单条消息压缩基于完整原文核验否定与
     assert.ok(state1);
     assert.equal(state1.summaryVersion, 1);
     assert.ok(state1.coveredUntilSequence >= 1);
-    assert.doesNotMatch(state1.summaryText, /同意去钟楼|已同意转账/);
-    assert.match(state1.summaryText, /history_lookup/);
+    assert.doesNotMatch(state1.summaryText, /用户同意去钟楼|已同意转账/);
+    assert.match(state1.summaryText, /#1 .*用户.*未同意去钟楼.*没有同意转账/u);
 
     // 再压入一条同样超长且含 837 元的消息，第二轮模型回答“金额是837元。”必须基于完整原文核验通过
     withStorage(fixture, ({ business }) => {

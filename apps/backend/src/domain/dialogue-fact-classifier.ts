@@ -96,7 +96,8 @@ export function classifyDialogueFact(source: StatementSource, responding: boolea
     return limit.test(s) || agrees.test(s) ? { ...unknown, statement: "limit" } : unknown;
   }
   const limited = limit.test(s);
-  if ((responding && shortYes.test(s)) || (agrees.test(s) && !negative.test(s) && !/但是|不过|可是|要看/u.test(s))) {
+  const tookOver = responding && /^那(?:就)?(?:(?:这|下)?周[一二三四五六日天]|明天|后天|今晚)?就?交给我(?:吧|了)?[。！!]?$/u.test(s);
+  if (tookOver || (responding && shortYes.test(s)) || (agrees.test(s) && !negative.test(s) && !/但是|不过|可是|要看/u.test(s))) {
     return { ...unknown, commitment: limited ? "limited" : "accepted" };
   }
   if (limited && agrees.test(s) && !negative.test(s.split(/[，。！,!\n]/u, 1)[0]!)) {

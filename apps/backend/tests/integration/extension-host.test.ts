@@ -13,7 +13,7 @@ import { ExtensionHost, type Notice } from "../../src/application/extensions/ext
 import { ExtensionFiles } from "../../src/application/extensions/extension-files.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
 import type { ModelEvent } from "../../src/domain/model.js";
-import { createFixtureWithModel, deferred, GatedChatModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
+import { createFixtureWithModel, createDaytimeFixtureWithModel, deferred, GatedChatModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 import { seedLegacyPresetAssistant } from "../fixtures/legacy-role-fixture.js";
 import { createAdminTools } from "../../src/application/role/admin-tools.js";
 
@@ -278,7 +278,7 @@ test("静态 asset 仍可发布，asset 与未知槽位均拒绝声明共玩", a
 test("共玩只投单个点名角色，普通动作、错误槽位和无摘要动作零唤醒", async () => {
   const share = (content: string) => event("autonomy_share", {content});
   const model = new ScriptedChatModel([share("看到了最后的骰点。"), reply, share("这次轮到我了。"), reply, share("旧骰点")]);
-  const f = createFixtureWithModel(model, { coplayWindowMs: 180 });
+  const f = createDaytimeFixtureWithModel(model, { coplayWindowMs: 180 });
   const { services, appStore } = f.app;
   try {
     seedLegacyPresetAssistant(f.app.config);

@@ -102,7 +102,8 @@ export function replaySmsFacts(rows: readonly RecallCandidate[]): SmsFact[] {
         explicit || topic && expressesPreference(text, topic) ? "confirmed" : /可能|好像/u.test(text) ? "tentative" : "observed" });
       continue;
     }
-    const cancel = withdrew(text) || /(?:约定|计划|见面|聚会|那次|行程).{0,8}(?:取消|作废|不去了)|取消.{0,12}(?:约定|计划|见面|行程)/u.test(text);
+    const cancel = withdrew(text) || text.split(/[，,。；;！!\n]/u).some(c => withdrew(c.trim())) ||
+      /(?:约定|计划|见面|聚会|那次|行程).{0,8}(?:取消|作废|不去了)|取消.{0,12}(?:约定|计划|见面|行程)/u.test(text);
     const done = /已经(?:完成|见过|履约|去过)|如约完成/u.test(text);
     const disputed = /没(?:有)?答应|没有约好|没说好|记错了/u.test(text);
     if (!question && (cancel || revised || done || disputed)) {

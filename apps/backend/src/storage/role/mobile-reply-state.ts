@@ -98,6 +98,9 @@ export function retryMobileReply(db: Database.Database, binding: MobileBinding, 
     db.prepare(`UPDATE mobile_reply_batches SET state='queued',state_version=state_version+1,
       caption_only=max(caption_only,?),reason_code=NULL,updated_at=? WHERE batch_id=? AND state<>'replied'`)
       .run(Number(!!input.captionOnly), Date.now(), batch.batch_id);
+    // 只允许经过上述单输入快照和一次性令牌核验的用户手动重试，不能拆散合批。
+    db.prepare(`UPDATE mobile_bursts SET phase='frozen' WHERE batch_id=? AND input_count=1
+      AND phase IN ('failed','interrupted','unconfirmed')`).run(batch.batch_id);
     if (!ready()) throw new AppError(409, "MOBILE_ROLE_STOPPED", "请先在电脑恢复角色活动");
     // 只释放该条短信。保留原提交、执行与计量记录，交给手机专用调度重新鉴权并独立领取。
     const updated = db.prepare(`UPDATE messages SET processed_by_execution_id=NULL, updated_at=?

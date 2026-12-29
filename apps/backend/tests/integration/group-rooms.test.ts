@@ -213,7 +213,9 @@ test("重开旧房间修正店员和纸面文字的归属，保留段号与本�
     const db = new Database(join(app.config.dataRoot, "rooms", roomId, "room.sqlite"));
     try {
       // 还原 V0 的真实表集合，避免把新版本的投递与策略伪装成旧房间已有的授权。
-      db.exec(`DROP TABLE room_interaction_resolutions; DROP TABLE room_interaction_parts;
+      db.exec(`DROP TABLE room_continuity_facts; DROP TABLE room_continuity_index; DROP TABLE room_relation_pulses;
+        DROP TABLE room_public_profiles; DROP TABLE room_summary_checkpoints;
+        DROP TABLE room_interaction_resolutions; DROP TABLE room_interaction_parts;
         DROP TABLE room_fact_sources; DROP TABLE room_fact_events; DROP TABLE room_observation_index;
         DROP TABLE room_audience_events; DROP TABLE room_mobile_reads; DROP TABLE room_mobile_requests;
         DROP TABLE room_player_inputs; DROP TABLE room_interaction_witnesses; DROP TABLE room_open_interactions; DROP TABLE room_speaker_activity;

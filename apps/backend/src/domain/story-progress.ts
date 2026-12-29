@@ -5,6 +5,7 @@ export interface StoryProgressProjection {
   recentChanges: readonly string[];
   activeThreadIds: readonly string[];
   pendingPlayerChoices: readonly string[];
+  choiceBoundaries?: readonly (readonly (string | null)[])[];
   recentNarrativePatterns: readonly string[];
   lastMeaningfulChangeAt?: string;
 }
@@ -147,7 +148,7 @@ const choiceStopToken = /^(?:你|您|我|我们|咱们|他|她|它|这|那|这�
 const choiceModifierPrefix = /^(?:蓝色|红色|白色|黑色|绿色|黄色|金色|银色|灰色|紫色|棕色|蓝|红|白|黑|绿|黄|金|银|灰|紫|棕|大|小|旧|新|那封|这封|那个|这个|那把|这把)/u;
 const progressWordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
 
-function choiceCoreObjects(text: string): string[] {
+export function choiceCoreObjects(text: string): string[] {
   const norm = text.normalize("NFKC").toLowerCase();
   const tokens: string[] = [];
   for (const part of progressWordSegmenter.segment(norm)) {
@@ -204,91 +205,99 @@ function declarativeClauses(userText: string): string[] {
   return out;
 }
 
-function classifyUserChoiceResolution(
-  choices: readonly { text: string; turnsPassed: number }[],
-  userText: string,
-): { mode: "none" | "all" | "latest" | "indices"; indices?: number[] } {
+export type ChoiceStatus = "open" | "resolved" | "declined" | "deferred" | "skipped" | "invalidated";
+export interface ChoiceTarget { text: string; status?: ChoiceStatus; sequence?: number }
+export interface ChoiceResolution { index: number; target: string; status: ChoiceStatus; evidence: string }
+
+export function playerQuestions(content: string): string[] {
+  const result = new Set<string>();
+  for (const match of content.matchAll(/[^。！？!?\n]{1,140}[？?]/gu)) {
+    const q = match[0].replace(/^[\s“「『"]+/u, "");
+    if (/难道|岂|何必|何尝|谁不|怎么可能|不是.*吗|你好|早安|吃了吗|最近怎么样|还好吗|记得吗|知道吗|说过|转述|(?:路人|NPC|玩家|用户)[：:]/iu.test(q)) continue;
+    if (/(?:你要|你会|你想)(?:睡了|睡觉|休息|吃饭|吃点什么|喝点什么|说什么|知道|觉得|记得|来了吗|回来了)吗[？?]$/u.test(q)) continue;
+    // 问能力、感受、近况不代表把下一步交给玩家。反过来，请玩家授权也是真实选择。
+    if (/^(?:你|您|他|她|我)?(?:现在)?还是|(?:你|您)(?:想我|想家|想起|会不会觉得|会不会想|会不会冷|会不会累)/u.test(q)) continue;
+    if (/(?:你|您)(?:要|想|愿|肯|会(?:选择|怎么选|同意|接受|答应|拒绝|留下|离开|拆|签|跟我)|打算|准备|选|决定|同意|允许|接受|答应|去不去|跟不跟|留不留)|(?:我|我们)(?:能否|可以|能不能).{1,35}(?:吗|么|嘛|呢|吧)?[？?]$|要不要|愿不愿意|选哪|选谁|还是.{1,24}[？?]|是否(?:同意|接受|愿意)|(?:拆|签|开|去|收|进|留)不(?:拆|签|开|去|收|进|留)|(?:可以|能不能)让(?:我|他|她)|(?:我|我们).{1,28}(?:可以吗|好吗|行吗)/u.test(q)) result.add(q);
+  }
+  return [...result];
+}
+
+const refusal = /(?:别|不要|不许|不想|不愿|拒绝|不行|不拆|不开|不去|不同意|算了|^不$)/u;
+const postponement = /(?:先别|暂时|稍后|待会|改天|以后再|先不|缓一缓|晚点|下次再)/u;
+
+export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], userText: string,
+  sequence?: number): ChoiceResolution[] {
   const clauses = declarativeClauses(userText);
-  if (!clauses.length) return { mode: "none" };
+  if (!choices.length || !clauses.length) return [];
+  const result = new Map<number, ChoiceResolution>();
   const joined = clauses.join("，");
-  if (choiceSceneShiftCue.test(joined) && !negatedSceneShiftCue.test(joined)) return { mode: "all" };
-
-  // 1) 优先匹配针对特定待选核心客体的明确执行/决策（排除纯赞美、纯观察、同色不同物与“微信/短信”子串误命中，Codex M10-1）。
-  const matchedIndices: number[] = [];
-  const actionClauses = clauses.filter(c => choiceActionCue.test(c) && !pureObservationCue.test(c));
-  if (actionClauses.length > 0) {
-    const normActions = actionClauses.join(" ").normalize("NFKC").toLowerCase();
-    choices.forEach((choice, index) => {
-      const coreObjects = choiceCoreObjects(choice.text);
-      const coreHit = coreObjects.some(obj => actionMatchesCoreObject(normActions, obj));
-      if (coreHit) {
-        matchedIndices.push(index);
-      }
-    });
+  const decide = (index: number, status: ChoiceStatus, evidence: string) =>
+    result.set(index, { index, target: choices[index]!.text, status, evidence });
+  for (const clause of clauses) {
+    if (negatedSceneShiftCue.test(clause) || choiceSceneShiftCue.test(clause) || pureObservationCue.test(clause) ||
+        /^(?:他|她|别人|听说|据说|你说)|(?:说过|问过)[：:]/u.test(clause)) continue;
+    if (/(?:没有|还没|还未|仍未|仍没|暂未|暂没|尚未|并未|未曾|没把|没将|未把|未将|没能|没来得及|从未|没(?:拆|撕|签|收|喝|吃|拿|开|去|进|留))/u.test(clause)) continue;
+    const action = clause.normalize("NFKC").toLowerCase();
+    const hits = choices.flatMap((choice, i) => choiceCoreObjects(choice.text).some(o => actionMatchesCoreObject(action, o))
+      ? [i] : []);
+    // 同一动作可能对应不同对象。只有对象及其限定词能唯一定位时才处理。
+    if (hits.length > 1) {
+      const exact = hits.filter(i => [...choices[i]!.text.matchAll(/(?:蓝|红|白|黑|绿|黄|金|银|灰|紫|棕|大|小|旧|新)(?:色的?|的)?[\p{Script=Han}]{1,2}/gu)]
+        .some(m => action.includes(m[0].replace(/[吗呢吧]$/u, ""))));
+      if (exact.length === 1) hits.splice(0, hits.length, exact[0]!);
+    }
+    const verb = /(?:先别|别|不|决定|就|先)?(拆|撕|签|收|喝|吃|拿|开|去|进|留)(?:开|下|了|吧|啊|呀)?$/u.exec(action)?.[1];
+    const byVerb = verb && action.length <= 6 ? choices.flatMap((c, i) => c.text.includes(verb) ? [i] : []) : [];
+    const skip = /跳过|略过|不选了|放弃这/u.test(clause);
+    const negative = refusal.test(clause) || standaloneConciseRefusal.test(clause);
+    const defer = postponement.test(clause);
+    const decision = negative || defer || skip || !!byVerb.length || standaloneAffirmation.test(clause) || explicitDecisionVerb.test(clause) ||
+      choiceActionCue.test(clause) || /^(?:选|就选|我选)?(?:第[一二三四五六七八九十]+个|[A-D]|左边|右边|前者|后者)$/iu.test(clause);
+    if (!decision) {
+      if (hits.length === 1 && choices[hits[0]!]!.status === "deferred" && /再谈|再说|继续|回到|重新|现在/u.test(clause))
+        decide(hits[0]!, "open", clause);
+      continue;
+    }
+    let index = hits.length === 1 ? hits[0] : byVerb.length === 1 ? byVerb[0] : undefined;
+    if (hits.length > 1 && index === undefined) continue;
+    if (index === undefined && !hits.length) {
+      const last = choices.length - 1;
+      if (choices.length > 1 ||
+          choices[last]?.status === "deferred" || (sequence && choices[last]?.sequence && sequence !== choices[last]!.sequence! + 1)) continue;
+      const bare = standaloneAffirmation.test(clause) || standaloneConciseRefusal.test(clause) || /^我决定了$/u.test(clause) ||
+        /^(?:我选|就选|选)?(?:第[一二三四五六七八九十]+个|[A-D]|左边|右边|前者|后者)$/iu.test(clause);
+      if (!bare && !skip && !defer && !/^(?:我)?(?:同意|答应|愿意|拒绝)$/u.test(clause)) continue;
+      if ((clauses.length > 1 || !bare) && concreteVerbTargetCue.test(joined)) continue;
+      if (verb && !choices[last]!.text.includes(verb) && !standaloneAffirmation.test(clause)) continue;
+      index = last;
+    }
+    if (index === undefined) continue;
+    decide(index, skip ? "skipped" : defer ? "deferred" : negative ? "declined" : "resolved", clause);
   }
-  if (matchedIndices.length > 0) {
-    return { mode: "indices", indices: matchedIndices };
-  }
-
-  // 2) 独立短答复/拒绝/明确决定动词须与同句内的后续动作客体联合判断（防止“我决定了，先打开微信。”拆句绕过客体检查，Codex M10-1）。
-  const latestChoiceObjects = choices.length ? choiceCoreObjects(choices.at(-1)!.text) : [];
-  const normJoined = joined.normalize("NFKC").toLowerCase();
-  const sentenceHasOtherTarget =
-    latestChoiceObjects.length > 0 &&
-    (choiceCoreObjects(joined).length > 0 || concreteVerbTargetCue.test(normJoined)) &&
-    !latestChoiceObjects.some(target => actionMatchesCoreObject(normJoined, target));
-  if (sentenceHasOtherTarget) return { mode: "none" };
-
-  const isGenericDecision = clauses.some(c => {
-    if (negatedSceneShiftCue.test(c) || pureObservationCue.test(c)) return false;
-    return (
-      standaloneAffirmation.test(c) ||
-      standaloneConciseRefusal.test(c) ||
-      explicitDecisionVerb.test(c) ||
-      hasStanceCue(c)
-    );
-  });
-  if (isGenericDecision) return { mode: "latest" };
-
-  return { mode: "none" };
+  return [...result.values()];
 }
 
 // 只引用原话。问句和叙述开头是续写提示，不推断行动结果、承诺或卡片阶段。
 export function projectStoryProgress(windowId: string, lines: StoryLine[], sceneGeneration: number,
   changes: readonly { text: string; at: string }[], activeThreadIds: readonly string[]): StoryProgressProjection {
   const recent: string[] = [], patterns: string[] = [];
-  const choices: Array<{ text: string; turnsPassed: number }> = [];
+  const choices: ChoiceTarget[] = [];
   let last = changes.map(c => c.at).sort().at(-1);
   for (const line of lines) {
     const content = (line.status === "interrupted"
       ? line.content.match(/^[\s\S]*[。！？!?…][”」』’"]*/u)?.[0] : line.content)?.trim();
     if (!content) continue;
     if (line.sender === "user") {
-      if (choices.length) {
-        const res = classifyUserChoiceResolution(choices, content);
-        if (res.mode === "all") {
-          choices.length = 0;
-        } else if (res.mode === "latest") {
-          choices.pop();
-        } else if (res.mode === "indices" && res.indices?.length) {
-          for (const idx of [...res.indices].sort((a, b) => b - a)) {
-            choices.splice(idx, 1);
-          }
-        }
+      for (const hit of classifyUserChoiceResolution(choices, content).sort((a, b) => b.index - a.index)) {
+        if (hit.status === "open" || hit.status === "deferred") choices[hit.index]!.status = hit.status;
+        else choices.splice(hit.index, 1);
       }
     } else {
-      for (let i = choices.length - 1; i >= 0; i--) {
-        choices[i]!.turnsPassed += 1;
-        // 超过 3 轮正文未再重提的旧问句自然淡出，避免僵尸待选长期滞留。
-        if (choices[i]!.turnsPassed >= 3) choices.splice(i, 1);
-      }
       patterns.push(content.slice(0, 30));
-      for (const question of content.match(/[^。！？!?\n]{1,100}[？?]/gu) ?? []) {
-        if (/你|您|愿意|选|要不要|是否|可以吗|好吗/u.test(question)) {
-          const existingIdx = choices.findIndex(c => c.text === question);
-          if (existingIdx >= 0) choices.splice(existingIdx, 1);
-          choices.push({ text: question, turnsPassed: 0 });
-        }
+      for (const question of playerQuestions(content)) {
+        const existing = choices.findIndex(c => c.text === question);
+        if (existing >= 0) choices.splice(existing, 1);
+        choices.push({ text: question });
       }
     }
     const excerpt = safeProgressExcerpt(content, 150);
@@ -301,7 +310,7 @@ export function projectStoryProgress(windowId: string, lines: StoryLine[], scene
   return {
     windowId, sourceSequence: lines.at(-1)?.sequence ?? 0, sceneGeneration,
     recentChanges: [...recent.slice(-4), ...changes.slice(0, 4).map(c => c.text)],
-    activeThreadIds, pendingPlayerChoices: choices.map(c => c.text).slice(-2),
+    activeThreadIds, pendingPlayerChoices: choices.filter(c => c.status !== "deferred").map(c => c.text).slice(-2),
     recentNarrativePatterns: patterns.slice(-3), ...(last && {lastMeaningfulChangeAt: last}),
   };
 }

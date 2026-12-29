@@ -17,6 +17,53 @@ export interface RoomLedger {
 /** 只给本次发言人的提示，不能作为房间发言、场记或席位状态保存。 */
 export type RoomPrivateCue = { mode: "mention" | "act"; cue: string };
 
+/** 导演入口只有公开身份和本次可见的行为，不接受席位快照。 */
+export interface RoomPublicPosition {
+  publicRole?: string;
+  publicInterest?: string;
+  visibleStyle?: string;
+}
+export interface DirectorPublicProfile extends RoomPublicPosition {
+  roleId: string;
+  currentStance?: string;
+  currentStake?: string;
+  visibleTension: string[];
+  /** 仅供宿主查验，不能随人物小传发给模型。 */
+  sourceRefs: FactSource[];
+}
+export interface DirectorPublicSeat {
+  roleId: string;
+  name: string;
+  profile: DirectorPublicProfile;
+}
+export const beatFunctions = ["answer", "challenge", "support", "counter", "mediate", "clarify", "act", "return", "yield"] as const;
+export type BeatFunction = typeof beatFunctions[number];
+
+export interface ExchangeBudget {
+  exchangeId: string;
+  actorUsed: number;
+  actorLimit: number;
+  cueUsed: number;
+  returnUsed: number;
+  orderedCursor: number;
+  firstSatisfied: boolean;
+  lastSpeakerId: string | null;
+  speakers: string[];
+  endedBy?: "limit" | "player" | "yield" | "interrupted" | "takeover";
+}
+
+export interface RelationPulse {
+  fromRoleId: string;
+  toRoleId: string;
+  kind: "支持" | "反驳" | "维护" | "质疑" | "道歉" | "拒绝" | "缓和";
+  topicKey: string;
+  sourceRefs: FactSource[];
+  witnessIds: string[];
+  createdSequence: number;
+  expiresAtInteraction: number;
+  visibility: "witnesses";
+}
+
 export interface RoomSeat {
   subtext?: string;
   mood?: string;
@@ -186,10 +233,14 @@ export interface RoomTurn {
   explicitHandoff?: boolean;
   replyToTurnId?: string | null;
   replyToRevision?: number;
+  beatFunction?: BeatFunction;
   beatIntent?: string;
   addressedTo?: string[];
+  /** true 表示系统按前一棒推断，不能当作演员明确转向。 */
+  inferredAudience?: boolean;
   /** 演员的话明确转向另一位时，重演仍从原先的受话人开始。 */
   proposedAudience?: string[];
+  budgetEvent?: { before: ExchangeBudget; used: number; type: "actor" | "cue" | "return" | "manual"; ordered: boolean; direct: boolean };
   before?: RoomSceneState;
   /** 换场时未共同见证的旧账本仅用于撤回和重演补偿，不属于可引用的现场。 */
   previousScene?: { ledger?: RoomLedger; background: RoomBackground | null };
@@ -245,6 +296,8 @@ export interface RoomState extends RoomScenePreparation {
   channel?: MessageChannel;
   /** 等待角色、读完交棒、重演时保持派发来源。 */
   mobile?: MobileRoomScope;
+  /** 仅用于阻止旧棒恢复派发，永不从磁盘恢复许可。 */
+  mobileRun?: { runId: string; turnId?: string; revision?: number; state: string };
   pendingChannel?: MessageChannel;
   /** 缺省与旧房间一样两个渠道都参与。另存于调度状态，避免重演恢复旧席位快照时覆盖成员选择。 */
   channelOnly?: Record<string, MessageChannel>;
@@ -262,6 +315,7 @@ export interface RoomState extends RoomScenePreparation {
   /** 仅在由本条玩家发言发起的自动轮次内沿用点名、依次发言与静默要求。 */
   activePlayerTurnId?: string;
   activePlayerRevision?: number;
+  exchange?: ExchangeBudget;
   used: number;
   pending: string | null;
   // 与点名分开，忙碌等待不改变导演意图、回复目标和自动轮次计数。
@@ -288,6 +342,7 @@ export interface RoomIndex {
 export type DirectorDecision = {
   kind: "speak";
   roleId: string;
+  beatFunction?: BeatFunction;
   beatIntent?: string;
   addressedTo?: string[];
   replyToTurnId?: string;

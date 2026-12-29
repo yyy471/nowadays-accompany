@@ -11,9 +11,20 @@ function stripLeadingPhoneStageParentheticals(line: string): string {
   }
 }
 
+/** 兼容旧消息和截断的控制帧。过滤必须在分段、摘要截取和持久化之前执行。 */
+export function stripPhoneControls(text: string) {
+  return text
+    .replace(/<(tool(?:_call|_result)?|system|control|channel|function_call|assistant)\b[^>]*(?:>[\s\S]*?(?:<\/\1\s*>|$)|$)/giu, "")
+    .replace(/\[\[\s*(tool|system|channel|control|nd(?::[a-z0-9_-]+)?)\b[^\]]*\]\][\s\S]*?\[\[\s*\/\1\s*\]\]/giu, "")
+    .replace(/\[\[\s*(?:nd:[a-z0-9_-]+|tool|system|channel|control)\s*\]\][\s\S]*$/giu, "")
+    .replace(/\[\[\s*\/?(?:tool|system|channel|control|nd)\b[\s\S]*?(?:\]\]|$)/giu, "")
+    .replace(/\[\/?(?:tool|system|channel|control)\b[^\]]*(?:\]|$)|【(?:系统|工具|控制)[^】]*(?:】|$)/giu, "")
+    .replace(/<\/(?:tool(?:_call|_result)?|system|control|channel|function_call|assistant)\s*>/giu, "");
+}
+
 /** 短信在整条文案验收通过后才发布，避免半截演出标签进入气泡。 */
 export function phoneSpeech(reply: string, options: { preserveChannelLabels?: boolean } = {}): string {
-  const lines = reply
+  const lines = stripPhoneControls(reply)
     .replace(/<(?:think|analysis|reasoning|narration|action|thought|subtext|stage)\b[^>]*>[\s\S]*?(?:<\/(?:think|analysis|reasoning|narration|action|thought|subtext|stage)\s*>|$)/giu, "")
     .replace(/<(?:sprite|outfit|emotion|voice|expression|performance)\b[^>]*(?:>|$)/giu, "")
     .replace(/\[\[\/?nd:[^\n]*?(?:\]\]|$)/giu, "")

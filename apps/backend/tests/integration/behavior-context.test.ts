@@ -13,7 +13,7 @@ import { upsertEvidence } from "../../src/storage/memory/evidence.js";
 import { interactionMessage } from "../fixtures/interaction-evidence.js";
 
 function scenario(t: TestContext, options: { share?: string; reply?: string } = {}) {
-  let clock = Date.parse("2026-11-10T06:00:00Z");
+  let clock = Date.parse("2026-11-10T00:00:00Z");
   const now = () => new Date(clock).toISOString();
   const prompts: string[] = [];
   const f = createFixtureWithModel({
@@ -207,7 +207,9 @@ test("房间牵挂可在同室续接和核销，回场的未见证者、另一�
     const proposed = service.propose({ kind: "promise", description: "一起带合唱谱到排练室",
       subjectIds: ["player"], salience: 1, sourceEvidenceIds: [id] }, new Date().toISOString())!;
     assert.equal(service.review("合唱谱", new Date().toISOString()).length, 0);
+    assert.equal(proposed.timelineKey, "story:" + roomId);
     assert.equal(service.review("合唱谱", new Date().toISOString(), roomId)[0]?.threadId, proposed.threadId);
+    assert.equal(service.review("合唱谱", new Date().toISOString(), roomId, [id])[0]?.threadId, proposed.threadId);
     return proposed;
   });
   const clue = /可自然忽略的牵挂.*排练室/u;
@@ -343,7 +345,7 @@ test("群聊中的见证者不能代为取消约定，也不能把同伴的喜�
       mirror(actor, actor === roleId ? "player" : roleId, "我爱喝红茶，也喜欢绿茶。"));
     for (const [topic, drop] of [["红茶", 2], ["绿茶", 1]] as const) {
       assert.equal(prefs.propose({ subjectId: "shared", canonicalKey: "饮品:" + topic, description: "喜欢" + topic,
-        sourceEvidenceIds: sources.filter((_, i) => i !== drop), confidence: 0.85 }, at)?.status, "active");
+        sourceEvidenceIds: sources.filter((_, i) => i !== drop), confidence: 0.85 }, at)?.status, drop===2 ? "active" : undefined);
     }
     const visible = prefs.relevant({ actorId: roleId, scope: { kind: "room", roomId, revision: 1 },
       presentIds, recipientIds: ["player"] }, "红茶，还是绿茶？");

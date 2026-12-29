@@ -493,7 +493,8 @@ export class RoleStore {
           now,
           input.roleId,
         );
-      new LearnedPreferenceStore(this.db, input.roleId).recheckCard(now);
+      const preferences = new LearnedPreferenceStore(this.db, input.roleId);
+      preferences.recheckCard(now,preferences.authority());
       new SceneFieldStore(this.db, input.roleId).invalidate(now);
       return this.getRole(input.roleId);
     })();

@@ -5,7 +5,7 @@ import { createBackendApp } from "../../src/bootstrap/app.js";
 import { loadAgentTools } from "../../src/application/conversation/agent-tools.js";
 import type { ShareContactState } from "../../src/domain/proactive-share.js";
 import { ProactiveShareStore } from "../../src/storage/conversation/proactive-share-store.js";
-import { createFixture, setFaceToFace, type Fixture } from "../fixtures/conversation-fixture.js";
+import { createFixture, createDaytimeFixture, setFaceToFace, type Fixture } from "../fixtures/conversation-fixture.js";
 
 function activity(f:Fixture) {
   return f.app.roleAccess.withStore(f.roleId,({business,paths}) => {
@@ -89,7 +89,7 @@ test("主动分享只参考获准主窗和真实输入，手机前后台、电�
 });
 
 test("待投递现场分享不会因设备切换转成短信，状态读取失败与通话不破坏候选复核", async t => {
-  const f = createFixture([], { typingMs: 30_000 });
+  const f = createDaytimeFixture([], { typingMs: 30_000 });
   t.after(() => f.close());
   const { app, roleId, windowId } = f;
   const { autonomy, messages } = app.services;
@@ -120,7 +120,7 @@ test("待投递现场分享不会因设备切换转成短信，状态读取失�
 });
 
 test("工具在输入中只回 scheduled，输入结束复查渠道后 delivered，重放只保留一份消息与通知",async t => {
-  const f = createFixture([],{typingMs:30_000});
+  const f = createDaytimeFixture([],{typingMs:30_000});
   t.after(() => f.close());
   const {app,roleId,windowId} = f;
   const {executionId,workspaceDir} = activity(f);
@@ -153,7 +153,7 @@ test("工具在输入中只回 scheduled，输入结束复查渠道后 delivered
 });
 
 test("用户真实消息让路，话题已解决、停止提醒、旧修订和已过期来信各自结算",async t => {
-  const f = createFixture(Array.from({length:2},()=>[{type:"text_delta",text:"好。"}, {type:"completed",stopReason:"stop"}]),
+  const f = createDaytimeFixture(Array.from({length:2},()=>[{type:"text_delta",text:"好。"}, {type:"completed",stopReason:"stop"}]),
     {typingMs:30_000});
   t.after(() => f.close());
   const {app,roleId,windowId} = f;

@@ -4,16 +4,18 @@ import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import {
-  expressesPreference, independentSources, preferenceConflicts, preferenceKey, preferenceProposalSchema, preferenceSubject, preferenceTopic,
+  preferenceSentence, preferenceValue, type PreferenceAuthorityProjection, expressesPreference, independentSources, preferenceConflicts, preferenceKey, preferenceProposalSchema, preferenceSubject, preferenceTopic,
   type InteractionSource, type LearnedPreference, type PreferenceProposal,
 } from "../../domain/learned-preference.js";
 import { LearnedPreferenceStore } from "../../storage/memory/learned-preference-store.js";
 import { interactionSources } from "../../storage/memory/interaction-evidence.js";
 
-function supported(p: LearnedPreference, sources: InteractionSource[], card: string) {
+function supported(p: LearnedPreference, sources: InteractionSource[], card: PreferenceAuthorityProjection) {
   const topic = preferenceTopic(p.canonicalKey);
   return sources.length === p.sourceEvidenceIds.length && independentSources(sources) &&
-    preferenceKey(p.description).includes(topic) && !preferenceConflicts(p.description, topic, card) &&
+    preferenceKey(p.description).includes(topic) && !card.veto(p) &&
+    (p.subjectId!=="shared" || [p.roleId,"player"].every(id=>sources.some(s=>s.actorId===id)) &&
+      sources.every(s=>s.actorId===p.roleId || s.actorId==="player")) &&
     sources.every(source => source.scopeKey === p.scopeKey && (p.subjectId === "shared" || source.actorId === p.subjectId) &&
       expressesPreference(source.content, topic) && !preferenceConflicts(p.description, topic, source.content));
 }
@@ -36,26 +38,65 @@ export class LearnedPreferenceService {
       const ids = [...new Set(proposal.sourceEvidenceIds)];
       const originals = interactionSources(this.db, this.roleId, ids, audience);
       if (!originals.length || originals.length !== ids.length || originals.some(item =>
-        item.scopeKey !== originals[0]!.scopeKey || subjectId !== "shared" && item.actorId !== subjectId ||
+        item.scopeKey !== originals[0]!.scopeKey || (subjectId === "shared" ?
+          item.actorId !== "player" && item.actorId !== this.roleId : item.actorId !== subjectId) ||
         !expressesPreference(item.content, topic))) return;
       const key = { subjectId, canonicalKey, scopeKey: originals[0]!.scopeKey };
       const current = this.store.find(key);
       if (current?.status === "locked") return current;
-      const combined = [...new Set([...(current?.sourceEvidenceIds ?? []), ...ids])];
-      if (this.store.suppressed(key, combined) || this.store.suppressed(key, ids)) return;
-      if (current && current.sourceEvidenceIds.length === combined.length) return current;
-      const record: LearnedPreference = current ?? {
-        ...key, preferenceId: randomUUID(), roleId: this.roleId, status: "candidate", revision: 1, updatedAt: now,
-        sourceEvidenceIds: [], description: proposal.description, confidence: proposal.confidence,
+      // 已关闭版本的旧原话不能再次触发改口。以原件时间而非整理任务到达顺序判定新方向。
+      const fresh=originals.filter(s=>!current || !current.sourceEvidenceIds.includes(s.evidenceId) &&
+        !this.store.alreadyRetired(current.preferenceId,s.evidenceId)).sort((a,b)=>a.occurredAt.localeCompare(b.occurredAt));
+      const latest=fresh.at(-1);
+      if (!latest) return current;
+      const line = preferenceSentence(latest.content, topic)!;
+      const direction = preferenceValue(line);
+      const reset=!!current && preferenceValue(preferenceSentence(current.description, topic) ?? current.description)!==direction;
+      if (reset && interactionSources(this.db,this.roleId,current.sourceEvidenceIds).some(s=>s.occurredAt>latest.occurredAt)) return current;
+      let lastCounter=-1;
+      fresh.forEach((s,i)=>{ if (preferenceValue(preferenceSentence(s.content, topic)!)!==direction) lastCounter=i; });
+      const support=fresh.slice(lastCounter+1).map(s=>s.evidenceId);
+      const combined=[...new Set([...(reset?[]:current?.sourceEvidenceIds ?? []),...support])];
+      if (this.store.suppressed(key,combined) || this.store.suppressed(key,ids)) return;
+      const suggested = preferenceSentence(proposal.description, topic) ?? proposal.description;
+      const description = preferenceValue(suggested) === direction ? suggested :
+        direction==="sugar_free" ? topic+"改为无糖" : line.slice(0,240);
+      const record: LearnedPreference = {
+        ...key, preferenceId:current?.preferenceId ?? randomUUID(), roleId:this.roleId, status:"candidate",
+        revision:current?.revision ?? 1, updatedAt:now, sourceEvidenceIds:support,
+        description:!reset && current ? current.description : description,
+        confidence:!reset && current ? current.confidence : proposal.confidence,
       };
-      // 同一原件重复整理不换文案也不叠加置信度。发生反证时保留原件并撤下有效投影。
-      this.store.saveCandidate({ ...record, sourceEvidenceIds: ids }, now);
+      this.store.saveCandidate(record, now,reset);
       const saved = this.store.get(record.preferenceId)!;
       const sources = interactionSources(this.db, this.roleId, saved.sourceEvidenceIds, audience);
-      if (!supported(saved, sources, this.store.cardText())) return saved;
+      if (!supported(saved, sources, this.store.authority())) return saved;
       if (this.store.suppressed(saved, saved.sourceEvidenceIds)) return;
       return this.store.setStatus(saved, "active", now);
     }).immediate();
+  }
+
+  /** 已知主题的改口按本轮原话立即重学，不等待下一次后台整理。新主题仍由整理流程提出。 */
+  capture(windowId:string,executionId:string,now:string) {
+    const items=this.store.relearnable();
+    if (!items.length) return;
+    const ids=this.db.prepare(`SELECT r.evidence_id FROM messages m JOIN experience_references r ON r.source_id=m.message_id
+      WHERE r.role_id=? AND r.scope_kind='direct' AND r.scope_id=? AND r.actor_id='player' AND r.story_time IS NULL
+        AND m.sender='user' AND m.processed_by_execution_id=? ORDER BY m.sequence`)
+      .pluck().all(this.roleId,windowId,executionId) as string[];
+    const audience=directAudience(this.roleId,windowId,"scene");
+    for (const source of interactionSources(this.db,this.roleId,ids,audience)) {
+      for (const p of items) {
+        const topic=preferenceTopic(p.canonicalKey);
+        const line=preferenceSentence(source.content, topic);
+        if (!line || line.length>240 || line.length<2 || /[“”「」]|他说|她说|你说|别人|朋友|他们|她们|替你/u.test(line)) continue;
+        // 一次所点的饮品不等于今后的偏好。新方向要有明确的持续表态。
+        if (preferenceValue(p.description)!==preferenceValue(line) &&
+            !/以后|往后|改成|改为|不再|从今|从现在|现在|我(?:更|最|不)?(?:喜欢|爱|讨厌|偏好)|戒掉|省了/u.test(line)) continue;
+        this.propose({subjectId:p.subjectId,canonicalKey:p.canonicalKey,description:line,confidence:p.confidence,
+          sourceEvidenceIds:[source.evidenceId]},now,audience);
+      }
+    }
   }
 
   invalidate(id: string, now: string) {
@@ -71,7 +112,7 @@ export class LearnedPreferenceService {
     const allowed = audience ?? directAudience(this.roleId, "", "scene");
     const all = interactionSources(this.db, this.roleId, items.flatMap(p => p.sourceEvidenceIds), allowed);
     const byId = new Map(all.map(source => [source.evidenceId, source]));
-    const card = this.store.cardText();
+    const card = this.store.authority();
     return items.flatMap(p => {
       const refs = p.sourceEvidenceIds.flatMap(id => byId.get(id) ?? []);
       const effective = supported(p, refs, card) && !this.store.suppressed(p, p.sourceEvidenceIds);
@@ -94,6 +135,9 @@ export class LearnedPreferenceService {
     if (!text) return [];
     const anchors = adjacentTopicAnchors(query);
     return this.list(audience).filter(pref => {
+      const key=preferenceTopic(pref.canonicalKey);
+      if (pref.subjectId==="player" && expressesPreference(query,key) &&
+          preferenceConflicts(pref.description,key,query)) return false;
       if (audience.scope.kind !== "room" || pref.subjectId !== "shared") return true;
       // 群聊中“双方”不能把旁人的口味说成玩家与本席的共同偏好。
       const authors = new Set(pref.sources.map(source => source.actorId));
@@ -123,7 +167,7 @@ export class LearnedPreferenceService {
       }
       if (p.status !== (action === "lock" ? "active" : "locked"))
         throw new AppError(409, "PREFERENCE_STATE_CONFLICT", "当前状态无法执行此操作");
-      const valid = supported(p, interactionSources(this.db, this.roleId, p.sourceEvidenceIds), this.store.cardText());
+      const valid = supported(p, interactionSources(this.db, this.roleId, p.sourceEvidenceIds), this.store.authority());
       if (action === "lock" && !valid) throw new AppError(409, "PREFERENCE_SOURCE_CHANGED", "偏好依据已变化，请刷新后重试");
       const updated = this.store.setStatus(p, action === "lock" ? "locked" : valid ? "active" : "candidate", now);
       return { preferenceId: id, revision: updated.revision, status: updated.status };

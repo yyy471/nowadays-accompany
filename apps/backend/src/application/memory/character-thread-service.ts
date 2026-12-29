@@ -8,7 +8,7 @@ import {
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { CharacterThreadStore } from "../../storage/memory/character-thread-store.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
-import { interactionSources } from "../../storage/memory/interaction-evidence.js";
+import { interactionSources, threadTimeline } from "../../storage/memory/interaction-evidence.js";
 
 export class CharacterThreadService {
   private readonly store: CharacterThreadStore;
@@ -33,16 +33,21 @@ export class CharacterThreadService {
       const refs = interactionSources(this.db, this.roleId, ids);
       if (refs.length !== ids.length || refs.some(ref => ref.scopeKey !== refs[0]!.scopeKey)) return;
       if (!refs.some(ref => threadMatches(p.description, ref.content) || threadMatches(ref.content, p.description))) return;
+      const timelineKey = refs[0]!.timelineKey;
+      if (refs.some(ref => ref.timelineKey !== timelineKey)) return;
       const existing = this.store.related(p.kind, ids);
+      if (existing && existing.timelineKey !== timelineKey) return;
       if (existing && ids.every(id => existing.sourceEvidenceIds.includes(id))) return existing;
       const identity = threadIdentity(p);
-      const same = this.store.list(refs[0]!.scopeKey, now, false, true).find(t => threadIdentity(t) === identity);
+      const same = this.store.list(refs[0]!.scopeKey, now, false, true).find(t => t.timelineKey===timelineKey && threadIdentity(t) === identity);
       if (same) return this.store.addSources(same, ids, now);
       if (existing) return existing;
       const occurredAt = refs.map(ref => ref.occurredAt).sort().at(-1)!;
       const thread: CharacterThread = {
         threadId: randomUUID(), roleId: this.roleId, kind: p.kind, scopeKey: refs[0]!.scopeKey,
         description: p.description, subjectIds: [...new Set(p.subjectIds)], sourceEvidenceIds: ids,
+        topicKey:p.description, timelineKey,timeDomain:timelineKey==="real" ? "real_utc" : "story",
+        eventAt:refs.at(-1)?.storyTime ?? occurredAt,lastConfirmedAt:occurredAt,
         salience: p.salience, status: "candidate", occurredAt, ignoredCount: 0, revision: 1,
         ...(p.storyDeadline && { storyDeadline: p.storyDeadline }), ...threadLifetime(p, occurredAt, refs.map(ref => ref.content)),
       };
@@ -57,8 +62,11 @@ export class CharacterThreadService {
       const t = this.store.get(change.threadId);
       if (!t || change.expectedRevision !== t.revision || !["active", "cooled_off"].includes(t.status)) return;
       const [basis] = interactionSources(this.db, this.roleId, [change.evidenceId]);
-      if (!basis || basis.scopeKey !== t.scopeKey || basis.occurredAt < t.occurredAt ||
+      if (!basis || basis.timelineKey !== t.timelineKey || basis.scopeKey !== t.scopeKey || basis.occurredAt < t.occurredAt ||
         t.sourceEvidenceIds.includes(change.evidenceId)) return;
+      const originals = interactionSources(this.db, this.roleId, t.sourceEvidenceIds);
+      if (!originals.length || originals.length !== t.sourceEvidenceIds.length ||
+        originals.some(s => s.scopeKey !== t.scopeKey || s.timelineKey !== t.timelineKey)) return;
       if (basis.scopeKey.startsWith("room:")) {
         // 默认只有共同见证权。变更要能回到同一组实际发言人和受话人，不能由同场旁人代为销账。
         const refs = new ExperienceReferenceStore(this.db).many(this.roleId, [...t.sourceEvidenceIds, change.evidenceId]);
@@ -86,17 +94,24 @@ export class CharacterThreadService {
 
   history(id: string, audience: ExperienceAudience) {
     const t = this.store.get(id);
-    if (!t || t.status === "revoked") return;
+    const scope = audience.scope.kind === "room" ? "room:" + audience.scope.roomId : "direct";
+    if (!t || t.status === "revoked" || t.scopeKey !== scope || t.timelineKey !== threadTimeline(audience)) return;
     const sources = interactionSources(this.db, this.roleId, t.sourceEvidenceIds, audience);
-    if (!sources.length || sources.length !== t.sourceEvidenceIds.length) return;
+    if (!sources.length || sources.length !== t.sourceEvidenceIds.length ||
+      sources.some(s => s.scopeKey !== t.scopeKey || s.timelineKey !== t.timelineKey)) return;
     return { thread: t, sources, transitions: this.store.history(id) };
   }
 
-  review(query: string, now: string, roomId?: string | null) {
+  review(query: string, now: string, roomId?: string | null, evidenceIds?: readonly string[]) {
     const scope = roomId ? "room:" + roomId : "direct";
-    const matches = this.store.list(scope, now, false, true).filter(t => threadMatches(t.description, query));
+    // 复核批次只能使用同一时间线。缺少原件或混合剧情和现实的批次不提供可核销对象。
+    const timelines = evidenceIds ? new Set(interactionSources(this.db, this.roleId, evidenceIds)
+      .filter(s => s.scopeKey === scope).map(s => s.timelineKey)) : new Set([roomId ? "story:" + roomId : "real"]);
+    if (timelines.size !== 1) return [];
+    const matches = this.store.list(scope, now, false, true)
+      .filter(t => t.timelineKey !== undefined && timelines.has(t.timelineKey) && threadMatches(t.description, query));
     const refs = interactionSources(this.db, this.roleId, matches.flatMap(t => t.sourceEvidenceIds));
-    const valid = new Set(refs.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
+    const valid = new Set(refs.filter(ref => ref.scopeKey === scope && timelines.has(ref.timelineKey)).map(ref => ref.evidenceId));
     return matches.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => valid.has(id)))
       .slice(0, 6).map(({ threadId, revision, description, kind }) => ({ threadId, revision, description, kind }));
   }
@@ -114,14 +129,16 @@ export class CharacterThreadService {
     const sixHoursAgo = new Date(Date.parse(now) - 6 * 3_600_000).toISOString();
     // 一次独处只轮换随后几小时的自主材料。用户亲自提到时仍可立即查回。
     const consideredSince = autonomous ? sixHoursAgo : undefined;
+    const timeline = threadTimeline(audience);
     const candidates = this.store.list(scope, now, false, false, consideredSince)
+      .filter(t => t.timelineKey === timeline && (t.status!=="cooled_off" || !autonomous && threadMatches(t.description,query)))
       .map(t => ({ t, score: threadWeight(t, now), match: threadMatches(t.description, query) }))
       .filter(row => row.score > 0 && (row.match || openEnded && row.score >= 0.12))
       .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
     const filterVisible = (list: readonly CharacterThread[]) => {
       if (!list.length) return [];
       const sources = interactionSources(this.db, this.roleId, list.flatMap(t => t.sourceEvidenceIds), audience);
-      const visible = new Set(sources.filter(ref => ref.scopeKey === scope).map(ref => ref.evidenceId));
+      const visible = new Set(sources.filter(ref => ref.scopeKey === scope && ref.timelineKey === timeline).map(ref => ref.evidenceId));
       return list.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id)));
     };
     const primary = filterVisible(candidates.map(row => row.t)).slice(0, autonomous ? 1 : 2);
@@ -132,7 +149,7 @@ export class CharacterThreadService {
     const gentleCandidates = this.store.list(scope, now, false, false, sixHoursAgo)
       .map(t => ({ t, score: threadWeight(t, now) }))
       .filter(({ t, score }) =>
-        t.status === "active" &&
+        t.timelineKey === timeline && t.status === "active" &&
         t.ignoredCount === 0 &&
         (!t.lastRaisedAt || nowMs - Date.parse(t.lastRaisedAt) >= 6 * 3_600_000) &&
         (score >= 0.55 || (!!t.storyDeadline && score >= 0.35)),
@@ -152,25 +169,24 @@ export class CharacterThreadService {
 
   /** 由主动分享的交付事务调用。发出不能证明用户忽略了它，更不能算已履约。 */
   shared(thread: CharacterThread, now: string) {
-    this.store.transition(thread, thread.status, "shared", now, undefined,
+    return this.store.transition(thread, thread.status, "shared", now, undefined,
       { next: nextThreadReview(now, thread.ignoredCount), ignored: thread.ignoredCount });
   }
 
   /** 用户实际参与的互动才使用回应计数。 */
-  delivered(thread: CharacterThread, now: string, engaged: boolean) {
+  delivered(thread: CharacterThread, now: string) {
     this.db.transaction(() => {
       const current = this.store.get(thread.threadId);
       if (!current || current.revision !== thread.revision || !threadWeight(current, now)) return;
-      const ignored = engaged ? 0 : current.ignoredCount + 1;
-      this.store.transition(current, ignored >= 2 ? "cooled_off" : "active", engaged ? "engaged" : "unanswered", now,
-        undefined, { next: nextThreadReview(now, ignored), ignored });
+      this.store.transition(current, "active", "engaged", now,
+        undefined, { next: nextThreadReview(now, 0), ignored: 0 });
     }).immediate();
   }
 
   /** 明确查问旧约定时只回顾可复核的原话与变更，不把已结束的历史投作当前催促。 */
   recallPromise(query: string, audience: ExperienceAudience, now: string) {
     if (!/承诺|答应|说好|约定|约好|兑现/u.test(query) || audience.scope.kind !== "direct") return;
-    const promises = this.store.list("direct", now, true);
+    const promises = this.store.list("direct", now, true).filter(t => t.timelineKey === threadTimeline(audience));
     const matches = promises.filter(t => threadMatches(t.description, query));
     const general = /什么|哪[些个]|以前.*(?:承诺|约定)(?:呢|了吗)?[?？]?$/u.test(query);
     for (const t of matches.length || !general ? matches : promises) {

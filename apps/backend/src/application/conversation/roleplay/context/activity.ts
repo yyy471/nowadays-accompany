@@ -55,7 +55,22 @@ export const task: ContextProvider = ({ input, policy }, draft) => {
   draft.add("turnRequired", "task.current", "任务目标、收尾与续行", turnRequiredLines);
 };
 
-export const autonomy: ContextProvider = ({ input, policy }, draft) => {
+export const taskPerformance: ContextProvider = ({ input, policy, voice }, draft) => {
+  const mode = policy.presentationMode;
+  const receipts = input.taskBrief?.toolCalls.slice(-4).map(c => c.name + "(" + c.status + ")");
+  draft.add("requiredFooter", "task.performance", "凭本轮真实回执接话", [
+    mode === "task_waiting" ? "停在实际等待的地方，只问眼下缺的决定或信息。" :
+      mode === "task_failed" ? "用自己的话说清遇到的阻碍和已核实的部分，失败不算办成。" :
+      "从实际回执接话，只交代已核实的结果，查到资料不等于已执行，未完成的事仍未完成。",
+    "沿用角色称呼、话量和当前关系，顺势接回眼前的话。可以只说一句，不套客服话术。",
+    policy.phoneReply ? "只用短信口语，不写现场动作。" : "",
+    ...(!policy.roleplay || input.segmentHalt ? [voice.stageVoice ?? voice.phoneVoiceHint ?? "",
+      voice.voiceSamples ? "只借口吻｜" + voice.voiceSamples.split("／")[0] : ""] : []),
+    receipts?.length ? "已保存调用状态（不代表任务完成）" + receipts.join("、") : "",
+  ], 0, { reductionPolicy: "never" });
+};
+
+export const autonomy: ContextProvider = ({ input, policy, voice }, draft) => {
   const { exchange } = policy;
   const turnRequiredLines: string[] = [];
   if (input.autonomy !== null) {
@@ -82,6 +97,18 @@ export const autonomy: ContextProvider = ({ input, policy }, draft) => {
     }
   }
   draft.add("turnRequired", "activity.autonomy", "本次自主活动与反思", turnRequiredLines);
+  if (!exchange && input.autonomy) {
+    // voice 由 RoleplayFrame 通过 projectVoice 投影。互聊只使用其本身的听众规则。
+    const hint = [voice.stageVoice, voice.phoneVoiceHint, voice.voiceSamples?.split("／")[0]]
+      .filter(Boolean).join("｜").slice(0,124);
+    draft.add("optional", "activity.voice", "分享时的个人口吻", [
+      "只有确实想告诉对方时才分享。也可以什么都不发，或只给自己留个念头。说起时沿用你平常的句长、停顿、用词和称呼，不必总结经历，也不用每次以问题收尾。",
+      "面对面时顺着当前场景自然开口，手机上只用能直接发出的文字，别把动作、神情和旁白写成短信。只说眼下能核实的部分，想法和打算仍是想法和打算。",
+      "下列样句只借说话节奏，不能照搬。示例中的人物、地点、称呼和情节不证明你曾经到过或做过什么。对方没在场的事不转述，私人称呼只留给原来的听者。",
+      "现在的心情可以影响说法，仍要尊重对方刚刚的意愿。没把握的地方可以留空，不用为让话更动听去补充细节。",
+      hint,
+    ], 4);
+  }
   if (!exchange && input.autonomy && input.reflectionContext) {
     const { full, compact, earlier } = input.reflectionContext;
     draft.add("turnRequired", "activity.reflection", "同受众下的日记、事件与近期原话", full, 0,
@@ -98,9 +125,11 @@ export const closing: ContextProvider = ({ input, policy }, draft) => {
   const turnRequiredLines: string[] = [];
   if (sceneReply && input.dialogueMode === "story" && input.storyContinue === true) {
     turnRequiredLines.push(STORY_AUTO_CONTINUE_PROMPT_TEXT,
-      "应用触发，没有新的玩家发言。不替玩家作重大决定，不代为承诺，不虚构未完成的行动。遇到待玩家决定的问题允许自然留白。");
+      "应用触发，没有新的玩家发言。不替玩家作重大决定，不代为承诺，不虚构未完成的行动。遇到待玩家决定的问题允许自然留白。可推进自己能做的行动、环境变化或新线索，不替玩家选择，也不必每轮重复追问。");
     const progress = input.storyProgress;
     if (progress) {
+      if (progress.choiceBoundaries?.length) turnRequiredLines.push(
+        "玩家已拒绝或暂缓，仍不得擅自执行：" + JSON.stringify(progress.choiceBoundaries));
       if (progress.pendingPlayerChoices.length > 0) {
         // 尚待玩家决定的核心问句写入必选动态区（与可选区去重），避免紧凑预算下丢失或重复占用预算。
         turnRequiredLines.push("【故事进度】待玩家决定（问句不代表玩家已选择）：" + JSON.stringify(progress.pendingPlayerChoices));
