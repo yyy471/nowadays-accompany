@@ -335,7 +335,28 @@ export interface StoryHead {
   visuals?: StoryVisual[];
   visualEpoch?: number;
 }
-export interface StoryDetail extends StoryHead {
+/** 一轮包含玩家原话及全部分镜。游标是本卷已显示的边界序号，不包含边界自身。 */
+export const storyPageSize = 12;
+const pageQuery = z.object({
+  before: z.coerce.number().int().positive().safe().optional(),
+  limit: z.coerce.number().int().min(1).max(40).optional(),
+  revision: z.coerce.number().int().min(0).safe().optional(),
+});
+export const volumeQuery = pageQuery.extend({ after: z.coerce.number().int().min(0).safe().optional() })
+  .strict().refine(q => q.before === undefined || q.after === undefined);
+export const threadQuery = pageQuery.extend({ person: z.string().trim().min(1).max(160).optional() }).strict();
+export type VolumeQuery = z.infer<typeof volumeQuery>;
+export type ThreadQuery = z.infer<typeof threadQuery>;
+export interface StoryPage {
+  items: StoryTurn[];
+  nextBefore: number | null;
+  nextAfter: number | null;
+}
+export interface ThreadPage {
+  items: TurnHeader[];
+  nextBefore: number | null;
+}
+export interface StoryDetail extends StoryHead, Pick<StoryPage, "nextBefore" | "nextAfter"> {
   elapsedMinutes?: number;
   sources?: SourceDocument[];
   progress: Bookmark;

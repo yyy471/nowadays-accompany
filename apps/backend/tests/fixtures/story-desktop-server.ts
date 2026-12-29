@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { StoryStore } from "../../src/storage/story/story-store.js";
 import { FakeSceneImageGenerator } from "../../src/scene/fake-generator.js";
 import { listen } from "../../src/bootstrap/app.js";
 import { createFixtureWithModel, updateResourceConfigDirect } from "./story-models.js";
@@ -53,7 +55,24 @@ try {
   const port = await listen(app.app.server, 0, "127.0.0.1");
   process.send?.({ base: "http://127.0.0.1:" + port });
   await new Promise<void>(resolve => {
-    process.on("message", value => { if (value === "close") resolve(); });
+    process.on("message", value => {
+      if (value === "close") resolve();
+      if (value !== "long-volume") return;
+      // 在临时故事的新卷中追加两整页和一轮，避免窗口测试为造数据反复续写。
+      const book = app.app.services.stories.list().books[0]!;
+      const store = new StoryStore(path.join(app.root, "data", "stories", book.id), false);
+      try {
+        const { progress, manuscript: { head } } = store.read();
+        const opening = store.latest();
+        for (let i = 1; i <= 25; i++) {
+          const text = "车站纪事第" + i + "轮。";
+          store.addTurn({ ...opening, id: randomUUID(), sequence: opening.sequence + i,
+            volume: head.volumes.length, frames: [{ speaker: "", text }], summary: text }, null);
+        }
+        store.saveProgress({ ...progress, novel: true, turnId: store.latest().id, frame: 0, offset: 0 }, head.revision);
+        process.send?.("volume-ready");
+      } finally { store.close(); }
+    });
     process.once("disconnect", () => resolve());
   });
 } finally {

@@ -1,63 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, ControlButton, Disclosure, Field, Input, ReadingArea, Select, Textarea, useConfirm } from '../ui';
+import { Button, ControlButton, Disclosure, Field, Input, Select, Textarea, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
 import { fallbackArt, localArt } from './art';
-import { artPath, stories, type ChapterDraft, type StoryTurn, type StoryWorld, type TurnHeader } from './story-api';
+import { artPath, stories, type ChapterDraft, type StoryWorld, type TurnHeader } from './story-api';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
-import { Passage } from './ReaderPanel';
+import type { PassageTarget } from './StoryPassage';
 
 export interface ArchivesProps {
   session: Reading;
   editable: boolean;
   world: StoryWorld;
-  read: (volume: number, turn?: string) => void;
-}
-
-export function Records({ session, end, number, target, lookup }: {
-  session: Reading; end: number; number: number; target?: string; lookup: (name: string) => void;
-}) {
-  const { story, book } = session;
-  const [rows, fill] = useState<StoryTurn[]>();
-  const [problem, report] = useState('');
-  const area = useRef<HTMLDivElement>(null);
-  const active = story.volumes.length === number;
-  useEffect(() => {
-    if (active) return;
-    let live = true;
-    void stories.history(story.id, number).then(data => { if (live) fill(data); })
-      .catch(error => { if (live) report(errorText(error)); });
-    return () => { live = false; };
-  }, [active, number, story.id]);
-  useLayoutEffect(() => {
-    if (!target || !area.current) return;
-    const node = active ? area.current.querySelectorAll('p')[book.frames.findIndex(f => f.turnId === target)] :
-      area.current.querySelector('[data-turn="' + target + '"]');
-    node?.scrollIntoView({ block: 'center' });
-  }, [rows, target, active]);
-  return <div ref={area}>
-    {active ? <Passage book={book} end={end} onPerson={lookup} /> : rows ?
-      <ReadingArea className="story-passage">
-        <small>{book.title}　／　第 {number} 卷</small><h2>{story.volumes[number - 1]?.title}</h2>
-        {rows.map(row => <div key={row.id} data-turn={row.id}>{row.frames.map((frame, i) =>
-          <p key={i}>{frame.speaker && <b>{frame.speaker}　</b>}{frame.text}</p>)}</div>)}
-      </ReadingArea> : <p role="status">{problem || '正在打开原文…'}</p>}
-  </div>;
+  read: (volume: number, turn?: PassageTarget) => void;
 }
 
 export function Threads({ session, editable, world, read }: ArchivesProps) {
   const { story, edit } = session;
-  const [entries, list] = useState<TurnHeader[]>([]);
   const [focus, change] = useState(world.direction || world.focus);
   const [person, select] = useState('');
   const [problem, report] = useState('');
-  useEffect(() => {
-    let live = true;
-    void stories.thread(story.id).then(rows => { if (live) list(rows); })
-      .catch(error => { if (live) report(errorText(error)); });
-    return () => { live = false; };
-  }, [story.id, story.revision]);
-  const shown = entries.filter(t => (editable || t.id !== story.turns.at(-1)?.id) && (!person || t.people.includes(person)));
+  const before = editable ? undefined : (story.turns.find(turn => turn.id === session.progress.turnId) ?? story.turns.at(-1))?.sequence;
   return <>
     <div className="story-thread">
       <small>当前方向</small><h3>{world.direction || world.focus || '自由探索'}</h3>
@@ -76,7 +38,59 @@ export function Threads({ session, editable, world, read }: ArchivesProps) {
       {world.people.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
     </Select></Field>
     {problem && <p role="alert">{problem}</p>}
-    <div className="story-timeline">{shown.map((h, i) => {
+    <ThreadList key={[story.revision, person, before].join('/')} session={session} person={person} before={before} read={read} />
+  </>;
+}
+
+function ThreadList({ session, person, before, read }: Pick<ArchivesProps, 'session' | 'read'> & { person: string; before?: number }) {
+  const { id, revision } = session.story;
+  const [shown, list] = useState<TurnHeader[]>([]);
+  const [cursor, setCursor] = useState<number | null | undefined>(before);
+  const [problem, report] = useState('');
+  const [busy, wait] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const timeline = useRef<HTMLDivElement>(null);
+  const saved = useRef<{ line: HTMLElement; top: number } | null>(null);
+
+  async function load() {
+    if (request.current || cursor === null) return;
+    const controller = new AbortController();
+    request.current = controller;
+    wait(true);
+    report('');
+    try {
+      const page = await stories.thread(id, { revision, before: cursor, person: person || undefined }, controller.signal);
+      if (controller.signal.aborted) return;
+      const line = timeline.current?.querySelector('article');
+      if (line) saved.current = { line, top: line.getBoundingClientRect().top };
+      list(current => [...page.items, ...current]);
+      setCursor(page.nextBefore);
+    } catch (error) {
+      if (!controller.signal.aborted) report(errorText(error));
+    } finally {
+      if (request.current === controller) { request.current = null; wait(false); }
+    }
+  }
+  useEffect(() => {
+    void load();
+    return () => { request.current?.abort(); request.current = null; };
+  }, []);
+  useLayoutEffect(() => {
+    const host = timeline.current?.closest<HTMLElement>('.story-drawer-panel');
+    const old = saved.current;
+    if (host && old?.line.isConnected) host.scrollTop += old.line.getBoundingClientRect().top - old.top;
+    saved.current = null;
+  }, [shown]);
+
+  return <>
+    {problem && <p role="alert">{problem}</p>}
+    {cursor !== null && <div className="story-page-control">
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load()}>
+        {busy ? '正在读取…' : problem ? '重试读取' : '加载更早的经历'}
+      </Button>
+    </div>}
+    {cursor === null && !shown.length && <small>还没有相关经历。</small>}
+    <div ref={timeline} className="story-timeline">{shown.map((h, i) => {
       const prev = shown[i - 1];
       const moved = h.focus && prev?.focus !== h.focus;
       return <article key={h.id} data-pivot={!!moved}>
@@ -84,7 +98,7 @@ export function Threads({ session, editable, world, read }: ArchivesProps) {
         {moved && <h3>{h.focus}</h3>}
         <p>{h.summary}</p>
         <div className="story-row story-wrap"><small>{h.people.join(' · ')}</small>
-          <Button size="sm" variant="ghost" onClick={() => read(h.volume, h.id)}>定位原文</Button>
+          <Button size="sm" variant="ghost" onClick={() => read(h.volume, { id: h.id, sequence: h.sequence })}>定位原文</Button>
         </div>
       </article>;
     })}</div>

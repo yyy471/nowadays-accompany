@@ -46,7 +46,7 @@ export function anchor(book: Book, end: number): Anchor {
   return { turnId: frame.turnId!, frame: frame.frame!, offset: end };
 }
 
-/** 整卷正文和词条只随正式内容更新。预览接管时只改副本，失败后仍能恢复原文。 */
+/** 当前页正文和词条只随正式内容更新。预览接管时只改副本，失败后仍能恢复原文。 */
 export function readingCopy(turns: StoryDetail['turns'], world: StoryDetail['world']) {
   return {
     frames: turns.flatMap(t => t.frames.map((f, frame) => ({ ...f, turnId: t.id, frame }))),
@@ -97,16 +97,14 @@ export function visibleArt(story: StoryDetail, turnId: string, frame: number, pe
   let cover: Artwork | undefined;
   for (const art of artwork) {
     if (art.volume !== volume.number || retired?.includes(art.id)) continue;
-    const sequence = order.get(art.turnId);
-    if (sequence === undefined) {
-      if (art.kind === 'cover' && art.id === volume.cover && art.sequence !== undefined &&
-          art.sequence >= floor && art.sequence < target.sequence) cover = art;
-      continue;
-    }
+    // 本页之前的场景仍可能是最近的有效画面，不必为此读取它所属的正文。
+    const sequence = order.get(art.turnId) ?? art.sequence;
+    if (sequence === undefined) continue;
     if (sequence < floor || sequence > target.sequence) continue;
     if (sequence === target.sequence && (art.frame > line ||
         (cut && art.frame === line && cut.offset < target.frames[line].text.length))) continue;
-    if (art.kind === 'cover' && art.id === volume.cover && art.turnId === turns[0].id && art.frame === 0) cover = art;
+    if (art.kind === 'cover' && art.id === volume.cover &&
+        (order.has(art.turnId) ? art.turnId === turns[0].id && art.frame === 0 : sequence < target.sequence)) cover = art;
     // 按故事位置选择。较早分镜的图即使更晚返回，也不覆盖新的画面。
     if (art.kind === 'scene' && (!recent || sequence > position || (sequence === position && art.frame >= recent.frame))) {
       recent = art;

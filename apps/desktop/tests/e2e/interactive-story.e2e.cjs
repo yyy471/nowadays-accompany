@@ -796,6 +796,86 @@ async function run() {
       await click('起草编年史');
       await click('确认并开新卷');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('港湾')", '封卷后开启下一卷');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭卷册');
+      await click('返回选书');
+      await wait("!!document.querySelector('.story-feature .story-cta')", '等待书签写入');
+      const ready = once(child, 'message');
+      child.send('long-volume');
+      assert.equal((await ready)[0], 'volume-ready');
+      await size(720, 540);
+      await click('继续阅读', "document.querySelector('.story-feature .story-cta')");
+      const novel = "document.querySelector('.story-novel')";
+      const history = "document.querySelector('.story-history')";
+      const rows = host => `${host}?.querySelectorAll('p[data-turn]').length`;
+      await wait(`${rows(novel)}===12 && ${novel}.innerText.includes('车站纪事第25轮') && ${novel}.scrollTop>40`, '长篇首屏只取最后一页');
+      const textTop = index => ev(`(() => {
+        const host = ${novel};
+        if (${index} === 0) host.scrollTop = 0;
+        const range = document.createRange();
+        range.selectNodeContents(host.querySelectorAll('p[data-turn]')[${index}]);
+        return range.getBoundingClientRect().top;
+      })()`);
+      const originalTop = await textTop(0);
+      await wait(`${rows(novel)}===24`, '小说上翻只补一页');
+      assert.ok(Math.abs(await textTop(12) - originalTop) < 2, '补页时文字保持原位');
+      await click('历史');
+      await wait(`${rows(history)}===12 && ${history}.scrollTop>0`, '历史独立从最新一页开始');
+      await ev(`${history}.scrollTop = 0`);
+      await wait(`${rows(history)}===24 && ${history}.scrollTop>0`, '历史面板只补一页');
+      await ev(`${history}.scrollTop = 0`);
+      await wait(`${rows(history)}===25 && !${history}.querySelector('.story-page-control')`, '历史页到卷首停止');
+      await click('脉络标签', drawerTab('脉络'));
+      const entries = "document.querySelectorAll('.story-timeline article')";
+      await wait(`${entries}.length===12`, '脉络只读一页摘要');
+      await click('加载更早的经历');
+      await wait(`${entries}.length===24`, '脉络追加一页');
+      // desk 协议不会将代理请求列入资源计时，直接计数窗口发出的翻页请求。
+      await ev(`(() => {
+        const original = window.fetch;
+        let count = 0;
+        window.fetch = (url, init) => {
+          if (String(url).includes('/volumes/2?')) count++;
+          return original(url, init);
+        };
+        window.endPageCount = () => { window.fetch = original; delete window.endPageCount; return count; };
+      })()`);
+      await click('定位较早原文', `${entries}[0].querySelector('button')`);
+      await wait(`${rows(history)}===12 && ${history}.innerText.includes('车站纪事第2轮')`, '跨页定位只读目标附近的正文');
+      await click('加载后续正文');
+      await wait(`${rows(history)}===24 && ${history}.innerText.includes('车站纪事第25轮')`, '接回已读范围并去重');
+      assert.equal(await ev('window.endPageCount()'), 1, '已载入的当前页直接接回，不额外请求一次');
+      await click('卷册标签', drawerTab('卷册'));
+      await click('第一卷', "document.querySelector('[aria-label=全部卷册] button')");
+      await click('回看原文');
+      await wait(`${history}?.innerText.includes('翻开时刻表。') && !${history}.innerText.includes('车站纪事')`, '旧卷仅展示对应卷的正文');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=dialog]')", '关闭历史');
+      await click('返回选书');
+      await wait("!!document.querySelector('.story-feature .story-cta')", '返回单部故事');
+      const { books } = await (await fetch(base + '/v1/stories')).json();
+      const pathToBook = base + '/v1/stories/' + books[0].id;
+      const latest = await (await fetch(pathToBook)).json();
+      assert.equal(latest.progress.turnId, latest.turns.at(-1).id, '回看不移动书签');
+      const early = await (await fetch(pathToBook + '/volumes/2?after=0&limit=2')).json();
+      const mark = { ...latest.progress, turnId: early.items[1].id };
+      const saved = await fetch(pathToBook + '/progress', { method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ revision: latest.revision, mark }) });
+      assert.ok(saved.ok);
+      await click('继续阅读', "document.querySelector('.story-feature .story-cta')");
+      await wait(`${rows(novel)}===1 && ${novel}.innerText.includes('车站纪事第2轮')`, '旧书签仅显示读到的位置');
+      for (let n = 3; n <= 13; n++) {
+        await click('下一段');
+        await wait(`${novel}.innerText.includes('车站纪事第${n}轮')`, '按书签继续阅读');
+      }
+      await click('自动播放');
+      await wait(`${novel}.innerText.includes('车站纪事第14轮') && !!(${button('暂停')})`, '自动播放跨分页边界继续');
+      await click('暂停');
+      assert.equal(await ev(rows(novel)), 1, '翻过分页边界后只显示下一页已读的第一轮');
+      await click('历史');
+      await wait(`${rows(history)}===1 && ${history}.innerText.includes('车站纪事第14轮')`, '跨页后重开历史也只展示已读正文');
+      await click('加载更早的正文');
+      await wait(`${rows(history)}===13 && !${history}.innerText.includes('车站纪事第15轮')`, '补回前页不提前显示后文');
     });
     console.log('互动故事真实后端与 Electron 离线验收通过');
   } finally {

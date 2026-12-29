@@ -15,7 +15,7 @@ import { replace, restoreBefore } from "../../domain/story-continuity.js";
 import type { StoryNarrator } from "./narrator.js";
 import type { StoryPainter } from "./painter.js";
 import type { PaintInput, StoryEvent, TurnInput, Supplement, StyleTrial } from "../../domain/story.js";
-import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StoryTurn } from "../../domain/story.js";
+import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, ThreadQuery, VolumeQuery } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
 import { revisionConflict, type StoryStore, type StoryImage } from "../../storage/story/story-store.js";
@@ -25,11 +25,6 @@ const busy = () => new AppError(409, "STORY_BUSY", "请等待本次书写结束�
 function lastPosition(book: StoryStore, progress: Bookmark): Bookmark {
   const turn = book.latest();
   return { ...progress, turnId: turn.id, frame: turn.frames.length - 1, offset: 0 };
-}
-
-function readVolume(store: StoryStore, number: number): StoryTurn[] {
-  const rows = store.turns(number);
-  return rows.length ? rows : [store.latest()];
 }
 
 function newVolume(edition: Edition, edit: Extract<StoryEdit, {kind: "finish" | "volume"}>) {
@@ -168,23 +163,25 @@ export class StoryService {
     const store = this.library.get(id, visit);
     const { manuscript: { head, continuity }, progress } = store.read();
     const volume = currentVolume(head).number;
-    const turns = readVolume(store, volume);
-    const latest = turns.at(-1)!;
-    const previousWorld = latest.volume === volume ? store.previous(latest.id)?.head.world : undefined;
-    return { ...head, sources: store.sources(), progress, turns, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
+    const { items, nextBefore, nextAfter, previousWorld } = store.readingPage(volume, progress.turnId);
+    // 新卷尚未落笔时借用上卷最后一轮衔接，不能把上卷游标带入新卷。
+    const turns = items.length ? items : [store.latest()];
+    return { ...head, sources: store.sources(), progress, turns, nextBefore, nextAfter, ...(previousWorld && { previousWorld }), artwork: store.artwork(),
       ...(continuity.timeline && { elapsedMinutes: continuity.timeline.elapsed }),
       costs: this.calls.costs(id, volume), interrupted: store.interrupted(),
       awaitingChoice: !!continuity.awaiting, changes: continuity.updateLog ?? [], ...this.painter.status(id) };
   }
 
-  history(id: string, volume: number) {
+  history(id: string, volume: number, query: VolumeQuery = {}) {
     const store = this.library.get(id);
-    if (!store.read().manuscript.head.volumes.some(v => v.number === volume)) {
-      throw new AppError(404, "STORY_VOLUME_NOT_FOUND", "找不到该卷。");
-    }
-    return store.turns(volume);
+    store.checkPage(query.revision, volume);
+    return store.turnPage(volume, query);
   }
-  thread(id: string) { return this.library.get(id).headers(); }
+  thread(id: string, query: ThreadQuery = {}) {
+    const store = this.library.get(id);
+    store.checkPage(query.revision);
+    return store.threadPage(query);
+  }
   progress(id: string, revision: number, mark: Bookmark): void { this.library.get(id).saveProgress(mark, revision); }
   image(id: string, asset: string) {
     const image = this.library.get(id).image(asset);

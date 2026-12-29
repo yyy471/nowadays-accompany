@@ -10,7 +10,8 @@ import { referenceConsent, StoryArtStyle } from './StoryArtStyle';
 import { imageOf } from './art';
 import { validOptions } from './preferences';
 import { People, WorldBook } from './StoryRecords';
-import { Records, Threads, Volumes } from './StoryArchives';
+import { Threads, Volumes } from './StoryArchives';
+import { StoryPassage, type PassageTarget } from './StoryPassage';
 import type { Book, Shelf } from './story';
 import type { Reading } from './useReading';
 import { DrawerTabs, type Panel } from './ReaderPanel';
@@ -116,6 +117,7 @@ function Gallery({ session, shelf, open, models }: Props) {
   const [zoomed, setZoomed] = useState(false);
   const positions = new Map(story.turns.map(t => [t.id, t.sequence]));
   const current = positions.get(progress.turnId) ?? Infinity;
+  for (const art of story.artwork) if (art.sequence !== undefined) positions.set(art.turnId, art.sequence);
   const exact = story.artwork.find(a => a.kind === 'scene' && a.turnId === progress.turnId &&
     a.frame === progress.frame && !story.retired?.includes(a.id));
   const list = story.artwork.filter(a => {
@@ -241,10 +243,10 @@ export function StoryPanel(props: Props) {
   const confirm = useConfirm();
   const [wide, expand] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [at, target] = useState<{ number: number; turn?: string }>();
+  const [at, target] = useState<{ number: number; turn?: PassageTarget }>();
   const history = panel === '历史记录';
   const gallery = panel === '画册';
-  const editable = !session.pending && complete && book.index === book.end && end === book.frames[book.index].text.length;
+  const editable = !session.pending && !story.nextAfter && complete && book.index === book.end && end === book.frames[book.index].text.length;
   const world = editable || session.pending ? story.world : story.previousWorld ?? story.world;
   const info = { session, world, editable, term };
   const recordPanel = ['人物', '世界书', '卷册', '脉络'].includes(panel);
@@ -270,16 +272,17 @@ export function StoryPanel(props: Props) {
     setSettingsDirty(false);
     close();
   }
-  const read = (number: number, turn?: string) => { target({ number, turn }); void requestSwitch('历史记录'); };
+  const read = (number: number, turn?: PassageTarget) => { target({ number, turn }); void requestSwitch('历史记录'); };
 
   return <Modal open headerClassName="story-archive-header" title={displayTitle} onClose={() => { void requestClose(); }} eyebrow={book.title}
     backdropClassName="story-drawer"
     className={wide ? 'story-drawer-panel story-wide' : 'story-drawer-panel'}
     headerExtra={<Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
     <DrawerTabs active={panel} onSelect={next => { void requestSwitch(next); }} />
-    <div className={gallery ? 'ui-modal-content story-stack story-gallery' : 'ui-modal-content story-stack'}>
+    <div className={history ? 'ui-modal-content story-history' : gallery ? 'ui-modal-content story-stack story-gallery' : 'ui-modal-content story-stack'}>
       {!editable && recordPanel && <small>显示已读经历。读完本轮后可编辑资料。</small>}
-      {history && <Records session={session} end={end} number={at?.number ?? story.volumes.length} target={at?.turn}
+      {history && <StoryPassage key={[story.revision, story.turns[0].id, at?.number, at?.turn?.id].join('/')}
+        session={session} end={end} volume={at?.number ?? story.volumes.length} target={at?.turn}
         lookup={name => { void requestSwitch(book.people?.includes(name) ? '人物速览' : '世界书', name); }} />}
       {(panel === '人物' || panel === '人物速览') && <People {...info} quick={panel === '人物速览'}
         details={name => { void requestSwitch('人物', name); }} onOpenSettings={() => { void requestSwitch('阅读设置'); }} />}

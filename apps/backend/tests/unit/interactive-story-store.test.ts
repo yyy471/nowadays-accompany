@@ -77,7 +77,7 @@ test("双库中断恢复、重复开演与损坏隔离，删除只影响一部",
   const book = library.get(a);
   assert.equal(book.request(requestId)?.status, "interrupted");
   assert.equal(book.request(requestId)?.checkpoint, null);
-  assert.equal(book.turns().length, 1);
+  assert.equal(book.turnPage(1).items.length, 1);
   const id = book.latest().id;
   book.start(id, "turn", "done", now);
   library.close();

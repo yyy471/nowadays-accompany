@@ -77,10 +77,10 @@ function paragraph(value: string, known: string[], onPerson: PassageProps['onPer
   });
 }
 
-const Line = memo(function Line({ text, speaker, known, onPerson }: {
-  text: string; speaker?: string; known: string[]; onPerson: PassageProps['onPerson'];
+const Line = memo(function Line({ text, speaker, turnId, known, onPerson }: {
+  text: string; speaker?: string; turnId?: string; known: string[]; onPerson: PassageProps['onPerson'];
 }) {
-  return <p>
+  return <p data-turn={turnId}>
     {speaker && <><b title={speaker}>{paragraph(speaker, known, onPerson)}</b>　</>}
     {paragraph(text, known, onPerson)}
   </p>;
@@ -91,7 +91,7 @@ export function Passage({ book, end, onPerson, inline, visibleEnd }: PassageProp
   const { frames, index } = book;
   const known = usePassageNames(book);
   const content = useMemo(() => inline !== undefined ? paragraph(inline, known, onPerson, visibleEnd) :
-    frames.slice(0, index + 1).map((frame, i) => <Line key={i} speaker={frame.speaker} known={known}
+    frames.slice(0, index + 1).map((frame, i) => <Line key={frame.turnId ? frame.turnId + '/' + frame.frame : i} turnId={frame.turnId} speaker={frame.speaker} known={known}
       onPerson={onPerson} text={i === index ? frame.text.slice(0, end) : frame.text} />),
   [inline, visibleEnd, known, onPerson, frames, index, end]);
   if (inline !== undefined) return content;

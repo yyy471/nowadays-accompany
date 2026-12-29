@@ -534,6 +534,34 @@
 .story-app .story-novel-ribbon:focus-visible {
   background: color-mix(in srgb, var(--nd-semantic-storybook-action) 86%, var(--nd-semantic-theater-backdrop));
 }
+/* 历史正文独立滚动，抽屉打开时标题栏取得焦点不会把原文带回卷首。 */
+.story-drawer-panel:has(> .story-history) {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.story-history {
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.story-page-control {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-block: 8px 16px;
+}
+.story-page-control::before, .story-page-control::after {
+  content: "";
+  flex: 1;
+  max-width: 88px;
+  border-top: 1px solid var(--novel-rule, var(--nd-semantic-color-line-decorative));
+}
+.story-novel .story-page-control { padding-inline: 36px; }
+.story-novel .story-page-control button { color: var(--novel-ink); }
 .story-passage {
   position: relative;
   z-index: 1;

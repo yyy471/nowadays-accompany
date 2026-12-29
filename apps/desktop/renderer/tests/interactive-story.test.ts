@@ -91,7 +91,7 @@ function novel(): StoryDetail {
       clock: '', place: '', summary: '', focus: '', created: '', frames: lines.map(text => ({ text, speaker: '' })) };
   }
   return {
-    id: 'book', revision: 3, validFrom: 2, artwork: [], painting: 0, interrupted: false, imageError: null,
+    id: 'book', revision: 3, nextBefore: null, nextAfter: null, validFrom: 2, artwork: [], painting: 0, interrupted: false, imageError: null,
     finished: false, changes: [], world: { clock: '', place: '', visual: '', focus: '', party: '',
       background: '', summary: '', people: [], lore: [], facts: [] }, options: newProject([]).options,
     page: { title: '一本书', protagonist: '我', premise: '', genre: '随笔', motif: 'tide' },
@@ -213,6 +213,18 @@ test('抵达新地点后延续最近的画面，跨卷封面仍受永久事实�
   assert.equal(visibleArt(story, '2', 1)?.id, 'before');
   story.artwork = [{ ...story.artwork[0], kind: 'cover', id: 'cover', turnId: 'previous', sequence: 1 }];
   assert.equal(visibleArt(story, '2', 0)?.id, 'cover');
+  story.validFrom = 2;
+  assert.equal(visibleArt(story, '2', 0), undefined);
+});
+
+test('分页后未载入的场景图按序号衔接，不能借用后面的画面', () => {
+  const story = novel();
+  story.turns = story.turns.slice(1);
+  story.nextBefore = 2;
+  story.validFrom = 1;
+  const art: Artwork = { id: 'before', turnId: '1', sequence: 1, frame: 0, name: '', kind: 'scene', created: '', volume: 1, selected: false };
+  story.artwork = [art, { ...art, id: 'future', turnId: '3', sequence: 3 }];
+  assert.equal(visibleArt(story, '2', 0)?.id, 'before');
   story.validFrom = 2;
   assert.equal(visibleArt(story, '2', 0), undefined);
 });

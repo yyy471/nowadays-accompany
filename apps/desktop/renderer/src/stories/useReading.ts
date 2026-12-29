@@ -33,13 +33,19 @@ export function useReading(initial: StoryDetail, leave: () => void) {
   const held = useRef<Array<() => void>>([]);
   const resume = useRef<number | undefined>(undefined);
   const mediaVersion = useRef(0);
+  const forward = useRef<AbortController | null>(null);
   const { turns, world } = view.story;
   const saved = useMemo(() => readingCopy(turns, world), [turns, world]);
   const book = playback(view.story, view.progress, view.pending, saved);
 
   function set(value: Partial<Session>) {
-    live.current = { ...live.current, ...value };
-    if (!closed.current) render(live.current);
+    const next = { ...live.current, ...value };
+    // 画册、人物参考和中断时的回退都跟随当前书签。尚未发布的分镜不能覆盖正式位置。
+    if (value.progress && next.story.turns.some(t => t.id === next.progress.turnId)) {
+      next.story = { ...next.story, progress: next.progress };
+    }
+    live.current = next;
+    if (!closed.current) render(next);
   }
   function notice(message: string) { set({ notice: message }); }
   function flush() {
@@ -89,10 +95,38 @@ export function useReading(initial: StoryDetail, leave: () => void) {
       window.removeEventListener('pagehide', store);
       window.clearTimeout(resume.current);
       flight.current?.controller.abort();
+      forward.current?.abort();
       finishTyping();
       store();
     };
   }, []);
+
+  // 恢复到旧书签时，读完这一页才取下一页。回看本身不写进度。
+  async function nextPage() {
+    const { story, saving, pending } = live.current;
+    const after = story.nextAfter;
+    if (!after || saving || pending || forward.current) return false;
+    const controller = new AbortController();
+    forward.current = controller;
+    set({ saving: true, notice: '' });
+    try {
+      const page = await stories.history(id, story.volumes.length, { after, revision: story.revision }, controller.signal);
+      if (controller.signal.aborted) return false;
+      const first = page.items[0];
+      if (!first || first.sequence <= after) throw new Error('无法读取下一页，请重新打开故事。');
+      const { progress, story: current } = live.current;
+      set({ story: { ...current, turns: page.items, nextBefore: page.nextBefore, nextAfter: page.nextAfter },
+        progress: { ...progress, turnId: first.id, frame: 0, offset: 0 } });
+      schedule();
+      return true;
+    } catch (error) {
+      if (!controller.signal.aborted) notice(errorText(error));
+      return false;
+    } finally {
+      forward.current = null;
+      set({ saving: false });
+    }
+  }
 
   function accept(result: StoryDetail, input: TurnInput) {
     const { story, progress } = live.current;
@@ -178,7 +212,7 @@ export function useReading(initial: StoryDetail, leave: () => void) {
     const { story, progress } = live.current;
     const input: TurnInput = { kind, revision: story.revision, text, requestId: crypto.randomUUID(),
       ...(advanceMinutes && story.basedOnNovel && { advanceMinutes }),
-      ...(anchor?.turnId === story.turns.at(-1)?.id ? { anchor } : {}) };
+      ...(!story.nextAfter && anchor?.turnId === story.turns.at(-1)?.id ? { anchor } : {}) };
     const op: Flight = { input, controller: new AbortController(), started: false, stopping: false };
     flight.current = op;
     const original = kind === 'rewrite' ? story.turns.at(-1)?.action : text;
@@ -239,7 +273,7 @@ export function useReading(initial: StoryDetail, leave: () => void) {
     try { await flush(); leave(); }
     catch (error) { notice(errorText(error)); }
   }
-  return { ...view, book, change, noticeText: notice, back, edit, turn, paint, stopPainting, interrupt };
+  return { ...view, book, change, noticeText: notice, back, edit, turn, nextPage, paint, stopPainting, interrupt };
 }
 
 export type Reading = ReturnType<typeof useReading>;

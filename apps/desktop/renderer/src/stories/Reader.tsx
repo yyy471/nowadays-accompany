@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Button, ControlButton, DropdownMenu, Icon, Modal, Select, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
 import { artCover, fallbackArt, imageOf, localArt } from './art';
 import { anchor, volumeCaption } from './playback';
+import { StoryPassage } from './StoryPassage';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
 import { artPath, type LibraryData, type StoryDetail } from './story-api';
@@ -101,7 +102,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const finished = session?.story.finished;
   const busy = !!pending;
   const latest = session?.story.turns.at(-1);
-  const undoable = !!session && !busy && !finished && !!latest && latest.sequence > 1 && latest.volume === session.story.volumes.length;
+  const undoable = !!session && !session.story.nextAfter && !busy && !finished && !!latest && latest.sequence > 1 && latest.volume === session.story.volumes.length;
   const [asking, setAsking] = useState(false);
   const [novelPaper, setNovelPaper] = useState<NovelPaper>(() => readNovelPaper(shelf.night));
   const [zoomed, setZoomed] = useState(false);
@@ -152,7 +153,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const count = progress.key === key ? progress.count : 0;
   const done = reduced || book.novel || !book.reveal || count >= starts.length;
   const visibleEnd = done ? page.length : starts[count];
-  const last = book.index === book.end && end === text.length;
+  const atPageEnd = book.index === book.end && end === text.length;
+  const last = atPageEnd && !session?.story.nextAfter;
+  const turn = session?.story.turns.find(t => t.id === currentFrame.turnId);
   const hasMore = session ? !finished : book.end < book.frames.length - 1;
   const compose = !finished && writing;
   const rest = !!session && !opening && !book.picture;
@@ -197,7 +200,10 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   function step() {
     if (hidden) { hide(false); return; }
     if (!done) { complete(); return; }
-    if (!last) {
+    if (atPageEnd && session?.story.nextAfter) {
+      // 自动播放跨页时等正文就绪再计时。读页失败后停下来，避免循环请求。
+      void session.nextPage().then(ok => { if (!ok) play(false); });
+    } else if (!last) {
       patch(advance(book, end));
       write(false);
       suggest(false);
@@ -257,14 +263,14 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }, [opening, panel, hidden, done, key, page, count]);
 
   useEffect(() => {
-    if (!auto || panel || hidden || opening) return;
+    if (!auto || panel || hidden || opening || session?.saving) return;
     if (last && busy) return;
     if (last || document.hidden) { play(false); return; }
     const timer = done ? window.setTimeout(step, (1100 + 125 * page.length) / book.speed) : undefined;
     const pause = () => { if (document.hidden) play(false); };
     document.addEventListener('visibilitychange', pause);
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', pause); };
-  }, [auto, done, panel, hidden, opening, last, busy, page, key, book.speed]);
+  }, [auto, done, panel, hidden, opening, last, busy, page, key, book.speed, session?.saving]);
 
   useLayoutEffect(() => {
     const node = novel.current;
@@ -384,7 +390,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
           <article className="story-novel-page">
             <ControlButton className="story-novel-ribbon" aria-label="打开故事资料" title="资料"
               onClick={() => openPanel(lastResource)}><span>资料</span></ControlButton>
-            <Passage book={book} end={end} onPerson={lookup} />
+            {session ? <StoryPassage key={[session.story.revision, session.story.turns[0].id].join('/')}
+              session={session} end={end} lookup={lookup} volume={session.story.volumes.length} novel />
+              : <Passage book={book} end={end} onPerson={lookup} />}
           </article>
         </div> : <div className="story-caption" data-speaker={!!speaker} key={key}>
           {speaker ? <div className="story-speaker">{speaker === book.person || book.people?.includes(speaker)
@@ -417,7 +425,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               : !session && <span className="story-end">试阅已读完</span>)}
           </div>}
           {!compose && <small className="story-position">
-            第 {book.index + 1} / {book.end + 1} 段{!last && !auto && '　·　空格翻页'}
+            {turn && (session?.story.nextBefore || session?.story.nextAfter)
+              ? `第 ${turn.sequence} 轮 · ${currentFrame.frame! + 1} / ${turn.frames.length} 段`
+              : `第 ${book.index + 1} / ${book.end + 1} 段`}{!last && !auto && '　·　空格翻页'}
           </small>}
           <div className="story-compose" data-open={compose}>
             {ideas && session && <div className="story-ideas" aria-live="polite">

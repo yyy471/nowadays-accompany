@@ -3,7 +3,8 @@ import path from "node:path";
 import { AppError } from "../../domain/errors.js";
 import type { Original } from "../../domain/novel-events.js";
 import { randomUUID } from "node:crypto";
-import type { SourceDocument, Artwork, Bookmark, StoryHead, StoryTurn, TurnHeader } from "../../domain/story.js";
+import { storyPageSize, type SourceDocument, type Artwork, type Bookmark, type StoryHead, type StoryTurn,
+  type TurnHeader, type StoryPage, type ThreadPage, type VolumeQuery, type ThreadQuery } from "../../domain/story.js";
 import type { Edition, Manuscript } from "../../domain/story-state.js";
 import { openVersionedDatabase } from "../core/schema-verify.js";
 
@@ -116,11 +117,8 @@ export class StoryStore {
   latest(): StoryTurn {
     return JSON.parse(this.db.prepare("SELECT content FROM turns ORDER BY sequence DESC LIMIT 1").pluck().get() as string);
   }
-  turns(volume?: number, limit?: number): StoryTurn[] {
-    const sql = "SELECT content FROM turns" + (volume ? " WHERE volume=?" : "") +
-      " ORDER BY sequence DESC LIMIT ?";
-    const rows = this.db.prepare(sql).pluck().all(...(volume ? [volume] : []), limit ?? -1) as string[];
-    return rows.reverse().map(raw => JSON.parse(raw));
+  turns(volume: number, limit: number): StoryTurn[] {
+    return this.turnsBefore(volume, Number.MAX_SAFE_INTEGER, limit);
   }
   turnsBefore(volume: number, beforeSequence: number, limit: number): StoryTurn[] {
     const rows = this.db.prepare(
@@ -128,6 +126,65 @@ export class StoryStore {
     ).pluck().all(volume, beforeSequence, limit) as string[];
     return rows.reverse().map(raw => JSON.parse(raw));
   }
+  // 补页只核对作品版本和卷号，不把整份创作状态反序列化到应用层。
+  checkPage(revision?: number, volume?: number) {
+    if (revision !== undefined && !this.db.prepare("SELECT 1 FROM book WHERE singleton=1 AND revision=?").get(revision)) {
+      throw revisionConflict();
+    }
+    if (volume !== undefined && !this.db.prepare(
+      "SELECT 1 FROM book, json_each(state,'$.head.volumes') WHERE json_extract(value,'$.number')=? LIMIT 1",
+    ).get(volume)) {
+      throw new AppError(404, "STORY_VOLUME_NOT_FOUND", "找不到该卷。");
+    }
+  }
+
+  // 先靠序号索引判断书签是否早于末页，不为恢复旧书签额外读取整页正文。
+  readingPage(volume: number, turnId: string) {
+    const saved = this.db.prepare(
+      `SELECT sequence FROM turns WHERE volume=? AND id=? AND sequence < (
+         SELECT sequence FROM turns WHERE volume=? ORDER BY sequence DESC LIMIT 1 OFFSET ?
+       )`,
+    ).pluck().get(volume, turnId, volume, storyPageSize - 1) as number | undefined;
+    const page = this.turnPage(volume, saved === undefined ? {} : { after: saved - 1 });
+    // 资料面板在末轮读完前使用该轮之前的世界，避免将整份前像读入内存。
+    const world = this.db.prepare(
+      "SELECT json_extract(previous,'$.head.world') FROM turns WHERE volume=? ORDER BY sequence DESC LIMIT 1",
+    ).pluck().get(volume) as string | null | undefined;
+    return { ...page, ...(world && { previousWorld: JSON.parse(world) as StoryHead["world"] }) };
+  }
+
+  // 只按卷内序号查相邻一页。是否还有另一侧正文用索引探测，不解析整卷。
+  turnPage(volume: number, query: VolumeQuery = {}): StoryPage {
+    const forward = query.after !== undefined;
+    const boundary = query.after ?? query.before ?? Number.MAX_SAFE_INTEGER;
+    const limit = query.limit ?? storyPageSize;
+    const rows = this.db.prepare(
+      `SELECT content FROM turns WHERE volume=? AND sequence${forward ? ">" : "<"}?
+       ORDER BY sequence ${forward ? "ASC" : "DESC"} LIMIT ?`,
+    ).pluck().all(volume, boundary, limit + 1) as string[];
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    if (!forward) rows.reverse();
+    const items: StoryTurn[] = rows.map(raw => JSON.parse(raw));
+    if (!items.length) return { items, nextBefore: null, nextAfter: null };
+    const first = items[0]!.sequence, last = items.at(-1)!.sequence;
+    const earlier = forward
+      ? this.db.prepare("SELECT 1 FROM turns WHERE volume=? AND sequence<? LIMIT 1").get(volume, first) : more;
+    const later = forward ? more : query.before !== undefined &&
+      this.db.prepare("SELECT 1 FROM turns WHERE volume=? AND sequence>? LIMIT 1").get(volume, last);
+    return { items, nextBefore: earlier ? first : null, nextAfter: later ? last : null };
+  }
+
+  threadPage({ before, person, limit = storyPageSize }: ThreadQuery): ThreadPage {
+    const filter = person ? " AND EXISTS (SELECT 1 FROM json_each(header, '$.people') WHERE value=?)" : "";
+    const rows = this.db.prepare(`SELECT header FROM turns WHERE sequence<?${filter} ORDER BY sequence DESC LIMIT ?`)
+      .pluck().all(before ?? Number.MAX_SAFE_INTEGER, ...(person ? [person] : []), limit + 1) as string[];
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    const items: TurnHeader[] = rows.reverse().map(raw => JSON.parse(raw));
+    return { items, nextBefore: more ? items[0]!.sequence : null };
+  }
+
   headers(): TurnHeader[] {
     return (this.db.prepare("SELECT header FROM turns ORDER BY sequence").pluck().all() as string[]).map(raw => JSON.parse(raw));
   }

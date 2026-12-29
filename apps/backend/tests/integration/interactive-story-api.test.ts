@@ -1,4 +1,7 @@
 import test from "node:test";
+import { randomUUID } from "node:crypto";
+import { StoryStore } from "../../src/storage/story/story-store.js";
+import { storyPageSize, type StoryTurn } from "../../src/domain/story.js";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -6,6 +9,67 @@ import { createFixture } from "../fixtures/story-models.js";
 import { start, api, errorCode } from "../fixtures/fixture-http.js";
 import { demoProject } from "../fixtures/story-fixture.js";
 import { identity } from "../../src/domain/model-directory.js";
+
+test("长篇按轮分页，读取和改写只返回一页，旧书签、回看和按人查脉络互不改写进度", async t => {
+  const fixture = createFixture([]);
+  t.after(() => fixture.close());
+  const base = await start(fixture);
+  const service = fixture.app.services.stories;
+  const writer = identity(service.list().models.find(row => row.modelName === "offline")!);
+  service.project(0, demoProject({ writer }));
+  const created = await api(base, "POST", "/v1/stories", { revision: 1 });
+  const id = String(created.body.id);
+  const route = "/v1/stories/" + id;
+  const source = new StoryStore(path.join(fixture.root, "data", "stories", id), false);
+  const turns = [source.latest()];
+  const total = storyPageSize * 2 + 1;
+  try {
+    for (let sequence = 2; sequence <= total; sequence++) {
+      const turn = { ...turns[0]!, id: randomUUID(), sequence,
+        people: sequence % 3 === 0 ? ["旅人"] : [], frames: [{ speaker: "", text: "原文第" + sequence + "轮" }, { speaker: "旅人", text: "同轮对白" }] };
+      turns.push(turn);
+      source.addTurn(turn, null);
+    }
+  } finally { source.close(); }
+  const mark = { ...service.detail(id).progress, turnId: turns.at(-1)!.id, frame: 1, offset: 1 };
+  service.progress(id, 1, mark);
+  const opened = await api(base, "POST", route + "/open");
+  assert.deepEqual(opened.body.turns, turns.slice(-storyPageSize));
+  assert.equal(opened.body.nextBefore, storyPageSize + 2);
+  assert.equal(opened.body.nextAfter, null);
+  assert.doesNotMatch(opened.raw, /原文第2轮/);
+  const page = route + "/volumes/1";
+  const earlier = await api(base, "GET", page + "?before=" + opened.body.nextBefore);
+  const first = await api(base, "GET", page + "?before=" + earlier.body.nextBefore);
+  assert.equal(first.body.nextBefore, null);
+  assert.deepEqual([first, earlier, opened].flatMap(r => (r.body.items ?? r.body.turns) as StoryTurn[]), turns);
+  const target = await api(base, "GET", page + "?after=2&limit=2");
+  assert.deepEqual(target.body.items, turns.slice(2, 4));
+  assert.equal(target.body.nextBefore, 3);
+  assert.equal(target.body.nextAfter, 4);
+  const thread = await api(base, "GET", route + "/thread?limit=2&person=" + encodeURIComponent("旅人"));
+  assert.deepEqual((thread.body.items as StoryTurn[]).map(row => row.sequence), [21, 24]);
+  assert.equal(thread.body.nextBefore, 21);
+  assert.doesNotMatch(thread.raw, /同轮对白/);
+  assert.deepEqual(service.detail(id).progress, mark);
+  for (const query of ["?before=0", "?after=-1", "?before=3&after=1", "?limit=41"]) {
+    assert.equal((await api(base, "GET", page + query)).status, 400);
+  }
+  assert.equal((await api(base, "GET", route + "/volumes/2")).status, 404);
+  const edit = await api(base, "PATCH", route, { revision: 1, edit: { kind: "rename", title: "长篇" } });
+  assert.deepEqual(edit.body.turns, turns.slice(-storyPageSize));
+  assert.equal((await api(base, "GET", page + "?revision=1")).status, 409);
+  assert.equal((await api(base, "GET", route + "/thread?revision=1")).status, 409);
+  service.progress(id, 2, { ...mark, turnId: turns[1]!.id });
+  const restored = service.detail(id);
+  assert.equal(restored.turns[0]!.id, turns[1]!.id);
+  assert.equal(restored.nextAfter, storyPageSize + 1);
+  assert.equal(restored.nextBefore, 2);
+  const forward = service.history(id, 1, { revision: 2, after: restored.nextAfter });
+  assert.deepEqual([...restored.turns, ...forward.items], turns.slice(1));
+  assert.equal(forward.nextAfter, null);
+  assert.equal(service.detail(id).progress.turnId, turns[1]!.id, "补页不移动旧书签");
+});
 
 test("创作设置单独保存本部画面导演，草稿和开演后都保护服务引用，改回执笔后释放", async t => {
   const fixture = createFixture([]);

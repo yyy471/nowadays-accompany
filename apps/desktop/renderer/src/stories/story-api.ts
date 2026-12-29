@@ -1,12 +1,12 @@
 import type { VisualEdit } from '../../../../backend/src/domain/visual-library';
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryCosts, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryTurn, StyleTrial, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryCosts, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryPage, ThreadPage, VolumeQuery, ThreadQuery, StyleTrial, TurnInput, Supplement, WorldReview, SourceDocument,
 } from '../../../../backend/src/domain/story';
 
 export type {
   Article, Artwork, Bookmark, Character, Consequence, LibraryData, PaintInput, ProofPreview, StoryCard, StoryDetail, StoryEdit,
-  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument, StoryResearch,
+  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, StoryPage, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument, StoryResearch,
 } from '../../../../backend/src/domain/story';
 
 export type PublicPreview = ProjectProgress;
@@ -18,6 +18,14 @@ const root = '/v1/stories';
 const studio = '/v1/story-project';
 export const studioImage = (key: string) => studio + '/images/' + encodeURIComponent(key);
 const path = (id: string) => root + '/' + encodeURIComponent(id);
+
+function pageQuery(query: VolumeQuery | ThreadQuery) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  return '?' + params.toString();
+}
 export const artPath = (id: string, key: string) => path(id) + '/images/' + encodeURIComponent(key);
 
 export async function stream<T>(address: string, body: unknown, signal: AbortSignal, receive: (event: T) => void) {
@@ -104,8 +112,10 @@ export const stories = {
     stream<StoryEvent>(path(id) + '/turns', input, signal, receive),
   stop: (id: string, requestId: string, keep?: TurnInput['anchor']) =>
     api<StoryDetail>(path(id) + '/stop', { method: 'POST', body: { requestId, keep } }),
-  history: (id: string, volume: number) => api<StoryTurn[]>(path(id) + '/volumes/' + volume),
-  thread: (id: string) => api<TurnHeader[]>(path(id) + '/thread'),
+  history: (id: string, volume: number, query: VolumeQuery, signal: AbortSignal) =>
+    api<StoryPage>(path(id) + '/volumes/' + volume + pageQuery(query), { signal }),
+  thread: (id: string, query: ThreadQuery, signal: AbortSignal) =>
+    api<ThreadPage>(path(id) + '/thread' + pageQuery(query), { signal }),
   ideas: (id: string, revision: number, signal: AbortSignal, anchor?: TurnInput['anchor']) =>
     api<{ ideas: string[] }>(path(id) + '/assist', {
       method: 'POST',

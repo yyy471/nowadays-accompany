@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, styleTrial, supplement, turnInput } from "../domain/story.js";
+import { bookmark, paintInput, revision, storyEdit, storyId, storyProject, styleTrial, supplement, turnInput, threadQuery, volumeQuery } from "../domain/story.js";
 import { visualEdit } from "../domain/visual-library.js";
 import { storyFailure } from "../application/story/model-runner.js";
 import type { ServerResponse } from "node:http";
@@ -174,10 +174,13 @@ export function registerStoryRoutes(router: Router, { stories }: Pick<ApiService
   });
   router.add("GET", "/v1/stories/:id", ({ params }) => ({ status: 200, body: stories.detail(id(params)) }));
   router.add("POST", "/v1/stories/:id/open", ({ params }) => ({ status: 200, body: stories.detail(id(params), true) }));
-  router.add("GET", "/v1/stories/:id/volumes/:volume", ({ params }) => ({
-    status: 200, body: stories.history(id(params), parseBody(z.coerce.number().int().positive(), params.volume)),
+  router.add("GET", "/v1/stories/:id/volumes/:volume", ({ params, url }) => ({
+    status: 200, body: stories.history(id(params), parseBody(z.coerce.number().int().positive(), params.volume),
+      parseBody(volumeQuery, Object.fromEntries(url.searchParams))),
   }));
-  router.add("GET", "/v1/stories/:id/thread", ({ params }) => ({ status: 200, body: stories.thread(id(params)) }));
+  router.add("GET", "/v1/stories/:id/thread", ({ params, url }) => ({
+    status: 200, body: stories.thread(id(params), parseBody(threadQuery, Object.fromEntries(url.searchParams))),
+  }));
   router.add("PUT", "/v1/stories/:id/progress", async ({ request, params }) => {
     const data = parseBody(progress, await readJsonBody(request));
     stories.progress(id(params), data.revision, data.mark);
