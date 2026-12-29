@@ -104,7 +104,8 @@ export class MobileChats {
     if (this.waits.size >= 2) throw new AppError(429, "MOBILE_TRY_LATER", "正在同步，请稍后再试");
     const wake = new AbortController();
     const signal = disconnected ? AbortSignal.any([wake.signal, disconnected]) : wake.signal;
-    const deadline = performance.now() + 2500;
+    // 空闲时每四秒才需手机重新签名，给客户端八秒读超时保留弱网余量。
+    const deadline = performance.now() + 4000;
     this.waits.add(wake);
     try {
       let interval = 350;
@@ -119,14 +120,14 @@ export class MobileChats {
         }
         disconnected?.throwIfAborted();
         // 私有写入只能使缓存失效。到期再复核一次模型可用性等库外状态。
-        const finished = wake.signal.aborted || performance.now() >= deadline;
+        const finished = wake.signal.aborted || performance.now() + 1 >= deadline;
         if (!finished && !watch.changed()) continue;
         verify();
         watch = new MobileSyncWatch();
         result = this.snapshot(binding, paused, finished ? undefined : watch);
         if (finished && result.stamp === since) return { scopeVersion: binding.scopeVersion, stamp: since, unchanged: true };
         // 流式生成时角色库会连续写入，已复核过但手机摘要未变时降低重读频率。
-        interval = Math.min(1000, interval * 2);
+        interval = Math.min(1600, interval * 2);
       }
       return result;
     } finally {

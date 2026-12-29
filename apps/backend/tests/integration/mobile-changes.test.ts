@@ -75,8 +75,9 @@ test("连续写入现场消息时等到期限，仅返回原摘要标记，限�
   const result = await wait.response.finally(() => clearInterval(timer));
   const duration = performance.now() - began;
   assert.equal(result.status, 200);
-  assert.ok(duration > 2100 && duration < 4500, String(duration));
+  assert.ok(duration > 3600 && duration < 5000, String(duration));
   assert.deepEqual(result.data, { scopeVersion: 1, stamp: before.stamp, unchanged: true });
+  assert.ok(Buffer.byteLength(JSON.stringify(result.data)) < Buffer.byteLength(JSON.stringify(before)));
   assert.ok(selects <= 5, String(selects));
   assert.deepEqual(await sync(), before);
 });
