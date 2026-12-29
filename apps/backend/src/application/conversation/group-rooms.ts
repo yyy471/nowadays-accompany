@@ -4,6 +4,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from 'node:timers/promises';
 import { EventEmitter } from "node:events";
+import type { RoomHistorySearch } from "../../domain/history-search.js";
 import { AppError } from "../../domain/errors.js";
 import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js";
 import type { SceneImageConfigSnapshot, SceneImageLayerMode } from "../../domain/scene-image.js";
@@ -460,8 +461,8 @@ export class GroupRooms {
       ...(s.outfitId !== undefined && { outfitId: s.outfitId }),
       ...(s.homeAssetId !== undefined && { homeAssetId: s.homeAssetId }) };
   }
-  history(id: string, before?: number, limit?: number) {
-    const { turns, nextBefore, originals } = this.get(id).playerPage(before, limit);
+  history(id: string, before?: number, limit?: number, search?: RoomHistorySearch) {
+    const { turns, nextBefore, originals } = this.get(id).playerPage(before, limit, search);
     return { nextBefore, turns: turns.map(({ preSeat, previousScene, proposedAudience, seatSnapshot, mobile, mobileWitnesses, ...turn }) => {
       const original = originals.get(turn.turnId);
       if (original && turn.kind === "user" && !turn.deleted) this.finish(turn, original);

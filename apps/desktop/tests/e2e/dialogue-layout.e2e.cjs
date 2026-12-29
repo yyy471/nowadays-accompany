@@ -246,6 +246,18 @@ const server = http.createServer((req, res) => {
   }
   if ((modelReady || closingState) && p === '/v1/roles/a/activity') return json(res, { activity: { state: closingState || 'active' } });
   if (p === '/v1/roles/a/activity/resume') { resumeResponse = res; return; }
+  if (p.endsWith('/messages/search') && req.method === 'POST') {
+    return withJsonBody(req, body => {
+      if (body.channel === 'phone' && body.before === 5 && body.query === '车票') {
+        return json(res, { items: [phoneRecord('remote-phone', 'assistant', '上周的车票。', 2)], segments: [], nextBefore: null });
+      }
+      const items = body.query === '松林' && body.before === 2 && body.channel === 'scene' ? [{
+        messageId: 'old-1', windowId: 'w1', sender: 'user', content: '', sequence: 1, status: 'completed',
+        createdAt: date, attachments: [{attachmentId:'doc', ordinal:0, kind:'document', fileName:'松林笔记.txt', byteSize:32}],
+      }] : [];
+      return json(res, { items, segments: [], nextBefore: null });
+    });
+  }
   if (p.endsWith('/messages') && req.method === 'POST') {
     return withJsonBody(req, body => {
       if (p === '/v1/roles/a/windows/w1/messages' && body.channel === 'phone') {
@@ -401,6 +413,7 @@ const server = http.createServer((req, res) => {
       return json(res, { items: items.slice(0, 1), segments: [], sceneImages: [], nextAfter: null, nextBefore: null, activeReply: null, cursor: 0 });
     }
     const reply = () => json(res, { items: channel === 'scene' ? items.slice(1) : [...items.slice(1), ...phoneRows],
+      ...(params.get('includePhoneState') === '1' && { phoneTail: phoneRows.slice(-2) }),
       segments, sceneImages, nextAfter: null, nextBefore: 2, activeReply: null, cursor: 0 });
     if (holdQueuePage) {
       holdQueuePage = false;
@@ -670,7 +683,16 @@ async function verifyHistorySearchFocus() {
 }
 async function verifyHistoryStream() {
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
-  assert.deepEqual(scenePages, [], '打开历史只使用首屏数据');
+  await ev(`(() => {
+    const input = document.querySelector('#dialogue-history-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '松林');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(() => ev("document.querySelector('.dialogue-history-details mark')?.textContent==='松林'"));
+  assert.ok(await ev("document.querySelector('.dialogue-history-hit').innerText.includes('松林笔记.txt') && !document.querySelector('.dialogue-history-hit').innerText.includes('还没来得及写下')"));
+  await ev("document.querySelector('.dialogue-search-clear').click()");
+  await until(() => ev("document.querySelectorAll('.dialogue-history-entry').length === 3"));
+  assert.deepEqual(scenePages, [], '打开历史和跨页检索都不预读连续页');
   assert.equal(await ev("document.querySelectorAll('.dialogue-history-entry').length"), 3);
   await ev("document.querySelector('.dialogue-earlier button').click()");
   await until(() => ev("document.querySelectorAll('.dialogue-history-entry').length === 4"));
@@ -776,7 +798,7 @@ async function verifyHistoryStream() {
   await until(() => ev("document.querySelector('.dialogue-hit-nav span')?.textContent === '1 / 2' && document.querySelector('.dialogue-history-hit[data-active-hit]')?.textContent.includes('前天留下的第一条笔记')"));
   await ev("document.querySelector('.dialogue-search-clear').click()");
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('前天留下的第一条笔记')"));
-  await ev("document.querySelector('.dialogue-latest-day').click()");
+  assert.equal(await ev("!!document.querySelector('.dialogue-latest-day')"), false, '清空关键词恢复连续阅读');
   await until(() => ev("document.querySelector('.dialogue-history-stream')?.textContent.includes('明天从这一页')"));
 }
 async function verifyVoiceFeedback() {
@@ -878,6 +900,13 @@ async function verifyPhoneChannel() {
   await open();
   await until(() => ev(`document.querySelector('${editor}')?.value === '保留的手机草稿'`));
   assert.deepEqual(phonePages, [null], '重开短信不会自动向前读一页');
+  await ev("document.querySelector('.dialogue-phone-search input').focus()");
+  await cmd('Input.insertText', { text: '车票' });
+  await until(() => ev("document.querySelector('.dialogue-phone-log')?.textContent.includes('上周的车票。')"));
+  await ev("document.querySelector('[aria-label=\"清除短信搜索\"]').click()");
+  await until(() => ev("!!document.querySelector('.dialogue-phone-older:not(:disabled)') && !document.querySelector('#phone-message-remote-phone')"));
+  assert.deepEqual(phonePages, [null], '跨页检索不会拉取短信连续页');
+  assert.equal(await ev("localStorage.getItem('nowadays-phone-read:a:w1')"), '5', '更早的检索结果不改写已读位置');
   await ev("document.querySelector('.dialogue-phone-older').click()");
   await until(() => ev("document.querySelector('.dialogue-phone-log').textContent.includes('更早的短信。')"));
   assert.deepEqual(phonePages, [null, '5']);
@@ -908,7 +937,7 @@ async function verifyPhoneChannel() {
   assert.equal(await ev(`document.querySelector('${editor}').value`), '保留的手机草稿', '短信筛选不改变草稿');
   await cmd('Input.insertText', { text: '无匹配内容' });
   await until(() => ev("document.querySelector('.dialogue-phone-note')?.textContent.includes('没有匹配')"));
-  assert.ok(await ev("document.querySelector('.dialogue-phone-scope').textContent.includes('仅搜索已加载')"));
+  assert.ok(await ev("document.querySelector('.dialogue-phone-scope').textContent.includes('已检索全部短信')"));
   await write('第一条手机消息');
   await ev("document.querySelector('.dialogue-phone textarea').focus()");
   await ev("document.querySelector('.dialogue-phone textarea').dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))");

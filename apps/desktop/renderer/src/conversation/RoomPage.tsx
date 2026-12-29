@@ -247,9 +247,15 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
   }, [active, selected, showCreate, loading]);
   if (!active) return null;
   const rooms = selected || showCreate ? [] : filterRooms(list, query);
-  const cover = rooms.find(room => room.roomId === previewId && !room.unavailable) ?? rooms.find(room => room.roomId === recentId && !room.unavailable) ?? rooms.find(room => !room.unavailable);
+  const cover = rooms.find(room => room.roomId === previewId && !room.unavailable) ?? (query.trim() ? undefined : rooms.find(room => room.roomId === recentId && !room.unavailable)) ?? rooms.find(room => !room.unavailable);
   const avatarRoom = avatarTarget && avatarTarget !== 'new'
     ? list.find(room => room.roomId === avatarTarget.roomId) ?? avatarTarget : null;
+  function searchRooms(value: string) {
+    setQuery(value);
+    setPreviewId('');
+    scroll.current = 0;
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }
   function directory() {
     navigation.directory();
     setLoading(true);
@@ -279,8 +285,8 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
         </nav> : !!list.length && <span className="room-directory-count">{rooms.length} 个房间</span>}
         {!showCreate && list.length > 0 && <>
           <SearchInput label="搜索群聊" placeholder="搜索房间或成员" value={query}
-            clear={{ label: '清除搜索', onClear: () => setQuery('') }}
-            onChange={event => { scroll.current = 0; setQuery(event.target.value); }}/>
+            clear={{ label: '清除搜索', onClear: () => searchRooms('') }}
+            onChange={event => searchRooms(event.target.value)}/>
           <Button icon="plus" size="sm" variant="primary" onClick={() => setShowCreate(true)}>新建群聊</Button>
         </>}
       </header>
@@ -292,7 +298,7 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
             onRetry={() => setRetry(value => value + 1)}
             empty={null}>
             {rooms.length === 0 && <div className="room-no-match" role="status">没有匹配的群聊
-              <Button size="sm" variant="ghost" onClick={() => setQuery('')}>查看全部</Button>
+              <Button size="sm" variant="ghost" onClick={() => searchRooms('')}>查看全部</Button>
             </div>}
             {rooms.map(room => <div className="room-list-row" key={room.roomId} onFocus={() => setPreviewId(room.roomId)}
               onPointerEnter={() => setPreviewId(room.roomId)} data-preview={rooms.length > 1 && cover === room || undefined}>

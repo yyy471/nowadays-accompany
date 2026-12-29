@@ -67,6 +67,7 @@ import {
 } from "./config-writes.js";
 import { InputStateInvalidError, SseCursorInvalidError, AppError } from "../domain/errors.js";
 import { isStreamCursor, type StreamCursor } from "../domain/conversation-stream.js";
+import { historySearchSchema } from "../domain/history-search.js";
 import { attachmentHistoryFilterSchema } from "../domain/message-reference.js";
 import { resourceKindSchema } from "../domain/resource.js";
 import {
@@ -855,6 +856,13 @@ export function registerApiRoutes(
     }),
   );
 
+  router.add("POST", "/v1/roles/:roleId/windows/:windowId/messages/search", async ({ params, request }) => {
+    const input = parseBody(historySearchSchema.extend({
+      attachmentFilter: attachmentHistoryFilterSchema.default("all")
+    }).strict().refine(value => value.query.length > 0 || value.attachmentFilter !== "all"), await readJsonBody(request));
+    return { status: 200, body: services.messages.search(params.roleId!, params.windowId!, input) };
+  });
+
   router.add(
     "GET",
     "/v1/roles/:roleId/windows/:windowId/messages",
@@ -907,6 +915,7 @@ export function registerApiRoutes(
           attachmentFilter,
           channel ?? undefined,
           streamClientId(url),
+          url.searchParams.get("includePhoneState") === "1",
         ),
       };
     },

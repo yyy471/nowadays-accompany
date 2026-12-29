@@ -257,7 +257,22 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
     input.dispatchEvent(new Event('change', { bubbles:true }));
   })()`);
   await wait("!!document.querySelector('.room-avatar-editor input[type=range]')", '非方图可调整头像位置');
-  const draft = await ev("document.querySelector('.room-avatar-editor canvas').toDataURL()");
+  const crop = "document.querySelector('.room-avatar-editor canvas')";
+  const draft = await ev(crop + '.toDataURL()');
+  await ev(crop + ".dispatchEvent(new WheelEvent('wheel', {deltaY:-340,clientX:150,clientY:200,bubbles:true,cancelable:true}))");
+  await wait("document.querySelectorAll('.room-avatar-editor input[type=range]').length === 3", '滚轮放大后两个方向都可取景');
+  await click('恢复默认取景');
+  await wait(crop + ".toDataURL()===" + JSON.stringify(draft), '恢复选图时的默认裁剪');
+  await ev(`(() => {
+    const input = document.querySelector('.room-avatar-editor input[type=file]');
+    const files = new DataTransfer();
+    files.items.add(new File(['broken'], '错误.png', {type:'image/png'}));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await wait("!!document.querySelector('.room-avatar-editor [role=alert]')", '损坏图片显示错误');
+  assert.ok(await ev("[...document.querySelectorAll('button')].some(b=>b.innerText==='使用头像' && b.disabled)"), '不误交上一张');
+  await click('保留上一张取景');
   const competing = await fetch(base + '/v1/rooms/' + index.roomId + '/avatar', {
     method: 'PUT', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ avatar: await ev("Object.assign(document.createElement('canvas'), { width: 48, height: 48 }).toDataURL()"), metadataRevision: (await read()).metadataRevision })

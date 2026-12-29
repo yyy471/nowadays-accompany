@@ -811,6 +811,16 @@ test("reads/searches PDF, CSV & TXT with scanned-page detection, window boundary
     const docFiltered = await fetch(`${roleBase}/windows/${fixture.windowId}/messages?attachmentFilter=document`);
     const docBody = (await docFiltered.json()) as { items: Array<{ messageId: string }> };
     assert.equal(docBody.items.length, 2);
+    const searchHistory = async (windowId: string, query: string) => {
+      const response = await fetch(`${roleBase}/windows/${windowId}/messages/search`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query, channel: "scene" }),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json() as { items: Array<{ messageId: string; content: string }> }).items;
+    };
+    assert.deepEqual((await searchHistory(fixture.windowId, "预算.CSV")).map(item => item.messageId), [firstMsgId]);
+    assert.deepEqual((await searchHistory(fixture.windowId, "这页 美术馆 行程.pdf")).map(item => item.content), ["就看这页吧"]);
+    assert.deepEqual(await searchHistory(secondWindow.windowId, "预算.csv"), []);
   } finally {
     await fixture.close();
   }

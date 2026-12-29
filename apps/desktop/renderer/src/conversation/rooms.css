@@ -154,7 +154,19 @@
 }
 .room-avatar-conflict { display: grid; gap: var(--nd-primitive-space-3); }
 .room-avatar-conflict .room-avatar { width: 5rem; }
-.ui-modal-panel.room-avatar-modal { max-width: 26rem; }
+.ui-modal-panel.room-avatar-modal { max-width: 30rem; }
+.room-avatar-crop {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--nd-primitive-space-4);
+}
+.room-avatar-crop canvas { touch-action: none; cursor: grab; }
+.room-avatar-crop canvas:active { cursor: grabbing; }
+.room-avatar-crop > div { display: grid; gap: var(--nd-primitive-space-2); }
+.room-avatar-crop label { white-space: nowrap; justify-content: space-between; }
+.room-avatar-crop input { min-width: 0; flex: 1; width: 0; }
 .room-avatar-editor {
   display: grid;
   justify-items: center;

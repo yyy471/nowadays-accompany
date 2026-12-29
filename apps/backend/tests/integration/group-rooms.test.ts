@@ -489,6 +489,15 @@ test("长房间按游标回看，八棒导演和语音精确定位，不遗漏�
   assert.equal(rooms.speechTurn(roomId, "t128", 1), undefined);
   const port = await listen(f.app.server, 0, "127.0.0.1");
   const api = "http://127.0.0.1:" + port + "/v1/rooms/" + roomId;
+  const search = async (query: string, before?: number) => (await (await fetch(api + "/history/search", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ query, before, limit: 2, channel: "scene", speaker: "role:" + f.roleId })
+  })).json()) as ReturnType<GroupRooms["history"]>;
+  const matches = await search("12");
+  assert.deepEqual(matches.turns.map(t => t.seq), [127, 129]);
+  assert.equal(matches.nextBefore, 127);
+  assert.deepEqual((await search("12", 127)).turns.map(t => t.seq), [125, 126]);
+  assert.deepEqual((await search("128")).turns, []);
   const historyUrl = api + "/history?before=" + snap.nextBefore;
   assert.equal((await fetch(historyUrl + "&limit=81")).status, 400);
   const page = await (await fetch(historyUrl + "&limit=3")).json() as ReturnType<GroupRooms["history"]>;

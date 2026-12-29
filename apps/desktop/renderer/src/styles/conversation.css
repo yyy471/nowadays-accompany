@@ -513,6 +513,23 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-clear-filters { color: var(--dlg-entry); font-size: var(--nd-semantic-type-caption-size); line-height: var(--nd-semantic-type-caption-line); white-space: nowrap; }
 .dialogue-latest-day:hover,
 .dialogue-clear-filters:hover { text-decoration: underline; text-underline-offset: 4px; }
+.dialogue-window-block {
+  display: flow-root;
+  flex: none;
+  min-width: 0;
+}
+:is(.dialogue-history-sessions, .dialogue-history-hits, .dialogue-phone-log) > .dialogue-window-block {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+.dialogue-history-details {
+  display: grid;
+  gap: var(--nd-primitive-space-1);
+  color: var(--nd-semantic-color-text-muted);
+  overflow-wrap: anywhere;
+  font-size: var(--nd-semantic-type-caption-size);
+}
 .dialogue-history-stream { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 22px 18px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--dlg-rule) transparent; }
 .dialogue-history-list { display: flex; flex-direction: column; }
 .dialogue-history-sessions { display: flex; flex-direction: column; gap: 16px; }
@@ -523,6 +540,7 @@ pre.dialogue-document, .dialogue-document pre { white-space: pre; overflow: auto
 .dialogue-history-session-head::before { flex: 0 0 12px; }
 .dialogue-history-card { background: var(--dlg-paper); }
 .dialogue-history-entry { display: grid; grid-template-columns: clamp(56px, 14%, 88px) minmax(0, 1fr) auto; gap: 6px 12px; align-items: start; padding: 11px 14px; cursor: pointer; }
+.dialogue-window-block + .dialogue-window-block > .dialogue-history-entry:first-child,
 .dialogue-history-entry + .dialogue-history-entry { border-top: 1px solid color-mix(in srgb, var(--dlg-rule) 65%, transparent); }
 .dialogue-history-entry[data-role="user"] { background: color-mix(in srgb, var(--dlg-selection) 26%, transparent); }
 .dialogue-history-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-top: 2px; }

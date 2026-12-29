@@ -57,6 +57,8 @@
 - 执行器与调度器通过 `ExecutionRunnerPort`、`ConversationSchedulerPort` 协作。会话服务把操作转发给现有实例，保留参数、返回值、异步结算和取消顺序。任务发起只取[资源授予操作](../../apps/backend/src/application/conversation/task-lifecycle.ts)。流订阅与重启恢复归会话服务持有。增加协作方法时，检查现有操作是否已覆盖需求，并用行为测试约束调用时机。
 - [代办入口](../../apps/backend/src/application/role/admin-services.ts)用 `listTasks`、`getTask` 和 `runMemoryPending` 访问会话。应用只转交这三项操作。模型工厂、工具目录的数据结构分别从[本轮模型](../../apps/backend/src/application/conversation/turn-model.ts)和[工具目录定义](../../apps/backend/src/application/conversation/tool-catalog-types.ts)导入，避免反向引用服务和注册器。
 - 群聊共用[发言与座位快照](../../apps/backend/src/application/conversation/room-turn.ts)。角色发言只取当前任务所需的资源与结算操作。房间续行保留原发言、修订号和见证人，来源失效不得改投直聊。回归覆盖[构造与显式恢复](../../apps/backend/tests/integration/conversation-startup.test.ts)、重复重启、迟到结算、停机和房间失效。
+- 现场首屏使用 `channel=scene&includePhoneState=1`，在同一事务返回分页正文和独立的短信状态 `phoneTail`。普通渠道分页不混入其他渠道的消息。
+- `POST /v1/roles/:roleId/windows/:windowId/messages/search` 和 `POST /v1/rooms/:roomId/history/search` 只读检索当前窗口或房间。请求体传关键词 `query`、可选渠道 `channel`、游标 `before` 和页长 `limit`（默认 40，最多 80）。空白分词，最多 512 字、32 词。单聊可按附件类型筛选，群聊可按发言人与日期范围筛选。结果按先后顺序返回，`nextBefore` 为空表示没有更多匹配。
 - 群头像在创建时可选，已有房间通过 `PUT /v1/rooms/:roomId/avatar` 提交 `metadataRevision` 和 `avatar`（方形 PNG 数据 URL，传 `null` 移除）。应用库单独保存静态 WebP 缩略图。房间目录和快照只带 `avatarId`，按房间和图片标识读取。换图或移除只推进元数据版本。
 - [群聊接口](../../apps/backend/src/http/room-routes.ts)创建房间可填写公开的 `premise`、起始 `channel` 和一本 `sharedWorldbook`。创建、打开、切换视图都不调模型。发送、点名、继续和调整成员可以指定 `scene` 或 `phone`。发言沿用受理时的渠道和见证名单，预点名在下一人领取时切换。旧客户端不指定渠道的成员操作同时作用于两边，旧发言按现场回放。
 - [私人记忆](../../apps/backend/src/application/memory/room-private-memory.ts)在发言角色自己的模型内判断。移除房间的手选记忆接口和授权计数。新近交流或话题、听众、场合变化可能增加一次无工具调用，超时或结果不可用时不附加提示。判断不会扩大公开记忆查询、世界书、工具或阶段证据的可见范围。详见[单聊和群聊的记忆衔接](./storage-memory-and-autonomy.md)。

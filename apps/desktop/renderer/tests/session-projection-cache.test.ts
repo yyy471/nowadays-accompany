@@ -86,6 +86,7 @@ function reference(state: SessionState, id: (key: string) => number) {
     generation: state.rowGeneration ?? state.generation, error: pending?.error || state.error,
     roleId: 'role', connection: state.connection, loading: state.loading, loadError: state.loadError,
     windowId: state.windowId, windows: state.windows, hasOlder: state.nextBefore !== null,
+    historyBefore: state.nextBefore, phoneBefore: state.phoneBefore,
     loadingOlder: state.loadingOlder, historyLoading: state.historyLoading || state.loadingOlder, historyComplete: state.nextBefore === null,
     historyError: state.historyError, roleRejected: state.roleRejected, confirmedDraft: state.confirmedDraft,
     openingLocked, canSwitchOpening: !pending && !state.wait && !state.storyRetry && !openingLocked && state.nextBefore === null,

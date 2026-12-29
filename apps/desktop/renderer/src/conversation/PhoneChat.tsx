@@ -1,3 +1,4 @@
+import { WindowedList } from './WindowedList';
 import { clipboardFiles, sendOnEnter } from './composer-keys';
 import { attachmentUrl, formatReferenceLabel, MAX_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS } from './attachments';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -6,6 +7,8 @@ import { errorText } from '../lib/error-text';
 import { Button, Icon, IconButton, Modal, SearchInput, Textarea } from '../ui';
 import type { MessageAttachmentView, MessageReferenceInput } from './api-types';
 import { dateLabel, dayKey, type PerfRow } from './history';
+import { useMessageSearch } from './history-search';
+import { findHits } from './history';
 import { MessageAttachments } from './MessageAttachments';
 
 export interface PhoneMemory {
@@ -24,6 +27,8 @@ interface PhoneChatProps {
   capture?: React.RefObject<(() => PhoneMemory) | null>;
   open: boolean;
   roleId: string;
+  windowId: string;
+  before?: number | null;
   roleName: string;
   rows: readonly PerfRow[];
   pending: boolean;
@@ -49,7 +54,7 @@ function discard(roleId: string, id: string) {
   void api(`/v1/roles/${encodeURIComponent(roleId)}/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
 }
 
-export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, rows, pending, submissionBlocked, failed, hasOlder, loadingOlder, historyError, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
+export function PhoneChat({ recovery, initial, capture, open, roleId, windowId, before, roleName, rows, pending, submissionBlocked, failed, hasOlder, loadingOlder, historyError, liveText, errorText: replyError, targetMessageId, onTargetHandled, onLocate, onTyping, onClose, onOlder, onRetry, onRead, onSend }: PhoneChatProps) {
   const [draft, setDraft] = useState(initial?.draft ?? '');
   const [attachments, setAttachments] = useState<MessageAttachmentView[]>(initial?.attachments ?? []);
   const [quoted, setQuoted] = useState<PhoneMemory['quoted']>(initial?.quoted ?? null);
@@ -94,6 +99,11 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
     return () => { capture.current = null; };
   }, [capture, draft, attachments, quoted, query, log, roleId]);
 
+  // 流重建时原有短信页会失效，已打开的手机也需要重新读取。尾部状态不能替代已读凭据。
+  useEffect(() => {
+    if (open && windowId && before === undefined && hasOlder && !loadingOlder && !historyError) onOlder();
+  }, [open, windowId, before, hasOlder, loadingOlder, historyError, onOlder]);
+
   function loadEarlier() {
     if (!log || !hasOlder || loadingOlder || olderAnchor.current !== null) return;
     olderAnchor.current = log.scrollHeight - log.scrollTop;
@@ -108,8 +118,8 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
   }, [loadingOlder, log, rows]);
   const picker = useRef<HTMLInputElement>(null);
   const latest = rows.at(-1)?.messageId;
-  const matchingRows = targetMessageId === null && query.trim() ? rows.filter(row => row.text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-    || row.attachments?.some(file => file.fileName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))) : rows;
+  const lookup = useMessageSearch(roleId, windowId, open && !targetMessageId ? before : null, query, 'phone', rows);
+  const matchingRows = !targetMessageId && query.trim() ? findHits([...lookup.rows], query) : rows;
 
   useEffect(() => {
     if (!open || !log || targetMessageId === null) return;
@@ -145,7 +155,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
   const newest = rows.reduce((max, row) => row.role === 'assistant' ? Math.max(max, row.sequence ?? 0) : max, 0);
   useEffect(() => {
     const list = log;
-    if (!open || !list || query.trim() || targetMessageId || !newest) return;
+    if (!open || !list || before === undefined || query.trim() || targetMessageId || !newest) return;
     const check = () => {
       if (!document.hidden && list.clientHeight > 0 && list.scrollHeight - list.clientHeight - list.scrollTop < 24) {
         onRead(newest);
@@ -162,7 +172,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
       list.removeEventListener('scroll', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [open, log, newest, query, targetMessageId, onRead]);
+  }, [open, log, before, newest, query, targetMessageId, onRead]);
 
   const upload = async (files: FileList | File[] | null) => {
     if (!files?.length || uploadingNow.current || submission) return;
@@ -205,14 +215,14 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
   return <Modal open={open} title={<span className="dialogue-phone-title"><Icon name="phone" size={21} /><span title={roleName}>{roleName}</span> · 短信</span>}
     onClose={onClose} className="dialogue-phone" backdropClassName="dialogue-phone-backdrop">
     <div className="dialogue-phone-find">
-    <SearchInput ref={search} className="dialogue-phone-search" label="查找短信" placeholder="仅查找已加载的短信及附件"
+    <SearchInput ref={search} className="dialogue-phone-search" label="查找短信" placeholder="查找全部短信及附件"
       value={query} onChange={event => editQuery(event.target.value)}
       clear={{ label: '清除短信搜索', onClear: () => editQuery('') }} />
     {previousQuery && <Button size="sm" variant="ghost" title={previousQuery} onClick={() => {
       editQuery(previousQuery); search.current?.focus();
     }}>恢复搜索</Button>}
     </div>
-    {query.trim() && <span className="dialogue-phone-scope">仅搜索已加载的短信及附件名称</span>}
+    {query.trim() && <span className="dialogue-phone-scope">{before === undefined ? (historyError ? '短信读取失败' : '正在读取短信…') : lookup.status || '已检索全部短信'}</span>}
     <div ref={setLog} className="dialogue-phone-log" role="log" aria-label="短信消息" onScroll={event => {
       const list = event.currentTarget;
       if (loadingOlder && olderAnchor.current !== null) olderAnchor.current = list.scrollHeight - list.scrollTop;
@@ -220,14 +230,16 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
       previousTop.current = list.scrollTop;
       scrollPosition.current = list.scrollHeight - list.clientHeight - list.scrollTop < 24 ? null : list.scrollTop;
     }}>
-      {hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={loadEarlier}>{loadingOlder ? '正在读取…' : historyError ? '重试读取' : query.trim() ? '继续查找更早短信' : '读取更早短信'}</Button>}
+      {lookup.more && <Button size="sm" variant="ghost" disabled={lookup.busy} onClick={lookup.load}>
+        {lookup.busy ? '正在查找…' : lookup.failed ? '重新查找' : '更早的匹配短信'}</Button>}
+      {!lookup.active && hasOlder && <Button className="dialogue-phone-older" size="sm" variant="ghost" disabled={loadingOlder} onClick={loadEarlier}>{loadingOlder ? '正在读取…' : historyError ? '重试读取' : '读取更早短信'}</Button>}
       {historyError && <p role="alert">{historyError}</p>}
-      {matchingRows.length === 0 && !historyError && !loadingOlder && !pending && <div className="dialogue-phone-note dialogue-phone-welcome">
+      {matchingRows.length === 0 && !lookup.busy && !lookup.failed && !historyError && !loadingOlder && !pending && <div className="dialogue-phone-note dialogue-phone-welcome">
         <Icon name={query.trim() ? 'search' : 'phone'} size={24}/>
         <strong>{query.trim() ? '没有匹配的短信。' : '还没有短信。'}</strong>
         <span>{query.trim() ? '换个关键词，或清除搜索查看全部。' : '在下方写短信，也可以发送附件。'}</span>
       </div>}
-      {matchingRows.map((row, index) => {
+      <WindowedList items={matchingRows} identity={row => row.messageId} target={targetMessageId}>{(row, index) => {
         const day = Number.isFinite(row.createdAt) ? dayKey(row.createdAt) : null;
         return <Fragment key={row.messageId}>
           {day && (!index || day !== dayKey(matchingRows[index - 1].createdAt)) &&
@@ -252,7 +264,7 @@ export function PhoneChat({ recovery, initial, capture, open, roleId, roleName, 
             </div>
           </article>
         </Fragment>;
-      })}
+      }}</WindowedList>
       {liveText ? <article className="dialogue-phone-message"><div className="dialogue-phone-content dialogue-phone-text">{liveText}</div></article>
         : pending && <span className="dialogue-phone-note" role="status">正在等待短信回复…</span>}
       {failed && !recovery && <Button variant="default" onClick={onRetry}>重试短信回复</Button>}

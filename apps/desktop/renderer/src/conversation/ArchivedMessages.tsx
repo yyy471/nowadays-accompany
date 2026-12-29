@@ -1,6 +1,9 @@
+import { WindowedList } from './WindowedList';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { Button, Modal, Select } from '../ui';
+import { useHistorySearch, messageSearchPath } from './history-search';
+import { termsFor } from './history';
+import { Button, Modal, Select, SearchInput } from '../ui';
 import { LIMIT } from './session-types';
 import type { MessagePageView, MessageView, WindowView } from './api-types';
 import './archived-messages.css';
@@ -14,6 +17,7 @@ function Archive({ roleId, roleName, item }: { roleId: string; roleName: string;
   const scroller = useRef<HTMLDivElement>(null);
   const distance = useRef(0);
   const previousTop = useRef(0);
+  const [query, setQuery] = useState('');
   const [before, setBefore] = useState<number>();
   const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -47,23 +51,36 @@ function Archive({ roleId, roleName, item }: { roleId: string; roleName: string;
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [roleId, item.windowId, before, retry]);
+  const lookup = useHistorySearch<Pick<MessagePageView, 'items' | 'nextBefore'>>(messageSearchPath(roleId, item.windowId), next, { query });
+  const terms = termsFor(query);
+  const matches = terms.length ? [...lookup.pages.flatMap(page => page.items), ...rows].filter(row => {
+    const text = [row.content, ...row.attachments?.map(file => file.fileName) ?? [],
+      ...row.references?.map(ref => [ref.fileName, ref.excerpt].join(' ')) ?? []].join('\n').toLocaleLowerCase();
+    return row.windowId === item.windowId && terms.every(term => text.includes(term));
+  }) : rows;
   if (!rows.length && !loading && !failed && next == null) return null;
   return <section className="dialogue-archive">
+    <SearchInput label="搜索旧记录" placeholder="查找本窗口的全部记录" value={query}
+      onChange={event => setQuery(event.target.value)} clear={{ label: '清除搜索', onClear: () => setQuery('') }}/>
     <div className="dialogue-archive-stream" ref={scroller} aria-label={archiveName(item)}
       onScroll={event => {
         const host = event.currentTarget;
         if (loading && before != null) distance.current = host.scrollHeight - host.scrollTop;
-        if (!failed && host.scrollTop < previousTop.current && host.scrollTop <= 32) earlier();
+        if (!terms.length && !failed && host.scrollTop < previousTop.current && host.scrollTop <= 32) earlier();
         previousTop.current = host.scrollTop;
       }}>
     {failed ? <Button size="sm" onClick={() => setRetry(n => n + 1)}>重试读取</Button>
       : loading ? <span role="status">正在读取…</span>
+      : lookup.active ? <div role="status">{lookup.status}{lookup.more && <Button size="sm" busy={lookup.busy}
+        onClick={lookup.load}>{lookup.failed ? '重新查找' : '更早的匹配记录'}</Button>}</div>
       : next != null && <Button size="sm" onClick={earlier}>查看更早的内容</Button>}
-    {rows.map(row => <article key={row.messageId}>
+    {!matches.length && !lookup.busy && !failed && !loading && <p>没有匹配的记录。</p>}
+    <WindowedList items={matches} identity={row => row.messageId}>{row => <article key={row.messageId}>
       <small>{row.sender === 'user' ? '我' : roleName} · {row.channel === 'phone' ? '手机' : '现场'} · {new Date(row.createdAt).toLocaleString()}</small>
-      <p>{row.content}</p>
+      {row.content && <p>{row.content}</p>}
+      {row.references?.map(ref => <div key={ref.referenceId}>引用 · {ref.fileName} {ref.excerpt}</div>)}
       {row.attachments?.map(attachment => <div key={attachment.attachmentId}>{attachment.fileName}</div>)}
-    </article>)}
+    </article>}</WindowedList>
     </div>
   </section>;
 }

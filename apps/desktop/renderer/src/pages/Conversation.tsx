@@ -341,6 +341,9 @@ function DirectConversation({
   }, [currentId, role?.definitionRevision, stopReceipt]);
   const windowDraft = useWindowDraft(currentId, session.windowId, snapshot, messageDrafts, openingDrafts);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  // 关闭面板、切换窗口或再次定位时，迟到的原文不能夺走当前阅读位置。
+  const pendingLocation = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pendingLocation.current?.abort(), [currentId, session.windowId, historyOpen, phoneOpen]);
   const [phoneTarget, setPhoneTarget] = useState<string | null>(null);
   const phoneRows = snapshot?.phoneMessages ?? [];
   const { phoneUnread, markPhoneRead } = usePhoneRead(currentId, session.windowId, snapshot, phoneOpen);
@@ -1033,10 +1036,15 @@ function DirectConversation({
   };
 
   const locateMessage = async (messageId: string, segmentId?: string) => {
+    pendingLocation.current?.abort();
+    const request = new AbortController();
+    pendingLocation.current = request;
     const matches = (item: PerfRow) => item.messageId === messageId && (!segmentId || item.segmentId === segmentId);
     const existing = snapshot?.messages.find(matches)
       ?? snapshot?.historyMessages.find(matches)
-      ?? await session.locateMessage(messageId, segmentId);
+      ?? await session.locateMessage(messageId, segmentId, request.signal);
+    if (request.signal.aborted) return;
+    pendingLocation.current = null;
     if (existing?.channel === 'phone') {
       setPhoneTarget(existing.messageId);
       setPhoneOpen(true);
@@ -1339,7 +1347,8 @@ function DirectConversation({
                   }} />}
           </div>
         </section>
-        <HistoryPanel onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages} detachedMessages={snapshot.detachedMessages}
+        <HistoryPanel roleId={currentId} windowId={session.windowId ?? ''} before={snapshot.historyBefore}
+            onLocateRemote={locateMessage} onSpeaker={theater ? row => voice.play(row) : undefined} open={historyOpen} feedback={historyOpen ? feedback : null} messages={snapshot.historyMessages} detachedMessages={snapshot.detachedMessages}
             roleName={roleName} story={snapshot.dialogueMode === 'story'}
             loading={snapshot.historyLoading} complete={snapshot.historyComplete} error={snapshot.historyError}
             openerRef={historyButton}
@@ -1356,7 +1365,7 @@ function DirectConversation({
             onClose={toggleHistory} />
     </>)}
 
-    <PhoneChat key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
+    <PhoneChat windowId={session.windowId ?? ''} before={snapshot.phoneBefore} key={`${currentId}:${session.windowId}`} open={phoneOpen} roleId={currentId} roleName={roleName}
       recovery={recovery(true)} capture={phoneCapture} initial={!restored.current && back?.windowId === session.windowId ? back?.phone : undefined}
       rows={phoneRows} submissionBlocked={snapshot.submissionBlocked} pending={snapshot.phonePending === true} failed={snapshot.phoneFailed === true} liveText={snapshot.phoneLiveText}
       hasOlder={snapshot.phoneHasOlder === true} loadingOlder={snapshot.phoneLoadingOlder === true}

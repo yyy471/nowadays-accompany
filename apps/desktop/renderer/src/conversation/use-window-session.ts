@@ -32,7 +32,7 @@ import type { PerfRow } from './history';
 import type { ConversationSnapshot, PendingReply, SessionContext, SessionEvent, SubmissionRecord } from './session-types';
 import { createEmptyState, LIMIT, makeUuid, pendingSubmission, rememberScene, sceneSubmissionError, submitMessageBody } from './session-types';
 import { applyStoryRetryProjection, buildSnapshot, hydratePage, mergeMessageIntoState, mergeTerminalReply } from './session-snapshot';
-import { advancePending, handleStreamEvent, markRegenerating, refreshPreparation, subscribeEvents, windowSnapshotPath } from './session-events';
+import { advancePending, handleStreamEvent, markRegenerating, refreshPreparation, subscribeEvents, fetchWindowSnapshot } from './session-events';
 import { StageFrameGate } from './stage-frame';
 import { createStageRevealBridge } from './stage-reveal';
 import { PerformanceController, type PerformanceAnchor } from './performance-controller';
@@ -294,7 +294,7 @@ export function useWindowSession({
     } else emit({ reason: 'load' });
     let active = true;
     const controller = new AbortController();
-    void api<MessagePageView>(windowSnapshotPath(targetRole, targetWindow, clientId), { signal: controller.signal }).then(page => {
+    void fetchWindowSnapshot(targetRole, targetWindow, clientId, controller.signal).then(page => {
       if (!active || state.current.generation !== generation) return;
       hydratePage(ctx, page);
       queueRefresh.current = null;
@@ -909,7 +909,7 @@ export function useWindowSession({
     if (!targetRole || !targetWindow) return;
     const generation = current.generation;
     try {
-      const page = await api<MessagePageView>(windowSnapshotPath(targetRole, targetWindow, ctx.clientId));
+      const page = await fetchWindowSnapshot(targetRole, targetWindow, ctx.clientId);
       if (state.current.generation !== generation || roleRef.current !== targetRole || state.current.windowId !== targetWindow) return;
       const grouped = groupSegments(page.segments);
       const serverDeleted = new Set(page.latestTurn?.deletedMessageIds ?? []);
@@ -1107,7 +1107,7 @@ export function useWindowSession({
   // 历史面板直接使用同一份已载入记录，定位不再重复请求中间页。
   const visibleRow = useCallback((rowId: number) => build().messages.find(row => row.id === rowId), [build]);
 
-  const locateMessage = useCallback(async (messageId: string, segmentId?: string): Promise<PerfRow | null> => {
+  const locateMessage = useCallback(async (messageId: string, segmentId?: string, signal?: AbortSignal): Promise<PerfRow | null> => {
     const current = state.current;
     const targetRole = roleRef.current;
     const loaded = current.messages.get(messageId) ?? current.historyEntries.get(messageId);
@@ -1116,8 +1116,8 @@ export function useWindowSession({
     }
     if (!loaded && targetRole && current.windowId) {
       try {
-        const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(current.windowId)}/messages/${encodeURIComponent(messageId)}`);
-        if (state.current !== current || roleRef.current !== targetRole || detail.message.messageId !== messageId ||
+        const detail = await api<MessageDetailView>(`/v1/roles/${encodeURIComponent(targetRole)}/windows/${encodeURIComponent(current.windowId)}/messages/${encodeURIComponent(messageId)}`, { signal });
+        if (signal?.aborted || state.current !== current || roleRef.current !== targetRole || detail.message.messageId !== messageId ||
             detail.message.windowId !== current.windowId || current.locallyDeletedMessageIds.has(messageId)) return null;
         if (detail.message.channel === 'phone') {
           current.historyEntries.set(messageId, { record: detail.message, segments: [] });

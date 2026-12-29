@@ -139,6 +139,7 @@ export interface ListMessagesResult {
 }
 
 export interface MessagePageQuery {
+  searchTerms?: readonly string[];
   channel?: MessageChannel;
   upToSeq?: number;
   batchId?: string;
@@ -858,6 +859,18 @@ export class RoleStore {
     const filterSql = attachmentFilterClause(query.attachmentFilter);
     const channelSql = query.channel === undefined ? "" : "AND m.channel = ?";
     const channelParams = query.channel === undefined ? [] : [query.channel];
+    // 只在回看时匹配玩家能看到的正文、已提交的文件名和引用。每个词可命中不同字段。
+    const searchSql = query.searchTerms ? `AND m.status NOT IN ('generating', 'regenerating', 'regenerating_deleted', 'failed')
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) term
+        WHERE instr(lower(m.content), term.value) = 0
+          AND NOT EXISTS (SELECT 1 FROM message_attachments a
+            WHERE a.message_id = m.message_id AND a.status = 'committed' AND instr(lower(a.file_name), term.value))
+          AND NOT EXISTS (SELECT 1 FROM message_references r
+            LEFT JOIN message_attachments a ON a.attachment_id = r.target_attachment_id AND a.role_id = r.role_id
+            WHERE r.source_message_id = m.message_id AND
+              (instr(lower(r.excerpt), term.value) OR instr(lower(a.file_name), term.value)))
+      )` : '';
     const hydrate = (rows: MessageRow[]): MessageRecord[] => {
       const items = rows.map(mapMessage);
       const ids = items.map((item) => item.messageId);
@@ -904,9 +917,10 @@ export class RoleStore {
           WHERE window_id = ? AND sequence < ? AND m.deleted_at IS NULL
           ${filterSql}
           ${channelSql}
+          ${searchSql}
           ORDER BY sequence DESC LIMIT ?`,
       )
-      .all(windowId, before, ...channelParams, limit + 1) as MessageRow[];
+      .all(windowId, before, ...channelParams, ...(query.searchTerms ? [JSON.stringify(query.searchTerms)] : []), limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
     const page = (hasMore ? rows.slice(0, limit) : rows).reverse();
     return {

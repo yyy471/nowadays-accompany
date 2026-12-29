@@ -21,6 +21,7 @@ import {
 import { SceneImageStore } from "../../storage/media/scene-image-store.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
+import type { HistorySearch } from "../../domain/history-search.js";
 import type { AttachmentHistoryFilter } from "../../domain/message-reference.js";
 import { AppError } from "../../domain/errors.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -30,6 +31,7 @@ import {
 } from "./latest-turn-capability.js";
 
 export interface MessagePageResult extends ListMessagesResult {
+  phoneTail?: ListMessagesResult["items"];
   segments: MessageSegmentRecord[];
   activeReply: ConversationActiveReply | null;
   failedReply: FailedReply | null;
@@ -124,6 +126,7 @@ export class MessageService {
     attachmentFilter: AttachmentHistoryFilter = "all",
     channel?: MessagePageQuery["channel"],
     clientId?: string,
+    includePhoneState = false,
   ): MessagePageResult {
     return this.access.withStore(roleId, (storage) => {
       const db = storage.business.db;
@@ -139,7 +142,11 @@ export class MessageService {
         });
         const store = new ConversationStore(db, roleId);
         // 与游标共用本次读快照。V61 的当前回复仅投影宿主已发布部分。
-        const activeReply = store.getActiveReply(windowId, channel);
+        // 现场首屏单独分页。附带最近一轮短信，供重连恢复正在生成、已提交或失败的短信。
+        const phoneTail = includePhoneState && channel === "scene" && before === null && after === null
+          ? storage.business.listMessagePage(roleId, windowId, { limit: 2, channel: "phone" }).items
+          : undefined;
+        const activeReply = store.getActiveReply(windowId, phoneTail ? undefined : channel);
         const streamCursor = new StreamReplay(db, roleId).snapshotCursor(windowId);
         const presentationAck = clientId && activeReply?.outputEpoch !== undefined
           ? new PresentationAckStore(db, roleId).getAck({
@@ -149,6 +156,7 @@ export class MessageService {
         const messageIds = page.items.map((message) => message.messageId);
         return {
           ...page,
+          ...(phoneTail?.length ? { phoneTail } : {}),
           segments: store.listMessageSegmentsForMessages(windowId, messageIds),
           activeReply,
           failedReply: store.getFailedReply(windowId, true),
@@ -184,6 +192,19 @@ export class MessageService {
         throw error;
       }
     });
+  }
+
+  search(roleId: string, windowId: string, input: HistorySearch & { attachmentFilter: AttachmentHistoryFilter }) {
+    return this.access.withStore(roleId, ({ business }) => business.db.transaction(() => {
+      const page = business.listMessagePage(roleId, windowId, {
+        limit: input.limit, searchTerms: input.query, attachmentFilter: input.attachmentFilter,
+        ...(input.before !== undefined && { before: input.before }),
+        ...(input.channel && { channel: input.channel })
+      });
+      const ids = page.items.map(item => item.messageId);
+      const segments = new ConversationStore(business.db, roleId).listMessageSegmentsForMessages(windowId, ids);
+      return { items: page.items, nextBefore: page.nextBefore, segments };
+    })());
   }
 
   records(roleId: string, windowId: string, query: MessagePageQuery): ListMessagesResult {

@@ -1,10 +1,12 @@
+import { WindowedList } from './WindowedList';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { RoomFace } from './RoomDirectory';
 import { appearanceAssetUrl } from '../types';
 import { Button, ControlButton, Icon, SearchInput, Select } from '../ui';
 import { RoomChannels } from './RoomStory';
-import { dateLabel, dayKey } from './history';
+import { useHistorySearch } from './history-search';
+import { dateLabel, dayKey, keyToDate, termsFor } from './history';
 import { channelOf, nominationIssue, replyTarget, roomChannelLabels, roomHistoryLine, seatPresent } from './room-performance';
 import { mergeRoomHistory, type Page, type RoomChannel, type Snapshot, type Turn } from './room-sync';
 
@@ -74,20 +76,26 @@ export function RoomHistory({ path, room, initial }: { path: string; room: Snaps
       if (!controller.signal.aborted) setBusy(false);
     }
   }
+  const day = date ? keyToDate(date) : null;
+  const lookup = useHistorySearch<Page>(path + '/history/search', before, {
+    query, channel: filter === 'all' ? undefined : filter, speaker: speaker || undefined,
+    day: day ? [day.toISOString(), new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).toISOString()] : undefined
+  });
   const records = useMemo(() => {
-    return replay.turns.filter(roomHistoryLine).map(turn => ({
+    const all = [...lookup.pages.flatMap(page => page.turns), ...replay.turns];
+    return all.filter(roomHistoryLine).map(turn => ({
       turn,
       author: turn.speakerRoleId ? 'role:' + turn.speakerRoleId : turn.kind,
       day: turn.createdAt ? dayKey(turn.createdAt) : '',
       text: turn.content.toLocaleLowerCase(),
     }));
-  }, [replay.turns]);
+  }, [replay.turns, lookup.pages]);
   const names = new Map(records.map(({ author, turn }) => [author, turn.name]));
   const dates = [...new Set(records.map(row => row.day).filter(Boolean))].reverse();
-  const needle = query.trim().toLocaleLowerCase();
-  const filtered = Boolean(needle || speaker || date);
+  const terms = termsFor(query);
+  const filtered = Boolean(terms.length || speaker || date);
   const turns = records.filter(row => (filter === 'all' || channelOf(row.turn) === filter) &&
-    (!speaker || row.author === speaker) && (!date || row.day === date) && (!needle || row.text.includes(needle)));
+    (!speaker || row.author === speaker) && (!date || row.day === date) && terms.every(term => row.text.includes(term)));
   return <div className="room-replay room-modal-content">
     <RoomChannels label="回看范围" value={filter} all change={value => { setFilter(value); setImageId(''); }}/>
     <div className="room-history-tools">
@@ -103,7 +111,7 @@ export function RoomHistory({ path, room, initial }: { path: string; room: Snaps
       </Select>
     </div>
     <div className="room-setting">
-      <small role="status">{turns.length} 条发言{before ? ' · 仅检索已加载的记录' : ''}</small>
+      <small role="status">{turns.length} 条发言{lookup.status && ' · ' + lookup.status}</small>
       {(filtered || filter !== 'all') && <Button size="sm" variant="ghost" onClick={() => {
         setDate(''); setSpeaker(''); setQuery(''); setFilter('all'); setImageId('');
       }}>清空条件</Button>}
@@ -113,9 +121,10 @@ export function RoomHistory({ path, room, initial }: { path: string; room: Snaps
       if (!error && !filtered && top < previousTop.current && top <= 64) void older();
       previousTop.current = top;
     }}>
-      {before && <Button size="sm" busy={busy} onClick={() => void older()}>{error ? '重试' : '加载更早的对白'}</Button>}
+      {lookup.more && <Button size="sm" busy={lookup.busy} onClick={lookup.load}>{lookup.failed ? '重新查找' : '更早的匹配发言'}</Button>}
+      {!lookup.active && before && <Button size="sm" busy={busy} onClick={() => void older()}>{error ? '重试' : '加载更早的对白'}</Button>}
       {error && <p role="alert">{error}</p>}
-      {turns.length ? turns.map(({ turn, day }, index) =>
+      {turns.length ? <WindowedList items={turns} identity={row => row.turn.turnId}>{({ turn, day }, index) =>
         <article key={turn.turnId}>
           {day && day !== turns[index - 1]?.day && <h4>{dateLabel(day)}</h4>}
           <header><strong>{turn.name}{turn.status === 'interrupted' && '（已中断）'}</strong>
@@ -130,7 +139,7 @@ export function RoomHistory({ path, room, initial }: { path: string; room: Snaps
             </Button>
             {imageId === turn.scene.assetId && <img src={path + '/images/' + encodeURIComponent(imageId)} alt="过场图"/>}
           </>}
-        </article>) : <p>{before ? '这段记录里还没有匹配的发言，可以继续往前查看。' : filtered ? '没有符合条件的发言。' : '还没有可以回看的发言。'}</p>}
+        </article>}</WindowedList> : <p>{lookup.busy || lookup.failed ? lookup.status : before && !lookup.active ? '这段记录里还没有匹配的发言，可以继续往前查看。' : filtered ? '没有符合条件的发言。' : '还没有可以回看的发言。'}</p>}
     </div>
   </div>;
 }

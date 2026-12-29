@@ -19,8 +19,15 @@ import { applyAnnotationUpdate, hydratePage, mergeTerminalReply, pendingRows, pr
 import { revisionOf } from './session-projection-cache';
 import { latestRoundMessages } from './latest-turn';
 
-export function windowSnapshotPath(role: string, windowId: string, clientId: string) {
-  return `/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}/messages?limit=${LIMIT}&clientId=${encodeURIComponent(clientId)}`;
+export async function fetchWindowSnapshot(role: string, windowId: string, clientId: string, signal?: AbortSignal) {
+  const path = `/v1/roles/${encodeURIComponent(role)}/windows/${encodeURIComponent(windowId)}/messages`;
+  const page = await api<MessagePageView & { phoneTail?: MessageView[] }>(
+    `${path}?limit=${LIMIT}&channel=scene&includePhoneState=1&clientId=${encodeURIComponent(clientId)}`, { signal });
+  if (page.phoneTail?.length) {
+    page.items = page.items.concat(page.phoneTail.filter(row => row.channel === 'phone' && row.windowId === windowId))
+      .sort((a, b) => a.sequence - b.sequence);
+  }
+  return page;
 }
 
 /** 读取实时事件游标后建立连接；地址解析失败时退回同源代理。 */
@@ -50,7 +57,7 @@ export function subscribeEvents(ctx: SessionContext, targetRole: string, targetW
         const pending = old.pending;
         // 提交回执与快照交错时等待本地提交结算，避免旧请求覆盖新窗口或丢失草稿。
         if (pending?.awaitingSubmission) throw new Error('SUBMISSION_IN_FLIGHT');
-        const page = await api<MessagePageView>(windowSnapshotPath(targetRole, targetWindow, ctx.clientId), { signal });
+        const page = await fetchWindowSnapshot(targetRole, targetWindow, ctx.clientId, signal);
         if (signal.aborted || !ownsWindow()) return;
         if (!isStreamCursor(page.streamCursor) || old.pending !== pending) throw new Error('SNAPSHOT_STALE');
         const fresh = createEmptyState();

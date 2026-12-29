@@ -8,6 +8,7 @@ import { parseBody } from "./validation.js";
 import { readJsonBody } from "./body.js";
 import { startSse } from "./sse.js";
 import { abortSignalFor } from "./request-signal.js";
+import { roomHistorySearchSchema } from "../domain/history-search.js";
 import { prepareRoomAvatar } from "../application/media/room-avatar.js";
 import { requireSpeechText } from "../application/media/voice-service.js";
 const id = z.string().min(1).max(160);
@@ -62,6 +63,10 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
   router.add("POST", path + "/director", async ({ params, request }) => {
     const body = parseBody(z.object({ directorModelBinding: director.nullable(), metadataRevision: z.number().int().nonnegative().safe() }).strict(), await readJsonBody(request));
     return { status: 200, body: rooms.setDirector(params.roomId!, body.directorModelBinding, body.metadataRevision) };
+  });
+  router.add("POST", path + "/history/search", async ({ params, request }) => {
+    const input = parseBody(roomHistorySearchSchema, await readJsonBody(request));
+    return { status: 200, body: rooms.history(params.roomId!, input.before, input.limit, input) };
   });
   router.add("GET", path + "/history", ({ params, url }) => {
     const { before, limit } = parseBody(z.object({

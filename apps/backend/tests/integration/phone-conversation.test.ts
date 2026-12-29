@@ -124,6 +124,16 @@ test("手机与现场同窗存储，历史先按渠道分页，手机不会发�
     assert.equal((await send("你到哪了？", "scene", submission)).status, 409);
     assert.equal((await send("又见面了，收到短信了吗？", "scene")).status, 201);
     await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const search = (query: string, channel: string) => fetch(url + "/search", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query, channel, limit: 1 }),
+    });
+    const found = await search("你到 哪了", "phone");
+    assert.equal(found.status, 200);
+    assert.deepEqual((await found.json() as { items: { messageId: string }[] }).items.map(row => row.messageId), [phoneQuestionId]);
+    assert.deepEqual((await (await search("你到 哪了", "scene")).json() as { items: unknown[] }).items, []);
+    assert.deepEqual((await (await search("%_", "phone")).json() as { items: unknown[] }).items, []);
+    assert.equal((await search(" ", "scene")).status, 400);
     const response = await fetch(`${url}?channel=phone&limit=1`);
     assert.equal(response.status, 200);
     const parsed = await response.json() as { items: Array<{ channel: string; content: string; sender: string }>; nextBefore: number; segments: unknown[] };
@@ -206,6 +216,12 @@ test("未完成的短信可由实际发送的新短信中断，半截舞台标�
     });
     submit("第一条");
     await started.promise;
+    const live = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, null, 1, null, "all", "scene", "client", true);
+    assert.equal(live.items.length, 0);
+    const full = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, null, 20);
+    assert.deepEqual(live.activeReply, full.activeReply);
+    assert.deepEqual(live.awaitingReply, full.awaitingReply);
+    assert.ok(live.phoneTail?.some(row => row.content === "第一条"));
     submit("第二条");
     finishOld.resolve();
     await fixture.app.conversation.waitForIdle(fixture.roleId);
@@ -255,6 +271,10 @@ test("同窗多批排队时，首批超时只补答一次，手工重试成功�
     }).message.messageId);
   app.conversation.updateInputState({ ...input, typing: false });
   await app.conversation.waitForIdle(roleId);
+  const scene = app.services.messages.list(roleId, windowId, null, 1, null, "all", "scene", "queue", true);
+  assert.deepEqual(scene.items.map(row => row.messageId), [queued[1]]);
+  assert.deepEqual(scene.phoneTail?.map(row => row.messageId), [queued[2]]);
+  assert.equal(scene.nextBefore, scene.items[0]!.sequence);
   const failed = page().failedReply;
   assert.ok(failed);
   assert.equal(failed.messageId, queued[1]);

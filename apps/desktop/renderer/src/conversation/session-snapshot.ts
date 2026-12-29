@@ -129,6 +129,8 @@ export function buildSnapshot(
     phoneMessages: views.phone,
     phonePending: pendingChannel === "phone",
     phoneHasOlder: current.phoneBefore !== null,
+    phoneBefore: current.phoneBefore,
+    historyBefore: current.nextBefore,
     phoneLoadingOlder: current.phoneLoading,
     phoneError: current.phoneError,
     phoneHistoryError: current.phoneHistoryError,

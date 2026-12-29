@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import type { RoomHistorySearch } from "../../domain/history-search.js";
 import { AppError } from "../../domain/errors.js";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
 import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
@@ -354,10 +355,22 @@ export class RoomStore {
     return (this.db.prepare("SELECT data FROM group_turns ORDER BY seq").all() as Row[]).map(parseTurn);
   }
   /** 仅供玩家回看。主动把原稿与 RoomTurn 分开，避免被发言、检索和记忆复用。 */
-  playerPage(before = Number.MAX_SAFE_INTEGER, limit = 40) {
+  playerPage(before = Number.MAX_SAFE_INTEGER, limit = 40, search?: RoomHistorySearch) {
+    // 与玩家回看使用同一份原稿，排除已删除、生成中和不可见的发言。
+    const where = search ? `
+      AND coalesce(json_extract(data,'$.deleted'), 0) = 0
+      AND (json_extract(data,'$.status')='completed' OR
+        (json_extract(data,'$.status')='interrupted' AND json_array_length(data,'$.segments')>0))
+      AND (? IS NULL OR coalesce(json_extract(data,'$.channel'),'scene')=?)
+      AND (? IS NULL OR coalesce('role:'||json_extract(data,'$.speakerRoleId'),json_extract(data,'$.kind'))=?)
+      AND (? IS NULL OR (json_extract(data,'$.createdAt')>=? AND json_extract(data,'$.createdAt')<?))
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) term
+        WHERE instr(lower(coalesce(nullif(original_text,''),json_extract(data,'$.content'))),term.value)=0)` : '';
+    const params = search ? [search.channel ?? null, search.channel ?? null, search.speaker ?? null, search.speaker ?? null,
+      search.day?.[0] ?? null, search.day?.[0] ?? null, search.day?.[1] ?? null, JSON.stringify(search.query)] : [];
     const rows = this.db.prepare(`SELECT seq,turnId,data,original_text AS original FROM group_turns
-      LEFT JOIN room_player_inputs ON turn_id=turnId WHERE seq<? ORDER BY seq DESC LIMIT ?`)
-      .all(before, limit + 1) as Array<Row & {seq: number; turnId: string; original: string | null}>;
+      LEFT JOIN room_player_inputs ON turn_id=turnId WHERE seq<? ${where} ORDER BY seq DESC LIMIT ?`)
+      .all(before, ...params, limit + 1) as Array<Row & {seq: number; turnId: string; original: string | null}>;
     const nextBefore = rows.length > limit ? rows[limit - 1]!.seq : null;
     const originals = new Map(rows.flatMap(row => row.original ? [[row.turnId, row.original] as const] : []));
     return { nextBefore, originals, turns: rows.slice(0, limit).reverse().map(parseTurn) };

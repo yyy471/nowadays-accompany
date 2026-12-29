@@ -159,7 +159,7 @@ test('V2 重置先关闭旧流，再依原子快照重建；新代可回到更�
   old.onerror?.();
   old.send('execution', { type: 'task_cancelled', streamEpoch: 2, streamEventId: 99 });
   await tick();
-  assert.deepEqual(requests, ['/v1/roles/role/windows/win/messages?limit=40&clientId=client']);
+  assert.deepEqual(requests, ['/v1/roles/role/windows/win/messages?limit=40&channel=scene&includePhoneState=1&clientId=client']);
   assert.deepEqual(emitted, ['reset', 'load']);
   assert.equal(streams.length, 2);
   const latest = streams[1]!;

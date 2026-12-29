@@ -121,6 +121,8 @@ export interface ConversationSnapshot extends PerformanceSnapshot {
   phonePending?: boolean;
   phoneLiveText?: string;
   phoneHasOlder?: boolean;
+  phoneBefore?: number | null;
+  historyBefore?: number | null;
   phoneLoadingOlder?: boolean;
   phoneError?: string | null;
   phoneHistoryError?: string | null;

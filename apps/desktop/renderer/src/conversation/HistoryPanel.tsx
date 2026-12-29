@@ -1,3 +1,5 @@
+import { WindowedList } from './WindowedList';
+import { useMessageSearch } from './history-search';
 import { PaperSkeleton } from '../components/PaperSkeleton';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Button, ControlButton, Icon, IconButton, SearchInput, readMotionTime, useMotionPolicy } from '../ui';
@@ -58,6 +60,19 @@ function MarkedText({
   return inline ? <InlineDialogue text={text} renderPart={renderPart} /> : <>{renderPart(text)}</>;
 }
 
+function HistoryDetails({ row, query = '' }: { row: PerfRow; query?: string }) {
+  if (!row.attachments?.length && !row.references?.length) return null;
+  return <span className="dialogue-history-details">
+    {row.attachments?.map(file => <span key={file.attachmentId}>
+      {file.kind === 'image' ? '图片' : '附件'} · <MarkedText text={file.fileName} query={query} />
+    </span>)}
+    {row.references?.map(ref => {
+      const detail = [ref.fileName, ref.excerpt].filter(Boolean).join(' · ');
+      return <span key={ref.referenceId}>引用{detail && <> · <MarkedText text={snippet(detail, query, 160)} query={query} /></>}</span>;
+    })}
+  </span>;
+}
+
 function hitJumpLabel(card: SnippetCard, query: string, roleName: string): string {
   const target = card.lines.find(line => line.main) ?? card.lines[0];
   if (!target) return '回到这句';
@@ -73,15 +88,15 @@ export function HistoryPanel({
   open,
   feedback,
   sources,
-  messages,
+  messages: local, roleId, windowId, before, onLocateRemote,
   detachedMessages,
   roleName,
   story,
-  loading,
-  complete,
-  error,
+  loading: loadingPage,
+  complete: pageComplete,
+  error: pageError,
   onLoadEarlier,
-  onLocate,
+  onLocate: locateLocal,
   onClose,
   onSpeaker,
   openerRef,
@@ -90,6 +105,10 @@ export function HistoryPanel({
   feedback?: ReactNode;
   sources?: ReactNode;
   messages: PerfRow[];
+  roleId: string;
+  windowId: string;
+  before?: number | null;
+  onLocateRemote: (messageId: string, segmentId?: string) => void;
   detachedMessages?: ReadonlySet<string>;
   roleName: string;
   story: boolean;
@@ -132,6 +151,16 @@ export function HistoryPanel({
     if (target?.isConnected) target.focus({ preventScroll: true });
   };
 
+  const lookup = useMessageSearch(roleId, windowId, present ? before : null, query, 'scene', local, attachmentFilter);
+  const messages = lookup.rows;
+  const loading = lookup.active ? lookup.busy : loadingPage;
+  const complete = lookup.active ? !lookup.more : pageComplete;
+  const error = lookup.active ? (lookup.failed ? lookup.status : '') : pageError;
+  const onLocate = (id: number) => {
+    if (id >= 0) return locateLocal(id);
+    const row = messages.find(row => row.id === id);
+    if (row) onLocateRemote(row.messageId, row.segmentId);
+  };
   const filteredMessages = useMemo(() => present ? filterHistoryRows(messages, attachmentFilter) : [], [present, messages, attachmentFilter]);
   const days = useMemo(() => buildDays(filteredMessages), [filteredMessages]);
   const dayMap = useMemo(() => new Map(days.map(day => [day.key, day])), [days]);
@@ -270,15 +299,15 @@ export function HistoryPanel({
 
   const onQuery = (value: string) => {
     const nextTerms = termsFor(value);
-    setByDate(!nextTerms.length && !!selectedDay && selectedDay.key !== latestKey);
+    setByDate(false);
     setQuery(value);
     if (!nextTerms.length) {
       selectedHit.current = null;
       setHitIndex(-1);
-      setSelectedKey(selectedDay?.key ?? latestKey);
+      setSelectedKey(latestKey);
       return;
     }
-    const nextHits = findHits(filteredMessages, value);
+    const nextHits = findHits(filterHistoryRows(local, attachmentFilter), value);
     if (!nextHits.length) {
       selectedHit.current = null;
       setHitIndex(-1);
@@ -366,13 +395,18 @@ export function HistoryPanel({
     return () => resize.disconnect();
   }, [open, continuous]);
 
-  const readPrevious = () => {
-    const host = streamScroll.current;
-    if (!host || loading || complete || !open || anchor.current) return;
+  function rememberReadingPosition(host: HTMLElement) {
     const top = host.getBoundingClientRect().top;
     const first = Array.from(host.querySelectorAll<HTMLElement>('[data-message-id]')).find(row => row.getBoundingClientRect().bottom > top);
     if (first?.dataset.messageId) anchor.current = { id: first.dataset.messageId, offset: first.getBoundingClientRect().top - top };
-    onLoadEarlier();
+  }
+
+  const readPrevious = () => {
+    const host = streamScroll.current;
+    if (!host || loading || complete || !open || anchor.current) return;
+    rememberReadingPosition(host);
+    if (lookup.active) lookup.load();
+    else onLoadEarlier();
   };
 
   useLayoutEffect(() => {
@@ -539,7 +573,7 @@ export function HistoryPanel({
           : terms.length
             ? '这天没有命中，以下为当天记录'
             : continuous ? `${days.length} 天 · ${days.reduce((count, day) => count + day.count, 0)} 条消息` : selectedDay ? `${selectedDay.count} 条消息 · ${sessions.length} 个时段` : ''}</span>
-        {!complete && <span role="status">仅检索已加载的消息</span>}
+        {lookup.active && !lookup.failed && <span role="status">{lookup.status}</span>}
       </div>
       <div className="dialogue-day-tools">
         <span className="dialogue-timeline-legend" hidden={!timelineOpen} aria-hidden="true"><i className="tier-1" /><i className="tier-2" /><i className="tier-3" /><span>消息多少</span></span>
@@ -550,28 +584,29 @@ export function HistoryPanel({
     <div className="dialogue-history-stream" ref={streamScroll} data-empty={noHits ? '' : undefined}
       onScroll={({ currentTarget }) => {
         const top = currentTarget.scrollTop;
+        if (loading && anchor.current) rememberReadingPosition(currentTarget);
         if (continuous && top < previousTop.current && top <= 80 && !error) readPrevious();
         previousTop.current = top;
         atEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - top < 24;
       }}>
       {!complete && !error && <div className="dialogue-earlier">
         <Button size="sm" variant="ghost" disabled={loading} onClick={readPrevious}>
-          {loading ? '正在加载…' : '加载更早消息'}
+          {loading ? '正在加载…' : lookup.active ? '更早的匹配结果' : '加载更早消息'}
         </Button>
       </div>}
       {loading && !days.length ? <PaperSkeleton label="正在读取历史…" /> : !days.length
         ? <div className="dialogue-history-empty"><Icon name="history" size={30} />
-            <h3>{!complete ? '已加载的消息中没有匹配项' : attachmentFilter === 'image' ? '现场还没有图片' : attachmentFilter === 'document' ? '没有符合条件的文件'
+            <h3>{lookup.active && (!complete || lookup.invalid) ? lookup.status : attachmentFilter === 'image' ? '现场还没有图片' : attachmentFilter === 'document' ? '没有符合条件的文件'
               : attachmentFilter === 'delivery' ? '还没有角色交付' : '还没有可检索的历史。'}</h3>
             {attachmentFilter !== 'all' || terms.length > 0
               ? <Button size="sm" onClick={reset}>显示全部消息</Button>
               : complete && <p>发出第一条消息后，这里会按日期留下对话。</p>}</div>
         : noHits
-          ? <div className="dialogue-history-empty"><Icon name="search" size={28} /><h3>这段时间里，还没找到。</h3><p>{complete ? '换一个词试试，或清空条件看看全部日期。' : '可以加载更早消息继续查找。'}</p><button type="button" className="dialogue-empty-reset" onClick={reset}>清空条件</button></div>
+          ? <div className="dialogue-history-empty"><Icon name="search" size={28} /><h3>{lookup.active && (loading || lookup.invalid || !complete) ? lookup.status : '没有找到匹配的消息'}</h3><p>{complete && '换一个词试试，或清空条件看看全部日期。'}</p><button type="button" className="dialogue-empty-reset" onClick={reset}>清空条件</button></div>
           : <div key={`${selectedKey}:${showingHits ? 'hits' : 'day'}`} ref={listRef} className="dialogue-history-list" onKeyDown={handleListKeyDown}>
               {showingHits
                 ? <div className="dialogue-history-hits" role="list" aria-label="搜索命中列表">
-                    {hitCards.map(card => {
+                    <WindowedList items={hitCards} identity={card => card.targetId} target={activeHitId}>{card => {
                       const target = card.lines.find(line => line.main) ?? card.lines[0];
                       if (!target) return null;
                       return <article key={card.targetId} role="listitem" className="dialogue-history-hit"
@@ -598,22 +633,24 @@ export function HistoryPanel({
                             <span className="dialogue-snippet-who">{line.messageId !== card.lines[index - 1]?.messageId || line.otherSpeaker !== card.lines[index - 1]?.otherSpeaker ? (line.role === 'user' ? '你' : line.otherSpeaker ?? roleName) : null}</span>
                             <span className="dialogue-snippet-body">
                               {line.actionVisible && line.action ? <span className="dialogue-snippet-cue"><span className="sr-only">动作：</span><MarkedText text={snippet(line.action, query, line.main ? 220 : 100)} query={query} inline={line.role === 'assistant'} /></span> : null}
-                              {line.text || !line.actionVisible ? <span className="dialogue-snippet-text">
+                              {line.text || (!line.actionVisible && !line.attachments?.length && !line.references?.length) ? <span className="dialogue-snippet-text">
                                 <MarkedText text={line.text ? snippet(line.text, query, line.main ? 220 : 100) : '还没来得及写下。'} query={query} story={story && line.role === 'assistant' && !line.format} speech={line.wholeStorySpeech} inline={Boolean(line.text) && line.role === 'assistant' && !line.format} />
                               </span> : null}
+                              <HistoryDetails row={line} query={query} />
                             </span>
                           </div>)}
                         </div>
                       </article>;
-                    })}
+                    }}</WindowedList>
                   </div>
                 : <div className="dialogue-history-sessions" aria-label={continuous ? '已加载的对话记录' : '当天对话记录'}>
-                    {sessions.map(session => <section key={session.id} className="dialogue-history-session">
+                    <WindowedList items={sessions} identity={session => session.id}
+                      blockSize={Math.max(1, Math.floor(16 * sessions.length / Math.max(1, filteredMessages.length)))}>{session => <section key={session.entries.at(-1)?.messageId} className="dialogue-history-session">
                       <div className="dialogue-history-session-head">
                         <span>{continuous && `${dateLabel(session.key)} · `}{sessionRange(session.startedAt, session.endedAt)} · {session.messageCount} 条</span>
                       </div>
                       <div className="dialogue-history-card">
-                        {session.entries.map(entry => <article key={entry.messageId} className="dialogue-history-entry"
+                        <WindowedList items={session.entries} identity={entry => entry.messageId}>{entry => <article key={entry.messageId} className="dialogue-history-entry"
                           data-role={entry.role} data-message-id={entry.messageId}
                           onClick={() => { if (!hasTextSelection()) onLocate(entry.targetId); }}>
                           <div className="dialogue-history-who">
@@ -625,7 +662,7 @@ export function HistoryPanel({
                             {entry.segments.map((segment, index) => {
                               const isLast = index === entry.segments.length - 1;
                               const showIncomplete = isLast && entry.status === 'interrupted';
-                              const showFallback = !segment.text && !segment.actionVisible;
+                              const showFallback = !segment.text && !segment.actionVisible && !segment.attachments?.length && !segment.references?.length;
                               return <div key={segment.id} className="dialogue-history-segment">
                                 {onSpeaker && isSpeakable(segment) &&
                                   <IconButton className="dialogue-history-voice" variant="ghost" size={16} icon="speaker" label="播放这句"
@@ -646,6 +683,7 @@ export function HistoryPanel({
                                       {showIncomplete ? <span className="dialogue-history-state">未说完</span> : null}
                                     </p>
                                   : (showIncomplete ? <span className="dialogue-history-state">未说完</span> : null)}
+                                <HistoryDetails row={segment} />
                               </div>;
                             })}
                           </div>
@@ -657,9 +695,9 @@ export function HistoryPanel({
                             }}>
                             <Icon name="locate" size={14} />
                           </ControlButton>
-                        </article>)}
+                        </article>}</WindowedList>
                       </div>
-                    </section>)}
+                    </section>}</WindowedList>
                   </div>}
             </div>}
     </div>

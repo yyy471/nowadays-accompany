@@ -204,13 +204,16 @@ export function daySnippets(rows: PerfRow[], key: string, query: string): Snippe
     if (current.length) sessions.push(current);
     targets = sessions.map(session => session.find(row => row.role === 'assistant' && (row.text || row.actionVisible)) || session[0]);
   }
+  const positions = new Map(day.map((row, index) => [row.id, index]));
   return targets.map(target => {
-    const index = day.indexOf(target);
+    const index = positions.get(target.id)!;
     return {
       targetId: target.id,
       key,
+      // 检索返回的非连续消息不能被当作相邻上下文。
       lines: [day[index - 1], target, day[index + 1]]
-        .map((row, offset) => (row ? { ...row, main: offset === 1 } : null))
+        .map((row, offset) => row && (row.messageId === target.messageId || (row.id >= 0 && target.id >= 0))
+          ? { ...row, main: offset === 1 } : null)
         .filter((row): row is PerfRow & { main: boolean } => row !== null)
     };
   });
