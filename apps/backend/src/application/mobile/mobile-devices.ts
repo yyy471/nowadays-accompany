@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { mobileSession, revokeMobileChats, type MobileBinding, type MobileGrant } from "../../domain/mobile.js";
-import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileLinkState,
+import { MOBILE_EVENT_HEARTBEAT_MS } from "../../domain/mobile-link.js";
+import type { MobileAccess, MobileAddress, MobileConfig, MobileDevice, MobileEventStream, MobileLinkState,
   MobileListener, MobilePacket, MobileRoomPermission, MobileSelection } from "../../domain/mobile-link.js";
 import { roomChanged } from "./mobile-room-grants.js";
 import { mobileAddresses, mobileCertificate, mobilePin, newHostIdentity } from "../../infra/mobile-tls.js";
@@ -46,6 +47,8 @@ export class MobileDevices {
   private restartPending = false;
   private homeGeneration = 0;
   private lastContact: { deviceId: string; at: number } | undefined;
+  private events: { stream: MobileEventStream; external: boolean; foreground: boolean; at: number; wake: () => void } | undefined;
+  private lastForegroundAt: number | undefined;
 
   constructor(private readonly access: MobileAccess, private readonly listener: MobileListener,
     private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now,
@@ -79,8 +82,10 @@ export class MobileDevices {
     this.access.save(next);
     this.cache = next;
     if (previous?.binding !== next.device?.binding || previous?.publicKey !== next.device?.publicKey) {
+      this.events?.stream.close();
+      this.lastForegroundAt = undefined;
       this.chats?.wakeChanges();
-    }
+    } else if (this.events?.external && previous?.remote !== next.device?.remote) this.events.stream.close();
     this.calls?.changed(next.device?.binding);
   }
 
@@ -179,6 +184,8 @@ export class MobileDevices {
     if (this.closing) return false;
     const now = this.now();
     if (this.clockJumped(now)) {
+      this.events?.stream.close();
+      this.lastForegroundAt = undefined;
       this.restartPending = true;
       this.observedAt = now;
       this.claim = undefined;
@@ -190,6 +197,7 @@ export class MobileDevices {
     if (!this.running) return false;
     const broken = !this.approvedHome() || this.listener.listening === false;
     if (broken) {
+      if (this.events && !this.events.external) this.events.stream.close();
       this.running = false;
       this.interrupted = true;
       this.claim = undefined;
@@ -304,6 +312,8 @@ export class MobileDevices {
     this.interrupted = false;
     this.claim = undefined;
     this.proofs.clear();
+    if (all || !this.events?.external) this.events?.stream.close();
+    if (all) this.lastForegroundAt = undefined;
     if (all) this.chats?.wakeChanges();
     if (all || !this.remote?.running) this.calls?.changed();
     await Promise.all([this.listener.stop(), all ? this.remote?.retire() : undefined,
@@ -552,7 +562,9 @@ export class MobileDevices {
 
   desktopRead(roleId: string, windowId: string, change?: Parameters<MobileChats["desktopRead"]>[2]) {
     if (!this.chats) throw offline();
-    return this.chats.desktopRead(roleId, windowId, change);
+    const result = this.chats.desktopRead(roleId, windowId, change);
+    if (change) this.events?.wake();
+    return result;
   }
 
   private binding(device: MobileDevice, paused: Set<string>) {
@@ -606,6 +618,26 @@ export class MobileDevices {
     } catch { return false; }
   }
 
+  // 仅向本机路由提供本角色的连接状态。普通请求、未领取的配对和旧授权都不能证明手机在线。
+  contactPresence(roleId: string, windowId: string) {
+    try {
+      const { device, config } = this.state;
+      if (this.closing || !config.enabled || !this.chats || !device?.binding.active || device.binding.hostId !== this.pin ||
+          !device.binding.grants.some(g => g.kind === "direct" && g.canSend && g.fromOrdinal &&
+            g.peer.roleId === roleId && g.windowId === windowId)) return;
+      const snapshot = device.snapshots.find(s => s.roleId === roleId && s.windowId === windowId);
+      if (!snapshot) return;
+      this.revalidate(snapshot);
+      const active = this.events;
+      if (active) {
+        const elapsed = this.now() - active.at;
+        if (elapsed < 0 || elapsed >= 2 * MOBILE_EVENT_HEARTBEAT_MS || !this.available(active.external)) active.stream.close();
+      }
+      return { online: !!this.events, foreground: this.events?.foreground === true,
+        ...(this.lastForegroundAt !== undefined && { lastForegroundAt: this.lastForegroundAt }) };
+    } catch { return; }
+  }
+
   private async receive(data: MobilePacket, external = false): Promise<unknown> {
     if (!this.available(external)) throw offline();
     const generation = external ? this.remote?.generation : this.homeGeneration;
@@ -644,13 +676,13 @@ export class MobileDevices {
         this.claim = undefined;
       }
       const { address, port } = this.state.config;
-      return { ...session, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true }),
+      return { ...session, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true, events: true }),
         ...(this.remote && { endpoints: { via: external ? "ipv6" : "lan",
           lan: { address, port }, ipv6: this.remote.endpoint() } }) };
     }
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
     if (this.calls && /^\/mobile\/v1\/calls(?:[/?]|$)/.test(path)) return this.calls.receive(binding, data, paused);
-    if (this.chats) return this.chats.receive(binding, data, paused, () => {
+    const verify = () => {
       // 图片解码和同步等待期间可以调整另一入口。仅在当前监听、签名身份与授权全部保持时继续。
       if (!this.available(external) || generation !== (external ? this.remote?.generation : this.homeGeneration)) throw offline();
       const latest = this.current;
@@ -662,7 +694,38 @@ export class MobileDevices {
       const live = this.binding(latest, paused);
       if (live !== binding) throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权范围已变更");
       return live;
-    });
+    };
+    const chats = this.chats;
+    if (chats && data.upgrade) {
+      const target = /^\/mobile\/v1\/events\?scopeVersion=([1-9]\d{0,8})&mode=(foreground|background)$/.exec(path);
+      if (method !== "GET" || !target) throw new AppError(400, "MOBILE_INVALID_REQUEST", "手机请求格式不正确");
+      if (Number(target[1]) !== binding.scopeVersion) throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权范围已变更");
+      mobileSession(binding, client);
+      return data.upgrade(stream => {
+        // 一个已绑定设备只保留最新连接。切换前后台或网络时，旧连接的迟到心跳不能覆盖新状态。
+        this.events?.stream.close();
+        const wake = chats.subscribe(binding, paused, verify, stream);
+        if (stream.signal.aborted) return;
+        const active = { stream, wake, external, foreground: target[2] === "foreground", at: this.now() };
+        this.events = active;
+        if (active.foreground) this.lastForegroundAt = active.at;
+        stream.signal.addEventListener("abort", () => {
+          if (this.events === active) this.events = undefined;
+        }, { once: true });
+        stream.onHeartbeat(() => {
+          if (this.events !== active || !this.available(external) || stream.signal.aborted) return stream.close();
+          active.at = this.now();
+          if (active.foreground) this.lastForegroundAt = active.at;
+          this.lastContact = { deviceId: binding.deviceId, at: active.at };
+          if (external) this.remote!.contacted();
+        });
+      });
+    }
+    if (chats) {
+      const result = await chats.receive(binding, data, paused, verify);
+      if (method === "POST" && path.startsWith("/mobile/v1/chats/")) this.events?.wake();
+      return result;
+    }
     throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
   }
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { request } from "node:https";
 import { createServer } from "node:net";
 import test, { type TestContext } from "node:test";
@@ -46,6 +47,23 @@ test("在 IPv4 回环上验证 IPv6 证书身份、真实 HTTPS 签名请求与�
   assert.equal((await phone.external(id, "DELETE", self)).data.ok, true);
   assert.equal(h.mobile.status().device, undefined);
   assert.equal(h.mobile.status().running, true);
+});
+
+test("IPv4 回环验证外网 WSS 证书与独立签名挑战，关闭外网立即释放连接", { timeout: 15_000 }, async t => {
+  const { h, phone, id, enable, disable, lan } = await dual(t, false, "certificate");
+  assert.ok((await enable()).remote?.running);
+  const path = "/mobile/v1/events?scopeVersion=1&mode=background";
+  const local = await phone.auth(id, "GET", path);
+  await assert.rejects(once(h.wss(path, local, true), "open"), /Unexpected server response: 401/);
+  const socket = h.wss(path, await phone.auth(id, "GET", path, undefined, true), true);
+  assert.equal((await once(socket, "message"))[0].toString(), "changed");
+  const presence = () => h.mobile.contactPresence(h.f.roleId, h.f.windowId);
+  assert.deepEqual(presence(), { online: true, foreground: false });
+  const closed = once(socket, "close");
+  await disable();
+  await closed;
+  assert.equal(presence()?.online, false);
+  assert.equal((await lan()).status, 200);
 });
 
 test("外网默认关闭，已领取绑定和桌面确认都通过后才可监听原网卡的地址", async t => {

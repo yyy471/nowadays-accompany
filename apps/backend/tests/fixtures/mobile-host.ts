@@ -1,7 +1,8 @@
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { request } from "node:https";
+import { Agent, request } from "node:https";
 import { createServer } from "node:net";
 import { checkServerIdentity } from "node:tls";
+import { WebSocket } from "ws";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { mobileAccess } from "../../src/application/mobile/mobile-access.js";
 import { MobileChats } from "../../src/application/mobile/mobile-chats.js";
@@ -87,7 +88,8 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
     stop: () => server.stop(),
   }, () => interfaces, now,
   new MobileChats(f.app.roleAccess, roleId => f.app.services.activity.gate.canStart(roleId) && f.app.conversation.assertMobileModel(roleId),
-    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms)), voice(),
+    (roleId, windowId) => f.app.conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(f.app.services.rooms),
+    f.app.services.feedEvents), voice(),
   dual ? remote : undefined, () => external);
   let mobile = host();
   f.app.conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
@@ -113,6 +115,15 @@ export async function loopbackHost(f: Fixture = createFixture([]), now = Date.no
       await mobile.resume();
     },
     async close() { await mobile.close(); await f.app.close(); await f.close(); },
+    wss(path: string, headers: Record<string, string> = {}, via6 = false, autoPong = true) {
+      const testCertificate = via6 && certificateOnly;
+      const host = via6 && !certificateOnly ? "[::1]" : "127.0.0.1";
+      return new WebSocket("wss://" + host + ":" + (testCertificate ? certificatePort : port) + path, {
+        headers, ca: via6 ? ca6 : ca, handshakeTimeout: 5000, autoPong,
+        ...(testCertificate && { agent: new Agent({ servername: "",
+          checkServerIdentity: (_, cert) => checkServerIdentity("::1", cert) }) }),
+      });
+    },
     http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, via6 = false) {
       const raw = body === undefined ? "" : JSON.stringify(body);
       // 应用层用例仍实际绑定两个回环地址。请求在已启动的监听器边界注入，不要求系统允许 ::1 出站。

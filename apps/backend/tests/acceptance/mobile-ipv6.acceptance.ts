@@ -1,5 +1,6 @@
 // 外出直连交付专项。只监听 127.0.0.1 和 ::1，宿主不允许 IPv6 时必须失败，不改用其他入口。
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { request } from "node:https";
 import test from "node:test";
 import { loopbackHost, loopbackPort, testPhone } from "../fixtures/mobile-host.js";
@@ -9,6 +10,31 @@ import { mobileCertificate, newHostIdentity } from "../../src/infra/mobile-tls.j
 const home = { name: "回环", address: "127.0.0.1", mask: "255.0.0.0" };
 const loopback = { name: "回环", address: "::1", mask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" };
 const session = "/mobile/v1/session";
+
+test("原生 IPv6 WSS 复用专用入口，隔离签名挑战并随外网授权关闭", { timeout: 15_000 }, async t => {
+  const host = await loopbackHost(undefined, Date.now, undefined, undefined, "socket");
+  t.after(() => host.close());
+  await host.open();
+  const phone = testPhone(host, host.mobile.issue([host.f.roleId], false, true).uri);
+  const id = await phone.approve();
+  const config = { enabled: true, deviceId: id, address: "::1", previousAddress: "", port: host.port } as const;
+  assert.ok((await host.mobile.configureRemote(config)).remote?.running);
+  const path = "/mobile/v1/events?scopeVersion=1&mode=background";
+  const auth = () => phone.auth(id, "GET", path, undefined, true);
+  const connect = (headers: Record<string, string>) => host.wss(path, headers, true);
+  await assert.rejects(once(connect(await phone.auth(id, "GET", path)), "open"), /Unexpected server response: 401/);
+  await assert.rejects(once(connect({ ...await auth(), host: "127.0.0.1:" + host.port }), "open"), /Unexpected server response: 403/);
+  await assert.rejects(once(connect({ ...await auth(), via: "proxy" }), "open"), /Unexpected server response: 403/);
+  const socket = connect(await auth());
+  assert.equal((await once(socket, "message"))[0].toString(), "changed");
+  const presence = () => host.mobile.contactPresence(host.f.roleId, host.f.windowId);
+  assert.deepEqual(presence(), { online: true, foreground: false });
+  const closed = once(socket, "close");
+  await host.mobile.configureRemote({ enabled: false, deviceId: id });
+  await closed;
+  assert.equal(presence()?.online, false);
+  assert.equal((await phone.signed(id, "GET", session)).status, 200);
+});
 
 test("原生 IPv6 HTTPS 连接校验数字 Host、两端地址和关闭行为，家庭连接独立可用", { timeout: 15_000 }, async t => {
   const identity = newHostIdentity();

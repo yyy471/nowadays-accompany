@@ -64,6 +64,10 @@ function receipt(binding: MobileBinding, grant: GroupGrant, room: RoomStore, sco
 }
 
 export class MobileRooms extends MobileRoomGrants {
+  subscribe(grant: GroupGrant, listener: () => void) {
+    return this.rooms.subscribe(grant.roomId, listener);
+  }
+
   avatar(grant: GroupGrant, memberId?: string) {
     if (!grant.seats.some(s => s.phonePresent)) throw roomDenied();
     const room = this.rooms.mobileStore(grant.roomId);

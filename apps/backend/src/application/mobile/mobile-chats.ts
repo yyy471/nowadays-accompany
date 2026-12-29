@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { authorizeChat, mobileReceipt, type MobileBinding } from "../../domain/mobile.js";
-import type { MobilePacket } from "../../domain/mobile-link.js";
+import type { MobileEventStream, MobilePacket } from "../../domain/mobile-link.js";
 import { hashMobile } from "../../infra/mobile-tls.js";
 import { findMobileInput, mobileOwner, storeMobileInput } from "../../storage/role/mobile-history.js";
 import { mobileReplySummary, retryMobileReply } from "../../storage/role/mobile-reply-state.js";
@@ -10,6 +10,7 @@ import { desktopPhoneRead, markMobileRead, mobilePage, MobileSyncWatch, visibleI
 import { prepareMobileImage, readMobileImage, withMobileImage } from "./mobile-images.js";
 import { readMobileAvatar } from "./mobile-avatars.js";
 import type { RoleAccess } from "../role/role-access.js";
+import type { FeedEventHub } from "../conversation/feed-events.js";
 import type { MobileRooms } from "./mobile-rooms.js";
 import { locateMobile, searchMobile } from "./mobile-search.js";
 
@@ -43,7 +44,8 @@ export class MobileChats {
     try { return await action(); } finally { this.imageJobs--; }
   }
   constructor(private readonly roles: RoleAccess, private readonly ready: (roleId: string) => boolean,
-    private readonly notify: (roleId: string, windowId: string) => void, readonly rooms?: MobileRooms) {}
+    private readonly notify: (roleId: string, windowId: string) => void, readonly rooms?: MobileRooms,
+    private readonly feed?: Pick<FeedEventHub, "subscribe">) {}
 
   mayReply(binding: MobileBinding, roleId: string, windowId: string, internalId: string) {
     if (!binding.active || !binding.grants.some(g => g.kind === "direct" && g.canSend &&
@@ -97,6 +99,67 @@ export class MobileChats {
 
   wakeChanges() {
     for (const wait of this.waits) wait.abort();
+  }
+
+  // 只比较 /sync 的可见摘要。事件合并后再读已提交的数据，遗漏通知的写入由轻量库版本检查补齐。
+  subscribe(binding: MobileBinding, paused: ReadonlySet<string>, verify: () => MobileBinding, stream: MobileEventStream) {
+    const initial = 150, idle = 1500;
+    let watch = new MobileSyncWatch();
+    let stamp = this.snapshot(binding, paused, watch).stamp;
+    let reviewed = performance.now();
+    let backoff = initial;
+    let notified = false;
+    let timer: NodeJS.Timeout;
+    let due = 0;
+    const release: (() => void)[] = [];
+    stream.signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      for (const unsubscribe of release) unsubscribe();
+    }, { once: true });
+    const schedule = (delay = idle) => {
+      due = performance.now() + delay;
+      timer = setTimeout(check, delay).unref();
+    };
+    const check = () => {
+      if (stream.signal.aborted) return;
+      try {
+        // 每次推送前重验身份、授权和当前网络。空闲时每半分钟核对一次库外状态。
+        if (notified || performance.now() - reviewed >= 30_000 || watch.changed()) {
+          notified = false;
+          verify();
+          watch = new MobileSyncWatch();
+          const next = this.snapshot(binding, paused, watch).stamp;
+          reviewed = performance.now();
+          if (next !== stamp) {
+            stamp = next;
+            backoff = initial;
+            stream.changed();
+          } else backoff = Math.min(idle, backoff * 2);
+        } else backoff = initial;
+        if (!stream.signal.aborted) schedule();
+      } catch { stream.close(); }
+    };
+    const wake = () => {
+      if (notified || stream.signal.aborted) return;
+      notified = true;
+      // 连续私有写入才退避。空闲后第一条通知尽快处理，且不推迟已经排好的库版本检查。
+      if (performance.now() + backoff >= due) return;
+      clearTimeout(timer);
+      schedule(backoff);
+    };
+    const roles = new Set<string>();
+    for (const grant of binding.grants) {
+      if (grant.kind === "direct") {
+        if (grant.canSend && grant.fromOrdinal) roles.add(grant.peer.roleId);
+      } else if (this.rooms && !paused.has(grant.chatId)) release.push(this.rooms.subscribe(grant, wake));
+    }
+    if (roles.size && this.feed) release.push(this.feed.subscribe(({ roleId }) => {
+      if (roleId && roles.has(roleId)) wake();
+    }));
+    schedule();
+    // 覆盖客户端上次拉取与升级之间的空档。重新连接也只发送同一个固定提示。
+    stream.changed();
+    return wake;
   }
 
   private async changes(binding: MobileBinding, paused: ReadonlySet<string>, verify: () => MobileBinding,

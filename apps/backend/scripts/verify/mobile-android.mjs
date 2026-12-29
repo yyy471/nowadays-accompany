@@ -9,10 +9,10 @@ import { loopbackHost } from "../../tests/fixtures/mobile-host.ts";
 import { OfflineLive, offlineVoiceSettings } from "../../tests/fixtures/mobile-live.ts";
 
 const [serial, name, ...selected] = process.argv.slice(2);
-const cases = ["chat", "sync", "group", "media", "voice", "rotation"];
+const cases = ["chat", "sync", "events", "group", "media", "voice", "rotation"];
 const modes = selected.length ? selected : cases;
 if (!/^emulator-\d+$/.test(serial) || !name || !modes.every(mode => cases.includes(mode))) {
-  throw new Error("用法 node --import tsx scripts/verify/mobile-android.mjs emulator-端口 AVD名称 [chat sync group media voice rotation]");
+  throw new Error("用法 node --import tsx scripts/verify/mobile-android.mjs emulator-端口 AVD名称 [chat sync events group media voice rotation]");
 }
 async function adb(...args) {
   const { stdout } = await promisify(execFile)(process.env.COMPANION_ADB || "adb", ["-s", serial, ...args],

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import test from "node:test";
 import { AppError } from "../../src/domain/errors.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
@@ -92,6 +93,30 @@ test("已授权多角色可同名，移除单个授权不波及仍存的会话�
   assert.deepEqual(state.device?.roleGrants.map(item => item.includeHistory), [false, true]);
   const final = (await read("/mobile/v1/session")).data;
   assert.equal((await read("/mobile/v1/chats/" + final.chats[1].chatId + "/messages?scopeVersion=5")).data.messages.length, 2);
+});
+
+test("主动短信与桌面已读均唤醒手机，WSS 不含身份、正文和摘要", { timeout: 10_000 }, async t => {
+  const { f, host, phone, id } = await pairedChat(t);
+  const path = "/mobile/v1/events?scopeVersion=1&mode=background";
+  const socket = host.wss(path, await phone.auth(id, "GET", path));
+  const changed = async () => {
+    const [payload, binary] = await once(socket, "message");
+    assert.equal(binary, false);
+    assert.equal(payload.toString(), "changed");
+  };
+  await changed();
+  const received = changed();
+  const message = proactive(f, "只有同步后才可以看到的消息");
+  f.app.services.feedEvents.emit("activity", f.roleId);
+  await received;
+  const before = (await phone.signed(id, "GET", summary)).data;
+  assert.equal(before.chats[0].unread, 1);
+  const read = changed();
+  host.mobile.desktopRead(f.roleId, f.windowId, { through: message.sequence, initialize: true });
+  await read;
+  const after = (await phone.signed(id, "GET", summary)).data;
+  assert.equal(after.chats[0].unread, 0);
+  assert.notEqual(after.stamp, before.stamp);
 });
 
 test("主动来信只认已投递的主窗短信。双端已读按修订共享，不替其他渠道标记已读", async t => {
@@ -302,6 +327,7 @@ test("唯一单聊原位修改授权检查版本，保留原边界，历史范�
 
 test("不能通过修改图片权限把只读绑定改成可发消息", async t => {
   const { f, host, id } = await pairedChat(t, undefined, { messages: false });
+  assert.equal(host.mobile.contactPresence(f.roleId, f.windowId), undefined);
   assert.throws(() => host.mobile.updateRole({ roleId: f.roleId, deviceId: id, expectedScopeVersion: 1,
     includeHistory: true, allowImages: true }), { code: "MOBILE_ROLE_UNAVAILABLE" });
   assert.equal(host.mobile.status().device?.scopeVersion, 1);

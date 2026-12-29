@@ -47,10 +47,19 @@ export interface MobilePacket {
   method: string;
   path: string;
   signal?: AbortSignal;
+  upgrade?: (open: (stream: MobileEventStream) => void) => void;
   raw: Buffer;
   body: unknown;
   bearer: string;
   auth: { deviceId: string; nonce: string; signature: string };
+}
+// 单向唤醒通道。业务层不接收客户端数据，也没有发送任意正文的接口。
+export const MOBILE_EVENT_HEARTBEAT_MS = 30_000;
+export interface MobileEventStream {
+  readonly signal: AbortSignal;
+  onHeartbeat(listener: () => void): void;
+  changed(): void;
+  close(): void;
 }
 export interface MobileListener {
   readonly listening?: boolean;
