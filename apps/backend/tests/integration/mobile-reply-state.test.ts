@@ -68,12 +68,16 @@ test("电脑输入延后手机重试时，待领取的原文在桌面仍受写�
   await chat.send("只答这条原文");
   await conversation.waitForIdle(roleId);
   const { last, reply } = await summary();
+  const failed = (await chat.phone.signed(chat.id, "GET", "/mobile/v1/sync?scopeVersion=1")).data;
   const input = (typing: boolean) => conversation.updateInputState({ roleId, windowId, clientId: "desktop", typing });
   input(true);
   try {
     const { messageId, revision } = last;
     assert.equal((await retry({ messageId, revision, scopeVersion: 1, retryToken: reply.retryToken })).status, 200);
-    assert.equal((await summary()).reply.state, "queued");
+    const queued = (await chat.phone.signed(chat.id, "GET", "/mobile/v1/changes?scopeVersion=1&since=" + failed.stamp)).data;
+    assert.notEqual(queued.stamp, failed.stamp);
+    assert.equal(queued.chats[0].cursor, failed.chats[0].cursor);
+    assert.equal(queued.chats[0].reply.state, "queued");
     const blocked = { code: "LATEST_MESSAGE_ROUND_IN_PROGRESS" };
     assert.throws(() => conversation.editLatestUserMessage(roleId, windowId, messageId, "电脑改过的内容"), blocked);
     assert.throws(() => conversation.softDeleteLatestMessage(roleId, windowId, messageId), blocked);

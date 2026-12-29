@@ -75,8 +75,12 @@ export class MobileDevices {
 
   private get state() { return this.cache ??= this.access.load(); }
   private save(next: MobileLinkState) {
+    const previous = this.cache?.device;
     this.access.save(next);
     this.cache = next;
+    if (previous?.binding !== next.device?.binding || previous?.publicKey !== next.device?.publicKey) {
+      this.chats?.wakeChanges();
+    }
     this.calls?.changed(next.device?.binding);
   }
 
@@ -300,6 +304,7 @@ export class MobileDevices {
     this.interrupted = false;
     this.claim = undefined;
     this.proofs.clear();
+    if (all) this.chats?.wakeChanges();
     if (all || !this.remote?.running) this.calls?.changed();
     await Promise.all([this.listener.stop(), all ? this.remote?.retire() : undefined,
       this.closing ? this.calls?.close() : undefined]);
@@ -646,9 +651,12 @@ export class MobileDevices {
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
     if (this.calls && /^\/mobile\/v1\/calls(?:[/?]|$)/.test(path)) return this.calls.receive(binding, data, paused);
     if (this.chats) return this.chats.receive(binding, data, paused, () => {
-      // 图片解码期间可以调整另一入口。仅在当前监听、签名身份与授权全部保持时提交。
+      // 图片解码和同步等待期间可以调整另一入口。仅在当前监听、签名身份与授权全部保持时继续。
       if (!this.available(external) || generation !== (external ? this.remote?.generation : this.homeGeneration)) throw offline();
       const latest = this.current;
+      if (path.startsWith("/mobile/v1/changes?") && latest?.binding.deviceId !== device.binding.deviceId) {
+        throw new AppError(403, "MOBILE_DEVICE_REVOKED", "设备已解绑，请重新配对");
+      }
       if (!latest || latest.publicKey !== device.publicKey) throw offline();
       paused.clear();
       const live = this.binding(latest, paused);

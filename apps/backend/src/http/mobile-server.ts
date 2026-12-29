@@ -112,7 +112,12 @@ export class MobileServer implements MobileListener {
         counts.set(peer, count);
         if (!matchesHost(req, address, port, ipv6)) throw denied();
         const data = await packet(req);
-        if (this.server !== server) throw denied();
+        if (this.server !== server || res.destroyed) throw denied();
+        if (data.path.startsWith("/mobile/v1/changes?")) {
+          const connection = new AbortController();
+          res.once("close", () => connection.abort());
+          data.signal = connection.signal;
+        }
         const body = await handler(data);
         if (!res.destroyed && this.server === server) writeJson(res, { status: 200, body });
       } catch (error) { failure(res, error); }

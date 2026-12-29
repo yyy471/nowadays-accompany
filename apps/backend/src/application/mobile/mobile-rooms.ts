@@ -5,6 +5,7 @@ import type { MobileBinding, MobileReference } from "../../domain/mobile.js";
 import type { MobileRoomScope } from "../../domain/room-turn.js";
 import { recordRoomRequest, roomRequest } from "../../storage/conversation/mobile-room-data.js";
 import type { RoomStore } from "../../storage/conversation/room-store.js";
+import type { MobileSyncWatch } from "../../storage/role/mobile-sync.js";
 import type { MobileRoomCommand } from "../conversation/mobile-room-engine.js";
 import { type GroupGrant, MobileRoomGrants, permits, roomChanged, roomDenied, roomScope } from "./mobile-room-grants.js";
 import { roomHistory, roomPage, roomRead, roomSummary } from "./mobile-room-history.js";
@@ -84,8 +85,10 @@ export class MobileRooms extends MobileRoomGrants {
     return roomHistory(this.rooms.mobileStore(grant.roomId), binding, grant);
   }
 
-  summary(binding: MobileBinding, grant: GroupGrant) {
-    return roomSummary(this.rooms.mobileStore(grant.roomId), binding, grant);
+  summary(binding: MobileBinding, grant: GroupGrant, watch?: MobileSyncWatch) {
+    const room = this.rooms.mobileStore(grant.roomId);
+    watch?.observe(room.db);
+    return roomSummary(room, binding, grant);
   }
 
   read(binding: MobileBinding, grant: GroupGrant, action: string, submissionId?: string, key?: string, value?: string) {

@@ -126,7 +126,12 @@ test("主动来信只认已投递的主窗短信。双端已读按修订共享�
   assert.throws(() => host.mobile.desktopRead(f.roleId, f.windowId, { through: b.sequence, cursor: desktop().cursor, seen }));
   assert.equal(desktop().unread, 3);
   assert.equal((await get()).data.unread, 2);
+  const unread = (await phone.signed(id, "GET", summary)).data;
   assert.equal((await post(b.messageId, 1)).data.unread, 0);
+  const read = (await phone.signed(id, "GET", "/mobile/v1/changes?scopeVersion=1&since=" + unread.stamp)).data;
+  assert.equal(read.chats[0].cursor, unread.chats[0].cursor);
+  assert.equal(read.chats[0].unread, 0);
+  assert.notEqual(read.stamp, unread.stamp);
   assert.equal((await post(a.messageId, 2)).data.unread, 0);
   assert.equal(desktop().unread, 1);
   assert.equal(desktop(b.sequence).unread, 0);
@@ -177,7 +182,8 @@ test("问答卡片仅标记可见主动短信，手机引用不接回桌面任�
   assert.equal(replied.messages[0].invite, "question");
   assert.equal(replied.messages[1].invite, undefined);
   assert.equal(replied.messages[2].invite, undefined);
-  assert.equal((await sync()).last.invite, undefined);
+  const answering = (await phone.signed(id, "GET", summary)).data;
+  assert.equal(answering.chats[0].last.invite, undefined);
   const requests = (f.model as ScriptedChatModel).requests;
   assert.equal(requests.length, 1);
   assert.equal(requests[0]!.tools.length, 0);
@@ -191,7 +197,10 @@ test("问答卡片仅标记可见主动短信，手机引用不接回桌面任�
       .pluck().all(pending.taskId), ["initiates"]);
     assert.equal(waits.closePendingForTask(pending.taskId), 1);
   });
-  const updated = await sync();
+  const refresh = (await phone.signed(id, "GET", "/mobile/v1/changes?scopeVersion=1&since=" + answering.stamp)).data;
+  assert.notEqual(refresh.stamp, answering.stamp);
+  const updated = refresh.chats[0];
+  assert.deepEqual(updated.last, answering.chats[0].last);
   assert.notEqual(updated.cursor, replied.cursor);
   const closed = await since(replied.cursor);
   assert.equal(closed.mode, "replace");

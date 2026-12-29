@@ -16,6 +16,21 @@ export interface VisibleIndex {
   cursor: string;
 }
 
+// 每次短等待只观察已经获准读取的库，不占用事务或租约。变更计数不能作为手机游标。
+export class MobileSyncWatch {
+  private readonly checks: (() => boolean)[] = [];
+
+  observe(db: Database.Database) {
+    const revision = db.prepare("SELECT total_changes() || '/' || data_version FROM pragma_data_version").pluck();
+    const initial = revision.get();
+    this.checks.push(() => !db.open || revision.get() !== initial);
+  }
+
+  changed() {
+    return this.checks.some(check => check());
+  }
+}
+
 // 游标只包含本机可见的条目数和顺序、版本、引用的摘要。无法证明前缀未变时重取整个可见页。
 export function messageCursor(chatId: string, rows: readonly MobileMessage[], count = rows.length) {
   const hash = createHash("sha256").update(chatId);

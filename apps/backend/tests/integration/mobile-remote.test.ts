@@ -244,6 +244,21 @@ test("开启外网不打断家庭入口正在处理的图片，关闭外网会�
   assert.equal(h.mobile.status().running, true);
 });
 
+test("内外网共享同一个可见摘要，电脑关闭时终止未绑定套接字的外网等待", async t => {
+  const { h, id, phone, enable } = await dual(t, false, "application", Date.now, async (packet, dispatch) => {
+    if (!packet.path.startsWith("/mobile/v1/changes?")) return dispatch();
+    const [response] = await Promise.all([dispatch(), h.mobile.close()]);
+    return response;
+  });
+  await enable();
+  const home = (await phone.signed(id, "GET", sync)).data;
+  assert.deepEqual((await phone.external(id, "GET", sync)).data, home);
+  const began = performance.now();
+  const result = await phone.external(id, "GET", "/mobile/v1/changes?scopeVersion=1&since=" + home.stamp);
+  assert.equal(result.data.error.code, "MOBILE_OFFLINE");
+  assert.ok(performance.now() - began < 1800);
+});
+
 test("切换入口后按原编号核对短信和图片，回复与图片均只确认一份", async t => {
   const { h, id, phone, enable, external } = await dual(t);
   await enable();

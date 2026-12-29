@@ -1,10 +1,12 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 import { authorizeChat, mobileReceipt, type MobileBinding } from "../../domain/mobile.js";
 import type { MobilePacket } from "../../domain/mobile-link.js";
+import { hashMobile } from "../../infra/mobile-tls.js";
 import { findMobileInput, mobileOwner, storeMobileInput } from "../../storage/role/mobile-history.js";
 import { mobileReplySummary, retryMobileReply } from "../../storage/role/mobile-reply-state.js";
-import { desktopPhoneRead, markMobileRead, mobilePage, visibleIndex, type DesktopReadChange } from "../../storage/role/mobile-sync.js";
+import { desktopPhoneRead, markMobileRead, mobilePage, MobileSyncWatch, visibleIndex, type DesktopReadChange } from "../../storage/role/mobile-sync.js";
 import { prepareMobileImage, readMobileImage, withMobileImage } from "./mobile-images.js";
 import { readMobileAvatar } from "./mobile-avatars.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -33,6 +35,7 @@ const unavailable = () => new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "此角�
 
 export class MobileChats {
   private imageJobs = 0;
+  private readonly waits = new Set<AbortController>();
 
   private async transform<T>(action: () => Promise<T>) {
     if (this.imageJobs >= 4) throw new AppError(429, "MOBILE_TRY_LATER", "图片处理中，请稍后再试");
@@ -69,20 +72,66 @@ export class MobileChats {
     }
   }
 
-  summaries(binding: MobileBinding, paused: ReadonlySet<string> = new Set()) {
+  summaries(binding: MobileBinding, paused: ReadonlySet<string> = new Set(), watch?: MobileSyncWatch) {
     type Summary = ReturnType<typeof mobileReplySummary> | ReturnType<MobileRooms["summary"]> |
       { chatId: string; cursor: string; unread: number; unavailable: boolean };
     return binding.grants.flatMap<Summary>(g => {
       const unavailable = { chatId: g.chatId, cursor: "v1_unavailable", unread: 0, unavailable: true };
       if (g.kind === "group") {
         if (!this.rooms || paused.has(g.chatId) || !g.seats.some(s => s.phonePresent)) return [unavailable];
-        return [this.rooms.summary(binding, g)];
+        return [this.rooms.summary(binding, g, watch)];
       }
       if (!g.canSend || !g.fromOrdinal) return [];
       if (paused.has(g.peer.roleId)) return [unavailable];
-      return this.roles.withStore(g.peer.roleId, ({ business }) =>
-        [mobileReplySummary(business.db, binding, g, () => this.canRetry(g.peer.roleId))]);
+      return this.roles.withStore(g.peer.roleId, ({ business }) => {
+        watch?.observe(business.db);
+        return [mobileReplySummary(business.db, binding, g, () => this.canRetry(g.peer.roleId))];
+      });
     });
+  }
+
+  private snapshot(binding: MobileBinding, paused: ReadonlySet<string>, watch?: MobileSyncWatch) {
+    const visible = { scopeVersion: binding.scopeVersion, chats: this.summaries(binding, paused, watch) };
+    return { ...visible, stamp: hashMobile(JSON.stringify(visible)) };
+  }
+
+  wakeChanges() {
+    for (const wait of this.waits) wait.abort();
+  }
+
+  private async changes(binding: MobileBinding, paused: ReadonlySet<string>, verify: () => MobileBinding,
+    since: string, disconnected?: AbortSignal) {
+    if (this.waits.size >= 2) throw new AppError(429, "MOBILE_TRY_LATER", "正在同步，请稍后再试");
+    const wake = new AbortController();
+    const signal = disconnected ? AbortSignal.any([wake.signal, disconnected]) : wake.signal;
+    const deadline = performance.now() + 2500;
+    this.waits.add(wake);
+    try {
+      let interval = 350;
+      let watch = new MobileSyncWatch();
+      let result = this.snapshot(binding, paused, watch);
+      while (result.stamp === since) {
+        const remaining = Math.ceil(deadline - performance.now());
+        try {
+          await delay(Math.max(1, Math.min(interval, remaining)), undefined, { signal, ref: false });
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        }
+        disconnected?.throwIfAborted();
+        // 私有写入只能使缓存失效。到期再复核一次模型可用性等库外状态。
+        const finished = wake.signal.aborted || performance.now() >= deadline;
+        if (!finished && !watch.changed()) continue;
+        verify();
+        watch = new MobileSyncWatch();
+        result = this.snapshot(binding, paused, finished ? undefined : watch);
+        if (finished && result.stamp === since) return { scopeVersion: binding.scopeVersion, stamp: since, unchanged: true };
+        // 流式生成时角色库会连续写入，已复核过但手机摘要未变时降低重读频率。
+        interval = Math.min(1000, interval * 2);
+      }
+      return result;
+    } finally {
+      this.waits.delete(wake);
+    }
   }
 
   async receive(binding: MobileBinding, data: MobilePacket, paused: ReadonlySet<string>, verify: () => MobileBinding) {
@@ -115,11 +164,12 @@ export class MobileChats {
         }));
     }
     const summary = /^\/mobile\/v1\/sync\?scopeVersion=([1-9]\d{0,8})$/.exec(data.path);
-    if (summary && data.method === "GET") {
-      if (Number(summary[1]) !== binding.scopeVersion) {
+    const changes = /^\/mobile\/v1\/changes\?scopeVersion=([1-9]\d{0,8})&since=([A-Za-z0-9_-]{43})$/.exec(data.path);
+    if ((summary || changes) && data.method === "GET") {
+      if (Number(summary?.[1] ?? changes?.[1]) !== binding.scopeVersion) {
         throw new AppError(409, "MOBILE_SCOPE_CHANGED", "授权已变更，请重新同步");
       }
-      return { scopeVersion: binding.scopeVersion, chats: this.summaries(binding, paused) };
+      return changes ? this.changes(binding, paused, verify, changes[2]!, data.signal) : this.snapshot(binding, paused);
     }
     const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|images|read|retry-reply|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
     if (!route || !["GET", "POST"].includes(data.method)) {

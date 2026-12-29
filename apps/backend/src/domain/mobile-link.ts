@@ -46,6 +46,7 @@ export interface MobileLinkState {
 export interface MobilePacket {
   method: string;
   path: string;
+  signal?: AbortSignal;
   raw: Buffer;
   body: unknown;
   bearer: string;
