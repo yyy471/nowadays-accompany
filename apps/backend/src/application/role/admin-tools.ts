@@ -4,17 +4,16 @@ import { diagnosticOnly, needsCredentialEntry, publicConnection } from "./admin-
 import { imageBindings, patchSceneImage, publicSceneImage } from "./admin-image-settings.js";
 import type { AdminConversation, AdminToolServices } from "./admin-services.js";
 import { upsertSchema } from "../extensions/extension-files.js";
-import { putWorldbooksSchema } from "../../domain/worldbook.js";
 import { autonomyBudgetChange } from "../../domain/role-activity.js";
 import { editableWorldbooks, manageSettings, materialReadInput, patchWorldbook, readRoleMaterial,
-  settingsInput, worldbookPatch } from "./admin-settings.js";
+  settingsInput, textWorldbooks, worldbookPatch } from "./admin-settings.js";
 import { z } from "zod";
 import type {
   ConversationTool,
   ConversationToolContext,
   ConversationToolOutcome,
 } from "../../domain/conversation.js";
-import type { ResourceKind } from "../../domain/resource.js";
+import { isManagedPiResource, type ResourceKind } from "../../domain/resource.js";
 
 export const SELF_MODIFICATION_CODE = "SELF_MODIFICATION_VIA_SETTINGS_ONLY";
 
@@ -110,11 +109,18 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     return { roleId, ...result, ...recovery(resume) };
   };
 
+  // 内置 Pi 的资源开关同时控制工程总开关，即使当前没有任务引用也须留给用户。
+  const assertOrdinaryResource = (kind: ResourceKind, config: Record<string, unknown>) => {
+    if (isManagedPiResource({ kind, config })) rejectSettingsOnly("内置 Pi 工程助手仅由用户在「设置 → 工程」管理。");
+  };
+
   /** 资源被主角色自身占用（对话／记忆模型或任务续用）时禁止改写或删除。 */
   const assertResourceNotUsedBySelf = (
     resourceId: string,
     action: string,
   ): void => {
+    const resource = resources.get(resourceId);
+    assertOrdinaryResource(resource.kind, resource.config);
     const impact = resources.impact(resourceId);
     const selfUsage = impact.roles.find((role) => role.roleId === builtinRoleId);
     if (selfUsage !== undefined) {
@@ -715,7 +721,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
     ),
     defineTool(
       "app_role_worldbooks_set",
-      "整体替换角色（含主角色自己）的世界书列表，需提供 expectedRevision 防止并发覆盖。同一条目的地点配图由桌面维护，提交条目时可省去 image。",
+      "整体替换角色（含主角色自己）的世界书列表，需提供 expectedRevision 防止并发覆盖。保留原书和条目 ID，省略由桌面维护的 place.image 和 visuals。局部改字优先用 app_worldbook_patch。",
       {
         type: "object",
         properties: {
@@ -738,7 +744,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
           typeof rawRevision === "string" && rawRevision.trim() !== ""
             ? Number(rawRevision)
             : rawRevision;
-        const parsed = putWorldbooksSchema.safeParse({
+        const parsed = textWorldbooks.safeParse({
           expectedRevision,
           books: args.books,
         });
@@ -748,9 +754,6 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
               .map((issue) => `${issue.path.join(".") || "body"} ${issue.message}`)
               .join("；")}`,
           );
-        }
-        if (parsed.data.books.some(book => book.entries.some(entry => entry.place?.image !== undefined))) {
-          return badArguments("地点配图由桌面维护，请省略 image 字段");
         }
         roles.putWorldbooks(
           roleId,
@@ -852,6 +855,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         if (kind !== "model" && kind !== "mcp" && kind !== "skill") {
           return badArguments(`不支持创建的资源类型 ${kind}`);
         }
+        assertOrdinaryResource(kind, config);
         const created = resources.create({
           kind,
           name,
@@ -920,6 +924,7 @@ export function createAdminTools(input: AdminToolServices): ConversationTool[] {
         const config = asObject(args.config);
         if (config) {
           const current = resources.get(resourceId);
+          assertOrdinaryResource(current.kind, config);
           if (current.kind === "mcp" && (Object.keys(asObject(current.config.env) ?? {}).length ||
               Object.keys(asObject(current.config.headers) ?? {}).length ||
               needsCredentialEntry("app_resource_update", current.config.args) ||

@@ -59,6 +59,13 @@ import {
 import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
 import { ensureOfficialSkill } from "../skills/official-skill.js";
 import type { AdminToolServices } from "../application/role/admin-services.js";
+import { AdminDelegation } from "../application/role/admin-delegation.js";
+import { createDiagnosticsTool } from "../application/role/admin-diagnostics.js";
+import { createMediaTool } from "../application/role/admin-media.js";
+import { createRoomsTool } from "../application/role/admin-rooms.js";
+import { createStoriesTool } from "../application/role/admin-stories.js";
+import { createWorkspaceTool } from "../application/role/admin-workspace.js";
+import { hasAdminConfirmation, isDesktopAdminTurn } from "../storage/conversation/admin-confirmation.js";
 import {
   SceneImageService,
   type SceneImageServiceOptions,
@@ -809,6 +816,63 @@ function assembleBackendApp(
     conversation.setMobileCallContext(owner => calls.context(owner));
     autonomy.setMobileCallCheck(roleId => calls.talking(roleId));
   }
+  // 聊天只能通过这组明确的业务入口办理，不能取得移动端凭据、发布导出或调用任意服务。
+  adminServices.delegation = new AdminDelegation([
+    createDiagnosticsTool({
+      tokenUsage: { getSummary: tokenUsage.getSummary.bind(tokenUsage) },
+      memory: { getStatus: memoryService.getStatus.bind(memoryService), listBatches: memoryService.listBatches.bind(memoryService) },
+      autonomy: { listFeedActivities: autonomy.listFeedActivities.bind(autonomy) },
+      conversation: { listFeedActions: conversation.listFeedActions.bind(conversation) },
+      mobileStatus: () => {
+        if (!mobile) return null;
+        const { running, device, live, remote, pending } = mobile.status();
+        return { running, paired: !!device && !device.awaitingFirstSession, roleCount: device?.roleGrants.length ?? 0,
+          roomCount: device?.roomGrants.length ?? 0, liveEnabled: live?.enabled ?? false,
+          remoteRunning: remote?.running ?? false, awaitingApproval: !!pending };
+      },
+    }),
+    createRoomsTool({
+      list: rooms.list.bind(rooms), view: rooms.view.bind(rooms), worldbooks: rooms.worldbooks.bind(rooms),
+      create: rooms.create.bind(rooms), rename: rooms.rename.bind(rooms), nominate: rooms.nominate.bind(rooms),
+      setWorldbook: rooms.setWorldbook.bind(rooms),
+    }, id => roleService.getRole(id).displayName, id => {
+      const scene = sceneImageSettings.source.getSettings(id);
+      const service = scene && imageServices.findRecord(scene.serviceId);
+      const chat = resourceService.listBindings(id).find(binding => binding.capability === "chat_model" && binding.enabled);
+      const model = chat && resourceService.get(chat.resourceId);
+      const references = scene && service && sceneVisuals.referencePolicy(scene, service);
+      return { chat, model: model && { enabled: model.enabled, updatedAt: model.updatedAt,
+        protocol: model.config.protocol, baseUrl: model.config.baseUrl }, scene, service,
+        references, worldbookRevision: references?.worldbook ? roleService.getWorldbookRuntime(id).revision : null,
+        outfits: scene?.autoGenerateEnabled && scene.modelType === "img2img" ? sceneImageSettings.listReferences(id).items : [] };
+    }),
+    createStoriesTool({
+      isProjectBusy: stories.isProjectBusy.bind(stories),
+      list: stories.list.bind(stories), detail: stories.detail.bind(stories), project: stories.project.bind(stories),
+      turn: stories.turn.bind(stories), proofPreview: stories.proofPreview.bind(stories), proof: stories.proof.bind(stories),
+    }, () => modelDirectory.list().director),
+    createMediaTool({
+      visuals: { referencePolicy: sceneVisuals.referencePolicy.bind(sceneVisuals) },
+      roles: { getRole: roleService.getRole.bind(roleService), getWorldbookRuntime: roleService.getWorldbookRuntime.bind(roleService) },
+      appearance: { list: appearanceService.list.bind(appearanceService) },
+      voice: { getVoice: voiceService.getVoice.bind(voiceService), listReferences: voiceService.listReferences.bind(voiceService),
+        preview: voiceService.preview.bind(voiceService) },
+      voiceServices: { findRecord: voiceServices.findRecord.bind(voiceServices) },
+      sceneImageSettings: { get: sceneImageSettings.get.bind(sceneImageSettings),
+        listReferences: sceneImageSettings.listReferences.bind(sceneImageSettings),
+        preview: sceneImageSettings.preview.bind(sceneImageSettings), previewState: sceneImageSettings.previewState.bind(sceneImageSettings) },
+      imageServices: { findRecord: imageServices.findRecord.bind(imageServices) },
+      sceneImages: { getTask: sceneImages.getTask.bind(sceneImages) },
+      attachments: { stageDeliveryGroup: messageAttachments.stageDeliveryGroup.bind(messageAttachments) },
+    }),
+    createWorkspaceTool({
+      listNotesWithMetaAsync: roleWorkspace.listNotesWithMetaAsync.bind(roleWorkspace), readNote: roleWorkspace.readNote.bind(roleWorkspace),
+    }, { inspectModuleExport: roleTransfer.inspectModuleExport.bind(roleTransfer) }),
+  ], {
+    now, seat: id => roleAccess.requireReady(id).builtinKey,
+    desktop: request => roleAccess.withStore(request.roleId, ({ business }) => isDesktopAdminTurn(business.db, request)),
+    confirmed: request => roleAccess.withStore(request.roleId, ({ business }) => hasAdminConfirmation(business.db, request)),
+  });
   const services: ApiServices = {
     ...(mobile && { mobile }),
     modelDirectory,

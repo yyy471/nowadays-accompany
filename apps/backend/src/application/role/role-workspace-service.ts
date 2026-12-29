@@ -231,7 +231,7 @@ export class RoleWorkspaceService {
     return { items, truncated };
   }
 
-  readNote(roleId: string, relativePath: string): WorkspaceNote {
+  readNote(roleId: string, relativePath: string, options: { rejectHardLinks?: boolean } = {}): WorkspaceNote {
     const segments = splitNotePath(relativePath);
     const root = this.getWorkspaceDir(roleId);
     let target = root;
@@ -248,6 +248,7 @@ export class RoleWorkspaceService {
     }
     const stat = fs.statSync(target);
     if (!stat.isFile()) throw noteNotFound();
+    if (options.rejectHardLinks && stat.nlink !== 1) throw invalidNotePath();
     const real = fs.realpathSync(target);
     const relative = path.relative(root, real);
     if (relative === "" || relative === ".." || path.isAbsolute(relative) ||

@@ -136,8 +136,15 @@ export function readRoleMaterial(input: AdminToolServices, args: unknown) {
   return { revision, content: text.slice(query.offset, end), nextOffset: end < text.length ? end : null };
 }
 
+// 文本工具既不回填运行时图片引用，也不接受清空或替换图片的指令。保存时由存储层按原书和条目 ID 保留。
+export const textWorldbooks = putWorldbooksSchema.refine(
+  ({ books }) => books.every(book => book.entries.every(entry =>
+    entry.place?.image === undefined && entry.visuals === undefined)),
+  "地点配图与关联图片由桌面维护，请省略 place.image 和 visuals 字段",
+);
+
 export function editableWorldbooks({ revision, books }: WorldbookRuntimeSnapshot) {
-  return { revision, books: books.map(book => ({ ...book, entries: book.entries.map(({ place, ...entry }) => {
+  return { revision, books: books.map(book => ({ ...book, entries: book.entries.map(({ place, visuals: _visuals, ...entry }) => {
     if (!place) return entry;
     const { image: _image, ...metadata } = place;
     return { ...entry, place: metadata };
@@ -169,11 +176,9 @@ export function patchWorldbook(input: AdminToolServices, raw: unknown) {
       book.entries[pos] = { ...book.entries[pos]!, ...changes };
     }
   }
-  const updated = putWorldbooksSchema.parse({ books, expectedRevision });
-  if (updated.books.some(b => b.entries.some(e => e.place?.image)))
-    throw new AppError(400, "WORLDBOOK_IMAGE_DESKTOP_ONLY", "配图请在桌面维护");
+  const updated = textWorldbooks.parse({ books, expectedRevision });
   input.roles.putWorldbooks(roleId, expectedRevision, updated.books, { preservePlaces: true });
-  const saved = input.roles.getWorldbookRuntime(roleId);
+  const saved = editableWorldbooks(input.roles.getWorldbookRuntime(roleId));
   const after = saved.books.find(b => b.id === bookId)!;
   return { revision: saved.revision, bookId, name: after.name, enabled: after.enabled,
     ...(action !== "book" && { entry: after.entries.find(e => e.id === id) }) };

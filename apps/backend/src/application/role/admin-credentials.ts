@@ -13,7 +13,8 @@ export function needsCredentialEntry(name: string, value: unknown): boolean {
     return Array.isArray(plan?.steps) && plan.steps.some(step =>
       needsCredentialEntry("app_settings", [step?.target, step?.expected]));
   }
-  if (!["app_resource_create", "app_resource_update", "app_role_scene_image_set", "app_settings"].includes(name)) return false;
+  if (!["app_resource_create", "app_resource_update", "app_role_scene_image_set", "app_settings",
+    "app_rooms", "app_stories", "app_workspace", "app_diagnostics", "app_media", "app_confirm_action"].includes(name)) return false;
   function check(arg: unknown): boolean {
     if (typeof arg === "string")
       return /(?:^|\s)(?:--?(?:api[-_]?key|token|password|secret|authorization)(?:\s|=|$)|Bearer\s+\S+|(?:api[-_]?key|token|password|secret|authorization)\s*[:=])|(?:[a-z0-9+.-]+:\/\/|^)[^/\s]*@|[?&](?:access_token|api[-_]?key|key|token|secret|auth|password|passwd|pwd|credential|bearer|client[-_]?secret)=/iu.test(arg);

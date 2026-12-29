@@ -237,6 +237,8 @@ export type ToolCheckKind = "readback" | "probe" | "result";
 
 export interface ConversationTool extends ModelToolSpec {
   source: ConversationToolSource;
+  /** 只交付桌面直聊，任务改由自主活动接回时剔除。 */
+  directOnly?: boolean;
   /** 仅由宿主构造的工具可申请，不从第三方的输入描述中取得。 */
   isolatedRounds?: "review" | "authoring";
   delivers?: boolean | ((args: Record<string, unknown>) => boolean);

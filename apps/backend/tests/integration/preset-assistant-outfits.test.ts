@@ -13,6 +13,7 @@ import { createBackendApp, listen } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import { XIA_CHENG_BUILTIN_KEY } from "../../src/application/role/preset-assistant.js";
 import { AppError, StorageError } from "../../src/domain/errors.js";
+import { isManagedPiResource, managedPiCommand } from "../../src/domain/resource.js";
 import type { ConversationTool, ConversationToolContext } from "../../src/domain/conversation.js";
 import type { ModelEvent, ModelPort, ModelRequest } from "../../src/domain/model.js";
 import {
@@ -734,7 +735,21 @@ test("包2：夏澄内部管理工具只挂载到内置助手，读写边界与�
     assert.equal(app.services.resources.getView(modelRes.resourceId).name, "管理测试模型");
     assert.equal(app.services.activity.view(builtinId).state, "active");
 
-    // 全局 MCP 只切换开关，不需要停止角色。
+    // 内置工程总开关不能借用普通 MCP 的启停、替换或删除入口。
+    const pi = app.appStore.listResources("mcp").find(isManagedPiResource)!;
+    const piConfig = { command: managedPiCommand, args: [], env: {} };
+    for (const [name, args] of [
+      ["app_resource_create", { kind: "mcp", name: "内置工程", config: piConfig }],
+      ["app_resource_toggle", { resourceId: pi.resourceId, enabled: !pi.enabled }],
+      ["app_resource_update", { resourceId: pi.resourceId, enabled: !pi.enabled }],
+      ["app_resource_update", { resourceId: mcpRes.resourceId, config: piConfig }],
+      ["app_resource_delete", { resourceId: pi.resourceId }],
+    ] as const) {
+      const rejected = await callAdminTool(tools, name, args);
+      assert.equal(rejected.diagnosticCode, SELF_MODIFICATION_CODE, name);
+    }
+    assert.deepEqual(app.services.resources.get(pi.resourceId), pi);
+    // 普通 MCP 只切换开关，不需要停止角色。
     const toggled = await callAdminTool(tools, "app_resource_toggle", {
       resourceId: mcpRes.resourceId,
       enabled: true,

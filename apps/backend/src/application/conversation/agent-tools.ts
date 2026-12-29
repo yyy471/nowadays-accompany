@@ -76,6 +76,7 @@ export interface LoadAgentToolsInput {
   shareThread?: (topic: string | undefined, content: string) => string | undefined;
   /** 独处活动的写作场景，与是否允许主动分享分别判断。 */
   soloActivity?: boolean;
+  desktopRequest?: boolean;
   reflection?: boolean;
   continuationResourceIds?: readonly string[];
   legacyResourceIds?: readonly string[];
@@ -133,7 +134,13 @@ export async function loadAgentTools(
 }
 
 type TurnToolBinding = Pick<LoadAgentToolsInput,
-  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "autonomy" | "allowAutonomyShare" | "shareThread">;
+  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "desktopRequest" | "autonomy" | "allowAutonomyShare" | "shareThread">;
+
+function directWindow(input: TurnToolBinding) {
+  const audience = input.audience;
+  return input.desktopRequest && !input.soloActivity && !input.exchangeTurn && audience?.scope.kind === "direct" && audience.actorId === input.roleId
+    ? audience.scope.windowId : undefined;
+}
 
 function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
   const { roleId, memory, audience } = input;
@@ -154,6 +161,7 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
     get tools() {
       // 仅替换原目录已有的席位，不能因重新绑定增加授权或丢失动态刷新的工程工具。
       return base.tools.flatMap(tool => {
+        if (tool.directOnly && !directWindow(input)) return [];
         if (tool.name === "autonomy_share") return share ? [share] : [];
         if (tool.source === "memory" && (tool.name === "memory_query" || tool.name === "memory_write")) {
           const current = memory.get(tool.name);
@@ -272,6 +280,8 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
     if (builtinAdmin) managedEngineering = input.admin.managedEngineering;
     adminSeat = builtinAdmin && !inRoom;
     if (adminSeat) {
+      const windowId = directWindow(input);
+      if (windowId && input.admin.delegation) tools.push(...input.admin.delegation.forWindow(input.roleId, windowId));
       if (exchanges) tools.push({
         name: "app_role_chat_start", source: "admin", description: "就指定话题与另一角色发起一次有界对话。默认最多 6 轮。",
         requiresTask: true, countsAsProgress: true,

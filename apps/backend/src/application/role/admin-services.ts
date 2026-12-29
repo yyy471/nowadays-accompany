@@ -11,6 +11,7 @@ import type { ModelService } from "../resources/model-service.js";
 import type { ResourceService } from "../resources/resource-service.js";
 import type { RoleActivityService } from "./role-activity-service.js";
 import type { RoleService } from "./role-service.js";
+import type { AdminDelegation } from "./admin-delegation.js";
 
 export interface AdminConversation {
   listTasks(roleId: string): TaskRecord[];
@@ -19,6 +20,7 @@ export interface AdminConversation {
 }
 
 export interface AdminToolServices {
+  delegation?: Pick<AdminDelegation, "allowed" | "forWindow">;
   proxy?: import("../settings/network-proxy-settings.js").NetworkProxySettingsService;
   engineering?: import("../../mcp/engineering-pool.js").EngineeringPool;
   roleTransfer?: import("../transfer/role-transfer-service.js").RoleTransferHttpService;

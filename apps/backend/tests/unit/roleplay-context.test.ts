@@ -3,8 +3,12 @@ import test from "node:test";
 import { selectAgentContext, type AgentSystemPrompt } from "../../src/application/conversation/agent-context.js";
 import { appendTurnBlock, ContextAssembler } from "../../src/application/conversation/roleplay/context/context-assembler.js";
 import type { ContextBlock } from "../../src/application/conversation/roleplay/context/context-block.js";
+import type { RoleplayPromptInput } from "../../src/application/conversation/roleplay/prompt-input.js";
+import { XIA_CHENG_BUILTIN_KEY } from "../../src/domain/admin-seat.js";
+import type { ConversationTool } from "../../src/domain/conversation.js";
 import type { ModelProtocol } from "../../src/domain/model.js";
 import { serializeModelRequest } from "../../src/model/protocols.js";
+import { createPromptBuilder } from "../fixtures/prompt-builder.js";
 
 const assembler = new ContextAssembler();
 const baseUrl = "https://offline.invalid/v1";
@@ -22,6 +26,51 @@ function select(prompt: AgentSystemPrompt, maxInputChars = 48_000, protocol: Mod
     },
   });
 }
+
+test("平台办理提示依赖实际席位和工具，逐卡审稿只进入当前制卡任务", () => {
+  const builder = createPromptBuilder({ now: () => new Date("2026-12-20T10:00:00Z") });
+  const tool = (name: string, source: ConversationTool["source"]): ConversationTool => ({
+    name, source, description: "离线样例", inputSchema: { type: "object" },
+    async execute() { throw new Error("UNEXPECTED_TOOL_CALL"); },
+  });
+  const read = tool("skill_read", "skill");
+  const core: RoleplayPromptInput = {
+    roleContext: {
+      builtinKey: XIA_CHENG_BUILTIN_KEY, isBuiltin: true, displayName: "小夏", bioText: "",
+      definitionText: "平时喜欢散步。", definitionPayload: {}, state: {}, stateVersion: 1,
+    },
+    tools: [read, tool("material", "skill"), tool("app_confirm_action", "admin")],
+    skillBriefs: [{ name: "nowadays", official: true, resourceId: "official-source", directory: "", description: "手册" }],
+    recallBriefs: [], recallWarning: null, warnings: [], pendingMessages: [], taskBrief: null,
+    continuation: null, autonomy: null, outfitBrief: null, segmentHalt: null,
+  };
+  const prompt = (patch: Partial<RoleplayPromptInput>) => builder.buildSystemPrompt({ ...core, ...patch });
+  const direct = prompt({}).stablePrefix!;
+  assert.match(direct, /app_confirm_action/);
+  assert.match(direct, /resourceId=official-source/);
+  assert.doesNotMatch(direct, /review\.pass/);
+  assert.match(prompt({ skillBriefs: [] }).stablePrefix!, /app_confirm_action/);
+  for (const patch of [
+    { groupChat: true },
+    { tools: [...core.tools, tool("role_chat_reply", "admin")] },
+    { tools: [read, tool("app_confirm_action", "mcp")] },
+    { roleContext: { ...core.roleContext, builtinKey: null, isBuiltin: false } },
+  ]) {
+    const prefix = prompt(patch).stablePrefix!;
+    assert.match(prefix, /平时喜欢散步/);
+    assert.doesNotMatch(prefix, /app_confirm_action|平台管理者/);
+  }
+  const taskBrief = {
+    taskId: "draft", goal: "完善作品", status: "active", origin: "user", notes: [], toolCalls: [],
+    draft: { id: "work", revision: 1, cardType: "环境与状态", approved: null },
+  };
+  const writing = prompt({ taskBrief });
+  assert.equal(writing.stablePrefix, direct);
+  assert.match(writing.turnRequired!, /review\.pass/);
+  const book = { ...taskBrief, draft: { ...taskBrief.draft, cardType: null } };
+  assert.doesNotMatch(prompt({ taskBrief: book }).turnRequired!, /review\.pass/);
+  assert.doesNotMatch(prompt({ taskBrief, skillBriefs: [{ ...core.skillBriefs[0]!, official: false }] }).turnRequired!, /review\.pass/);
+});
 
 test("临时场记须通过输入与输出预算，过滤开关仅在实际装入后生效，不传到模型协议", () => {
   const prompt = assembler.assemble([

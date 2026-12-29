@@ -61,8 +61,8 @@ function captureWorldbooks({ db, roleId }: ModuleSource): CapturedModule {
             format: book.entries.some(entry => entry.place || entry.visuals?.length) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
             book: {
               name: book.name, enabled: book.enabled,
-              entries: book.entries.map(({ title, keywords, content, enabled, visibility, place, visuals }) =>
-                ({ title, keywords, content, enabled, visibility, place,
+              entries: book.entries.map(({ title, keywords, content, enabled, visibility, channels, activation, place, visuals }) =>
+                ({ title, keywords, content, enabled, visibility, channels, activation, place,
                   ...(visuals?.length && { visuals: visuals.map(v => ({ ...v, permission: "display" })) }) })),
             },
           }, 10 * MIB),
@@ -182,23 +182,27 @@ const moduleReaders: Record<RoleExportModuleKey, (source: ModuleSource) => Captu
 
 export async function captureRoleModuleExport(
   config: BackendConfig, roleId: string, modules: readonly RoleExportModuleKey[],
+  diaryMode: "recover" | "inspect" = "recover",
 ): Promise<{ files: ReadonlyMap<string, FileContent>; emptyModules: RoleExportModuleKey[]; sourceVersion: string; notices: string[] }> {
   try {
-    return await captureModules(config, roleId, modules);
+    return await captureModules(config, roleId, modules, diaryMode);
   } catch (error) {
     if (error instanceof AppError) throw error;
+    if (error instanceof Error && error.message === "ROLE_TRANSFER_DIARY_RECOVERY_REQUIRED")
+      throw new AppError(409, "ROLE_TRANSFER_DIARY_RECOVERY_REQUIRED", "有未完成的日记写入，请在桌面核对后再预览");
     const code = (error as NodeJS.ErrnoException | null)?.code;
     throw new AppError(500, "ROLE_MODULE_EXPORT_READ_FAILED", "无法读取角色材料，请检查角色数据和磁盘访问权限", { code });
   }
 }
 
-async function captureModules(config: BackendConfig, roleId: string, modules: readonly RoleExportModuleKey[]) {
+async function captureModules(config: BackendConfig, roleId: string, modules: readonly RoleExportModuleKey[],
+  diaryMode: "recover" | "inspect") {
   const { roleDir } = rolePaths(config.dataRoot, roleId);
   const captured = withReadableTransferSource(config, roleId, db =>
     db.transaction(() => {
       if (!db.prepare("SELECT 1 FROM roles WHERE role_id = ?").get(roleId)) throw new RoleNotFoundError(roleId);
       return modules.map(module => moduleReaders[module]({ db, roleId, roleDir }));
-    })(), modules.includes("diaries") ? "recover" : "skip");
+    })(), modules.includes("diaries") ? diaryMode : "skip");
   // 图片解码只访问已捕获的字节，不延长角色库读事务。
   const manifestModules: Partial<Record<RoleExportModuleKey, ModuleValue>> = {};
   const files = new Map<string, FileContent>();

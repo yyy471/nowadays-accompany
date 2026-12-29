@@ -15,15 +15,21 @@ export class SceneVisualLibrary implements SceneVisuals {
   constructor(private readonly directory: ModelDirectory, private readonly roles: Pick<RoleAccess, "withStore">) {}
 
   capacity(settings: SceneImageSettingsRecord, service: ImageServiceRecord) {
+    return this.referencePolicy(settings, service).limit;
+  }
+
+  /** 预览与实际出图共用型号、来源、端点与数量判定。旧版服饰映射不授权使用世界书。 */
+  referencePolicy(settings: SceneImageSettingsRecord, service: ImageServiceRecord) {
     const { services, models } = this.directory.list();
     const source = services.find(s => s.resourceId === service.serviceId && s.enabled);
     if (!source || service.config.protocol !== source.protocol || settings.serviceId !== service.serviceId ||
-        !this.directory.sameEndpoint(source, service.config.baseUrl)) return 0;
+        !this.directory.sameEndpoint(source, service.config.baseUrl)) return { limit: 0, worldbook: false };
     const choice = modelOption(models, "image", { resourceId: service.serviceId, modelName: settings.modelPath });
-    if (service.config.protocol === "openai-images") return choice?.referenceLimit ?? 0;
-    if (settings.modelType !== "img2img") return 0;
+    const maximum = choice?.referenceLimit ?? 0;
     // 旧版明确绑定了 LoadImage 的服饰工作流仍可运行。现有本地映射至多一张。
-    return Math.min(choice?.referenceLimit ?? 0, 1);
+    const limit = service.config.protocol === "openai-images" ? maximum
+      : settings.modelType === "img2img" ? Math.min(maximum, 1) : 0;
+    return { limit, worldbook: limit > 0 && choice?.origin !== "legacy" };
   }
 
   select({ settings, service }: Parameters<SceneVisuals["select"]>[0], context: Parameters<SceneVisuals["select"]>[1]) {

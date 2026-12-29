@@ -75,6 +75,10 @@ export class StoryService {
     return proofCosts.requests ? { ...project, proofCosts } : project;
   }
 
+  isProjectBusy() {
+    return this.narrator.busy("project") || this.painter.proving;
+  }
+
   project(revision: number, draft: StoryProject | null) {
     if (this.painter.proving) throw busy();
     return this.withProofCosts(this.library.saveProject(revision, draft));

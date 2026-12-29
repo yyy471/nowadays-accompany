@@ -1158,7 +1158,8 @@ export class AgentGraphRunner implements TurnEngine {
     };
     const executePromise = execute();
     const waitMs = this.deps.toolForegroundWaitMs ?? 0;
-    if (!(waitMs > 0)) return executePromise;
+    // 直聊代办的确认预览和附件都绑定原执行，不能在后台换一个执行交付。
+    if (tool.directOnly || !(waitMs > 0)) return executePromise;
     let timer: NodeJS.Timeout | null = null;
     const waitPromise = new Promise<null>(resolve => {
       timer = setTimeout(() => resolve(null), waitMs);

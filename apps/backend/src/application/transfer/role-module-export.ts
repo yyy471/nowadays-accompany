@@ -86,10 +86,21 @@ export class RoleModuleExporter {
 
   constructor(private readonly config: BackendConfig) {}
 
-  async preview(roleId: string, selected: readonly RoleExportModuleKey[]) {
+  private async collect(roleId: string, selected: readonly RoleExportModuleKey[], diaryMode: "recover" | "inspect") {
     const modules = ROLE_EXPORT_MODULE_KEYS.filter((key) => selected.includes(key));
-    const capture = await captureRoleModuleExport(this.config, roleId, modules);
+    const capture = await captureRoleModuleExport(this.config, roleId, modules, diaryMode);
     const paths = capturePaths(capture);
+    const manifest = { paths: paths.map((relative) => `${rootName}/${relative}`), emptyModules: capture.emptyModules };
+    return { modules, capture, paths, manifest };
+  }
+
+  // 对话只看清单，不签发写盘凭证，也不挤占桌面正在等待确认的预览。
+  async inspect(roleId: string, selected: readonly RoleExportModuleKey[]) {
+    return (await this.collect(roleId, selected, "inspect")).manifest;
+  }
+
+  async preview(roleId: string, selected: readonly RoleExportModuleKey[]) {
+    const { modules, capture, paths, manifest } = await this.collect(roleId, selected, "recover");
     const now = Date.now();
     for (const [id, preview] of this.previews) {
       if (preview.expiresAt <= now) this.previews.delete(id);
@@ -101,8 +112,7 @@ export class RoleModuleExporter {
     });
     return {
       previewId,
-      paths: paths.map((relative) => `${rootName}/${relative}`),
-      emptyModules: capture.emptyModules,
+      ...manifest,
       ...(capture.notices.length && { notices: capture.notices }),
     };
   }

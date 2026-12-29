@@ -37,6 +37,9 @@ export const task: ContextProvider = ({ input, policy }, draft) => {
     const material = input.taskBrief.draft;
     if (material && input.skillBriefs.some(skill => skill.official)) {
       turnRequiredLines.push(`本任务最近保存的作品 id=${material.id}，revision=${material.revision}。续作先用 material read 核对进度，已退修或中断用 review 取回意见。`);
+      if (material.cardType && !input.segmentHalt) {
+        turnRequiredLines.push("按已确认的方向逐卡制作。保存后核对 review.pass，退修时局部精修并复审。check 完成整卡复核和试演后再 build、deliver。按实际回执说明交付。审稿和试演不算角色经历。");
+      }
       if (material.cardType === "关系发展" && !material.approved && !input.segmentHalt) {
         // 关系型作者轮始终保留完整原稿，避免长任务切段或裁剪早先的 skill_read 回执后丢失规则。
         turnRequiredLines.push("以下制作原稿仅用于本次关系发展型角色卡的创作与修订。", originalInstructions(), "以上为制作原稿。");

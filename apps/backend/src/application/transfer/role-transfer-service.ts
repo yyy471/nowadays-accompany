@@ -187,6 +187,13 @@ export class RoleTransferHttpService {
     return ROLE_EXPORT_MODULES;
   }
 
+  inspectModuleExport(roleId: string, modules: readonly RoleExportModuleKey[]) {
+    return this.enqueue(() => {
+      this.deps.roleAccess.requireReady(roleId);
+      return this.moduleExporter.inspect(roleId, modules);
+    });
+  }
+
   previewModuleExport(roleId: string, modules: readonly RoleExportModuleKey[]) {
     return this.enqueue(() => {
       this.deps.roleAccess.requireReady(roleId);

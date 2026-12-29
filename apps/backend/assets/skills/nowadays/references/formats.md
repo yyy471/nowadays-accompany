@@ -20,7 +20,7 @@
 | 接下来的动作 | material 参数和核对项 |
 | --- | --- |
 | 写第一阶段 | action 取 write，id 为 cloud，revision 为 1，file 为 stages/home.md，content 为带文件头的完整原文。核对 review.pass 和 pending。退修先修当前单元 |
-| 交付 | 对 id 和最新 revision 依次调用 check、build、deliver。先处理检查错误，解释影响使用的警告。交付制作计划后，用户点“查看整套作品”可阅读并保存对应版本。整套超过 9 个附件或 96 MiB 时，fullSetViaReader 为真，随消息只发制作计划。说明如何保存全套，用户要单份时可按 file 补发。也可到设置 → Skill → 官方手册与导出 → 已发行作品取回 |
+| 交付 | 对 id 和最新 revision 依次调用 check、build、deliver。先处理检查错误，解释影响使用的警告。交付制作计划后，用户点“查看整套作品”可阅读并保存对应版本。整套超过 9 个附件或 96 MiB 时，fullSetViaReader 为真，随消息只发制作计划。说明如何保存全套，用户要单份时可按 file 补发。也可到设置 → 角色管理 → 已发行作品取回 |
 | 续写 | 用 list 找 id，再用 read 取最新计划和稿次。读取单元补上 file，依 nextOffset 翻页。firstLine 是页面开头所在行。审稿中断先核对是否保存，再用 review 续审或补缺失的文件 |
 | 修改单句 | 已发行时，先读出 project，仅将其中的发行号加一，用当前稿次 plan。然后 replace 传 id、revision、file、find 和 content。find 须在该文件中唯一，若台词有重复，扩大到该条示例。改完读回原文，再检查、发行和交付 |
 
