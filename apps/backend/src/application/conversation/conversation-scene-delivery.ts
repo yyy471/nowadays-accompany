@@ -2,6 +2,8 @@ import type Database from "better-sqlite3";
 import { nearbySceneTime } from "./roleplay/time-scope.js";
 import type { ClaimedMessage } from "../../domain/conversation.js";
 import type { ExecutionRecord, MessageChannel } from "../../domain/conversation-records.js";
+import { agreementText, claimsAgreement, playerBoundary, recoverAgreement } from "../../domain/scene-agreement.js";
+import { describesOnlyRapport } from "../../domain/scene-ledger.js";
 import type { DialogueMode, SceneLedgerPatch, WindowSceneState } from "../../domain/scene-ledger.js";
 import type { SceneBackground } from "../../domain/scene-background.js";
 import type { ConversationStore, CommitConversationInput } from "../../storage/conversation/conversation-store.js";
@@ -120,11 +122,32 @@ export function commitTurnScene(input: SceneTurn & {
       }
       return;
     }
-    const { patches: collectedScenePatches, captures: collectedCapturedBlocks, invalid: invalidScenePatch } = sceneOutput;
+    const { captures: collectedCapturedBlocks } = sceneOutput;
+    const trust = sceneOutput.trustDelta;
+    const collectedScenePatches = sceneOutput.patches.map(candidate => {
+      const patch = { ...candidate };
+      // 末次更正损坏时，前一块的同组旧值不能倒过来证明本轮状态。宿主证据仍可独立补回。
+      if (!sceneOutput.external) for (const key of trust.rejectedKeys) {
+        if (!trust.acceptedKeys.includes(key)) delete patch[key as keyof SceneLedgerPatch];
+      }
+      if (patch.relationshipAndTone) patch.relationshipAndTone = { ...patch.relationshipAndTone };
+      return patch;
+    });
+    let invalidScenePatch = sceneOutput.invalid || (!sceneOutput.external && trust.protocolState !== "ok");
     let baseVersion = sceneStateRecord?.version;
     let commitScene = sceneStateRecord.state;
+    const current = sceneLedgerStore.getWindowState(windowId, dialogueMode);
+    if (!checkpoint && (current.version !== baseVersion || current.stageEntryId !== sceneStateRecord.stageEntryId ||
+        store.getRoleContext().definitionRevision !== input.turn.initialRoleMeta.definitionRevision)) {
+      // 内联回复同样不能覆盖生成后发生的手改、重置或新阶段。
+      sceneLedgerStore.saveMessageSnapshot({
+        messageId: replyMessage.messageId, windowId, sequence: replyMessage.sequence,
+        snapshot: current.state, replyStageId, ...stageReceipt, now,
+      });
+      return;
+    }
     if (checkpoint) {
-      const latest = sceneLedgerStore.getWindowState(windowId, dialogueMode);
+      const latest = current;
       if (sceneOutput.stale || sceneOutput.plan.extractor?.current?.() === false ||
           !sameSceneVersion(input, latest.version) || checkpoint.stageEntryId !== latest.stageEntryId ||
           checkpoint.definitionRevision !== store.getRoleContext().definitionRevision) {
@@ -173,7 +196,32 @@ export function commitTurnScene(input: SceneTurn & {
       roleName: input.turn.initialRoleMeta.displayName, preset: resolvedPreset,
       scene: commitScene, userLines: pendingMessages.map(m => m.content), reply: replyMessage.content,
     };
-    const grounded = resetScene || invalidScenePatch ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
+    const relationshipEvidence: { verified?: string } = {};
+    if (resolvedPreset.enabledBuiltinGroups.has("relationship_and_tone")) {
+      const evidence = { ...source, previous: commitScene.relationshipAndTone.relationshipDynamics };
+      const legacy = collectedScenePatches.map(p => p.relationshipAndTone?.relationshipDynamics).filter(
+        (line): line is string => line !== undefined);
+      // 旧式关系文本只用于识别意图，正式条款只取原件。单方限制不依赖对方应允。
+      const candidate = sceneOutput.agreement ?? (!sceneOutput.external && !trust.rejectedKeys.includes("agreement") &&
+        legacy.some(claimsAgreement) ? recoverAgreement(evidence) : undefined);
+      const agreed = candidate && agreementText(evidence, candidate);
+      const verified = agreed ?? playerBoundary(evidence);
+      if (verified !== undefined) relationshipEvidence.verified = verified;
+      if (!agreed && (candidate || legacy.some(claimsAgreement))) {
+        invalidScenePatch = true;
+        trust.reasons.push("INVALID_AGREEMENT");
+      }
+      for (const patch of collectedScenePatches) {
+        const relation = patch.relationshipAndTone;
+        if (relation?.relationshipDynamics === undefined) continue;
+        if (describesOnlyRapport(relation.relationshipDynamics) && relation.tone === undefined) {
+          relation.tone = relation.relationshipDynamics;
+        }
+        delete relation.relationshipDynamics;
+      }
+      if (verified !== undefined) collectedScenePatches.push({ relationshipAndTone: { relationshipDynamics: verified } });
+    }
+    const grounded = resetScene ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
     const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);
     const hasPlace = lastArrival !== undefined || placement.patches.some(patch => patch.timeAndScene?.location !== undefined);
     // 时间直接来自玩家，不依赖辅助场记是否交出有效补丁。其余字段仍保留原来的校验和失败标记。
@@ -209,6 +257,8 @@ export function commitTurnScene(input: SceneTurn & {
       } : {}),
       patches,
       movements: placement.movements,
+      relationshipEvidence, trust,
+      signals: pendingSceneSignals(commitScene, resolvedPreset.enabledBuiltinGroups, source.reply, source.userLines, hasPlace),
       capturedBlocks: collectedCapturedBlocks,
       allowedBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
       allowedCustomSchemas: resolvedPreset.allowedCustomSchemas,

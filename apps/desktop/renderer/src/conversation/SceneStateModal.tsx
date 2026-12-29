@@ -42,6 +42,7 @@ import {
   listToLines,
   normalizeWindowSceneStateForSave,
   sceneStateErrorText,
+  sceneTrustNotice,
 } from './scene-state';
 
 const MAX_NOTES = 10;
@@ -554,6 +555,7 @@ export function SceneStateModal({
   onConfigureDialoguePreset,
 }: SceneStateModalProps) {
   const [view, setView] = useState<WindowSceneStateView | null>(null);
+  const trustNotice = sceneTrustNotice(view);
   const [saved, setSaved] = useState<WindowSceneState | null>(null);
   const [draft, setDraft] = useState<WindowSceneState | null>(null);
   const [mode, setMode] = useState<ModalMode>('view');
@@ -849,9 +851,9 @@ export function SceneStateModal({
             正在生成当前回复，场景状态暂时只读，完成后将自动同步本轮变更。
           </p>
         ) : null}
-        {view?.lastScenePatchInvalid ? (
+        {trustNotice ? (
           <p className="dialogue-scene-state-banner" role="status">
-            上一轮模型返回的部分场景标签未能解析，本窗口仍沿用上一版已确认场景。
+            {trustNotice}
           </p>
         ) : null}
         {conflict ? (

@@ -477,7 +477,7 @@ function assembleBackendApp(
               const immediate =
                 event.triggerKinds.length > 0 &&
                 event.triggerKinds.every((kind) => kind === "idle");
-              conversation.notifyMemoryFormed(event.roleId, { immediate });
+              for (const formation of event.formations) conversation.notifyMemoryFormed(event.roleId, { immediate,...formation });
             }
           },
         },
@@ -812,6 +812,8 @@ function assembleBackendApp(
     new MobileServer("ipv6"),
   ) : undefined;
   if (mobile) {
+    conversation.setMobileCognition(mobile.cognition);
+    autonomy.setContactProjection(mobile.cognition, id => calls?.lastCall(id) ?? mobile.cognition.lastCall(id));
     conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
     autonomy.setMobileContactProbe((roleId, windowId) => {
       const presence = mobile.contactPresence(roleId, windowId);

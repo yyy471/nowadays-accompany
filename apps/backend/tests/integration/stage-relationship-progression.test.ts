@@ -49,7 +49,9 @@ test("只改写关系基调不触发累计复核，受支持的 Gemini 复核使
     };
     await say("先替我拿着那张牌。");
     assert.equal(replies[0]?.sampling?.reasoningEffort, undefined);
-    assert.ok(app.conversation.getWindowSceneState(roleId, windowId).state.relationshipAndTone.relationshipDynamics.includes("默契"));
+    const relation = app.conversation.getWindowSceneState(roleId, windowId).state.relationshipAndTone;
+    assert.equal(relation.tone, "温和");
+    assert.equal(relation.relationshipDynamics, "");
     assert.equal(requests.length, 0);
     app.roleAccess.withStore(roleId, ({ business }) => new RoleDialoguePresetStore(business.db, roleId)
       .saveConfig({ sampling: { reasoningEffort: "high" } }, null));

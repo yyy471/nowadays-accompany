@@ -6,17 +6,7 @@ import { AppError } from "../../domain/errors.js";
 import { MOBILE_SUBMISSION_PREFIX, mobileMessages, type MobileDirectSource, type MobileGrant, type MobileReference } from "../../domain/mobile.js";
 import { mobileImageInfo } from "./mobile-images.js";
 
-// 桌面模型可能有工具。统一排除手机原话和对应回答，避免经历史、摘要或检索重新带入。
-// 只应用于带权限的模型上下文，两个界面仍展示同一份正式消息。外层消息表别名为 m。
-export const DESKTOP_MODEL_MESSAGE_SQL = `(
-  COALESCE(m.submission_id, '') NOT GLOB '${MOBILE_SUBMISSION_PREFIX}*'
-  AND NOT EXISTS(SELECT 1 FROM mobile_submissions s WHERE s.message_id=m.message_id)
-  AND (m.sender <> 'assistant' OR NOT EXISTS(
-    SELECT 1 FROM executions ex JOIN messages rawInput ON rawInput.message_id=ex.trigger_message_id
-    LEFT JOIN mobile_submissions submitted ON submitted.message_id=rawInput.message_id
-    WHERE ex.execution_id=m.execution_id AND (rawInput.submission_id GLOB '${MOBILE_SUBMISSION_PREFIX}*'
-      OR submitted.message_id IS NOT NULL)))
-)`;
+export { DESKTOP_MODEL_MESSAGE_SQL } from "./desktop-model-message.js";
 
 /** 授权时以主窗口的全局序号划界，已存在的消息稍后改渠道也不能越过边界。 */
 export function nextMobileSequence(store: RoleStore, windowId: string): number {
@@ -32,6 +22,11 @@ export function isMobileExecution(db: Database.Database, executionId: string) {
     LEFT JOIN mobile_submissions s ON s.message_id=m.message_id
     WHERE e.execution_id=? AND (m.submission_id GLOB ? OR s.message_id IS NOT NULL) LIMIT 1`)
     .get(executionId, MOBILE_SUBMISSION_PREFIX + "*");
+}
+
+// 一旦登记过跨端派发，撤权也不能把该执行恢复成可重放的普通请求。
+export function hasCognitionDelivery(db: Database.Database, executionId: string) {
+  return !!db.prepare("SELECT 1 FROM mobile_cognition_deliveries WHERE execution_id=?").get(executionId);
 }
 
 export function nextMobileOrdinal(db: Database.Database): number {
@@ -125,11 +120,13 @@ export function directSources(db: Database.Database, grant: DirectGrant, before 
   const rows = db.prepare(sql + `
     WHERE m.window_id=? AND w.role_id=? AND m.channel='phone' AND m.sequence>=? AND m.sequence<?
       AND v.ordinal>=? AND m.source_platform='nowadays' AND m.deleted_at IS NULL
+      AND (?=0 OR m.sender<>'assistant' OR NOT EXISTS(
+        SELECT 1 FROM mobile_cognition_deliveries d WHERE d.execution_id=m.execution_id))
       AND (?=0 OR m.sender<>'user' OR EXISTS (
         SELECT 1 FROM executions done WHERE done.execution_id=m.processed_by_execution_id AND done.status='completed'
           AND done.role_id=w.role_id AND done.window_id=w.window_id))
-    ORDER BY m.sequence DESC` + (contextOnly ? " LIMIT 240" : ""))
-    .all(grant.windowId, grant.peer.roleId, grant.fromSequence, before, grant.fromOrdinal ?? 1, Number(contextOnly)) as DirectRow[];
+    ORDER BY m.sequence DESC`)
+    .all(grant.windowId, grant.peer.roleId, grant.fromSequence, before, grant.fromOrdinal ?? 1, Number(contextOnly), Number(contextOnly)) as DirectRow[];
   return rows.map(row => toSource(db, row, grant.canImage));
 }
 
@@ -137,6 +134,7 @@ interface Submission {
   hostId: string; deviceId: string; chatId: string; submissionId: string; text: string;
   replyTo?: MobileReference | undefined;
   imageHash?: string | undefined;
+  retention?: "turnOnly" | "keepInChat" | "rememberTopic" | undefined;
 }
 
 function reservedId(submission: Submission) {
@@ -167,7 +165,7 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
   const id = reservedId(input);
   // 纯文字保持旧摘要，引用和图片把原稿摘要与被引版本一并绑定到原提交编号。
   const base = input.replyTo || input.imageHash ? "\0" + JSON.stringify([input.text, input.imageHash ?? null,
-    input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null]) : input.text;
+    input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null, ...(input.retention ? [input.retention] : [])]) : input.text;
   const hash = createHash("sha256").update(base).digest("hex");
   const existing = db.prepare(`SELECT m.message_id AS id, s.submission_hash AS hash FROM messages m
     LEFT JOIN mobile_submissions s ON s.message_id=m.message_id WHERE m.window_id=? AND m.submission_id=?`)
@@ -194,6 +192,14 @@ export function storeMobileInput(store: RoleStore, grant: DirectGrant, input: Su
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(messageId, input.hostId, input.deviceId, input.chatId,
       input.submissionId, hash, grant.fromSequence, grant.fromOrdinal ?? 1,
       attachmentId, input.imageHash ?? null, input.replyTo?.messageId ?? null, input.replyTo?.revision ?? null, Number(!!grant.canImage));
+    const batch = createHash("sha256").update(id).digest("base64url");
+    const retention = attachmentId ? input.retention ?? "keepInChat" : null;
+    const now = Date.now();
+    db.prepare(`INSERT INTO mobile_reply_batches(batch_id,chat_id,state,state_version,retention,expires_at,updated_at)
+      VALUES(?,?,'queued',1,?,?,?)`).run(batch, grant.chatId, retention,
+        retention && retention !== "keepInChat" ? now + 600000 : null, now);
+    db.prepare(`INSERT INTO mobile_reply_batch_inputs SELECT message_id,?,?,revision
+      FROM mobile_message_versions WHERE message_id=?`).run(batch, input.submissionId, messageId);
   }
   const row = db.prepare(projection() + " WHERE m.message_id=? AND v.ordinal>=?")
     .get(messageId, grant.fromOrdinal ?? 1) as DirectRow | undefined;
@@ -225,7 +231,7 @@ export function mobileExecutionOwner(db: Database.Database, executionId: string)
 }
 
 // 只在当前授权投影中寻找指定版本，不信任客户端摘录，也不把被引图片再次发送给模型。
-export function mobileQuotedText(db: Database.Database, executionId: string) {
+export function mobileQuotedEvidence(db: Database.Database, executionId: string) {
   const scope = executionScope(db, executionId);
   if (!scope?.row.reply_message_id || !scope.row.reply_revision) return;
   const { identity, grant, row } = scope;
@@ -234,7 +240,9 @@ export function mobileQuotedText(db: Database.Database, executionId: string) {
     WHERE m.message_id IN (SELECT ? UNION SELECT i.message_id FROM mobile_execution_inputs i
       JOIN messages target ON target.execution_id=i.execution_id WHERE target.message_id=? AND target.window_id=?)
       AND m.window_id=? AND w.role_id=? AND m.channel='phone' AND m.sequence>=? AND m.sequence<?
-      AND v.ordinal>=? AND m.source_platform='nowadays' AND m.deleted_at IS NULL`)
+      AND v.ordinal>=? AND m.source_platform='nowadays' AND m.deleted_at IS NULL
+      AND (m.sender<>'assistant' OR NOT EXISTS(
+        SELECT 1 FROM mobile_cognition_deliveries d WHERE d.execution_id=m.execution_id))`)
     .all(row.reply_message_id, row.reply_message_id, grant.windowId, grant.windowId, grant.peer.roleId,
       grant.fromSequence, row.sequence, grant.fromOrdinal ?? 1) as DirectRow[];
   const entries = mobileMessages({ ...identity, active: true, grants: [grant] },
@@ -242,14 +250,14 @@ export function mobileQuotedText(db: Database.Database, executionId: string) {
   const target = entries.find(item => item.messageId === row.reply_message_id && item.revision === row.reply_revision);
   if (!target) return;
   const text = db.prepare("SELECT substr(content,1,600) FROM messages WHERE message_id=?").pluck().get(target.messageId) as string;
-  return target.image && !text.trim() ? "[图片]" : text;
+  return { text: target.image && !text.trim() ? "[图片]" : text, image: !!target.image, revision: target.revision };
 }
 
 // 仅投影本轮之前已结算的授权短信索引。正文等到确定近期范围和候选后再读取。
-export function mobileReplyIndex(db: Database.Database, executionId: string) {
+export function mobileReplyIndex(db: Database.Database, executionId: string, includeCurrent = false) {
   const scope = executionScope(db, executionId);
   if (!scope) return [];
   const { identity, grant, row } = scope;
   return mobileMessages({ ...identity, active: true, grants: [grant] },
-    { ...identity, protocolVersion: 1, chatId: row.chat_id }, directSources(db, grant, row.sequence, true));
+    { ...identity, protocolVersion: 1, chatId: row.chat_id }, directSources(db, grant, row.sequence + Number(includeCurrent), true));
 }

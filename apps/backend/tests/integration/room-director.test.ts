@@ -396,9 +396,8 @@ test("离场期间的消息不可经导演建议回流，共享现场和本人�
     rooms.nominate(id, randomUUID(), f.roleId, response.turnId, response.revision);
     end(rooms, id);
     await until(() => rooms.view(id).turns[4]?.status === "completed");
-    assert.match(prompts[2]!, /私下留意/);
-    assert.match(prompts[2]!, /私下调查/);
-    assert.match(prompts[2]!, /私下笔记/);
+    // 个人记录可以留在席位，但在新听众面前连本人也只能接收封闭行为约束。
+    assert.doesNotMatch(prompts[2]!, /私下留意|私下调查|私下笔记|红色信封/);
     assert.doesNotMatch(JSON.stringify(rooms.view(id)), /私下留意|私下调查|私下笔记/);
     for (const names of actorTools) {
       assert.ok(!names.includes("state_update"), "群聊只提交房间账本，不提供角色全局状态写入");

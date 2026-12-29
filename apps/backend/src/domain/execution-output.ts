@@ -93,6 +93,8 @@ export interface InterruptedObservation {
 
 /** 只投影闭合原话和明确的可见动作，不推演承诺的履行结果，也不向提取器提供写入能力。 */
 type ObservationSource = {
+  /** 群聊另可接续已发生的物件交接和离场，不扩大单聊可观察动作范围。 */
+  room?: boolean;
   publishedText: string;
   units: readonly (Pick<PublishedUnit, "startOffset" | "endOffset" | "kind"> & {
     performance: Pick<PublishedPerformance, "otherSpeaker"> | null;
@@ -106,7 +108,8 @@ function* closedObservations(output: ObservationSource): Generator<Omit<Interrup
     if (unit.kind === "narration") {
       // 叙述还可包含想法、预期或引文。只接纳明确完成的动作描写。
       if (/(?:想|觉得|准备|打算|将要|可能|似乎|如果|假如|没有|并未|并不|不会|还没|要是|[“「『])/u.test(text) ||
-          !/(?:点头|点了点头|摇头|摇了摇头|挥手|挥了挥手|挥挥手|递给|递过|放下|拿起|站起|坐下|推开|关上|走进|走到|转身|抬手|抬起|低头|笑了)/u.test(text)) continue;
+          !/(?:点头|点了点头|摇头|摇了摇头|挥手|挥了挥手|挥挥手|递给|递过|放下|拿起|站起|坐下|推开|关上|走进|走到|转身|抬手|抬起|低头|笑了)/u.test(text) &&
+          !(output.room && /放进|装进|收起|交给|接过|离开了|走出了|独自(?:去了|进入|前往了)/u.test(text))) continue;
     } else if (!/[。？！.!?~～][”’」』"]*$/u.test(text)) continue;
     yield { kind: unit.kind === "narration" ? "visible_action" : "utterance", text, status: "interrupted" };
   }

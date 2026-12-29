@@ -129,6 +129,15 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
       const b = parseBody(key.extend({ turnId: id, revision: z.number().int().positive() }), await readJsonBody(request));
       return { status: 200, body: rooms.revise(params.roomId!, b.idempotencyKey, b.turnId, b.revision, op) };
     });
+  router.add("POST", path + "/move", async ({ params, request }) => {
+    const body = parseBody(key.extend({
+      expectedVersion: z.number().int().nonnegative().safe(), members: z.array(id).min(1).max(33),
+      destination: z.union([z.object({ zoneId: id }).strict(), z.object({ name: z.string().trim().min(1).max(80) }).strict()]),
+      links: z.array(z.object({ from: id, to: id, perception: z.enum(["audible", "visible", "both"]) }).strict()).max(64).optional(),
+    }).strict(), await readJsonBody(request));
+    return { status: 200, body: rooms.move(params.roomId!, body.idempotencyKey, body.expectedVersion,
+      { members: body.members, destination: body.destination, ...(body.links && { links: body.links }) }) };
+  });
   router.add("POST", path + "/presence", async ({ params, request }) => {
     const b = parseBody(key.extend({ roleId: id, present: z.boolean(), channel }), await readJsonBody(request));
     return { status: 200, body: rooms.presence(params.roomId!, b.idempotencyKey, b.roleId, b.present, b.channel) };

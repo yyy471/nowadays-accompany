@@ -54,7 +54,7 @@ for (const phoneConfirms of [false, true]) {
           const hasWithdrawal = evidenceRequests.at(-1)?.includes("并没有当面交出");
           yield { type: "text_delta", text: verdict(evidenceRequests.at(-1)!, !hasWithdrawal) };
         } else {
-          yield { type: "text_delta", text: '“收到了，我在这里把信封打开。”\n[[nd:scene]]{"stageProposal":{"to":"open","evidence":"用户在柜台当面递出了纸质信封"}}[[/nd:scene]]' };
+          yield { type: "text_delta", text: '“收到了，我在这里把信封打开。”\n[[nd:scene]]{"relationshipAndTone":42,"agreement":{"quote":"残缺候选"},"stageProposal":{"to":"open","evidence":"用户在柜台当面递出了纸质信封"}}[[/nd:scene]]' };
         }
         yield { type: "completed", stopReason: "stop" };
       },

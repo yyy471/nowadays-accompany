@@ -70,10 +70,11 @@ test("进群只能带入衣柜套装，独处时的临时衣着细节留在单�
   assert.match(app.conversation.getWindowSceneState(roleId, windowId).state.roleAttire!.effectiveClothing, /紫藤853/);
 });
 
-test("私聊原话只参与无工具的本人判断，未选用的内容、派生事件不进群聊演员或导演", async t => {
+test("K07 私聊原话只参与无工具的本人判断，未选用的内容、派生事件不进群聊演员或导演", async t => {
   const { app, rooms, roleId, secondId, wire, dm, reply } = fixture(t);
+  const token = randomUUID().replaceAll("-", "");
   reply("晚安，私称折纸星327。");
-  for (let i = 0; i < 3; i++) await dm("见面暗号藏青狐982，保密。" + i, "phone");
+  for (let i = 0; i < 3; i++) await dm("见面暗号藏青狐982，保密。" + token + i, "phone");
   const { roomId } = rooms.create("车站", [roleId, secondId]);
   const audience: ExperienceAudience = { actorId: roleId, scope: { kind: "room", roomId, revision: 1 },
     presentIds: [roleId, secondId, "player"], recipientIds: ["player"] };
@@ -106,6 +107,8 @@ test("私聊原话只参与无工具的本人判断，未选用的内容、派�
   assert.equal(decisions.length, 1);
   assert.deepEqual(decisions[0]!.tools, []);
   assert.match(JSON.stringify(decisions), /藏青狐982/);
+  assert.ok(JSON.stringify(decisions).includes(token));
+  assert.ok(!JSON.stringify([wire.filter(r => !decisions.includes(r)), rooms.view(roomId)]).includes(token));
   assert.match(JSON.stringify(decisions), /折纸星327/);
   assert.doesNotMatch(JSON.stringify(decisions), /私印夜潮479/);
   assert.doesNotMatch(JSON.stringify(wire.filter(r => !decisions.includes(r))), /藏青狐982|折纸星327|私印夜潮479/);
@@ -446,7 +449,8 @@ test("明确约定不外传的双人问答可影响做法，不能由本人补�
   assert.doesNotMatch(JSON.stringify(await group(roomId, "下班后去哪？", "phone")), /本人此刻的取舍|辞呈/);
   assert.match(JSON.stringify(wire.find(r => r.system.includes("私人记忆判断"))), /privateOnly/);
   const actor = JSON.stringify(await group(roomId, "那就出去走走？", "scene"));
-  assert.match(actor, /先陪大家散散步/);
+  assert.match(actor, /顺着当前话题自然回应/);
+  assert.doesNotMatch(actor, /先陪大家散散步/);
   assert.doesNotMatch(actor, /辞呈|别跟别人说/);
 });
 

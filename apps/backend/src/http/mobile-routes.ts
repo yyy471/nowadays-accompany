@@ -1,3 +1,4 @@
+import { cognitionActions, type CognitionAction, type CognitionCommand } from "../application/mobile/mobile-cognition-review.js";
 import { z } from "zod";
 import { readJsonBody } from "./body.js";
 import type { ApiServices } from "./api-services.js";
@@ -38,6 +39,9 @@ export function registerMobileRoutes(router: Router, services: ApiServices) {
       const input = parseBody(schema, await readJsonBody(request, 16 * 1024));
       return { status: 200, body: await handle(input) };
     });
+  }
+  for (const action of Object.keys(cognitionActions) as CognitionAction[]) {
+    post<CognitionCommand>(action, cognitionActions[action], data => mobile.manageCognition(action, data));
   }
   post("config", config, data => mobile.configure(data));
   post("pair", scope, data => mobile.issue(data.roleIds, data.includeHistory, data.allowMessages, data.rooms, data));

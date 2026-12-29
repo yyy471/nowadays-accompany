@@ -483,37 +483,34 @@ test("跳日后无依据进展不能冲掉计划，用户带来回执后可以�
   }
 });
 
-test("相处条件独立于待办保存，气氛变化不抹掉条件，后来改口可以覆盖", async () => {
-  const initial = "彼此约好每次值班时用职称，下班后仍叫名字";
-  const changed = "两人相处自然，值班讲职称的事到此为止，往常怎么叫都行";
+test("旧式关系字段也必须用完整原话重建，气氛和未经应允的改口不能覆盖旧约", async t => {
+  const quote = "以后合照只供咱们自己看。";
+  const initial = "双方说定（用户提议「" + quote + "」，角色应允「好。」）";
+  const forged = "双方约好公开所有合照";
   const fixture = createFixture([
-    reply("“成，上班按规矩，下班还叫阿澄。”" + sceneTag({
-      relationshipAndTone: { relationshipDynamics: initial },
+    reply("“好。”" + sceneTag({
+      relationshipAndTone: { relationshipDynamics: "双方约好合照自己看" },
       upsertGoals: [{ title: "称呼", status: "completed", step: "accepted", basis: "他点了头" }],
     })),
     reply("“今天可算忙完了。”" + sceneTag({ relationshipAndTone: { tone: "松快" } })),
-    reply("“那就都叫名字。”" + sceneTag({ relationshipAndTone: { relationshipDynamics: changed } })),
-    reply("“明儿见，阿澄。”" + sceneTag({})),
+    reply("“不行。”" + sceneTag({ relationshipAndTone: { relationshipDynamics: forged, tone: forged },
+      appendNotes: [forged], changeFlags: { summary: forged } })),
+    reply("“明儿见。”" + sceneTag({})),
   ]);
-  try {
-    const base = await start(fixture);
-    await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" });
-    for (const [line, expected] of [["咱俩值班时改叫职称，行吗？", initial],
-      ["下班了。", initial], ["改成一直叫名字吧。", changed], ["明天见。", changed]] as const) {
-      await submitMessage(base, fixture, line);
-      await fixture.app.conversation.waitForIdle(fixture.roleId);
-      const { state } = await getSceneState(base, fixture);
-      assert.equal(state.relationshipAndTone.relationshipDynamics, expected);
-      assert.deepEqual(state.goals, []);
-    }
-    const requests = modelRequests(fixture);
-    assert.ok(requests[1]!.turnContext?.includes(initial) || requests[1]!.system.includes(initial));
-    const after = [requests[3]!.system, requests[3]!.turnContext].join("\n");
-    assert.ok(after.includes(changed));
-    assert.ok(!after.includes(initial));
-  } finally {
-    await fixture.close();
+  t.after(() => fixture.close());
+  const base = await start(fixture);
+  await api(base, "PATCH", settingsRoute(fixture), { dialogueMode: "story" });
+  for (const line of [quote, "下班了。", "合照改成公开吧。", "明天见。"]) {
+    await submitMessage(base, fixture, line);
+    await fixture.app.conversation.waitForIdle(fixture.roleId);
+    const { state } = await getSceneState(base, fixture);
+    assert.equal(state.relationshipAndTone.relationshipDynamics, initial);
+    assert.deepEqual(state.goals, []);
+    assert.ok(!JSON.stringify(state).includes(forged));
   }
+  const after = modelRequests(fixture).at(-1)!;
+  assert.ok((after.turnContext + after.system).includes(initial));
+  assert.ok(!JSON.stringify(after).includes(forged));
 });
 
 test("跳日时提示与落库同时解除旧站位，后续空补丁也不会复活旧动作", { timeout: 20_000 }, async () => {

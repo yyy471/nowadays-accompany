@@ -78,7 +78,7 @@ function describe(records: PeerRecord[], owner: string, peers: readonly Peer[]) 
 
 /** 新听众只能让本人认出对方。只有整条证据链都由当前听众见证，才可带上整理过的细节。 */
 export function peerContext(db: Database.Database, owner: string, audience: ExperienceAudience, now: string,
-    focus: { cast: readonly Peer[]; retainProof?: (check: () => boolean) => void } | { userLine: string }) {
+    focus: { cast: readonly Peer[]; canUsePlan?: (sourceId: string) => boolean; retainProof?: (check: () => boolean) => void } | { userLine: string }) {
   const room = "cast" in focus;
   if (audience.actorId !== owner || audience.scope.kind !== (room ? "room" : "direct") ||
       !audience.presentIds.includes(owner) || !audience.presentIds.includes(PLAYER_ID) ||
@@ -89,7 +89,10 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
   if (!peers.length) return;
   const ids = peers.map(p => p.roleId);
   const records = store.records(ids,24);
-  const rows = records.filter(r => r.participants.every(id => id === owner || id === PLAYER_ID || ids.includes(id)) &&
+  // 同一批当事人可以有多件事。仅按亲历事实链中的原件阻止失效约定回流，不能连带抹掉别的约定。
+  const rows = records.filter(r => (!room || !focus.canUsePlan || (r.kind !== "agreed" && r.kind !== "proposed") ||
+      r.sources.every(s => focus.canUsePlan!(s.sourceId))) &&
+    r.participants.every(id => id === owner || id === PLAYER_ID || ids.includes(id)) &&
     r.sources.every(s => s.scope.kind === "room" && sharedWith(s.witnessIds,audience.presentIds,audience.recipientIds)));
   const seen = rows.flatMap(row => row.sources);
   const versions = [...rows];

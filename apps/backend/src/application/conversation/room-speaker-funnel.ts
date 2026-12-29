@@ -1,30 +1,34 @@
+import { inFocus } from "../../domain/room-audience.js";
 import type { DirectorDecision, RoomSeat, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import type { SpeakerCandidate } from "../../domain/room-speaker.js";
+import { latestShared, type RoomReplyWindow, type SpeakerCandidate } from "../../domain/room-speaker.js";
 import { roomOwnSpeech } from "../../domain/room-interaction.js";
 import { playerAddress, playerSpeech } from "./room-address.js";
 
 export function speakerEligibility(state: RoomState, last: RoomTurn | undefined, player: RoomTurn | undefined,
     reserved: string | null, seats: RoomSeat[], canSpeak: (roleId: string) => boolean,
-    answeredCall?: (player: RoomTurn, roleId: string) => boolean) {
+    tookCall?: (player: RoomTurn, roleId: string) => boolean) {
   const address = !reserved && player ? playerAddress(player.content, player.before?.cast ?? []) : undefined;
   const requested = reserved ?? (address?.ordered ? address.targets[state.used] : address?.called);
   const manual = !!reserved || !!address?.called;
   const candidates = seats.filter(({ roleId }) => {
+    if (!state.mobile && (state.pendingChannel ?? state.channel ?? "scene") === "scene" && !inFocus(state, roleId)) return false;
     if (reserved) return roleId === reserved && canSpeak(roleId);
     if (address?.silent.has(roleId)) return false;
     if (roleId === last?.speakerRoleId && !(state.advance && !state.used &&
         seats.every(s => s.roleId === roleId || !canSpeak(s.roleId)))) return false;
     if ((requested || address?.ordered) && requested !== roleId) return false;
     if (address?.targets.length && !address.targets.includes(roleId)) return false;
-    // 插话只占自己的席位。单独叫到的人如果已答完，不能在插话结束后再把同一句派给他。
-    if (address?.called && player && last && last.seq > player.seq && answeredCall?.(player, roleId)) return false;
+    // 插话只占自己的席位。单独叫到的人如果接过话，不能在插话结束后再把同一句派给他。
+    if (address?.called && player && last && last.seq > player.seq && tookCall?.(player, roleId)) return false;
     return canSpeak(roleId);
   });
   return { candidates, manual, requested };
 }
 
 export function fastDecision(requested: string | undefined, player: RoomTurn | undefined,
-    ranked: readonly SpeakerCandidate[], last: RoomTurn | undefined, used: number): DirectorDecision | undefined {
+    ranked: readonly SpeakerCandidate[], source: RoomReplyWindow | RoomTurn | undefined, used: number): DirectorDecision | undefined {
+  // 手机授权域只传已核验的上一条消息，桌面现场与导演共用同一份回复窗口。
+  const last = source && "replyable" in source ? latestShared(source) : source;
   if (requested) return { kind: "speak", roleId: requested,
     ...(player && { replyToTurnId: player.turnId, addressedTo: ["player"] }) };
   const only = ranked[0];

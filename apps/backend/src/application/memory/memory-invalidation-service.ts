@@ -1,3 +1,4 @@
+import { AutonomyScheduleStore } from "../../storage/conversation/autonomy-schedule-store.js";
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
 import type Database from "better-sqlite3";
@@ -55,7 +56,22 @@ export class MemoryInvalidationService {
         WHERE role_id=? AND state='pending' ORDER BY created_at,rowid LIMIT ?`).all(this.roleId, limit) as Pending[];
       for (const job of jobs) {
         const {target_kind: kind, target_id: id} = job;
-        if (kind === "thread") {
+        if (kind==="concern_signal") {
+          this.db.prepare("UPDATE concern_signals SET status='revoked',revision=revision+1 WHERE role_id=? AND signal_id=? AND status<>'revoked'")
+            .run(this.roleId,id);
+        } else if (kind==="schedule") {
+          const schedules=new AutonomyScheduleStore(this.db,this.roleId);
+          const s=schedules.get(id);
+          // 前一版用户原件失效，不能误取消后来重新授权的版本。
+          if (s && this.db.prepare("SELECT 1 FROM experience_references WHERE evidence_id=? AND source_id=? AND source_revision=?")
+            .get(job.evidence_id,s.sourceMessageId,s.sourceRevision)) schedules.cancel(s,now,"SOURCE_REVOKED");
+        } else if (kind==="share_candidate") {
+          this.db.prepare(`UPDATE proactive_share_candidates SET status='cancelled',resolved_reason='SOURCE_REVOKED',updated_at=?
+            WHERE role_id=? AND candidate_id=? AND status='pending'`).run(now,this.roleId,id);
+        } else if (kind==="formation_unit") {
+          this.db.prepare("UPDATE memory_formation_units SET status='revoked',next_retry_at=NULL,updated_at=? WHERE role_id=? AND unit_id=?")
+            .run(now,this.roleId,id);
+        } else if (kind === "thread") {
           new CharacterThreadService(this.db,this.roleId).invalidate(id,now);
         } else if (kind === "preference") {
           new LearnedPreferenceService(this.db,this.roleId).invalidate(id,now);

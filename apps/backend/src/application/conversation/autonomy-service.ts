@@ -1,3 +1,11 @@
+import { localDateAndHourFromMs } from "../../domain/autonomy-clock.js";
+import { mobileContactProjection } from "./mobile-contact-projection.js";
+import type { MobileCognitionAuthority } from "../mobile/mobile-cognition-authority.js";
+import { ConcernSignalStore } from "../../storage/memory/concern-signal-store.js";
+import { AutonomyScheduleService,type ScheduleCommand } from "./autonomy-schedule-service.js";
+import { ReminderDeliveryService } from "./reminder-delivery-service.js";
+import { AutonomyScheduleStore } from "../../storage/conversation/autonomy-schedule-store.js";
+import { AutonomyArbitrationStore } from "../../storage/conversation/autonomy-arbitration-store.js";
 import { createHash } from "node:crypto";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { reviewShare, shareChannel, type ProactiveShareCandidate, type ProactiveShareInput,
@@ -73,6 +81,12 @@ export class AutonomyService {
     | ((topic: "wake" | "activity", roleId: string) => void)
     | undefined;
   private isTyping: (roleId:string) => boolean = () => false;
+  private cognition?: MobileCognitionAuthority;
+  private lastCall?: (roleId: string) => number | undefined;
+  setContactProjection(authority: MobileCognitionAuthority, lastCall: (id: string) => number | undefined) {
+    this.cognition = authority;
+    this.lastCall = lastCall;
+  }
   private talking: (roleId: string) => boolean = () => false;
   private mobileContact?: (roleId: string, windowId: string) => ShareContactState | undefined;
   private wakeListener: ((roleId: string) => void) | null = null;
@@ -159,6 +173,42 @@ export class AutonomyService {
     return budget;
   }
 
+  scheduleCommand(roleId:string,command:ScheduleCommand) {
+    const result=this.access.withStore(roleId,({business})=>new AutonomyScheduleService(business.db,roleId,this.timeZone)
+      .command(command,this.now().toISOString()));
+    if (command.operation!=="list") {
+      this.wakeListener?.(roleId);
+      this.notifyFeed("wake",roleId);
+    }
+    return result;
+  }
+
+  reconcileReminders(roleId:string,stopped=false,typing=false) {
+    return this.access.withStore(roleId,({business:{db}})=>{
+      const now=this.now().toISOString();
+      const budget=this.store(db,roleId).getBudget(now);
+      const reason=stopped?"ROLE_STOPPED":!budget.unlimited && budget.usedPoints>=budget.dailyLimit?"AUTONOMY_BUDGET_EXHAUSTED":undefined;
+      new ReminderDeliveryService(db,roleId).reconcile(now,reason,typing);
+      return reason;
+    });
+  }
+
+  /** 桌面入口持有明确的用户操作，编辑后生成新版本与新物理唤醒。 */
+  reviseSchedule(roleId:string,id:string,change:{expectedRevision:number;wakeAt:string;intent:string}) {
+    const now=this.now().toISOString();
+    if (!/(?:Z|[+-]\d\d:\d\d)$/u.test(change.wakeAt) || !(Date.parse(change.wakeAt)>Date.parse(now)))
+      throw new AppError(400,"AUTONOMY_SCHEDULE_TIME_AMBIGUOUS","请指定明确的未来时间和时区");
+    const result=this.access.withStore(roleId,({business:{db}})=>db.transaction(()=>{
+      const schedules=new AutonomyScheduleStore(db,roleId,this.timeZone);
+      const previous=schedules.mutable(id,change.expectedRevision);
+      return schedules.create({id,origin:"desktop_user",intent:change.intent.trim(),dueAt:new Date(change.wakeAt).toISOString(),
+        executionId:null,now,previous});
+    }).immediate());
+    this.wakeListener?.(roleId);
+    this.notifyFeed("wake",roleId);
+    return result;
+  }
+
   scheduleWake(
     roleId: string,
     input: {
@@ -185,17 +235,22 @@ export class AutonomyService {
         "自主安排时间必须晚于当前时间",
       );
     }
-    const wake = this.access.withStore(roleId, (storage) =>
-      this.store(storage.business.db, roleId).createWake({
-        ...(source === "desktop-user" && { wakeId: USER_REMINDER_PREFIX + randomUUID() }),
-        kind: input.kind ?? "scheduled",
-        scheduledAt: input.wakeAt,
-        intent: input.intent,
-        sourceExecutionId: input.sourceExecutionId ?? null,
-        taskId: input.taskId ?? null,
-        now: this.now().toISOString(),
-      }),
-    );
+    const wake = this.access.withStore(roleId, ({business:{db}}) => db.transaction(()=>{
+      const store=this.store(db,roleId);
+      const now=this.now().toISOString();
+      if (input.taskId || input.kind==="budget_resume") return store.createWake({
+        kind:input.kind ?? "scheduled",scheduledAt:input.wakeAt,intent:input.intent,
+        sourceExecutionId:input.sourceExecutionId ?? null,taskId:input.taskId ?? null,now,
+      });
+      if (!input.intent.trim()) throw new AppError(400,"AUTONOMY_WAKE_INTENT_INVALID","自主安排目标不能为空");
+      const id=randomUUID();
+      const result=new AutonomyScheduleStore(db,roleId,this.timeZone).create({
+        id,origin:source==="desktop-user"?"desktop_user":"independent",intent:input.intent.trim(),
+        dueAt:new Date(wakeAt).toISOString(),executionId:input.sourceExecutionId ?? null,now,
+        wakeId:source==="desktop-user"?USER_REMINDER_PREFIX+id:id,
+      });
+      return store.getWake(result.wakeId);
+    }).immediate());
     this.wakeListener?.(roleId);
     this.notifyFeed("wake", roleId);
     return wake;
@@ -283,6 +338,26 @@ export class AutonomyService {
     this.access.withStore(roleId, storage => this.store(storage.business.db, roleId).deferFirstActivation(until));
   }
 
+  peerBlocked(roleId:string,excludeWakeId?:string) {
+    return this.access.withStore(roleId,({business}) => !!new AutonomyArbitrationStore(business.db)
+      .findBlockingWake(roleId,this.now().toISOString(),"peer",excludeWakeId));
+  }
+
+  nextReminderCheck(roleId:string) {
+    const now=this.now();
+    return this.access.withStore(roleId,({business:{db}})=>{
+      const row=db.prepare(`SELECT min(CASE WHEN status='candidate_pending' OR terminal_reason='USER_TYPING' THEN next_retry_at
+        WHEN status='paused' THEN min(?,coalesce((SELECT expires_at FROM autonomy_schedules s WHERE s.schedule_id=d.schedule_id),?))
+        ELSE NULL END) AS at FROM reminder_deliveries d WHERE role_id=? AND status IN ('pending','paused','candidate_pending')`)
+        .pluck().get(nextLocalMidnightIso(now,this.timeZone),nextLocalMidnightIso(now,this.timeZone),roleId) as string|null;
+      return row ? Date.parse(row):Infinity;
+    });
+  }
+
+  pendingWakes(roleId:string) {
+    return this.access.withStore(roleId,({business}) => this.store(business.db,roleId).pendingWakes());
+  }
+
   nextPendingWake(roleId: string): AutonomyWakeRecord | null {
     return this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).nextPendingWake(),
@@ -298,10 +373,10 @@ export class AutonomyService {
     });
   }
 
-  beginDueWake(roleId: string, windowId: string, coplay?: { wakeId: string; intent: string }): BegunAutonomyWake | null {
+  beginDueWake(roleId: string, windowId: string, coplay?: { wakeId: string; intent: string }, selectedWakeId?:string): BegunAutonomyWake | null {
     const begun = this.access.withStore(roleId, (storage) =>
       this.store(storage.business.db, roleId).beginDueWake({
-        windowId, coplay,
+        windowId, coplay,selectedWakeId,
         now: this.now().toISOString(),
       }),
     );
@@ -402,29 +477,39 @@ export class AutonomyService {
     if (!content) throw new AppError(400,"AUTONOMY_SHARE_EMPTY","主动分享内容不能为空");
     const id = input.candidateId ?? createHash("sha256").update(JSON.stringify([input.executionId,content])).digest("hex");
     const expiresAt = input.expiresAt && new Date(input.expiresAt).toISOString();
-    const ids = [...new Set(input.sourceEvidenceIds ?? [])].sort();
+    const ids = [...new Set([...(input.sourceEvidenceIds ?? []),...(input.concern?[input.concern.evidenceId]:[])])].sort();
     const topicKey = input.topicKey?.trim() || content.slice(0,100);
     this.access.withStore(roleId,({business}) => business.db.transaction(() => {
       const candidates = new ProactiveShareStore(business.db,roleId);
       const existing = candidates.get(id);
       if (existing) {
-        if (existing.executionId!==input.executionId || existing.content!==content || existing.topicKey!==topicKey ||
-          ((!shareThread || input.threadId) && existing.threadId!==input.threadId) || existing.expiresAt!==expiresAt || JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds))
+        if (existing.executionId!==input.executionId || existing.content!==content || (!existing.scheduleId && existing.topicKey!==topicKey) ||
+          ((!shareThread || input.threadId) && existing.threadId!==input.threadId) || (!existing.scheduleId && existing.expiresAt!==expiresAt) || JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds))
           throw new AppError(409,"SHARE_CANDIDATE_CONFLICT","该分享编号已用于不同内容");
         return;
       }
+      const reminders=new ReminderDeliveryService(business.db,roleId);
+      const reminder=reminders.forExecution(input.executionId);
       const window = business.getDefaultWindow(roleId);
       const presence = new SceneLedgerStore(business.db,roleId).getWindowState(window.windowId,window.dialogueMode).state.contactPresence;
       // 只在首次建候选时绑定。重放沿用原来的来源，不能因新一次唤醒改变归属。
       const threadId = input.threadId ?? shareThread?.(input.topicKey, content);
       candidates.insert({
-        candidateId:id,roleId,content,topicKey,executionId:input.executionId,sourceEvidenceIds:ids,
+        candidateId:id,roleId,content,topicKey:reminder?.topicKey ?? topicKey,executionId:input.executionId,sourceEvidenceIds:ids,
+        ...(input.concern && {clockFingerprint:JSON.stringify([input.concern.signalId,input.concern.revision])}),
+        ...(reminder && {scheduleId:reminder.scheduleId,scheduleRevision:reminder.revision}),
         ...(threadId && {threadId}),preferredChannel:presence==="face_to_face"?"scene":"phone",
         conversationRevision:input.conversationRevision ?? candidates.revision(window.windowId),
         createdAt:this.now().toISOString(),...(expiresAt && {expiresAt}),status:"pending",
       });
+      if (reminder) reminders.attach(reminder,id,this.now().toISOString());
     }).immediate());
     return this.settleShare(roleId,id);
+  }
+
+  private concernQuiet(now:string) {
+    const {hour}=localDateAndHourFromMs(Date.parse(now),this.timeZone);
+    return hour>=23 || hour<7;
   }
 
   private settleShare(roleId:string,candidateId:string):ShareReceipt {
@@ -453,30 +538,48 @@ export class AutonomyService {
         const audience = directAudience(roleId,windowId,channel);
         const resolver = new ExperienceResolver(db,roleId,audience);
         const thread = c.threadId ? new CharacterThreadService(db,roleId).history(c.threadId,audience)?.thread : undefined;
-        const denied = activity?.wakeId.startsWith("role-exchange:") ||
+        const reminders=new ReminderDeliveryService(db,roleId);
+        const schedule=c.scheduleId ? new AutonomyScheduleStore(db,roleId).get(c.scheduleId) : undefined;
+        const current=schedule?.revision===c.scheduleRevision && schedule?.status==="candidate_pending" ? schedule : undefined;
+        const signals=new ConcernSignalStore(db,roleId);
+        const clock=c.clockFingerprint ? JSON.parse(c.clockFingerprint) as [string,number]:undefined;
+        const signal=clock && signals.valid(clock[0],clock[1],now);
+        const denied = !!clock && (!signal || signal.scopeKey!=="direct:"+windowId) || !!c.scheduleId && (!current || !reminders.valid(current,now)) || activity?.wakeId.startsWith("role-exchange:") ||
           c.sourceEvidenceIds.some(id => !resolver.evidence(id)) || (c.threadId && !thread);
+        const contact = mobileContactProjection(db, roleId, windowId, business.getRole(roleId).builtinKey,
+          Date.parse(now), this.talking(roleId), signal ? c.content : "", this.cognition, this.lastCall?.(roleId));
         let decision = reviewShare(c,context);
-        if (thread?.expiresAt && thread.expiresAt <= now)
+        if (current?.expiresAt && current.expiresAt<=now) decision={status:"expired",reason:"REMINDER_EXPIRED"};
+        else if (thread?.expiresAt && thread.expiresAt <= now)
           decision = {status:"expired",reason:"THREAD_EXPIRED"};
         else if (denied || thread && thread.status !== "active" && thread.status !== "resolved")
           decision = {status:"cancelled",reason:"SOURCE_UNAVAILABLE"};
+        else if (signal && contact.answered) decision={status:"superseded",reason:"MOBILE_CONCERN_ANSWERED"};
+        else if (!current && !signal && contact.recent && /^(?:你好|嗨|哈喽|在吗|早安|晚安|最近怎么样|忙吗)[呀啊呢嘛吗？?！!。～~ ]*$/u.test(c.content))
+          decision={status:"superseded",reason:"MOBILE_RECENT_CONTACT"};
+        else if (signal && this.concernQuiet(now)) decision={status:"scheduled",reason:"CONCERN_QUIET_HOURS"};
         else if (thread?.status === "resolved")
           decision = {status:"superseded",reason:"THREAD_RESOLVED"};
         else if (!decision && channel === "phone" && !phoneSpeech(c.content))
           decision = {status:"cancelled",reason:"PROACTIVE_EMPTY_SPEECH"};
         // 只延后普通主动闲聊，显式的桌面提醒保持原投递规则。挂断后重新复核候选。
-        else if (!decision && this.talking(roleId) && !isUserReminderWake(activity?.wakeId))
+        else if (!decision && contact.talking && !isUserReminderWake(activity?.wakeId))
           decision = {status:"scheduled",reason:"MOBILE_CALL_ACTIVE"};
         if (decision) {
+          if (current) reminders.settle(current,now,decision.status,decision.reason);
           if (decision.status!=="scheduled") candidates.resolve(candidateId,decision.status,decision.reason,now);
           return {receipt:{candidateId,windowId,messageId:null,...decision} satisfies ShareReceipt};
         }
         const message = store.appendProactiveMessage({
           source:"autonomy_share",coplay:activity?.wakeId.startsWith("coplay/")===true,channel,
-          windowId,content:c.content,executionId:c.executionId,now,
+          windowId,content:channel==='phone'?phoneSpeech(c.content):c.content,executionId:c.executionId,now,
         });
         if (activity) autonomy.linkShare(activity.activityId, message.messageId, now);
         candidates.resolve(candidateId,"delivered","DELIVERED",now,message.messageId);
+        db.prepare("UPDATE proactive_share_candidates SET delivery_channel=?,defer_until=NULL WHERE role_id=? AND candidate_id=?")
+          .run(channel,roleId,candidateId);
+        if (signal) signals.mark(signal.signalId,"delivered");
+        if (current) reminders.settle(current,now,"delivered","DELIVERED",message.messageId);
         if (thread) new CharacterThreadService(db,roleId).shared(thread,now);
         return {receipt:{candidateId,windowId,messageId:message.messageId,status:"delivered"} satisfies ShareReceipt,
           message,executionId:c.executionId};
@@ -585,7 +688,7 @@ export class AutonomyService {
     },
   ): AutonomyWakeRecord {
     const now = this.now().toISOString();
-    const wake = this.access.withStore(roleId, (storage) => {
+    const wake = this.access.withStore(roleId, (storage) => storage.business.db.transaction(()=>{
       const store = this.store(storage.business.db, roleId);
       const task = storage.business.getTask(roleId, input.taskId);
       if (task.status === "active") {
@@ -616,17 +719,16 @@ export class AutonomyService {
         }
       }
       const existing = store.findPendingBudgetResume(input.taskId);
-      if (existing !== null) {
-        return existing;
-      }
-      return store.createWake({
+      const resume=existing ?? store.createWake({
         kind: "budget_resume",
         scheduledAt: nextLocalMidnightIso(this.now(), this.timeZone),
         intent: `额度已恢复，重新评估暂停的活动：${task.goal}`,
         taskId: input.taskId,
         now,
       });
-    });
+      if (input.wakeId) new ReminderDeliveryService(storage.business.db,roleId).bindBudgetResume(input.wakeId,resume.wakeId,now);
+      return store.getWake(resume.wakeId);
+    }).immediate());
     this.notifyFeed("activity", roleId);
     this.notifyFeed("wake", roleId);
     return wake;

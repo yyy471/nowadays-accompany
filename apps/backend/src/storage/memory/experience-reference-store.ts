@@ -26,6 +26,7 @@ interface Evidence {
   created_at: string;
 }
 export interface RoomWitnesses {
+  playerWitnessed?: boolean;
   revision: number;
   channel?: "scene" | "phone";
   actorId?: string;
@@ -141,8 +142,9 @@ export class ExperienceReferenceStore {
       actor = room?.actorId ?? turn.speakerRoleId ?? undefined;
       content = turn.content;
       // 旧镜像仅证明这一份分库的本人见证过。新棒同时保存玩家和实际角色。
-      if (room) witnesses = [...room.witnessIds, PLAYER_ID];
-      recipients = room?.recipientIds ?? [];
+      if (room) witnesses = room.playerWitnessed === false ? room.witnessIds.filter(id => id !== PLAYER_ID)
+        : [...room.witnessIds, PLAYER_ID];
+      recipients = room?.playerWitnessed === false ? room.recipientIds.filter(id => id !== PLAYER_ID) : room?.recipientIds ?? [];
       storyTime = room?.storyTime;
     } else if (er.source_kind === "role_exchange") {
       const turn = this.db.prepare(`SELECT sessionId,speakerRoleId,initiatorRoleId,targetRoleId,content

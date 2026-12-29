@@ -10,6 +10,7 @@ import {
 } from "../../domain/errors.js";
 import type { AppStore, RoleIndexRecord } from "../../storage/core/app-store.js";
 import { RoleStorage } from "../../storage/core/role-storage.js";
+import { bindCognitionInvalidations, reconcileCognitionInvalidations } from "../../storage/role/mobile-cognition-store.js";
 import type { StreamNotificationPort } from "../../storage/conversation/stream-notification.js";
 
 export interface RoleStorageLease { storage: RoleStorage; release(): void }
@@ -77,9 +78,13 @@ export class RoleAccess {
       catch (error) { throw toStorageError(error); }
       entry = { storage, refs: 0 };
       this.entries.set(roleId, entry);
+      bindCognitionInvalidations(storage.business.db, this.appStore.db, roleId);
     }
     if (entry.drain) throw new StorageError("\u89d2\u8272\u5b58\u50a8\u4e0d\u53ef\u7528", { reason: "ROLE_STORAGE_BLOCKED" });
     if (entry.timer) { clearTimeout(entry.timer); delete entry.timer; }
+    // 同步和查询会复用已打开的连接，撤权补偿不能只在首次打开时执行。
+    try { reconcileCognitionInvalidations(entry.storage.business.db); }
+    catch (error) { void this.evict(roleId); throw toStorageError(error); }
     entry.refs++;
     const borrowers = this.borrowers.get(roleId) ?? { count: 0 };
     if (++borrowers.count === 1) this.borrowers.set(roleId, borrowers);

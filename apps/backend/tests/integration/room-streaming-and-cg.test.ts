@@ -182,6 +182,13 @@ test("跨片书面引语保持旁白，受理新消息后丢弃草稿和候选�
   assert.equal(mirror(f.secondId), undefined);
   await until(() => room.latest()?.seq === 4 && room.latest()?.status === "completed");
   assert.equal(room.find(before.turnId)?.content, before.content);
+  const resumed = room.actorHistory(f.roleId, 5).find(turn => turn.turnId === before.turnId);
+  assert.equal(resumed?.publicationKind, "interrupted");
+  assert.equal(resumed?.content, "我听到了。");
+  assert.doesNotMatch(JSON.stringify(resumed), /未发布草稿|心想|请勿靠近|迟到的结论/);
+  assert.equal(room.earlierSharedLines(5, [f.roleId]).find(t => t.turnId === before.turnId)?.content, "我听到了。");
+  assert.ok(!room.actorHistory(f.secondId, 5).some(turn => turn.turnId === before.turnId));
+  room.db.prepare("UPDATE room_published_units SET data=json_set(data,'$.startOffset',-1) WHERE turn_id=? AND ordinal=0").run(before.turnId);
   assert.ok(!room.actorHistory(f.roleId, 5).some(turn => turn.turnId === before.turnId));
 });
 

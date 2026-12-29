@@ -1,3 +1,4 @@
+import { assertAutonomyFinish } from "./autonomy-outcome-classifier.js";
 import { shareArguments } from "../../domain/proactive-share.js";
 import { rethinkSchema, rethinkToolSchema } from "../../domain/memory-rethink.js";
 import { preferenceProposalSchema } from "../../domain/learned-preference.js";
@@ -73,6 +74,7 @@ export interface LoadAgentToolsInput {
   memory: MemoryQueryService;
   autonomy?: AutonomyService | null;
   allowAutonomyShare?: boolean;
+  concern?:import("../../domain/concern-signal.js").ConcernSignal;
   shareThread?: (topic: string | undefined, content: string) => string | undefined;
   /** 独处活动的写作场景，与是否允许主动分享分别判断。 */
   soloActivity?: boolean;
@@ -137,7 +139,7 @@ export async function loadAgentTools(
 
 type TurnToolBinding = Pick<LoadAgentToolsInput,
   "freshPcTurn" |
-  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "desktopRequest" | "autonomy" | "allowAutonomyShare" | "shareThread">;
+  "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "desktopRequest" | "autonomy" | "allowAutonomyShare" | "shareThread" | "concern">;
 
 function directWindow(input: TurnToolBinding) {
   const audience = input.audience;
@@ -158,7 +160,7 @@ function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
 export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding): AgentToolCatalog {
   const memory = new Map(turnMemoryTools(input).map(t => [t.name, t]));
   const share = input.allowAutonomyShare && input.autonomy && base.tools.some(t => t.name === "autonomy_share")
-    ? autonomyShareTool(input.roleId, input.autonomy, input.shareThread) : null;
+    ? autonomyShareTool(input.roleId, input.autonomy, input.shareThread,input.concern) : null;
   return {
     ...base,
     get tools() {
@@ -166,6 +168,8 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
       return base.tools.flatMap(tool => {
         if (tool.directOnly && !directWindow(input)) return [];
         if (!input.freshPcTurn && tool.source === "mcp" && tool.name.startsWith("pc_")) return [];
+        if (tool.name==="autonomy_finish" && !input.soloActivity) return [];
+        if (tool.name.startsWith("autonomy_schedule") && (input.audience?.scope.kind==="room" || input.audience?.scope.kind==="exchange" || input.exchangeTurn)) return [];
         if (tool.name === "autonomy_share") return share ? [share] : [];
         if (tool.source === "memory" && (tool.name === "memory_query" || tool.name === "memory_write")) {
           const current = memory.get(tool.name);
@@ -309,10 +313,24 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       );
     }
   }
-  if (input.autonomy !== null && input.autonomy !== undefined) {
+  if (!inRoom && input.audience?.scope.kind!=="exchange" && !input.exchangeTurn && input.autonomy !== null && input.autonomy !== undefined) {
     tools.push(autonomyScheduleTool(input.roleId, input.autonomy));
+    for (const operation of ["list","update","cancel"] as const) tools.push(scheduleManagementTool(input.roleId,input.autonomy,operation));
+    if (input.soloActivity) tools.push({
+      name:"autonomy_finish",source:"autonomy",description:"结束本次独处。无事时用 quiet 安静留白，不写正文。noted 可附简短笔记 digest，produced 仅用于已有实物凭据的成果。",
+      inputSchema:{type:"object",properties:{outcome:{type:"string",enum:["quiet","noted","produced"]},digest:{type:"string",maxLength:360}},
+        required:["outcome"],additionalProperties:false},
+      execute:(args,context)=>runTool(async()=>{
+        const outcome=args.outcome;
+        if (!context.autonomous || context.roleId!==input.roleId || (outcome!=="quiet" && outcome!=="noted" && outcome!=="produced"))
+          return failedOutcome("AUTONOMY_FINISH_PROTECTED","仅限普通自主活动");
+        context.checkDispatch?.();
+        input.roleAccess.withStore(input.roleId,({business})=>assertAutonomyFinish(business.db,input.roleId,context.executionId,outcome));
+        return {status:"success",adaptedResult:{outcome}};
+      }),
+    });
     if (input.allowAutonomyShare === true) {
-      tools.push(autonomyShareTool(input.roleId, input.autonomy, input.shareThread));
+      tools.push(autonomyShareTool(input.roleId, input.autonomy, input.shareThread,input.concern));
     }
   }
   const skillBriefs: SkillBrief[] = [];
@@ -1053,6 +1071,27 @@ function memoryWriteTool(
   };
 }
 
+function scheduleManagementTool(roleId:string,autonomy:AutonomyService,operation:"list"|"update"|"cancel"):ConversationTool {
+  return {
+    name:"autonomy_schedule_"+operation,source:"autonomy",requiresTask:operation!=="list",
+    description:operation==="list"?"按到期时间查看最近八条私人安排。":"凭日程编号及当前版本"+(operation==="cancel"?"取消":"调整")+"自己的计划。用户委托须有本轮明确授权。",
+    inputSchema:{type:"object",additionalProperties:false,properties:operation==="list"?{}:{
+      scheduleId:{type:"string"},expectedRevision:{type:"integer",minimum:1},
+      ...(operation==="update" && {wakeAt:{type:"string"},intent:{type:"string"}})},
+      required:operation==="list"?[]:["scheduleId","expectedRevision"]},
+    execute:(args,context)=>runTool(async()=>{
+      context.checkDispatch?.();
+      if (context.roleId!==roleId || !context.internalStepKey || args.roleId!==undefined || args.source!==undefined) return failedOutcome("AUTONOMY_SCHEDULE_PROTECTED","日程身份无效");
+      if (operation!=="list" && (!Number.isSafeInteger(args.expectedRevision) || typeof args.scheduleId!=="string"))
+        return failedOutcome("AUTONOMY_SCHEDULE_REVISION_CONFLICT","请先核对日程版本");
+      const result=autonomy.scheduleCommand(roleId,{operation,stepKey:context.internalStepKey,executionId:context.executionId,
+        ...(typeof args.scheduleId==="string" && {scheduleId:args.scheduleId,expectedRevision:Number(args.expectedRevision)}),
+        ...(typeof args.intent==="string" && {intent:args.intent}),...(typeof args.wakeAt==="string" && {wakeAt:args.wakeAt})});
+      return {status:"success",adaptedResult:result};
+    }),
+  };
+}
+
 function autonomyScheduleTool(
   roleId: string,
   autonomy: AutonomyService,
@@ -1098,6 +1137,14 @@ function autonomyScheduleTool(
           }
         }
         try {
+          context.checkDispatch?.();
+          if (context.roleId!==roleId || !context.internalStepKey || args.source!==undefined || args.roleId!==undefined)
+            return failedOutcome("AUTONOMY_SCHEDULE_PROTECTED","日程来源由宿主核验");
+          if (!requestedTaskId) {
+            const result=autonomy.scheduleCommand(roleId,{operation:"create",executionId:context.executionId,
+              stepKey:context.internalStepKey,wakeAt,intent});
+            return {status:"success",rawResponse:result,adaptedResult:result};
+          }
           const wake = autonomy.scheduleWake(roleId, {
             wakeAt,
             intent,
@@ -1125,6 +1172,7 @@ export function autonomyShareTool(
   roleId: string,
   autonomy: AutonomyService,
   shareThread?: LoadAgentToolsInput["shareThread"],
+  concern?:LoadAgentToolsInput["concern"],
 ): ConversationTool {
   const conversationRevision = autonomy.shareRevision(roleId);
   return {
@@ -1168,7 +1216,7 @@ export function autonomyShareTool(
           if (!parsed.success) return failedOutcome("INVALID_TOOL_ARGUMENTS","请核对话题、有效期和原件编号");
           const candidateId = context.internalStepKey ?? context.toolCallId;
           const shared = autonomy.shareMessage(roleId, {
-            ...parsed.data,executionId:context.executionId,conversationRevision,...(candidateId && {candidateId}),
+            ...parsed.data,...(concern && {concern}),executionId:context.executionId,conversationRevision,...(candidateId && {candidateId}),
           }, shareThread);
           return {
             status: "success",

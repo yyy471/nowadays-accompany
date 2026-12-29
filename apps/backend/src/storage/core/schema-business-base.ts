@@ -22,9 +22,17 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 78;
+export const BUSINESS_SCHEMA_VERSION = 80;
 
 export const BUSINESS_TABLES = [
+  "mobile_cognition_sources",
+  "mobile_cognition_items",
+  "mobile_cognition_dependencies",
+  "mobile_cognition_links",
+  "mobile_cognition_deliveries",
+  "mobile_reply_batches",
+  "mobile_reply_batch_inputs",
+  "mobile_reply_attempts",
   "task_plans", "task_step_attempts",
   "material_revisions", "material_sources", "material_previews", "material_applications",
   "pending_model_usage", "engineering_pending_results",
@@ -74,6 +82,15 @@ export const BUSINESS_TABLES = [
   "memory_fact_sources",
   "worldbook_activation_states",
   "story_progress_projections",
+  "reflection_inputs",
+  "autonomy_schedules",
+  "autonomy_schedule_commands",
+  "reminder_deliveries",
+  "autonomy_records",
+  "autonomy_evidence_policy",
+  "memory_formation_units",
+  "memory_formation_effects",
+  "concern_signals",
   "reflection_opportunities",
   "proactive_share_candidates",
   "character_threads",
@@ -645,3 +662,187 @@ export const BUSINESS_SCHEMA_V22_SQL = BUSINESS_SCHEMA_SQL +
       BUSINESS_V20_SQL +
       BUSINESS_V21_SQL +
       BUSINESS_V22_SQL;
+
+// 新建库与升级共用列定义。旧版本的快照仍保持原状。
+export const V79_COLUMNS = {
+  "roles": {
+    "pending_reflection_seq": "INTEGER NOT NULL DEFAULT 0",
+    "consumed_reflection_seq": "INTEGER NOT NULL DEFAULT 0",
+    "last_opportunity_at": "TEXT",
+    "last_meaningful_at": "TEXT"
+  },
+  "reflection_opportunities": {
+    "claimed_through_seq": "INTEGER",
+    "active_wake_id": "TEXT",
+    "attempt_count": "INTEGER NOT NULL DEFAULT 0",
+    "next_retry_at": "TEXT",
+    "last_error_code": "TEXT"
+  },
+  "autonomy_wakes": {
+    "schedule_id": "TEXT",
+    "schedule_revision": "INTEGER",
+    "attempt_no": "INTEGER",
+    "reflection_opportunity_id": "TEXT"
+  },
+  "proactive_share_candidates": {
+    "schedule_id": "TEXT",
+    "schedule_revision": "INTEGER",
+    "defer_until": "TEXT",
+    "delivery_channel": "TEXT",
+    "clock_fingerprint": "TEXT",
+    "proof_version": "INTEGER"
+  }
+} as const;
+export const V79_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS reflection_inputs (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL,
+  formation_key TEXT NOT NULL,
+  formed_at TEXT NOT NULL,
+  immediate INTEGER NOT NULL,
+  source_ids_json TEXT NOT NULL,
+  consumed_by TEXT,
+  consumed_at TEXT,
+  PRIMARY KEY (role_id, generation)
+);
+CREATE TABLE IF NOT EXISTS autonomy_schedules (
+  schedule_id TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  origin TEXT NOT NULL,
+  intent TEXT NOT NULL,
+  topic_key TEXT NOT NULL,
+  due_at TEXT NOT NULL,
+  time_zone TEXT NOT NULL,
+  source_execution_id TEXT,
+  source_message_id TEXT,
+  source_revision INTEGER,
+  source_hash TEXT,
+  quiet_policy TEXT NOT NULL,
+  status TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  active_wake_id TEXT,
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (schedule_id)
+);
+CREATE TABLE IF NOT EXISTS autonomy_schedule_commands (
+  command_id TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  operation TEXT NOT NULL,
+  execution_id TEXT NOT NULL,
+  step_key TEXT NOT NULL,
+  schedule_id TEXT,
+  expected_revision INTEGER,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  result_json TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (command_id)
+);
+CREATE TABLE IF NOT EXISTS reminder_deliveries (
+  schedule_id TEXT NOT NULL,
+  schedule_revision INTEGER NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  due_at TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  next_retry_at TEXT,
+  candidate_id TEXT,
+  message_id TEXT,
+  delivered_at TEXT,
+  terminal_reason TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (schedule_id, schedule_revision)
+);
+CREATE TABLE IF NOT EXISTS autonomy_records (
+  execution_id TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  activity_id TEXT NOT NULL,
+  record_kind TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  reason_code TEXT NOT NULL,
+  policy_version INTEGER NOT NULL,
+  occurred_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (execution_id)
+);
+CREATE TABLE IF NOT EXISTS autonomy_evidence_policy (
+  evidence_id TEXT NOT NULL REFERENCES evidence_records(evidence_id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  execution_id TEXT NOT NULL,
+  disposition TEXT NOT NULL,
+  proof_kind TEXT NOT NULL,
+  priority INTEGER NOT NULL,
+  eligible_at TEXT,
+  reason_code TEXT NOT NULL,
+  policy_version INTEGER NOT NULL,
+  PRIMARY KEY (evidence_id)
+);
+CREATE TABLE IF NOT EXISTS memory_formation_units (
+  unit_id TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  evidence_id TEXT NOT NULL REFERENCES evidence_records(evidence_id) ON DELETE CASCADE,
+  source_revision INTEGER NOT NULL,
+  span_start INTEGER NOT NULL,
+  span_end INTEGER NOT NULL,
+  domain TEXT NOT NULL,
+  clue_key TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  next_retry_at TEXT,
+  batch_id TEXT,
+  error_code TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (unit_id)
+);
+CREATE TABLE IF NOT EXISTS memory_formation_effects (
+  effect_key TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  unit_id TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  target_version INTEGER NOT NULL,
+  effect_kind TEXT NOT NULL,
+  committed_at TEXT NOT NULL,
+  PRIMARY KEY (effect_key)
+);
+CREATE TABLE IF NOT EXISTS concern_signals (
+  signal_id TEXT NOT NULL,
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  scope_key TEXT NOT NULL,
+  evidence_id TEXT NOT NULL REFERENCES evidence_records(evidence_id) ON DELETE CASCADE,
+  source_revision INTEGER NOT NULL,
+  source_hash TEXT NOT NULL,
+  topic_key TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  eligible_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  event_at TEXT,
+  time_domain TEXT NOT NULL,
+  thread_id TEXT,
+  revision INTEGER NOT NULL,
+  PRIMARY KEY (signal_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reflection_formation ON reflection_inputs (role_id, formation_key);
+CREATE INDEX IF NOT EXISTS idx_schedule_due ON autonomy_schedules (role_id, status, due_at);
+CREATE INDEX IF NOT EXISTS idx_schedule_topic ON autonomy_schedules (role_id, topic_key, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_step ON autonomy_schedule_commands (role_id, execution_id, step_key);
+CREATE INDEX IF NOT EXISTS idx_reminder_retry ON reminder_deliveries (role_id, status, next_retry_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reminder_message ON reminder_deliveries (message_id) WHERE message_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_share_delivered_schedule ON proactive_share_candidates (schedule_id, schedule_revision) WHERE status = 'delivered' AND schedule_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_autonomy_policy_ready ON autonomy_evidence_policy (role_id, disposition, eligible_at);
+CREATE INDEX IF NOT EXISTS idx_formation_ready ON memory_formation_units (role_id, status, next_retry_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_formation_clue ON memory_formation_units (role_id, evidence_id, source_revision, span_start, span_end, domain, clue_key);
+CREATE INDEX IF NOT EXISTS idx_concern_ready ON concern_signals (role_id, scope_key, status, eligible_at);
+CREATE INDEX IF NOT EXISTS idx_autonomy_record_time ON autonomy_records (role_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_formation_effect_unit ON memory_formation_effects (unit_id);
+`;
+export const BUSINESS_V79_SQL = Object.entries(V79_COLUMNS).flatMap(([table, fields]) =>
+  Object.entries(fields).map(([name, type]) => `ALTER TABLE ${table} ADD COLUMN ${name} ${type};`)
+).join("\n") + V79_TABLES_SQL;

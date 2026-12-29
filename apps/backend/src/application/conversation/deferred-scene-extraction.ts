@@ -4,7 +4,7 @@ import { ConversationStore } from "../../storage/conversation/conversation-store
 import { SceneExtractionStore, type SceneExtractionJob } from "../../storage/conversation/scene-extraction-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
-import type { SceneFieldCommitResult } from "../../domain/scene-field-overlay.js";
+import { rejectedExtractionKeys, type SceneFieldCommitResult } from "../../domain/scene-field-overlay.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import type { RoleAccess } from "../role/role-access.js";
 import {
@@ -50,7 +50,7 @@ export function matchesPublishedReply(queue: SceneExtractionStore, job: SceneExt
 }
 
 /** 取材和提交各查一次。只读取本次领取的快照和原话，不能把后续消息带进旧请求。 */
-function material(db: Database.Database, queue: SceneExtractionStore, job: SceneExtractionJob) {
+function material(db: Database.Database, queue: SceneExtractionStore, job: SceneExtractionJob, forPrompt = false) {
   const { roleId, windowId, dialogueMode } = job;
   const head = queue.get(job.messageId);
   if (!ownsExtraction(head, job)) return null;
@@ -74,7 +74,8 @@ function material(db: Database.Database, queue: SceneExtractionStore, job: Scene
   if ((execution.dialoguePresetVersion != null && execution.dialoguePresetVersion !== job.presetVersion) ||
       sceneSourceKey(execution, sources.userLines) !== head.sourceKey) return null;
   const input: SceneExtractionInput = {
-    roleName: role.displayName, preset, scene: frozen.snapshot,
+    // 取材屏蔽旧待办，合入时保留原快照用于比较同值，避免把遮蔽误判成换场。
+    roleName: role.displayName, preset, scene: forPrompt ? ledger.projectSnapshot(frozen, job.messageId) : frozen.snapshot,
     userLines: sources.userLines.map(line => line.content), reply: sources.reply.content,
   };
   return { head, chain, conversation, ledger, sources, input, expectedVersion: latest.version };
@@ -83,14 +84,14 @@ function material(db: Database.Database, queue: SceneExtractionStore, job: Scene
 type Settlement = ({ status: "stale" | "failed" | "empty" } |
   { status: "applied" | "failed"; version: number; updatedKeys: string[] }) & { fields?: SceneFieldCommitResult };
 
-function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExtractionJob,
+function amend(queue: SceneExtractionStore, current: NonNullable<ReturnType<typeof material>>,
   result: SceneExtractionResult, now: string): Settlement {
-  const current = material(db, queue, job);
-  if (!current) return { status: "stale" };
   const { head, chain, ledger, conversation, sources, input, expectedVersion } = current;
   const { messageId, windowId, dialogueMode, stageEntryId, executionId } = head;
   const wasInvalid = chain.length === 1 && ledger.hasInvalidPatch(windowId, messageId);
-  const checked = checkedExtraction(input, result);
+  // 提取期间可能已有后继补写。先以最终正文及当前旧约复验，再由字段锚点裁决写权。
+  const currentScene = ledger.getWindowState(windowId, dialogueMode).state;
+  const checked = checkedExtraction({ ...input, scene: currentScene }, result);
   const patch = checked && Object.values(checked).some(value => value !== undefined) ? checked : null;
   // 先前任务可在本轮发布后改写本轮快照。空结果也复核本人已交出的物品，不借未通过的补丁写入。
   const empty = !result.patch && !result.rejected.length;
@@ -103,6 +104,8 @@ function amend(db: Database.Database, queue: SceneExtractionStore, job: SceneExt
   const fields = ledger.commitExtractedFields({
     windowId, dialogueMode, stageEntryId, expectedVersion, chain, patch: confirmed ?? null,
     movedActors: confirmed && placement.movements.get(confirmed), invalid: !confirmed, now,
+    relationshipEvidence: confirmed?.relationshipAndTone?.relationshipDynamics !== undefined
+      ? { verified: confirmed.relationshipAndTone.relationshipDynamics } : {},
     allowedBuiltinGroups: input.preset.enabledBuiltinGroups,
     goalEvidence: {
       assisted: true, checkProgress: true,
@@ -136,9 +139,16 @@ export function settleSceneExtraction(db: Database.Database, job: SceneExtractio
   return db.transaction(() => {
     const current = queue.get(job.messageId);
     if (current?.status !== "running" || current.attempt !== job.attempt) return null;
-    const settled: Settlement = typeof result === "string" ? { status: result } : amend(db, queue, job, result, now);
+    const source = typeof result === "string" ? null : material(db, queue, job);
+    const rejected = source && typeof result !== "string" && result.rejectedFields
+      ? rejectedExtractionKeys(source.input.scene, source.input.preset.enabledBuiltinGroups, new Set(result.rejectedFields))
+      : undefined;
+    if (rejected?.size) new SceneFieldStore(db, job.roleId).register(job,
+      [...rejected].map(key => ({ key, operation: "verify" })), now);
+    const settled: Settlement = typeof result === "string" ? { status: result } :
+      source ? amend(queue, source, result, now) : { status: "stale" };
     const version = settled.status === "applied" ? settled.version : undefined;
-    if (!queue.finish(job.messageId, settled.status, now, version, job.attempt)) {
+    if (!queue.finish(job.messageId, settled.status, now, version, job.attempt, rejected)) {
       throw new Error("SCENE_EXTRACTION_CLAIM_LOST");
     }
     return { settled, more: queue.hasOpen(), last: !queue.hasOpen(job.windowId) };
@@ -227,7 +237,7 @@ export class DeferredSceneExtraction {
     const { roleId, windowId } = job;
     let outcome;
     try {
-      const input = this.withQueue(roleId, (queue, db) => db.transaction(() => material(db, queue, job)?.input)());
+      const input = this.withQueue(roleId, (queue, db) => db.transaction(() => material(db, queue, job, true)?.input)());
       const result = input ? await this.deps.extract(job, input) : null;
       if (this.deps.signal.aborted) return;
       outcome = this.finish(job, result && this.deps.bindingKey(roleId) === job.bindingKey ? result : "stale");

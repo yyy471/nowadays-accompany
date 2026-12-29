@@ -111,7 +111,7 @@ export function turnHost(store: ConversationStore, business: RoleStore, paths?: 
         if (previous?.outcome) return { counted: previous.counted, outcome: previous.outcome };
         if (previous) {
           // 内部工具可能已产生副作用，缺少完成回执时不可重新派发。
-          const outcome: ConversationToolOutcome = {
+          const outcome: ConversationToolOutcome = store.scheduleReceipt(input.executionId,input.stepKey) ?? {
             status: "unknown", diagnosticCode: "PROCESS_INTERRUPTED",
             adaptedResult: { error: { code: "PROCESS_INTERRUPTED", message: "内部操作已进入执行，结果尚未确认，请先核查实际记录。" } },
           };

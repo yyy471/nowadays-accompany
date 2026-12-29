@@ -1,4 +1,4 @@
-import type { AgentSystemPrompt } from "../../agent-system-prompt.js";
+import type { AgentSystemPrompt, SessionReduction } from "../../agent-system-prompt.js";
 import { CONTEXT_LAYERS, type ContextBlock, type ContextTraceEntry } from "./context-block.js";
 
 /** 只编排候选顺序。预算、示例压缩及实际送达均在 selectAgentContext 中决定。 */
@@ -67,6 +67,30 @@ interface DynamicSelection {
   reminder: { chars: number; selectedChars: number };
 }
 
+/** 预算与追踪共用同一组替换位置。同层相同文字可能分别来自受保护卡片和通用例文。 */
+function reducedParts(parts: readonly ContextBlock[], layer: ContextBlock["layer"], reductions: readonly SessionReduction[]) {
+  const texts = parts.map(block => block.content);
+  for (const { full, compact, blockId, layer: target = "sessionStable" } of reductions) {
+    if (layer !== target) continue;
+    const index = texts.findIndex((text, i) => (!blockId || parts[i]?.id === blockId) && text.includes(full));
+    if (index >= 0) texts[index] = texts[index]!.replace(full, () => compact);
+  }
+  return texts;
+}
+
+export function reductionOffset(prompt: AgentSystemPrompt, item: SessionReduction, applied: readonly SessionReduction[]) {
+  const layer = item.layer ?? "sessionStable";
+  const actual = prompt[layer] ?? "";
+  const parts = prompt.contextBlocks?.filter(block => block.layer === layer);
+  if (!parts?.length) return actual.indexOf(item.full);
+  const texts = reducedParts(parts, layer, applied);
+  if (!actual.startsWith(texts.join("\n"))) return -1;
+  const index = texts.findIndex((text, i) => (!item.blockId || parts[i]?.id === item.blockId) && text.includes(item.full));
+  const block = parts[index];
+  if (!block || block.protectedExamples || block.reductionPolicy === "never") return -1;
+  return texts.slice(0, index).reduce((sum, text) => sum + text.length + 1, 0) + texts[index]!.indexOf(item.full);
+}
+
 /** 只读最终分支的准入结果。相同原文可来自不同提供方，不能靠查找出站文本猜测是否送达。 */
 export function traceContextSelection(
   prompt: AgentSystemPrompt,
@@ -95,15 +119,7 @@ export function traceContextSelection(
       record("worldbook.reminder", "按实际送达的世界设定提醒", "optional", dynamic.reminder.chars, dynamic.reminder.selectedChars);
     }
     const parts = blocks.filter(block => block.layer === layer);
-    const texts = parts.map(block => block.content);
-    if (layer === "sessionStable" || layer === "turnRequired" || layer === "requiredFooter") {
-      // 按真实被替换的层记录。卡核与末尾的边界摘录可能有完全相同的原文。
-      for (const { full, compact, layer: target = "sessionStable" } of reductions) {
-        if (layer !== target) continue;
-        const index = texts.findIndex(text => text.includes(full));
-        if (index >= 0) texts[index] = texts[index]!.replace(full, () => compact);
-      }
-    }
+    const texts = reducedParts(parts, layer, reductions);
     const assembled = texts.join("\n");
     const actual = layer === "optional" ? assembled : prompt[layer] ?? "";
     // 群聊可能整段替换滚动摘要或在层末追加指令，替换过的旧块不得记作送达。

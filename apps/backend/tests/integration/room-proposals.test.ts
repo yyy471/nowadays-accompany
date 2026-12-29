@@ -36,19 +36,22 @@ test("按提议一次补读原棒和接续窗口内的本人答复，逐条复�
   store.insert(reply(2, "过期答复", { replyToRevision: 1 }));
   store.insert(reply(3, "已撤回", { deleted: true }));
   store.insert(reply(4, "未说完", { status: "interrupted" }));
-  store.insert(reply(5, "小范围答复", { witnesses: ["a", "b"] }));
+  store.insert(reply(5, "小范围答复，可以留座。", { witnesses: ["a", "b"] }));
   store.insert(reply(6, "说给另一人", { addressedTo: ["c"] }));
   store.insert(reply(7, "代演", { segments: [{ segmentId: "s7", text: "代演", otherSpeaker: "店员" }] }));
   for (let n = 8; n <= 10; n++) store.insert(line(n, "路过", audience));
   store.insert(reply(11, "先等通知。", { channel: "phone", seatSnapshot: {
     roleId: "b", name: "乙", present: true, assetId: null, subtext: "未公开的想法",
   } }));
-  store.insert(reply(12, "窗口以外"));
+  store.insert(line(12, "第八条共同见证", audience));
+  store.insert(reply(13, "窗口以外"));
   const read = (before: number, ids = audience) => (seq: readonly number[]) => store.proposalTurns("a", before, ids, seq);
   assert.deepEqual(roomProposalView(goals, "a", [], read(11)), { goals, responses: [] });
-  assert.match(roomProposalView(goals, "a", [], read(11, ["a", "b"])).responses[0]!.response, /小范围答复/);
+  for (const text of ["知道了。", "你看那边的云。", "她说行。", "可能吧。"])
+    assert.deepEqual(roomProposalView(goals, "a", [source, reply(2, text)]), { goals, responses: [] });
+  assert.match(roomProposalView(goals, "a", [], read(11, ["a", "b"])).responses[0]!.response, /小范围答复，可以留座。/);
   const items = read(120)([1, 1, 120]);
-  assert.doesNotMatch(JSON.stringify(items), /未公开的想法|小范围答复|过期答复|已撤回|未说完|窗口以外/);
+  assert.doesNotMatch(JSON.stringify(items), /未公开的想法|小范围答复，可以留座。|过期答复|已撤回|未说完|窗口以外/);
   const result = roomProposalView(goals, "a", [], read(120));
   assert.deepEqual(result.goals, []);
   assert.match(result.responses[0]!.response, /短信.*乙.*先等通知/);

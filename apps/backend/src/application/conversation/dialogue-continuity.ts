@@ -422,7 +422,7 @@ export function phoneRelationshipHint(
   // 气氛、关系约定和本人想法共用原有上限。优先保留完整的相处条件，不能在“但……”之前截断。
   const hints: string[] = [];
   let remaining = 540;
-  for (const raw of [relation, own?.mood, own?.subtext]) {
+  for (const raw of [...relation.split("\n").sort((a, b) => Number(/^用户/u.test(b)) - Number(/^用户/u.test(a))), own?.mood, own?.subtext]) {
     const text = raw?.trim();
     if (!text || text.length > remaining || hints.includes(text)) continue;
     hints.push(text);

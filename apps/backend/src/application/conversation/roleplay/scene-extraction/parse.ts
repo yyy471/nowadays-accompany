@@ -8,7 +8,7 @@ import { beforeRelocation, confirmedReleases, evidenceSpan, finalContactAction, 
 import { projectGoals } from "./goals.js";
 import { selectHeldItem } from "./handoff.js";
 import { turnSources } from "./prompt.js";
-import { agreementText } from "./agreement.js";
+import { agreementText } from "../../../../domain/scene-agreement.js";
 
 // 最外层拒绝多余键。两个区块单独检查类型与容量，避免一处失误吞掉另一组有效证据。
 const response = z.strictObject({ changes: z.unknown().optional(), goals: z.unknown().optional(), agreement: z.unknown().optional() })
@@ -207,7 +207,8 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
   if (parsed.data.agreement != null) {
     metrics.candidateCount++;
     const agreement = agreementSchema.safeParse(parsed.data.agreement).data;
-    const text = agreement && agreementText(input, sources, agreement);
+    const text = agreement && input.preset.enabledBuiltinGroups.has("relationship_and_tone") &&
+      agreementText({ ...input, reply: sources.get("R1")!, previous: input.scene.relationshipAndTone.relationshipDynamics }, agreement);
     if (agreement && text) {
       patch.relationshipAndTone = { ...patch.relationshipAndTone, relationshipDynamics: text };
       metrics.appliedFields.push("relationshipDynamics");

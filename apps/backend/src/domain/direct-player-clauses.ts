@@ -1,0 +1,64 @@
+import { QUOTE_PAIRS } from "./dialogue-markup.js";
+
+const conditional = /假如|假设|要是|如果|举(?:个)?例|比如说|万一|打个比方/u;
+const reported = /听说|据说|转述|复述|引用|原话|写着|写道|消息说|说我|问我|(?:他|她|有人|别人|小\p{Script=Han})说/u;
+const thirdParty = /同事|朋友|室友|同学|家人|妈妈|爸爸|妹妹|哥哥|姐姐|弟弟|老板|别人|^[他她]|[他她](?:叫|让|问|说|提醒|通知)/u;
+const reportLead = /(?:转述|原话是|写着|写道|[^我]说|[对跟]我说|告诉我|发来消息)[：:，,\s]*$/u;
+const reportTail = /^\s*(?:[，,]\s*)?(?:这句(?:话)?)?是?(?:他|她|朋友|同事|老板|别人|小\p{Script=Han})(?:说[的道]?|的原话)(?=[，,。；;！!\s]|$)/u;
+const pairs: Readonly<Record<string, string>> = { ...QUOTE_PAIRS, "‘": "’", '"': '"' };
+
+/** 只解包独立台词。先屏蔽整段引述和嵌套引号，避免其中的标点把后半段变成本人原话。 */
+function playerSpeech(text: string) {
+  const parts: string[] = [], closing: string[] = [];
+  let start = 0, directStart = -1, attributed = false;
+  const visible = () => !closing.length || directStart >= 0 && closing.length === 1;
+  for (const { 0: mark, index } of text.matchAll(/\*[^*]+\*|[“”「」『』‘’"]/gu)) {
+    const before = text.slice(start, index);
+    start = index + mark.length;
+    const wasVisible = visible();
+    if (wasVisible) parts.push(before);
+    if (!closing.length && /[。；;！!\n]/u.test(before)) attributed = false;
+    if (mark.startsWith("*")) {
+      if (!wasVisible) continue;
+      parts.push("，");
+      attributed ||= reportLead.test(before) || reported.test(mark) || conditional.test(mark) || /[^我*]说|代读|念出|模仿/u.test(mark);
+    } else if (mark === closing.at(-1)) {
+      closing.pop();
+      if (wasVisible) {
+        // 后置的“她说”也约束引号内的全部分句。
+        const tail = text.slice(start);
+        if (reportTail.test(tail)) parts.length = directStart;
+        if (!/^\s*[?？]/u.test(tail)) parts.push("，");
+        directStart = -1;
+      } else if (visible()) {
+        // 引述保留空引号作为边界，区别于“朋友说，……”这种尚未结束的转述。
+        parts.push(mark, "，");
+      }
+    } else if (pairs[mark]) {
+      if (!closing.length) {
+        attributed ||= reportLead.test(before) ||
+          !/(?:^|[。；;！!？?\n])(?:我(?:说|说道|回答)[：:，,]?)?$/u.test(before.trimEnd());
+        if (!attributed) directStart = parts.length;
+      }
+      closing.push(pairs[mark]!);
+      if (wasVisible) parts.push(visible() ? "，" : mark);
+    } else return "";
+  }
+  return closing.length ? "" : parts.join("") + text.slice(start);
+}
+
+/** 明确拒绝需要核对整段本人台词，正向证据则必须来自同一条有效分句。 */
+export function directPlayerClauses(text: string) {
+  const speech = playerSpeech(text);
+  const clauses: string[] = [];
+  for (const sentence of speech.split(/[。；;！!\n]+/u)) {
+    for (const part of sentence.split(/[，,]+|而且|但是|另外/u)) {
+      const clause = part.trim();
+      // 假设的后件也受前提约束，不能在逗号处恢复授权。之前的陈述仍然有效。
+      if (conditional.test(clause) || reportLead.test(clause)) break;
+      if (!clause || /[“「『‘"]/u.test(clause) || reported.test(clause) || thirdParty.test(clause)) continue;
+      clauses.push(clause);
+    }
+  }
+  return { speech, clauses };
+}

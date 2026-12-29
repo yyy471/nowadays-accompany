@@ -1233,6 +1233,13 @@ export function registerApiRoutes(
     },
   );
 
+  router.add("PATCH", "/v1/roles/:roleId/autonomy/schedules/:scheduleId", async ({ request,params }):Promise<JsonResponse> => {
+    const schema=z.object({expectedRevision:z.number().int().positive(),wakeAt:z.iso.datetime({offset:true}),
+      intent:z.string().trim().min(1).max(2000)}).strict();
+    const change=parseBody<z.infer<typeof schema>>(schema,await readJsonBody(request));
+    return {status:200,body:services.autonomy.reviseSchedule(params.roleId ?? "",params.scheduleId ?? "",change)};
+  });
+
   router.add(
     "DELETE",
     "/v1/roles/:roleId/autonomy/wakes/:wakeId",

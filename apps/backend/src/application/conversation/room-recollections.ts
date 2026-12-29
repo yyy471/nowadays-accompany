@@ -1,3 +1,4 @@
+import { publishedForHistory } from "../../domain/room-observation.js";
 import { recallTopics } from "../../domain/memory-query-tokens.js";
 import { compareFactTime } from "../../domain/memory-fact.js";
 import { sharedWith } from "../../domain/experience-visibility.js";
@@ -219,7 +220,7 @@ function previousTopic(question: RoomTurn, query: string, recent: readonly RoomT
     const prior = recent[i]!;
     if (prior.seq >= question.seq) continue;
     seq--;
-    if (prior.seq !== seq || prior.status !== "completed" || prior.deleted || prior.boundary ||
+    if (prior.seq !== seq || !publishedForHistory(prior) || prior.boundary ||
         (prior.channel ?? "scene") !== (question.channel ?? "scene") || !sharedWith(prior.witnesses, question.witnesses)) break;
     if (prior.kind === "user") {
       const speech = playerSpeech(prior.content);
@@ -233,7 +234,7 @@ function previousTopic(question: RoomTurn, query: string, recent: readonly RoomT
 /** 用当事人本次的问法定位原话，不复述角色卡、指示或私有状态。检索结果不参与阶段、世界书和关系判定。 */
 export function roomRecallEvidence(question: RoomTurn | undefined, before: number,
     read: EarlierRoomLines | undefined, options: { excludedId?: string | null; recent?: readonly RoomTurn[] } = {}) {
-  if (!read || before <= 1 || !question || question.deleted || question.status !== "completed" ||
+  if (!read || before <= 1 || !question || !publishedForHistory(question) ||
       question.kind === "narrator") return [];
   const text = question.kind === "user"
     ? afterRoomVocative(question.content, question.before?.cast ?? []) ?? question.content : roomOwnSpeech(question);
@@ -408,7 +409,7 @@ function formatLines(lines: readonly RoomRecallSource[], terms: readonly string[
     const name = t.kind === "user" ? "玩家" : t.kind === "narrator" ? "旁白" : t.name;
     const excerpt = recallExcerpt(t.content.trim(), terms);
     const text = "[第" + t.seq + "棒·" + (t.channel === "phone" ? "短信" : "现场") + "] " +
-      name + (excerpt.truncated ? "（节选）" : "") + "：" + excerpt.text;
+      (t.publicationKind ? "[中断]" : "") + (t.historicalAgreement ? "[历史约定，当前有效性待核实]" : "") + name + (excerpt.truncated ? "（节选）" : "") + "：" + excerpt.text;
     return { turnId: t.turnId, text };
   });
 }

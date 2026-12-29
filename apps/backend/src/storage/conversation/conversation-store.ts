@@ -1,3 +1,8 @@
+import { ConcernSignalStore } from "../memory/concern-signal-store.js";
+import { AutonomyRecordStore } from "./autonomy-record-store.js";
+import { AutonomyStore } from "./autonomy-store.js";
+import type { AutonomyFinish } from "../../domain/autonomy-record.js";
+import { AutonomyScheduleStore } from "./autonomy-schedule-store.js";
 import { cancelQueuedStory } from "./story-intent.js";
 import { ExecutionOutputStore } from "./execution-output-store.js";
 import { insertAssistantRow, type AssistantMessageInput } from "./assistant-message.js";
@@ -41,7 +46,7 @@ import {
 } from "../../domain/errors.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
-import { isMobileExecution } from "../role/mobile-history.js";
+import { hasCognitionDelivery, isMobileExecution } from "../role/mobile-history.js";
 import { SceneLedgerStore, type WindowSceneStateRecord } from "./scene-ledger-store.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { INTERNAL_WINDOW_SOURCE, registerMessageEvidence } from "../memory/evidence.js";
@@ -95,6 +100,11 @@ interface MessageRow {
 const mobileSubmissionSql = `(m.submission_id GLOB '${MOBILE_SUBMISSION_PREFIX}*'
   OR EXISTS (SELECT 1 FROM mobile_submissions s WHERE s.message_id = m.message_id))`;
 
+// 兼容旧进程已把失败的只读执行放回待领取队列的情况。手机由自己的重试令牌授权。
+const dispatchableInputSql = `(m.execution_id IS NULL OR ${mobileSubmissionSql} OR NOT EXISTS (
+  SELECT 1 FROM mobile_cognition_deliveries d JOIN executions ex ON ex.execution_id=d.execution_id
+  WHERE d.execution_id=m.execution_id AND ex.status='failed'))`;
+
 // 预判、领取和失败重试对准同一批。手机每条单独领取，桌面失败阻塞时只准越过它领取手机消息。
 const firstPendingBatchSql = (mobileOnly = false) => `
   WITH pending AS MATERIALIZED (
@@ -106,6 +116,7 @@ const firstPendingBatchSql = (mobileOnly = false) => `
      WHERE m.window_id = @windowId AND w.role_id = @roleId AND m.sender = 'user'
        AND m.status <> 'transfer_interrupted' AND m.deleted_at IS NULL
        AND m.processed_by_execution_id IS NULL AND m.claimed_by_execution_id IS NULL
+       AND ${dispatchableInputSql}
        ${mobileOnly ? `AND ${mobileSubmissionSql}` : ""}
   ), head AS (
     SELECT * FROM pending ORDER BY sequence LIMIT 1
@@ -326,7 +337,7 @@ export class ConversationStore {
             AND m.status <> 'transfer_interrupted'
             AND m.deleted_at IS NULL
             AND m.processed_by_execution_id IS NULL
-            AND m.claimed_by_execution_id IS NULL
+            AND m.claimed_by_execution_id IS NULL AND ${dispatchableInputSql}
           GROUP BY m.window_id
           ORDER BY MIN(m.created_at) ASC, first_sequence ASC`,
       )
@@ -911,7 +922,7 @@ export class ConversationStore {
           content: row.content,
           sequence: row.sequence,
           createdAt: row.created_at,
-        }))),
+        })), { activeTargetsOnly: true }),
       };
     })();
   }
@@ -1252,14 +1263,15 @@ export class ConversationStore {
                ORDER BY stream_event_id DESC LIMIT 1) AS autoRetryPending
         FROM target JOIN messages m USING(message_id) JOIN executions e ON e.execution_id = m.execution_id
        WHERE e.role_id = @roleId AND e.window_id = m.window_id AND e.status = 'failed'
-         AND (m.processed_by_execution_id IS NULL OR (@includeDelivered AND m.status='receipt_delivered'))
+         AND (m.processed_by_execution_id IS NULL OR (@includeDelivered AND (m.status='receipt_delivered'
+           OR EXISTS(SELECT 1 FROM mobile_cognition_deliveries d WHERE d.execution_id=e.execution_id))))
          AND m.claimed_by_execution_id IS NULL
          AND m.status <> 'transfer_interrupted' AND m.submission_id IS NOT NULL AND NOT ${mobileSubmissionSql}
     `).get({ windowId, roleId: this.roleId, includeDelivered: includeDelivered ? 1 : 0 }) as
       (Omit<FailedReply, "autoRetryPending"> & { autoRetryPending?: number | null }) | undefined;
     if (!stored) return null;
     const { autoRetryPending, modelErrorReason, ...identity } = stored;
-    const row: FailedReply = { ...identity, ...(autoRetryPending ? { autoRetryPending: true } : {}),
+    const row: FailedReply = { ...identity, ...(autoRetryPending && !hasCognitionDelivery(this.db, stored.executionId) ? { autoRetryPending: true } : {}),
       ...(modelErrorReason ? { modelErrorReason } : {}) };
     // 多次补答失败仍显示原执行的回执。只读取已保存的事实，不把模型拟写的结束原因当作结果。
     const source = this.savedReplyToolSource(row.executionId) ?? row.executionId;
@@ -1310,7 +1322,14 @@ export class ConversationStore {
   }
 
   reopenDeliveredReply(executionId: string, windowId: string): void {
-    // 已持久交付的事实仍然可见，明确重试只重新排入原轮用户输入。
+    // 只读执行的派发记录永久保留。仅在用户明确重试时解除原输入与失败执行的绑定。
+    if (hasCognitionDelivery(this.db, executionId)) {
+      this.db.prepare(`UPDATE messages SET processed_by_execution_id=NULL,execution_id=NULL
+        WHERE window_id=? AND execution_id=? AND sender='user' AND deleted_at IS NULL
+          AND claimed_by_execution_id IS NULL AND (processed_by_execution_id IS NULL OR processed_by_execution_id=?)`)
+        .run(windowId, executionId, executionId);
+      return;
+    }
     this.db.prepare(`UPDATE messages SET processed_by_execution_id=NULL
       WHERE window_id=? AND execution_id=? AND processed_by_execution_id=?
         AND sender='user' AND deleted_at IS NULL
@@ -1589,6 +1608,12 @@ export class ConversationStore {
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
         now,
       });
+      // 延后投递时，独处可能早已结算。已由产物或阅读原件承载的经历不再借分享重复整理。
+      if (input.source==="autonomy_share") this.db.prepare(`INSERT OR IGNORE INTO autonomy_evidence_policy
+        SELECT e.evidence_id,e.role_id,e.execution_id,'excluded','published_copy',0,NULL,'ALREADY_RECORDED',r.policy_version
+        FROM evidence_records e JOIN autonomy_records r USING(role_id,execution_id)
+        WHERE e.role_id=? AND e.source_kind='message' AND e.source_id=?
+          AND r.record_kind IN ('grounded_experience','authored_artifact','meaningful_change')`).run(this.roleId,message.messageId);
       const segments = this.writer.insertMessageSegments(
         message.messageId,
         input.windowId,
@@ -1990,6 +2015,36 @@ export class ConversationStore {
     })();
   }
 
+  /** 内部留白与互聊只结算执行、用量和业务回执，不进入消息流。 */
+  commitAutonomyOutcome(input:{executionId:string;outcome:AutonomyFinish|"peer";digest:string;now:string;
+      taskDecision:CommitConversationTaskDecision|null;statePatch:Record<string,unknown>}) {
+    return this.db.transaction(()=>{
+      const {executionId,now,outcome}=input;
+      const execution=this.getExecution(executionId);
+      const store=new AutonomyStore(this.db,this.roleId,this.timeZone);
+      const activity=store.getActivityByExecution(executionId);
+      if (!activity || execution.status!=="running" || execution.triggerType!=="autonomous")
+        throw new AppError(409,"AUTONOMY_FINISH_PROTECTED","执行身份无效");
+      const records=new AutonomyRecordStore(this.db,this.roleId);
+      if (outcome!=="peer") records.assertFinish(executionId,outcome);
+      else if (!activity.wakeId.startsWith("role-exchange:")) throw Error("PEER_RECEIPT_INVALID");
+      const output=this.outputs.readLatestOutput(executionId);
+      if (output?.state==="open") this.outputs.discard({...output,now});
+      const patch=outcome==="quiet" || outcome==="peer"?{}:input.statePatch;
+      const version=execution.stateVersionLoaded!;
+      const changed=this.db.prepare("UPDATE roles SET state_json=?,state_version=state_version+1,updated_at=? WHERE role_id=? AND state_version=?")
+        .run(JSON.stringify({...this.readRoleState(),...patch}),now,this.roleId,version);
+      if (!changed.changes) throw Error("STATE_VERSION_CONFLICT");
+      this.db.prepare(`UPDATE executions SET status='completed',state_version_committed=?,task_decision_json=?,updated_at=?
+        WHERE execution_id=? AND role_id=?`).run(version+1,JSON.stringify(input.taskDecision),now,executionId,this.roleId);
+      const digest=outcome==="quiet"?"":input.digest.slice(0,360);
+      const record=records.record(executionId,digest,now,outcome);
+      store.updateActivity({activityId:activity.activityId,status:"completed",summary:digest || null,now});
+      store.completeWake({wakeId:activity.wakeId,now});
+      return record;
+    }).immediate();
+  }
+
   commitConversation(input: CommitConversationInput): CommitConversationResult {
     const now = input.now ?? new Date().toISOString();
     return this.db.transaction(() => {
@@ -2133,7 +2188,8 @@ export class ConversationStore {
       // 故事自动续写没有用户消息，但仍是用户直窗的一次成功回复，同样登记观察批次。
       const storyIntentId = this.storyIntentIdOf(input.executionId);
       const mobileReply = isMobileExecution(this.db, input.executionId);
-      const observedBatch = !mobileReply && round !== null && execution.triggerType !== "autonomous" &&
+      const sharedReply = hasCognitionDelivery(this.db, input.executionId);
+      const observedBatch = !mobileReply && !sharedReply && round !== null && execution.triggerType !== "autonomous" &&
         (userMessages.length > 0 || storyIntentId !== null) &&
         !isAdminSeat(role.builtin_key);
       if (observedBatch) {
@@ -2212,12 +2268,19 @@ export class ConversationStore {
         roleId: this.roleId,
         messageIds: [
           ...userMessages.map((message) => message.message_id),
-          ...(input.content || deliveredAttachments.length > 0 ? [replyMessage.messageId] : []),
+          ...(!sharedReply && (input.content || deliveredAttachments.length > 0) ? [replyMessage.messageId] : []),
         ],
         executionId: input.executionId,
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
         now,
       });
+      if (execution.triggerType==="autonomous") new AutonomyRecordStore(this.db,this.roleId)
+        .record(input.executionId,input.content,now);
+      if (!mobileReply && userMessages.length) {
+        const capture=new ConcernSignalStore(this.db,this.roleId,this.timeZone);
+        for (const message of userMessages) capture.capture(message.message_id,now);
+        new AutonomyScheduleStore(this.db,this.roleId,this.timeZone).activate(input.executionId,now);
+      }
       // 故事自动推进意图随回复提交一并终结，SSE 与该轮执行可按意图编号关联。
       if (storyIntentId !== null) {
         this.db
@@ -2424,9 +2487,18 @@ export class ConversationStore {
           now,
           input.executionId,
         );
+      if (input.status==="failed") new AutonomyRecordStore(this.db,this.roleId).record(input.executionId,"",now,"failed");
+      this.db.prepare("UPDATE autonomy_schedule_commands SET status='revoked' WHERE role_id=? AND execution_id=? AND status='awaiting_commit'")
+        .run(this.roleId,input.executionId);
       // 手机短信仅在停止或重启且确定未派发时重新排队。其余失败保留在原执行下，
       // 不让桌面新消息、重试按钮或恢复调度再次派发结果未知的调用。
       const mobile = isMobileExecution(this.db, input.executionId);
+      const shared = !mobile && hasCognitionDelivery(this.db, input.executionId);
+      // 结果未知的桌面只读执行也要在持久队列中摘下。手动重试才会释放原输入。
+      if (shared) this.db.prepare(`UPDATE messages SET execution_id=claimed_by_execution_id,
+        processed_by_execution_id=claimed_by_execution_id, claimed_by_execution_id=NULL, updated_at=?
+        WHERE claimed_by_execution_id=? AND processed_by_execution_id IS NULL AND sender='user'`)
+        .run(now, input.executionId);
       const mayRequeue = mobile && (input.status === "paused" || input.reason === "PROCESS_INTERRUPTED") &&
         !this.db.prepare("SELECT 1 FROM model_calls WHERE role_id = ? AND execution_id = ? LIMIT 1")
           .get(this.roleId, input.executionId);
@@ -2478,7 +2550,7 @@ export class ConversationStore {
             storyIntentId,
           );
       }
-      const failedReply = !mobile && input.status === "failed" && execution.windowId !== null ? this.getFailedReply(execution.windowId) : null;
+      const failedReply = !mobile && input.status === "failed" && execution.windowId !== null ? this.getFailedReply(execution.windowId, shared) : null;
       // 补答失败或遇到不能重试的错误时，保留模型失败与半句，系统回执附在用户原消息下。
       const deliveredReceipt = failedReply?.executionId === input.executionId &&
         (input.autoRetryPending === false ||
@@ -2520,7 +2592,7 @@ export class ConversationStore {
                     ? {}
                     : { storyIntentId, triggerKind: "story_continue" }),
                   errorCode: input.errorCode ?? "EXECUTION_FAILED",
-                  ...(input.autoRetryPending && failedReply?.executionId === input.executionId ? { autoRetryPending: true } : {}),
+                  ...(!shared && input.autoRetryPending && failedReply?.executionId === input.executionId ? { autoRetryPending: true } : {}),
                   ...(input.modelErrorReason ? { modelErrorReason: input.modelErrorReason } : {}),
                   ...(input.modelHttpStatus ? { modelHttpStatus: input.modelHttpStatus } : {}),
                   ...(failedReply?.executionId === input.executionId ? {
@@ -2603,6 +2675,10 @@ export class ConversationStore {
 
   attachWireCallIds(modelCallId: string, wireCallIds: Record<string, string>): void {
     this.modelCalls.attachWireCallIds(modelCallId, wireCallIds);
+  }
+
+  scheduleReceipt(executionId:string,stepKey:string) {
+    return this.toolReceipts.scheduleReceipt(executionId,stepKey);
   }
 
   getInternalToolReceipt(executionId: string, stepKey: string) {
@@ -2760,7 +2836,7 @@ export class ConversationStore {
       content: row.content,
       sequence: row.sequence,
       createdAt: row.created_at,
-    })));
+    })), { activeTargetsOnly: true });
   }
 
   getExecutionPurpose(executionId: string): "user_chat" | "autonomous" {
@@ -2924,13 +3000,14 @@ function withAttachmentViews<T extends { messageId: string }>(
   db: Database.Database,
   roleId: string,
   messages: T[],
+  options?: { activeTargetsOnly: boolean },
 ): T[] {
   if (messages.length === 0) {
     return messages;
   }
   const messageIds = messages.map((message) => message.messageId);
   const groupedAttachments = new MessageAttachmentStore(db, roleId).listViewsForMessages(messageIds);
-  const groupedReferences = new MessageReferenceStore(db, roleId).listViewsForMessages(messageIds);
+  const groupedReferences = new MessageReferenceStore(db, roleId).listViewsForMessages(messageIds, options);
   return messages.map((message) => {
     const attachments = groupedAttachments.get(message.messageId);
     const references = groupedReferences.get(message.messageId);

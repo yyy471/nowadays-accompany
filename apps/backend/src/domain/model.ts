@@ -111,6 +111,9 @@ export function modelMessageText(message: ModelMessage): string {
 }
 
 export interface ModelMessageSource {
+  /** 本地预算分组使用，不能传入模型正文。 */
+  interactionKey?: string;
+  interrupted?: boolean;
   /** 出站时单独标记独处记录，不改变原消息或新增面向用户的对话渠道。 */
   messageChannel?: keyof typeof MESSAGE_CHANNEL_LABELS | "autonomy";
   /** 本条实际包含的记忆，供出站确认记账，不进入厂商协议。 */
@@ -137,10 +140,20 @@ export interface ModelMessageSource {
   webPrefetch?: boolean;
   summary?: boolean;
   currentUserRequest?: boolean;
+  media?: MediaFacts;
   /** 应用触发的无用户发言推进，作为本轮输入锚点。 */
   currentAppRequest?: boolean;
   /** 本轮动态插入的历史证据/任务证据，序列化时放到 BP4 turnInsertAt 之后以保前缀缓存（DL-239）。 */
   ephemeralEvidence?: boolean;
+}
+
+/** 仅由后端按已经核对的附件及版本生成，不从请求正文或占位符推断。 */
+export interface MediaFacts {
+  mediaIntent: "none" | "currentImage" | "quotedImage" | "retainedImageTopic";
+  imageAvailability: "none" | "authorized" | "unsupported" | "unavailable" | "revoked";
+  imageDispatch: "notRequested" | "attached" | "omitted" | "rejected";
+  mediaRevision: number;
+  mediaCount: number;
 }
 
 export interface MemoryDelivery {
@@ -255,6 +268,11 @@ const INCOMPLETE_STOP_REASONS = new Set([
   "incomplete",
   "response.incomplete",
 ]);
+
+/** 仅用于判断可否继续核实单聊隐藏尾块。普通不完整终帧仍由 isIncompleteCompletion 统一拒绝。 */
+export function isLengthStop(reason: string): boolean {
+  return /^(length|max_tokens|max_output_tokens)$/iu.test(reason);
+}
 
 export function isIncompleteCompletion(event: {
   stopReason: string;

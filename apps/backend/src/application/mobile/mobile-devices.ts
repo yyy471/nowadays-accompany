@@ -1,3 +1,8 @@
+import { isAdminSeat } from "../../domain/admin-seat.js";
+import { activePolicy, choices, requireCognitionAdmin, scopeChanged } from "../../domain/mobile-cognition.js";
+import { reconcileCognitionInvalidations } from "../../storage/role/mobile-cognition-store.js";
+import { MobileCognitionAuthority } from "./mobile-cognition-authority.js";
+import { cognitionActions, reviewCognition, type CognitionAction, type CognitionCommand } from "./mobile-cognition-review.js";
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { mobileSession, revokeMobileChats, type MobileBinding, type MobileGrant } from "../../domain/mobile.js";
@@ -31,6 +36,7 @@ function distinguish(grants: readonly MobileGrant[]) {
 }
 
 export class MobileDevices {
+  readonly cognition: MobileCognitionAuthority;
   private cache: MobileLinkState | undefined;
   private readonly proofs: MobileProofs;
   private readonly remote: MobileRemote | undefined;
@@ -54,6 +60,11 @@ export class MobileDevices {
     private readonly addresses: () => MobileAddress[] = mobileAddresses, private readonly now: () => number = Date.now,
     private readonly chats?: MobileChats, readonly calls?: MobileCalls,
     remote?: MobileListener, remoteAddresses?: () => MobileAddress[]) {
+    this.cognition = new MobileCognitionAuthority(access, now, (binding, grant, policy, dest) => [
+      ...(calls?.evidence(binding, grant, policy, dest) ?? []),
+      ...(chats?.rooms?.evidence(binding, grant, policy, dest, access.select(grant.peer.roleId).builtinKey) ?? []),
+    ]);
+    calls?.setCognition(this.cognition, () => this.state.device?.binding);
     this.proofs = new MobileProofs(now);
     if (remote) this.remote = new MobileRemote(remote, () => this.state, () => this.closing, now, remoteAddresses);
     calls?.bind(owner => {
@@ -81,6 +92,18 @@ export class MobileDevices {
     const previous = this.cache?.device;
     this.access.save(next);
     this.cache = next;
+    for (const old of previous?.binding.grants ?? []) {
+      const current = next.device?.binding.grants.find(g => g.chatId === old.chatId);
+      if (old.kind === "group" && (current?.kind !== "group" || current.audienceVersion !== old.audienceVersion)) {
+        this.chats?.rooms?.invalidate(old);
+      }
+      if (old.kind !== "direct" || !old.cognition?.enabled || current?.cognition?.enabled &&
+          current.cognition.grantId === old.cognition.grantId && current.cognition.version === old.cognition.version) continue;
+      this.cognition.invalidate(old.cognition.grantId);
+      try {
+        this.chats?.roles.withStore(old.peer.roleId, ({ business }) => reconcileCognitionInvalidations(business.db));
+      } catch { /* 主库与密文已同时提交 pending。角色库恢复后由下一次借用补跑。 */ }
+    }
     if (previous?.binding !== next.device?.binding || previous?.publicKey !== next.device?.publicKey) {
       this.events?.stream.close();
       this.lastForegroundAt = undefined;
@@ -123,7 +146,7 @@ export class MobileDevices {
           canSend: g.canSend, canNominate: !!g.canNominate, canContinue: !!g.canContinue, includeHistory: !!g.includeHistory }] : []),
         roleGrants: device.binding.grants.flatMap(g => g.kind === "direct" ? [{
           roleId: g.peer.roleId, title: g.title ?? g.peer.name, allowMessages: g.canSend, canImage: g.canImage === true,
-          canCall: g.canCall === true,
+          canCall: g.canCall === true, chatId: g.chatId, rp: this.rp(g),
           includeHistory: device.snapshots.find(s => s.roleId === g.peer.roleId)?.includeHistory ?? device.includeHistory,
         }] : []),
         includeHistory: device.includeHistory, pairedAt: device.pairedAt,
@@ -143,6 +166,68 @@ export class MobileDevices {
         allowCalls: pending.allowCalls,
       } }),
     };
+  }
+
+  private rp(grant: MobileGrant) {
+    if (grant.kind === "direct") try {
+      const role = this.access.select(grant.peer.roleId);
+      if (role.windowId === grant.windowId && isAdminSeat(role.builtinKey ?? null)) {
+        const policy = activePolicy(grant.cognition, role.roleId, this.now());
+        const active = policy && !this.access.invalidated?.(policy.grantId) &&
+          (policy.retention !== "session" || this.cognition.sessionActive(policy.grantId)) ? policy : undefined;
+        const uses = active?.destinations.filter(dest => dest === "futureLive" || dest === "futureSms"
+          ? active.sources.includes("desktopExperiences") : active.sources.includes("selectedCalls")) ?? [];
+        return { crossDeviceAllowed: true, policyVersion: grant.cognition?.version ?? 0,
+          enabled: !!active, uses, roomApproval: !!active?.sources.includes("mobileRoom") };
+      }
+    } catch { /* 无法确认持久化席位时按隔离处理。 */ }
+    return { crossDeviceAllowed: false };
+  }
+
+  manageCognition(action: CognitionAction, command: CognitionCommand, phone = false) {
+    const device = this.boundDevice(command.deviceId), binding = device.binding;
+    const grant = binding.grants.find(g => g.chatId === command.chatId);
+    if (grant?.kind !== "direct") throw unavailable();
+    const roleId = grant.peer.roleId;
+    if (phone && (action === "update-cognition" || action === "approve-room-memory" || action === "list-room-memory")) scopeChanged();
+    // 仅撤销已有授权时允许角色库离线。不能借旧快照授权、读取或修改任何内容。
+    const withdrawing = grant.cognition?.enabled && (action === "revoke-cognition" ||
+      action === "update-cognition" && "enabled" in command && !command.enabled);
+    const snapshot = device.snapshots.find(s => s.roleId === roleId && s.windowId === grant.windowId);
+    const role = withdrawing ? undefined : this.access.select(roleId);
+    if (role) requireCognitionAdmin(role.builtinKey);
+    if (binding.scopeVersion !== command.expectedScopeVersion || !snapshot ||
+        role && (role.windowId !== grant.windowId || role.generation !== snapshot.generation) ||
+        command.expectedPolicyVersion !== (grant.cognition?.version ?? 0)) scopeChanged();
+    const now = this.now();
+    if (action === "update-cognition" || action === "revoke-cognition") {
+      const enabled = action === "update-cognition" && "enabled" in command && command.enabled;
+      const config = enabled ? choices.parse(Object.fromEntries(Object.keys(choices.shape).map(k =>
+        [k, (command as Record<string, unknown>)[k]]))) : choices.parse({});
+      if (enabled && (!grant.canSend || !grant.fromOrdinal || config.expiresAt !== null && config.expiresAt <= now ||
+          config.retention === "expiring" && !config.expiresAt)) scopeChanged();
+      const cognition = { ...config, enabled, grantId: randomUUID(), sourceEpoch: randomUUID(), audienceVersion: randomUUID(),
+        version: command.expectedPolicyVersion + 1, permittedWitnesses: [roleId], validFrom: now,
+        fromSequence: role?.nextSequence ?? grant.cognition!.fromSequence,
+        fromOrdinal: role?.nextOrdinal ?? grant.cognition!.fromOrdinal, revokedAt: enabled ? null : now };
+      if (enabled && config.retention === "session") this.cognition.issued(cognition.grantId);
+      const status = this.replaceGrant(device, grant, { ...grant, cognition });
+      return phone ? { chatId: grant.chatId, enabled: false, policyVersion: cognition.version, items: [] } : status;
+    }
+    const p = activePolicy(grant.cognition, roleId, now);
+    if (!role || !this.chats || !p || this.access.invalidated?.(p.grantId) ||
+        p.retention === "session" && !this.cognition.sessionActive(p.grantId)) {
+      if (action === "review-cognition") return { chatId: grant.chatId, enabled: false, items: [], policyVersion: grant.cognition?.version ?? 0 };
+      scopeChanged();
+    }
+    if (action === "list-room-memory" || action === "approve-room-memory") {
+      if (!binding.active || !grant.canSend || !this.chats.rooms || !p.sources.includes("mobileRoom")) scopeChanged();
+      if (action === "list-room-memory") return this.chats.rooms.candidates(binding, grant, p, role.builtinKey);
+      if (!("roomChatId" in command)) scopeChanged();
+      return this.chats.rooms.approve(binding, grant, p, command, role.builtinKey, now);
+    }
+    return this.chats.roles.withStore(roleId, ({ business }) => reviewCognition(business.db, this.cognition,
+      roleId, grant.windowId, grant.chatId, p, command, action === "forget-cognition"));
   }
 
   private queued(action: () => Promise<void>) {
@@ -516,7 +601,7 @@ export class MobileDevices {
     if (!!current.canCall === allowCalls) return this.status();
     // 关闭权限不得依赖角色当前能否运行。启用时重新核对原授权快照。
     if (allowCalls) this.revalidate(item);
-    const grants = device.binding.grants.map(g => g === current ? { ...current, canCall: allowCalls } : g);
+    const grants = device.binding.grants.map(g => g === current ? { ...current, canCall: allowCalls, voiceEpoch: randomUUID() } : g);
     const binding = { ...device.binding, grants, scopeVersion: device.binding.scopeVersion + 1 };
     this.save({ ...this.state, device: { ...device, binding } });
     return this.status();
@@ -676,11 +761,33 @@ export class MobileDevices {
         this.claim = undefined;
       }
       const { address, port } = this.state.config;
-      return { ...session, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true, events: true }),
+      const chats = session.chats.map((chat, i) => ({ ...chat, rp: this.rp(binding.grants[i]!) }));
+      return { ...session, features: { cognition: chats.some(c => c.rp.crossDeviceAllowed), replyStatus: true, replyUpdates: true, imageRetention: true,
+        singleAttempt: true, roomInteraction: true, contextConsent: true, callMemoryUses: true },
+        chats, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true, events: true }),
         ...(this.remote && { endpoints: { via: external ? "ipv6" : "lan",
           lan: { address, port }, ipv6: this.remote.endpoint() } }) };
     }
     if (this.claim) throw new AppError(403, "MOBILE_SESSION_REQUIRED", "请先确认配对结果");
+    const review = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/cognition(?:\/(review|correct|forget|withdraw))?(?:\?scopeVersion=(\d+))?$/.exec(path);
+    if (review) {
+      const chatId = review[1]!, grant = binding.grants.find(g => g.chatId === chatId);
+      if (grant?.kind !== "direct") throw unavailable();
+      if (paused.has(grant.peer.roleId)) {
+        if (method !== "POST" || review[2] !== "withdraw" || !grant.cognition?.enabled) throw unavailable();
+      } else requireCognitionAdmin(this.access.select(grant.peer.roleId).builtinKey);
+      const read = method === "GET" && !review[2];
+      if (!read && (method !== "POST" || !review[2] || review[3])) scopeChanged();
+      const op = read ? "review" : review[2];
+      const action = (op === "withdraw" ? "revoke-cognition" : op + "-cognition") as CognitionAction;
+      const schema = action === "correct-cognition" ? cognitionActions["correct-cognition"].omit({ deviceId: true, chatId: true })
+        : action === "forget-cognition" ? cognitionActions["forget-cognition"].omit({ deviceId: true, chatId: true })
+        : cognitionActions["review-cognition"].omit({ deviceId: true, chatId: true });
+      const data = schema.safeParse(read ? { expectedScopeVersion: Number(review[3] ?? binding.scopeVersion),
+        expectedPolicyVersion: grant.cognition?.version ?? 0 } : body);
+      if (!data.success) throw new AppError(400, "MOBILE_INVALID_REQUEST", "请检查认知请求");
+      return this.manageCognition(action, { ...data.data, chatId, deviceId: binding.deviceId } as CognitionCommand, true);
+    }
     if (this.calls && /^\/mobile\/v1\/calls(?:[/?]|$)/.test(path)) return this.calls.receive(binding, data, paused);
     const verify = () => {
       // 图片解码和同步等待期间可以调整另一入口。仅在当前监听、签名身份与授权全部保持时继续。
@@ -723,7 +830,14 @@ export class MobileDevices {
     }
     if (chats) {
       const result = await chats.receive(binding, data, paused, verify);
-      if (method === "POST" && path.startsWith("/mobile/v1/chats/")) this.events?.wake();
+      if (method === "POST" && path.startsWith("/mobile/v1/chats/")) {
+        this.events?.wake();
+        const direct = binding.grants.find(g => g.chatId === path.split("/")[4]);
+        if (direct?.kind === "direct" && /\/(messages|images)$/.test(path) &&
+            result && typeof result === "object" && "status" in result && result.status === "accepted") {
+          this.cognition.contact(direct.peer.roleId, direct.chatId, "sms");
+        }
+      }
       return result;
     }
     throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");

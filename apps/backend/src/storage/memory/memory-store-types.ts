@@ -1,3 +1,4 @@
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { ExecutionOutputReader } from "../conversation/execution-output-reader.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -286,6 +287,7 @@ export interface RoomEvidenceSchedule {
 }
 
 export interface StartBatchInput {
+  priorityOnly?:boolean;
   roleId: string;
   scope?: RoomEvidenceDrainScope;
   excludeRooms?: boolean;
@@ -705,16 +707,16 @@ export function loadEvidenceContent(
     return JSON.stringify({ source: "角色间对话", perspectiveRoleId: row.role_id, turn });
   }
   if (row.source_kind === "message") {
+    const message = db
+      .prepare(`SELECT m.content FROM messages m WHERE m.message_id = ? AND ${DESKTOP_MODEL_MESSAGE_SQL}`)
+      .get(row.source_id) as { content: string } | undefined;
+    if (message === undefined) {
+      return "";
+    }
     // 记忆在事务提交后按证据读取受限观察。历史消息与原文回查仍保留真实原话。
     if (row.source_status === "interrupted" && row.evidence_id && options === undefined) {
       const observations = new ExecutionOutputReader(db, row.role_id).observations(row.source_id, row.evidence_id);
       if (observations !== null) return JSON.stringify(observations);
-    }
-    const message = db
-      .prepare("SELECT content FROM messages WHERE message_id = ?")
-      .get(row.source_id) as { content: string } | undefined;
-    if (message === undefined) {
-      return "";
     }
     const attachments = new MessageAttachmentStore(db, row.role_id)
       .listViewsForMessages([row.source_id])

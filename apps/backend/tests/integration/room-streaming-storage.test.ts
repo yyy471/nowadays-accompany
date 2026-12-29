@@ -8,6 +8,10 @@ import { RoomStore } from "../../src/storage/conversation/room-store.js";
 
 const info = { roomId: "station", name: "站台", directorModelName: null, directorResourceId: null, metadataRevision: 0, createdAt: "2026-12-17" };
 const state = { version: 12, ready: false, pending: null, used: 0, presented: null, waitReason: null, seats: [] };
+const v9Tables = ["room_mobile_run_steps", "room_mobile_runs", "room_mobile_exports", "room_mobile_topics",
+  "room_mobile_activity", "room_mobile_interactions", "room_mobile_witnesses", "room_mobile_cognition"];
+const v8Tables = ["room_interaction_resolutions", "room_interaction_parts", "room_fact_sources",
+  "room_fact_events", "room_observation_index", "room_audience_events"];
 const tables = ["room_published_units", "room_image_jobs", "room_effect_candidates", "room_presentation_acks"];
 const indexes = ["room_image_active", "room_image_status_created", "room_image_turn"];
 const interactionTables = ["room_interaction_witnesses", "room_open_interactions", "room_speaker_activity"];
@@ -32,6 +36,8 @@ function fixture(t: TestContext) {
     room.insert({ seq: 0, turnId: "t", revision: 1, speakerRoleId: null, kind: "user", trigger: "user",
       name: "我", content: "等车", segments: [], status: "completed", assetId: null, sealed: true,
       deliveryPending: true, witnesses: ["a", "b"], createdAt: info.createdAt });
+    if (version < 9) for (const table of v9Tables) room.db.exec("DROP TABLE " + table);
+    if (version < 8) for (const table of v8Tables) room.db.exec("DROP TABLE " + table);
     if (version < 7) room.db.exec("DROP TABLE room_mobile_requests; DROP TABLE room_mobile_reads");
     if (version < 6) room.db.exec("DROP TABLE room_player_inputs");
     if (version < 5) for (const table of interactionTables) room.db.exec("DROP TABLE " + table);
@@ -47,16 +53,16 @@ function fixture(t: TestContext) {
   return { open, prepare, path };
 }
 
-for (const version of [0,1,2,3,4,5,6,7]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
+for (const version of [0,1,2,3,4,5,6,7,8,9]) test("群房 V" + version + " 升级并重开，保留回执、时间线和未确认投递", t => {
   const { open, prepare } = fixture(t);
   prepare(version);
   for (let i = 0; i < 2; i++) {
     const room = open();
-    assert.equal(room.db.pragma("user_version", { simple: true }), 7);
+    assert.equal(room.db.pragma("user_version", { simple: true }), 9);
     assert.ok(room.db.prepare("SELECT turn_id,revision FROM room_mobile_reads"));
     assert.ok(room.db.prepare("SELECT chat_id,host_id,device_id,submission_id,request_hash FROM room_mobile_requests"));
     assert.ok(room.db.prepare("SELECT turn_id,original_text FROM room_player_inputs"));
-    for (const table of interactionTables) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
+    for (const table of [...interactionTables, ...v8Tables, ...v9Tables]) assert.ok(room.db.prepare("SELECT 1 FROM " + table));
     assert.equal(room.stagePolicy().policy, "isolated");
     assert.equal(room.stagePolicy().revision, 1);
     assert.deepEqual(room.pendingStageDeliveries(), []);
@@ -64,6 +70,7 @@ for (const version of [0,1,2,3,4,5,6,7]) test("群房 V" + version + " 升级并
     assert.deepEqual(room.operation("key"), { operation: "send:等车" });
     assert.equal(room.latest()?.content, "等车");
     assert.deepEqual(room.pendingRoles().sort(), version < 2 ? ["a", "b"] : ["b"]);
+    assert.deepEqual(room.db.pragma("foreign_key_check"), []);
     assert.deepEqual(room.db.pragma("integrity_check"), [{ integrity_check: "ok" }]);
     room.db.close();
   }
@@ -87,9 +94,9 @@ test("旧房间重开忽略手选单聊引用，正常保存时只清理过期�
   assert.equal(room.latest()?.content, "等车");
 });
 
-test("新建 V7 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
+test("新建 V9 校验策略约束、发布双键、图片仅活跃任务排重和进度单调性", t => {
   const room = fixture(t).open(true);
-  assert.equal(room.db.pragma("user_version", { simple: true }), 7);
+  assert.equal(room.db.pragma("user_version", { simple: true }), 9);
   for (const update of ["id=2", "policy='other'", "revision=0", "revision=1.5"])
     assert.throws(() => room.db.exec("UPDATE room_stage_policy SET " + update), /CHECK/);
   const point = { turnId: "t", revision: 2, throughOrdinal: 3 };
@@ -142,11 +149,15 @@ for (const [version, damage] of [
   [6, "ALTER TABLE room_player_inputs RENAME COLUMN original_text TO broken"],
   [7, "DROP TABLE room_mobile_reads"],
   [7, "ALTER TABLE room_mobile_requests RENAME COLUMN request_hash TO broken"],
-  [8, ""],
+  ...v8Tables.map(name => [8, "DROP TABLE " + name] as const),
+  [8, "DROP INDEX room_fact_origin"],
+  ...v9Tables.map(name => [9, "DROP TABLE " + name] as const),
+  [9, "DROP INDEX room_mobile_scope"],
+  [10, ""],
 ] as const) test("拒绝损坏或未来群房 V" + version + " " + damage, t => {
   const { open, prepare } = fixture(t);
   prepare(version, damage);
-  assert.throws(() => open(), { code: version > 7 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
+  assert.throws(() => open(), { code: version > 9 ? "ROOM_VERSION_UNSUPPORTED" : "ROOM_STORAGE_DAMAGED" });
 });
 
 test("V4 升级冲突回滚，保留既有策略和修订，排障后可重开", t => {
@@ -175,4 +186,25 @@ test("V2 升级中遇到错误索引，回滚新增结构和版本", t => {
     assert.equal(db.prepare("SELECT count(*) FROM sqlite_master WHERE name='room_published_units'").pluck().get(), 0);
     assert.equal(db.prepare("SELECT count(*) FROM room_deliveries").pluck().get(), 1);
   } finally { db.close(); }
+});
+
+test("V7 升 V8 原样保留旧消息，首次访问按见证回填，重开不重复登记或重新派发", t => {
+  const { open, prepare, path } = fixture(t);
+  prepare(7);
+  const old = new Database(path);
+  old.prepare("UPDATE group_turns SET data=json_set(data,'$.content',?)").run("我们说好晚上六点出发。");
+  const snapshot = old.prepare("SELECT * FROM group_turns").all();
+  old.close();
+  for (let pass = 0; pass < 2; pass++) {
+    const next = open();
+    assert.equal(next.db.prepare("SELECT count(*) FROM room_observation_index").pluck().get(), pass);
+    assert.deepEqual(next.personalHistory("a", 5).facts.map(f => f.operation), ["agreed"]);
+    assert.deepEqual(next.personalHistory("c", 5).facts, []);
+    assert.equal(next.db.prepare("SELECT count(*) FROM room_fact_sources").pluck().get(), 1);
+    assert.deepEqual(next.db.prepare("SELECT * FROM group_turns").all(), snapshot);
+    assert.equal(next.db.prepare("SELECT count(*) FROM room_open_interactions").pluck().get(), 0);
+    assert.deepEqual(next.pendingRoles(), ["b"]);
+    assert.deepEqual(next.db.pragma("foreign_key_check"), []);
+    next.db.close();
+  }
 });

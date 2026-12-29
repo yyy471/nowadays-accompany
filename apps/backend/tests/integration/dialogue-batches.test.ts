@@ -348,6 +348,11 @@ test("DL-223 默认模式下仅在记忆整理成功后推送已整理前缀给�
 
     // 恢复记忆模型并通过新触发整理最早溢出的消息（1..4 轮的前序），应拆出 <= maxMessageSeq 为 1 条管理员唤醒。
     failMemory = false;
+    // 前缀包含失败的片段。越过其实际退避时间才能补齐，不可跳过缺口推送后文。
+    const retryAt=app.roleAccess.withStore(roleId,({business:{db}})=>
+      db.prepare("SELECT min(next_retry_at) FROM evidence_processing WHERE status='failed'").pluck().get()) as string;
+    assert.ok(Date.parse(retryAt)>clock);
+    clock=Date.parse(retryAt)+1;
     await sendRound("问 6");
     await until(() => wakes().length === 1);
     const deliveredWake = wakes()[0]!;

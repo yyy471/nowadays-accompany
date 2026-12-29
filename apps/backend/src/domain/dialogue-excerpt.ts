@@ -15,3 +15,99 @@ export function projectDialogueExcerpt(text: string, limit: number) {
 export function boundedDialogueExcerpt(text: string, limit: number): string {
   return projectDialogueExcerpt(text, limit).display;
 }
+
+export interface DialogueSpan { start: number; end: number }
+const stance = /但是|不过|可是|然而|改口|改成|改为|改到|转而|反悔|撤回|取消|作废|拒绝|算了|并非|不是|别|不|没|未|只有|除非|如果|要是|条件|才(?:会|能)|反过来|而是|另一个|最终|最后|更正|其实|改主意|决定|改由|换成|instead|except|\b(?:not|never|no|but|unless|decline|cancel)\b/iu;
+const conditional = /如果|倘若|要是|只要|除非|只有|前提|条件|假设|假如|一旦|否则|(?:转述|他说|她说|引述|例如|举例|原话)[：:]?|\b(?:if|unless)\b/iu;
+const reversal = /反悔|撤回|改口|更正|取消|作废|不同意|没(?:有)?(?:同意|答应)|不去|别去|不许|不准|拒绝|说错|改由|而是|不要|禁止|\b(?:cancel|decline|withdraw|instead)\b/iu;
+export const hasDialogueStanceRisk = (text: string) => stance.test(text) || conditional.test(text) || reversal.test(text);
+const quoteEnd: Record<string, string> = { "“": "”", "「": "」", "『": "』", "‘": "’", '"': '"' };
+const gap = "［中段省略］";
+
+/** 展示按码点计，回查区间使用 UTF-16。只在成对引号之外选取完整分句，遇到歧义宁可回查。 */
+export function selectDialogueSpans(text: string, limit = 65) {
+  const unknown = () => ({ spans: [] as DialogueSpan[], display: "原文未展开，结论待核对", truncated: true, stancePreserved: false });
+  const size = (value: string) => Array.from(value).length;
+  if (size(text) <= limit) return { spans: [{ start: 0, end: text.length }], display: text, truncated: false, stancePreserved: true };
+  const clauses: DialogueSpan[] = [];
+  const quotes: string[] = [];
+  let start = 0;
+  const endAt = (end: number) => {
+    if (end > start) clauses.push({ start, end });
+    start = end;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quotes.at(-1) === ch) {
+      quotes.pop();
+      if (!quotes.length && !/[，,。！？!?；;]/u.test(text[i + 1] ?? "")) endAt(i + 1);
+    } else if (quoteEnd[ch]) quotes.push(quoteEnd[ch]!);
+    else if (/[”」』’]/u.test(ch)) return unknown();
+    else if (!quotes.length && /[，,。！？!?；;\n]/u.test(ch) &&
+        !(ch === "," && /\d/u.test(text[i - 1] ?? "") && /\d/u.test(text[i + 1] ?? ""))) endAt(i + 1);
+    else if (!quotes.length && i > start && /[但不然可]/u.test(ch) && /^(?:但是|然而|不过|可是)/u.test(text.slice(i, i + 2))) endAt(i);
+  }
+  if (quotes.length) return unknown();
+  endAt(text.length);
+  const fragment = (span: DialogueSpan) => text.slice(span.start, span.end);
+  const chosen = new Set<number>();
+  const render = () => {
+    const spans: DialogueSpan[] = [];
+    for (const index of [...chosen].sort((a, b) => a - b)) {
+      const part = clauses[index]!;
+      if (spans.at(-1)?.end === part.start) spans.at(-1)!.end = part.end;
+      else spans.push({ ...part });
+    }
+    const display = (spans[0]?.start ? "…" : "") + spans.map(fragment).join(gap) +
+      (spans.at(-1)?.end === text.length ? "" : "…");
+    return { spans, display, truncated: true, stancePreserved: true };
+  };
+  const add = (index: number) => {
+    if (chosen.has(index)) return true;
+    chosen.add(index);
+    if (size(render().display) <= limit) return true;
+    chosen.delete(index);
+    return false;
+  };
+  // 不把“如果……才行”或他人引语剪成无条件的本人承诺。保留最后转折及其后续决定。
+  const last = clauses.length - 1;
+  // 后面的无关否定不能挤掉中间的撤回。关键立场无法一起保留时整条回查。
+  for (let i = 0; i <= last; i++) {
+    const clause = fragment(clauses[i]!);
+    if (!reversal.test(clause)) continue;
+    if (!add(i)) return unknown();
+    if (i > 0 && /^(?:而是|改由)/u.test(clause) && !add(i - 1)) return unknown();
+  }
+  let pivot = last;
+  while (pivot >= 0 && !stance.test(fragment(clauses[pivot]!))) pivot--;
+  if (pivot >= 0) {
+    if (!add(pivot)) return unknown();
+    let left = pivot;
+    while (left > 0 && !/[。！？!?\n]$/u.test(fragment(clauses[left - 1]!))) {
+      left--;
+      const before = fragment(clauses[left]!);
+      if ((conditional.test(before) || /[：:]$/u.test(before) || /^(而是|改为|改成|改由)/u.test(fragment(clauses[left + 1]!))) &&
+          !add(left)) return unknown();
+    }
+    if (pivot < last && !/[。！？!?\n]$/u.test(fragment(clauses[pivot]!)) && !add(pivot + 1)) return unknown();
+  }
+  // 终句与关键立场都完整时，才允许补充前提。过长、无分界的高风险原件只给定位。
+  if (!add(last)) return unknown();
+  let tail = 0;
+  for (let i = last; i >= 0; i--) {
+    const length = size(fragment(clauses[i]!));
+    if (tail + length > limit * 0.52 || !add(i)) break;
+    tail += length;
+  }
+  let head = 0;
+  for (let i = 0; i < last; i++) {
+    const length = size(fragment(clauses[i]!));
+    if (head + length > limit * 0.28 || !add(i)) break;
+    head += length;
+  }
+  for (const i of chosen) {
+    if (i && !chosen.has(i - 1) && (conditional.test(fragment(clauses[i - 1]!)) ||
+        /[：:]$/u.test(fragment(clauses[i - 1]!))) && !add(i - 1)) return unknown();
+  }
+  return render();
+}

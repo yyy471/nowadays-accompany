@@ -64,6 +64,8 @@ export interface MobileRevocation extends MobileIdentity {
 // 以下为主机内部输入。身份来自已认证连接，授权、归属、当前修订均由服务端读取。
 type MobilePeer = MobileMember & { roleId: string };
 export type MobileGrant = {
+  cognition?: import("./mobile-cognition.js").MobileCognitionPolicy;
+  voiceEpoch?: string;
   chatId: string;
   canSend: boolean;
   /** 允许同步的最早消息序号，含该条。 */

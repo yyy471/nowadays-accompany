@@ -36,6 +36,9 @@ export interface CallRecord {
   usageFinal: boolean;
   memory: MemoryStatus;
   memoryDigest?: string;
+  grantId?: string;
+  policyVersion?: number;
+  voiceEpoch?: string;
   code?: string;
   reviewedAt?: number;
 }

@@ -58,6 +58,7 @@ const entryFields = z.object({
   enabled: z.boolean(),
   visibility: z.enum(["known", "author_only"]),
   activation: worldbookActivationPolicySchema.optional(),
+  mobileVisibility: z.enum(["disabled", "direct", "directAndLive", "approvedRoom"]).optional(),
   channels: z.array(z.enum(["scene","phone"])).min(1).max(2).optional(),
 }).strict();
 const entrySchema = entryFields.extend({ place: placeSchema.optional(),

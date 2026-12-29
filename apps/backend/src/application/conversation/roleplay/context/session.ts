@@ -33,8 +33,8 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
   const examples = projection.sceneExamples;
   const protect = card.kind === "staged" || examples?.requested || projection.clockScene;
   if (examples && !protect) {
-    if (examples.full !== examples.first) draft.reductions.push({ full: examples.full, compact: examples.first, minimumOnly: true });
-    draft.reductions.push({ full: examples.first, compact: "", minimumOnly: true });
+    if (examples.full !== examples.first) draft.reductions.push({ blockId: "card.scene", pressure: "L3", variant: "first", full: examples.full, compact: examples.first });
+    draft.reductions.push({ blockId: "card.scene", pressure: "L3", variant: "core", full: examples.first, compact: "" });
   }
   if (projection.sceneXml) draft.add(projection.clockScene ? "turnRequired" : "sessionStable",
     "card.scene", "当前卡片的现场文风和示例", projection.sceneXml, 0, {
@@ -139,7 +139,7 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext, loca
     }
     const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macros, policy.groupChat);
     sessionLines.push(format.full);
-    if (!timed) draft.reductions.push({ ...format, minimumOnly: true });
+    if (!timed) draft.reductions.push({ ...format, blockId: "scene.schema", pressure: "L2", variant: "compact", priority: 1 });
   }
   if (resolvedPreset !== null && resolvedPreset.tagCaptureItems.length > 0) {
     for (const item of resolvedPreset.tagCaptureItems) {

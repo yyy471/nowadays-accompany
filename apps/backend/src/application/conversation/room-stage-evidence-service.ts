@@ -76,7 +76,7 @@ export class RoomStageEvidenceService {
   private stamp() { return this.now().toISOString(); }
 
   seal(room: RoomStore, turn: RoomTurn) {
-    if (turn.status !== "completed" || !turn.sealed || turn.deleted || turn.kind === "narrator") return;
+    if (turn.status !== "completed" || !turn.sealed || turn.deleted || turn.kind === "narrator" || turn.audienceSnapshot?.playerWitnessed === false) return;
     const policy = room.stagePolicy();
     if (policy.policy === "isolated") return;
     const roles = turn.kind === "user" ? turn.witnesses : turn.witnesses.filter(id => id === turn.speakerRoleId);

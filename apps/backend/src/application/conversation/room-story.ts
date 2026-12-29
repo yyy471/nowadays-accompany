@@ -1,3 +1,5 @@
+import type { PrivateJudgement } from "../../domain/room-knowledge.js";
+import { publishedForHistory } from "../../domain/room-observation.js";
 import type { MessageChannel } from "../../domain/conversation-records.js";
 import { roomOwnSpeech } from "../../domain/room-interaction.js";
 import type { RoomAdvance, RoomScenePreparation, RoomTurn } from "../../domain/room-turn.js";
@@ -6,13 +8,16 @@ import { storyPacing, storyStayDirection } from "../../domain/story-pacing.js";
 import { excerptWithStance, projectStoryProgress, type StoryLine } from "../../domain/story-progress.js";
 import { playerAddress, playerSpeech } from "./room-address.js";
 import { invitesAnyone } from "./room-actions.js";
+import { roomInteractionSignals } from "./room-interactions.js";
+import { resolveInteractionParts } from "../../domain/room-exchange.js";
 
 interface StoryInput extends Pick<RoomScenePreparation, "sceneScope"> {
   channel?: MessageChannel;
   departedSinceTurn?: readonly string[];
   advance?: RoomAdvance;
   premise?: string;
-  before?: RoomScenePreparation;
+  before?: RoomScenePreparation & { zoneId?: string };
+  spatialState?: { focusZoneId: string };
 }
 
 export interface RoomStoryBeat {
@@ -99,7 +104,9 @@ export function roomStoryBeat(input: StoryInput, history: readonly RoomTurn[],
   const paused = channel === "scene" && (input.sceneScope ?? input.before?.sceneScope)?.paused;
   const appeared = paused ? [] : cut ? [...new Set(history.flatMap(t =>
     t.seq > cut.seq && t.kind === "role" && t.speakerRoleId ? [t.speakerRoleId] : []))] : undefined;
-  const sceneEntry = appeared?.length === 0;
+  const focus = input.before?.zoneId ?? input.spatialState?.focusZoneId;
+  const changedZone = !!focus && !!lastEvent?.before?.zoneId && lastEvent.before.zoneId !== focus;
+  const sceneEntry = appeared?.length === 0 || changedZone;
   const declaredPlace = !!(sceneEntry && cut && cut.boundary?.declaredPlace);
   const current = latestPlayer && (latestPlayer.channel ?? "scene") === channel &&
     !newest.some(t => t.seq > latestPlayer.seq && (t.channel ?? "scene") !== channel) ? latestPlayer : undefined;
@@ -143,12 +150,12 @@ export function roomStoryBeat(input: StoryInput, history: readonly RoomTurn[],
 
 /** 同伴间的动作和约定可以延续情节，但不进入“玩家已选择”的判定。保持说话人、渠道和原话。 */
 export function roomStoryChanges(history: readonly RoomTurn[], limit = 4) {
-  return history.filter(t => t.status === "completed" && !t.deleted && t.content.trim()).slice(-limit).map(t => {
+  return history.filter(t => publishedForHistory(t) && t.content.trim()).slice(-limit).map(t => {
     const name = t.kind === "user" ? "玩家" : t.name;
     const recipients = t.addressedTo?.flatMap(id => id === "player" ? ["玩家"] :
       t.before?.cast?.find(seat => seat.roleId === id)?.name ?? []).join("、");
     const excerpt = excerptWithStance(t.content.trim(), 150);
-    return (t.channel === "phone" ? "[短信]" : "[现场]") + name + (recipients ? "对" + recipients : "") +
+    return (t.channel === "phone" ? "[短信]" : "[现场]") + (t.publicationKind ? "[中断]" : "") + (t.historicalAgreement ? "[历史约定，当前有效性待核实]" : "") + name + (recipients ? "对" + recipients : "") +
       (excerpt.truncated ? "（节选）" : "") + "：" + excerpt.text;
   });
 }
@@ -171,7 +178,8 @@ export function recentPeerReplies(turn: RoomTurn, witnessed: readonly RoomTurn[]
 
 /** 只在组装本席提示时核对本人提议。新成员不能借旧目标读到缺席的原话，接话也不等于答应或完成。 */
 export function roomProposalView(goals: WindowSceneState["goals"], roleId: string, witnessed: readonly RoomTurn[],
-    readProposals?: (sequences: readonly number[]) => readonly RoomTurn[]) {
+    readProposals?: (sequences: readonly number[]) => readonly RoomTurn[], constraints: readonly PrivateJudgement[] = [],
+    canUsePlan?: (sourceId: string) => boolean) {
   const responses: { title: string; response: string }[] = [];
   if (!goals.length) return { goals, responses };
   // 摘要游标会越过仍待回答的提议。只按缺失的原棒编号补读，不把私有目标或补读结果加入普通历史。
@@ -183,12 +191,20 @@ export function roomProposalView(goals: WindowSceneState["goals"], roleId: strin
   const current = goals.filter(goal => {
     const step = goal.lastStep;
     if (goal.status !== "active" || step?.step !== "proposal" || step.source !== "self") return true;
-    const source = newest.find(t => t.seq === step.sequence && t.kind === "role" && t.speakerRoleId === roleId);
+    const source = newest.find(t => t.status === "completed" && t.seq === step.sequence && t.kind === "role" && t.speakerRoleId === roleId);
     // 原件不可见时只暂时不展示，角色自己的存档仍在。
-    if (!source) return false;
-    const answer = newest.find(t => t.seq > source.seq && t.kind === "role" && t.speakerRoleId &&
+    if (!source || source.historicalAgreement || (canUsePlan ? !canUsePlan(source.turnId) :
+        constraints.includes("do_not_reoffer") || constraints.includes("do_not_reaffirm"))) return false;
+    const parts = roomInteractionSignals(source).parts;
+    const specific = (t: RoomTurn) => {
+      const speech = roomOwnSpeech(t).trim();
+      if (!speech || /^(?:嗯+|哦+|知道了|听见了|收到|明白了)[。！!…\s]*$/u.test(speech)) return false;
+      if (/^(?:先留着|先等|等.{0,12}通知|暂缓|先别|再考虑|回头再决定|明确(?:答应|拒绝))/u.test(speech)) return true;
+      return parts.length ? resolveInteractionParts(parts, t, source).length > 0 : /答复|同意|答应|可以|拒绝|不同意|不行|不了/u.test(speech);
+    };
+    const answer = newest.find(t => t.status === "completed" && t.seq > source.seq && t.kind === "role" && t.speakerRoleId &&
       t.speakerRoleId !== roleId && t.replyToTurnId === source.turnId && (t.replyToRevision ?? 1) === source.revision &&
-      source.addressedTo?.includes(t.speakerRoleId) && t.addressedTo?.includes(roleId) && roomOwnSpeech(t).trim());
+      source.addressedTo?.includes(t.speakerRoleId) && t.addressedTo?.includes(roleId) && specific(t));
     if (!answer) return true;
     responses.push({ title: goal.title, response: roomStoryChanges([answer])[0]! });
     return false;

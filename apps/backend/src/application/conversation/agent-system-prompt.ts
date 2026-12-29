@@ -3,6 +3,17 @@ import type { WorldbookMatch, WorldbookRuntimeSnapshot } from "../../domain/worl
 import type { DialogueRecall } from "./dialogue-recall-projection.js";
 import type { ContextBlock } from "./roleplay/context/context-block.js";
 
+export interface SessionReduction {
+  layer?: "sessionStable" | "turnRequired" | "requiredFooter";
+  blockId?: string;
+  variant?: string;
+  pressure?: "L1" | "L2" | "L3" | "Never";
+  priority?: number;
+  minimumContent?: string;
+  full: string;
+  compact: string;
+}
+
 export interface AgentSystemPrompt {
   /** 仅供本地诊断和召回分组，保留编排后的层内顺序。 */
   contextBlocks?: readonly ContextBlock[];
@@ -14,7 +25,7 @@ export interface AgentSystemPrompt {
   /** DL-239 Layer 2：会话稳定态（渠道 × 模式 × 预设，BP2）。 */
   sessionStable?: string;
   /** 只在预算紧张时替换完整的重复提醒、示例或格式说明，不裁角色设定。 */
-  sessionReductions?: readonly { layer?: "sessionStable" | "turnRequired" | "requiredFooter"; full: string; compact: string; minimumOnly?: boolean }[];
+  sessionReductions?: readonly SessionReduction[];
   /** DL-239 Layer 3：周期稳定态（仅窗口滚动摘要，BP3，空时省略）。 */
   cycleStable?: string;
   /** DL-239 Layer 4：本轮必选可变材料（当前状态、业务精度时间、场景最新账本、任务/自主/穿搭、尾锚提醒）。 */

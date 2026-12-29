@@ -11,7 +11,7 @@
 
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
-import { changedSceneFields, type SceneFieldCommitResult } from "../../domain/scene-field-overlay.js";
+import { changedSceneFields, confirmedSceneKeys, projectSceneForPrompt, sceneTrustKeys, type SceneFieldCommitResult, type SceneFieldSignal, type SceneTrustDelta } from "../../domain/scene-field-overlay.js";
 import { SceneFieldStore } from "./scene-field-store.js";
 import { amendSceneFrames, carrySceneChanges, type SceneAmendmentInput } from "./scene-ledger-amendment.js";
 import { finishFieldCommit, selectFieldCommit } from "./scene-field-commit.js";
@@ -377,6 +377,9 @@ export class SceneLedgerStore {
     patches: readonly SceneLedgerPatch[];
     movements?: SceneMovements;
     goalEvidence?: ScenePatchMergeOptions["goalEvidence"];
+    relationshipEvidence?: ScenePatchMergeOptions["relationshipEvidence"];
+    trust?: SceneTrustDelta;
+    signals?: readonly SceneFieldSignal[];
     laterSceneFromVersion?: number;
     capturedBlocks: readonly { itemId: string; content: string }[];
     allowedBuiltinGroups?: ScenePatchMergeOptions["allowedBuiltinGroups"];
@@ -414,6 +417,7 @@ export class SceneLedgerStore {
       let changeFlags: SceneChangeFlags = { ...EMPTY_CHANGE_FLAGS };
       changeFlags.outfitChanged = input.outfitChanged === true;
       const mergeOptions: ScenePatchMergeOptions = {
+        relationshipEvidence: input.relationshipEvidence ?? {},
         ...(input.goalEvidence ? { goalEvidence: input.goalEvidence } : {}),
         ...(input.allowedBuiltinGroups === undefined
           ? {}
@@ -481,9 +485,14 @@ export class SceneLedgerStore {
         sectionMeta: nextMeta,
         now: input.now,
       });
+      const accepted = input.patches.flatMap(p => confirmedSceneKeys(saved.state, p, input.allowedBuiltinGroups));
+      const uncertain = input.trust && input.allowedBuiltinGroups
+        ? sceneTrustKeys(latest.state, input.allowedBuiltinGroups, input.trust, input.signals ?? []) : new Set<string>();
+      for (const key of this.fields.legacyUnverified(input.windowId, latest.lastMessageId, latest.state)) uncertain.add(key);
       this.fields.advance({ ...input, version: saved.version }, latest.state, saved.state,
         input.laterSceneFromVersion === latest.version, input.patches.some(p => p.timeAndScene?.location !== undefined),
-        input.outfitChanged === true);
+        input.outfitChanged === true, accepted, uncertain);
+      changeFlags.fieldTrustV1 = this.fields.snapshotTrust(input.windowId, input.sequence);
 
       this.saveMessageSnapshot({
         messageId: input.messageId,
@@ -544,7 +553,8 @@ export class SceneLedgerStore {
       this.upsertWindowState(input.windowId, nextVersion, state, null, resetMeta, input.now);
       this.fields.invalidate(input.now, input.windowId);
       this.fields.record({ windowId: input.windowId, version: nextVersion, sequence: 0, messageId: null, now: input.now },
-        changedSceneFields(prevDecoded ?? createEmptyWindowSceneState(input.dialogueMode), state), true);
+        [...changedSceneFields(prevDecoded ?? createEmptyWindowSceneState(input.dialogueMode), state),
+          ...this.fields.unverified(input.windowId)], true);
       const stageEntry = this.stageVerification.enterStage(input.windowId,
         this.stageVerification.readEvidence(input.windowId).throughSequence);
       this.stageVerification.invalidateWindow(input.windowId, input.now);
@@ -859,13 +869,30 @@ export class SceneLedgerStore {
           ...(input.replyStageOnly === true ? { replyStageOnly: true } : {}) }),
         JSON.stringify({
           ...(input.changeFlags ?? EMPTY_CHANGE_FLAGS),
+          ...(!input.changeFlags && !input.replyStageOnly && {
+            fieldTrustV1: this.fields.snapshotTrust(input.windowId, input.sequence),
+          }),
           ...(input.invalidScenePatch ? { invalidScenePatch: true } : {}),
         }),
         input.now,
       );
   }
 
-  /** 与快照同进退，旧快照没有校验失败标记。 */
+  /** 提示、故事进度和图片均从同一可信度视图取材。 */
+  projectCurrent(windowId: string, record: WindowSceneStateRecord, extra: readonly string[] = [], currentFrame = false) {
+    return this.fields.projectCurrent(windowId, record, extra, currentFrame);
+  }
+
+  projectSnapshot(record: MessageSceneSnapshotRecord, excludeJob?: string) {
+    const trust = this.fields.readTrust(record.windowId, record.messageId, record.snapshot, record.sequence);
+    const hidden = trust.filter(item => item.status === "uncertain" || item.status === "pending").map(item => item.key);
+    // 旧帧只受当时已开始且仍有效的待办影响。外置复核可读取本任务待核对的基线。
+    const pending = this.fields.pending(record.windowId).filter(p => p.sequence <= record.sequence && p.messageId !== excludeJob);
+    const anchors = this.fields.anchors(record.windowId, pending.flatMap(p => p.fields.map(f => f.key)))
+      .filter(a => a.sourceSequence <= record.sequence);
+    return projectSceneForPrompt(record.snapshot, anchors, pending, hidden, true).state;
+  }
+
   hasInvalidPatch(windowId: string, messageId: string | null): boolean {
     if (messageId === null) return false;
     const row = this.db.prepare(

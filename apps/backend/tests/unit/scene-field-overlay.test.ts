@@ -129,3 +129,12 @@ test("阶段二 #9：外显神情 mood 独立分键，遮蔽旧情绪时不清�
   assert.ok(pendingSceneSignals(state, groups, "“嗯。”", ["*我对你微笑。*"], false).some(s => s.key === "mood:protagonist"));
   assert.ok(pendingSceneSignals(state, groups, "“嗯。”", ["*我对着你微笑。*"], false).some(s => s.key === "mood:protagonist"));
 });
+
+test("关系待核验时不续写旧气氛，跨行范围、例外和单方拒绝必须完整保留", () => {
+  const state = cafe();
+  const terms = "双方约好共用设备。\n仅限值班期间。\n私人资料除外。\n用户明确拒绝共享相册。";
+  state.relationshipAndTone.relationshipDynamics = "气氛轻松\n" + terms;
+  const projected = projectSceneForPrompt(state, [], [overlay(2, "relationship")]);
+  assert.deepEqual(projected.state.relationshipAndTone, { tone: "", relationshipDynamics: terms });
+  assert.ok(state.relationshipAndTone.relationshipDynamics.startsWith("气氛轻松"));
+});

@@ -5,9 +5,10 @@ import { authorizeChat, mobileReceipt, type MobileBinding } from "../../domain/m
 import type { MobileEventStream, MobilePacket } from "../../domain/mobile-link.js";
 import { hashMobile } from "../../infra/mobile-tls.js";
 import { findMobileInput, mobileOwner, storeMobileInput } from "../../storage/role/mobile-history.js";
+import { replyQuery, replyStatus } from "./mobile-reply-delivery.js";
 import { mobileReplySummary, retryMobileReply } from "../../storage/role/mobile-reply-state.js";
 import { desktopPhoneRead, markMobileRead, mobilePage, MobileSyncWatch, visibleIndex, type DesktopReadChange } from "../../storage/role/mobile-sync.js";
-import { prepareMobileImage, readMobileImage, withMobileImage } from "./mobile-images.js";
+import { cleanupMobileImages, prepareMobileImage, readMobileImage, withMobileImage } from "./mobile-images.js";
 import { readMobileAvatar } from "./mobile-avatars.js";
 import type { RoleAccess } from "../role/role-access.js";
 import type { FeedEventHub } from "../conversation/feed-events.js";
@@ -22,12 +23,14 @@ const textMessage = z.strictObject({
 });
 const imageMessage = textMessage.extend({
   text: z.string().trim().max(2000).refine(value => !value.includes("\0")).default(""),
+  retention: z.enum(["turnOnly","keepInChat","rememberTopic"]).optional(),
   dataBase64: z.string().min(1),
 });
 const retryReply = z.strictObject({
   scopeVersion: z.number().int().positive(),
   messageId: z.string().min(1).max(128),
   revision: z.number().int().positive(),
+  captionOnly: z.literal(true).optional(),
   retryToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 const deny = () => new AppError(403, "MOBILE_ACCESS_DENIED", "此手机没有会话权限");
@@ -43,7 +46,7 @@ export class MobileChats {
     this.imageJobs++;
     try { return await action(); } finally { this.imageJobs--; }
   }
-  constructor(private readonly roles: RoleAccess, private readonly ready: (roleId: string) => boolean,
+  constructor(readonly roles: RoleAccess, private readonly ready: (roleId: string) => boolean,
     private readonly notify: (roleId: string, windowId: string) => void, readonly rooms?: MobileRooms,
     private readonly feed?: Pick<FeedEventHub, "subscribe">) {}
 
@@ -75,7 +78,7 @@ export class MobileChats {
   }
 
   summaries(binding: MobileBinding, paused: ReadonlySet<string> = new Set(), watch?: MobileSyncWatch) {
-    type Summary = ReturnType<typeof mobileReplySummary> | ReturnType<MobileRooms["summary"]> |
+    type Summary = (ReturnType<typeof mobileReplySummary> & ReturnType<typeof replyStatus>) | ReturnType<MobileRooms["summary"]> |
       { chatId: string; cursor: string; unread: number; unavailable: boolean };
     return binding.grants.flatMap<Summary>(g => {
       const unavailable = { chatId: g.chatId, cursor: "v1_unavailable", unread: 0, unavailable: true };
@@ -87,14 +90,20 @@ export class MobileChats {
       if (paused.has(g.peer.roleId)) return [unavailable];
       return this.roles.withStore(g.peer.roleId, ({ business }) => {
         watch?.observe(business.db);
-        return [mobileReplySummary(business.db, binding, g, () => this.canRetry(g.peer.roleId))];
+        const ready = () => this.canRetry(g.peer.roleId);
+        const summary = mobileReplySummary(business.db, binding, g, ready);
+        const updates = replyStatus(business.db, binding, g, undefined, ready);
+        return [{ ...summary, ...updates }];
       });
     });
   }
 
   private snapshot(binding: MobileBinding, paused: ReadonlySet<string>, watch?: MobileSyncWatch) {
     const visible = { scopeVersion: binding.scopeVersion, chats: this.summaries(binding, paused, watch) };
-    return { ...visible, stamp: hashMobile(JSON.stringify(visible)) };
+    const replyUpdates = visible.chats.flatMap(c => "replyUpdates" in c
+      ? c.replyUpdates : []);
+    return { ...visible, replyUpdates, replyStateCursor: hashMobile(JSON.stringify(replyUpdates)),
+      stamp: hashMobile(JSON.stringify(visible)) };
   }
 
   wakeChanges() {
@@ -235,7 +244,7 @@ export class MobileChats {
       }
       return changes ? this.changes(binding, paused, verify, changes[2]!, data.signal) : this.snapshot(binding, paused);
     }
-    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|images|read|retry-reply|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
+    const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/(messages|images|read|retry-reply|reply-status|members|nominate|continue|present|submissions\/([a-f0-9-]{36}))(?:\?scopeVersion=([1-9]\d{0,8})(?:&(cursor|before)=([A-Za-z0-9_-]{1,128}))?)?$/.exec(data.path);
     if (!route || !["GET", "POST"].includes(data.method)) {
       throw new AppError(404, "MOBILE_NOT_FOUND", "没有此操作");
     }
@@ -249,6 +258,14 @@ export class MobileChats {
     const request = { protocolVersion: 1, hostId: binding.hostId, deviceId: binding.deviceId, chatId: chatId!, scopeVersion };
     const grant = authorizeChat(binding, request);
     if (action === "images" && (!post || grant.kind !== "direct" || !grant.canImage)) throw deny();
+    if (action === "reply-status") {
+      if (!post || grant.kind !== "direct" || !grant.canSend || !grant.fromOrdinal) throw deny();
+      if (paused.has(grant.peer.roleId)) throw unavailable();
+      const query = replyQuery.safeParse(data.body).data;
+      if (!query) throw malformed();
+      return this.roles.withStore(grant.peer.roleId, ({ business }) =>
+        replyStatus(business.db, binding, grant, query.submissionIds, () => this.canRetry(grant.peer.roleId)));
+    }
     if (action === "retry-reply" && (!post || grant.kind !== "direct")) throw deny();
     if (grant.kind === "group") {
       if (!this.rooms || paused.has(grant.chatId)) throw new AppError(409, "MOBILE_ROLE_UNAVAILABLE", "群聊暂时不可用");
@@ -288,7 +305,7 @@ export class MobileChats {
     if (image && authorizeChat(verify(), request) !== grant) throw deny();
     if (image && paused.has(roleId)) throw unavailable();
     const submission = { ...request, submissionId: payload.submissionId, text: payload.text || "[图片]",
-      replyTo: payload.replyTo, imageHash: image?.sourceHash };
+      replyTo: payload.replyTo, imageHash: image?.sourceHash, retention: upload?.retention };
     const { receipt, duplicate } = this.roles.withStore(roleId, storage =>
       withMobileImage(storage, image, stage => storage.business.db.transaction(() => {
         const stored = storeMobileInput(storage.business, grant, submission, () => this.ready(roleId), stage,
@@ -297,7 +314,15 @@ export class MobileChats {
         return { duplicate: stored.duplicate, receipt: mobileReceipt(binding, submission, stored.source) };
       })()));
     // 重放只读原回执，不抢占已有执行或重新调用模型。
-    if (!duplicate) this.notify(roleId, windowId);
+    if (!duplicate) {
+      if (upload?.retention && upload.retention !== "keepInChat") {
+        setTimeout(() => {
+          try { this.roles.withStore(roleId, storage => cleanupMobileImages(storage)); }
+          catch { /* 下次打开时继续处理到期图片。 */ }
+        }, 600_100).unref();
+      }
+      this.notify(roleId, windowId);
+    }
     return receipt;
   }
 }

@@ -10,6 +10,7 @@
 
 export const INLINE_PROTOCOL_FAULTS = [
   "CONTINUITY_BLOCK_TOO_LONG", "CONTINUITY_BLOCK_UNCLOSED", "CONTINUITY_NESTING_EXCEEDED",
+  "CONTINUITY_TOOL_CONFLICT", "CONTINUITY_NATIVE_UNSAFE",
 ] as const;
 
 export type InlineProtocolFault = typeof INLINE_PROTOCOL_FAULTS[number];
@@ -97,6 +98,7 @@ export class InlineThinkTagParser {
   private readonly enabled: boolean;
   private readonly continuity: boolean;
   private readonly thinking: boolean;
+  private readonly thinkingStage?: InlineThinkTagParser;
   private readonly maxBlockLength: number;
   private buffer = "";
   private activeTag: string | null = null;
@@ -112,6 +114,23 @@ export class InlineThinkTagParser {
   private continuityDepth = 0;
   private continuityLength = 0;
   private closeWhitespace = 0;
+  private discardingContinuity = false;
+  sawOverflow = false;
+
+  /** 仅长度越界仍可扫描。结构失真后故障是终态，不能靠下一个闭符解除。 */
+  get inPrivateBlock() {
+    return this.continuityDepth > 0 || !!this.fault ||
+      (this.continuity && this.buffer.length > 0 && partialRecordOpen(this.buffer));
+  }
+
+  private addContinuityLength(size: number) {
+    if (this.discardingContinuity) return;
+    this.continuityLength += size;
+    if (this.continuityLength > this.maxContinuityLength) {
+      this.discardingContinuity = this.sawOverflow = true;
+      this.truncatedCount++;
+    }
+  }
   private fault?: InlineProtocolFault;
   private droppedBlockLength = 0;
   private trimLeadingNewline = false;
@@ -121,7 +140,11 @@ export class InlineThinkTagParser {
 
   constructor(options: InlineThinkTagOptions = {}) {
     this.continuity = !!options.continuity;
-    this.thinking = options.enabled !== false;
+    // 先剥离全部私密记录，防止块内的 </think> 提前终止外部思考块并放出私密尾文。
+    this.thinking = !this.continuity && options.enabled !== false;
+    if (this.continuity && options.enabled !== false) {
+      this.thinkingStage = new InlineThinkTagParser({ ...options, continuity: false });
+    }
     this.enabled = this.continuity || this.thinking;
     this.maxContinuityLength = options.maxContinuityLength ?? 256;
     this.maxContinuityDepth = Math.max(1, options.maxContinuityDepth ?? 4);
@@ -137,14 +160,26 @@ export class InlineThinkTagParser {
     if (chunk.length > 0) {
       this.buffer += chunk;
     }
-    return this.drain(false);
+    return this.filterThinking(this.drain(false), false);
   }
 
   flush(): InlineThinkChunk {
     if (!this.enabled) {
       return { text: "", strippedCount: 0, truncatedCount: 0 };
     }
-    return this.drain(true);
+    return this.filterThinking(this.drain(true), true);
+  }
+
+  private filterThinking(chunk: InlineThinkChunk, final: boolean): InlineThinkChunk {
+    if (!this.thinkingStage) return chunk;
+    const head = this.thinkingStage.push(chunk.text);
+    const tail = final ? this.thinkingStage.flush() : undefined;
+    const stripped = head.strippedCount + (tail?.strippedCount ?? 0);
+    const truncated = head.truncatedCount + (tail?.truncatedCount ?? 0);
+    this.strippedCount += stripped;
+    this.truncatedCount += truncated;
+    return { ...chunk, text: head.text + (tail?.text ?? ""),
+      strippedCount: chunk.strippedCount + stripped, truncatedCount: chunk.truncatedCount + truncated };
   }
 
   /** 只保留可能延续的标签前缀或半个代理对。计数贯穿整个最外层场记。 */
@@ -162,10 +197,10 @@ export class InlineThinkTagParser {
           }
           // 最外层闭标签不占正文预算。其余标记也计长，防止反复嵌套空块绕过上限。
           if (this.continuityDepth) {
-            this.continuityLength += close ? marker[0].length + this.closeWhitespace : [...marker[0]].length;
+            this.addContinuityLength(close ? marker[0].length + this.closeWhitespace : [...marker[0]].length);
           }
           this.closeWhitespace = 0;
-          if (!marker[0].endsWith(">") || this.continuityLength > this.maxContinuityLength) {
+          if (!marker[0].endsWith(">")) {
             this.fault = "CONTINUITY_BLOCK_TOO_LONG";
             return;
           }
@@ -174,23 +209,25 @@ export class InlineThinkTagParser {
         }
         if (!final && PARTIAL_CLOSE.test(this.buffer)) {
           // 跨片空白只留长度。若后面不是闭合符，仍须计入实际消费量。
-          this.closeWhitespace += this.buffer.length - CLOSE_PREFIX.length;
+          this.closeWhitespace = Math.min(this.maxContinuityLength + 1, this.closeWhitespace + this.buffer.length - CLOSE_PREFIX.length);
           this.buffer = CLOSE_PREFIX;
           return;
         }
         if (!final && (partialRecordOpen(this.buffer) ||
             (this.buffer.length <= CLOSE_PREFIX.length && CLOSE_PREFIX.startsWith(this.buffer.toLowerCase())))) return;
-        this.continuityLength += this.closeWhitespace;
+        this.addContinuityLength(this.closeWhitespace);
         this.closeWhitespace = 0;
       }
       if (!final && this.buffer.length === 1 && /[\uD800-\uDBFF]/u.test(this.buffer)) return;
-      if (++this.continuityLength > this.maxContinuityLength) {
-        this.fault = "CONTINUITY_BLOCK_TOO_LONG";
-        return;
+      if (this.discardingContinuity && this.buffer[0] !== "<") {
+        const marker = this.buffer.indexOf("<");
+        this.buffer = marker < 0 ? "" : this.buffer.slice(marker);
+        continue;
       }
+      this.addContinuityLength(1);
       this.buffer = this.buffer.slice(this.buffer.codePointAt(0)! > 0xffff ? 2 : 1);
     }
-    if (final) this.fault = "CONTINUITY_BLOCK_UNCLOSED";
+    if (final) this.fault = this.discardingContinuity ? "CONTINUITY_BLOCK_TOO_LONG" : "CONTINUITY_BLOCK_UNCLOSED";
   }
 
   private drain(final: boolean): InlineThinkChunk {
@@ -221,11 +258,15 @@ export class InlineThinkTagParser {
 
       if (this.fault) break;
       if (this.continuityDepth) {
+        const prior = this.truncatedCount;
         this.consumeContinuity(final);
+        truncatedCount += this.truncatedCount - prior;
         if (this.fault) {
           this.buffer = "";
-          this.truncatedCount++;
-          truncatedCount++;
+          if (!this.discardingContinuity) {
+            this.truncatedCount++;
+            truncatedCount++;
+          }
           break;
         }
         if (this.continuityDepth) break;
@@ -443,6 +484,7 @@ export class InlineThinkTagParser {
           break;
         }
         this.continuityDepth = 1;
+        this.discardingContinuity = false;
         this.continuityLength = 0;
       } else {
         this.activeTag = openMatch[1]!.toLowerCase();

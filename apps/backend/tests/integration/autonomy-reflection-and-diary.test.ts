@@ -117,13 +117,15 @@ test("DL-224 空闲防断链：3-5h 触发、00:00-07:00 安静时段推迟到 0
     clockMs = Date.parse("2026-11-04T04:00:00.000Z");
     assert.equal(f.app.conversation.reflection.dueReflection(f.roleId), null);
 
-    // 已有显式待办唤醒时不生成空闲反思。
+    // 离预约尚有半小时不应阻断；进入十分钟保护窗后再让路。
     const futureWake = f.app.services.autonomy.scheduleWake(f.roleId, {
       wakeAt: "2026-11-04T06:00:00.000Z",
       intent: "下午两点看备忘",
     });
     clockMs = Date.parse("2026-11-04T05:30:00.000Z");
-    assert.equal(f.app.conversation.reflection.dueReflection(f.roleId), null);
+    assert.equal(f.app.conversation.reflection.dueReflection(f.roleId)?.kind,"idle");
+    clockMs = Date.parse("2026-11-04T05:50:00.000Z");
+    assert.equal(f.app.conversation.reflection.dueReflection(f.roleId),null);
     f.app.services.autonomy.cancelWake(f.roleId, futureWake.wakeId);
 
     // 推进到 13:30 CST（距 10:00 已过 3.5 小时）：触发 idle 反思唤醒并正常落库执行。

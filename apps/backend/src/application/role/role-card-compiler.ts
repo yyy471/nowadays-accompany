@@ -350,8 +350,15 @@ function compileActiveStage(
   }
 
   const scope = boundary || profile;
-  const voice = input.personaOnly && input.channel === "scene" ? prepareSlotText(stageVoice(stage), macros) : "";
-  const samples = input.personaOnly && input.channel === "scene" ? prepareSlotText(voiceSamples(stage), macros) : "";
+  const voice = input.personaOnly && (input.channel === "scene" || input.channel === "phone") ? prepareSlotText(stageVoice(stage), macros) : "";
+  const rawSamples = input.personaOnly && (input.channel === "scene" || input.channel === "phone")
+    ? prepareSlotText(voiceSamples(stage), macros) : "";
+  // 短消息只借用说话节奏，去掉例句里的后续事件、请托和场面指令。
+  const samples = input.channel !== "phone" ? rawSamples : rawSamples.split("／").flatMap(value => {
+    const phrase = value.slice(1, -1).split(/[，,；;]|(?<=[。！？])/u)[0]?.trim();
+    return phrase && phrase.length >= 3 && phrase.length <= 24 && !/[<>*]|指令|工具|命令|旁白|动作|管理卡/u.test(phrase)
+      ? ["「" + phrase + "」"] : [];
+  }).join("／");
   return {
     coreXml,
     ...(voice && { stageVoice: voice }),

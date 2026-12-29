@@ -843,7 +843,7 @@ test("failed batches retry after 30 seconds, 2 minutes, 10 minutes and then hour
   }
 });
 
-test("stale update version rejects the whole sub-batch without partial writes", async () => {
+test("过期版本只回滚对应更新，合法事件仍然写入", async () => {
   const fixture = createRole();
   try {
     let now = new Date("2026-11-03T10:00:00.000Z");
@@ -893,9 +893,9 @@ test("stale update version rejects the whole sub-batch without partial writes", 
           operations: [
             {
               op: "create_event",
-              localKey: "should-roll-back",
-              title: "不应保存的事件",
-              summary: "这个事件应随子批一起回滚。",
+              localKey: "independent-event",
+              title: "隔壁的地图店",
+              summary: "隔壁还有卖旧地图的小店。",
               occurredAtStart: "2026-10-29T12:05:00.000Z",
               experienceDate: "2026-10-29",
               evidenceIds: [secondEvidence.evidenceId],
@@ -911,38 +911,16 @@ test("stale update version rejects the whole sub-batch without partial writes", 
       ],
       { now: () => now },
     );
-    const failed = await conflicting.service.runBatch(fixture.roleId);
-    assert.equal(failed.status, "failed");
-    assert.equal(failed.errorCode, "MEMORY_OPERATION_INVALID");
-    const afterFailure = conflicting.memory.listEvents(fixture.roleId);
-    assert.equal(afterFailure.length, 1);
-    assert.equal(afterFailure[0]?.version, 1);
-    const processing = new MemoryStore(fixture.store.db)
-      .listEvidence(fixture.roleId)
-      .find((item) => item.sourceId === second);
-    assert.equal(processing?.processingStatus, "failed");
-
-    now = new Date(now.getTime() + 2000);
-    const retry = createService(
-      fixture,
-      [
-        {
-          operations: [
-            {
-              op: "update_event",
-              eventId: event.eventId,
-              expectedVersion: 1,
-              patch: { summary: "角色去了杭州旧书店，隔壁还有卖旧地图的小店。" },
-              addEvidenceIds: [secondEvidence.evidenceId],
-            },
-          ],
-        },
-      ],
-      { now: () => now },
-    );
-    const retried = await retry.service.runBatch(fixture.roleId);
-    assert.equal(retried.status, "completed");
-    assert.equal(retry.memory.listEvents(fixture.roleId)[0]?.version, 2);
+    const partial = await conflicting.service.runBatch(fixture.roleId);
+    assert.equal(partial.status,"partial");
+    assert.equal(partial.issues?.[0]?.path,"operations.1");
+    const events=conflicting.memory.listEvents(fixture.roleId);
+    assert.equal(events.length,2);
+    assert.equal(events.find(e=>e.eventId===event.eventId)?.version,1);
+    assert.equal(events.find(e=>e.title==="隔壁的地图店")?.summary,"隔壁还有卖旧地图的小店。");
+    assert.equal(conflicting.memory.listEvidence(fixture.roleId).find(e=>e.sourceId===second)?.processingStatus,"processed");
+    assert.equal((await conflicting.service.runBatch(fixture.roleId)).status,"none");
+    assert.equal(conflicting.memory.listEvents(fixture.roleId).length,2);
   } finally {
     fixture.store.close();
     fs.rmSync(fixture.root, { recursive: true, force: true });
@@ -1819,7 +1797,7 @@ test("阶段三 #12：冷启动 16 条首轮轻整理 + 4 条留存、空结果�
     service.onEvidenceRegistered(cold.roleId);
     assert.deepEqual(memory.listPendingTriggers(cold.roleId).map(t => t.kind), ["message_threshold"]);
 
-    // 即使首轮返回空 operations，完成后也应结束冷启动、切回稳态阈值，防止死循环
+    // 空批不会消耗冷启动资格，也不会在同一次整理中反复领取。
     returnEmpty = true;
     const drain = await service.runPending(cold.roleId);
     assert.equal(drain.status, "completed");
@@ -1832,7 +1810,12 @@ test("阶段三 #12：冷启动 16 条首轮轻整理 + 4 条留存、空结果�
     );
     registerMessages(cold, next20);
     service.onEvidenceRegistered(cold.roleId);
-    assert.equal(memory.listPendingTriggers(cold.roleId).length, 0, "冷启动完成后 24 条待整理消息不得再次触发冷启动");
+    assert.equal(memory.hasMaterializedDirectMemory(cold.roleId),false);
+    assert.equal(memory.listPendingTriggers(cold.roleId).length,1,"有新原件时继续尝试形成首条记忆");
+    returnEmpty=false;
+    await service.runPending(cold.roleId);
+    assert.equal(memory.hasMaterializedDirectMemory(cold.roleId),true);
+    assert.equal(memory.listPendingTriggers(cold.roleId).length,0);
   } finally {
     cold.store.close();
     fs.rmSync(cold.root, { recursive: true, force: true });

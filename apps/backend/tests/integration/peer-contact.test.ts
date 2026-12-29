@@ -457,6 +457,10 @@ test("手机群聊后的开场与接话仅携带双方可知内容，独处反�
   await f.meet("phone");
   for (const [id,window] of [[roleId,f.windowId],[second.roleId,second.defaultWindowId]] as const) {
     await f.direct(id, window);
+    // 任一方未来数天的私人预约不能拦截今天的互聊，也不得出现在发起或接话上下文。
+    app.services.autonomy.scheduleWake(id,{
+      wakeAt:new Date(f.now().getTime()+(id===roleId?3:7)*24*hour).toISOString(),intent:"私密预约银杏巷",
+    },"desktop-user");
     const {roomId} = rooms.create("内部小组",[id]);
     rooms.submit(roomId, randomUUID(), "只有内部小组知道金色编号。");
     await until(() => rooms.view(roomId).turns.at(-1)?.status === "completed", "独立房间的发言已结束");
@@ -474,7 +478,7 @@ test("手机群聊后的开场与接话仅携带双方可知内容，独处反�
   for (const req of f.contacts) {
     assert.deepEqual(req.tools.map(tool => tool.name), ["role_chat_reply"]);
     assert.match(req.turnContext ?? "", /工作室周六可以借/);
-    assert.doesNotMatch(JSON.stringify(req), /蓝色松针|保密暗号|私下留言|自主反思的私密记录|金色编号|内部小组|只有我知道的图章/);
+    assert.doesNotMatch(JSON.stringify(req), /蓝色松针|保密暗号|私下留言|自主反思的私密记录|金色编号|内部小组|只有我知道的图章|私密预约银杏巷|私人日程|独处摘记/);
   }
   assert.throws(() => f.exchanges.start(roleId,second.roleId,"绕过","你好"), /仅主角色/);
   assert.throws(() => f.exchanges.openContact(roleId,"role-exchange:contact:2027-01-03:" + second.roleId,

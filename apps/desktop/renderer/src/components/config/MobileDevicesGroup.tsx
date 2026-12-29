@@ -10,7 +10,8 @@ import { useWrite } from './write-runner';
 import './mobile-devices.css';
 
 type Grant = { roleIds: string[]; includeHistory: boolean; allowMessages?: boolean; allowImages?: boolean; allowCalls?: boolean };
-type RoleGrant = { roleId: string; title?: string; includeHistory: boolean; allowMessages: boolean; canImage?: boolean; canCall?: boolean };
+type RoleGrant = { roleId: string; chatId?: string;
+  rp?: { crossDeviceAllowed: boolean; enabled?: boolean; roomApproval?: boolean; policyVersion?: number }; title?: string; includeHistory: boolean; allowMessages: boolean; canImage?: boolean; canCall?: boolean };
 type Room = { roomId: string; title: string; memberCount: number };
 type RoomOptions = { roomId: string; canSend: boolean; canNominate: boolean; canContinue: boolean };
 type RoomPreview = RoomOptions & { title: string };
@@ -47,6 +48,8 @@ type GrantUpdate =
   | { action: 'update-room'; body: UpdateScope & RoomOptions };
 type Change =
   | GrantUpdate
+  | { action: 'update-cognition'; body: { deviceId: string; chatId: string; expectedScopeVersion: number;
+      expectedPolicyVersion: number; enabled: boolean; sources: string[]; destinations: string[]; categories: string[] } }
   | LiveChange
   | RemoteChange
   | { action: 'config'; body: { enabled: boolean; address: string; port: number } }
@@ -758,6 +761,64 @@ function MobileKeyRotation({ status, device, rotation, now, blocked, busy, submi
   </Disclosure>;
 }
 
+type ApprovalScope = { deviceId: string; chatId: string; expectedScopeVersion: number; expectedPolicyVersion: number };
+type RoomExcerpt = { roomChatId: string; turnId: string; revision: number; title: string; speaker: string;
+  text: string; createdAt: string };
+
+function RoomMemoryApproval({ scope, blocked }: { scope: ApprovalScope; blocked: boolean }) {
+  const [items, setItems] = useState<RoomExcerpt[]>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function review(item?: RoomExcerpt) {
+    if (blocked || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setNotice('');
+    const options = { method: 'POST', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) };
+    try {
+      if (item) {
+        const { roomChatId, turnId, revision } = item;
+        await api(endpoint + '/approve-room-memory', { ...options, body: { ...scope, roomChatId, turnId, revision } });
+        setItems(current => current?.filter(row => row !== item));
+        setNotice('已批准这条群聊片段。');
+      } else {
+        const result = await api<{ items: RoomExcerpt[] }>(endpoint + '/list-room-memory', { ...options, body: scope });
+        setItems(result.items);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setItems(undefined);
+        setNotice(errorText(error));
+      }
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <div className="config-mobile-grant">
+    <div className="config-mobile-row">
+      <Button size="sm" disabled={blocked || busy} onClick={() => void review()}>
+        {items ? '刷新待批准片段' : '批准群聊片段回流'}
+      </Button>
+      {items && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setItems(undefined); setNotice(''); }}>收起</Button>}
+    </div>
+    <span className="nd-usage-caption" role="status">{busy ? '正在核对授权…' : notice ||
+      (items?.length === 0 ? '暂无待批准的公开发言。' : items ? '仅批准你希望主角色记住的公开发言。' : '')}</span>
+    {items?.map(item => <div className="config-mobile-grant" key={item.roomChatId + '/' + item.turnId}>
+      <span className="nd-usage-caption">{item.title} · {item.speaker} · <time dateTime={item.createdAt}>
+        {new Date(item.createdAt).toLocaleString()}</time></span>
+      <div className="config-mobile-row">
+        <span className="config-mobile-excerpt">{item.text}</span>
+        <Button size="sm" disabled={blocked || busy} onClick={() => void review(item)}
+          aria-label={'批准「' + item.title + '」中' + item.speaker + '的这条发言'}>批准这条</Button>
+      </div>
+    </div>)}
+  </div>;
+}
+
 export function MobileAccess({ status, invitation, rotation, now, blocked, busy, submit, refresh }: Actions & {
   status: MobileStatus; invitation?: Invitation; rotation?: Rotation; now: number; refresh: () => void;
 }) {
@@ -794,6 +855,23 @@ export function MobileAccess({ status, invitation, rotation, now, blocked, busy,
             }) : undefined}
             blocked={blocked} remove={removable
             ? roleId => submit({ action: 'remove-role', body: { deviceId: device.deviceId, roleId } }) : undefined}/>
+          {device.roleGrants?.map(({ chatId, title, rp, allowMessages }) =>
+            rp?.crossDeviceAllowed === true && allowMessages && chatId && device.scopeVersion && rp.policyVersion !== undefined
+              ? <div className="config-mobile-row" key={chatId}>
+                <Switch label={'与「' + (title ?? '主角色') + '」共享跨端认知'} checked={!!rp.enabled}
+                  disabled={blocked} busy={busy === 'update-cognition'} onCheckedChange={enabled => submit({
+                    action: 'update-cognition', body: { chatId, deviceId: device.deviceId,
+                      expectedScopeVersion: device.scopeVersion!, expectedPolicyVersion: rp.policyVersion!, enabled,
+                      sources: ['desktopExperiences', 'mobileSms', 'selectedCalls', 'mobileRoom'],
+                      destinations: ['futureSms', 'futureLive', 'desktopRp', 'concernTracking'],
+                      categories: ['experience', 'preference', 'commitment', 'relationship', 'emotion', 'concern'] },
+                  })}/>
+                <span className="nd-usage-caption">只共享开启后的共同经历。通话片段和群聊发言需单独批准。</span>
+                {rp.enabled && rp.roomApproval && !!device.roomGrants?.length &&
+                  <RoomMemoryApproval key={[device.deviceId, chatId, device.scopeVersion, rp.policyVersion].join('/')}
+                    blocked={blocked} scope={{ chatId, deviceId: device.deviceId,
+                      expectedScopeVersion: device.scopeVersion, expectedPolicyVersion: rp.policyVersion }}/>}
+              </div> : null)}
           <RoomScope edit={edit} entries={device.roomGrants ?? []} rooms={rooms} blocked={blocked} remove={removable
             ? roomId => submit({ action: 'remove-room', body: { deviceId: device.deviceId, roomId } }) : undefined}/>
           <Disclosure title="添加会话">
@@ -974,7 +1052,13 @@ export function MobileDevicesGroup() {
       void refresh();
       return;
     }
-    const confirmation = change.action === 'live' || change.action === 'live-review' || change.action === 'live-end' || change.action === 'live-forget'
+    const confirmation = change.action === 'update-cognition'
+      ? { title: change.body.enabled ? '允许主角色跨端承接话题？' : '停止共享跨端认知？',
+          description: change.body.enabled
+            ? '仅限此主角色。电脑主窗口与手机可共享此后的约定、偏好、关系、近期情绪和牵挂。通话与群聊另需选留或批准。'
+            : '旧授权和在途共享立即失效，再次开启也不会恢复原有共享内容。',
+          confirmLabel: change.body.enabled ? '允许共享' : '停止共享' }
+      : change.action === 'live' || change.action === 'live-review' || change.action === 'live-end' || change.action === 'live-forget'
       ? liveConfirmation(status.live, change)
       : change.action === 'add-role' || change.action === 'remove-role' || change.action === 'revoke'
         || change.action === 'update-room' || change.action === 'update-role'
@@ -1043,6 +1127,7 @@ export function MobileDevicesGroup() {
             && next.rotationTicketId !== change.body.ticketId) write.reportResult('已取消本次换钥请求', 'neutral');
         if (change.action === 'update-role' || change.action === 'update-room') write.reportResult('已修改手机授权');
         if (change.action === 'add-role') write.reportResult('已添加单聊角色');
+        if (change.action === 'update-cognition') write.reportResult(change.body.enabled ? '已开启主角色跨端认知' : '已停止共享');
         if (change.action === 'voice-grant') write.reportResult(change.body.allowCalls ? '已允许此单聊语音通话' : '已关闭此单聊语音通话');
         if (change.action === 'live') write.reportResult('已保存 GPT Live 语音设置');
         if (change.action === 'live-end') write.reportResult('已请求结束通话', 'neutral');

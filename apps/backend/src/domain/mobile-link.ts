@@ -23,6 +23,7 @@ export interface MobileDevice {
   includeHistory: boolean;
 }
 export interface MobileSelection {
+  builtinKey?: string | null;
   roleId: string;
   includeHistory?: boolean;
   name: string;
@@ -32,6 +33,10 @@ export interface MobileSelection {
 export interface MobileAccess {
   load(): MobileLinkState;
   save(state: MobileLinkState): void;
+  invalidated?(grantId: string): boolean;
+  reserve?(chatId: string, executionId: string): void;
+  lastCall?(roleId: string): number | null;
+  contact?(roleId: string, chatId: string, kind: string, at: number): void;
   roles(): { roleId: string; name: string }[];
   exists(roleId: string): boolean;
   select(roleId: string): MobileSelection & { nextSequence: number; nextOrdinal: number };

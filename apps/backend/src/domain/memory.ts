@@ -145,7 +145,7 @@ export const memoryFormationResponseSchema = z.object({
   threadChanges: z.array(threadChangeSchema).max(8).optional(),
   learnedPreferences: z.array(preferenceProposalSchema).max(8).optional(),
   // 可选的人际整理失败不丢弃同批有效的事件与事实。
-  peerUpdates: z.array(peerUpdateSchema).max(8).catch([]).optional(),
+  peerUpdates: z.array(peerUpdateSchema).max(8).optional(),
 }).strict();
 
 export type MemoryOperation = z.infer<typeof memoryOperationSchema>;
@@ -189,6 +189,7 @@ export interface DailySummaryBrief {
 }
 
 export interface MemoryFormationInput {
+  repairClues?: {evidenceId:string;clue:string;domain:string}[];
   peerHistory?: { id: string; kind: PeerUpdate["kind"]; participants: string[]; description: string;
     understanding?: PeerUpdate["understanding"] }[];
   openThreads?: {threadId: string; revision: number; description: string; kind: string}[];

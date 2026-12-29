@@ -192,7 +192,11 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     options: { allowReflection?: boolean } = {},
   ): boolean {
     const guards = this.ctx.foregroundGuards;
-    if (!this.available(roleId)) return false;
+    if (!this.available(roleId)) {
+      if (!this.state.closed && !guards.isRoleDeleting?.(roleId) && this.ctx.activity?.canStart(roleId)===false)
+        this.ctx.autonomy?.reconcileReminders(roleId,true);
+      return false;
+    }
     this.registerFirstActivation(roleId);
     // 输入结束、真实来信及活动收尾共用这一入口。候选核验失败不阻塞用户消息。
     try { this.ctx.autonomy?.flushShares(roleId); }
@@ -336,37 +340,33 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         this.ctx.activity?.canStart(roleId) === false) {
       return;
     }
-    let next;
+    const now=this.ctx.now().getTime();
+    const alreadyChecked=this.state.dueWakeChecks.get(roleId);
+    let due=Infinity;
+    let dueKey="";
+    // 同一时刻先显式预约。遇到已经检查过或暂不可执行的项继续扫描其他机会。
+    const consider=(at:number,key:string)=>{
+      if (!Number.isFinite(at) || at>=due || (at<=now && key===alreadyChecked)) return;
+      due=at;
+      dueKey=key;
+    };
     try {
-      next = autonomy.nextPendingWake(roleId);
-    } catch (error) {
-      logReflectionFailure("AUTONOMY_WAKE_READ_FAILED", roleId, error);
-      return;
-    }
-    let due: number;
-    let dueKey: string;
-    // 同一个计时器比较最早预约和可用回顾。相同时明确预约先领取。
-    const reflection = options.allowReflection !== false ? this.ctx.reflection.nextCandidate(roleId) : null;
-    if (next && (!reflection || Date.parse(next.scheduledAt) <= reflection.wakeAtMs)) {
-      if (!this.canStartAutonomyWake(roleId,next)) return;
-      due = Date.parse(next.scheduledAt);
-      if (!Number.isFinite(due)) return;
-      dueKey = `${next.wakeId}\u0000${next.scheduledAt}`;
-    } else if (reflection) {
-      due = reflection.wakeAtMs;
-      dueKey = reflection.dueKey;
-    } else {
-      this.state.dueWakeChecks.delete(roleId);
-      return;
-    }
-    const remaining = due - this.ctx.now().getTime();
-    if (remaining <= 0) {
-      if (this.state.dueWakeChecks.get(roleId) === dueKey) {
-        return;
+      const wakes=this.executableWakes(roleId);
+      for (const w of wakes) consider(Date.parse(w.scheduledAt),
+        `${w.wakeId}\u0000${w.scheduledAt}:${w.scheduleRevision ?? 0}:${w.attemptNo ?? 0}`);
+      if (options.allowReflection!==false) {
+        const reflection=this.ctx.reflection.nextCandidate(roleId);
+        if (reflection) consider(reflection.wakeAtMs,reflection.dueKey);
       }
-    } else {
-      this.state.dueWakeChecks.delete(roleId);
+      const check=autonomy.nextReminderCheck(roleId);
+      consider(check,"reminder:review:"+check);
+    } catch (error) {
+      logReflectionFailure("AUTONOMY_WAKE_READ_FAILED",roleId,error);
+      return;
     }
+    if (!Number.isFinite(due)) return;
+    const remaining=due-now;
+    if (remaining>0) this.state.dueWakeChecks.delete(roleId);
     const delay = Math.min(
       Math.max(0, remaining),
       2_147_483_647,
@@ -488,6 +488,18 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     this.schedule(roleId);
   }
 
+  private executableWakes(roleId:string) {
+    const autonomy = this.ctx.autonomy!;
+    const now = this.ctx.now().getTime();
+    const typing=this.ctx.inputStates.list(roleId).length>0;
+    const paused=autonomy.reconcileReminders(roleId,false,typing);
+    return autonomy.pendingWakes(roleId).filter(w => Number.isFinite(Date.parse(w.scheduledAt)) &&
+      !((w.wakeId.startsWith("user-reminder:") || w.kind==="budget_resume" && w.scheduleId) && Date.parse(w.scheduledAt)<=now && (paused || typing)) &&
+      (!w.wakeId.startsWith("role-exchange:contact:") || !autonomy.peerBlocked(roleId,w.wakeId)) &&
+      this.canStartAutonomyWake(roleId,w)).sort((a,b) =>
+        Number(Date.parse(b.scheduledAt)<=now && !!b.scheduleId)-Number(Date.parse(a.scheduledAt)<=now && !!a.scheduleId));
+  }
+
   private canStartAutonomyWake(
     roleId: string,
     wake: Pick<AutonomyWakeRecord, "wakeId" | "taskId">,
@@ -517,6 +529,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       const binding = this.ctx.bindings.resolveChat(roleId);
       if (this.ctx.usesHttpModel) this.resolveModelCredential(binding);
       if (mode === "member") return true;
+      if (autonomy.peerBlocked(roleId)) return false;
       if (this.ctx.inputStates.list(roleId).length || guards.isRoomBusy(roleId) ||
           guards.outfitPreparation.state(roleId) !== "idle" || this.ctx.hasExternalWork(roleId)) return false;
       return mode === "acting" || (this.isIdle(roleId) && !autonomy.dueWake(roleId) && !autonomy.hasPendingFirstActivation(roleId));
@@ -689,7 +702,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     if (autonomy === null) {
       return false;
     }
-    const due = autonomy.dueWake(roleId);
+    const due = this.executableWakes(roleId).find(w=>Date.parse(w.scheduledAt)<=this.ctx.now().getTime()) ?? null;
     if ((!due || isFirstActivationWake(due.wakeId)) && this.ctx.stageVerifier?.hasPendingReview(roleId)) return false;
     const coplay = due === null ? autonomy.coplay.due(roleId) : undefined;
     const reflection =
@@ -717,13 +730,13 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       const store = new ConversationStore(storage.business.db, roleId, this.ctx.timeZone);
       const begun = this.claimTurn(storage, store, window.windowId, () => autonomy.beginDueWake(
         roleId, window.windowId,
-        virtualWake ? { wakeId: virtualWake.wakeId, intent: virtualWake.intent } : undefined,
+        virtualWake ? { wakeId: virtualWake.wakeId, intent: virtualWake.intent } : undefined,due?.wakeId,
       ), turn => ({ taskId: turn.taskId, activityId: turn.activity.activityId }));
       if (!begun) {
         lease.release();
         return false;
       }
-      if (virtualWake && begun.wake.wakeId === virtualWake.wakeId) virtualWake.claimed();
+      if (virtualWake && (begun.wake.wakeId === virtualWake.wakeId || begun.wake.reflectionOpportunityId === virtualWake.wakeId)) virtualWake.claimed();
       this.runTurn(lease, store, window.windowId, {
         execution: begun.execution, pendingMessages: [], taskId: begun.taskId,
         autonomy: {
@@ -1000,7 +1013,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
 
   supersedeWindow(roleId: string, windowId: string): void {
     const running = this.state.running.get(roleId);
-    if (!running || running.superseded || running.mobileAuthorized) {
+    if (!running || running.superseded || running.mobileAuthorized || running.singleAttempt) {
       return;
     }
     if (running.windowId !== windowId && !running.autonomous) {

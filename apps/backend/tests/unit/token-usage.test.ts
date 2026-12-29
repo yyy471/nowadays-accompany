@@ -290,7 +290,34 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
   });
   await app.services.sceneImages.waitForIdle(roleA.roleId);
 
-  // 5) 直接跑一次 HttpMemoryModel + MemoryService（memory），验证 business.sqlite 与全局账本双写 usage
+  // 5) DL-206：直接对话改为内联标注后不再产生独立标注调用。这里走受支持的自主分享通道
+  // 触发一次真实异步句段标注，继续覆盖 annotation 用途并保持 8 次已上报调用的账本口径。
+  setFaceToFace({ app, roleId: roleA.roleId, windowId: roleA.defaultWindowId });
+  const shareExecutionId = (() => {
+    const shareStorage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
+    try {
+      const { executionId } = shareStorage.business.createExecution({
+        roleId: roleA.roleId,
+        windowId: roleA.defaultWindowId,
+        triggerType: "tool_result",
+      });
+      shareStorage.business.commitExecution({
+        roleId: roleA.roleId, executionId,
+        stateVersionCommitted: app.services.roles.getState(roleA.roleId).stateVersion,
+      });
+      return executionId;
+    } finally {
+      shareStorage.close();
+    }
+  })();
+  const delivered = app.services.autonomy.shareMessage(roleA.roleId, {
+    content: "自主分享补充一次异步句段标注。",
+    executionId: shareExecutionId,
+  });
+  assert.equal(delivered.status, "delivered");
+  await app.conversation.waitForIdle(roleA.roleId);
+
+  // 6) 直接跑一次 HttpMemoryModel + MemoryService（memory），验证 business.sqlite 与全局账本双写 usage
   const storage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
   try {
     const memStore = new MemoryStore(storage.business.db);
@@ -325,6 +352,7 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
       timeZone: "Asia/Shanghai",
       onModelCallFinished: (event) => app.services.tokenUsage.recordCall(event),
     });
+    // 上面的分享形成新边界，只有更早的直聊轮能整理。
     memService.enqueueManual(roleA.roleId);
     const batchRes = await memService.runBatch(roleA.roleId);
     assert.equal(batchRes.status, "completed");
@@ -341,33 +369,6 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
   } finally {
     storage.close();
   }
-
-  // 6) DL-206：直接对话改为内联标注后不再产生独立标注调用。这里走受支持的自主分享通道
-  // 触发一次真实异步句段标注，继续覆盖 annotation 用途并保持 8 次已上报调用的账本口径。
-  setFaceToFace({ app, roleId: roleA.roleId, windowId: roleA.defaultWindowId });
-  const shareExecutionId = (() => {
-    const shareStorage = RoleStorage.openExisting(rolePaths(config.dataRoot, roleA.roleId));
-    try {
-      const { executionId } = shareStorage.business.createExecution({
-        roleId: roleA.roleId,
-        windowId: roleA.defaultWindowId,
-        triggerType: "tool_result",
-      });
-      shareStorage.business.commitExecution({
-        roleId: roleA.roleId, executionId,
-        stateVersionCommitted: app.services.roles.getState(roleA.roleId).stateVersion,
-      });
-      return executionId;
-    } finally {
-      shareStorage.close();
-    }
-  })();
-  const delivered = app.services.autonomy.shareMessage(roleA.roleId, {
-    content: "自主分享补充一次异步句段标注。",
-    executionId: shareExecutionId,
-  });
-  assert.equal(delivered.status, "delivered");
-  await app.conversation.waitForIdle(roleA.roleId);
 
   // 6.5) 断流后真实提问仍待回复。额外分享必须让路，不得多记一次标注。
   app.conversation.submitMessage(roleA.roleId, roleA.defaultWindowId, {

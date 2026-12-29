@@ -19,7 +19,7 @@ const extracted = JSON.stringify({ changes: [arrival] });
 const reply = (text: string): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
 
 async function startTurn(t: TestContext, options: {
-  mode?: "shadow" | "assisted";
+  mode?: "shadow" | "assisted" | "deferred" | "inline";
   primary?: ScriptedChatModel;
   auxiliary: ModelPort;
   timeoutMs?: number;
@@ -34,8 +34,8 @@ async function startTurn(t: TestContext, options: {
   const primary = options.primary ?? new ScriptedChatModel([reply(actorText + hidden)]);
   const app = createBackendApp(fixture.app.config, {
     disableMemoryRuntime: true, disablePresetAssistant: true,
-    sceneExtraction: { mode: options.mode ?? "assisted", resourceId, modelName: "offline-second",
-      roleIds: [roleId], timeoutMs: options.timeoutMs ?? 3000 },
+    ...(options.mode !== "inline" && { sceneExtraction: { mode: options.mode ?? "assisted", resourceId, modelName: "offline-second",
+      roleIds: [roleId], timeoutMs: options.timeoutMs ?? 3000 } }),
     modelPortFactory: binding => binding.capability === "scene_extraction" ? options.auxiliary : primary,
   });
   t.after(async () => { await app.close(); await fixture.close(); });
@@ -299,3 +299,179 @@ for (const recovery of ["done", "changed", "legacy"] as const) {
     assert.equal(ledger.lastScenePatchInvalid, recovery !== "legacy");
   });
 }
+
+for (const mode of ["inline", "assisted", "deferred"] as const) {
+  test(mode + " 只接受双方真实原话，拒绝反转、错主体和例外，保留单方隐私限制", { timeout: 20000 }, async t => {
+    const samples = [
+      ["今后借书先问我。", "“好。”"],
+      ["以后进门前先敲门。", "“好。”*她停了一下。*“不过我反悔了。”"],
+      ["以后每次见面都握手。", "路人：“好。”"],
+      ["以后别把我们的聊天告诉别人。", "“好。”*她犹豫了。*“不过小林不算吧？”"],
+      ["合照只供咱们自己看，别发出去。", "“好。”"],
+      ["以后让小林先问我。", "“好。”"],
+      ["以后不要把照片公开。", "“好，以后把照片公开。”"],
+      ["约好明天六点出发。", "“好，明天八点出发。”"],
+      ["约好明天东门见面。", "“好，明天西门见面。”"],
+      ["以后每次买两杯咖啡。", "“好，以后每次买一杯咖啡。”"],
+    ] as const;
+    const candidates = samples.map(([quote, body], i) => ({ source: "U1", quote, reply: i < 6 ? "好。" : body.slice(1, -1) }));
+    const primary = new ScriptedChatModel(samples.map(([, body], i) => reply(body + (mode === "inline"
+      ? "[[nd:scene]]" + JSON.stringify({ agreement: candidates[i] }) + "[[/nd:scene]]" : ""))));
+    const auxiliary = new ScriptedChatModel(candidates.map(agreement => reply(JSON.stringify({ changes: [], agreement }))));
+    const f = await startTurn(t, { mode, primary, auxiliary });
+    const first = "双方说定（用户提议「今后借书先问我。」，角色应允「好。」）";
+    let expected = first;
+    for (const [index, [quote]] of samples.entries()) {
+      f.submit(quote);
+      await f.app.conversation.waitForQuiescent(f.roleId, 6000);
+      const actual = f.ledger().state.relationshipAndTone.relationshipDynamics;
+      if (index === 3 || index === 6) expected += "\n用户单方边界「" + quote + "」";
+      if (index === 4) expected += "\n双方说定（用户提议「" + quote + "」，角色应允「好。」）";
+      assert.equal(actual, expected, mode + index);
+    }
+    assert.equal(auxiliary.requests.length, mode === "inline" ? 0 : samples.length);
+  });
+}
+
+test("局部损坏后五轮空增量保持不确定，同值明确复核和删除回滚恢复各自锚点", { timeout: 20000 }, async t => {
+  const tag = (patch: unknown) => "[[nd:scene]]" + JSON.stringify(patch) + "[[/nd:scene]]";
+  const content = "“嗯。”";
+  const primary = new ScriptedChatModel([
+    reply(content + tag({ upsertPresent: "坏数组", timeAndScene: { storyTime: "黄昏" } })),
+    ...Array.from({ length: 5 }, () => reply(content + tag({}))),
+    reply(content + tag({ upsertPresent: [{ name: "阿澄", holding: "瓷杯" }] })),
+  ]);
+  const f = await startTurn(t, { mode: "inline", primary, auxiliary: new ScriptedChatModel([]) });
+  const original = normalizeWindowSceneState({
+    timeAndScene: { location: "茶室" },
+    present: [{ name: "阿澄", kind: "role", holding: "瓷杯", position: "靠窗的长凳", mood: "惊讶不已" }],
+    relationshipAndTone: { relationshipDynamics: "双方约好每次见面先敲门" },
+    characterProfiles: [{ name: "小禾", clothing: "蓝色外套" }],
+  });
+  f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { state: original, expectedVersion: 0 });
+  for (let i = 0; i <= 6; i++) {
+    f.submit("接着说。" + i);
+    await f.idle();
+    const view = f.ledger();
+    if (i < 6) assert.ok(view.uncertainFields?.includes("手持物"));
+    if (i) {
+      const prompt = primary.requests.at(-1)!.turnContext ?? "";
+      assert.doesNotMatch(prompt, /瓷杯|靠窗的长凳|惊讶不已|最新一份/u);
+      assert.match(prompt, /每次见面先敲门/u);
+      assert.match(prompt, /黄昏/u);
+      assert.match(prompt, /蓝色外套/u);
+    }
+    assert.equal(view.state.present[0]?.holding, "瓷杯");
+    assert.equal(view.lastScenePatchInvalid, i === 0);
+  }
+  const restored = f.ledger();
+  assert.ok(!restored.uncertainFields?.includes("手持物"));
+  assert.ok(restored.uncertainFields?.includes("站位"));
+  f.app.conversation.softDeleteLatestMessage(f.roleId, f.windowId, restored.lastMessageId!);
+  const rolled = f.ledger();
+  assert.ok(rolled.uncertainFields?.includes("手持物"));
+  f.app.roleAccess.withStore(f.roleId, ({ business: { db } }) => {
+    const ledger = new SceneLedgerStore(db, f.roleId);
+    const snapshot = ledger.getMessageSnapshot(rolled.lastMessageId!)!;
+    assert.equal(ledger.projectSnapshot(snapshot).present[0]?.holding, "");
+    assert.doesNotMatch(JSON.stringify(snapshot.changeFlags.fieldTrustV1), /瓷杯|靠窗|甲乙|惊讶/u);
+  });
+  rolled.state.present[0]!.holding = "新茶壶";
+  const edited = f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { state: rolled.state, expectedVersion: rolled.version });
+  assert.ok(!edited.uncertainFields?.includes("手持物"));
+  assert.ok(edited.uncertainFields?.includes("站位"));
+});
+
+test("场记缺失或残缺 JSON 只遮蔽旧易变字段，换场遮蔽地点和依赖关系，重启仍生效", async t => {
+  const primary = new ScriptedChatModel([reply("*她走进另一间屋子。*[[nd:scene]]{\"timeAndScene\":"), reply("“嗯。”")]);
+  const f = await startTurn(t, { mode: "inline", primary, auxiliary: new ScriptedChatModel([]) });
+  f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { expectedVersion: 0, state: normalizeWindowSceneState({
+    timeAndScene: { location: "旧茶室", fixedAppearance: "青花屏风", backgroundCategory: "indoor" },
+    spatialRelations: "两人并肩", contactPresence: "face_to_face",
+    present: [{ name: "阿澄", kind: "role", holding: "旧瓷杯", mood: "警惕" }],
+    userLocked: { windowRules: ["只演自己"] },
+  }) });
+  for (let i = 0; i < 2; i++) {
+    f.submit("继续。" + i);
+    await f.idle();
+    assert.equal(f.ledger().lastScenePatchInvalid, true);
+    assert.ok(f.ledger().uncertainFields?.includes("手持物"));
+  }
+  assert.doesNotMatch(primary.requests[1]!.turnContext ?? "", /旧茶室|青花屏风|旧瓷杯|两人并肩/u);
+  await f.app.close();
+  const reopened = createBackendApp(f.app.config, { disableMemoryRuntime: true, disablePresetAssistant: true });
+  const view = await (async () => {
+    try { return reopened.conversation.getWindowSceneState(f.roleId, f.windowId); }
+    finally { await reopened.close(); }
+  })();
+  assert.ok(view.uncertainFields?.includes("手持物"));
+  assert.ok(view.uncertainFields?.includes("地点"));
+  assert.equal(view.state.present[0]?.holding, "旧瓷杯");
+});
+
+for (const [reason, pending, expected] of [
+  ["length", "", "completed"], ["max_tokens", "", "completed"], ["max_output_tokens", "", "completed"],
+  ["length", "“我还想", "interrupted"], ["unknown", "", "interrupted"],
+] as const) {
+  test("单聊正文边界与场记触顶 " + reason + " " + (pending || "完整"), async t => {
+    const primary = new ScriptedChatModel([[
+      { type: "text_delta", text: "“已经到了。”" + pending + "[[nd:scene]]" },
+      { type: "text_delta", text: '{"timeAndScene":{"location":"半截地点' },
+      { type: "completed", stopReason: reason, incomplete: true },
+    ]]);
+    const f = await startTurn(t, { mode: "inline", primary, auxiliary: new ScriptedChatModel([]) });
+    f.submit("到了吗？");
+    await f.idle();
+    const last = f.messages().at(-1);
+    assert.equal(last?.status, expected);
+    assert.equal(last?.content, "“已经到了。”");
+    assert.equal(f.ledger().lastScenePatchInvalid, expected === "completed");
+    assert.doesNotMatch(JSON.stringify(f.ledger()), /半截地点/u);
+    assert.equal(primary.requests.length, 1);
+  });
+}
+
+for (const mode of ["assisted", "deferred"] as const) {
+  test(mode + " 辅助提取仅拒持物时，地点与旧神情不连带降级", async t => {
+    const primary = new ScriptedChatModel([reply(actorText), reply("“嗯。”")]);
+    const auxiliary = new ScriptedChatModel([reply(JSON.stringify({ changes: [arrival,
+      { field: "holding", source: "R1", value: "新茶杯", quote: "她拿了新茶杯" },
+    ] })), reply('{"changes":[]}')]);
+    const f = await startTurn(t, { mode, primary, auxiliary });
+    f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { expectedVersion: 0, state: normalizeWindowSceneState({
+      present: [{ name: "阿澄", kind: "role", holding: "旧瓷杯", mood: "欣喜" }],
+    }) });
+    for (const content of ["到了吗？", "后来呢？"]) {
+      f.submit(content);
+      await f.app.conversation.waitForQuiescent(f.roleId, 6000);
+      const view = f.ledger();
+      assert.equal(view.state.timeAndScene.location, "车站");
+      assert.ok(view.uncertainFields?.includes("手持物"));
+      assert.ok(!view.uncertainFields?.includes("神情与情绪"));
+    }
+    assert.doesNotMatch(primary.requests[1]!.turnContext ?? "", /旧瓷杯|新茶杯/u);
+    assert.match(primary.requests[1]!.turnContext ?? "", /车站/u);
+  });
+}
+
+test("同轮场记按先后核验，后续同值修正只解封指定字段，末块损坏与明确清空分开处理", async t => {
+  const tag = (upsertPresent: unknown) => "[[nd:scene]]" + JSON.stringify({ upsertPresent }) + "[[/nd:scene]]";
+  const named = (holding: string) => tag([{ name: "阿澄", kind: "role", holding }]);
+  const primary = new ScriptedChatModel([
+    reply("“好。”" + tag(1) + named("杯子")),
+    reply("“嗯。”" + named("新杯子") + tag(2)),
+    reply("“好了。”" + named("")),
+  ]);
+  const f = await startTurn(t, { mode: "inline", primary, auxiliary: new ScriptedChatModel([]) });
+  f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, { expectedVersion: 0, state: normalizeWindowSceneState({
+    present: [{ name: "阿澄", kind: "role", holding: "杯子", mood: "微笑" }],
+  }) });
+  for (const [index, unverified] of [false, true, false].entries()) {
+    f.submit("接着说" + index);
+    await f.idle();
+    const view = f.ledger();
+    assert.equal(view.uncertainFields?.includes("手持物"), unverified);
+    assert.ok(view.uncertainFields?.includes("神情与情绪"));
+    assert.equal(view.state.present[0]!.holding, index === 2 ? "" : "杯子");
+  }
+});

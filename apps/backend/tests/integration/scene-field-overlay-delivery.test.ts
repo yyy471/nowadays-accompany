@@ -374,3 +374,38 @@ test("延迟着装提取支持连续两轮合法更新且始终保留前台 base
   assert.equal(f.current().state.roleAttire?.state, "modified");
   assert.equal(f.current().state.roleAttire?.effectiveClothing, "干爽灰毛衣");
 });
+
+test("外置失败落为持久不确定，后继空轮不能复活旧物，迟到失败不压过手改", t => {
+  const f = setup(t);
+  const previous = f.deliver("*她拿起手袋。*");
+  const next = f.deliver("“嗯。”");
+  assert.equal(settleSceneExtraction(f.db, previous, "failed", now)?.settled.status, "failed");
+  assert.equal(settleSceneExtraction(f.db, next, { patch: null, rejected: [] }, now)?.settled.status, "empty");
+  const projection = () => f.ledger.projectCurrent(f.windowId, f.current());
+  assert.equal(projection().state.present[0]?.holding, "");
+  assert.equal(f.fields.anchors(f.windowId, ["holding:role"])[0]?.status, "uncertain");
+  const late = f.deliver("*她拿起手袋。*");
+  f.edit({ present: [{ ...initial().present[0]!, holding: "新手袋" }] });
+  settleSceneExtraction(f.db, late, "failed", now);
+  assert.equal(projection().state.present[0]?.holding, "新手袋");
+  assert.equal(f.fields.anchors(f.windowId, ["holding:role"])[0]?.status, "confirmed");
+});
+
+test("旧库仅有 invalidScenePatch 的快照保守投影，后续空轮继承，手改只解除对应字段", t => {
+  const f = setup(t);
+  const old = f.deliver("“嗯。”");
+  settleSceneExtraction(f.db, old, { patch: null, rejected: [] }, now);
+  f.db.prepare("UPDATE message_scene_snapshots SET change_flags_json = ? WHERE message_id = ?")
+    .run(JSON.stringify({ invalidScenePatch: true }), old.messageId);
+  const view = () => f.ledger.projectCurrent(f.windowId, f.current()).state.present[0]!;
+  assert.equal(view().holding, "");
+  assert.equal(view().position, "");
+  f.edit({ present: [{ ...initial().present[0]!, holding: "手改物品" }] });
+  assert.equal(view().holding, "手改物品");
+  const next = f.deliver("“嗯。”");
+  settleSceneExtraction(f.db, next, { patch: null, rejected: [] }, now);
+  assert.equal(view().holding, "手改物品");
+  assert.equal(view().position, "");
+  const snap = f.ledger.getMessageSnapshot(next.messageId)!;
+  assert.equal(f.ledger.projectSnapshot(snap).present[0]!.position, "");
+});

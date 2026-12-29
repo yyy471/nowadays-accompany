@@ -17,7 +17,7 @@ export function sameMobileRoom(a: MobileRoomScope, b: MobileRoomScope): boolean 
 /** 只接收 RoomStore 的公开发言。玩家回看页带原稿，不能作为手机历史或模型上下文。 */
 export function mobileRoomVisible(turn: RoomTurn, scope: MobileRoomScope, audience: readonly string[]): boolean {
   if (!validMobileRoomScope(scope) || !audience.length || !turn.turnId || !Array.isArray(turn.witnesses) ||
-      turn.channel !== "phone" || turn.deleted || turn.status !== "completed" ||
+      turn.audienceSnapshot?.playerWitnessed === false || turn.channel !== "phone" || turn.deleted || turn.status !== "completed" ||
       typeof turn.content !== "string" || !turn.content.trim() ||
       !Number.isSafeInteger(turn.seq) || turn.seq < scope.fromSequence ||
       !Number.isSafeInteger(turn.revision) || turn.revision < 1) return false;

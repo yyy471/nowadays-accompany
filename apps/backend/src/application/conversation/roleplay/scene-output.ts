@@ -1,6 +1,9 @@
 import type { AgentSceneOutputContext, ClaimedMessage, RpOutputMode } from "../../../domain/conversation.js";
 import type { ExecutionRecord, MessageChannel } from "../../../domain/conversation-records.js";
 import type { ResolvedDialoguePreset } from "../../../domain/dialogue-preset.js";
+import type { Agreement } from "../../../domain/scene-agreement.js";
+import type { SceneTrustDelta } from "../../../domain/scene-field-overlay.js";
+import type { SceneBlockResult } from "../../../domain/inline-scene-tags.js";
 import type { CapturedTagBlock } from "../../../domain/inline-capture-tags.js";
 import type { SceneLedgerPatch, WindowSceneState } from "../../../domain/scene-ledger.js";
 import type { TurnPresentation } from "../turn-engine.js";
@@ -60,6 +63,10 @@ export class SceneOutputDraft {
   readonly patches: SceneLedgerPatch[] = [];
   readonly captures: CapturedTagBlock[] = [];
   proposal: NonNullable<SceneLedgerPatch["stageProposal"]> | null = null;
+  agreement: Agreement | undefined;
+  private required = false;
+  private rejectedFields: readonly string[] | undefined;
+  private readonly blocks: SceneBlockResult[] = [];
   invalid = false;
   stale = false;
   deferReady = false;
@@ -69,7 +76,35 @@ export class SceneOutputDraft {
   get mode(): Exclude<RpOutputMode, "prose_experiment"> { return this.plan.checkpoint?.mode ?? "inline"; }
   get external() { return this.mode === "assisted" || this.mode === "deferred"; }
 
+  get trustDelta(): SceneTrustDelta {
+    const missingRequiredBlock = this.required && !this.blocks.length && !this.patches.length;
+    const rejectedKeys = new Set<string>(this.rejectedFields);
+    const acceptedKeys = new Set<string>();
+    let wholeBlockInvalid = false;
+    let truncated = false;
+    for (const block of this.blocks) {
+      wholeBlockInvalid ||= block.structuralFault;
+      truncated ||= !!block.truncated;
+      for (const key of block.rejectedKeys) {
+        rejectedKeys.add(key);
+        acceptedKeys.delete(key);
+      }
+      // 同一组可以只有部分属性被后续修正。保留故障范围，最终只解除实际复核过的字段。
+      for (const key of Object.keys(block.patch)) acceptedKeys.add(key);
+      if (block.agreement) rejectedKeys.delete("agreement");
+      if (block.proposal) rejectedKeys.delete("stageProposal");
+    }
+    if (this.invalid && !this.blocks.length && !this.rejectedFields) wholeBlockInvalid = true;
+    return { acceptedKeys: [...acceptedKeys], rejectedKeys: [...rejectedKeys], missingRequiredBlock, wholeBlockInvalid,
+      protocolState: truncated ? "truncated" : wholeBlockInvalid || missingRequiredBlock ? "invalid" : rejectedKeys.size ? "partial" : "ok",
+      reasons: [...(missingRequiredBlock ? ["SCENE_BLOCK_MISSING"] : []), ...(wholeBlockInvalid ? ["SCENE_BLOCK_INVALID"] : []),
+        ...(rejectedKeys.size ? ["SCENE_FIELD_INVALID"] : []), ...(truncated ? ["SCENE_BLOCK_TRUNCATED"] : [])] };
+  }
+
   reset(): void {
+    this.blocks.length = 0;
+    this.rejectedFields = undefined;
+    this.agreement = undefined;
     this.patches.length = 0;
     this.captures.length = 0;
     this.proposal = null;
@@ -82,7 +117,17 @@ export class SceneOutputDraft {
     const hooks: Pick<TurnPresentation, "inlineSceneTags" | "inlineCaptureTags"> = {};
     // 始终剥离场景频道与手机频道中可能残留的 [[nd:scene]] 协议标签，无写权限时仅剥离不落账，防止旧习惯模型漏出原始 JSON。
     if (channel === "phone" || channel === "scene") {
+      this.required = channel === "scene" && !this.external && !!preset?.hasAnyWritableSceneOutput;
       hooks.inlineSceneTags = {
+        allowTruncatedTail: this.required,
+        onBlocks: blocks => {
+          if (!this.required) return;
+          for (const block of blocks) {
+            this.blocks.push(block);
+            if (block.agreement) this.agreement = block.agreement;
+            if (block.rejectedKeys.includes("agreement")) this.agreement = undefined;
+          }
+        },
         onPatches: patches => {
           if (channel !== "scene" || !preset) return;
           for (const patch of patches) {
@@ -128,13 +173,17 @@ export class SceneOutputDraft {
     try {
       const result = await extractor.extract(executionId, materials, signal);
       if (this.mode !== "assisted" || signal.aborted) return;
-      // 局部拒绝只计入模型诊断。无变化是有效结果，全部拒绝或宿主复查失败才标记本轮无效。
+      // 局部拒绝进入字段可信度，不连带有效字段。全部拒绝才标记本轮无效。
+      this.rejectedFields = result.rejectedFields;
       if (!result.patch) {
         if (result.rejected.length) this.invalid = true;
         return;
       }
       const parsed = checkedExtraction(materials, result);
-      if (parsed && Object.values(parsed).some(value => value !== undefined)) this.patches.push(parsed);
+      if (parsed && Object.values(parsed).some(value => value !== undefined)) {
+        this.patches.push(parsed);
+        this.agreement = result.agreement;
+      }
       else this.invalid = true;
     } catch {
       // 辅助失败不能触发重新生成已发布的正文。取消归执行宿主处理。

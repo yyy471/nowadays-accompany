@@ -69,6 +69,7 @@ import type {
   WindowRecord,
 } from "../../storage/role/role-store.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
+import { describeUncertainFields } from "../../domain/scene-field-overlay.js";
 import {
   SceneLedgerStore,
   type WindowSceneStateRecord,
@@ -283,6 +284,7 @@ export interface WindowSceneStateView {
   /** 该窗口当前是否有生成中的执行；读取接口同样返回。 */
   busy: boolean;
   lastScenePatchInvalid: boolean;
+  uncertainFields?: string[];
   stageCard: {
     defaultStageId: string;
     stages: StageProgressSummary[];
@@ -298,6 +300,7 @@ function windowSceneStateView(
   resolved: ResolvedDialoguePreset,
   lastScenePatchInvalid = false,
   stageCardSet: NowadaysStageCardSet | null = null,
+  uncertainKeys: readonly string[] = [],
 ): WindowSceneStateView {
   const effectiveState =
     stageCardSet !== null && record.state.progression === undefined
@@ -350,6 +353,7 @@ function windowSceneStateView(
     updatedAt: record.updatedAt,
     busy,
     lastScenePatchInvalid,
+    uncertainFields: [...new Set(uncertainKeys.map(key => describeUncertainFields([key])))],
     stageCard: summarizeStageCardCatalog(stageCardSet),
     state: effectiveState,
   };
@@ -661,6 +665,10 @@ export class ConversationService {
     this.context.mobileAuthorization = check;
   }
 
+  setMobileCognition(authority: NonNullable<ConversationContext["mobileCognition"]>) {
+    this.context.mobileCognition = authority;
+  }
+
   setMobileCallContext(read: (owner: string) => string): void {
     this.context.mobileCallContext = read;
   }
@@ -783,7 +791,7 @@ export class ConversationService {
         const store = new ConversationStore(db, roleId, this.timeZone);
         return new LatestMessageOperations(
           db,
-          roleId,
+          roleId,this.timeZone,
         ).editLatestUserMessage({
           messageId,
           content,
@@ -1078,6 +1086,7 @@ export class ConversationService {
         resolved,
         ledger.hasInvalidPatch(windowId, record.lastMessageId),
         stageCardSet,
+        ledger.projectCurrent(windowId, record).uncertainKeys,
       );
     });
   }
@@ -1127,6 +1136,7 @@ export class ConversationService {
         resolved,
         ledger.hasInvalidPatch(windowId, record.lastMessageId),
         stageCardSet,
+        ledger.projectCurrent(windowId, record).uncertainKeys,
       );
     });
   }
@@ -1236,6 +1246,7 @@ export class ConversationService {
         resolved,
         ledger.hasInvalidPatch(windowId, record.lastMessageId),
         stageCardSet,
+        ledger.projectCurrent(windowId, record).uncertainKeys,
       );
     });
   }
@@ -1531,7 +1542,7 @@ export class ConversationService {
   }
 
   /** DL-224：记忆整理批次消化新证据后，通知自主反思调度并在需要时重挂计时器。 */
-  notifyMemoryFormed(roleId: string, input: { immediate: boolean }): void {
+  notifyMemoryFormed(roleId: string, input: { immediate: boolean; formationKey?:string; sourceIds?:string[] }): void {
     if (this.state.closed) {
       return;
     }

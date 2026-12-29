@@ -574,3 +574,15 @@ test('语音默认关闭，只对已选择的可收发短信单聊授权，预�
     assert.doesNotMatch(access(invalid), /允许小满的语音通话/);
   }
 });
+
+test('群聊片段只在已授权手机群聊且允许回流的主角色下按需加载', () => {
+  const render = (crossDeviceAllowed: boolean, enabled: boolean, roomApproval: boolean, withRoom = true) =>
+    access({ device: { ...device, scopeVersion: 2, roomGrants: withRoom ? roomDevice.roomGrants : [],
+      roleGrants: [{ roleId: 'a', chatId: 'direct', title: '小满', allowMessages: true,
+        rp: { crossDeviceAllowed, enabled, roomApproval, policyVersion: 1 } }] } });
+  assert.match(render(true, true, true), /批准群聊片段回流/);
+  assert.doesNotMatch(render(false, true, true), /批准群聊片段回流/);
+  assert.doesNotMatch(render(true, false, true), /批准群聊片段回流/);
+  assert.doesNotMatch(render(true, true, false), /批准群聊片段回流/);
+  assert.doesNotMatch(render(true, true, true, false), /批准群聊片段回流/);
+});

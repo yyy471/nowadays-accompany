@@ -1,7 +1,43 @@
+import { observationHash, publishedForHistory, roomSourceHash } from "./room-observation.js";
 import { sharedWith } from "./experience-visibility.js";
 import { adjacentTopicAnchors } from "./memory-query-tokens.js";
 import { ROOM_INTERACTION_WINDOW, roomOwnSpeech, speakerActivity, type OpenInteraction, type SpeakerActivity } from "./room-interaction.js";
 import type { DirectorDecision, RoomTurn } from "./room-turn.js";
+
+export interface RoomReplyWindow {
+  rawTail: readonly RoomTurn[];
+  sharedTail: RoomTurn[];
+  replyable: RoomTurn[];
+  byTurnId: ReadonlyMap<string, RoomTurn>;
+  latestPhysical: RoomTurn | undefined;
+  windowKey: string;
+}
+
+/** 导演只接收已裁剪的共同原件，不持有未授权的原始尾窗。 */
+export type PublicReplyWindow = Pick<RoomReplyWindow, "sharedTail" | "replyable" | "byTurnId" | "latestPhysical">;
+export function discloseReplyWindow(window: RoomReplyWindow, project: (turn: RoomTurn) => RoomTurn): PublicReplyWindow {
+  const sharedTail = window.sharedTail.map(project);
+  const replyable = sharedTail.filter(t => window.byTurnId.get(t.turnId)?.revision === t.revision);
+  const byTurnId = new Map(replyable.map(t => [t.turnId, t]));
+  const latestPhysical = window.latestPhysical && byTurnId.get(window.latestPhysical.turnId);
+  return { sharedTail, replyable, byTurnId, latestPhysical };
+}
+
+export function latestShared(window: RoomReplyWindow) {
+  const latest = window.replyable.at(-1);
+  return latest === window.rawTail.at(-1) ? latest : undefined;
+}
+
+/** 同一授权域先取十六棒，再按全体听众过滤。隐藏的棒次不能挤掉导演已经选中的合法原件。 */
+export function buildReplyWindow(history: readonly RoomTurn[], audience: readonly string[], audienceEpoch = 0,
+    channel: RoomTurn["channel"] = "scene"): RoomReplyWindow {
+  const rawTail = history.filter(publishedForHistory).slice(-2 * ROOM_INTERACTION_WINDOW);
+  const sharedTail = rawTail.filter(t => t.audienceSnapshot?.playerWitnessed !== false && sharedWith(t.witnesses, audience));
+  const replyable = sharedTail.slice(-ROOM_INTERACTION_WINDOW);
+  const byTurnId = new Map(replyable.map(t => [t.turnId, t]));
+  const windowKey = roomSourceHash([1, channel, audienceEpoch, [...audience].sort(), rawTail.map(observationHash)]);
+  return { rawTail, sharedTail, replyable, byTurnId, windowKey, latestPhysical: replyable.slice().reverse().find(t => t.channel !== "phone") };
+}
 
 export interface SpeakerCandidate extends Omit<SpeakerActivity, "recentTurnsCount"> {
   addressed: boolean;
@@ -32,18 +68,21 @@ function topicLinks(shared: readonly RoomTurn[], latest?: RoomTurn) {
   return links;
 }
 
-export function rankSpeakers(eligible: readonly string[], audience: readonly string[], history: readonly RoomTurn[],
+export function rankSpeakers(eligible: readonly string[], audience: readonly string[], history: readonly RoomTurn[] | RoomReplyWindow,
     interactions: readonly OpenInteraction[], activity: ReadonlyMap<string, SpeakerActivity>): SpeakerCandidate[] {
-  const shared = history.filter(turn => turn.status === "completed" && !turn.deleted && sharedWith(turn.witnesses, audience));
-  const latest = shared.at(-1) === history.at(-1) ? shared.at(-1) : undefined;
+  const window = "replyable" in history ? history : buildReplyWindow(history, audience);
+  const shared = window.replyable;
+  const latest = latestShared(window);
   const links = topicLinks(shared, latest);
   const spoken = shared.filter(turn => turn.speakerRoleId).length;
   const speaking = new Set(shared.flatMap(t => t.speakerRoleId ? [t.speakerRoleId] : []));
-  const visible = interactions.filter(item => item.status === "open" && item.expiresAfterSequence >= (history.at(-1)?.seq ?? 0) &&
+  const visible = interactions.filter(item => item.status === "open" &&
     sharedWith(item.witnessIds, audience) &&
     shared.some(turn => turn.turnId === item.sourceTurnId && turn.revision === item.sourceRevision));
   return eligible.map(roleId => {
-    const stats = (shared.length === history.length && activity.get(roleId)) || speakerActivity(roleId, shared);
+    const cached = activity.get(roleId);
+    const stats = (shared.length === window.rawTail.length && cached && shared.some(t => t.seq === cached.lastSpokeSequence &&
+      t.speakerRoleId === roleId)) ? cached : speakerActivity(roleId, shared);
     const { lastSpokeSequence, recentTurnsCount, ...profile } = stats;
     const pending = visible.filter(item => item.targetIds.includes(roleId) && item.witnessIds.includes(roleId));
     const current = pending.find(item => item.sourceTurnId === latest?.turnId);

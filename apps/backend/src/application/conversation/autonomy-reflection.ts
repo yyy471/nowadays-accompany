@@ -1,7 +1,12 @@
+import { addDaysToIsoDate,localDateAndHourFromMs,localDateHourMs } from "../../domain/autonomy-clock.js";
+export {localDateAndHourFromMs,localDateHourMs} from "../../domain/autonomy-clock.js";
+import { ConcernSignalStore } from "../../storage/memory/concern-signal-store.js";
+import { AutonomyArbitrationStore } from "../../storage/conversation/autonomy-arbitration-store.js";
 import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { PLAYER_ID } from "../../domain/experience-reference.js";
 import { boundedDialogueExcerpt, projectDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { directAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
@@ -150,14 +155,14 @@ export class AutonomyReflectionCoordinator {
     this.lastDirectTouchMs.set(roleId, Math.max(prev, nowMs));
   }
 
-  notifyMemoryFormed(roleId: string, input: { immediate: boolean }): void {
+  notifyMemoryFormed(roleId: string, input: { immediate: boolean; formationKey?:string; sourceIds?:string[] }): void {
     if (!this.enabled || this.closed) {
       return;
     }
     try {
       this.deps.roleAccess.withStore(roleId, storage =>
         new AutonomyStore(storage.business.db, roleId, this.deps.timeZone)
-          .markMemoryReflection(this.deps.now().toISOString(), input.immediate));
+          .markMemoryReflection(this.deps.now().toISOString(), input.immediate,input.formationKey,input.sourceIds));
     } catch (error) {
       logReflectionFailure("REFLECTION_MARK_FAILED", roleId, error);
     }
@@ -229,10 +234,9 @@ export class AutonomyReflectionCoordinator {
 
     const snapshot = this.deps.roleAccess.withStore(roleId, (storage) => {
       const db = storage.business.db;
-      const role = db.prepare("SELECT first_activation_pending, pending_reflection_at, pending_reflection_immediate FROM roles WHERE role_id = ?")
-        .get(roleId) as { first_activation_pending: number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
+      const role = db.prepare("SELECT first_activation_pending, last_opportunity_at, pending_reflection_seq,pending_reflection_at, pending_reflection_immediate FROM roles WHERE role_id = ?")
+        .get(roleId) as { first_activation_pending: number; last_opportunity_at:string|null; pending_reflection_seq:number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
       if (!role || role.first_activation_pending !== 0) return null;
-      const pendingWake = db.prepare("SELECT 1 FROM autonomy_wakes WHERE role_id = ? AND status = 'pending' LIMIT 1").get(roleId);
       new ReflectionOpportunityStore(db,roleId).expire(nowIso);
       if (db.prepare("SELECT 1 FROM executions WHERE role_id=? AND status='running' LIMIT 1").get(roleId)) return null;
       const budget = new AutonomyStore(db, roleId, this.deps.timeZone).getBudget(nowIso);
@@ -281,8 +285,9 @@ export class AutonomyReflectionCoordinator {
 
       const activityRows = db
         .prepare(
-          `SELECT started_at, finished_at, wake_id
-             FROM autonomy_activities
+          `SELECT started_at, finished_at, wake_id,
+              (SELECT record_kind FROM autonomy_records r WHERE r.execution_id=a.execution_id) AS record_kind
+             FROM autonomy_activities a
             WHERE role_id = ?
             ORDER BY started_at DESC, rowid DESC
             LIMIT 50`,
@@ -291,8 +296,9 @@ export class AutonomyReflectionCoordinator {
           started_at: string;
           finished_at: string | null;
           wake_id: string | null;
+          record_kind:string|null;
         }>;
-      let dbLastAutonomyMs: number | null = null;
+      let dbLastAutonomyMs: number | null = parseMs(role.last_opportunity_at);
       let todayOtherActivityMaxMs: number | null = null;
       for (const row of activityRows) {
         const at = row.finished_at ?? row.started_at;
@@ -301,6 +307,7 @@ export class AutonomyReflectionCoordinator {
           dbLastAutonomyMs = ms;
         }
         if (
+          row.record_kind && !["grounded_experience","authored_artifact","meaningful_change"].includes(row.record_kind) ||
           row.wake_id &&
           (row.wake_id.startsWith("first-activation:") ||
             row.wake_id.startsWith(REFLECTION_EVENING_WAKE_PREFIX))
@@ -334,8 +341,11 @@ export class AutonomyReflectionCoordinator {
         | undefined;
       const todayEveningWakeMaxMs = parseMs(eveningRow?.max_created_at ?? null);
 
+      const signals=new ConcernSignalStore(db,roleId);
+      signals.expire(nowIso);
       return {
-        hasPendingWake: pendingWake !== undefined,
+        concern:signals.next(nowIso,storage.business.getDefaultWindow(roleId).windowId),
+        generation: role.pending_reflection_seq,
         formedAtMs: parseMs(role.pending_reflection_at),
         immediate: role.pending_reflection_immediate === 1,
         dbLastDirectMs,
@@ -415,7 +425,7 @@ export class AutonomyReflectionCoordinator {
 
     // 2) DL-224 B：记忆整理完成后的自主反思（热聊延迟 10 分钟静默，24h 闲置整理后可立即评估）
     const { formedAtMs, immediate } = snapshot;
-    if (!snapshot.hasPendingWake && formedAtMs !== null) {
+    if (formedAtMs !== null) {
       // 整理耗时也计入静默期。无直接对话记录时才用整理时刻兜底。
       const memDueMs = immediate && lastDirectMs <= formedAtMs
         ? formedAtMs
@@ -426,7 +436,7 @@ export class AutonomyReflectionCoordinator {
           dueKey: `reflection:memory:${memDueMs}`,
           wakeAtMs: memDueMs,
           due: {
-            wakeId: `${REFLECTION_MEMORY_WAKE_PREFIX}${formedAtMs}`,
+            wakeId: `${REFLECTION_MEMORY_WAKE_PREFIX}${formedAtMs}:${snapshot.generation}`,
             kind: "post_memory",
             taskId: null,
             intent:
@@ -439,7 +449,7 @@ export class AutonomyReflectionCoordinator {
 
     // 3) DL-224 A：空闲 3–5 小时防断链唤醒（避开本地安静时段 00:00–07:00，并在冷启动时错峰避免多角色齐发）
     const lastTouchMs = Math.max(lastDirectMs, lastActivityMs, snapshot.lastRoomMs ?? 0);
-    if (!snapshot.hasPendingWake && lastTouchMs > 0) {
+    if (lastTouchMs > 0) {
       const idleIntervalMs =
         this.idleBaseMs + deterministicJitterMs(`${roleId}:idle`, this.idleJitterMaxMs);
       const startupFloorMs =
@@ -465,9 +475,41 @@ export class AutonomyReflectionCoordinator {
       });
     }
 
+    // 与现有空闲计时器合并。热聊优先在下一句自然回应，同一信号只给一次独处机会。
+    const signal=snapshot.concern;
+    if (signal) {
+      const earliest=Math.max(Date.parse(signal.eligibleAt),lastDirectMs+15*60_000,lastActivityMs+60*60_000);
+      let at=this.deferPastQuietHours(Math.max(nowMs,earliest),earliest);
+      const {localDate,hour}=localDateAndHourFromMs(Math.max(nowMs,at),this.deps.timeZone);
+      if (hour>=23 || hour<7) at=localDateHourMs(localDate,hour>=23?31:7,this.deps.timeZone);
+      if (Math.max(nowMs,at)<Date.parse(signal.expiresAt) &&
+          !candidates.some(c=>c.candidate.wakeAtMs>=earliest && c.candidate.wakeAtMs<=at+10*60_000)) {
+        const id=REFLECTION_IDLE_WAKE_PREFIX+"concern:"+signal.signalId;
+        candidates.push({priority:4,candidate:{dueKey:id+":"+signal.revision,wakeAtMs:at,due:{
+          wakeId:id,kind:"idle",taskId:null,intent:"有一件近期的事情可以顺便想想。只核对仍有效的原话，不必打扰。",
+          claimed:()=>this.markReflectionClaimed(roleId),
+        }}});
+      }
+    }
     if (candidates.length === 0) {
       return null;
     }
+    this.deps.roleAccess.withStore(roleId,({business:{db}}) => {
+      const arbitration = new AutonomyArbitrationStore(db);
+      const opportunities = new ReflectionOpportunityStore(db,roleId);
+      for (let i=candidates.length-1;i>=0;i--) {
+        const c = candidates[i]!.candidate;
+        // 已完成或跳过的机会不能挡住队列中下一项。
+        if (db.prepare("SELECT 1 FROM reflection_opportunities WHERE role_id=? AND opportunity_id=? AND status<>'pending'")
+          .get(roleId,c.due.wakeId)) {candidates.splice(i,1);continue;}
+        const retry = opportunities.retry(c.due.wakeId);
+        if (retry?.retryAt) c.wakeAtMs=Math.max(c.wakeAtMs,Date.parse(retry.retryAt));
+        c.dueKey += ":"+c.due.wakeId+":"+snapshot.generation+":"+(retry?.attempts ?? 0);
+        if (arbitration.findBlockingWake(roleId,new Date(Math.max(nowMs,c.wakeAtMs)).toISOString(),c.due.kind))
+          candidates.splice(i,1);
+      }
+    });
+    if (!candidates.length) return null;
     candidates.sort(
       (left, right) =>
         // 多种机会均已到期时优先晚间回顾，一并消费已形成的反思标记。
@@ -480,7 +522,7 @@ export class AutonomyReflectionCoordinator {
     const opportunity: ReflectionOpportunity = {
       opportunityId:chosen.due.wakeId, roleId, kind, localDate:todayLocalDate,
       eligibleAt:new Date(chosen.wakeAtMs).toISOString(),
-      sourceRevision:kind === "evening" ? todayRealActivityMs! : kind === "post_memory" ? formedAtMs! : lastTouchMs,
+      sourceRevision:kind === "evening" ? todayRealActivityMs! : kind === "post_memory" ? snapshot.generation : lastTouchMs,
       idempotencyKey:kind === "evening" ? "evening:" + todayLocalDate : chosen.due.wakeId,
       ...(kind === "evening" && {expiresAt:new Date(localDateHourMs(todayLocalDate,this.eveningEndHour,this.deps.timeZone)).toISOString()}),
     };
@@ -574,76 +616,6 @@ function deterministicJitterMs(seed: string, maxMs: number): number {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0) % (maxMs + 1);
-}
-
-function addDaysToIsoDate(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  const dt = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days));
-  const year = String(dt.getUTCFullYear()).padStart(4, "0");
-  const month = String(dt.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(dt.getUTCDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-export function localDateAndHourFromMs(
-  ms: number,
-  timeZone: string | undefined,
-): { localDate: string; hour: number; minute: number; second: number } {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    ...(timeZone === undefined ? {} : { timeZone }),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
-  const parts = formatter.formatToParts(new Date(ms));
-  const map = new Map<string, string>();
-  for (const part of parts) {
-    map.set(part.type, part.value);
-  }
-  const year = map.get("year") ?? "1970";
-  const month = map.get("month") ?? "01";
-  const day = map.get("day") ?? "01";
-  const rawHour = Number(map.get("hour") ?? "0");
-  const hour = rawHour === 24 ? 0 : rawHour;
-  const minute = Number(map.get("minute") ?? "0");
-  const second = Number(map.get("second") ?? "0");
-  return { localDate: `${year}-${month}-${day}`, hour, minute, second };
-}
-
-export function localDateHourMs(
-  localDate: string,
-  targetHour: number,
-  timeZone: string | undefined,
-): number {
-  const dayOffset = Math.floor(targetHour / 24);
-  const hour = ((targetHour % 24) + 24) % 24;
-  const effectiveDate = dayOffset === 0 ? localDate : addDaysToIsoDate(localDate, dayOffset);
-  const [y, m, d] = effectiveDate.split("-").map(Number);
-  const desiredUtcMs = Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1, hour, 0, 0);
-  // 两步收敛把本地墙上时间映射回 UTC 毫秒，兼容夏令时切换。
-  let estimateMs = desiredUtcMs;
-  for (let i = 0; i < 2; i += 1) {
-    const shown = localDateAndHourFromMs(estimateMs, timeZone);
-    const [sy, sm, sd] = shown.localDate.split("-").map(Number);
-    const shownAsUtc = Date.UTC(
-      sy ?? 1970,
-      (sm ?? 1) - 1,
-      sd ?? 1,
-      shown.hour,
-      shown.minute,
-      shown.second,
-    );
-    const diff = desiredUtcMs - shownAsUtc;
-    if (diff === 0) {
-      break;
-    }
-    estimateMs += diff;
-  }
-  return estimateMs;
 }
 
 const REFLECTION_CHAT_MAX_MESSAGES = 50;
@@ -859,7 +831,7 @@ export function buildReflectionProjection(db: Database.Database, input: Reflecti
          JOIN windows w ON w.window_id = m.window_id
         WHERE w.role_id = ?
           AND w.source <> 'nowadays-autonomy'
-          AND ${LIVE_MESSAGE_SQL}
+          AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
           AND m.is_opening = 0
           AND m.status IN ('received', 'completed', 'interrupted')
         ORDER BY m.created_at DESC, m.sequence DESC

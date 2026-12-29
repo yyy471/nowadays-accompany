@@ -1,9 +1,9 @@
 import type Database from "better-sqlite3";
 import {
-  changedSceneFields, projectSceneForPrompt, sceneFields,
+  changedSceneFields, projectSceneForPrompt, sceneFields, volatileSceneKeys, type FieldTrust,
   type PendingSceneField, type PendingSceneOverlay, type SceneFieldAnchor, type SceneFieldSignal,
 } from "../../domain/scene-field-overlay.js";
-import { windowSceneStateSchema, type WindowSceneState } from "../../domain/scene-ledger.js";
+import { sceneChangeFlagsSchema, windowSceneStateSchema, type WindowSceneState } from "../../domain/scene-ledger.js";
 
 type Scope = Omit<PendingSceneOverlay, "fields">;
 type PendingStatus = "pending" | "applied" | "skipped" | "conflict" | "invalidated";
@@ -36,7 +36,9 @@ export class SceneFieldStore {
     // 最近一轮提取失败时仍需提示其未核实范围。失败不重排队，既有冲突及失效项不能复活。
     if (failedTail) rows.push(...this.db.prepare(`SELECT ${fields} FROM pending_scene_fields
       WHERE role_id=? AND window_id=? AND message_id=? AND status='skipped'
-        AND EXISTS (SELECT 1 FROM scene_extraction_jobs WHERE message_id=? AND status='failed')`)
+        AND EXISTS (SELECT 1 FROM scene_extraction_jobs WHERE message_id=? AND status='failed')
+        AND NOT EXISTS (SELECT 1 FROM message_scene_snapshots s WHERE s.message_id=pending_scene_fields.message_id
+          AND json_type(s.change_flags_json, '$.fieldTrustV1') IS NOT NULL)`)
       .all(this.roleId, windowId, failedTail, failedTail) as FieldRow[]);
     const byMessage = new Map<string, Scope & { fields: PendingSceneField[] }>();
     for (const { key, baseRevision, baseManualRevision, operation, status: _status, ...scope } of rows) {
@@ -47,11 +49,98 @@ export class SceneFieldStore {
     return [...byMessage.values()];
   }
 
-  project(state: WindowSceneState, scope: Omit<Scope, "messageId" | "sequence"> & { lastMessageId: string | null }) {
+  /** 非执行消费者也必须按当前卡、阶段及预设筛掉过期待办。 */
+  projectCurrent(windowId: string, record: { state: WindowSceneState; stageEntryId: string; lastMessageId: string | null },
+    extra: readonly string[] = [], currentFrame = false) {
+    const scope = this.db.prepare("SELECT r.definition_revision AS definitionRevision, COALESCE(p.version, 1) AS presetVersion " +
+      "FROM roles r LEFT JOIN role_dialogue_presets p ON p.role_id=r.role_id WHERE r.role_id=?")
+      .get(this.roleId) as { definitionRevision: number; presetVersion: number };
+    return this.project(record.state, { ...scope, windowId, stageEntryId: record.stageEntryId, lastMessageId: record.lastMessageId },
+      extra, currentFrame);
+  }
+
+  unverified(windowId: string): string[] {
+    return this.db.prepare("SELECT field_key FROM scene_field_versions WHERE role_id=? AND window_id=? AND status IN ('uncertain','pending')")
+      .pluck().all(this.roleId, windowId) as string[];
+  }
+
+  project(state: WindowSceneState, scope: Omit<Scope, "messageId" | "sequence"> & { lastMessageId: string | null },
+    extra: readonly string[] = [], currentFrame = false) {
     const pending = this.pending(scope.windowId, scope.lastMessageId).filter(p => p.stageEntryId === scope.stageEntryId &&
       p.definitionRevision === scope.definitionRevision && p.presetVersion === scope.presetVersion);
-    const keys = pending.flatMap(p => p.fields.map(f => f.key));
-    return projectSceneForPrompt(state, this.anchors(scope.windowId, keys), pending);
+    const keys = [...this.unverified(scope.windowId), ...pending.flatMap(p => p.fields.map(f => f.key))];
+    const legacy = this.legacyUnverified(scope.windowId, scope.lastMessageId, state);
+    return projectSceneForPrompt(state, this.anchors(scope.windowId, keys), pending, [...extra, ...legacy], currentFrame);
+  }
+
+  /** 老快照只有损坏标志。代入保守基线时，仍以该轮以后实际发生的手改为准。 */
+  legacyUnverified(windowId: string, messageId: string | null, state: WindowSceneState) {
+    if (!messageId) return [];
+    const sequence = this.db.prepare("SELECT sequence FROM message_scene_snapshots WHERE role_id=? AND window_id=? AND message_id=? " +
+      "AND CASE WHEN json_valid(change_flags_json) THEN json_extract(change_flags_json,'$.invalidScenePatch')=1 " +
+      "AND json_type(change_flags_json,'$.fieldTrustV1') IS NULL ELSE 1 END")
+      .pluck().get(this.roleId, windowId, messageId) as number | undefined;
+    if (sequence === undefined) return [];
+    const keys = new Set(volatileSceneKeys(state));
+    for (const anchor of this.anchors(windowId, [...keys])) {
+      if (anchor.sourceSequence >= sequence && !anchor.sourceMessageId && anchor.manualRevision === anchor.revision) {
+        keys.delete(anchor.key);
+      }
+    }
+    return [...keys];
+  }
+
+  snapshotTrust(windowId: string, sequence: number): FieldTrust[] {
+    const keys = this.unverified(windowId);
+    const anchors = this.anchors(windowId, keys);
+    const result: FieldTrust[] = anchors.map(({ key, sourceSequence, status }) =>
+      ({ key, sourceSequence, status, reason: "SCENE_UNVERIFIED" }));
+    for (const key of this.db.prepare("SELECT field_key FROM scene_field_versions WHERE role_id=? AND window_id=? AND source_sequence=? " +
+        "AND status='confirmed' AND source_message_id IS NOT NULL").pluck().all(this.roleId, windowId, sequence) as string[]) {
+      result.push({ key, sourceSequence: sequence, status: "confirmed", reason: "SCENE_CONFIRMED" });
+    }
+    return result;
+  }
+
+  /** 迟到的结算只更新该来源及其仍沿用旧值的后继快照，不移动正文锚点。 */
+  rewriteTrust(source: FieldSource, changes: readonly FieldTrust[]) {
+    if (!changes.length) return;
+    const rows = this.db.prepare("SELECT message_id,change_flags_json FROM message_scene_snapshots " +
+      "WHERE role_id=? AND window_id=? AND sequence>=? AND json_valid(change_flags_json) " +
+      "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=message_scene_snapshots.message_id " +
+      "AND m.deleted_at IS NULL AND m.channel='scene' AND m.sender='assistant')").all(
+      this.roleId, source.windowId, source.sequence) as { message_id: string; change_flags_json: string }[];
+    const update = this.db.prepare("UPDATE message_scene_snapshots SET change_flags_json=json_set(change_flags_json,'$.fieldTrustV1',json(?)) " +
+      "WHERE role_id=? AND window_id=? AND message_id=?");
+    for (const row of rows) {
+      const flags = sceneChangeFlagsSchema.safeParse(JSON.parse(row.change_flags_json)).data;
+      if (!flags) continue;
+      const entries = new Map(flags.fieldTrustV1?.map(item => [item.key, item]));
+      for (const change of changes) {
+        const old = entries.get(change.key);
+        if (!old || old.sourceSequence <= change.sourceSequence) entries.set(change.key, change);
+      }
+      update.run(JSON.stringify([...entries.values()]), this.roleId, source.windowId, row.message_id);
+    }
+  }
+
+  failPending(messageId: string, now: string, only?: ReadonlySet<string>) {
+    const rows = this.rows(messageId).filter(row => row.status === "pending" && (!only || only.has(row.key)));
+    const first = rows[0];
+    if (!first) return;
+    const { sequence, windowId } = first;
+    const version = this.db.prepare("SELECT version FROM window_scene_states WHERE role_id=? AND window_id=?")
+      .pluck().get(this.roleId, windowId) as number | undefined;
+    if (!version) return;
+    const anchors = new Map(this.anchors(windowId, rows.map(r => r.key)).map(a => [a.key, a]));
+    const keys = rows.filter(row => {
+      const a = anchors.get(row.key);
+      return !row.key.endsWith("Candidate") && row.key !== "attire" && row.key !== "userLocked" &&
+        (!a || (a.manualRevision === row.baseManualRevision && a.sourceSequence < sequence && a.status !== "locked"));
+    }).map(row => row.key);
+    const source = { windowId, sequence, messageId, version, now };
+    this.record(source, keys, false, "uncertain");
+    this.rewriteTrust(source, keys.map(key => ({ key, sourceSequence: sequence, status: "uncertain", reason: "EXTRACTION_FAILED" })));
   }
 
   rows(messageId: string): FieldRow[] {
@@ -102,7 +191,7 @@ export class SceneFieldStore {
       .run(now, this.roleId, windowId ?? null, windowId ?? null, executionId ?? null, executionId ?? null);
   }
 
-  record(source: FieldSource, keys: Iterable<string>, manual = false) {
+  record(source: FieldSource, keys: Iterable<string>, manual = false, status: "uncertain" | "confirmed" = "confirmed") {
     const save = this.db.prepare(`INSERT INTO scene_field_versions
       (window_id,field_key,role_id,revision,manual_revision,source_sequence,source_message_id,status,updated_at)
       VALUES (@windowId,@key,@roleId,@version,@manual,@sequence,@messageId,@status,@now)
@@ -113,7 +202,7 @@ export class SceneFieldStore {
     for (const key of changed) {
       // 仅 userLocked 保持永久 locked；attire 已开放给延迟提取安全更新（仍受 baseOutfitId 保护与 manualRevision/sourceSequence 冲突校验）。
       save.run({ ...source, roleId: this.roleId, key, manual: manual ? source.version : 0,
-        status: key === "userLocked" ? "locked" : "confirmed" });
+        status: key === "userLocked" ? "locked" : status });
     }
     if (!manual || !changed.size) return;
     // 用户锁定区决定整份证据的使用边界。普通更正只终结本字段和依赖它的待办。
@@ -127,8 +216,9 @@ export class SceneFieldStore {
   }
 
   advance(source: FieldSource, before: WindowSceneState, after: WindowSceneState,
-    reset: boolean, protectPlace: boolean, outfit: boolean) {
+    reset: boolean, protectPlace: boolean, outfit: boolean, accepted: readonly string[] = [], uncertain = new Set<string>()) {
     const changed = new Set(changedSceneFields(before, after));
+    for (const key of accepted) changed.add(key);
     if (protectPlace) changed.add("place");
     if (outfit) changed.add("attire");
     if (reset) {
@@ -141,14 +231,41 @@ export class SceneFieldStore {
         AND (field_key IN ('time','spatial') OR field_key LIKE 'position:%' OR field_key LIKE 'action:%')`)
         .run(source.now, this.roleId, source.windowId, source.sequence);
     }
+    for (const key of changed) uncertain.delete(key);
     this.record(source, changed);
+    this.record(source, uncertain, false, "uncertain");
+  }
+
+  readTrust(windowId: string, messageId: string | null, state: WindowSceneState, sequence: number): FieldTrust[] {
+    if (!messageId) return [];
+    const raw = this.db.prepare("SELECT change_flags_json FROM message_scene_snapshots WHERE role_id=? AND window_id=? AND message_id=?")
+      .pluck().get(this.roleId, windowId, messageId) as string | undefined;
+    if (!raw) return [];
+    try {
+      const flags = JSON.parse(raw);
+      const trust = sceneChangeFlagsSchema.safeParse(flags).data?.fieldTrustV1;
+      if (trust) return trust.filter(t => t.sourceSequence <= sequence);
+      if (!flags.invalidScenePatch && !flags.fieldTrustV1) return [];
+    } catch { /* 旧版损坏快照只能保守恢复。 */ }
+    return volatileSceneKeys(state).map(key => ({ key, sourceSequence: sequence, status: "uncertain", reason: "SCENE_UNVERIFIED" }));
   }
 
   rollback(source: FieldSource, before: WindowSceneState, after: WindowSceneState) {
     const reverted = this.db.prepare(`SELECT field_key FROM scene_field_versions
       WHERE window_id=? AND role_id=? AND source_sequence>?`).pluck()
       .all(source.windowId, this.roleId, source.sequence) as string[];
-    this.record(source, [...reverted, ...changedSceneFields(before, after)]);
+    const restored = this.readTrust(source.windowId, source.messageId, after, source.sequence);
+    const keys = new Set([...reverted, ...changedSceneFields(before, after), ...this.unverified(source.windowId)]);
+    for (const item of restored) {
+      if (item.status === "locked" || item.key === "userLocked") continue;
+      keys.delete(item.key);
+      const origin = item.sourceSequence === source.sequence ? source.messageId :
+        this.db.prepare("SELECT message_id FROM messages WHERE window_id=? AND sequence=? AND deleted_at IS NULL")
+          .pluck().get(source.windowId, item.sourceSequence) as string | undefined;
+      this.record({ ...source, sequence: item.sourceSequence, messageId: origin ?? null }, [item.key], false,
+        item.status === "confirmed" ? "confirmed" : "uncertain");
+    }
+    this.record(source, keys);
     this.db.prepare(`UPDATE pending_scene_fields SET status='invalidated',updated_at=?
       WHERE role_id=? AND window_id=? AND sequence>? AND status='pending'`)
       .run(source.now, this.roleId, source.windowId, source.sequence);
@@ -181,6 +298,11 @@ export function rebuildSceneFieldVersions(db: Database.Database) {
     WHERE w.last_message_id IS NULL OR m.message_id IS NOT NULL`).all() as (FieldSource & { roleId: string; state: string })[];
   for (const { roleId, state, ...source } of rows) {
     const parsed = windowSceneStateSchema.safeParse(JSON.parse(state));
-    if (parsed.success) new SceneFieldStore(db, roleId).record(source, sceneFields(parsed.data).keys());
+    if (!parsed.success) continue;
+    const store = new SceneFieldStore(db, roleId);
+    store.record(source, sceneFields(parsed.data).keys());
+    for (const item of store.readTrust(source.windowId, source.messageId, parsed.data, source.sequence)) {
+      if (item.status === "pending" || item.status === "uncertain") store.record(source, [item.key], false, "uncertain");
+    }
   }
 }

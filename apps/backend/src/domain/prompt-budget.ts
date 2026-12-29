@@ -17,6 +17,14 @@ export interface PromptBudgetReport {
   omittedBlocks: string[];
   duplicateSources: string[];
   protectedExamples: number;
+  completeRecentInteractions?: number;
+  partialRecentInteractions?: number;
+  stancePreserved?: boolean;
+  reductionTier?: "L0" | "L1" | "L2" | "L3";
+  reducedBlockIds?: string[];
+  voiceCoreRetained?: boolean;
+  protectedBlockViolation?: boolean;
+  wireBudgetAfterReduction?: number;
 }
 
 /** 只比较已知来源，不能因为两人说过相同的话就吞掉其中一次发言。每次重算预算都重新建立。 */

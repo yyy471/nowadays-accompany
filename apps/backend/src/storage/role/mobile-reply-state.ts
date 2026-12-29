@@ -17,7 +17,7 @@ interface ReplyAttempt {
 }
 
 // 可见的末条也可能来自电脑。只有本机提交、单独领取且原文版本仍匹配时才读取执行状态。
-function replyAttempt(db: Database.Database, binding: MobileBinding, grant: DirectGrant, last: MobileMessage) {
+export function replyAttempt(db: Database.Database, binding: MobileBinding, grant: DirectGrant, last: MobileMessage) {
   if (last.sender !== "user") return;
   const row = db.prepare(`SELECT m.execution_id AS executionId, m.claimed_by_execution_id AS claimed,
       m.processed_by_execution_id AS processed, e.status, s.attachment_id IS NOT NULL AS hasImage,
@@ -63,14 +63,41 @@ export function mobileReplySummary(db: Database.Database, binding: MobileBinding
     canRetry: !!retryToken, ...(retryToken && { retryToken }) } };
 }
 
+// 旧短信首次查询对外使用的批次号必须稳定，否则手机会把新状态当成另一条请求。
+export const legacyBatchId = (messageId: string) => createHash("sha256").update(messageId).digest("base64url");
+// 无批次时只读推断进度，保留旧客户端已经见过的中断、已回复版本。
+const legacyVersions = {
+  queued: 11, generating: 12, publishing: 13, failed: 15, cancelled: 15, unconfirmed: 15, interrupted: 18, replied: 19,
+};
+export type MobileReplyState = keyof typeof legacyVersions;
+export const legacyReplyVersion = (state: MobileReplyState) => legacyVersions[state];
+
 export function retryMobileReply(db: Database.Database, binding: MobileBinding, grant: DirectGrant,
-  input: MobileReference & { retryToken: string }, ready: () => boolean) {
+  input: MobileReference & { retryToken: string; captionOnly?: boolean | undefined }, ready: () => boolean) {
   const changed = () => new AppError(409, "MOBILE_REPLY_CHANGED", "回复状态已变更，请刷新会话");
   return db.transaction(() => {
     const last = visibleIndex(db, binding, grant).entries.at(-1);
     if (!last || last.messageId !== input.messageId || last.revision !== input.revision) throw changed();
     const attempt = replyAttempt(db, binding, grant, last);
     if (!attempt?.executionId || attempt.retryToken !== input.retryToken) throw changed();
+    // V80 之前的提交没有回复批次。只在验证原始重试令牌后补建，沿用手机已见的合成版本。
+    if (!db.prepare("SELECT 1 FROM mobile_reply_batch_inputs WHERE message_id=?").get(input.messageId)) {
+      const id = legacyBatchId(input.messageId);
+      db.prepare(`INSERT INTO mobile_reply_batches(batch_id,chat_id,state,state_version,updated_at)
+        VALUES(?,?,?,?,?)`).run(id, grant.chatId, attempt.state, legacyReplyVersion(attempt.state), Date.now());
+      db.prepare(`INSERT INTO mobile_reply_batch_inputs SELECT message_id,?,submission_id,? FROM mobile_submissions
+        WHERE message_id=? AND chat_id=?`).run(id, input.revision, input.messageId, grant.chatId);
+    }
+    const batch = db.prepare(`SELECT b.batch_id,b.reason_code,b.caption_only FROM mobile_reply_batch_inputs i
+      JOIN mobile_reply_batches b USING(batch_id) WHERE i.message_id=?`).get(input.messageId) as
+      { batch_id: string; reason_code: string | null; caption_only: number } | undefined;
+    if (!batch || !batch.caption_only && (batch.reason_code === "MOBILE_IMAGE_REJECTED") !== !!input.captionOnly) throw changed();
+    const consumed = db.prepare("UPDATE mobile_reply_attempts SET token_consumed=1 WHERE attempt_id=? AND token_consumed=0")
+      .run(attempt.executionId);
+    if (!consumed.changes && db.prepare("SELECT 1 FROM mobile_reply_attempts WHERE attempt_id=?").get(attempt.executionId)) throw changed();
+    db.prepare(`UPDATE mobile_reply_batches SET state='queued',state_version=state_version+1,
+      caption_only=max(caption_only,?),reason_code=NULL,updated_at=? WHERE batch_id=? AND state<>'replied'`)
+      .run(Number(!!input.captionOnly), Date.now(), batch.batch_id);
     if (!ready()) throw new AppError(409, "MOBILE_ROLE_STOPPED", "请先在电脑恢复角色活动");
     // 只释放该条短信。保留原提交、执行与计量记录，交给手机专用调度重新鉴权并独立领取。
     const updated = db.prepare(`UPDATE messages SET processed_by_execution_id=NULL, updated_at=?

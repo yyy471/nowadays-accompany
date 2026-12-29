@@ -1,5 +1,6 @@
 import { AppError } from "../../domain/errors.js";
 import { mobileMessages, type MobileBinding, type MobileGroupSource, type MobileMessage, type MobileReference } from "../../domain/mobile.js";
+import { mobileInteractionState } from "../../storage/conversation/mobile-room-interactions.js";
 import { markRoomMessages, roomPhoneRows } from "../../storage/conversation/mobile-room-data.js";
 import type { RoomStore } from "../../storage/conversation/room-store.js";
 import { messageCursor, messagePage } from "../../storage/role/mobile-sync.js";
@@ -58,10 +59,17 @@ function roomActivity(room: RoomStore, binding: MobileBinding, grant: GroupGrant
   const end = entries.at(-1);
   const expected = end && last && end.messageId === last.turnId && end.revision === last.revision
     ? { messageId: end.messageId, revision: end.revision } : null;
-  const base = { version: state.version, expected };
+  const base: { version: number; expected: typeof expected; interaction?: { kind: string; memberId: string;
+    messageId: string; revision: number } } = { version: state.version, expected };
   const scope = roomScope(binding, grant, "send");
   const visible = grant.seats.filter(s => s.phonePresent);
   if (!visible.length) return { ...base, status: "busy" };
+  const turns = roomPhoneRows(room, scope, { limit: 16 }).map(r => r.turn).filter(t =>
+    entries.some(m => m.messageId === t.turnId && m.revision === t.revision));
+  const open = mobileInteractionState(room, scope, turns, visible.map(s => s.roleId)).interactions[0];
+  const member = open && visible.find(s => open.targetIds.includes(s.roleId));
+  if (open && member) base.interaction = { kind: open.kind, memberId: member.memberId,
+    messageId: open.sourceTurnId, revision: open.sourceRevision };
   if (last && !last.deleted && !last.sealed && last.status === "completed" && state.presented !== last.turnId + "/" + last.revision) {
     const segmentId = last.segments.at(-1)?.segmentId;
     if (expected && segmentId && last.kind === "role" && grant.canContinue) {

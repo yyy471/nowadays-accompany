@@ -279,3 +279,15 @@ test("DL-235 P2R-02：canSwitchOpening 在等待态与权威 openingLocked 下�
   state.openingLocked = true;
   assert.equal(buildSnapshot(state, () => 1, "role-1").canSwitchOpening, false);
 });
+
+test("跨轮未核实提示独立于最近一次错误，保存其他字段不会清空历史持物", () => {
+  const notice = target.sceneTrustNotice({ uncertainFields: ["手持物", "站位"], lastScenePatchInvalid: false });
+  assert.match(notice, /手持物、站位尚未核实.*上次记录.*暂不作为当前事实/u);
+  assert.equal(target.sceneTrustNotice({}), "");
+  assert.match(target.sceneTrustNotice({ lastScenePatchInvalid: true }), /未通过核验/u);
+  const saved = empty();
+  saved.present.push({ name: "阿澄", kind: "role", holding: "茶杯", position: "窗边", mood: "迟疑", action: "", appearanceDelta: "", subtext: "" });
+  const draft = target.cloneWindowSceneState(saved);
+  draft.notes.push("只改便签");
+  assert.deepEqual(target.normalizeWindowSceneStateForSave(draft).present, saved.present);
+});

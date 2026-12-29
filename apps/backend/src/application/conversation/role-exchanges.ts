@@ -1,3 +1,4 @@
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -176,7 +177,7 @@ export class RoleExchangeService {
       const terms = memoryQueryTokens(topic, "auto").filter(term => term.length >= 2);
       // 仅检索自己在本机直接窗口实际发表的回复，避免把用户私下原话带进互聊。
       const recent = db.prepare(`SELECT m.created_at AS at, substr(m.content,1,2000) AS text FROM messages m
-        JOIN windows w USING(window_id) WHERE w.role_id=? AND w.source='nowadays' AND ${LIVE_MESSAGE_SQL} AND m.is_opening=0 AND ${SPOKEN_REPLY_SQL}
+        JOIN windows w USING(window_id) WHERE w.role_id=? AND w.source='nowadays' AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND m.is_opening=0 AND ${SPOKEN_REPLY_SQL}
         ORDER BY m.created_at DESC,m.rowid DESC LIMIT 32`).all(roleId) as {at: string; text: string}[];
       const spoken = recent.flatMap(row => {
         const text = row.text.toLowerCase();

@@ -27,7 +27,7 @@ export interface WindowCyclePolicy {
 }
 
 /** 同一份消息供近期原话和滚动摘要使用，来源由持久窗口决定，不能按本轮任务的计费类型反推。 */
-export type CycleMessage = ConversationMessageView & { readonly autonomous?: true };
+export type CycleMessage = ConversationMessageView & { readonly autonomous?: true; readonly interactionKey?: string };
 
 export interface ProposedWindowCompaction {
   windowId: string;
@@ -111,6 +111,7 @@ interface WindowContextStateRow {
 }
 
 interface CommittedMessageRow {
+  interaction_key: string | null;
   autonomous: 0 | 1;
   source_platform: string;
   channel: "scene" | "phone";
@@ -202,7 +203,11 @@ function listCommittedPublicMessages(
   ).get(windowId, JSON.stringify([...pendingIds])) as { sequence: number | null };
   const rows = db
     .prepare(
-      `SELECT message_id, window_id, sender, content, status, sequence, created_at, channel, source_platform,
+      `SELECT message_id, window_id, sender,
+              CASE WHEN sender='user' THEN processed_by_execution_id ELSE execution_id END AS interaction_key,
+              CASE WHEN status='interrupted' AND sender='assistant' THEN COALESCE(
+                (SELECT published_text FROM execution_outputs WHERE message_id=m.message_id ORDER BY output_epoch DESC LIMIT 1), content)
+                ELSE content END AS content, status, sequence, created_at, channel, source_platform,
               (SELECT w.source = 'nowadays-autonomy' FROM windows w WHERE w.window_id = m.window_id) AS autonomous
        FROM messages m
        WHERE window_id = ? AND status != 'generating' AND ${LIVE_MESSAGE_SQL}
@@ -229,6 +234,7 @@ function listCommittedPublicMessages(
       channel: row.channel,
       sourcePlatform: row.source_platform,
       ...(row.autonomous && { autonomous: true as const }),
+      ...(!row.autonomous && row.interaction_key && { interactionKey: row.interaction_key }),
       content: row.content,
       status: row.status,
       sequence: row.sequence,
@@ -283,12 +289,20 @@ export function listStoryContinuationMessageIds(
  *   起点时直接从目标索引开始，避免连续续写一直退到很早的 user 消息或首索引。
  */
 export function alignKeepStartIndex(
-  messages: readonly ConversationMessageView[],
+  messages: readonly CycleMessage[],
   targetKeep: number,
   continuationMessageIds?: ReadonlySet<string>,
 ): number {
   if (messages.length <= targetKeep) return 0;
   const index = messages.length - targetKeep;
+  const key = messages[index]?.interactionKey;
+  if (key) {
+    let start = index;
+    // 旧导入可能复用同一执行编号，已经回复过的轮次和不同渠道不能一起回退。
+    while (start > 0 && messages[start - 1]?.interactionKey === key &&
+        messages[start - 1]?.sender === "user" && messages[start - 1]?.channel === messages[index]?.channel) start--;
+    if (messages[start]?.sender === "user") return start;
+  }
   const isTurnStart = (message: ConversationMessageView | undefined): boolean =>
     message !== undefined &&
     (message.sender === "user" || continuationMessageIds?.has(message.messageId) === true);
@@ -518,7 +532,7 @@ export function formatWindowRollingSummary(
     return "";
   }
   return [
-    `当前窗口早期历史滚动摘要（版本 v${state.summaryVersion}，覆盖至消息序号 #${state.coveredUntilSequence}；仅作早先谈话脉络参考，若与近期原话或长期记忆中已纠偏的事实冲突，以近期原话和长期记忆中的纠偏事实为准；如需核对具体原话请用 history_lookup 回查）：`,
+    `当前窗口早期历史滚动摘要（版本 v${state.summaryVersion}，覆盖至消息序号 #${state.coveredUntilSequence}；仅作早先谈话脉络参考，不能单凭摘要认定授权、约定成立或承诺已履行。若与近期原话或长期记忆中已纠偏的事实冲突，以近期原话和长期记忆中的纠偏事实为准；如需核对具体原话请用 history_lookup 回查）：`,
     state.summaryText.trim(),
   ].join("\n");
 }

@@ -8,7 +8,7 @@ import type {
   MemorySourceKind,
 } from "../../domain/memory.js";
 import { readWebEvidenceProjection } from "../conversation/web-reading.js";
-import { evidenceRoundShieldSql, RELEASED_DEFERRED_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "./evidence.js";
+import { formationEligibleSql,priorityEvidenceSql,evidenceRoundShieldSql, RELEASED_DEFERRED_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -56,7 +56,7 @@ export class MemoryEvidenceStore {
          JOIN evidence_records er ON er.evidence_id = s.evidence_id
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
          WHERE s.batch_id = ? AND er.role_id = ? AND ep.status = 'processing'
-           AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
+           AND ${formationEligibleSql} AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
            AND s.status IN ('pending', 'failed')
          ORDER BY er.role_sequence ASC, s.segment_index ASC`,
       )
@@ -210,7 +210,7 @@ export class MemoryEvidenceStore {
              JOIN evidence_records er ON er.evidence_id = s.evidence_id
              JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
              WHERE s.batch_id = ? AND er.role_id = ? AND ep.status = 'processing'
-           AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
+           AND ${formationEligibleSql} AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
                AND s.status IN ('pending', 'failed')
              ORDER BY er.role_sequence ASC, s.segment_index ASC`,
           )
@@ -418,7 +418,7 @@ export class MemoryEvidenceStore {
       FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
       JOIN group_turn_mirrors mirror ON mirror.turnId = er.source_id
       WHERE er.role_id = ? AND er.source_kind = 'group_turn'
-        AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked') AND ep.status = 'pending'
+        AND ${formationEligibleSql} AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked') AND ep.status = 'pending'
       GROUP BY mirror.roomId ORDER BY firstSequence`).all(roleId) as PendingRoomEvidenceStat[];
   }
 
@@ -433,9 +433,16 @@ export class MemoryEvidenceStore {
       FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
       JOIN group_turn_mirrors mirror ON mirror.turnId = er.source_id
       WHERE er.role_id = ? AND er.source_kind = 'group_turn'
-        AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
+        AND ${formationEligibleSql} AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')
         AND (ep.status IN ('pending', 'failed') OR (ep.status = 'deferred' AND ${RELEASED_DEFERRED_SQL}))
       GROUP BY mirror.roomId ORDER BY MIN(er.role_sequence)`).all(roleId) as RoomEvidenceSchedule[];
+  }
+
+  hasPriorityEvidence(roleId:string,now:string) {
+    return !!this.db.prepare(`SELECT 1 FROM evidence_records er JOIN evidence_processing ep USING(evidence_id)
+      JOIN autonomy_evidence_policy ap USING(evidence_id) WHERE er.role_id=? AND ap.disposition='priority'
+        AND (ap.eligible_at IS NULL OR ap.eligible_at<=?) AND (ep.status='pending' OR ep.status='failed' AND ep.next_retry_at<=?)
+        AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")} LIMIT 1`).get(roleId,now,now);
   }
 
   pendingMessageStats(roleId: string): PendingMessageStat[] {
@@ -459,8 +466,8 @@ export class MemoryEvidenceStore {
                 END AS last_window_activity_at
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
-         WHERE er.role_id = ? AND er.source_kind = 'message' AND ep.status = 'pending'
-           AND NOT ${evidenceRoundShieldSql("er")}
+         WHERE er.role_id = ? AND er.source_kind = 'message' AND ep.status = 'pending' AND NOT ${priorityEvidenceSql}
+           AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}
          GROUP BY er.window_id`,
       )
       .all(roleId, roleId) as Array<{
@@ -494,7 +501,7 @@ export class MemoryEvidenceStore {
            AND ep.status = 'pending'
            AND COALESCE(er.window_id, '') = COALESCE(?, '')
            AND m.deleted_at IS NULL
-           AND NOT ${evidenceRoundShieldSql("er")}
+           AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}
          ORDER BY er.role_sequence ASC`,
       )
       .all(roleId, windowId) as Array<{ content: string }>;
@@ -512,8 +519,8 @@ export class MemoryEvidenceStore {
         `SELECT COUNT(*) AS count
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
-         WHERE er.role_id = ? AND er.task_id = ? AND ep.status = 'pending'
-           AND NOT ${evidenceRoundShieldSql("er")}`,
+         WHERE er.role_id = ? AND er.task_id = ? AND ep.status = 'pending' AND NOT ${priorityEvidenceSql}
+           AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId, taskId) as { count: number };
     return row.count;
@@ -528,7 +535,7 @@ export class MemoryEvidenceStore {
           WHERE er.role_id = ? AND ep.status = 'failed'
             AND ep.next_retry_at IS NOT NULL
             ${excludeRooms ? "AND er.source_kind <> 'group_turn'" : ""}
-            AND NOT ${evidenceRoundShieldSql("er")}`,
+            AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId) as { at: string | null };
     return row.at;
@@ -543,7 +550,7 @@ export class MemoryEvidenceStore {
           WHERE er.role_id = ? AND ep.status = 'failed'
             AND (ep.next_retry_at IS NULL OR ep.next_retry_at <= ?)
             ${excludeRooms ? "AND er.source_kind <> 'group_turn'" : ""}
-            AND NOT ${evidenceRoundShieldSql("er")}
+            AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}
           LIMIT 1`,
       )
       .get(roleId, now) as { due: number } | undefined;
@@ -557,7 +564,7 @@ export class MemoryEvidenceStore {
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
          WHERE er.evidence_id = ? AND er.role_id = ?
-           AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')`,
+           AND ${formationEligibleSql} AND NOT EXISTS (SELECT 1 FROM experience_references r WHERE r.evidence_id=er.evidence_id AND r.status='revoked')`,
       )
       .get(evidenceId, roleId) as
       | (EvidenceRow & { attempt_count: number })
@@ -705,7 +712,7 @@ export class MemoryEvidenceStore {
          FROM evidence_records er
          JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
          WHERE er.role_id = ?
-           AND NOT ${evidenceRoundShieldSql("er")}`,
+           AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}`,
       )
       .get(roleId) as {
       pending: number | null;

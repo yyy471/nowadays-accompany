@@ -2,7 +2,7 @@ import { segmentMessage } from "../../../../domain/message-segments.js";
 import type { RoleplayFrame } from "../roleplay-frame.js";
 
 /** 示例里的私称也可能在句中或句尾。只筛近端口吻范例，不修改作者原卡或本人的认知。 */
-export function groupVoiceSamples({ projection }: RoleplayFrame) {
+export function groupVoiceSamples({ projection }: Pick<RoleplayFrame, "projection">) {
   if (!projection.voiceSamples) return "";
   const restrictions = [projection.coreText, projection.clockCore, projection.stageVoice].join("\n")
     .split(/[。；\n]/u).filter(line => /私下|私信|独处|两人|无人|单独/u.test(line) && /称|叫|唤|喊|昵称/u.test(line));

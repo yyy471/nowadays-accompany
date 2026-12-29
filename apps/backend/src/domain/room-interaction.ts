@@ -1,3 +1,4 @@
+import type { InteractionKind, InteractionPart } from "./room-exchange.js";
 import type { RoomTurn } from "./room-turn.js";
 
 /** 旁白和临时配角的话不能用来推断席位本人的打算。 */
@@ -13,7 +14,7 @@ export interface OpenInteraction {
   roomId: string;
   sourceTurnId: string;
   sourceRevision: number;
-  kind: "question" | "invitation" | "disagreement" | "handoff";
+  kind: InteractionKind;
   initiatorId: string;
   targetIds: readonly string[];
   witnessIds: readonly string[];
@@ -24,7 +25,7 @@ export interface OpenInteraction {
 
 export interface RoomInteractionSignals {
   requests: { kind: OpenInteraction["kind"]; targetId: string }[];
-  declined: boolean;
+  parts: InteractionPart[];
 }
 
 export interface SpeakerActivity {

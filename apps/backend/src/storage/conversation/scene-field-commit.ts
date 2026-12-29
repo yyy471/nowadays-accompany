@@ -153,6 +153,8 @@ export function finishFieldCommit(store: SceneFieldStore, job: SceneExtractionJo
     result.applied.push(key);
     store.mark(job.messageId, "applied", now, key);
   }
-  store.record({ windowId: job.windowId, version, now, messageId: job.messageId, sequence: job.sequence }, confirmed);
+  const source = { windowId: job.windowId, version, now, messageId: job.messageId, sequence: job.sequence };
+  store.record(source, confirmed);
+  store.rewriteTrust(source, [...confirmed].map(key => ({ key, sourceSequence: job.sequence, status: "confirmed", reason: "SCENE_CONFIRMED" })));
   return result;
 }

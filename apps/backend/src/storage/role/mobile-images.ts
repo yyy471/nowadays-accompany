@@ -37,3 +37,22 @@ export function mobileReplyAttachment(db: Database.Database, executionId: string
     JOIN mobile_execution_inputs i ON i.message_id=s.message_id AND i.revision=v.revision
     WHERE i.execution_id=? AND s.message_id=?`).pluck().get(executionId, messageId) as string | null | undefined;
 }
+
+export function replyMediaMode(db: Database.Database, messageId: string) {
+  return db.prepare(`SELECT b.retention, b.caption_only, b.expires_at FROM mobile_reply_batches b
+    JOIN mobile_reply_batch_inputs i USING(batch_id) WHERE i.message_id=?`).get(messageId) as
+    { retention: string | null; caption_only: number; expires_at: number | null } | undefined;
+}
+
+export function transientAttachments(db: Database.Database, executionId: string | undefined, now: number) {
+  return db.prepare(`SELECT a.attachment_id AS id, s.message_id AS messageId, a.relative_path AS path,
+    b.retention, b.state, m.content, s.chat_id AS chatId, v.revision, v.ordinal
+    FROM mobile_reply_batches b JOIN mobile_reply_batch_inputs i USING(batch_id)
+    JOIN mobile_submissions s USING(message_id) JOIN messages m USING(message_id)
+    JOIN mobile_message_versions v USING(message_id)
+    JOIN message_attachments a ON a.attachment_id=s.attachment_id AND a.message_id=m.message_id
+    WHERE b.retention IN ('turnOnly','rememberTopic') AND a.status='committed' AND a.kind='image'
+      AND (b.expires_at<=? OR m.execution_id=? AND b.state IN ('replied','failed','cancelled','interrupted'))`)
+    .all(now, executionId ?? null) as { id: string; messageId: string; path: string; retention: string; state: string;
+      content: string; chatId: string; revision: number; ordinal: number }[];
+}

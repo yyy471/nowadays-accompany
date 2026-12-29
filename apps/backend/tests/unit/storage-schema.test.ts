@@ -476,7 +476,7 @@ test("V60 至 V69 各真实旧结构逐版升级 V71，重开、日终唯一约�
         assert.equal(db.pragma("user_version", {simple:true}), BUSINESS_SCHEMA_VERSION);
         assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "原稿");
         assert.equal(db.prepare("SELECT count(*) FROM reflection_opportunities").pluck().get(), pass);
-        const insert = db.prepare(`INSERT INTO reflection_opportunities VALUES (?, 'r','evening','2026-12-17','x',NULL,1,?,'claimed','x','x')`);
+        const insert = db.prepare(`INSERT INTO reflection_opportunities (opportunity_id,role_id,kind,local_date,eligible_at,expires_at,source_revision,idempotency_key,status,created_at,updated_at) VALUES (?, 'r','evening','2026-12-17','x',NULL,1,?,'claimed','x','x')`);
         if (!pass) insert.run("first","one");
         assert.throws(() => insert.run("second","two"), /UNIQUE/);
       } finally { db.close(); }
@@ -592,7 +592,12 @@ test("app and role stores initialize, persist and reopen", async () => {
       "group_room_avatars",
       "group_rooms",
       "image_services",
+      "mobile_billing_intents",
+      "mobile_cognition_invalidations",
+      "mobile_cognition_policy_events",
+      "mobile_contact_events",
       "mobile_live_calls",
+      "mobile_live_note_scopes",
       "mobile_live_notes",
       "model_test_calls",
       "model_test_capabilities",

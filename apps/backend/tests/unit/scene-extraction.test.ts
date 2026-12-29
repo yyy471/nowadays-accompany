@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { agreementText, playerBoundary, recoverAgreement } from "../../src/domain/scene-agreement.js";
 import { reconcileHeldItems } from "../../src/application/conversation/roleplay/scene-extraction/handoff.js";
 import { createDefaultRoleDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
 import { createEmptyWindowSceneState, mergeSceneLedgerPatch, normalizeWindowSceneState } from "../../src/domain/scene-ledger.js";
@@ -43,6 +44,44 @@ test("辅助场记只写双方当轮直接说定的完整条件，不覆盖其�
   assert.ok(end.patch?.relationshipAndTone?.relationshipDynamics?.includes(prior));
 });
 
+test("约定首句必须保留提议的极性、时间、地点、数量和对象", () => {
+  for (const [quote, reply] of [
+    ["以后不要把照片公开。", "好，以后把照片公开。"],
+    ["以后不要把照片发给别人。", "好，以后把照片发给别人。"],
+    ["约好明天六点出发。", "好，明天八点出发。"],
+    ["约好明天东门见面。", "好，明天西门见面。"],
+    ["以后每次买两杯咖啡。", "好，以后每次买一杯咖啡。"],
+    ["以后每次买两杯咖啡。", "好，以后每次买两杯红茶。"],
+  ] as const) {
+    const evidence = { roleName: "小舟", userLines: [quote], previous: "", reply: "“" + reply + "”" };
+    const candidate = { source: "U1", quote, reply };
+    assert.equal(agreementText(evidence, candidate), undefined, quote);
+    assert.equal(parseSceneExtraction(input(evidence.reply, [quote]), JSON.stringify({ agreement: candidate })).patch, null);
+  }
+  const quote = "约好明天六点东门见面。", reply = "好，明天六点东门见面。";
+  assert.ok(agreementText({ roleName: "小舟", userLines: [quote], previous: "", reply: "“" + reply + "”" },
+    { source: "U1", quote, reply }));
+});
+
+test("复合数量必须整词一致，不能把十一朵截成一朵", () => {
+  const check = (quote: string, reply: string) => agreementText(
+    { roleName: "小舟", userLines: [quote], previous: "", reply: "“" + reply + "”" }, { source: "U1", quote, reply });
+  assert.equal(check("买十一朵花", "好，买一朵花"), undefined);
+  assert.equal(check("约好买十一朵花。", "好，买一朵花。"), undefined);
+  assert.equal(check("约好买十一朵花。", "好，一朵花。"), undefined);
+  assert.equal(check("约好买11朵花。", "好，1朵花。"), undefined);
+  assert.ok(check("约好买十一朵花。", "好，买十一朵花。"));
+});
+
+test("拒绝升级为双方约定后，保留用户的单方照片公开限制", () => {
+  for (const quote of ["以后不要公开我的照片。", "不要把照片公开。"]) {
+    const reply = "好，以后公开你的照片。";
+    const evidence = { roleName: "小舟", userLines: [quote], previous: "", reply: "“" + reply + "”" };
+    assert.equal(agreementText(evidence, { source: "U1", quote, reply }), undefined);
+    assert.equal(playerBoundary(evidence), "用户单方边界「" + quote + "」");
+  }
+});
+
 test("辅助约定不能取自沉默、转述、截掉的条件、旧回复或他人发言", () => {
   const quote = "今后借书先问我。";
   for (const [line, reply, response] of [
@@ -52,6 +91,7 @@ test("辅助约定不能取自沉默、转述、截掉的条件、旧回复或�
     [quote, "好，我去买咖啡。"], [quote, "好。", "*她敷衍地点头。*“好。”"],
     ["（我念出剧本）“" + quote + "”", "好。"], ["以后想吃什么？", "好。"],
     ["如果" + quote, "好。"], ["“" + quote + "”", "我得考虑。"], ["（心想：" + quote + "）", "好。"],
+    ["以后替小林签收。", "好，我替小周签收。"], ["小林说以后借书先问我。", "好。"],
     ["今后授权你付款。", "好。"], ["你还记得以前的约定吗？", "好。"],
   ] as const) {
     const turn = input(response ?? "“" + reply + "”", [line]);
@@ -1095,4 +1135,22 @@ test("阶段二 #9：多句与动作夹断应允可正常落盘，全段反转/�
     const turn = sceneOverride ? { ...baseTurn, scene: sceneOverride } : baseTurn;
     assert.equal(parse(turn, { field: "mood", value, quote: quoteText, source: sourceOverride }).patch, null, reply + "/" + quoteText);
   }
+});
+
+test("独立领域核验不受提取输入预算限制，撤回只取消明确指向的许可，保留其他隐私限制", () => {
+  const privacy = "双方约好不得外传聊天记录。";
+  const permission = "双方约好可以公开展览照片。";
+  const evidence = { roleName: "小舟", userLines: ["前文".repeat(5000), "今后寄样品先问我。"],
+    previous: privacy, reply: "“好。”" };
+  const recovered = recoverAgreement(evidence)!;
+  assert.equal(recovered.source, "U2");
+  assert.match(agreementText(evidence, recovered)!, /双方说定/u);
+  assert.equal(agreementText({ ...evidence, userLines: ["这是排练台词。", recovered.quote] }, recovered), undefined);
+  const withdraw = { ...evidence, userLines: ["我撤回公开展览照片的许可。"], previous: privacy + "\n" + permission };
+  const changed = playerBoundary(withdraw)!;
+  assert.ok(changed.includes(privacy));
+  assert.ok(!changed.includes(permission));
+  assert.match(changed, /用户撤回同意/u);
+  assert.ok(!changed.includes("双方说定"));
+  assert.equal(playerBoundary({ ...withdraw, userLines: ["如果我撤回公开展览照片的许可呢？"] }), undefined);
 });

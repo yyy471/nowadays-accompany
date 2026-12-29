@@ -1174,7 +1174,7 @@ function loadSceneSnapshot(
   if (latestAssistant?.message_id !== messageId) {
     if (messageSnapshot === null) return null;
     const filtered = filterSceneStateForSceneImage(
-      messageSnapshot.snapshot,
+      ledgerStore.projectSnapshot(messageSnapshot),
       resolvedPreset.enabledBuiltinGroups,
     );
     const hasManualProtagonist =
@@ -1189,7 +1189,7 @@ function loadSceneSnapshot(
   }
   const windowState = ledgerStore.getWindowState(windowId, dialogueMode);
   const filteredLatest = filterSceneStateForSceneImage(
-    windowState.state,
+    ledgerStore.projectCurrent(windowId, windowState, [], true).state,
     resolvedPreset.enabledBuiltinGroups,
   );
   const hasManualProtagonist =

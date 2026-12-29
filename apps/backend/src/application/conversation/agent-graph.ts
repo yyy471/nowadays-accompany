@@ -31,6 +31,7 @@ import type {
 } from "../../domain/conversation.js";
 import {
   isIncompleteCompletion,
+  isLengthStop,
   isVisionUnsupportedError,
   type ModelContinuation,
   type ModelMessage,
@@ -50,6 +51,7 @@ import { ReplyChannelHeaderParser } from "../../domain/reply-channel-header.js";
 import {
   InlineSceneTagParser,
   type InlineSceneTagOptions,
+  type SceneBlockResult,
 } from "../../domain/inline-scene-tags.js";
 import {
   InlineCaptureTagParser,
@@ -164,8 +166,9 @@ export class AgentGraphRunner implements TurnEngine {
       } else if (nextNode === "tools") {
         state = { ...state, ...await this.toolsNode(state) };
         // 角色互聊的发言已由工具双边提交，直接交回调度层。
-        if (state.taskAction?.kind === "finish" && state.taskAction.endReason === "ROLE_EXCHANGE_DELIVERED" &&
-            state.rounds.at(-1)?.toolCalls.at(-1)?.name === "role_chat_reply") {
+        if (state.taskAction?.kind === "finish" && (
+          state.taskAction.endReason === "ROLE_EXCHANGE_DELIVERED" && state.rounds.at(-1)?.toolCalls.at(-1)?.name === "role_chat_reply" ||
+          state.taskAction.endReason === "AUTONOMY_FINISHED" && state.rounds.at(-1)?.toolCalls.at(-1)?.name === "autonomy_finish")) {
           nextNode = "done";
         } else {
           nextNode = state.stopKind !== null ? "closing" : "model";
@@ -246,7 +249,7 @@ export class AgentGraphRunner implements TurnEngine {
       visionMode === "unsupported"
         ? stripImagesWithNotice(
             rawPrepared,
-            "[当前对话模型不支持视觉识图，无法直接查看图片内容，请勿编造画面]",
+            "[当前对话模型不支持视觉识图，无法直接查看图片内容，请勿编造画面。本轮无法查看图片，不得编造]",
           )
         : rawPrepared;
     const sampling = this.deps.sampling;
@@ -269,7 +272,7 @@ export class AgentGraphRunner implements TurnEngine {
         system: "",
         messages: preparedMessages,
         // 收尾仍提供工具定义；返回的调用一律不派发。
-        tools: this.toolSpecs(),
+        tools: this.toolSpecs(this.deps.purpose==="autonomous" && (current.contextWindowTokens ?? Infinity)<=8192),
         signal: this.deps.signal,
       },
       prompt: typeof prompt === "string" ? { required: prompt, optional: [] } : prompt,
@@ -362,29 +365,31 @@ export class AgentGraphRunner implements TurnEngine {
     let inlineParser: InlinePerformanceTagParser | null = null;
     const inlineScene = this.deps.inlineSceneTags;
     const inlineCapture = this.deps.inlineCaptureTags;
-    // 轻量或预算裁切后，模型仍可能沿用上一轮的私密场记格式。只有玩家明确讨论该字面
-    // 或预设自定义捕获占用了同名标签时，才把未请求的标记留给原处理路径。
-    const protectContinuity = stripContinuityTags || (inlinePerformance !== undefined &&
-      !request.messages.some(m => m.source?.currentUserRequest && /nd-continuity/iu.test(m.content)) &&
-      !inlineCapture?.specs.some(s => /nd-continuity/iu.test(s.open + s.close)));
+    // 请求生成短场记和保护私密边界是两个独立决定。字面讨论、裁切或同名捕获都不取消保护。
+    const privateOpen = () => thinkParser?.inPrivateBlock === true;
+    const overflowed = () => thinkParser?.sawOverflow === true;
     const hasPrivateRecord = () => stripContinuityTags || thinkParser?.sawContinuity === true;
     // 只将成功尝试的隐藏候选交回宿主。已经发布的正文和演出偏移仍按原时序保留。
+    const blocks: SceneBlockResult[] = [];
     const patches: SceneLedgerPatch[] = [];
     const captures: CapturedTagBlock[] = [];
     let invalidScene = false;
     let trailingSceneBlock = false;
+    let truncatedTail = false;
+    let unsafeTool = false;
     let truncatedCapture = false;
     const resetInlineParsers = (): void => {
       protocolFault = undefined;
+      blocks.length = 0;
+      truncatedTail = unsafeTool = false;
       patches.length = 0;
       captures.length = 0;
       invalidScene = truncatedCapture = false;
       trailingSceneBlock = false;
-      thinkParser = stripThinkingTags || protectContinuity
-        ? new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: protectContinuity }) : null;
+      thinkParser = new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: true });
       sceneParser = inlineScene === undefined
         ? null
-        : new InlineSceneTagParser(sceneTagParserOptions(inlineScene));
+        : new InlineSceneTagParser({ ...sceneTagParserOptions(inlineScene), onBlock: block => blocks.push(block) });
       captureParser = inlineCapture === undefined || inlineCapture.specs.length === 0
         ? null
         : new InlineCaptureTagParser(captureTagParserOptions(inlineCapture));
@@ -440,6 +445,7 @@ export class AgentGraphRunner implements TurnEngine {
         }
       }
       if (sceneParser !== null) {
+        truncatedTail = sceneParser.inSceneTail;
         const sceneTail = sceneParser.flush();
         trailingSceneBlock = sceneParser.endsWithBlock;
         patches.push(...sceneTail.patches);
@@ -529,7 +535,7 @@ export class AgentGraphRunner implements TurnEngine {
       rawResponse?: unknown;
     } | null = null;
     let streamFailure: { error: unknown } | null = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < (this.deps.dispatchPolicy === "singleAttempt" ? 1 : 2); attempt += 1) {
       // 图片被拒后的纯文本重试也是新派发，等待期间原请求可能已停止或撤权。
       if (attempt > 0) this.deps.checkRunning();
       const attemptMessages = attempt === 0
@@ -582,6 +588,10 @@ export class AgentGraphRunner implements TurnEngine {
             continue;
           }
           if (event.type === "tool_call") {
+            if (privateOpen() || containsPrivateMarker(event)) {
+              unsafeTool = true;
+              continue;
+            }
             // 未声明工具的只读请求只接受文字。忽略上游越界的调用及其原生续轮材料。
             if (this.deps.replyOnly) continue;
             // 拦截后仅留下拒绝标记，避免敏感入参进入后续轮次和执行检查点。
@@ -610,7 +620,7 @@ export class AgentGraphRunner implements TurnEngine {
               ? {}
               : { continuation: { ...event.continuation, resourceId: current.resourceId } }),
             // 原始协议分片可能包含临时场记。该轮只保存净化过的续轮材料及计量。
-            ...(this.deps.replyOnly || event.rawResponse === undefined || hasPrivateRecord() ||
+            ...(this.deps.replyOnly || event.rawResponse === undefined || hasPrivateRecord() || containsPrivateMarker(event.rawResponse) ||
               calls.some(c => needsCredentialEntry(c.name, c.arguments))
               ? {}
               : { rawResponse: event.rawResponse }),
@@ -623,7 +633,22 @@ export class AgentGraphRunner implements TurnEngine {
             reason: "STREAM_TRUNCATED",
           });
         }
-        if (isIncompleteCompletion(completed)) {
+        if (unsafeTool || (overflowed() && calls.length)) protocolFault ??= "CONTINUITY_TOOL_CONFLICT";
+        if (overflowed()) {
+          delete completed.rawResponse;
+          delete completed.continuation;
+        }
+        // 只有明确长度终帧、首轮无工具、严格尾标记、分段器已发布全部正文才可正常结束。
+        const tailOnly = isLengthStop(completed.stopReason) && inlineScene?.allowTruncatedTail && truncatedTail &&
+          !protocolFault && !overflowed() && !calls.length && !completed.continuation && !state.round &&
+          !state.taskId && !state.pendingCalls.length && !state.successfulToolCalls && !truncatedCapture &&
+          !!roundText.slice(echoChars).trim() && this.deps.onTrailingControlBlock?.() === true;
+        if (tailOnly) {
+          patches.length = captures.length = 0;
+          blocks.splice(0, blocks.length, { patch: {}, rejectedKeys: [], structuralFault: true, truncated: true, empty: false });
+          invalidScene = true;
+          delete completed.rawResponse;
+        } else if (isIncompleteCompletion(completed)) {
           throw new ModelRequestFailedError("模型响应显式不完整", {
             reason: "INCOMPLETE_RESPONSE",
             stopReason: completed.stopReason,
@@ -631,21 +656,14 @@ export class AgentGraphRunner implements TurnEngine {
         }
         // 续轮材料中的可见正文同样先剥标签，避免下一轮把标签回放给模型；
         // 工具事实、思考内容与签名等非可见字段保持原样。
-        if (
-          !protocolFault &&
-          (stripThinkingTags || protectContinuity ||
-            this.deps.stripReplyChannelHeader ||
-            inlinePerformance !== undefined ||
-            inlineScene !== undefined ||
-            inlineCapture !== undefined) &&
-          completed.continuation !== undefined
-        ) {
+        if (!protocolFault && completed.continuation !== undefined) {
           let continuationHasRecord = false;
+          let continuationOverflow = false;
           const sanitized = stripInlineVisibleTagsFromContinuation(
             completed.continuation,
             {
               stripThinkingTags,
-              stripContinuityTags: protectContinuity,
+              onOverflow: () => { continuationOverflow = true; },
               onContinuity: () => { continuationHasRecord = true; },
               onFault: fault => { protocolFault ??= fault; },
               stripReplyChannelHeader: this.deps.stripReplyChannelHeader === true,
@@ -657,7 +675,8 @@ export class AgentGraphRunner implements TurnEngine {
             },
           );
           if (continuationHasRecord) delete completed.rawResponse;
-          if (sanitized === undefined) {
+          if (continuationOverflow && calls.length) protocolFault ??= "CONTINUITY_TOOL_CONFLICT";
+          if (!sanitized || continuationOverflow || (!calls.length && hasPrivateRecord() && !continuationHasRecord)) {
             const { continuation: _continuation, ...rest } = completed;
             completed = rest;
           } else {
@@ -666,6 +685,11 @@ export class AgentGraphRunner implements TurnEngine {
         }
       } catch (error) {
         streamFailure = { error };
+        // 不完整终帧可能在续轮净化之前抛错，失败结算只保留终态与用量。
+        if (completed) {
+          delete completed.rawResponse;
+          delete completed.continuation;
+        }
         // 断流也须检查未闭合场记。下游发布失败不能跳过本次调用结算。
         if (!this.deps.signal.aborted) {
           try {
@@ -704,6 +728,9 @@ export class AgentGraphRunner implements TurnEngine {
         visionMode === "unknown" &&
         hasMessageImages(attemptMessages) &&
         isVisionUnsupportedError(streamFailure.error);
+      if (canFallbackVision && this.deps.dispatchPolicy === "singleAttempt") {
+        throw new AppError(422, "MOBILE_IMAGE_REJECTED", "本轮未能识图，未自动重试。可选择仅根据配文继续");
+      }
       if (canFallbackVision) {
         this.visionUnsupportedInRun = true;
         continue;
@@ -712,7 +739,7 @@ export class AgentGraphRunner implements TurnEngine {
     }
     if (streamFailure !== null) {
       // 隔离后不再有可见后继，仅传递明确分隔事实。取消不触发任何补发。
-      if (!this.deps.signal.aborted && roundText.length > echoChars && (protocolFault || trailingSceneBlock)) {
+      if (!this.deps.signal.aborted && roundText.length > echoChars && (protocolFault || trailingSceneBlock || truncatedTail)) {
         this.deps.onTrailingControlBlock?.();
       }
       throw streamFailure.error;
@@ -723,6 +750,7 @@ export class AgentGraphRunner implements TurnEngine {
       });
     }
     this.deps.checkRunning();
+    if (blocks.length) inlineScene?.onBlocks?.(blocks);
     if (patches.length) inlineScene?.onPatches?.(patches);
     if (invalidScene) inlineScene?.onInvalidPatch?.();
     if (captures.length) inlineCapture?.onCaptures?.(captures);
@@ -922,6 +950,11 @@ export class AgentGraphRunner implements TurnEngine {
         const outcome = await this.executeInternal(tool, call, state, taskId, index, checkDispatch);
         if (policy.countsAsProgress && outcome.status === "success") successfulToolCalls += 1;
         // 一次互聊唤醒只决策一个发言。工具已双边落库后直接结束该图，无需再消耗一轮模型额度。
+        if (tool.source==="autonomy" && tool.name==="autonomy_finish" && outcome.status==="success") {
+          roundRecords.push({wireCallId:call.wireCallId,toolCallId:null,name:call.name,arguments:call.arguments,result:outcome});
+          taskAction={kind:"finish",status:"completed",endReason:"AUTONOMY_FINISHED"};
+          break;
+        }
         if (tool.source === "autonomy" && tool.name === "role_chat_reply" && outcome.status === "success") {
           roundRecords.push({ wireCallId: call.wireCallId, toolCallId: null, name: call.name, arguments: call.arguments, result: outcome });
           taskAction = { kind: "finish", status: "completed", endReason: "ROLE_EXCHANGE_DELIVERED" };
@@ -1067,7 +1100,6 @@ export class AgentGraphRunner implements TurnEngine {
           })
         : state.messages;
     return {
-      ...(roundRecords.at(-1)?.name === "role_chat_reply" && taskAction?.kind === "finish" && taskAction.endReason === "ROLE_EXCHANGE_DELIVERED" ? {text: "本轮角色间发言已送达。"} : {}),
       messages: [...normalizedMessages, ...toolMessages],
       pendingCalls: [],
       rounds: [
@@ -1195,7 +1227,7 @@ export class AgentGraphRunner implements TurnEngine {
     }
   }
 
-  private toolSpecs(): ModelToolSpec[] {
+  private toolSpecs(compact=false): ModelToolSpec[] {
     if (this.deps.replyOnly) return [];
     const tools = [...this.deps.tools].sort((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
@@ -1203,7 +1235,8 @@ export class AgentGraphRunner implements TurnEngine {
     this.toolMap = uniqueToolMap(tools);
     return tools.map((tool) => ({
       name: tool.name,
-      description: tool.description,
+      // 小上下文独处仍保留完整参数契约，压缩冗长的目录说明为首句。
+      description: compact && tool.description.length>45 ? tool.description.split(/(?<=[。；])/u)[0]! : tool.description,
       inputSchema: canonicalizeSchemaObject(this.isDialogueAction(tool) ? actionToolSchema(tool.inputSchema) : tool.inputSchema),
     }));
   }
@@ -1265,7 +1298,7 @@ export class AgentGraphRunner implements TurnEngine {
         visionSupported: this.currentVisionSupported(state.roleId),
         signal: this.deps.signal,
         checkDispatch,
-        ...((tool.source === "memory" && tool.name === "memory_write" || tool.source === "autonomy" && tool.name === "autonomy_share")
+        ...((tool.source === "memory" && tool.name === "memory_write" || tool.source === "autonomy" && (tool.name === "autonomy_share" || tool.name.startsWith("autonomy_schedule")))
           ? { internalStepKey: stepKey } : {}),
         ...(tool.source === "task" && tool.isolatedRounds === "review" ? {
           internalStepKey: stepKey,
@@ -1289,11 +1322,25 @@ export class AgentGraphRunner implements TurnEngine {
   }
 }
 
-/** 续轮材料可见正文需要剥离的标签来源（DL-206 / DL-210 / B-11）。 */
+function containsPrivateMarker(value: unknown): boolean {
+  // 结构化工具与厂商原始材料无法安全改写或重新签名。跨块拼合后查保留标记，命中即整份隔离。
+  let tail = "";
+  function inspect(item: unknown): boolean {
+    if (typeof item === "string") {
+      if (/<\/?nd-continuity/iu.test(item) || /<\/?nd-continuity/iu.test(tail + item.slice(0, 16))) return true;
+      tail = (tail + item.slice(-16)).slice(-16);
+      return false;
+    }
+    return !!item && typeof item === "object" && Object.values(item).some(inspect);
+  }
+  return inspect(value);
+}
+
 export interface ContinuationVisibleTagOptions {
   stripThinkingTags?: boolean;
   stripContinuityTags?: boolean;
   onContinuity?: () => void;
+  onOverflow?: () => void;
   onFault?: (fault: InlineProtocolFault) => void;
   stripReplyChannelHeader?: boolean;
   performance?: AgentInlinePerformanceOptions;
@@ -1338,16 +1385,23 @@ export function stripInlineVisibleTagsFromContinuation(
   const clean = (texts: readonly string[]) => cleanContinuationTexts(
     texts, performanceOptions, sceneOptions, captureOptions, options,
   );
+  const safe = (result: ModelContinuation | undefined) => {
+    if (!result || !containsPrivateMarker(result)) return result;
+    // 不改写签名、工具或推理块。残留保留标签时整份续轮均不可回放。
+    options.onContinuity?.();
+    options.onFault?.("CONTINUITY_NATIVE_UNSAFE");
+    return undefined;
+  };
   switch (continuation.protocol) {
     case "anthropic-messages":
-      return finishContinuation(continuation, cleanAnthropicContinuationItems(continuation.items, clean));
+      return safe(finishContinuation(continuation, cleanAnthropicContinuationItems(continuation.items, clean)));
     case "openai-responses":
-      return finishContinuation(continuation, cleanOpenAiResponsesContinuationItems(continuation.items, clean));
+      return safe(finishContinuation(continuation, cleanOpenAiResponsesContinuationItems(continuation.items, clean)));
     case "google-gemini":
-      return finishContinuation(continuation, cleanGeminiContinuationItems(continuation.items, clean));
+      return safe(finishContinuation(continuation, cleanGeminiContinuationItems(continuation.items, clean)));
     default:
       // openai-chat 的可见正文不在续轮材料里，推理字段属于思考内容，保持原样。
-      return continuation;
+      return safe(continuation);
   }
 }
 
@@ -1431,13 +1485,11 @@ function cleanContinuationTexts(
   options: ContinuationVisibleTagOptions,
 ): string[] {
   if (texts.length === 0) return [];
-  const { stripThinkingTags = true, stripReplyChannelHeader, stripContinuityTags = false } = options;
-  let cleaned: readonly string[] = texts;
-  if (stripThinkingTags || stripContinuityTags) {
-    const parser = new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: stripContinuityTags });
-    cleaned = streamCleanTexts(cleaned, parser, options.onFault);
-    if (parser.sawContinuity) options.onContinuity?.();
-  }
+  const { stripThinkingTags = true, stripReplyChannelHeader } = options;
+  const parser = new InlineThinkTagParser({ enabled: stripThinkingTags, continuity: true });
+  let cleaned = streamCleanTexts(texts, parser, options.onFault);
+  if (parser.sawContinuity) options.onContinuity?.();
+  if (parser.sawOverflow) options.onOverflow?.();
   if (sceneOptions !== undefined) {
     cleaned = streamCleanTexts(cleaned, new InlineSceneTagParser(sceneOptions));
   }
@@ -1773,20 +1825,20 @@ function hasMessageImages(messages: readonly ModelMessage[]): boolean {
   );
 }
 
-function stripImagesWithNotice(
+export function stripImagesWithNotice(
   messages: readonly ModelMessage[],
   notice: string,
 ): ModelMessage[] {
-  let annotated = false;
-  const result = messages.map((message, index) => {
+  const result = messages.map(message => {
     if (message.role !== "user") return message;
-    const isLastUser = !messages.slice(index + 1).some((item) => item.role === "user");
+    const media = message.source?.media;
     const { images, ...rest } = message;
     const hadImages = (images?.length ?? 0) > 0;
-    if ((hadImages || isLastUser) && !annotated) {
-      annotated = true;
+    if (hadImages || (media?.mediaIntent === "currentImage" && media.mediaCount > 0)) {
       return {
         ...rest,
+        ...(media && { source: { ...message.source, media: { ...media,
+          imageAvailability: "unsupported" as const, imageDispatch: "omitted" as const } } }),
         content: rest.content.length > 0 ? `${rest.content}\n${notice}` : notice,
       };
     }

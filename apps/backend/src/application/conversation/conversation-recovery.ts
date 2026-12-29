@@ -9,7 +9,7 @@ import type {
 } from "../../storage/conversation/conversation-store.js";
 import { AutonomyStore } from "../../storage/conversation/autonomy-store.js";
 import { LatestMessageOperations } from "../../storage/conversation/latest-message-operations.js";
-import { isMobileExecution } from "../../storage/role/mobile-history.js";
+import { hasCognitionDelivery, isMobileExecution } from "../../storage/role/mobile-history.js";
 import { TaskLifecycle } from "./task-lifecycle.js";
 import type { RoleStorageLease } from "../role/role-access.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
@@ -72,7 +72,8 @@ export class ConversationRecovery {
           const interruptedMobileWindows = new Set<string>();
           for (const execution of store.listRunningExecutions()) {
             // 手机执行不进普通任务检查点。中断结算后即使该条不能重发，仍须唤醒排在后面的来信。
-            if (execution.windowId !== null && isMobileExecution(storage.business.db, execution.executionId)) {
+            if (execution.windowId !== null && (isMobileExecution(storage.business.db, execution.executionId) ||
+                hasCognitionDelivery(storage.business.db, execution.executionId))) {
               interruptedMobileWindows.add(execution.windowId);
               continue;
             }

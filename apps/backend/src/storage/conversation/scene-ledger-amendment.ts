@@ -31,6 +31,7 @@ export interface SceneAmendmentInput {
   patch: SceneLedgerPatch | null;
   movedActors?: ScenePatchMergeOptions["movedActors"];
   invalid: boolean;
+  relationshipEvidence?: ScenePatchMergeOptions["relationshipEvidence"];
   goalEvidence: NonNullable<ScenePatchMergeOptions["goalEvidence"]>;
   allowedBuiltinGroups: NonNullable<ScenePatchMergeOptions["allowedBuiltinGroups"]>;
   now: string;
@@ -157,6 +158,7 @@ export function amendSceneFrames(input: SceneAmendmentInput, originals: readonly
   if (!parsed.success) return { frames, lastChanged, invalid: true };
   const options: ScenePatchMergeOptions = {
     allowedBuiltinGroups: input.allowedBuiltinGroups,
+    relationshipEvidence: input.relationshipEvidence ?? {},
     goalEvidence: { ...input.goalEvidence, assisted: true, checkProgress: true },
   };
   const patch = amendmentPatch(parsed.data, input.chain[0]!.protectPlace);

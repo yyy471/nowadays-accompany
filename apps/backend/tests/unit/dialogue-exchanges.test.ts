@@ -223,15 +223,17 @@ test("continuation_protocols_remove_private_records", () => {
         protocol === "anthropic-messages" ? texts.map(text => ({ type: "text", text })) :
         texts.map(text => ({ type: "message", content: [{ type: "output_text", text }] }));
       const faults: string[] = [];
+      let overflow = false;
       const result = stripInlineVisibleTagsFromContinuation({
         protocol, modelName: "offline", baseUrl: "https://offline.invalid/v1", items: [...items, tool],
-      }, { stripContinuityTags: true, onFault: fault => faults.push(fault) });
+      }, { stripContinuityTags: true, onFault: fault => faults.push(fault), onOverflow: () => { overflow = true; } });
       const wire = JSON.stringify(result);
       assert.doesNotMatch(wire, /秘密|nd-cont|xxx/u);
       assert.match(wire, /好/u);
-      assert.equal(wire.includes("答"), !broken);
+      assert.equal(wire.includes("答"), true);
       assert.deepEqual(result?.items.at(-1), tool);
-      assert.deepEqual(faults, broken ? ["CONTINUITY_BLOCK_TOO_LONG"] : []);
+      assert.deepEqual(faults, []);
+      assert.equal(overflow, broken);
     }
   }
 });

@@ -166,7 +166,8 @@ export class SceneExtractionStore {
   }
 
   /** 补写账本和结算任务须在同一事务。只有本次新增的版本可以推进同窗后序任务。 */
-  finish(messageId: string, status: Settlement, now: string, appliedVersion?: number, attempt?: number): boolean {
+  finish(messageId: string, status: Settlement, now: string, appliedVersion?: number, attempt?: number,
+    rejected?: ReadonlySet<string>): boolean {
     if ((status === "applied") !== (appliedVersion !== undefined)) return false;
     return this.db.transaction(() => {
       const row = this.db.prepare(`UPDATE scene_extraction_jobs
@@ -178,7 +179,9 @@ export class SceneExtractionStore {
           roleId: this.roleId, messageId, status, now, attempt: attempt ?? null, appliedVersion: appliedVersion ?? null,
         }) as { window_id: string; sequence: number } | undefined;
       if (!row) return false;
-      new SceneFieldStore(this.db, this.roleId).mark(messageId, status === "stale" ? "invalidated" : "skipped", now);
+      const fields = new SceneFieldStore(this.db, this.roleId);
+      if (status === "failed" || (status !== "stale" && rejected?.size)) fields.failPending(messageId, now, rejected);
+      fields.mark(messageId, status === "stale" ? "invalidated" : "skipped", now);
       if (appliedVersion !== undefined) {
         this.db.prepare(`UPDATE scene_extraction_jobs SET expected_version = ?, updated_at = ?
           WHERE role_id = ? AND window_id = ? AND sequence > ? AND ${OPEN} AND expected_version = ?`)

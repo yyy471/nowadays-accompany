@@ -18,6 +18,7 @@ export interface OpenedDatabase {
 export interface DatabaseOpenOptions {
   create?: boolean;
   timeZone?: string;
+  ensureCompatibility?: (db: Database.Database) => void;
 }
 
 export interface RequiredIndex {
@@ -92,6 +93,7 @@ export function openVersionedDatabase(
     db.transaction(() => {
       ensureSchema(db, version, schemaSql, migrations, create);
       assertTables(db, requiredTables);
+      options.ensureCompatibility?.(db);
       // 缺列时相关索引也无法存在，先报告需要修复的表结构。
       assertColumns(db, requiredColumns);
       assertIndexes(db, requiredIndexes);

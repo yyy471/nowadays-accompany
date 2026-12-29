@@ -1,10 +1,11 @@
 import { sharedWith } from "../../domain/experience-visibility.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
+import { readonlyCognition } from "./roleplay/readonly-cognition.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { CardRuntimeFactory } from "./roleplay/card-runtime.js";
 import { MemoryInvalidationService } from "../memory/memory-invalidation-service.js";
 import { AppError } from "../../domain/errors.js";
-import { interruptedObservations } from "../../domain/execution-output.js";
+import { publishedForHistory } from "../../domain/room-observation.js";
 import type { DirectorBinding } from "../../domain/room-turn.js";
 import { localDateFromIso, replaceRevisedEvidence, upsertEvidence } from "../../storage/memory/evidence.js";
 import type { AppearanceService } from "../media/appearance-service.js";
@@ -23,7 +24,6 @@ import { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
 import { invalidateRoomWorldbook, isRoomWorldbookCurrent, listRoomWorldbooks, validateRoomWorldbook } from "./room-worldbook.js";
 import { roomStoryChanges, roomStoryProgress } from "./room-story.js";
 import { recentPartners } from "./room-actions.js";
-import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
 import { excerptWithStance } from "../../domain/story-progress.js";
 
 type RoomHandlers = Omit<ConstructorParameters<typeof GroupRooms>[0], "index" | "root" | "scenes">;
@@ -76,9 +76,11 @@ export function createRoomHandlers(deps: {
         displayName, builtinKey, isBuiltin, bioText: "", state: {}, stateVersion: 0,
         definitionText: definition.text, definitionPayload: definition.payload,
       }, stageId).project({ displayName, channel: "phone", userMessages: [], personaOnly: true });
+      const portrait = roleAccess.withStore(roleId, ({ business }) => readonlyCognition(business.db, roleId, builtinKey,
+        card, "room", history.at(-1)?.text ?? ""));
       const system = [
         `你是「${displayName}」，正在手机群聊里发一条短消息。`,
-        card?.coreText, card?.corePayloadJson, card?.phoneVoiceHint,
+        portrait.identity, portrait.style, portrait.known,
         "根据群内公开文字接话。self 是你，peer 是其他成员，user 是用户，replyTo 是本组从 1 开始的消息序号。",
         "只发自己的口语正文。不要旁白、动作、心理、代他人发言或添加标签。不能查阅其他会话、调用工具或操作电脑。",
       ].filter(Boolean).join("\n");
@@ -126,7 +128,7 @@ export function createRoomHandlers(deps: {
       new TaskLifecycle(storage, anchor.roleId).suspendRoomTask(anchor)),
     enrich(input) {
       return enrichRoomActor(input, roleAccess,
-        (system, content) => roomModel(input.seat.roleId, system, content, "review", input.signal), conversation.stageVerifier);
+        (system, content) => roomModel(input.seat.roleId, system, content, "review", input.signal, input.checkDisclosure), conversation.stageVerifier);
     },
     async actor(input){
       const { roleId } = input.seat;
@@ -148,7 +150,7 @@ export function createRoomHandlers(deps: {
         return await conversation.runRoomActor({
           ...input,
           considerPrivate: (system, content) => roomModel(roleId, system, content, "review",
-            AbortSignal.any([input.signal, AbortSignal.timeout(12_000)])),
+            AbortSignal.any([input.signal, AbortSignal.timeout(12_000)]), input.checkDisclosure),
         });
       } finally { claim.release(); }
     },
@@ -172,7 +174,7 @@ export function createRoomHandlers(deps: {
       });
     },
     validateDirector,
-    async direct(director,seats,present,history,remaining,signal,story){
+    async direct(director,seats,present,window,remaining,signal,story,beforeDispatch){
       // 发言候选排除了上一位发言人。自动导演按在场可用成员的稳定编号独立选择。
       if (director) validateDirector(director);
       const modelOwner = director ?? present.map(seat => seat.roleId).sort().find(id => {
@@ -182,14 +184,13 @@ export function createRoomHandlers(deps: {
       });
       if (!modelOwner) return null;
       // 导演能生成全场可见的旁白、给演员场控建议。只让它接触当前所有人共同见证的原话。
-      const witnessed = history.filter(t => !t.deleted && t.status === "completed" &&
-        sharedWith(t.witnesses, present.map(s => s.roleId)));
-      const shared = witnessed.slice(-ROOM_INTERACTION_WINDOW);
-      const sharedIds = new Set(shared.map(t => t.turnId));
+      const audience = present.map(s => s.roleId);
+      const { sharedTail: witnessed, replyable: shared, byTurnId: sharedIds, latestPhysical: physical } = window;
+      if (witnessed.some(t => !publishedForHistory(t) || t.audienceSnapshot?.playerWitnessed === false ||
+          !sharedWith(t.witnesses, audience))) return null;
       const last = shared.at(-1);
       const phone = story.channel === "phone";
       // 旧版手机棒可能复制了上一幕的账本。用所有人共同见证的现场原件取地点。
-      const physical = shared.slice().reverse().find(t => t.channel !== "phone");
       const prior = phone ? undefined : withoutDepartedRoomSeats(physical?.afterLedger ?? physical?.before?.ledger,
         present.map(s => s.roleId).filter(id => !story.departedSinceTurn?.includes(id)));
       const ledger = story.sceneEntry && !story.declaredPlace ? undefined : prior;
@@ -198,7 +199,7 @@ export function createRoomHandlers(deps: {
       const advancing = story.action !== "reply" && story.first;
       const allowCue = !phone && !story.narrated && last?.kind !== "narrator";
       const paired = new Set(shared.flatMap(t => t.speakerRoleId ? [t.speakerRoleId] : [])).size >= 2;
-      const earlier = roomStoryChanges(witnessed.slice(0, -ROOM_INTERACTION_WINDOW), 2);
+      const earlier = roomStoryChanges(witnessed.slice(0, witnessed.length - shared.length), 2);
       const instruction = [
         '你是群聊导演。只返回一个 JSON 对象。' + (phone
           ? '当前是手机群聊，只能选人发短消息或交还玩家。不能写旁白或假定大家在一起。'
@@ -252,24 +253,27 @@ export function createRoomHandlers(deps: {
         scene: ledger && publicRoomLedger(namedRoomScene(actorScene(ledger, undefined, present,
           { boundary: last?.boundary ?? last?.before?.boundary }), present)),
         history: shared.map(t => ({
-          turnId: t.turnId, kind: t.kind, speaker: t.kind === "user" ? "玩家" : t.name,
+          turnId: t.turnId, kind: t.kind, ...(t.publicationKind && { status: t.publicationKind }),
+          ...(t.historicalAgreement && { validity: "历史约定，当前有效性待核实" }), speaker: t.kind === "user" ? "玩家" : t.name,
           speakerRoleId: t.kind === "user" ? "player" : t.speakerRoleId,
           addressedTo: t.addressedTo, replyToTurnId: t.replyToTurnId && sharedIds.has(t.replyToTurnId) ? t.replyToTurnId : null,
           channel: t.channel ?? "scene", content: excerptWithStance(t.content, 1000).text,
         })),
-      }), "director", signal);
+      }), "director", signal, beforeDispatch);
       const result=JSON.parse(output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1"));
       if (result.yieldToPlayer === true || result.kind === "yield") return { kind: "yield" };
       const cue = directionText(result.kind === "public_cue" ? result.text : result.publicCue, 500);
       if (cue && !phone) return { kind: "public_cue", text: cue };
       const speaker = seats.find(s => s.roleId === (result.kind === "speak" ? result.roleId : result.nextSpeakerRoleId));
       if (!speaker) return null;
-      const validTarget = result.replyToTurnId === undefined || sharedIds.has(result.replyToTurnId);
+      const target = sharedIds.get(result.replyToTurnId);
+      const validTarget = result.replyToTurnId === undefined || (!!target && target.speakerRoleId !== speaker.roleId &&
+        (result.replyToRevision === undefined || result.replyToRevision === target.revision));
       const beatIntent = (shared.length || opening) && validTarget && directionText(result.beatIntent, 240);
       return {
         kind: "speak", roleId: speaker.roleId,
         ...(beatIntent && { beatIntent }),
-        ...(validTarget && typeof result.replyToTurnId === "string" && {replyToTurnId: result.replyToTurnId}),
+        ...(validTarget && target && { replyToTurnId: target.turnId, replyToRevision: target.revision }),
         ...(Array.isArray(result.addressedTo) && {
           addressedTo: result.addressedTo.filter((id:unknown) => typeof id === "string"),
         }),
@@ -287,17 +291,14 @@ export function createRoomHandlers(deps: {
           (turn.status !== "completed" && turn.status !== "interrupted")) return;
       const interrupted = turn.status === "interrupted";
       // 中断棒只回流闭合原话和已发生动作。镜像本身也需受限，避免从回查入口读出猜测或草稿。
-      const content = interrupted ? interruptedObservations({
-        publishedText: turn.content,
-        units: turn.segments.flatMap(s => s.kind && s.startOffset !== undefined && s.endOffset !== undefined
-          ? [{ kind: s.kind, startOffset: s.startOffset, endOffset: s.endOffset, performance: s }] : []),
-      }, turn.turnId).map(item => item.kind === "utterance" ? item.text : "（" + item.text + "）").join("\n") : turn.content;
+      if (!publishedForHistory(turn)) return;
+      const content = turn.content;
       if (!content) return;
       roleAccess.withStore(id,storage=>{
         const db=storage.business.db;
         db.transaction(()=>{
           const clock = turn.channel === "phone" ? undefined : (turn.afterLedger ?? turn.before?.ledger)?.timeAndScene;
-          const witnesses = { revision: turn.revision, channel: turn.channel ?? "scene",
+          const witnesses = { revision: turn.revision, playerWitnessed: turn.audienceSnapshot?.playerWitnessed ?? true, channel: turn.channel ?? "scene",
             witnessIds: turn.witnesses, recipientIds: turn.addressedTo ?? [],
             ...(turn.kind === "user" ? { actorId: "player" } : turn.speakerRoleId ? { actorId: turn.speakerRoleId } : {}),
             ...(clock?.clockMode === "story" && { storyTime: clock.storyTime }) };

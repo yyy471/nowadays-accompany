@@ -1,3 +1,7 @@
+import { formationClues,coversClue } from "./memory-formation-coverage.js";
+import { parseFormationResponse,type FormationIssue } from "./memory-formation-parser.js";
+import { MemoryFormationUnitStore } from "../../storage/memory/memory-formation-unit-store.js";
+import { reconcileCognitionInvalidations } from "../../storage/role/mobile-cognition-store.js";
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
 import { applyPeerUpdates, peerHistory } from "./peer-memory.js";
@@ -14,7 +18,6 @@ import {
   DEFAULT_MEMORY_BUDGET_CHARS,
   DEFAULT_MEMORY_RETRY_DELAYS_MS,
   DEFAULT_OUTPUT_RESERVE_CHARS,
-  memoryFormationResponseSchema,
   type DailySummaryBrief,
   type MemoryBatchRecord,
   type MemoryClaim,
@@ -106,6 +109,8 @@ export interface MemoryBatchRunResult {
   maintenance: boolean;
   processedWindows?: OrganizedWindowProgress[];
   hasDirectInput?: boolean;
+  sourceIds?:string[];
+  issues?:FormationIssue[];
   processedRoom?: OrganizedRoomProgress;
 }
 
@@ -285,7 +290,7 @@ export class MemoryService {
     const now = this.now();
     const steadyThreshold = this.windowBaseMessages + this.triggerStepMessages;
     const inColdStart =
-      this.coldStartMessages > 0 && !this.store.hasCompletedEvidenceBatch(roleId);
+      this.coldStartMessages > 0 && !this.store.hasMaterializedDirectMemory(roleId);
     const coldRetain = Math.min(this.retainWindowBaseMessages, this.coldStartRetainMessages);
     for (const stats of this.store.pendingMessageStats(roleId)) {
       const fastTrackReady =
@@ -352,6 +357,7 @@ export class MemoryService {
       includeDeferred?: boolean;
       includeRefinement?: boolean;
       maintenanceOnly?: boolean;
+      priorityOnly?: boolean;
       includeAllPending?: boolean;
       includeAllWindowIds?: ReadonlyArray<string | null>;
       preferredWindowIds?: ReadonlyArray<string | null>;
@@ -361,6 +367,7 @@ export class MemoryService {
       fromRunPending?: boolean;
     } = {},
   ): Promise<MemoryBatchRunResult> {
+    reconcileCognitionInvalidations(this.store.getDatabase());
     const startedAt = this.now().toISOString();
     let initialBudget: number;
     try {
@@ -381,6 +388,8 @@ export class MemoryService {
       }
       throw error;
     }
+    const units=new MemoryFormationUnitStore(this.store.getDatabase(),roleId);
+    if (!options.scope && !options.maintenanceOnly && !options.fromRunPending) units.prepareRepair(startedAt);
     const coldWindowIds =
       this.coldStartMessages > 0 && options.coldStartWindowIds?.length
         ? options.coldStartWindowIds
@@ -389,7 +398,7 @@ export class MemoryService {
       this.coldStartMessages > 0 &&
       !coldWindowIds &&
       options.fromRunPending !== true &&
-      !this.store.hasCompletedEvidenceBatch(roleId);
+      !this.store.hasMaterializedDirectMemory(roleId);
     const effectiveRetain = directColdStart
       ? Math.min(this.retainWindowBaseMessages, this.coldStartRetainMessages)
       : this.retainWindowBaseMessages;
@@ -397,6 +406,7 @@ export class MemoryService {
     try {
       batch = this.store.startBatch({
         roleId,
+        ...(!options.scope && !options.maintenanceOnly && (options.priorityOnly ?? this.store.hasPriorityEvidence(roleId,startedAt)) && {priorityOnly:true}),
         ...(options.scope && { scope: options.scope }),
         ...(options.excludeRooms && { excludeRooms: true }),
         budgetChars: initialBudget,
@@ -464,6 +474,8 @@ export class MemoryService {
       };
     }
     let operations = 0;
+    const issues:FormationIssue[]=[];
+    let uncovered=false;
     let maintenanceCall = batch.maintenance;
     try {
       while (true) {
@@ -505,6 +517,8 @@ export class MemoryService {
             next,
             context,
           );
+          const repairClues=units.register(next,batch.batch.batchId,this.now().toISOString(),formationClues);
+          if (repairClues.length) modelInput.repairClues=repairClues;
           this.assertRequestCapacity(modelInput);
           modelInvoked = true;
           const raw = await this.model.form(modelInput, {
@@ -515,18 +529,13 @@ export class MemoryService {
               callMeta = info;
             },
           });
-          const parsed = memoryFormationResponseSchema.safeParse(raw);
-          if (!parsed.success) {
-            throw new MemoryOperationInvalidError(
-              "整理模型返回格式不符合契约",
-              parsed.error.issues.map((issue) => ({
-                path: issue.path.map(String).join("."),
-                message: issue.message,
-              })),
-            );
-          }
-          response = parsed.data;
-          this.applyResponse(roleId, batch, next, response, context);
+          const parsed=parseFormationResponse(raw,this.capacity?.maxOutputChars);
+          const result=this.applyResponse(roleId,batch,next,parsed,context);
+          response=result.applied;
+          uncovered ||= result.uncovered;
+          issues.push(...parsed.issues);
+          if (parsed.issues.length) this.store.getDatabase().prepare("UPDATE model_calls SET raw_response_json=? WHERE model_call_id=?")
+            .run(JSON.stringify({formationIssues:parsed.issues.slice(0,100)}),callId);
         } catch (error) {
           failureCode =
             error instanceof MemoryOperationInvalidError ||
@@ -547,6 +556,7 @@ export class MemoryService {
             ).toISOString(),
             now: this.now().toISOString(),
           });
+          units.failedRepair(batch.batch.batchId,this.now().toISOString());
           return {
             batchId: batch.batch.batchId,
             status: "failed",
@@ -562,10 +572,11 @@ export class MemoryService {
           break;
         }
       }
+      const errorCode=uncovered?"MEMORY_HIGH_VALUE_UNCOVERED":issues.length?"MEMORY_FORMATION_PARTIAL":null;
       this.store.finishBatch({
         roleId,
         batchId: batch.batch.batchId,
-        status: "completed",
+        status: errorCode?"partial":"completed",errorCode,
         now: this.now().toISOString(),
       });
       const batchEvidence = new Set(
@@ -583,12 +594,13 @@ export class MemoryService {
         : this.summarizeProcessedWindows(processedEvidences);
       return {
         batchId: batch.batch.batchId,
-        status: "completed",
+        status:errorCode?"partial":"completed",
         operations,
         evidenceProcessed: processedEvidences.length,
-        errorCode: null,
+        errorCode,...(issues.length && {issues}),
         maintenance: batch.maintenance,
         processedWindows,
+        sourceIds:processedEvidences.map(item=>item.evidenceId),
         // 观察进度仍同步所有已整理消息。只由用户原话或正式故事轮续接反思，分享、互聊和反思本身不自激。
         hasDirectInput: processedWindows.length>0 && !!this.store.getDatabase().prepare(`SELECT 1 FROM messages m
           JOIN windows w USING(window_id) LEFT JOIN executions x ON x.execution_id=m.execution_id
@@ -631,12 +643,15 @@ export class MemoryService {
   async runPending(
     roleId: string,
     options: {
+      priorityOnly?:boolean;
       includeDeferred?: boolean;
       includeRefinement?: boolean;
       scope?: RoomEvidenceDrainScope;
       excludeRooms?: boolean;
     } = {},
   ): Promise<MemoryDrainResult> {
+    reconcileCognitionInvalidations(this.store.getDatabase());
+    if (!options.scope) new MemoryFormationUnitStore(this.store.getDatabase(),roleId).prepareRepair(this.now().toISOString());
     const batches: MemoryBatchRunResult[] = [];
     const seenTriggerKinds = new Set<MemoryTriggerKind>();
     let includeAllPending = false;
@@ -650,7 +665,7 @@ export class MemoryService {
     const roleNeverCompletedBatch =
       !options.scope &&
       this.coldStartMessages > 0 &&
-      !this.store.hasCompletedEvidenceBatch(roleId);
+      !this.store.hasMaterializedDirectMemory(roleId);
     const coldStartWindows = new Set<string | null>();
     while (true) {
       for (const trigger of options.scope ? [] : this.store.listPendingTriggers(roleId)) {
@@ -667,7 +682,10 @@ export class MemoryService {
           }
         }
       }
+      const priority=!options.scope && this.store.hasPriorityEvidence(roleId,this.now().toISOString());
+      if (options.priorityOnly && !priority) break;
       const result = await this.runBatch(roleId, {
+        priorityOnly:priority,
         ...(options.scope && { scope: options.scope }),
         ...(options.excludeRooms && { excludeRooms: true }),
         includeDeferred,
@@ -678,7 +696,7 @@ export class MemoryService {
         ...(coldStartWindows.size ? { coldStartWindowIds: [...coldStartWindows] } : {}),
         fromRunPending: true,
       });
-      includeDeferred = false;
+      if (!priority) includeDeferred = false;
       if (result.status === "none") {
         break;
       }
@@ -704,7 +722,7 @@ export class MemoryService {
         batches.length === 0
           ? "none"
           : failed === 0
-            ? "completed"
+            ? batches.some(b=>b.status==="partial")?"partial":"completed"
             : failed === batches.length
               ? "failed"
               : "partial",
@@ -739,10 +757,22 @@ export class MemoryService {
     const rows = this.store
       .getDatabase()
       .prepare(
-        `SELECT window_id, MAX(sequence) AS max_seq
-           FROM messages
-          WHERE message_id IN (${placeholders}) AND window_id IS NOT NULL
-          GROUP BY window_id`,
+        `WITH span AS MATERIALIZED (
+          SELECT m.window_id,m.sequence,ep.status,
+            CASE WHEN ep.status IN ('pending','failed','processing') OR EXISTS (
+              SELECT 1 FROM memory_formation_units u WHERE u.evidence_id=er.evidence_id
+                AND u.status IN ('pending','repair_pending','repairing','needs_review')
+            ) THEN m.sequence END AS gap
+          FROM messages m JOIN windows w USING(window_id)
+          JOIN evidence_records er ON er.role_id=w.role_id AND er.source_kind='message' AND er.source_id=m.message_id
+          JOIN evidence_processing ep USING(evidence_id) JOIN experience_references x USING(evidence_id)
+          WHERE m.window_id IN (SELECT window_id FROM messages WHERE message_id IN (${placeholders}))
+            AND m.deleted_at IS NULL AND x.status<>'revoked' AND w.source<>'nowadays-autonomy'
+            AND NOT EXISTS(SELECT 1 FROM autonomy_evidence_policy ap WHERE ap.evidence_id=er.evidence_id
+              AND ap.disposition NOT IN ('normal','priority'))
+        ), bounds AS (SELECT window_id,min(gap) AS stop FROM span GROUP BY window_id)
+        SELECT window_id,MAX(sequence) AS max_seq FROM span JOIN bounds USING(window_id)
+          WHERE status='processed' AND (stop IS NULL OR sequence<stop) GROUP BY window_id`,
       )
       .all(...messageIds) as Array<{ window_id: string; max_seq: number }>;
     return rows.map((row) => ({
@@ -884,7 +914,46 @@ export class MemoryService {
     return records;
   }
 
-  private applyResponse(
+  private applyResponse(roleId:string,batch:StartedBatch,next:NextSegment[],parsed:ReturnType<typeof parseFormationResponse>,context:BatchContext) {
+    const db=this.store.getDatabase();
+    const applied:MemoryFormationResponse={operations:[]};
+    return db.transaction(()=>{
+      const resolver=new ExperienceResolver(db,roleId);
+      for (const item of next) if (!resolver.evidence(item.evidence.evidenceId))
+        throw new MemoryOperationInvalidError("本批原件已失效",{evidenceId:item.evidence.evidenceId});
+      const localKeys=new Set<string>();
+      let committed=0;
+      for (const {path,value} of parsed.groups) {
+        db.exec("SAVEPOINT formation_group");
+        try {
+          const op=value.operations[0];
+          if (op?.op==="create_event" && localKeys.has(op.localKey)) throw new MemoryOperationInvalidError("整理结果包含重复的 localKey");
+          this.applyGroup(roleId,batch,next,value,context);
+          db.exec("RELEASE formation_group");
+          if (op?.op==="create_event") localKeys.add(op.localKey);
+          applied.operations.push(...value.operations);
+          committed++;
+        } catch (error) {
+          db.exec("ROLLBACK TO formation_group; RELEASE formation_group");
+          const code=error instanceof AppError?error.code:error instanceof Error && /^[A-Z_]+$/u.test(error.message)?
+            error.message:"MEMORY_OPERATION_INVALID";
+          if (!(error instanceof AppError) && !(error instanceof Error && /^(MEMORY_|PREFERENCE_|THREAD_|CHARACTER_|SQLITE_CONSTRAINT)/u.test(
+            String((error as {code?:string}).code ?? error.message)))) throw error;
+          parsed.issues.push({path,code});
+        }
+      }
+      if (!committed && (parsed.groups.length || parsed.issues.some(i=>i.path.startsWith("operations"))))
+        throw new MemoryOperationInvalidError("没有可提交的有效整理条目",parsed.issues);
+      const deferredEvidence=new Set(applied.operations.flatMap(o=>o.op==="defer"?o.evidenceIds:[]));
+      const now=this.now().toISOString();
+      const uncovered=new MemoryFormationUnitStore(db,roleId).settle(next,batch.batch.batchId,now,coversClue);
+      for (const item of next) if (!deferredEvidence.has(item.evidence.evidenceId))
+        this.store.markSegmentProcessed(item.evidence.evidenceId,item.segment.segmentIndex,now);
+      return {applied,uncovered};
+    }).immediate();
+  }
+
+  private applyGroup(
     roleId: string,
     batch: StartedBatch,
     next: NextSegment[],
@@ -898,15 +967,13 @@ export class MemoryService {
       context.summaryCandidates.map((candidate) => candidate.summaryId),
     );
     const allowedEvidence = new Set(
-      batch.evidence.map((item) => item.evidence.evidenceId),
+      next.map((item) => item.evidence.evidenceId),
     );
     const db = this.store.getDatabase();
-    db.transaction(() => {
+    // 当前片段已在外层 IMMEDIATE 事务核验。以下写入共享本依赖组的 SAVEPOINT。
+    {
       const resolver = new ExperienceResolver(db, roleId);
-      const submitted = new Set(next.map(item => item.evidence.evidenceId));
-      for (const id of submitted) {
-        if (!resolver.evidence(id)) throw new MemoryOperationInvalidError("本批原件已失效", { evidenceId: id });
-      }
+      const submitted = allowedEvidence;
       const now = this.now().toISOString();
       const threads = new CharacterThreadService(db,roleId);
       const preferences = new LearnedPreferenceService(db,roleId);
@@ -1037,6 +1104,12 @@ export class MemoryService {
       for (const operation of response.operations) {
         if (operation.op === "create_event") {
           const fields = outcomeEvidence(db, roleId, operation.evidenceIds).fields(operation);
+          // 相同来源及正文重放不增加事件。不同片段或有新事实的修订仍按原有版本协议处理。
+          const duplicate=db.prepare(`SELECT e.event_id FROM memory_events e JOIN memory_event_sources s USING(event_id)
+            WHERE e.role_id=? AND e.title=? AND e.summary=? AND s.evidence_id IN (SELECT value FROM json_each(?))
+            GROUP BY e.event_id HAVING count(*)=? AND count(*)=(SELECT count(*) FROM memory_event_sources x WHERE x.event_id=e.event_id)`)
+            .get(roleId,fields.title ?? "待核实的进展",fields.summary ?? "",JSON.stringify(operation.evidenceIds),operation.evidenceIds.length);
+          if (duplicate && !operation.claims?.length) continue;
           this.store.createEvent({
             roleId,
             claims: this.resolveClaims(operation.claims, operation.evidenceIds, next, context),
@@ -1109,26 +1182,7 @@ export class MemoryService {
           });
         }
       }
-      const deferredEvidence = new Set<string>();
-      for (const operation of response.operations) {
-        if (operation.op !== "defer") {
-          continue;
-        }
-        for (const evidenceId of operation.evidenceIds) {
-          deferredEvidence.add(evidenceId);
-        }
-      }
-      for (const item of next) {
-        if (deferredEvidence.has(item.evidence.evidenceId)) {
-          continue;
-        }
-        this.store.markSegmentProcessed(
-          item.evidence.evidenceId,
-          item.segment.segmentIndex,
-          this.now().toISOString(),
-        );
-      }
-    })();
+    }
   }
 
   private startModelCall(

@@ -33,7 +33,8 @@ export function buildSceneOutputInstructions(
       ...(verifyGoals ? { step: "started", basis: "拆开信封" } : {}) }];
   }
   if (allowBuiltin("relationship_and_tone")) {
-    sample.relationshipAndTone = { tone: "迟疑", relationshipDynamics: "两人说好今后借东西先问，急用也不例外" };
+    sample.relationshipAndTone = { tone: "迟疑" };
+    if (!groupChat) sample.agreement = { source: "U1", quote: "以后借东西先问我。", reply: "好。" };
   }
   if (allowBuiltin("notes")) {
     sample.appendNotes = ["桌上还有一封未拆的信"];
@@ -84,7 +85,8 @@ export function buildSceneOutputInstructions(
     if (verifyGoals) rules.push("有进展时附 step 和 basis。step 用 intent 打算、proposal 提议、accepted 明确应允、started 已动手、done 做完、confirmed 结果核实、declined 拒绝或 changed 改口。basis 逐字摘本轮支持这一步的当事人原话或当场动作，保留否定与条件，2 至 96 字。谁开口只算谁的意思，建议和征询只到 proposal。没有依据的旧事不更新，不靠复述补出经过");
   }
   if (allowBuiltin("relationship_and_tone")) {
-    rules.push("relationshipAndTone 对象内 tone 记气氛。往后怎样相处归 relationshipDynamics，不归待办。双方说定、改口或划清边界时，更新谁答应了什么、适用条件及仍有效的旧约和芥蒂。单方提议不算约定");
+    rules.push(groupChat ? "relationshipAndTone 对象内 tone 记气氛，relationshipDynamics 记相处条件。单方提议不算约定" :
+      "relationshipAndTone.tone 只记气氛。双方说定才另交顶层 agreement，source 为本批最后一条用户消息编号（从 U1 起），quote 和 reply 逐字摘完整用户提议和本人应允台词，不含外层引号。单方边界、拒绝、改口不算约定，不写入便签或目标");
   }
   if (allowBuiltin("notes")) {
     rules.push("appendNotes / removeNotes 为字符串数组（只增量追加或移除笔记，不要全量重写）");
@@ -97,7 +99,8 @@ export function buildSceneOutputInstructions(
   if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
   if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
   if (verifyGoals) compact.push("进展附 step(intent/proposal/accepted/started/done/confirmed/declined/changed) 和 basis（本轮原话或当场动作短引）。未决旧事无新依据不更新");
-  if (allowBuiltin("relationship_and_tone")) compact.push("relationshipAndTone 对象内 tone 记气氛，relationshipDynamics 记说定或改过的相处条件与边界");
+  if (allowBuiltin("relationship_and_tone")) compact.push(groupChat ? "relationshipAndTone 对象内 tone 记气氛，relationshipDynamics 记相处条件" :
+    "relationshipAndTone.tone 仅气氛，正式约定另交 agreement{source:本批末条用户编号U1起,quote:完整提议原话,reply:本人应允原话}，拒绝或反转不交");
   if (allowBuiltin("notes")) compact.push("appendNotes/removeNotes 字符串数组");
   if (customItems.length > 0) {
     const fieldSpecs = customItems

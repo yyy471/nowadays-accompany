@@ -1,3 +1,4 @@
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -145,7 +146,7 @@ export class SceneImageStore {
       .prepare(
         `SELECT m.message_id, m.window_id, m.sender, m.status, m.content, m.sequence, m.execution_id
            FROM messages m JOIN windows w ON w.window_id = m.window_id
-          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ? AND ${LIVE_MESSAGE_SQL}`,
+          WHERE m.message_id = ? AND m.window_id = ? AND w.role_id = ? AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}`,
       )
       .get(messageId, windowId, this.roleId) as AnchorRow | undefined;
     if (row === undefined) {
@@ -225,7 +226,7 @@ export class SceneImageStore {
     const rows = this.db
       .prepare(
         `SELECT sender, content, sequence FROM messages m
-          WHERE window_id = ? AND sequence < ? AND status <> 'generating' AND ${LIVE_MESSAGE_SQL}
+          WHERE window_id = ? AND sequence < ? AND status <> 'generating' AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
           ORDER BY sequence DESC LIMIT ?`,
       )
       .all(windowId, sequence, limit) as Array<{

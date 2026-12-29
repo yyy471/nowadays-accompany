@@ -499,10 +499,12 @@ test("通话时桌面用户显式安排的提醒仍可按原规则送达", async
     wakeAt: "2099-01-01T00:00:00.000Z", intent: "提醒我喝水",
   }, "desktop-user");
   const executionId = app.roleAccess.withStore(roleId, ({ business }) => {
-    const { executionId } = business.createExecution({ roleId, windowId, triggerType: "autonomous" });
-    const { taskId } = business.createTask({ roleId, origin: "user", goal: wake.intent, initiatorExecutionId: executionId });
-    new AutonomyStore(business.db, roleId).createActivity({ wakeId: wake.wakeId, taskId, executionId, windowId });
-    return executionId;
+    // 模拟到期领取。仅有活动、没有领取凭证的调用不能抢先发送用户委托。
+    const claimed = new AutonomyStore(business.db, roleId).beginDueWake({
+      windowId, selectedWakeId:wake.wakeId, now:wake.scheduledAt,
+    });
+    assert.ok(claimed);
+    return claimed.execution.executionId;
   });
   const receipt = app.services.autonomy.shareMessage(roleId, { candidateId: randomUUID(), content: "记得喝水。", executionId });
   assert.equal(receipt.status, "delivered");

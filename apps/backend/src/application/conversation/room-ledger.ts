@@ -36,6 +36,17 @@ export function withoutDepartedRoomSeats(ledger: RoomLedger | undefined, present
   return positions.length === ledger.positions.length ? ledger : { ...ledger, positions, spatialRelations: "" };
 }
 
+/** 新到场者能看见这里和当前站位。上一组的动作、物品、关系描述、便签和配角细节不随位置转交。 */
+export function reentryLedger(ledger: RoomLedger | undefined, present: readonly string[]) {
+  if (!ledger) return;
+  const { location, subLocation, storyTime, clockMode } = ledger.timeAndScene;
+  const fresh = createEmptyWindowSceneState("story");
+  fresh.timeAndScene = { ...fresh.timeAndScene, location, subLocation, storyTime, clockMode };
+  fresh.present = ledger.positions.filter(p => p.name.startsWith("role:") && present.includes(p.name.slice(5)))
+    .map(p => ({ name: p.name, kind: p.kind, position: p.position, holding: "", action: "", appearanceDelta: "", mood: "", subtext: "" }));
+  return publicRoomLedger(fresh);
+}
+
 /** 群消息只回顾本席的公开动作。整份场景快照可能继承听众缺席时的细节，不从中抄录同伴或公共地点。 */
 export function roomPhoneSceneHint(turn: RoomTurn, history: readonly RoomTurn[]): string {
   const id = turn.speakerRoleId, scope = turn.before?.sceneScope;
@@ -267,7 +278,7 @@ export function updateRoomLedger(
     notes: patch.notes,
     appendNotes: patch.appendNotes,
     removeNotes: patch.removeNotes,
-  }, options);
+  }, { ...options, room: true });
   // 同一场所内可以分头行动。发言人抵达另一处，不能抹掉同伴、玩家或配角的站位。
   // 换到另一场所时仍按公共规则清场，不继承同名区域的站位。
   const here = state.timeAndScene;
@@ -294,7 +305,7 @@ export function updateRoomLedger(
   actor.subtext = own?.subtext ?? actor.subtext ?? "";
   actor.mood = own?.mood ?? actor.mood ?? "";
   const { characterProfiles, goals, relationshipAndTone, notes } = state;
-  actor.privateScene = { characterProfiles, goals, relationshipAndTone, notes, witnessedNpcNames: [...presentNpcNames(state)] };
+  actor.privateScene = { characterProfiles, goals, relationshipAndTone, notes, audienceEpoch: 0, witnessedNpcNames: [...presentNpcNames(state)] };
   return state;
 }
 

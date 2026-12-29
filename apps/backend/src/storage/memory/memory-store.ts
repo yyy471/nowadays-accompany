@@ -106,6 +106,12 @@ export class MemoryStore {
     return this.batches.getCurrentRound(roleId);
   }
 
+  hasPriorityEvidence(roleId:string,now:string) {
+    return this.evidence.hasPriorityEvidence(roleId,now);
+  }
+
+  hasMaterializedDirectMemory(roleId:string) { return this.batches.hasMaterializedDirectMemory(roleId); }
+
   hasCompletedEvidenceBatch(roleId: string): boolean {
     return this.batches.hasCompletedEvidenceBatch(roleId);
   }

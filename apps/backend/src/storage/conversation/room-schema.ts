@@ -168,3 +168,55 @@ export function verifyRoomV3(db: Database.Database) {
   table("room_presentation_acks", "client_id,turn_id,revision,through_ordinal,updated_at", "client_id,turn_id,revision");
   table("room_effect_candidates", "turn_id,revision,operation_id,data", "turn_id,revision,operation_id");
 }
+
+/** 只保存定位和结构化状态。正文始终回到有效版本的原件读取。 */
+export const roomV8 = `
+  CREATE TABLE room_observation_index(
+    turn_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+    seq INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('completed','utterance','visible_action')),
+    start_offset INTEGER NOT NULL CHECK(start_offset>=0), end_offset INTEGER NOT NULL CHECK(end_offset>start_offset),
+    source_hash TEXT NOT NULL, scope_key TEXT NOT NULL, PRIMARY KEY(turn_id,revision,ordinal)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_observation_sequence ON room_observation_index(seq,ordinal);
+  CREATE TABLE room_interaction_parts(
+    interaction_id TEXT PRIMARY KEY NOT NULL REFERENCES room_open_interactions(interaction_id) ON DELETE CASCADE,
+    clause_ordinal INTEGER NOT NULL CHECK(clause_ordinal>=0), start_offset INTEGER NOT NULL CHECK(start_offset>=0),
+    end_offset INTEGER NOT NULL CHECK(end_offset>start_offset), topic_key TEXT NOT NULL, answer_type TEXT NOT NULL,
+    source_hash TEXT NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TABLE room_interaction_resolutions(
+    interaction_id TEXT NOT NULL REFERENCES room_interaction_parts(interaction_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL, revision INTEGER NOT NULL, ordinal INTEGER NOT NULL, span TEXT NOT NULL,
+    resolution TEXT NOT NULL CHECK(resolution IN ('answered','declined')), confidence TEXT NOT NULL,
+    source_hash TEXT NOT NULL, PRIMARY KEY(interaction_id,turn_id,revision,ordinal)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_resolution_source ON room_interaction_resolutions(turn_id,revision);
+  CREATE TABLE room_fact_events(
+    event_id TEXT PRIMARY KEY NOT NULL, fact_key TEXT NOT NULL, kind TEXT NOT NULL, operation TEXT NOT NULL,
+    actor_id TEXT NOT NULL, source_turn_id TEXT NOT NULL, source_revision INTEGER NOT NULL,
+    source_ordinal INTEGER NOT NULL, source_span TEXT NOT NULL, previous_event_id TEXT,
+    modality TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE INDEX room_fact_sequence ON room_fact_events(seq,source_ordinal);
+  CREATE TABLE room_fact_sources(
+    event_id TEXT NOT NULL REFERENCES room_fact_events(event_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL, revision INTEGER NOT NULL, ordinal INTEGER NOT NULL, source_hash TEXT NOT NULL,
+    PRIMARY KEY(event_id,turn_id,revision,ordinal)
+  ) WITHOUT ROWID;
+  CREATE INDEX room_fact_origin ON room_fact_sources(turn_id,revision);
+  CREATE TABLE room_audience_events(
+    event_id TEXT PRIMARY KEY NOT NULL, after_sequence INTEGER NOT NULL, audience_epoch INTEGER NOT NULL,
+    scene_generation INTEGER NOT NULL, kind TEXT NOT NULL, role_id TEXT, zone_id TEXT, source_ref TEXT NOT NULL
+  ) WITHOUT ROWID;
+  CREATE INDEX room_audience_epoch ON room_audience_events(audience_epoch,after_sequence);`;
+
+export { roomV9, verifyRoomV9 } from "./room-mobile-schema.js";
+
+export function verifyRoomV8(db: Database.Database) {
+  verifyDeclarations(db, roomV8);
+  index(db, "room_observation_index", "room_observation_sequence", "seq,ordinal");
+  index(db, "room_interaction_resolutions", "room_resolution_source", "turn_id,revision");
+  index(db, "room_fact_events", "room_fact_sequence", "seq,source_ordinal");
+  index(db, "room_fact_sources", "room_fact_origin", "turn_id,revision");
+  index(db, "room_audience_events", "room_audience_epoch", "audience_epoch,after_sequence");
+}

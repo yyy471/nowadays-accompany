@@ -1,3 +1,7 @@
+import { requireCognitionAdmin, type MobileCognitionPolicy, type Destination } from "../../domain/mobile-cognition.js";
+import { observationHash } from "../../domain/room-observation.js";
+import { invalidateMobileRoom } from "../../storage/conversation/mobile-room-interactions.js";
+import type { DirectGrant } from "../../storage/role/mobile-history.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
@@ -64,6 +68,89 @@ function receipt(binding: MobileBinding, grant: GroupGrant, room: RoomStore, sco
 }
 
 export class MobileRooms extends MobileRoomGrants {
+  invalidate(grant: GroupGrant) {
+    try { invalidateMobileRoom(this.rooms.mobileStore(grant.roomId), grant.chatId); }
+    catch { /* 房间删除或不可用时，密文授权已先失效。 */ }
+  }
+
+  private witnessed(binding: MobileBinding, group: GroupGrant, roleId: string, turnId: string, revision: number) {
+    if (this.refresh(group) !== group || !group.seats.some(s => s.roleId === roleId && s.phonePresent)) return;
+    const room = this.rooms.mobileStore(group.roomId);
+    const turn = room.find(turnId);
+    if (!turn?.mobile || turn.witnesses.length || !turn.mobileWitnesses?.includes(roleId) ||
+        !this.history(binding, group).entries.some(e => e.messageId === turnId && e.revision === revision)) return;
+    const proof = room.db.prepare(`SELECT 1 FROM room_mobile_cognition c JOIN room_mobile_witnesses w USING(turn_id)
+      WHERE c.chat_id=? AND c.room_generation=? AND c.grant_id=? AND c.audience_version=? AND c.turn_id=?
+      AND c.revision=? AND w.role_id=? AND c.source_hash=? AND EXISTS(SELECT 1 FROM json_each(c.original_witness_set) WHERE value=?)`)
+      .get(group.chatId, group.generation!, group.chatId, group.audienceVersion!, turnId, revision, roleId, observationHash(turn), roleId);
+    if (proof) return { room, turn };
+  }
+
+  candidates(binding: MobileBinding, grant: DirectGrant, p: MobileCognitionPolicy, builtinKey?: string | null) {
+    requireCognitionAdmin(builtinKey);
+    const roleId = grant.peer.roleId;
+    const items = binding.grants.flatMap(group => {
+      if (group.kind !== "group" || this.refresh(group) !== group ||
+          !group.seats.some(seat => seat.roleId === roleId && seat.phonePresent)) return [];
+      const room = this.rooms.mobileStore(group.roomId);
+      const rows = room.db.prepare(`SELECT c.turn_id,c.revision FROM room_mobile_cognition c
+        JOIN room_mobile_witnesses w USING(turn_id)
+        WHERE c.chat_id=? AND c.audience_version=? AND w.role_id=?
+          AND NOT EXISTS(SELECT 1 FROM room_mobile_exports x WHERE x.turn_id=c.turn_id
+            AND x.revision=c.revision AND x.role_id=w.role_id AND x.grant_id=?)
+        ORDER BY c.seq DESC`).all(group.chatId, group.audienceVersion, roleId, p.grantId) as
+        { turn_id: string; revision: number }[];
+      const candidates = [];
+      for (const row of rows) {
+        const source = this.witnessed(binding, group, roleId, row.turn_id, row.revision);
+        if (!source || !(Date.parse(source.turn.createdAt) >= p.validFrom)) continue;
+        const { turn } = source;
+        candidates.push({ roomChatId: group.chatId, title: group.title, turnId: turn.turnId,
+          revision: turn.revision, speaker: turn.name, text: turn.content, createdAt: turn.createdAt });
+        if (candidates.length === 24) break;
+      }
+      return candidates;
+    });
+    return { items: items.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 24) };
+  }
+
+  approve(binding: MobileBinding, grant: DirectGrant, p: MobileCognitionPolicy,
+      input: { roomChatId: string; turnId: string; revision: number }, builtinKey: string | null | undefined, now = Date.now()) {
+    requireCognitionAdmin(builtinKey);
+    const group = binding.grants.find(g => g.chatId === input.roomChatId);
+    if (group?.kind !== "group") throw roomDenied();
+    const source = this.witnessed(binding, group, grant.peer.roleId, input.turnId, input.revision);
+    if (!source || !(Date.parse(source.turn.createdAt) >= p.validFrom)) throw roomDenied();
+    // V9 没有独立批准时间列。在不透明的导出键前记录毫秒时间，旧哈希按插入顺序兼容。
+    const { turnId, revision } = input, roleId = grant.peer.roleId;
+    const id = now + ":" + createHash("sha256").update(JSON.stringify([turnId, revision, roleId, p.grantId])).digest("hex");
+    source.room.db.prepare(`INSERT INTO room_mobile_exports SELECT ?,?,?,?,? WHERE NOT EXISTS(
+      SELECT 1 FROM room_mobile_exports WHERE turn_id=? AND role_id=? AND grant_id=? AND revision=?)`)
+      .run(id, turnId, roleId, p.grantId, revision, turnId, roleId, p.grantId, revision);
+    return { ok: true };
+  }
+
+  evidence(binding: MobileBinding, grant: DirectGrant, p: MobileCognitionPolicy, dest: Destination,
+      builtinKey?: string | null) {
+    if (!p.sources.includes("mobileRoom") || dest === "concernTracking") return [];
+    requireCognitionAdmin(builtinKey);
+    return binding.grants.flatMap(g => {
+      if (g.kind !== "group") return [];
+      const rows = this.rooms.mobileStore(g.roomId).db.prepare(`SELECT turn_id,revision,
+          CASE WHEN instr(export_id,':')>0 THEN CAST(export_id AS INTEGER) END AS approved_at
+        FROM room_mobile_exports WHERE grant_id=? AND role_id=? ORDER BY approved_at DESC,rowid DESC`)
+        .all(p.grantId, grant.peer.roleId) as { turn_id: string; revision: number; approved_at: number | null }[];
+      // 见证、原件修订、分类与遗忘记录都须在最终限量之前核对。
+      return rows.flatMap(row => {
+        const source = this.witnessed(binding, g, grant.peer.roleId, row.turn_id, row.revision);
+        return source ? [{ source: "mobileRoom" as const, ref: row.turn_id, revision: String(row.revision),
+          speaker: source.turn.kind === "user" ? "user" as const : "role" as const,
+          approvedAt: row.approved_at ?? Date.parse(source.turn.createdAt),
+          at: Date.parse(source.turn.createdAt), text: source.turn.content }] : [];
+      });
+    });
+  }
+
   subscribe(grant: GroupGrant, listener: () => void) {
     return this.rooms.subscribe(grant.roomId, listener);
   }

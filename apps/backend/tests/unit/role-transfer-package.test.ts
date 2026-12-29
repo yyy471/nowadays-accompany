@@ -1007,7 +1007,7 @@ test("V63 兼容 v1 白名单，重建合法原件，撤回与本机重算队列
   } finally { restored.close(); }
 });
 
-test("V68/V69 四张本机表不进入 v1 时间线或角色包，目标机不恢复待核来信",async t => {
+test("V68/V69/V79 本机状态不进入 v1 时间线或角色包，目标机不重放委托和内部队列",async t => {
   const source = installation(), target = installation();
   const app = createBackendApp(source,options);
   t.after(async () => { await app.close(); removeInstallation(source); removeInstallation(target); });
@@ -1016,20 +1016,24 @@ test("V68/V69 四张本机表不进入 v1 时间线或角色包，目标机不�
   app.roleAccess.withStore(roleId,({business:{db}}) => {
     db.prepare(`INSERT INTO worldbook_activation_states VALUES (?, 'direct',1,'only-local',1,1,3,NULL,NULL,1,?)`).run(roleId,NOW);
     db.prepare(`INSERT INTO story_progress_projections VALUES (?,?,1,0,'["only-local"]','[]','[]','[]',NULL,?)`).run(windowId,roleId,NOW);
-    db.prepare(`INSERT INTO reflection_opportunities VALUES ('only-local',?,'idle','2026-12-17',?,NULL,1,'idle','pending',?,?)`)
+    db.prepare("INSERT INTO reflection_inputs VALUES (?,1,'only-local',?,1,'[]',NULL,NULL)").run(roleId,NOW);
+    db.prepare("INSERT INTO autonomy_schedule_commands VALUES ('only-local',?,'create','x','step','local',NULL,'{}','awaiting_commit','{}',?)").run(roleId,NOW);
+    db.prepare("INSERT INTO reminder_deliveries(schedule_id,schedule_revision,role_id,status,due_at,attempt_count,next_retry_at,updated_at) VALUES ('only-local',1,?,'pending',?,1,?,?)").run(roleId,NOW,NOW,NOW);
+    db.prepare(`INSERT INTO reflection_opportunities (opportunity_id,role_id,kind,local_date,eligible_at,expires_at,source_revision,idempotency_key,status,created_at,updated_at) VALUES ('only-local',?,'idle','2026-12-17',?,NULL,1,'idle','pending',?,?)`)
       .run(roleId,NOW,NOW,NOW);
-    db.prepare(`INSERT INTO proactive_share_candidates VALUES ('only-local',?,'x','[]',NULL,'phone','only-local','local',?,NULL,0,'pending',NULL,NULL,?)`)
+    db.prepare(`INSERT INTO proactive_share_candidates (candidate_id,role_id,execution_id,source_evidence_ids_json,thread_id,preferred_channel,content,topic_key,created_at,expires_at,conversation_revision,status,delivered_message_id,resolved_reason,updated_at) VALUES ('only-local',?,'x','[]',NULL,'phone','only-local','local',?,NULL,0,'pending',NULL,NULL,?)`)
       .run(roleId,NOW,NOW);
   });
   const pkg = captureRoleTransfer(source,roleId);
   assert.equal(pkg.timelineFingerprint,before.timelineFingerprint);
-  assert.doesNotMatch(JSON.stringify(pkg.tables),/only-local|worldbook_activation_states|story_progress_projections|reflection_opportunities|proactive_share_candidates/);
+  assert.doesNotMatch(JSON.stringify(pkg.tables),/only-local|worldbook_activation_states|story_progress_projections|reflection_opportunities|proactive_share_candidates|reflection_inputs|autonomy_schedule_commands|reminder_deliveries|memory_formation_units|concern_signals/);
   const file = path.join(source.appRoot,"local.json");
   writeRoleTransferPackage(file,pkg);
   assert.equal(applyRoleTransfer(target,file,preflightRoleTransfer(target,file).token).outcome,"published");
   const storage = RoleStorage.openExisting(rolePaths(target.dataRoot,roleId));
   try {
-    for (const name of ["worldbook_activation_states","story_progress_projections","reflection_opportunities","proactive_share_candidates"])
+    for (const name of ["worldbook_activation_states","story_progress_projections","reflection_opportunities","proactive_share_candidates",
+      "reflection_inputs","autonomy_schedule_commands","reminder_deliveries","memory_formation_units","memory_formation_effects","concern_signals"])
       assert.equal(storage.business.db.prepare("SELECT count(*) FROM "+name).pluck().get(),0);
   } finally { storage.close(); }
 });

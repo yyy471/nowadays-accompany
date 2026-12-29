@@ -614,6 +614,7 @@ export interface WindowSceneStateView {
   /** 该窗口当前是否有生成中的执行。 */
   busy: boolean;
   lastScenePatchInvalid?: boolean;
+  uncertainFields?: string[];
   stageCard?: {
     defaultStageId: string;
     stages: StageProgressSummary[];

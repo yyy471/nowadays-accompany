@@ -1,3 +1,4 @@
+import { requireCognitionAdmin } from "../../domain/mobile-cognition.js";
 import { createHash } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { isCallTerminal, type CallRecord, type CallSegment, type LiveOptions } from "../../domain/mobile-live.js";
@@ -104,6 +105,24 @@ export class MobileLiveStore {
     const data = this.cipher.encrypt(JSON.stringify({ id: record.callId, owner: record.owner, segments }));
     this.app.db.prepare("INSERT INTO mobile_live_notes(call_id,role_id,encrypted) VALUES(?,?,?)")
       .run(record.callId, roleId, data);
+  }
+
+  scope(callId: string, grantId: string, version: number, selection: number, uses: readonly string[],
+      expires: number | null, confirmation: string, builtinKey?: string | null) {
+    if (uses.some(u => u === "desktopRp" || u === "concernTracking")) requireCognitionAdmin(builtinKey);
+    this.app.db.prepare("INSERT INTO mobile_live_note_scopes VALUES(?,?,?,?,?,?,?)")
+      .run(callId, grantId, version, selection, JSON.stringify(uses), expires, confirmation);
+  }
+
+  selected(owner: string, use: string, grantId: string, version: number, now: number, builtinKey?: string | null) {
+    if (use === "desktopRp" || use === "concernTracking") requireCognitionAdmin(builtinKey);
+    return this.notes(owner, 80).filter(note => {
+      const scope = this.app.db.prepare("SELECT * FROM mobile_live_note_scopes WHERE call_id=?")
+        .get(note.callId) as { grant_id: string; policy_version: number; uses_json: string; expires_at: number | null } | undefined;
+      if (!scope) return version === 0 && (use === "futureSms" || use === "futureLive") && grantId.startsWith("legacy:") && grantId.endsWith("/original");
+      return scope.grant_id === grantId && scope.policy_version === version && (scope.expires_at === null || scope.expires_at > now)
+        && (JSON.parse(scope.uses_json) as string[]).includes(use);
+    }).slice(0, 3);
   }
 
   get noteCount() {

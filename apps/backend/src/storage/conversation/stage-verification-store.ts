@@ -1,4 +1,5 @@
 import { maxStageEvidenceSequences } from "../../domain/stage-evidence-contract.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -332,7 +333,7 @@ export class StageVerificationStore {
       JOIN message_scene_snapshots s ON s.message_id = m.message_id AND s.window_id = m.window_id AND s.sequence = m.sequence
       WHERE m.message_id = @anchorMessageId AND m.window_id = @windowId AND s.role_id = @roleId
         AND m.sequence > @after AND m.sender = 'assistant' AND m.channel = 'scene' AND m.status = 'completed'
-        AND m.deleted_at IS NULL AND m.is_opening = 0 AND e.execution_id = @executionId
+        AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND m.is_opening = 0 AND e.execution_id = @executionId
         AND e.role_id = @roleId AND e.status = 'completed' AND e.trigger_type <> 'autonomous'
         AND json_extract(s.snapshot_json, '$.replyStageOnly') IS NOT 1
         AND json_extract(s.snapshot_json, '$.replyStageId') = @fromStageId
@@ -345,7 +346,7 @@ export class StageVerificationStore {
     // 既往证据可以作补充。锚后的更正会触发重判，但不能替这次角色落笔提供新正证。
     const matched = this.db.prepare(`SELECT m.message_id AS id, m.sequence, m.sender, m.channel, m.content
       FROM messages m WHERE m.message_id IN (SELECT value FROM json_each(?) WHERE type = 'text')
-        AND m.window_id = ? AND m.sequence <= ? AND ${LIVE_MESSAGE_SQL} AND m.is_opening = 0
+        AND m.window_id = ? AND m.sequence <= ? AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND m.is_opening = 0
         AND ((m.sender = 'user' AND m.status IN ('received', 'pending')) OR
           (m.sender = 'assistant' AND m.status IN ('completed', 'interrupted', 'receipt_delivered') AND m.content <> ''))
       ORDER BY m.sequence, m.message_id`)

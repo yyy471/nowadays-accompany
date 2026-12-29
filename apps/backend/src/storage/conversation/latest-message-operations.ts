@@ -1,3 +1,5 @@
+import { AutonomyScheduleStore } from "./autonomy-schedule-store.js";
+import { ConcernSignalStore } from "../memory/concern-signal-store.js";
 import { replaceRevisedEvidence } from "../memory/evidence.js";
 import { isMobileExecution } from "../role/mobile-history.js";
 import type Database from "better-sqlite3";
@@ -266,6 +268,7 @@ export class LatestMessageOperations {
   constructor(
     private readonly db: Database.Database,
     private readonly roleId: string,
+    private readonly timeZone?:string,
   ) {}
 
   /**
@@ -359,7 +362,9 @@ export class LatestMessageOperations {
       const updated = this.requireMessage(target.message_id);
       const updatedRound = this.resolveTarget(updated);
       if (content !== target.content) {
+        new ConcernSignalStore(this.db,this.roleId).revokeMessage(target.message_id);
         replaceRevisedEvidence(this.db, this.roleId, "message", target.message_id, now);
+        new ConcernSignalStore(this.db,this.roleId,this.timeZone).capture(target.message_id,now);
         const owner = ownerExecutionId(target);
         if (owner) new SceneFieldStore(this.db, this.roleId).invalidate(now, target.window_id, owner);
         input.onMutated?.({
@@ -415,6 +420,7 @@ export class LatestMessageOperations {
           round,
         };
       }
+      new ConcernSignalStore(this.db,this.roleId).revokeMessage(target.message_id);
       const updatedRound = this.resolveTarget(updated);
       const owner = ownerExecutionId(target);
       if (owner) new SceneFieldStore(this.db, this.roleId).invalidate(now, target.window_id, owner);
@@ -506,6 +512,15 @@ export class LatestMessageOperations {
           "本轮没有可重新生成的回复",
           { messageId: target.message_id, executionId },
         );
+      }
+      const signals=new ConcernSignalStore(this.db,this.roleId);
+      const schedules=new AutonomyScheduleStore(this.db,this.roleId,this.timeZone);
+      for (const user of users) {
+        signals.revokeMessage(user.messageId);
+        // 重新生成保留同一用户原件。上次回答的委托须先停用，不能在新回答成功后复活。
+        const ids=this.db.prepare(`SELECT schedule_id FROM autonomy_schedules WHERE role_id=? AND source_message_id=?
+          AND status IN ('pending','executing','candidate_pending','paused')`).pluck().all(this.roleId,user.messageId) as string[];
+        for (const id of ids) schedules.cancel(schedules.get(id)!,now,"ROUND_REGENERATED");
       }
       const alreadyDeleted = reply.deletedAt !== null;
       this.db

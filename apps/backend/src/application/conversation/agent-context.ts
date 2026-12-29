@@ -1,3 +1,4 @@
+import { hasDialogueStanceRisk, selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
 import { modelMessageText, originName, withMessageSendDate } from "../../domain/model.js";
 import { AppError } from "../../domain/errors.js";
 import { memorySource, PromptSources, type PromptBudgetReport } from "../../domain/prompt-budget.js";
@@ -46,9 +47,9 @@ import {
   type StaticTokenCountCache,
 } from "./context-budget.js";
 import type { DialogueRecall } from "./dialogue-recall-projection.js";
-import { traceContextSelection } from "./roleplay/context/context-assembler.js";
+import { reductionOffset, traceContextSelection } from "./roleplay/context/context-assembler.js";
 import { budgetBlock, budgetReport, messageBlock, projectRecallEvidence, type MessageGroup } from "./roleplay/context/prompt-budget.js";
-import type { AgentSystemPrompt } from "./agent-system-prompt.js";
+import type { AgentSystemPrompt, SessionReduction } from "./agent-system-prompt.js";
 export type { AgentSystemPrompt } from "./agent-system-prompt.js";
 import type { ContextTraceEntry } from "./roleplay/context/context-block.js";
 
@@ -96,7 +97,11 @@ interface WireSelection {
   request: SelectedAgentContext;
   // 只在本次预算重选中使用组序号。日期和时刻会复制消息来源，不能借来源引用或正文相同推断原组获选。
   completeRecent: number[];
+  deliveredRecent: number[];
 }
+
+const pressure = (item: SessionReduction) => item.pressure ?? "L1";
+const tierRank = { L1: 1, L2: 2, L3: 3, Never: 4 } as const;
 
 function selectForWire(
   input: SelectionInput,
@@ -108,27 +113,22 @@ function selectForWire(
   const reduceSession = (minimumExceeded: boolean): WireSelection | undefined => {
     const { sessionReductions } = input.prompt;
     if (!layered || !sessionReductions?.length) return;
-    // 先从尾部可降级项（如完整文风示例、重复提醒）释放预算，避免靠前的 minimumOnly 项阻塞后续候选。
+    // 近史压力限于 L1、L2，只有必选内容自身溢出才可启用 L3。
     const eligible = (item: NonNullable<AgentSystemPrompt["sessionReductions"]>[number]): boolean => {
-      if (item.minimumOnly && !minimumExceeded) return false;
-      const layer = item.layer ?? "sessionStable";
-      const text = input.prompt[layer];
-      if (!text?.includes(item.full)) return false;
-      const start = text.indexOf(item.full);
-      return !input.prompt.contextBlocks?.some(block => {
-        if (block.layer !== layer || (!block.protectedExamples && block.reductionPolicy !== "never")) return false;
-        const pos = text.indexOf(block.content);
-        return pos >= 0 && start < pos + block.content.length && start + item.full.length > pos;
-      });
+      if (tierRank[pressure(item)] > (minimumExceeded ? 3 : 2) || item.compact.length >= item.full.length ||
+          (item.minimumContent && !item.compact.includes(item.minimumContent))) return false;
+      return reductionOffset(input.prompt, item, appliedReductions) >= 0;
     };
-    let index = sessionReductions.findIndex(item => item.layer === "requiredFooter" && eligible(item));
-    if (index < 0) index = sessionReductions.findIndex(eligible);
+    const ordered = sessionReductions.filter(eligible).sort((a, b) =>
+      tierRank[pressure(a)] - tierRank[pressure(b)] || (a.priority ?? 0) - (b.priority ?? 0));
+    const index = ordered.length ? sessionReductions.indexOf(ordered[0]!) : -1;
     if (index < 0) return;
     const next = sessionReductions[index]!;
     const layer = next.layer ?? "sessionStable";
     const text = input.prompt[layer]!;
+    const start = reductionOffset(input.prompt, next, appliedReductions);
     return selectForWire({ ...input, prompt: {
-      ...input.prompt, [layer]: text.replace(next.full, () => next.compact),
+      ...input.prompt, [layer]: text.slice(0, start) + next.compact + text.slice(start + next.full.length),
       sessionReductions: sessionReductions.filter((_, i) => i !== index),
     } }, exactOnly, [...appliedReductions, next]);
   };
@@ -513,7 +513,7 @@ function selectForWire(
     return false;
   };
 
-  // B-01 + B-04：拆分已提交历史与临时检索证据；先锁定最近 min(4, length) 组已提交近史，再分配 worldbook/optional/relevant/其余历史。
+  // 以真实执行为单位锁定最近两轮，老数据无归属时保留原来的近史顺序。
   const optionalGroups = groups.filter((group) => !group.required && !group.active);
   const committedHistoryGroups = optionalGroups.filter(
     (group) => !group.messages.some((message) => message.source?.ephemeralEvidence === true),
@@ -521,11 +521,12 @@ function selectForWire(
   const ephemeralEvidenceGroups = optionalGroups.filter((group) =>
     group.messages.some((message) => message.source?.ephemeralEvidence === true),
   );
-  const recentReserveCount = Math.min(4, committedHistoryGroups.length);
-  const reservedRecentGroups = committedHistoryGroups.slice(-recentReserveCount).reverse();
-  const olderCommittedGroups = committedHistoryGroups
-    .slice(0, committedHistoryGroups.length - recentReserveCount)
-    .reverse();
+  const interactions = committedHistoryGroups.filter(group =>
+    group.messages[0]?.role === "user" && group.messages.at(-1)?.role === "assistant" &&
+    !!group.messages[0].source?.interactionKey).slice(-2).reverse();
+  const reservedRecentGroups = interactions.length === 2 ? interactions :
+    [...new Set([...interactions, ...committedHistoryGroups.slice(-4).reverse()])];
+  const olderCommittedGroups = committedHistoryGroups.filter(group => !reservedRecentGroups.includes(group)).reverse();
 
   const missedRecent: MessageGroup[] = [];
   for (const group of reservedRecentGroups) {
@@ -692,10 +693,15 @@ function selectForWire(
     if (!handledAutomaticIndexes.has(index)) admitAutomaticWorldbook(match);
   });
 
-  // 兼容显式允许按历史压力缩减的旧格式说明。当前阶段的作者示例不注册此类候选。
+  // 只有近期互动或设定的实际准入改善时才接受压缩，不用低优先级设定换走已保住的互动。
   if (missedRecent.length || missedWorldbooks.size) {
     const smaller = reduceSession(false);
-    if (smaller && (
+    const preserved = reservedRecentGroups.every(group => selected.get(group.index) !== group.messages ||
+      smaller?.completeRecent.includes(group.index));
+    const retained = reservedRecentGroups.every(group => !selected.has(group.index) ||
+      smaller?.deliveredRecent.includes(group.index));
+    if (smaller && preserved && retained && (
+      missedRecent.some(group => !selected.has(group.index) && smaller.deliveredRecent.includes(group.index)) ||
       missedRecent.some(group => smaller.completeRecent.includes(group.index)) ||
       smaller.request.worldbookSelection.some(item => item.status === "included" && missedWorldbooks.has(worldbookEntryKey(item)))
     )) return smaller;
@@ -834,6 +840,12 @@ function selectForWire(
       }
       const message = group.messages[0]!;
       if (!addGroup(group, group.messages)) {
+        // 不能用首条的命中窗口覆盖整轮双方摘录，或截掉末尾改口。
+        if (group.messages.length > 1 || (message.role !== "tool" && !message.source?.ephemeralEvidence &&
+            hasDialogueStanceRisk(message.content))) {
+          if (!existing) addGroup(group, group.messages.map(m => referenceMessage(m, hasWebReadingTool)));
+          continue;
+        }
         fitRelevantPartial(message, terms, message.source?.webPrefetch === true,
           (replacement) => addGroup(group, [replacement]));
       }
@@ -867,6 +879,19 @@ function selectForWire(
     if (message.source?.memoryReads) memoryReads.push(...message.source.memoryReads);
   }
   const { trace, report } = audit(finalUsed, notes, reminderChars);
+  const reduced = appliedReductions.map(pressure).filter(tier => tier !== "Never").sort();
+  const deliveredInteractions = interactions.filter(group => selected.has(group.index));
+  const complete = deliveredInteractions.filter(group => selected.get(group.index) === group.messages);
+  report.completeRecentInteractions = complete.length;
+  report.partialRecentInteractions = deliveredInteractions.length - complete.length;
+  report.stancePreserved = deliveredInteractions.length === interactions.length && deliveredInteractions.every(group => selected.get(group.index)!.every(m =>
+    !m.source?.summary || !m.content.includes("结论待核对")));
+  report.reductionTier = reduced.at(-1) ?? "L0";
+  report.reducedBlockIds = [...new Set(appliedReductions.flatMap(item => item.blockId ?? []))];
+  report.voiceCoreRetained = !trace.some(t => t.id === "dialogue.speaker" && !t.selectedChars);
+  report.protectedBlockViolation = contextBlocks.some(block => (block.protectedExamples || block.reductionPolicy === "never") &&
+    block.required && trace.some(t => t.id === block.id && t.status !== "included"));
+  report.wireBudgetAfterReduction = finalUsed;
   const result: SelectedAgentContext = {
     ...final,
     promptBudgetReport: report,
@@ -887,6 +912,7 @@ function selectForWire(
   }
   return {
     request: result,
+    deliveredRecent: reservedRecentGroups.filter(group => selected.has(group.index)).map(group => group.index),
     completeRecent: reservedRecentGroups.filter(group => selected.get(group.index) === group.messages)
       .map(group => group.index),
   };
@@ -1217,14 +1243,20 @@ function groupMessages(
         const { continuation: _previous, ...text } = message;
         projected = text;
       }
-      groups.push({
-        index,
-        messages: [projected],
-        required: message.source?.replyTarget === true || message.role === "user" && (
-          message.source?.currentUserRequest === true || message.source?.currentAppRequest === true || message.source === undefined
-        ),
-        active: false,
-      });
+      const source = message.source;
+      const required = source?.replyTarget === true || message.role === "user" && (
+        source?.currentUserRequest === true || source?.currentAppRequest === true || source === undefined);
+      const prior = groups.at(-1);
+      const last = prior?.messages.at(-1);
+      // 不跨临时证据、渠道、未处理的当前来句或原生工具组推断归属。
+      if (prior && !prior.active && last?.role === "user" && message.role !== "tool" &&
+          source?.interactionKey && source.interactionKey === last.source?.interactionKey &&
+          source.messageChannel === last.source.messageChannel && source.messageChannel !== "autonomy" &&
+          !source.currentUserRequest && !source.currentAppRequest && !source.ephemeralEvidence &&
+          !last.source.currentUserRequest && !last.source.currentAppRequest && !last.source.ephemeralEvidence) {
+        prior.messages.push(projected);
+        prior.required ||= required;
+      } else groups.push({ index, messages: [projected], required, active: false });
       continue;
     }
     const start = index;
@@ -1288,7 +1320,8 @@ function referenceMessage(message: ModelMessage, hasWebReadingTool = true): Mode
     ? hasWebReadingTool && web && webCallId
       ? `网页原文未装入上下文，可用 web_reading(mode="read", toolCallId="${webCallId}", offset=${web.fragments[0]?.startOffset ?? web.next?.offset ?? 0}) 分段读取`
       : `工具 ${message.toolName ?? "调用"}${outcome === undefined ? "" : ` 的记录状态为 ${outcome}`}`
-    : `${Array.from(message.content.replace(/\s+/g, " ")).slice(0, 65).join("")}…`;
+    : selectDialogueSpans(message.content.replace(/\s*\[以上回复中断，未完成\]$/u, "")).display +
+      (source?.interrupted ? "［以上回复中断，未完成］" : "");
   return {
     ...message,
     source: { ...source, summary: true, ...(source?.memoryReads ? { memoryReads: [] } : {}) },

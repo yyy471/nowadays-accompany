@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { BuiltinSceneGroupKey } from "./dialogue-preset.js";
-import { prepareSceneForNextTurn, type WindowSceneState } from "./scene-ledger.js";
+import { standingTerms } from "./scene-agreement.js";
+import { prepareSceneForNextTurn, type SceneChangeFlags, type SceneLedgerPatch, type WindowSceneState } from "./scene-ledger.js";
 
 export type SceneFieldStatus = "confirmed" | "pending" | "uncertain" | "locked";
 
@@ -70,12 +71,12 @@ export function sceneFields(state: WindowSceneState): Map<string, unknown> {
   for (const person of state.present) {
     const id = personId(state, person);
     if (!id) { fields.set("present", state.present); continue; }
-    const { action, actionOngoing, holding, position, mood, ...identityOnly } = person;
+    const { action, actionOngoing, holding, position, mood, subtext, ...identityOnly } = person;
     fields.set("present:" + id, identityOnly);
     if (position) fields.set("position:" + id, position);
     if (holding) fields.set("holding:" + id, holding);
     if (action) fields.set("action:" + id, [action, actionOngoing]);
-    if (mood) fields.set("mood:" + id, mood);
+    if (mood || subtext) fields.set("mood:" + id, [mood, subtext]);
   }
   for (const entry of state.characterProfiles) fields.set(profileKey(entry.name), entry);
   for (const entry of state.goals) {
@@ -174,7 +175,7 @@ export function pendingSceneSignals(state: WindowSceneState, groups: ReadonlySet
 
 /** 多轮取并集，同一字段只接受晚于其最近确认且未越过手改的待办。返回值不修改持久快照。 */
 export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: readonly SceneFieldAnchor[],
-  pending: readonly PendingSceneOverlay[]): { state: WindowSceneState; uncertainKeys: readonly string[] } {
+  pending: readonly PendingSceneOverlay[], extra: readonly string[] = [], currentFrame = false): { state: WindowSceneState; uncertainKeys: readonly string[] } {
   const byKey = new Map(anchors.map(a => [a.key, a]));
   const dirty = new Set(anchors.filter(a => a.status === "uncertain" || a.status === "pending").map(a => a.key));
   for (const turn of pending) for (const field of turn.fields) {
@@ -183,9 +184,10 @@ export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: read
         anchor.manualRevision !== field.baseManualRevision)) continue;
     dirty.add(field.key);
   }
+  for (const key of extra) dirty.add(key);
   dirty.delete("attire");
   dirty.delete("userLocked");
-  const state = prepareSceneForNextTurn(confirmed);
+  const state = currentFrame ? { ...confirmed } : prepareSceneForNextTurn(confirmed);
   const scene = { ...state.timeAndScene };
   if (dirty.has("place")) {
     scene.location = scene.subLocation = scene.fixedAppearance = "";
@@ -194,27 +196,30 @@ export function projectSceneForPrompt(confirmed: WindowSceneState, anchors: read
   if (dirty.has("fixedAppearance")) scene.fixedAppearance = "";
   if (dirty.has("time")) scene.storyTime = scene.weather = scene.lightingAndEnv = "";
   state.timeAndScene = scene;
-  if (dirty.has("spatial") || dirty.has("place") || dirty.has("present") || [...dirty].some(key => key.startsWith("position:"))) {
+  if (dirty.has("spatial") || dirty.has("place") || dirty.has("present") || [...dirty].some(key => key.startsWith("position:") || key.startsWith("present:"))) {
     state.spatialRelations = "";
     state.contactPresence = "unknown";
   }
   state.present = dirty.has("present") ? [] : confirmed.present.flatMap(person => {
     const id = personId(confirmed, person);
     if (dirty.has("present:" + id)) return [];
+    // 旧账本重名或重复席位时不能凭下标决定究竟哪一人可信。
+    if (!id && [...dirty].some(key => key.endsWith(":" + person.kind) ||
+        (person.kind === "npc" && key.includes(":npc:")))) return [];
     const entry = { ...person };
     if (dirty.has("position:" + id) || dirty.has("place")) entry.position = "";
-    if (dirty.has("action:" + id) || !entry.actionOngoing) {
+    if (dirty.has("action:" + id) || (!currentFrame && !entry.actionOngoing)) {
       entry.action = "";
       delete entry.actionOngoing;
     }
     if (dirty.has("holding:" + id)) entry.holding = "";
-    if (dirty.has("mood:" + id)) entry.mood = "";
+    if (dirty.has("mood:" + id)) entry.mood = entry.subtext = "";
     return [entry];
   });
   state.characterProfiles = state.characterProfiles.filter(p => !dirty.has(profileKey(p.name)));
   state.goals = state.goals.filter(g => !dirty.has(goalField(confirmed, g)));
   state.notes = state.notes.filter(n => !dirty.has(noteKey(n)));
-  if (dirty.has("relationship")) state.relationshipAndTone = { tone: "", relationshipDynamics: "" };
+  if (dirty.has("relationship")) state.relationshipAndTone = { tone: "", relationshipDynamics: standingTerms(state.relationshipAndTone.relationshipDynamics) };
   state.custom = Object.fromEntries(Object.entries(state.custom).filter(([key]) => !dirty.has("custom:" + key)));
   return { state, uncertainKeys: [...dirty] };
 }
@@ -227,4 +232,106 @@ export function describeUncertainFields(keys: readonly string[]): string {
     note: "便签", noteCandidate: "新线索", custom: "自定义信息",
   };
   return [...new Set(keys.map(key => labels[key.split(":")[0]!] ?? "现场变化"))].join("、");
+}
+
+export type FieldTrust = NonNullable<SceneChangeFlags["fieldTrustV1"]>[number];
+export interface SceneTrustDelta {
+  acceptedKeys: string[];
+  rejectedKeys: string[];
+  missingRequiredBlock: boolean;
+  wholeBlockInvalid: boolean;
+  protocolState: "ok" | "partial" | "invalid" | "truncated";
+  reasons: string[];
+}
+
+const volatile = /^(?:holding|position|action|mood):/u;
+export function volatileSceneKeys(state: WindowSceneState): string[] {
+  return [...sceneFields(state).keys()].filter(key => volatile.test(key) || key === "present" ||
+    (key === "spatial" && !!(state.spatialRelations || (state.contactPresence && state.contactPresence !== "unknown"))));
+}
+
+/** 只有成功落入最终状态的显式字段才可同值复核。省略的属性（特别是持物）不是确认。 */
+export function confirmedSceneKeys(state: WindowSceneState, patch: SceneLedgerPatch,
+  enabled?: ReadonlySet<BuiltinSceneGroupKey>): string[] {
+  const keys = new Set<string>();
+  const allow = (key: BuiltinSceneGroupKey) => !enabled || enabled.has(key);
+  const t = patch.timeAndScene;
+  if (t && allow("time_and_scene")) {
+    if (t.location !== undefined && t.location === state.timeAndScene.location) keys.add("place");
+    if (t.fixedAppearance !== undefined && t.fixedAppearance === state.timeAndScene.fixedAppearance) keys.add("fixedAppearance");
+    if (t.storyTime !== undefined && t.storyTime === state.timeAndScene.storyTime) keys.add("time");
+  }
+  if (allow("present_and_spatial")) {
+    if (patch.spatialRelations !== undefined && patch.spatialRelations === state.spatialRelations) keys.add("spatial");
+    if (patch.present) keys.add("present");
+    for (const update of [...(patch.present ?? []), ...(patch.upsertPresent ?? [])]) {
+      const person = state.present.find(p => p.name === update.name && (!update.kind || update.kind === p.kind));
+      if (!person) continue;
+      const id = personId(state, person);
+      if (!id) continue;
+      keys.add("present:" + id);
+      for (const field of ["position", "holding", "action", "mood"] as const) {
+        if (update[field] !== undefined && update[field] === person[field]) keys.add(field + ":" + id);
+      }
+    }
+  }
+  const relation = patch.relationshipAndTone;
+  if (allow("relationship_and_tone") && relation?.tone !== undefined && relation.tone === state.relationshipAndTone.tone) {
+    keys.add("relationship");
+  }
+  if (allow("character_profiles")) for (const entry of patch.characterProfiles ?? []) {
+    if (state.characterProfiles.some(p => p.name === entry.name)) keys.add(profileKey(entry.name));
+  }
+  return [...keys];
+}
+
+/** 外置提取的单项证据失败与内联分组失败共用字段锚点，不把无效约定升级成现场整体损坏。 */
+export function rejectedExtractionKeys(state: WindowSceneState, groups: ReadonlySet<BuiltinSceneGroupKey>,
+  rejected: ReadonlySet<string>): Set<string> {
+  const dirty = new Set<string>();
+  if (groups.has("time_and_scene")) {
+    if (rejected.has("location") || rejected.has("subLocation")) dirty.add("place");
+    if (rejected.has("fixedAppearance")) dirty.add("fixedAppearance");
+    if (rejected.has("storyTime") || rejected.has("weather") || rejected.has("lightingAndEnv")) dirty.add("time");
+  }
+  if (groups.has("relationship_and_tone") && rejected.has("tone")) dirty.add("relationship");
+  if (groups.has("present_and_spatial")) {
+    for (const key of volatileSceneKeys(state)) {
+      const field = key.split(":")[0]!;
+      if (rejected.has(field) || (field === "holding" && rejected.has("release"))) dirty.add(key);
+    }
+  }
+  return dirty;
+}
+
+/** 失败线索只扩大待核范围。整块损坏不抹掉档案、目标、长期约定或衣柜。 */
+export function sceneTrustKeys(state: WindowSceneState, groups: ReadonlySet<BuiltinSceneGroupKey>,
+  delta: SceneTrustDelta, signals: readonly SceneFieldSignal[]): Set<string> {
+  const rejected = new Set(delta.rejectedKeys);
+  const whole = delta.wholeBlockInvalid || delta.missingRequiredBlock;
+  const dirty = rejectedExtractionKeys(state, groups, rejected);
+  const fields = sceneFields(state);
+  const people = groups.has("present_and_spatial");
+  if (people && (whole || rejected.has("upsertPresent") || rejected.has("present") || rejected.has("removePresentNames"))) {
+    for (const key of volatileSceneKeys(state)) dirty.add(key);
+  }
+  if (people && (rejected.has("spatialRelations") || rejected.has("contactPresence"))) dirty.add("spatial");
+  if (groups.has("time_and_scene") && rejected.has("timeAndScene")) {
+    if (state.timeAndScene.location || state.timeAndScene.subLocation || state.timeAndScene.backgroundCategory) dirty.add("place");
+    if (state.timeAndScene.storyTime || state.timeAndScene.weather || state.timeAndScene.lightingAndEnv) dirty.add("time");
+    if (state.timeAndScene.fixedAppearance) dirty.add("fixedAppearance");
+  }
+  if (groups.has("relationship_and_tone") && (rejected.has("relationshipAndTone") ||
+      (whole && state.relationshipAndTone.tone))) dirty.add("relationship");
+  for (const key of fields.keys()) {
+    if (rejected.has("characterProfiles") && groups.has("character_profiles") && key.startsWith("profile:")) dirty.add(key);
+    if (groups.has("goals") && (rejected.has("upsertGoals") || rejected.has("goals") || rejected.has("removeGoalTitles")) &&
+        (key.startsWith("goal:") || key === "goals")) dirty.add(key);
+    if (rejected.has("custom") && key.startsWith("custom:")) dirty.add(key);
+  }
+  for (const { key } of signals) {
+    if (whole && (volatile.test(key) || ["place", "time", "fixedAppearance", "spatial", "relationship", "present"].includes(key)) &&
+        fields.has(key)) dirty.add(key);
+  }
+  return dirty;
 }

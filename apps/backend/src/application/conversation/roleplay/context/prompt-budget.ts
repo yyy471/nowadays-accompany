@@ -37,7 +37,8 @@ export function messageBlock(group: MessageGroup): PromptBlock {
   const id = (active ? "tools.group." : tail ? "tail.message." : "history.message.") + index;
   const sourceKey = source?.messageId ? messageSource(source.messageId) : source?.roomTurnId
     ? roomSource(source.roomTurnId) : source?.evidenceId ?? source?.internalStepKey ?? source?.toolCallId ?? id;
-  const evidenceIds = [source?.evidenceId, source?.windowSequenceKey].filter((key): key is string => !!key);
+  const evidenceIds = messages.flatMap((m, i) => [m.source?.evidenceId, m.source?.windowSequenceKey,
+    i > 0 && m.source?.messageId ? messageSource(m.source.messageId) : undefined]).filter((key): key is string => !!key);
   return {
     id, sourceKey, required, content: messages.map(message => message.content).join("\n"),
     layer: tail ? "tail" : "history", priority: required ? 100 : source?.ephemeralEvidence ? 30 : 60,

@@ -87,7 +87,7 @@ export const autonomy: ContextProvider = ({ input, policy }, draft) => {
     draft.add("turnRequired", "activity.reflection", "同受众下的日记、事件与近期原话", full, 0,
       { reductionPolicy: "bounded" });
     if (earlier) draft.add("optional", "activity.earlier", "上次相关来句与改口", earlier, 5);
-    if (full !== compact) draft.reductions.push({ layer: "turnRequired", full, compact, minimumOnly: true });
+    if (full !== compact) draft.reductions.push({ layer: "turnRequired", blockId: "activity.reflection", full, compact, pressure: "L3" });
   }
   if (exchange && input.exchangeSpoken?.length) draft.add("optional", "activity.spoken", "互聊本人已发表的回复",
     "与本次互聊有关、你曾向用户发表的回复摘录（按发言时间核对更正；只证明你当时这样说过）：" + JSON.stringify(input.exchangeSpoken), 10);

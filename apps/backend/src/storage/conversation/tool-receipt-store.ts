@@ -43,6 +43,13 @@ export class ToolReceiptStore {
     private readonly append: (input: Parameters<typeof appendStreamEvent>[2]) => void,
   ) {}
 
+  scheduleReceipt(executionId:string,stepKey:string):ConversationToolOutcome|undefined {
+    const recorded=this.db.prepare(`SELECT result_json FROM autonomy_schedule_commands
+      WHERE role_id=? AND execution_id=? AND step_key=? AND status IN ('applied','awaiting_commit')`)
+      .pluck().get(this.roleId,executionId,stepKey) as string|undefined;
+    return recorded ? {status:"success",adaptedResult:JSON.parse(recorded)} : undefined;
+  }
+
   getInternalToolReceipt(executionId: string, stepKey: string): {
     outcome: ConversationToolOutcome | null;
     counted: boolean;
@@ -143,7 +150,7 @@ export class ToolReceiptStore {
             executionId: row.execution_id, windowId: row.window_id,
             taskId: task?.taskId ?? null, stepKey, toolName: String(payload.toolName),
             purpose, counted: payload.counted === true, now,
-            outcome: {
+            outcome: this.scheduleReceipt(row.execution_id,stepKey) ?? {
               status: "unknown", diagnosticCode: "PROCESS_INTERRUPTED",
               adaptedResult: { error: { code: "PROCESS_INTERRUPTED", message: "内部操作已进入执行但结果未保存，请先核查实际记录。" } },
             },

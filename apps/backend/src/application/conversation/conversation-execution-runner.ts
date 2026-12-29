@@ -1,3 +1,6 @@
+import { ConcernCaptureService } from "../memory/concern-capture-service.js";
+import { selectAutonomyContext } from "../../storage/conversation/autonomy-record-store.js";
+import { AutonomyScheduleService } from "./autonomy-schedule-service.js";
 import { rebuildStoryProgress } from "./story-progress.js";
 import { nearbySceneTime } from "./roleplay/time-scope.js";
 import { BehaviorContextFactory } from "../memory/behavior-context-factory.js";
@@ -5,7 +8,10 @@ import { isReflectionWakeId, logReflectionFailure } from "./autonomy-reflection.
 import { isContactWake, peerPrompt } from "./peer-contact.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
-import { isMobileExecution } from "../../storage/role/mobile-history.js";
+import { hasCognitionDelivery, isMobileExecution } from "../../storage/role/mobile-history.js";
+import { indexCompletedSms } from "../../storage/role/mobile-recall.js";
+import { advanceReply } from "../mobile/mobile-reply-delivery.js";
+import { cleanupMobileImages } from "../mobile/mobile-images.js";
 import { prepareMobileReply } from "./mobile-reply.js";
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import { settleToolCall } from "./tool-dispatcher.js";
@@ -105,7 +111,7 @@ import {
 } from "./window-context-cycle.js";
 
 interface ExecutionDeps extends Pick<ConversationContext,
-  | "state" | "roleAccess" | "appStore" | "appRoot" | "now" | "timeZone"
+  | "mobileCallContext" | "mobileCognition" | "state" | "roleAccess" | "appStore" | "appRoot" | "now" | "timeZone"
   | "activity" | "autonomy" | "exchanges" | "memory" | "memoryRuntime" | "stageVerifier" | "sceneExtraction"
   | "bindings" | "modelFactory" | "createTurnEngine" | "prompt" | "tokenCountCache" | "windowCycle"
   | "adminServices" | "outbound" | "attachments" | "autoScenes" | "segmentAnnotation" | "batchDelivery" | "batchDelayMs"
@@ -293,42 +299,64 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     let output: ConversationOutputDelivery | undefined;
     const epoch = () => running.outputEpoch === undefined ? {} : { outputEpoch: running.outputEpoch };
     let modelLease: ReturnType<typeof acquireTurnModel> | undefined;
+    running.singleAttempt = mobile;
+    let releaseCognition: (() => void) | undefined;
     let stageReplyHeld = false;
     let disposePreparation: ((keepCatalog: boolean) => Promise<void>) | undefined;
     try {
       // 仅直接对话冻结本轮角色预设版本并准备场景账本；执行过程不受并发配置修改干扰。
       const directDialogue = purpose === "user_chat" && autonomy === null;
       const checkpoints = turnCheckpoints(storage.checkpoint, () => output?.checkpoint(), store.outputs);
+      if (input.resume && hasCognitionDelivery(storage.business.db, execution.executionId)) {
+        throw new AppError(409, "MOBILE_COGNITION_CHANGED", "共享回复已中断，请重新确认上下文");
+      }
       const saved = input.resume ? checkpoints.loadLatestCheckpoint(execution.executionId) : null;
-      if (mobile) {
+      // desktop_privileged 不接收任何手机文本。只有干净的主窗单条角色对话可整体切到无工具通道。
+      const request = pendingMessages.length === 1 && pendingMessages[0];
+      const candidate = !mobile && directDialogue && !input.resume && !storyContinue && !input.taskId &&
+        execution.triggerType === "user_message" && replyChannel === "scene" && request &&
+        request.sourcePlatform === "nowadays" && !request.attachments?.length && !request.references?.length &&
+        !store.getPrimaryExecutionTask(execution.executionId) &&
+        !/工具|文件|任务|命令|提醒|电脑|浏览器|搜索|打开|查询|帮我|替我|执行|运行|设置|下载|委托|代码|脚本|https?:|\b(?:tool|file|search|run|task)\b/iu.test(request.content);
+      const projection = candidate ? this.ctx.mobileCognition?.prepare(storage.business.db, roleId, windowId, "desktopRp") : undefined;
+      const desktop = projection?.text ? projection : undefined;
+      if (mobile || desktop) {
+        running.singleAttempt = true;
         // 在任何桌面目录、任务续行、私有记忆和工具回执的读取之前分流。
-        const turn = prepareMobileReply(this.ctx, input, checkRunning, checkStopBoundary);
+        if (mobile) advanceReply(storage.business.db, execution.executionId, "generating");
+        const turn = prepareMobileReply(this.ctx, input, checkRunning, checkStopBoundary, desktop);
+        releaseCognition = turn.shared?.watch(running.controller);
         modelLease = acquireTurnModel(this.ctx, this.state.inflightResources, execution.executionId,
           roleId, this.ctx.bindings.resolveChat(roleId));
         const delivery = new ConversationOutputDelivery(store, {
-          executionId: execution.executionId, windowId, channel: "phone", dialogueMode: "chat",
+          executionId: execution.executionId, windowId, channel: desktop ? "scene" : "phone", dialogueMode: desktop ? dialogueMode : "chat",
           roleName: turn.displayName, resume: input.resume === true, now: this.ctx.now,
           ...(saved?.nextNode === "done" && { completedText: saved.state.text }),
         });
         output = delivery;
         if (delivery.outputEpoch !== undefined) running.outputEpoch = delivery.outputEpoch;
         const runner = this.ctx.createTurnEngine({
-          ...turn.deps, resolveModel: modelLease.resolveModel,
-          emitDelta: text => { checkRunning(); delivery.append(text, {}); },
+          ...turn.deps, dispatchPolicy: "singleAttempt", resolveModel: modelLease.resolveModel,
+          emitDelta: text => { checkRunning(); turn.shared?.check(); if (!turn.shared?.text) delivery.append(text, {}); },
         }, checkpoints);
         const result = await runner.run({
           executionId: execution.executionId, roleId, windowId,
           messages: turn.messages, taskId: null, resume: input.resume === true,
         });
         const content = turn.accept(result);
+        if (mobile) advanceReply(storage.business.db, execution.executionId, "publishing");
         // 手机只发布一个完整气泡。发布和结算同事务，避免重启时遗留孤立气泡。
         storage.business.db.transaction(() => {
+          turn.shared?.publish(execution.executionId);
+          if (mobile) advanceReply(storage.business.db, execution.executionId, "replied");
           delivery.finish(content, {});
-          return store.commitConversation({
+          const committed = store.commitConversation({
             ...epoch(), executionId: execution.executionId, content, statePatch: {},
             ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
             now: this.ctx.now().toISOString(),
           });
+          if (mobile) indexCompletedSms(storage.business.db, execution.executionId);
+          return committed;
         })();
         return;
       }
@@ -371,7 +399,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const exchangeTurn = exchangeWake(autonomy?.wakeId);
       const openingWake = autonomy?.wakeId && isContactWake(autonomy.wakeId) ? autonomy.wakeId : null;
       const opening = openingWake ? this.ctx.exchanges.contacts.opening(roleId, openingWake, execution.executionId) : null;
-      const cycle = exchangeTurn || opening ? null : selectCycleHistory(
+      const cycle = autonomy || exchangeTurn || opening ? null : selectCycleHistory(
         storage.business.db,
         roleId,
         windowId,
@@ -419,6 +447,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         exchangeTurn || opening ? { mode: "passive" } :
         autonomy ? { mode: "autonomy", query: extraQuery, reflection } :
         directDialogue ? { mode: "direct", query: userLine || storyQuery || extraQuery, userLine } : { mode: "passive" });
+      const signalStore=new ConcernCaptureService(storage.business.db,roleId);
+      const signalWindow=autonomy?storage.business.getDefaultWindow(roleId).windowId:windowId;
+      const concern=!peer && !mobile && (directDialogue || reflection)
+        ? signalStore.forTurn(roundNowIso,signalWindow,userLine ?? "",!!reflection,this.ctx.timeZone) : undefined;
       const turnTools = {
         roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
         freshPcTurn: !!this.ctx.adminServices?.pcTools && directDialogue && !input.resume && !store.wasReplyRetry(execution.executionId),
@@ -426,6 +458,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           roleId, windowId, executionId: execution.executionId,
         }) === true,
         allowAutonomyShare: autonomy !== null && !peer, soloActivity: autonomy !== null && !exchangeTurn && !peer, reflection,
+        ...(concern && {concern}),
         shareThread: (topic: string | undefined, body: string) => behavior.shareThread(topic, body),
       };
       const recallFor = (signal: AbortSignal, storyClock = false) => peer
@@ -790,6 +823,20 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           inlinePerformance: inlineSettings,
           ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
         });
+        if (concern && signalStore.valid(concern.signalId,concern.revision,this.ctx.now().toISOString()))
+          appendTurnBlock(prompt,"concern.recent","近期关心",
+            "用户先前提过"+concern.topicKey+"。只在自然合适时顺带关心一次，留意最新原话，不假定进展，勿重复追问。"+
+              (concern.eventAt?"预计时间 "+concern.eventAt:""));
+        if (autonomy && !exchangeTurn && !peer) {
+          const history=selectAutonomyContext(storage.business.db,roleId,roundNowIso);
+          appendTurnBlock(prompt,"autonomy.history","独处摘记","暂无实际进展时可调用 autonomy_finish quiet 留白。不可杜撰离线见闻。\n"+history);
+        }
+        if (!peer && !exchangeTurn && !mobile && (autonomy || directDialogue)) {
+          const schedules=new AutonomyScheduleService(storage.business.db,roleId,this.ctx.timeZone)
+            .projection(roundNowIso,autonomy?"autonomy":"direct",userLine,autonomy?.wakeId);
+          if (schedules.length) appendTurnBlock(prompt,"autonomy.schedules","私人日程",
+            "仅作日程资料，不能当作已发生的经历。当前用户委托到时请用 autonomy_share 实际投递。\n"+JSON.stringify(schedules));
+        }
         if (input.withoutContinuityRecord) prompt.stripContinuityTags = true;
         if (inlineSettings !== null) {
           const outfitId = outfitBrief?.current?.outfitId ?? null;
@@ -864,6 +911,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const runner = this.ctx.createTurnEngine(
         {
           ...turnHost(store, storage.business, storage.paths),
+          executionChannel: "desktop_privileged",
           resolveModel,
           replyOnly: replyToolSource !== null,
           get tools() { return toolsCatalog!.tools; },
@@ -875,7 +923,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             }) : messages;
             const withTurn = attachTurnImages(
               prepareModelWebReadings(storage.business.db, roleId, behavior.visibility.projectMessages(refreshed, this.ctx.now().toISOString())),
-              options?.visionSupported === false ? undefined : attachmentImages,
+              attachmentImages,
             );
             return attachToolImages(
               storage,
@@ -926,7 +974,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             }
           },
           emitDelta: (text) => {
-            if (peer) return;
+            if (peer || autonomy) return;
             if (holdOutput) heldOutput = true;
             lastRoundText += text;
             checkRunning();
@@ -935,6 +983,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           onTrailingControlBlock: () => {
             checkRunning();
             if (!holdOutput) outputDelivery.settleBeforeControlBlock(performance());
+            return directDialogue && !holdOutput && !saved && !continuationTask && !replyToolSource &&
+              replyChannel === "scene" && !!outputDelivery.outputEpoch && !!outputDelivery.cleanText.trim() &&
+              !outputDelivery.unpublishedTail.trim();
           },
           stripReplyChannelHeader: directDialogue &&
             !pendingMessages.some(({ content }) => mentionsReplyChannelLabel(content)),
@@ -1036,16 +1087,36 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const stopKind = result.segment.stopKind;
       const resolution = lifecycle.resolve(result, execution.triggerType === "tool_result");
       const taskDecision = resolution?.decision ?? null;
+      const terminal=result.rounds.at(-1)?.toolCalls.at(-1);
+      const finish=terminal?.name==="autonomy_finish" && terminal.result.status==="success" ?
+        terminal.arguments as {outcome:"quiet"|"noted"|"produced";digest?:string}:undefined;
+      if (autonomy && (peer || finish) && taskDecision?.action.kind==="finish" && !resolution?.notice) {
+        const now=this.ctx.now().toISOString();
+        const digest=peer ? (result.taskAction?.kind==="finish" && result.taskAction.endReason==="ROLE_EXCHANGE_DELIVERED"
+          ?"本轮角色间发言已送达。":"暂不联系。") : typeof finish?.digest==="string"?finish.digest:"";
+        const record=storage.business.db.transaction(()=>{
+          const savedRecord=store.commitAutonomyOutcome({executionId:execution.executionId,outcome:peer?"peer":finish!.outcome,
+            digest,now,taskDecision,statePatch:this.ctx.prompt.validateOutfitStatePatch(storage,roleId,result.statePatch)});
+          lifecycle.apply(taskDecision,execution.executionId,now,autonomy.activityId);
+          return savedRecord;
+        }).immediate();
+        this.ctx.onFeedChange?.("activity",roleId);
+        if (concern) signalStore.mark(concern.signalId,"evaluated");
+        if (record?.meaningful) this.ctx.memoryRuntime?.notifyEvidence(roleId);
+        if (reflection && autonomy.wakeId) {
+          try {this.ctx.exchanges.contacts.offer(roleId,autonomy.wakeId);}
+          catch (error) {logReflectionFailure("ROLE_CONTACT_PLAN_FAILED",roleId,error);}
+        }
+        return;
+      }
       // 切段／暂停／熔断时模型可能没有给出正文：按已保存的真实进度补一段说明，
       // 不把「本段已推进」误判成空回复失败（DL-154 / DL-158）。
       // checkpoint 保留整条执行的工具和正文；已经独立交付的中断回复有自己的消息边界。
       const resumedAfterDelivery = input.resume && (outputDelivery.outputEpoch !== undefined || store.hasInterruptedOutput(execution.executionId));
       const reviewed = resolution?.notice ?? (holdOutput ? lastRoundText : undefined);
-      // 私聊的唯一原文保存在双方会话。独处窗口只保留不带人名或私聊内容的通用回执。
-      const rawReplyText = peer
-        ? (result.taskAction?.kind === "finish" && result.taskAction.endReason === "ROLE_EXCHANGE_DELIVERED"
-          ? "本轮角色间发言已送达。" : "暂不联系。")
-        : reviewed === undefined
+      // 互聊仅通过上面的内部结算路径完成。意外中断不补写占位句。
+      if (peer) throw new AppError(409,"ROLE_EXCHANGE_NOT_FINISHED","本轮互聊未正常结算");
+      const rawReplyText = reviewed === undefined
         ? (resumedAfterDelivery || heldOutput ? outputDelivery.cleanText : result.text)
         : outputDelivery.replaceUnpublishedTail(reviewed);
       const replyText = replyChannel === "phone" && !resolution?.reviewedText
@@ -1069,6 +1140,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           reason: "EMPTY_RESPONSE",
         });
       }
+      if (autonomy && content) outputDelivery.append(content,performance());
       outputDelivery.finish(content, performance());
       const delivery = { turn: roleplayTurn, sceneOutput, execution, windowId, dialogueMode, store, db: storage.business.db };
       if (sceneOutput.plan.checkpoint && promptSceneState && !completionOnly &&
@@ -1137,6 +1209,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         });
         return reply;
       })() : commitReply();
+      if (concern) signalStore.mark(concern.signalId,"evaluated");
       if (sceneOutput.deferReady) this.ctx.sceneExtraction?.schedule(roleId);
       const stageCandidate = stageVerificationStore?.get(committed.replyMessage.messageId);
       if (stageCandidate?.status === "pending") {
@@ -1159,7 +1232,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       if (automaticScene) this.ctx.autoScenes?.dispatchAutomatic(roleId, windowId);
       // 30+n 周期评估：本轮消息与回复提交后检查是否达到整理阈值或 token 压力；
       // 整理在后台异步执行，完成并核对覆盖范围后才原子切换下一周期左边界。
-      const postCommitCycle = selectCycleHistory(
+      const postCommitCycle = autonomy ? null : selectCycleHistory(
         storage.business.db,
         roleId,
         windowId,
@@ -1168,7 +1241,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         this.ctx.windowCycle,
         contextPressureTriggered,
       );
-      if (postCommitCycle.compaction !== null) {
+      if (postCommitCycle?.compaction) {
         this.ctx.scheduleWindowCompaction(postCommitCycle.compaction);
       }
       if (replyChannel === "scene" && !completionOnly && !inlineApplied) this.ctx.queueSegmentAnnotation({
@@ -1239,7 +1312,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             });
           }
           if (autonomy.wakeId !== null) {
-            this.ctx.autonomy?.completeWake(roleId, autonomy.wakeId);
+            this.ctx.autonomy?.completeWake(roleId, autonomy.wakeId,reflection && (taskPaused || continuationQueued) ? "REFLECTION_INCOMPLETE" : null);
             if (reflection && !taskPaused && !continuationQueued) {
               try { this.ctx.exchanges.contacts.offer(roleId, autonomy.wakeId); }
               catch (error) { logReflectionFailure("ROLE_CONTACT_PLAN_FAILED", roleId, error); }
@@ -1256,6 +1329,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       }
       this.ctx.memoryRuntime?.notifyEvidence(roleId);
     } catch (error) {
+      if (mobile) {
+        const rejected = error instanceof AppError && error.code === "MOBILE_IMAGE_REJECTED";
+        advanceReply(storage.business.db, execution.executionId, running.controller.signal.aborted ? "interrupted" : "failed",
+          rejected ? "MOBILE_IMAGE_REJECTED" : "MOBILE_REPLY_FAILED");
+      }
       let status: ExecutionRecord["status"] | null = null;
       try {
         status = store.getExecution(execution.executionId).status;
@@ -1378,9 +1456,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             const retryAfter = (error as { details?: { retryAfterMs?: number } } | null)?.details?.retryAfterMs;
             const cooldown = upstreamStatus === 429 ? retryAfter ?? 1000 : 0;
             // 场记损坏只允许空白、无副作用的原轮补答一次。已派发但未返回的工具同样不可重放。
-            const continuityRetry = !mobile && diagnostics?.reason?.startsWith("CONTINUITY_") &&
+            const continuityRetry = !running.singleAttempt && diagnostics?.reason?.startsWith("CONTINUITY_") &&
               !input.resume && !hasExecutionDelivery() && !store.replyToolSource(execution.executionId);
-            const mayRetry = !mobile && execution.triggerType === "user_message" && pendingMessages.length > 0 && !output?.cleanText &&
+            const mayRetry = !running.singleAttempt && !hasCognitionDelivery(storage.business.db, execution.executionId) &&
+               execution.triggerType === "user_message" && pendingMessages.length > 0 && !output?.cleanText &&
               !running.controller.signal.aborted && (transientFailure || !!continuityRetry) && !store.wasReplyRetry(execution.executionId);
             if (mayRetry && cooldown > 0 && cooldown <= 30_000) {
               await waitForRetry(cooldown, undefined, { signal: running.controller.signal }).catch(() => {});
@@ -1457,6 +1536,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       }
     } finally {
+      releaseCognition?.();
+      if (mobile) cleanupMobileImages(storage, execution.executionId);
       output?.discardUnpublished();
       if (stageReplyHeld) this.ctx.stageVerifier?.endReply(roleId, windowId, execution.executionId);
       let keepCatalog = false;

@@ -7,7 +7,52 @@ import {
   type RequiredIndex,
 } from "./schema-verify.js";
 
-export const APP_SCHEMA_VERSION = 28;
+export const APP_SCHEMA_VERSION = 29;
+
+const invalidationState = "TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','done'))";
+const APP_V29_SQL = `
+CREATE TABLE IF NOT EXISTS mobile_cognition_policy_events (
+  event_id INTEGER PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  grant_id TEXT NOT NULL,
+  policy_version INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_cognition_invalidations (
+  grant_id TEXT PRIMARY KEY NOT NULL,
+  policy_version INTEGER NOT NULL,
+  revoked_at INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  role_id TEXT,
+  state ${invalidationState}
+);
+CREATE TABLE IF NOT EXISTS mobile_live_note_scopes (
+  call_id TEXT PRIMARY KEY NOT NULL REFERENCES mobile_live_notes(call_id) ON DELETE CASCADE,
+  grant_id TEXT NOT NULL,
+  policy_version INTEGER NOT NULL,
+  selection_version INTEGER NOT NULL,
+  uses_json TEXT NOT NULL,
+  expires_at INTEGER,
+  confirmation_mode TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_contact_events (
+  event_id INTEGER PRIMARY KEY,
+  role_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  occurred_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_billing_intents (
+  intent_id TEXT PRIMARY KEY NOT NULL,
+  chat_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_policy_scope ON mobile_cognition_policy_events(device_id,chat_id,policy_version);
+CREATE INDEX IF NOT EXISTS idx_mobile_contacts ON mobile_contact_events(role_id,occurred_at);
+`;
 // 头像单独存放。房间目录和对话快照只读取图片标识。
 const APP_V28_SQL = `
 CREATE TABLE IF NOT EXISTS group_room_avatars (
@@ -68,6 +113,11 @@ const APP_V23_SQL = `CREATE TABLE IF NOT EXISTS pending_token_usage (
 const APP_V20_SQL = `CREATE TABLE IF NOT EXISTS group_rooms (roomId TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL, directorResourceId TEXT REFERENCES resources(resource_id) ON DELETE SET NULL, directorModelName TEXT)`;
 
 export const APP_TABLES = [
+  "mobile_cognition_policy_events",
+  "mobile_cognition_invalidations",
+  "mobile_live_note_scopes",
+  "mobile_contact_events",
+  "mobile_billing_intents",
   "roles",
   "resources",
   "group_rooms", "group_room_avatars",
@@ -381,6 +431,11 @@ CREATE INDEX IF NOT EXISTS idx_role_media_bindings_service
 `;
 
 const APP_COLUMNS: readonly RequiredColumns[] = [
+  { table: "mobile_cognition_policy_events", columns: ["event_id","device_id","chat_id","grant_id","policy_version","action","created_at"] },
+  { table: "mobile_cognition_invalidations", columns: ["grant_id","policy_version","revoked_at","reason","role_id","state"] },
+  { table: "mobile_live_note_scopes", columns: ["call_id","grant_id","policy_version","selection_version","uses_json","expires_at","confirmation_mode"] },
+  { table: "mobile_contact_events", columns: ["event_id","role_id","chat_id","kind","occurred_at"] },
+  { table: "mobile_billing_intents", columns: ["intent_id","chat_id","state","created_at"] },
   { table: "mobile_live_calls", columns: ["call_id", "owner_key", "registered", "slot", "state_json", "remote_id"] },
   { table: "mobile_live_notes", columns: ["call_id", "role_id", "encrypted"] },
   { table: "pending_token_usage", columns: ["source_call_id", "event_json"] },
@@ -441,6 +496,8 @@ CREATE TABLE IF NOT EXISTS model_test_capabilities (
 `;
 
 const APP_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_mobile_policy_scope", table: "mobile_cognition_policy_events", columns: ["device_id","chat_id","policy_version"], unique: false, partial: false },
+  { name: "idx_mobile_contacts", table: "mobile_contact_events", columns: ["role_id","occurred_at"], unique: false, partial: false },
   { name: "idx_mobile_live_owner", table: "mobile_live_calls", columns: ["owner_key", "registered"], unique: false, partial: false },
   { name: "idx_mobile_live_usage", table: "mobile_live_calls", columns: ["registered"], unique: false, partial: false },
   {
@@ -499,7 +556,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       APP_V10_SQL +
       APP_V11_SQL +
       APP_V12_SQL +
-      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL + APP_V27_SQL + APP_V28_SQL,
+      APP_V13_SQL + APP_V14_SQL + APP_V15_SQL + APP_V17_SQL + APP_V18_SQL + APP_V19_SQL + ';' + APP_V20_SQL + ';' + APP_V21_SQL + ';ALTER TABLE group_rooms ADD COLUMN metadataRevision INTEGER NOT NULL DEFAULT 0;' + APP_V23_SQL + APP_V24_SQL + APP_V25_SQL + APP_V26_SQL + APP_V27_SQL + APP_V28_SQL + APP_V29_SQL,
     {
       1: (db) => db.exec(APP_V2_SQL),
       2: (db) => db.exec(APP_V3_SQL),
@@ -526,6 +583,7 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
       25: db => addColumnIfMissing(db, "story_project", "checkpoint_json", "TEXT"),
       26: db => db.exec(APP_V27_SQL),
       27: db => db.exec(APP_V28_SQL),
+      28: db => db.exec(APP_V29_SQL),
       22: db => {
         db.exec(APP_V23_SQL);
         addColumnIfMissing(db, "group_rooms", "metadataRevision", "INTEGER NOT NULL DEFAULT 0");
@@ -540,6 +598,12 @@ export function openAppDatabase(dbPath: string): OpenedDatabase {
     APP_TABLES,
     APP_INDEXES,
     APP_COLUMNS,
-    { create: true },
+    { create: true, ensureCompatibility(db) {
+      // 早期 V29 只记录撤权事实。旧记录默认待处理，需由角色库中的授权依赖确认归属。
+      addColumnIfMissing(db, "mobile_cognition_invalidations", "role_id", "TEXT");
+      addColumnIfMissing(db, "mobile_cognition_invalidations", "state", invalidationState);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_mobile_invalidation_pending
+        ON mobile_cognition_invalidations(role_id) WHERE state='pending'`);
+    } },
   );
 }

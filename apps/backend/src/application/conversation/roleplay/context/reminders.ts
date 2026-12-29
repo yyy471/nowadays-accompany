@@ -130,10 +130,11 @@ export const reminders: ContextProvider = (frame, draft) => {
           ? "这一轮从本人能看见的地方往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
           : !frame.guidedScene && "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
       ].filter(Boolean).join("\n");
-    } else if (mode !== "short" && groupChat) {
-      const samples = groupVoiceSamples(frame);
+    } else if (groupChat) {
+      // 普通群聊短信不携带示例原句。手机群通过 readonlyCognition 另做公开称谓过滤。
+      const samples = mode === "short" ? undefined : groupVoiceSamples(frame);
       if (samples) speaker = "角色原声语感（只参考用词和断句，不照搬示例中的称呼、关系或情节）｜" + samples;
-    } else if (mode !== "short" && projection.voiceSamples) {
+    } else if (projection.voiceSamples) {
       speaker = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + projection.voiceSamples;
     }
     const playerContext = [input.room?.peerLine, input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
@@ -160,11 +161,11 @@ export const reminders: ContextProvider = (frame, draft) => {
           includeTechniqueSample: false,
         })!;
         if (brief.length < full.length) {
-          draft.reductions.push({ layer: "requiredFooter", full, compact: brief });
+          draft.reductions.push({ layer: "requiredFooter", blockId: "dialogue.writing", pressure: "L1", variant: "brief", full, compact: brief });
           full = brief;
         }
       }
-      if (compact.length < full.length) draft.reductions.push({ layer: "requiredFooter", full, compact, minimumOnly: true });
+      if (compact.length < full.length) draft.reductions.push({ layer: "requiredFooter", blockId: "dialogue.writing", pressure: "L2", variant: "compact", full, compact });
       draft.add("requiredFooter", "dialogue.writing", "本轮文风和写法", guide, 0, { reductionPolicy: "bounded" });
     }
   }
@@ -172,7 +173,13 @@ export const reminders: ContextProvider = (frame, draft) => {
   if (speaker) {
     // 刻意放在通用文风示例之后重申人物说话分寸与原声语感（紧邻用户发言，避免通用示例压过角色声纹）；极小窗口才降级。
     draft.add("requiredFooter", "dialogue.speaker", "本轮双方的说话位置", speaker, 0, { reductionPolicy: "bounded" });
-    draft.reductions.push({ layer: "requiredFooter", full: speaker,
-      compact: frame.guidedScene ? "只演本人，不替对方行动。提议不等于做过。" : "", minimumOnly: true });
+    const core = [
+      projection.stageVoice && "当前交情与说话习惯｜" + projection.stageVoice,
+      "只演" + input.roleContext.displayName + "，沿用当前称呼与口吻，不替对方行动。提议不等于做过。",
+    ].filter(Boolean).join("\n");
+    if (!groupChat && core.length < speaker.length) draft.reductions.push({
+      layer: "requiredFooter", blockId: "dialogue.speaker", pressure: "L3", variant: "core",
+      full: speaker, compact: core, minimumContent: core,
+    });
   }
 };

@@ -765,13 +765,14 @@ test("§8.2 #4 unit + P1R-04 流式超限思考块按累计总长截断，P1R-03
   assert.equal(parser.truncatedCount, 1);
   assert.equal(parser.push("安全恢复输出").text + parser.flush().text, "安全恢复输出");
 
-  // 思考块超限未闭合前绝不泄漏草稿，闭合后恢复正文；场记超限则不可恢复，两种协议各自独立。
+  // 思考块超限未闭合前绝不泄漏草稿，闭合后恢复正文；场记也只有真正闭合才可恢复，两种协议各自独立。
   const mixed = new InlineThinkTagParser({ continuity: true, maxBlockLength: 4, maxContinuityLength: 6 });
   assert.equal(mixed.push("<think>12345").truncatedCount, 1);
   assert.equal(mixed.push("草稿余段").text, "");
   assert.equal(mixed.push("</think>正文<nd-continuity>123456").text, "正文");
-  assert.equal(mixed.push("7</nd-continuity>").fault, "CONTINUITY_BLOCK_TOO_LONG");
-  assert.equal(mixed.push("不可恢复").text, "");
+  assert.equal(mixed.push("7仍保密</nd-continuity>").fault, undefined);
+  assert.equal(mixed.sawOverflow, true);
+  assert.equal(mixed.push("闭合后正文").text, "闭合后正文");
 
   // P1R-03：token 预算包含 assistant continuation 与用户图片 1024 口径、非分层 dateNote/footer，且不超 budgetLimit。
   const bigThinking = "推理内容".repeat(400);
@@ -882,7 +883,7 @@ test("可缩减说明腾出空间后，带有时刻投影的完整历史能替�
     protocol: "anthropic-messages", baseUrl: "https://api.anthropic.com/v1", resuming: false, evidenceQuery: "",
     maxInputChars: limit + 64, maxOutputChars: 64,
     prompt: { required: "人物", stablePrefix: "人物", optional: [], sessionStable,
-      sessionReductions: [{ full, compact: "短句", minimumOnly: false }],
+      sessionReductions: [{ full, compact: "短句", pressure: "L1" }],
       dialogueClock: { today: "2026-12-20", timeZone: "Asia/Shanghai" } },
     request: { modelName: "claude-sonnet-4-5", system: "", tools: [], messages: [
       { role: "user", content: "指定接续", source: { messageId: "a", sentAt: "2026-12-20T00:05Z", replyTarget: true } },
@@ -898,7 +899,7 @@ test("可缩减说明腾出空间后，带有时刻投影的完整历史能替�
   assert.equal(reduced.system, complete.system);
 });
 
-test("§8.2 #5 + P1R-05/07 完整直聊工具数量（11 无 Skill / 12 含 Skill）与序列化体积降幅 >= 50%，消除 state_update 换装引导冲突", async () => {
+test("§8.2 #5 + P1R-05/07 直聊保留原 11 项工具体积上限，另含 3 项受控日程工具，消除 state_update 换装引导冲突", async () => {
   const fixture = createFixture([]);
   try {
     const noSkillCatalog = await loadAgentTools({
@@ -912,13 +913,16 @@ test("§8.2 #5 + P1R-05/07 完整直聊工具数量（11 无 Skill / 12 含 Skil
       workspaceDir: fixture.root,
     });
     try {
-      assert.equal(noSkillCatalog.tools.length, 11);
+      assert.equal(noSkillCatalog.tools.length, 14);
       const wire = noSkillCatalog.tools.map((t) => ({
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
       }));
-      const totalChars = JSON.stringify(wire).length;
+      const management=wire.filter(t=>t.name.startsWith("autonomy_schedule_"));
+      assert.deepEqual(management.map(t=>t.name).sort(),["autonomy_schedule_cancel","autonomy_schedule_list","autonomy_schedule_update"]);
+      assert.ok(JSON.stringify(management).length<1100);
+      const totalChars = JSON.stringify(wire.filter(t=>!management.includes(t))).length;
       assert.ok(totalChars <= 4631, `expected serialized tools <= 4631 chars, got ${totalChars}`);
       const stateTool = noSkillCatalog.tools.find((t) => t.name === "state_update");
       assert.ok(stateTool);
@@ -927,7 +931,7 @@ test("§8.2 #5 + P1R-05/07 完整直聊工具数量（11 无 Skill / 12 含 Skil
       await noSkillCatalog.close();
     }
 
-    // 绑定 1 个本地 Skill 后工具总数升至 13（含 skill_read 与 skill_run）。
+    // 绑定 1 个本地 Skill 后工具总数升至 16（含 skill_read 与 skill_run）。
     const skillDir = path.join(fixture.root, "test-skills");
     fs.mkdirSync(path.join(skillDir, "demo-skill"), { recursive: true });
     fs.writeFileSync(
@@ -954,7 +958,7 @@ test("§8.2 #5 + P1R-05/07 完整直聊工具数量（11 无 Skill / 12 含 Skil
       workspaceDir: fixture.root,
     });
     try {
-      assert.equal(withSkillCatalog.tools.length, 13);
+      assert.equal(withSkillCatalog.tools.length, 16);
       assert.ok(withSkillCatalog.tools.some((t) => t.name === "skill_read"));
       assert.ok(withSkillCatalog.tools.some((t) => t.name === "skill_run"));
     } finally {

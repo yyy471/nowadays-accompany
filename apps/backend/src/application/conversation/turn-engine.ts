@@ -136,6 +136,9 @@ export interface AgentInlineSceneOptions {
   /** 每批成功解析的场景补丁回调。 */
   onPatches?: (patches: readonly SceneLedgerPatch[]) => void;
   onInvalidPatch?: () => void;
+  onBlocks?: (blocks: readonly import("../../domain/inline-scene-tags.js").SceneBlockResult[]) => void;
+  /** 仅单聊可写场记允许用已发布单元证明正文已完。 */
+  allowTruncatedTail?: boolean;
 }
 
 /**
@@ -209,6 +212,9 @@ export interface TurnToolExecution {
   taskSteps: TurnTaskSteps;
   tools: ConversationTool[];
   replyOnly?: boolean;
+  executionChannel?: "mobile" | "desktop_rp_readonly" | "desktop_privileged";
+  dispatchPolicy?: "singleAttempt";
+  capabilities?: Readonly<Record<"tools" | "taskWrite" | "stateWrite" | "memoryWrite" | "delegation", false>>;
   /** 外部工具派发前的检查；转后台后由服务改用新的存储句柄核对任务。 */
   checkDispatch?: (toolCallId?: string) => void;
   markToolDispatched?: (toolCallId: string) => void;
@@ -240,7 +246,7 @@ export interface TurnRunControl {
 export interface TurnPresentation {
   emitDelta: (text: string) => void;
   /** 断流前净正文与已识别的隐藏协议块之间有明确分隔。 */
-  onTrailingControlBlock?: () => void;
+  onTrailingControlBlock?: () => boolean | void;
   stripReplyChannelHeader?: boolean;
   /** 主直接对话显式开启内联演出标签解析；缺省时正文原样透传（DL-206）。 */
   inlinePerformanceTags?: AgentInlinePerformanceOptions;

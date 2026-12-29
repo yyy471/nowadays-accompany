@@ -1,3 +1,4 @@
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { randomUUID } from "node:crypto";
 import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import type Database from "better-sqlite3";
@@ -158,7 +159,7 @@ export class MessageReferenceStore {
              ON a.attachment_id = r.target_attachment_id AND a.role_id = r.role_id
           WHERE r.role_id = ? AND r.source_message_id IN (${placeholders})
             ${options?.activeTargetsOnly ? `AND EXISTS (SELECT 1 FROM messages m
-              WHERE m.message_id = r.target_message_id AND m.window_id = r.window_id AND ${LIVE_MESSAGE_SQL})` : ""}
+              WHERE m.message_id = r.target_message_id AND m.window_id = r.window_id AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL})` : ""}
           ORDER BY r.source_message_id ASC, r.ordinal ASC`,
       )
       .all(this.roleId, ...messageIds) as Array<ReferenceRow & { source_message_id: string }>;

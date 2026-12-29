@@ -1,3 +1,5 @@
+import { BUSINESS_V80_SQL } from "./schema-mobile-cognition.js";
+import { migrateAutonomyV79 } from "./business-v79-backfill.js";
 import { engineeringPendingSql } from "./schema-engineering-pending.js";
 import { MOBILE_MESSAGE_SCHEMA } from "./schema-mobile.js";
 import { MOBILE_SYNC_SCHEMA } from "./schema-mobile-sync.js";
@@ -27,6 +29,7 @@ import {
   type OpenedDatabase,
 } from "./schema-verify.js";
 import {
+  BUSINESS_V79_SQL, V79_COLUMNS, V79_TABLES_SQL,
   BUSINESS_SCHEMA_V22_SQL,
   BUSINESS_SCHEMA_VERSION,
   BUSINESS_TABLES,
@@ -1614,7 +1617,7 @@ export function openBusinessDatabase(
   return openVersionedDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
-    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA + MOBILE_MEDIA_SCHEMA + MOBILE_MEDIA_TRIGGERS,
+    BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA + MOBILE_MEDIA_SCHEMA + MOBILE_MEDIA_TRIGGERS + BUSINESS_V79_SQL + BUSINESS_V80_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1752,6 +1755,13 @@ export function openBusinessDatabase(
       },
       75: db => db.exec(MOBILE_MESSAGE_SCHEMA),
       76: db => db.exec(MOBILE_SYNC_SCHEMA),
+      79: db => db.exec(BUSINESS_V80_SQL),
+      78: db => {
+        for (const [table, fields] of Object.entries(V79_COLUMNS))
+          for (const [name,type] of Object.entries(fields)) addColumnIfMissing(db,table,name,type);
+        db.exec(V79_TABLES_SQL);
+        migrateAutonomyV79(db,options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+      },
       77: db => {
         for (const [key, type] of Object.entries(MOBILE_MEDIA_COLUMNS)) addColumnIfMissing(db, "mobile_submissions", key, type);
         db.exec(MOBILE_MEDIA_TRIGGERS);

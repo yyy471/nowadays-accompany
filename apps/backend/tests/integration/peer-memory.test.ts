@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { MemoryService } from "../../src/application/memory/memory-service.js";
 import { applyPeerUpdates, knownPeers, peerContext, peerConversationContext, peerHistory, planDetails } from "../../src/application/memory/peer-memory.js";
-import { directAudience, type ExperienceAudience } from "../../src/domain/experience-visibility.js";
+import { directAudience, experiencePermission, type ExperienceAudience } from "../../src/domain/experience-visibility.js";
 import type { PeerUpdate } from "../../src/domain/memory.js";
 import { upsertEvidence } from "../../src/storage/memory/evidence.js";
 import { ExperienceReferenceStore } from "../../src/storage/memory/experience-reference-store.js";
@@ -25,7 +25,7 @@ function setup(t: TestContext, model?: Parameters<typeof createRoomFixture>[0]) 
   const store = new PeerMemoryStore(db,me,now);
   let seq = 0;
   function said(actorId: string, text: string, options: {
-    room?: string; to?: string[]; witnesses?: string[]; at?: string; storyTime?: string; name?: string; scene?: boolean;
+    room?: string; to?: string[]; witnesses?: string[]; at?: string; storyTime?: string; name?: string; scene?: boolean; playerWitnessed?: boolean;
   } = {}) {
     const time = options.at ?? new Date(Date.parse(now)-60000 + ++seq).toISOString();
     const sourceId = randomUUID();
@@ -34,7 +34,7 @@ function setup(t: TestContext, model?: Parameters<typeof createRoomFixture>[0]) 
       actorId === "player" ? null : actorId,name,text,time);
     upsertEvidence(db,{roleId:me,sourceKind:"group_turn",sourceId,windowId:null,executionId:null,taskId:null,
       sourceStatus:"completed",occurredAt:time,localDate:time.slice(0,10),room:{
-        revision:1,actorId,witnessIds:options.witnesses ?? [me,other],recipientIds:options.to ?? [],
+        revision:1,actorId,...(options.playerWitnessed !== undefined && { playerWitnessed: options.playerWitnessed }),witnessIds:options.witnesses ?? [me,other],recipientIds:options.to ?? [],
         ...(options.storyTime && {storyTime:options.storyTime}),channel:options.scene ? "scene" : "phone",
       }},time);
     return db.prepare("SELECT evidence_id FROM evidence_records WHERE source_id=?").pluck().get(sourceId) as string;
@@ -364,4 +364,18 @@ test("本人接话时识别旧同伴，另一人不继承他的历史，群聊�
   assert.match(next,/【与同伴的来往】.*\n.*晓枫/);
   assert.doesNotMatch(next,/青鸟四七|走访/);
   assert.ok(wire.filter(s => s.includes("你是群聊导演")).every(s => !s.includes("【与同伴的来往】")));
+});
+
+test("分区证据只承认显式的玩家见证，旧调用默认保留玩家", t => {
+  const { db, me, other, said } = setup(t);
+  const store = new ExperienceReferenceStore(db);
+  const otherZone = store.get(me, said(other, "另一组看到了钥匙。", {
+    scene: true, witnesses: [me, other, "player"], to: ["player"], playerWitnessed: false,
+  }))!;
+  assert.ok(!otherZone.witnessIds.includes("player") && !otherZone.recipientIds.includes("player"));
+  const permission = experiencePermission(otherZone, directAudience(me, "window", "scene"));
+  assert.equal(permission.mayKnow, true);
+  assert.equal(permission.mayDisclose, false);
+  const legacy = store.get(me, said(other, "原有同场发言。"))!;
+  assert.equal(experiencePermission(legacy, directAudience(me, "window", "scene")).mayDisclose, true);
 });

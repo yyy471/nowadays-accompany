@@ -285,7 +285,7 @@ test("导演已决定但玩家仍在输入时暂不领棒，真实直聊来信�
 });
 
 test("未绑定且所有自动导演解析失败，按见证未答数选人而不按席位轮转", async context => {
-  const { send, completed, secondId, calls, room, ids } = fixture(context, () => ({ yieldToPlayer: true }));
+  const { send, completed, secondId, calls, room, ids } = fixture(context, () => ({ yieldToPlayer: true }), ["“我六点到，茶带了。”"]);
   context.mock.method(ModelBindingResolver.prototype, "resolveChat", () => { throw new Error("无导演"); }, { times: 2 });
   const question = send("阿澄，你几点到？晓枫，你呢？晓枫，带茶吗？").turns[0]!;
   const reply = await completed(1);

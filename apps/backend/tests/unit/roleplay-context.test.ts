@@ -162,7 +162,7 @@ test("逐次压缩编译示例后仍保留群聊追加的说明，替换的旧�
     block("sessionStable", "examples", full), block("sessionStable", "boundaries", "边界"),
     block("cycleStable", "summary", "旧摘要"), block("requiredFooter", "footer", "提醒"),
   ]);
-  prompt.sessionReductions = [{ full, compact: first }, { full: first, compact: "", minimumOnly: true }];
+  prompt.sessionReductions = [{ full, compact: first }, { full: first, compact: "", pressure: "L3" }];
   prompt.sessionStable += "\n房间规则";
   prompt.cycleStable = "成员的本房亲历";
   prompt.requiredFooter += "仅本人";
@@ -209,8 +209,8 @@ test("极小窗口只压缩重复的末尾提醒，先保留卡核、判据与�
     block("requiredFooter", "stage.performance", full),
   ]);
   prompt.sessionReductions = [
-    { full: examples, compact: "示例首句" },
-    { layer: "requiredFooter", full, compact, minimumOnly: true },
+    { full: examples, compact: "示例首句", pressure: "L3" },
+    { layer: "requiredFooter", full, compact, pressure: "L1" },
   ];
   for (const protocol of protocols) {
     const fullRequest = select(prompt, 48_000, protocol);
@@ -256,7 +256,7 @@ test("自主回顾只在必要上下文放不下时压缩原话，并按实际�
     block("turnRequired", "activity.autonomy", "清点记录"),
     { ...block("turnRequired", "activity.reflection", full), reductionPolicy: "bounded" },
   ]);
-  prompt.sessionReductions = [{ layer: "turnRequired", full, compact, minimumOnly: true }];
+  prompt.sessionReductions = [{ layer: "turnRequired", full, compact, pressure: "L3" }];
   for (const protocol of protocols) {
     const actual = select(prompt, 48_000, protocol);
     assert.ok(actual.turnContext?.includes(full));
@@ -271,7 +271,7 @@ test("自主回顾只在必要上下文放不下时压缩原话，并按实际�
 });
 
 
-test("排雷回归：minimumOnly 缩减项排在前面时不得阻塞文风示例让出预算，优先保留近期真实回复", () => {
+test("排雷回归：L3 缩减项排在前面时不得阻塞文风示例让出预算，优先保留近期真实回复", () => {
   const schema = "场景协议".repeat(80);
   const fullWriting = "文风总则\n" + "示例段落".repeat(120);
   const briefWriting = "文风总则";
@@ -281,7 +281,7 @@ test("排雷回归：minimumOnly 缩减项排在前面时不得阻塞文风示�
     { ...block("requiredFooter", "dialogue.writing", fullWriting), reductionPolicy: "bounded" },
   ]);
   prompt.sessionReductions = [
-    { layer: "sessionStable", full: schema, compact: "简写协议", minimumOnly: true },
+    { layer: "sessionStable", full: schema, compact: "简写协议", pressure: "L3" },
     { layer: "requiredFooter", full: fullWriting, compact: briefWriting },
   ];
   const replyText = "我不同意把这封信交给外人，今天先到此为止。".repeat(6);
@@ -305,4 +305,18 @@ test("排雷回归：minimumOnly 缩减项排在前面时不得阻塞文风示�
   assert.ok(tight.messages.some(m => m.content === replyText));
   assert.ok(!tight.turnContext?.includes("示例段落"));
   assert.ok(tight.system.includes(schema));
+});
+
+test("同层同文只替换指定的通用示例，受保护作者原文与诊断相符", () => {
+  const text = "先落笔，再说话。".repeat(60);
+  const prompt = assembler.assemble([
+    { ...block("sessionStable", "card.scene", text), protectedExamples: 1, reductionPolicy: "never" },
+    { ...block("sessionStable", "scene.schema", text), reductionPolicy: "bounded" },
+  ]);
+  prompt.sessionReductions = [{ blockId: "scene.schema", pressure: "L2", full: text, compact: "后附场记。" }];
+  const full = select(prompt);
+  const reduced = select(prompt, full.budgetUsed + reserve - 1);
+  assert.equal(reduced.system, text + "\n后附场记。");
+  assert.equal(reduced.promptBudgetReport.protectedBlockViolation, false);
+  assert.equal(reduced.contextTrace?.find(entry => entry.id === "card.scene")?.status, "included");
 });

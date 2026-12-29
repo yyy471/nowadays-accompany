@@ -1,3 +1,5 @@
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
+import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import type { DialogueMode } from "../../storage/role/role-store.js";
@@ -165,6 +167,15 @@ function stageGoals(scene: WindowSceneState, enabled: boolean): WindowSceneState
   return enabled ? scene.goals.filter(goal => !goal.lastStep) : [];
 }
 
+/** 未核实的字段和旧自由关系记录不能独立证明转段条件。 */
+function stageSnapshot(ledger: SceneLedgerStore, record: NonNullable<ReturnType<SceneLedgerStore["getMessageSnapshot"]>>) {
+  const scene = ledger.projectSnapshot(record);
+  scene.relationshipAndTone = { ...scene.relationshipAndTone,
+    relationshipDynamics: scene.relationshipAndTone.relationshipDynamics.split("\n")
+      .filter(line => /^(?:双方说定（用户提议「|用户单方边界「|用户撤回同意「)/u.test(line)).join("\n") };
+  return { ...record, snapshot: scene };
+}
+
 function changedLedgerEvidence(
   previous: ReturnType<SceneLedgerStore["getMessageSnapshot"]>,
   current: NonNullable<ReturnType<SceneLedgerStore["getMessageSnapshot"]>>,
@@ -190,33 +201,33 @@ function buildSceneDiffSummary(
   db: Database.Database,
   roleId: string,
   windowId: string,
-  dialogueMode: DialogueMode,
+  ledger: SceneLedgerStore,
   anchorSequence: number,
   goalsEnabled: boolean,
 ): string {
   const rows = db
     .prepare(
-      `SELECT sequence, snapshot_json, change_flags_json
+      `SELECT message_id, sequence
          FROM message_scene_snapshots s
         WHERE window_id = ? AND role_id = ? AND sequence <= ?
           AND json_extract(s.snapshot_json, '$.replyStageOnly') IS NOT 1
           AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id = s.message_id
-                      AND m.deleted_at IS NULL AND m.is_opening = 0 AND m.channel = 'scene')
+                      AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND m.is_opening = 0 AND m.channel = 'scene')
         ORDER BY sequence DESC, s.rowid DESC
         LIMIT 3`,
     )
     .all(windowId, roleId, anchorSequence) as Array<{
       sequence: number;
-      snapshot_json: string;
-      change_flags_json: string;
+      message_id: string;
     }>;
 
   if (rows.length === 0) return "";
   const lines: string[] = [];
   for (const row of [...rows].reverse()) {
     try {
-      const flags = JSON.parse(row.change_flags_json) as { summary?: string; majorBeat?: boolean };
-      const snap = normalizeWindowSceneState(JSON.parse(row.snapshot_json) as unknown, dialogueMode);
+      const record = ledger.getMessageSnapshot(row.message_id);
+      if (!record) continue;
+      const { snapshot: snap, changeFlags: flags } = stageSnapshot(ledger, record);
       const parts: string[] = [];
       if (snap.timeAndScene.location) parts.push(`地点=${snap.timeAndScene.location}`);
       const goals = stageGoals(snap, goalsEnabled);
@@ -233,7 +244,7 @@ function buildSceneDiffSummary(
       }
       if (Object.keys(snap.custom).length) parts.push(`自定义状态=${JSON.stringify(snap.custom)}`);
       // 旧内联摘要是自由文本，可能复述同一行被隐藏的目标。只保留可分组的字段。
-      if (flags.summary && goals.length === snap.goals.length) parts.push(`变化=${flags.summary}`);
+      if (flags.summary && !flags.fieldTrustV1?.some(field => field.status !== "confirmed") && goals.length === record.snapshot.goals.length) parts.push(`变化=${flags.summary}`);
       if (parts.length > 0) {
         lines.push(`- 消息#${row.sequence}：${parts.join("；")}`);
       }
@@ -542,7 +553,7 @@ export class StageProgressionVerifier {
         `SELECT m.sequence, e.dialogue_preset_version
            FROM messages m JOIN executions e ON e.execution_id = m.execution_id
           WHERE m.message_id = ? AND m.window_id = ? AND e.execution_id = ?
-            AND e.window_id = m.window_id AND e.role_id = ? AND m.deleted_at IS NULL
+            AND e.window_id = m.window_id AND e.role_id = ? AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
             AND m.channel = 'scene' AND m.sender = 'assistant' AND m.is_opening = 0
             AND m.status = 'completed' AND e.status = 'completed'`,
       ).get(anchorMessageId, windowId, candidate.executionId, roleId) as
@@ -570,14 +581,15 @@ export class StageProgressionVerifier {
            FROM message_scene_snapshots s JOIN messages m USING (message_id)
           WHERE s.window_id = ? AND s.role_id = ? AND s.sequence < ?
             AND json_extract(s.snapshot_json, '$.replyStageOnly') IS NOT 1
-            AND m.deleted_at IS NULL AND m.channel = 'scene' AND m.is_opening = 0
+            AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND m.channel = 'scene' AND m.is_opening = 0
           ORDER BY s.sequence DESC LIMIT 1`,
       ).get(windowId, roleId, firstSequence) as { message_id: string; sequence: number } | undefined;
       const freshAfterSequence = before?.sequence ?? 0;
       const previous = before ? ledgerStore.getMessageSnapshot(before.message_id) : null;
       const preset = new RoleDialoguePresetStore(db, roleId).getVersionConfig(anchorRow.dialogue_preset_version);
       const goalsEnabled = preset.builtinGroups.goals.enabled;
-      const changedLedger = changedLedgerEvidence(previous, frozenScene, goalsEnabled);
+      const projected = stageSnapshot(ledgerStore, frozenScene);
+      const changedLedger = changedLedgerEvidence(previous && stageSnapshot(ledgerStore, previous), projected, goalsEnabled);
       const conversation = new ConversationStore(db, roleId);
       let after = previous?.createdAt ?? null;
       const receipts = [...batch].reverse().flatMap(({ executionId, anchorMessageId: id }) => {
@@ -625,9 +637,9 @@ export class StageProgressionVerifier {
         guardrails: preset.guardrailsEnabled ? selectGuardrailRules(preset.guardrailRules, "verification") : [],
         earlierRounds, earlierAnchorId, recentRounds, corrections, receipts,
         sceneLedgerContext: formatSceneStateForPrompt({
-          ...frozenScene.snapshot, goals: stageGoals(frozenScene.snapshot, goalsEnabled),
+          ...projected.snapshot, goals: stageGoals(projected.snapshot, goalsEnabled),
         }, { directDialogue: true }),
-        sceneDiffSummary: buildSceneDiffSummary(db, roleId, windowId, dialogueMode, anchorRow.sequence, goalsEnabled),
+        sceneDiffSummary: buildSceneDiffSummary(db, roleId, windowId, ledgerStore, anchorRow.sequence, goalsEnabled),
       };
     });
   }
@@ -794,17 +806,17 @@ export class StageProgressionVerifier {
     }, parent, scope.evidenceVersion);
   }
 
-  reviewSeatEvidence(roleId: string, content: string, scope: StageProofScope, parent: AbortSignal) {
+  reviewSeatEvidence(roleId: string, content: string, scope: StageProofScope, parent: AbortSignal, beforeDispatch?: () => void) {
     const system = [roomProofSystem,
       "只复核 actor 本人在这间房的群聊阶段。核对 sequence、speaker、addressedTo、present 和时间，按每件事的实际对象逐条举证。",
       "玩家仅指 kind=user，本人仅指 actor 的发言。标为 contextOnly 的同伴和旁白只能辅助理解，不可引用为证。旁人受到的照顾、表态等不能算给本人。",
       "本批无外部回执。至少引用一处 freshAfterSequence 之后的新事实。不同事件可在同棒，须引用互不重叠的原话。"
     ].join("\n");
-    return this.reviewRoomProof(roleId, system, content, scope, parent, scope.anchorSequence);
+    return this.reviewRoomProof(roleId, system, content, scope, parent, scope.anchorSequence, beforeDispatch);
   }
 
   private async reviewRoomProof(roleId: string, system: string, content: string, scope: StageProofScope,
-      parent: AbortSignal, evidenceVersion: number): Promise<VerificationDecision | null> {
+      parent: AbortSignal, evidenceVersion: number, beforeDispatch?: () => void): Promise<VerificationDecision | null> {
     const timeout = AbortSignal.timeout(VERIFIER_CALL_TIMEOUT_MS);
     const signal = AbortSignal.any([parent, timeout]);
     if (signal.aborted) return null;
@@ -812,6 +824,7 @@ export class StageProgressionVerifier {
     const budget = verifierBudget(binding, signal, scope.rules, system);
     if (!budget?.fits(content)) return { approved: false, reason: "EVIDENCE_BUDGET_EXCEEDED" };
     const trace = diagnostic(null, evidenceVersion, scope.freshAfterSequence, 1);
+    if (beforeDispatch) budget.request.beforeDispatch = beforeDispatch;
     const call = await this.reviewProof(roleId, binding, budget.request, signal, timeout, trace, scope);
     call?.finish();
     return call?.decision ?? null;
@@ -868,6 +881,7 @@ export class StageProgressionVerifier {
       first.budgetRejected = [rule.ruleId];
       return first;
     }
+    if (request.beforeDispatch) budget.request.beforeDispatch = request.beforeDispatch;
     const second = signal.aborted ? null : await this.adjudicate(roleId, binding, budget.request, signal, timeout, audit, text => {
       const answer = readStageAnswer(text);
       if (typeof answer?.confirmed !== "boolean") {

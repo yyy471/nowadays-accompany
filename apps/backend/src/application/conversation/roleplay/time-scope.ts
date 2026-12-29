@@ -1,3 +1,5 @@
+import { hypothetical, metatext, introducesExample } from "../../../domain/dialogue-example.js";
+export { introducesExample };
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { classifyDialogueFact } from "../../../domain/dialogue-fact-classifier.js";
 import { correctionSignal } from "../recall-history-retrieval.js";
@@ -28,8 +30,6 @@ const sceneStart = new RegExp([
   String.raw`(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|清早|夜里))?(?<now>了)?(?=[，,。.！!:：\s*＊）)】\]]|$|(?<attached>[我他她]))`,
 ].join(""), "u");
 const closing: Readonly<Record<string, string>> = { "（": "）", "(": ")", "【": "】", "[": "]", "*": "*", "＊": "＊" };
-const hypothetical = /假[如设装]|如果|要是|倘若|比如|想象|的话/u;
-const metatext = /台词|旁白|这句|这个说法|转场|改成|引用/u;
 const prospective = /打算|计划|要不要|接下来|(?:我|你|咱|他|她|大家)(?:们|俩)?(?:还|也)?(?:将要?|会|想再|要|再)/u;
 const interrogative = /[？?]|[吗呢]$|是不是|有没有|是否|怎么|哪[里儿些个]|几[次回趟]|多少|(?<!没|没有)什么(?![^，,。]{0,3}[都也])/u;
 
@@ -77,12 +77,6 @@ export function isLaterScene(text: string, previousText?: string): boolean {
   if (arrived) return true;
   if (/见(?:面)?$/u.test(clause) || /[?？]|[吧吗呢]$|记得|别|提醒/u.test(sentence.slice(clause.length))) return false;
   return !relative || /又|重新|还是[这那]/u.test(clause);
-}
-
-/** 相邻来句可能属于同一段引述或假设。只看上一条尚未结束的引导语。 */
-export function introducesExample(text: string): boolean {
-  const tail = text.trimEnd().split(/[。？！!?\n]/u).at(-1) ?? "";
-  return /[：:“「『"‘]$/u.test(tail) || hypothetical.test(tail) || metatext.test(tail);
 }
 
 /** 跨渠道时只核对紧邻现场，不用更早的场景给当前消息定时。 */

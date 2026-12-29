@@ -12,6 +12,7 @@
  * 断流时未闭合的场景块同样丢弃，不会把补丁文本泄漏到聊天气泡或历史上下文。
  */
 
+import { agreementSchema, type Agreement } from "./scene-agreement.js";
 import {
   sceneLedgerPatchSchema,
   type SceneLedgerPatch,
@@ -24,6 +25,7 @@ const DEFAULT_MAX_BLOCK_LENGTH = 16384;
 export interface InlineSceneTagOptions {
   /** 单次场景块内部文本的最大字符数；超过仍未闭合时安全丢弃。 */
   maxBlockLength?: number;
+  onBlock?: (block: SceneBlockResult) => void;
 }
 
 /** 流式解析时每个增量返回的净正文与本分片完成的补丁。 */
@@ -52,6 +54,12 @@ export class InlineSceneTagParser {
   private readonly maxBlockLength: number;
   private buffer = "";
   private depth = 0;
+  private strictOpen = false;
+  private readonly onBlock: InlineSceneTagOptions["onBlock"];
+  /** 只承认真正的开符和完整对象起点，不把错写、嵌套或超长块视为长度终帧。 */
+  get inSceneTail() {
+    return this.strictOpen && this.depth === 1 && !this.discarding && /^\s*(?:\x60\x60\x60(?:json)?\s*)?\{\s*(?:["}]|$)/iu.test(this.buffer);
+  }
   private discarding = false;
   /** 可见流末尾紧跟完整场景块，供断流时确认分隔符，不暴露隐藏内容。 */
   endsWithBlock = false;
@@ -59,6 +67,7 @@ export class InlineSceneTagParser {
   invalidCount = 0;
 
   constructor(options: InlineSceneTagOptions = {}) {
+    this.onBlock = options.onBlock;
     this.maxBlockLength = options.maxBlockLength ?? DEFAULT_MAX_BLOCK_LENGTH;
   }
 
@@ -79,9 +88,10 @@ export class InlineSceneTagParser {
     let invalidCount = 0;
     let text = "";
     let lastBlockAt = this.endsWithBlock ? 0 : -1;
-    const discard = () => {
+    const discard = (truncated = false) => {
       if (this.discarding) return;
       this.discarding = true;
+      this.onBlock?.({ ...brokenBlock(), truncated });
       invalidCount += 1;
       this.invalidCount += 1;
     };
@@ -99,9 +109,19 @@ export class InlineSceneTagParser {
         }
         if (closeIndex >= 0) {
           if (!this.discarding) {
-            const patch = closeIndex > this.maxBlockLength ? null : parseSceneBlock(this.buffer.slice(0, closeIndex));
-            if (patch === null) discard();
-            else patches.push(patch);
+            const block = closeIndex > this.maxBlockLength ? brokenBlock() : parseSceneBlock(this.buffer.slice(0, closeIndex));
+            if (block.structuralFault) discard();
+            else {
+              this.onBlock?.(block);
+              if (block.rejectedKeys.length) {
+                invalidCount++;
+                this.invalidCount++;
+              }
+              // 兼容非单聊消费者。核验候选永远不混入可落账的补丁。
+              if (block.empty || block.proposal || Object.keys(block.patch).length) {
+                patches.push(block.proposal ? { ...block.patch, stageProposal: block.proposal } : block.patch);
+              }
+            }
           }
           this.buffer = this.buffer.slice(closeIndex + SCENE_CLOSE.length);
           this.depth -= 1;
@@ -110,7 +130,7 @@ export class InlineSceneTagParser {
           continue;
         }
         if (final) {
-          discard();
+          discard(true);
           this.buffer = "";
           this.depth = 0;
           this.discarding = false;
@@ -134,6 +154,7 @@ export class InlineSceneTagParser {
           text += this.buffer.slice(0, openIndex);
         }
         this.buffer = this.buffer.slice(openIndex + SCENE_OPEN.length);
+        this.strictOpen = true;
         this.depth = 1;
         continue;
       }
@@ -146,6 +167,7 @@ export class InlineSceneTagParser {
         const rest = this.buffer.slice(SCENE_CLOSE.length);
         const prefix = rest.slice(0, 64);
         if (!final && rest.length < 64 && /^\s*(?:\{\s*)?$/u.test(prefix)) break;
+        this.strictOpen = false;
         this.buffer = rest;
         if (/^\s*\{\s*["}]/u.test(prefix)) this.depth = 1;
         continue;
@@ -181,21 +203,43 @@ export function parseInlineSceneTags(
   };
 }
 
-/**
- * 解析场景块内部文本：先 trim，再剥离偶发的 ```json 代码围栏，
- * 然后 JSON.parse 与 Zod 校验。任何失败都返回 null，由调用方静默计数。
- */
-function parseSceneBlock(raw: string): SceneLedgerPatch | null {
-  const text = stripCodeFence(raw);
-  if (text.length === 0) return null;
+export type SceneBlockKey = keyof SceneLedgerPatch | "agreement";
+export interface SceneBlockResult {
+  patch: SceneLedgerPatch;
+  agreement?: Agreement;
+  proposal?: NonNullable<SceneLedgerPatch["stageProposal"]>;
+  rejectedKeys: SceneBlockKey[];
+  structuralFault: boolean;
+  truncated?: boolean;
+  empty: boolean;
+}
+
+function brokenBlock(): SceneBlockResult {
+  return { patch: {}, rejectedKeys: [], structuralFault: true, empty: false };
+}
+
+/** 先严格解码整个对象。只遍历宿主白名单，单个坏数组整体拒绝，不按下标猜测人物。 */
+export function parseSceneBlock(raw: string): SceneBlockResult {
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(stripCodeFence(raw));
   } catch {
-    return null;
+    return brokenBlock();
   }
-  const result = sceneLedgerPatchSchema.safeParse(value);
-  return result.success ? result.data : null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return brokenBlock();
+  const fields = { ...sceneLedgerPatchSchema.shape, agreement: agreementSchema };
+  const result: SceneBlockResult = {
+    patch: {}, rejectedKeys: [], structuralFault: false, empty: !Object.keys(value).length,
+  };
+  for (const key of Object.keys(fields) as SceneBlockKey[]) {
+    if (!Object.hasOwn(value, key)) continue;
+    const parsed = fields[key].safeParse((value as Record<string, unknown>)[key]);
+    if (!parsed.success) result.rejectedKeys.push(key);
+    else if (key === "agreement") result.agreement = parsed.data as Agreement;
+    else if (key === "stageProposal") result.proposal = parsed.data as NonNullable<SceneLedgerPatch["stageProposal"]>;
+    else Object.assign(result.patch, { [key]: parsed.data });
+  }
+  return result;
 }
 
 function stripCodeFence(raw: string): string {

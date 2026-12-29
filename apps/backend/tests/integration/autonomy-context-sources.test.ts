@@ -147,7 +147,7 @@ test("大量日记及长来信可精简投递，日记正文有界，保留本�
   assert.ok(request!.turnContext?.includes("海棠码头"));
 });
 
-test("自主计划进入近期原话及滚动摘要仍为本人记录，任务结束回执不充当行动事实", async t => {
+test("独处计划仅以短期笔记进入上下文，不生成滚动摘要或伪装成现场经历", async t => {
   const note = "我想寄封信，等有机会再去。";
   let called = false;
   const summary = (req: ModelRequest) => req.system === "输出纯文本中文滚动摘要，不附额外寒暄。";
@@ -166,22 +166,18 @@ test("自主计划进入近期原话及滚动摘要仍为本人记录，任务�
   const start = f.requests.length;
   await f.wake();
   const recent = f.requests[start]!;
-  assert.ok(recent.messages.some(message => message.source?.messageChannel === "autonomy" && message.content.endsWith(note)));
+  assert.ok(recent.turnContext?.includes(note));
   for (const protocol of protocols) {
-    const wire = serializeModelRequest(protocol, "http://offline.invalid/v1", recent);
-    assert.ok(wire.includes("[自主记录]\\n" + note));
-    assert.ok(!wire.includes("[现场]\\n" + note));
+    const wire=serializeModelRequest(protocol,"http://offline.invalid/v1",recent);
+    assert.ok(wire.includes("过程笔记（未经证实，不能当作经历）"));
+    assert.ok(!wire.includes("[现场]\\n"+note));
   }
   await f.wake();
-  // 主动任务结束后收尾文字仍为内部记录。
-  await until(() => f.requests.some(summary));
-  const transcript = f.requests.find(summary)!.messages[0]!.content;
-  assert.match(transcript, /角色·自主记录.*我想寄封信/u);
-  assert.doesNotMatch(transcript, /角色·现场.*我想寄封信/u);
-  const [turn] = await f.review();
-  const receipt = turn!.messages.find(m => m.role === "tool" && m.toolName === "task_control");
-  assert.equal(receipt?.source?.historical, true);
-  assert.ok(serializeModelRequest("openai-chat", "http://offline.invalid/v1", turn!).includes("任务状态记录（只证明任务操作）"));
+  assert.equal(f.requests.some(summary),false);
+  f.nextDay();
+  const before=f.requests.length;
+  await f.wake();
+  assert.ok(!f.requests[before]?.turnContext?.includes(note),"超过一天的过程笔记不再进入独处上下文");
 });
 
 test("互聊保留当轮原文和工具结果，后续能分享的自主回顾不重播双方的私有话题", async t => {
@@ -223,6 +219,11 @@ test("互聊保留当轮原文和工具结果，后续能分享的自主回顾�
   await app.conversation.waitForQuiescent(roleId);
   assert.ok(f.requests.some(r => r.messages.some(m => m.role === "tool" && m.toolName === "app_role_chat_start")));
   assert.ok(f.requests.some(r => r.tools.some(tool => tool.name === "role_chat_reply") && JSON.stringify(r).includes(opening)));
+  // 互聊回执本身不能制造当日重大活动。两人均在晚间静默期前完成一次直聊。
+  for (const [id, window] of [[peer, seat.defaultWindowId], [roleId, windowId]] as const) {
+    app.conversation.submitMessage(id,window,{content:"今天照常聊过。",sourcePlatform:"nowadays",submissionId:randomUUID()});
+    await app.conversation.waitForQuiescent(id);
+  }
   for (const [id, window] of [[peer, seat.defaultWindowId], [roleId, windowId]] as const) {
     const mayDisclose = app.roleAccess.withStore(id, ({ business: { db } }) => {
       const ids = db.prepare("SELECT evidence_id FROM evidence_records WHERE source_kind='role_exchange' AND role_id=?")

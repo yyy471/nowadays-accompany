@@ -143,7 +143,7 @@ test("锁定阻断后台写，删除在同一事务回滚；换文案、规范�
   assert.equal(service.propose({ ...proposal, subjectId: "shared" }, later)?.status, "active");
 });
 
-test("后台候选只能用本次提交的原件，越界时同批关注线和偏好均不落库", async t => {
+test("后台候选只能用本次提交的原件，越界偏好回滚，同批合法关注线保留", async t => {
   const { roleId, db, proposal } = setup(t);
   const memory = new MemoryService(new MemoryStore(db), {
     async form() {
@@ -156,7 +156,9 @@ test("后台候选只能用本次提交的原件，越界时同批关注线和�
     }
   });
   memory.enqueueManual(roleId);
-  assert.equal((await memory.runBatch(roleId, { includeAllPending: true })).status, "failed");
-  for (const table of ["learned_preferences", "character_threads"])
-    assert.equal(db.prepare("SELECT count(*) FROM " + table).pluck().get(), 0);
+  const batch=await memory.runBatch(roleId, { includeAllPending: true });
+  assert.equal(batch.status,"partial");
+  assert.equal(batch.issues?.[0]?.path,"learnedPreferences.0");
+  assert.equal(db.prepare("SELECT count(*) FROM learned_preferences").pluck().get(),0);
+  assert.equal(db.prepare("SELECT count(*) FROM character_threads").pluck().get(),1);
 });

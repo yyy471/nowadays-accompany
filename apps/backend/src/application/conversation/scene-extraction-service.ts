@@ -258,6 +258,11 @@ export class SceneExtractionService {
       }), this.shutdown.signal);
       request.signal?.throwIfAborted();
       result = parseSceneExtraction(input, text, metrics);
+      if (result.rejected.length && !metrics.rejectedByField.response) {
+        const rejectedFields = (Object.keys(metrics.rejectedByField) as typeof metrics.appliedFields)
+          .filter(field => !metrics.appliedFields.includes(field));
+        result = { ...result, rejectedFields };
+      }
       if (!result.patch && result.rejected.length) errorCode = "SCENE_EXTRACTION_INVALID";
     } catch (error) {
       errorCode = request.signal?.aborted ? abortCode() :

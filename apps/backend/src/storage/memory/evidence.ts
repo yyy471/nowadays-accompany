@@ -1,3 +1,4 @@
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { createHash, randomUUID } from "node:crypto";
 import { derivedTool, ExperienceReferenceStore, LIVE_MESSAGE_SQL, type RoomWitnesses } from "./experience-reference-store.js";
 import type Database from "better-sqlite3";
@@ -68,7 +69,20 @@ export function evidenceRoundShieldSql(alias = "er"): string {
   )`;
 }
 
+/** 自主执行落定前不领取半成品。所有整理入口在原末轮保护之外再核对证据策略。 */
+// 已领取的旧片段也要重查派发依赖。即使引用缺失或撤权仍在补跑，共享回复也不能进入整理。
+export const formationEligibleSql = `er.source_status <> 'revoked'
+  AND (er.source_kind <> 'message' OR NOT EXISTS (
+    SELECT 1 FROM messages m WHERE m.message_id=er.source_id AND NOT ${DESKTOP_MODEL_MESSAGE_SQL}))
+  AND NOT EXISTS (SELECT 1 FROM autonomy_evidence_policy ap
+    WHERE ap.evidence_id=er.evidence_id AND ap.disposition NOT IN ('normal','priority'))
+  AND NOT EXISTS (SELECT 1 FROM autonomy_activities aa WHERE aa.execution_id=er.execution_id AND aa.status='running'
+    AND NOT EXISTS (SELECT 1 FROM autonomy_records ar WHERE ar.execution_id=aa.execution_id))`;
+export const priorityEvidenceSql = `EXISTS (SELECT 1 FROM autonomy_evidence_policy ap
+  WHERE ap.role_id=er.role_id AND ap.evidence_id=er.evidence_id AND ap.disposition='priority')`;
+
 interface MessageEvidenceRow {
+  eligible: number;
   message_id: string;
   window_id: string;
   status: string;
@@ -196,7 +210,7 @@ export function registerMessageEvidence(
   const rows = input.messageIds.map((messageId) => {
     const row = db
       .prepare(
-        `SELECT m.message_id, m.window_id, m.status, m.sequence, m.created_at
+        `SELECT m.message_id, m.window_id, m.status, m.sequence, m.created_at, ${DESKTOP_MODEL_MESSAGE_SQL} AS eligible
          FROM messages m JOIN windows w ON w.window_id = m.window_id
          WHERE m.message_id = ? AND w.role_id = ?`,
       )
@@ -208,7 +222,7 @@ export function registerMessageEvidence(
       throw new Error(`EVIDENCE_MESSAGE_NOT_FINAL:${messageId}`);
     }
     return row;
-  });
+  }).filter(row => row.eligible);
   for (const row of rows) {
     upsertEvidence(db, {
       roleId: input.roleId,
@@ -479,7 +493,8 @@ export function replaceRevisedEvidence(db: Database.Database, roleId: string, ki
   if (!old) return;
   const id = old.evidence_id;
   if (db.prepare(`SELECT 1 FROM memory_event_sources WHERE evidence_id=?
-    UNION ALL SELECT 1 FROM memory_evidence_segments WHERE evidence_id=?`).get(id, id)) {
+    UNION ALL SELECT 1 FROM memory_evidence_segments WHERE evidence_id=?
+    UNION ALL SELECT 1 FROM experience_derivations WHERE evidence_id=?`).get(id,id,id)) {
     db.prepare("UPDATE evidence_records SET source_id=? WHERE evidence_id=?").run("revoked:" + id, id);
   } else {
     db.prepare("DELETE FROM evidence_processing WHERE evidence_id=?").run(id);

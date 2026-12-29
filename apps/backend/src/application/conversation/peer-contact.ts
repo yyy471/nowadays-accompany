@@ -1,3 +1,4 @@
+import { AutonomyArbitrationStore } from "../../storage/conversation/autonomy-arbitration-store.js";
 import type Database from "better-sqlite3";
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { AppError } from "../../domain/errors.js";
@@ -86,9 +87,10 @@ export class PeerContacts {
     return index?.initStatus === "ready" && !isAdminSeat(index.builtinKey);
   }
 
-  private ready(id: string, mode: Parameters<PeerAvailability>[1], now: string, points: number) {
+  private ready(id: string, mode: Parameters<PeerAvailability>[1], now: string, points: number, excludeWakeId?:string) {
     if (!this.ordinary(id) || !this.available(id, mode)) return false;
     return this.access.withStore(id, ({business: {db}}) => {
+      if (new AutonomyArbitrationStore(db).findBlockingWake(id,now,"peer",excludeWakeId)) return false;
       const budget = new AutonomyStore(db, id, this.timeZone).getBudget(now);
       if (!budget.unlimited && budget.dailyLimit - budget.usedPoints < points) return false;
       const cutoff = new Date(Date.parse(now) - dayMs).toISOString();
@@ -128,7 +130,7 @@ export class PeerContacts {
       const completed = db.prepare(`SELECT 1 FROM autonomy_wakes w JOIN autonomy_activities a USING(activity_id)
         WHERE w.role_id=? AND w.wake_id=? AND w.status='completed' AND w.last_error_code IS NULL
           AND a.status='completed' AND a.shared_message_id IS NULL`).get(roleId, reflectionId);
-      if (!completed || db.prepare("SELECT 1 FROM autonomy_wakes WHERE status='pending' LIMIT 1").get()) return;
+      if (!completed || new AutonomyArbitrationStore(db).findBlockingWake(roleId,now,"peer")) return;
       const key = prefix + localDateFromIso(now, this.timeZone) + ":";
       const contacts = db.prepare(`SELECT substr(wake_id,?) peerId, max(created_at) at FROM autonomy_wakes
         WHERE role_id=? AND wake_id GLOB ? GROUP BY peerId`).all(key.length + 1, roleId, prefix + "*") as
@@ -186,7 +188,7 @@ export class PeerContacts {
     const now = this.now().toISOString();
     const key = prefix + localDateFromIso(now, this.timeZone) + ":";
     const peerId = wakeId.slice(key.length);
-    if (!wakeId.startsWith(key) || roleId === peerId || !this.ready(roleId, "acting", now, shown ? 0 : 2)) unavailable();
+    if (!wakeId.startsWith(key) || roleId === peerId || !this.ready(roleId, "acting", now, shown ? 0 : 2,wakeId)) unavailable();
     return this.access.withStore(roleId, ({business: {db}}) => {
       this.assertClaim(db, roleId, wakeId, executionId, now);
       if (!this.ready(peerId, "idle", now, 2)) unavailable();

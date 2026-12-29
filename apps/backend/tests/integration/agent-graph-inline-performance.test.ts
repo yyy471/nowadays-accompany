@@ -539,3 +539,58 @@ test("续轮材料按协议结构清理可见正文并保留非可见字段", ()
     { thoughtSignature: "sig-2" },
   ]);
 });
+
+test("超长私密记录最外层闭合后恢复正文，事件、输出、原始计量和检查点均无私密后缀", async t => {
+  const stream = "<nd-continuity>" + "🐾".repeat(257) + "<nd-continuity>草稿密文</nd-continuity>" +
+    "私密尾句[[nd:scene]]{}[[/nd:scene]]</nd-continuity>“已公开。”";
+  const model = new ScriptedChatModel([[
+    ...stream.split("").map(text => ({ type: "text_delta" as const, text })),
+    { type: "completed", stopReason: "stop", rawResponse: { body: "草稿密文" }, continuation: {
+      protocol: "google-gemini", modelName: "offline", baseUrl: "https://offline.invalid",
+      items: [{ text: "私密尾句" }],
+    } },
+  ]]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  await continuityTurn(f, "到了吗？");
+  assert.equal(model.requests.length, 1);
+  withStorage(f, ({ business: { db }, checkpoint }) => {
+    const { execution_id: executionId, published_text: text } = db.prepare(
+      "SELECT execution_id,published_text FROM execution_outputs ORDER BY rowid DESC LIMIT 1"
+    ).get() as { execution_id: string; published_text: string };
+    assert.equal(text, "“已公开。”");
+    const saved = checkpoint.loadLatestCheckpoint(executionId);
+    const records = ["execution_outputs", "execution_stream_events", "published_output_units", "messages", "model_calls"]
+      .map(table => db.prepare("SELECT * FROM " + table).all());
+    assert.doesNotMatch(JSON.stringify([records, saved]), /草稿密文|私密尾句|🐾/u);
+    assert.equal(db.prepare("SELECT raw_response_json FROM model_calls LIMIT 1").pluck().get(), null);
+  });
+});
+
+test("私密块内穿插的工具事件不可派发，原生续轮超长但闭合时只保留公开正文", async t => {
+  const privateStream = setup({ async *stream() {
+    yield { type: "text_delta", text: "<nd-continuity>内层隐私" };
+    yield { type: "tool_call", name: "history_lookup", arguments: { query: "内层隐私" }, callId: "secret-call" };
+    yield { type: "text_delta", text: "</nd-continuity>“正文。”" };
+    yield { type: "completed", stopReason: "tool_calls", rawResponse: { thought: "内层隐私" } };
+  } });
+  t.after(() => privateStream.close());
+  const deltas: string[] = [];
+  await assert.rejects(createRunner({ f: privateStream, deltas }).modelNode(privateStream.state),
+    { code: "MODEL_REQUEST_FAILED" });
+  assert.doesNotMatch(JSON.stringify(deltas), /内层隐私|secret-call/u);
+  assert.equal(privateStream.storage.business.db.prepare("SELECT raw_response_json FROM model_calls").pluck().get(), null);
+  const native = setup({ async *stream() {
+    yield { type: "text_delta", text: "“正文。”" };
+    yield { type: "completed", stopReason: "stop", rawResponse: { thought: "内层隐私" }, continuation: {
+      protocol: "anthropic-messages", modelName: "offline", baseUrl: "https://offline.invalid",
+      items: [{ type: "text", text: "<nd-continuity>内层隐私" + "甲".repeat(257) },
+        { type: "text", text: "</nd-continuity>“正文。”" }],
+    } };
+  } });
+  t.after(() => native.close());
+  const next = await createRunner({ f: native, deltas: [] }).modelNode(native.state);
+  assert.equal(next.text, "“正文。”");
+  assert.doesNotMatch(JSON.stringify(next), /内层隐私|nd-continuity|continuation/u);
+  assert.equal(native.storage.business.db.prepare("SELECT raw_response_json FROM model_calls").pluck().get(), null);
+});

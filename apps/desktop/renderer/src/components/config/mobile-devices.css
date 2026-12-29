@@ -171,3 +171,10 @@
   border-block: 1px solid var(--nd-semantic-color-line-decorative);
 }
 .config-grant-editor { flex-basis: 100%; }
+
+.config-mobile-excerpt {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

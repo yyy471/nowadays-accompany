@@ -15,7 +15,8 @@ import type {
   SceneGoalEntry,
   ScenePresentKind,
   SceneProfileStatus,
-  WindowSceneState
+  WindowSceneState,
+  WindowSceneStateView
 } from './api-types';
 
 export const BUILTIN_SCENE_GROUP_KEYS: readonly BuiltinSceneGroupKey[] = [
@@ -351,4 +352,12 @@ export function sceneStateErrorText(error: unknown): string {
     }
   }
   return errorText(error);
+}
+
+/** 标签只说明可信度，编辑草稿仍从原始记录克隆。 */
+export function sceneTrustNotice(view: Pick<WindowSceneStateView, "uncertainFields" | "lastScenePatchInvalid"> | null) {
+  if (view?.uncertainFields?.length) {
+    return view.uncertainFields.join("、") + "尚未核实。下方显示上次记录，暂不作为当前事实。其他已确认内容不受影响。";
+  }
+  return view?.lastScenePatchInvalid ? "上一轮有部分场记未通过核验，已保留可确认的内容。" : "";
 }

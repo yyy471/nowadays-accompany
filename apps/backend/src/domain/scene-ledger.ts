@@ -8,6 +8,7 @@
  */
 
 import { z } from "zod";
+import { claimsAgreement } from "./scene-agreement.js";
 import { sceneBackgroundCategorySchema } from "./scene-background.js";
 import { describeGoalStep, goalEvidenceSchema, goalStepSchema, groundedGoal, type GoalEvidenceContext } from "./goal-evidence.js";
 import {
@@ -223,6 +224,13 @@ export const sceneChangeFlagsSchema = z.object({
   lightingChanged: z.boolean().default(false),
   majorBeat: z.boolean().default(false),
   summary: textField(600),
+  // 快照只记字段锚点与固定原因，不复制候选、台词或私密正文。
+  fieldTrustV1: z.array(z.object({
+    key: z.string().min(1).max(160),
+    sourceSequence: z.number().int().nonnegative(),
+    status: z.enum(["confirmed", "uncertain", "pending", "locked"]),
+    reason: z.enum(["SCENE_CONFIRMED", "SCENE_UNVERIFIED", "EXTRACTION_PENDING", "EXTRACTION_FAILED"]),
+  })).optional(),
 });
 
 export type SceneChangeFlags = z.infer<typeof sceneChangeFlagsSchema>;
@@ -610,6 +618,9 @@ export interface ScenePatchMergeOptions {
   /** 同轮分段共用回合开始时的完成集合，仅最后一段裁剪。单独调用时视为完整一轮。 */
   goalTurn?: { completedAtStart: ReadonlySet<string>; finalPatch: boolean };
   goalEvidence?: GoalEvidenceContext;
+  /** 单聊只能写入本轮原件核验后的宿主值。群聊仍按各席原有规则处理。 */
+  relationshipEvidence?: { verified?: string };
+  room?: true;
 }
 
 type RawCustomPatchValue = NonNullable<SceneLedgerPatch["custom"]>[string];
@@ -847,7 +858,7 @@ function reconcilePresence(previous: WindowSceneState, next: WindowSceneState, p
 }
 
 // 只有整段都在概括关系或气氛时，才允许沿用旧约。任一分句写了具体事情，就尊重新记录。
-function describesOnlyRapport(text: string): boolean {
+export function describesOnlyRapport(text: string): boolean {
   const relation = /^(?:双方|两人|彼此|互相|相互)?(?:的?关系|相处|配合|合作|交流|气氛)?(?:仍然|依然|依旧|更加|更|很|很是|比较|越来越)?(?:熟络|信任|默契|亲近|亲密|融洽|友好|熟悉|轻松|自然|自在|和睦)(?:了|些|一些)?$/u;
   const identity = /^(?:多年|老|普通|熟悉的)?(?:同学|同事|朋友|邻居|搭档|伙伴)$/u;
   const interaction = /^(?:能|可以)?(?:轻松|自在|随意|自然)(?:地)?(?:聊天|交谈|说笑|开玩笑)$/u;
@@ -868,6 +879,29 @@ function retainStandingAgreement(previous: string, current: string): string {
   return current.length + terms.length + 1 <= TEXT_LIMITS.relationshipDynamics ? current + "\n" + terms : terms;
 }
 
+/** 模型不得借助气氛、便签、进展和过场摘要把猜测改写成正式关系。 */
+function guardSceneClaims(patch: SceneLedgerPatch, evidence: NonNullable<ScenePatchMergeOptions["relationshipEvidence"]>) {
+  const guarded = { ...patch };
+  if (patch.relationshipAndTone) {
+    const { tone, relationshipDynamics } = patch.relationshipAndTone;
+    guarded.relationshipAndTone = {
+      ...(tone !== undefined && !claimsAgreement(tone) && { tone }),
+      ...(relationshipDynamics !== undefined && relationshipDynamics === evidence.verified && { relationshipDynamics }),
+    };
+  }
+  if (patch.notes?.some(claimsAgreement)) delete guarded.notes;
+  if (patch.appendNotes) guarded.appendNotes = patch.appendNotes.filter(note => !claimsAgreement(note));
+  if (patch.changeFlags?.summary && claimsAgreement(patch.changeFlags.summary)) {
+    guarded.changeFlags = { ...patch.changeFlags, summary: "" };
+  }
+  const assertsTerms = (goal: NonNullable<SceneLedgerPatch["goals"]>[number]) =>
+    /(?:说定|约好|达成共识|双方约定)|(?:双方|彼此|两人|我们).{0,16}(?:同意|承诺|答应|决定|授权|许可|保证|约定)/u
+      .test(goal.title + (goal.progress ?? ""));
+  if (patch.goals?.some(assertsTerms)) delete guarded.goals;
+  if (patch.upsertGoals) guarded.upsertGoals = patch.upsertGoals.filter(goal => !assertsTerms(goal));
+  return guarded;
+}
+
 export function mergeSceneLedgerPatch(
   previous: WindowSceneState,
   patch: SceneLedgerPatch,
@@ -877,6 +911,7 @@ export function mergeSceneLedgerPatch(
     options.allowedBuiltinGroups === undefined ||
     options.allowedBuiltinGroups.has(key);
 
+  if (!options.room) patch = guardSceneClaims(patch, options.relationshipEvidence ?? {});
   const next: WindowSceneState = {
     ...(previous.roleAttire === undefined ? {} : { roleAttire: { ...previous.roleAttire } }),
     ...(previous.progression === undefined ? {} : { progression: { ...previous.progression } }),
@@ -965,7 +1000,9 @@ export function mergeSceneLedgerPatch(
     }
   }
   if (allowGroup("relationship_and_tone") && patch.relationshipAndTone !== undefined) {
-    mergeDefined(next.relationshipAndTone, patch.relationshipAndTone);
+    const { tone, relationshipDynamics } = patch.relationshipAndTone;
+    if (tone !== undefined) next.relationshipAndTone.tone = tone;
+    if (relationshipDynamics !== undefined) next.relationshipAndTone.relationshipDynamics = relationshipDynamics;
     next.relationshipAndTone.relationshipDynamics = retainStandingAgreement(
       previous.relationshipAndTone.relationshipDynamics, next.relationshipAndTone.relationshipDynamics,
     );

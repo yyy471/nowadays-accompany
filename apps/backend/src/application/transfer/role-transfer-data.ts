@@ -1,3 +1,4 @@
+import { backfillAutonomyHistory } from "../../storage/core/business-v79-backfill.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { directAudience } from "../../domain/experience-visibility.js";
@@ -19,6 +20,8 @@ export type TransferTables = Record<TransferTable, TransferRow[]>;
 // V64 字段版本从合法窗口快照重建。V60 提取任务、待核对字段和跨字段依赖均留在源机。
 // V65 跨房候选、来源关联和消费回执依赖本机房间权限，不进入 v1 投影。已生效阶段随窗口账本迁移。
 // v1 白名单不带 V68 本机激活上下文 worldbook_activation_states 和可重建投影 story_progress_projections。
+// V80 手机授权、通话选留、认知和回复记录不在导出白名单内。
+// V79 仅保留历史回执。代际、委托证明、补发、牵挂与整理补偿均属于本机，不能凭旧 wake 重建授权。
 // V69 reflection_opportunities 属于本机调度，proactive_share_candidates 是本机待核验队列及投递回执，均不跨机重放。
 // V66/V67 两组可选扩展。v1 只能重建直聊原件，群房的权限快照和依赖它的投影留在源机。
 export const THREAD_TABLES = ["character_threads","character_thread_sources","character_thread_transitions"] as const;
@@ -227,7 +230,8 @@ export function normalizeExecutionFacts(tables: TransferTables): void {
     }
   }
   for (const row of tables.autonomy_wakes) {
-    if (row.status === "claimed" || (row.status === "pending" && (row.kind === "budget_resume" || unavailable.has(row.task_id)))) {
+    if (row.status === "claimed" || (row.status === "pending" && (row.kind === "budget_resume" || unavailable.has(row.task_id)
+        || /^(?:user-reminder:|reminder-retry:|reflection:|role-exchange:)/.test(String(row.wake_id))))) {
       row.status = "cancelled";
       row.last_error_code = INTERRUPTED;
     }
@@ -252,8 +256,16 @@ export function normalizeExecutionFacts(tables: TransferTables): void {
       row.last_error_code = INTERRUPTED;
     }
   }
+  const localRepairs=new Set(tables.evidence_processing.filter(r=>r.last_error_code==="MEMORY_FORMATION_REPAIR").map(r=>r.evidence_id));
   for (const row of tables.evidence_processing) {
-    if (row.status === "processing") row.status = "pending";
+    if (localRepairs.has(row.evidence_id)) {
+      row.status="processed";
+      row.next_retry_at=null;
+      row.last_error_code=null;
+    } else if (row.status === "processing") row.status = "pending";
+  }
+  for (const segment of tables.memory_evidence_segments) {
+    if (localRepairs.has(segment.evidence_id)) segment.status="processed";
   }
 }
 
@@ -272,6 +284,22 @@ export function portableTransferTables(tables: TransferTables): TransferTables {
 
 /** 撤销、缺件或混有外部作用域的整条投影都不出机。删除只带抑制凭证，不带被删文案。 */
 export function filterInteractionTransfer(db: Database.Database, tables: TransferTables) {
+  // 同一份派生文本不能在丢失授权证明后被目标机当作普通桌面历史。
+  const shared = new Set(db.prepare("SELECT execution_id FROM mobile_cognition_deliveries").pluck().all());
+  if (shared.size) {
+    const protectedMessages = new Set<TransferCell | undefined>();
+    for (const row of tables.messages) if (row.sender === "assistant" && shared.has(row.execution_id)) {
+      protectedMessages.add(row.message_id);
+      row.content = "（共享回复仅在原设备可用）";
+      row.deleted_at = row.updated_at ?? row.created_at ?? null;
+    }
+    tables.message_segments = tables.message_segments.filter(s => !protectedMessages.has(s.message_id));
+    tables.message_scene_snapshots = tables.message_scene_snapshots.filter(s => !protectedMessages.has(s.message_id));
+    tables.message_references = tables.message_references.filter(r =>
+      !protectedMessages.has(r.target_message_id) && !protectedMessages.has(r.source_message_id));
+    tables.execution_stream_events = tables.execution_stream_events.filter(e => !shared.has(e.execution_id));
+    for (const call of tables.model_calls) if (shared.has(call.execution_id)) call.raw_response_json = null;
+  }
   const roleId = String(tables.roles[0]!.role_id);
   const sourceIds = [...tables.character_thread_sources, ...tables.learned_preference_sources]
     .map(row => String(row.evidence_id));
@@ -336,4 +364,5 @@ export function rebuildTransferMemorySearch(db: Database.Database): void {
   memory.rebuildSummarySearch();
   memory.rebuildDiarySearch();
   restoreAutonomyShareLinks(db);
+  backfillAutonomyHistory(db);
 }

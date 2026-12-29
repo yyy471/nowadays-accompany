@@ -12,11 +12,16 @@ export const shareArguments = z.object({
 
 export type ProactiveShareInput = z.infer<typeof shareArguments> & {
   executionId:string;
+  concern?:import("./concern-signal.js").ConcernSignal;
   candidateId?:string;
   conversationRevision?:number;
 };
 
 export interface ProactiveShareCandidate {
+  scheduleId?:string;
+  scheduleRevision?:number;
+  delegatedAt?:string;
+  clockFingerprint?:string;
   candidateId:string;
   roleId:string;
   executionId:string;
@@ -110,12 +115,18 @@ export function reviewShare(c:ProactiveShareCandidate, ctx:ShareContext):
   if (c.expiresAt && c.expiresAt<=ctx.now) return {status:"expired",reason:"EXPIRED"};
   for (const [i,line] of ctx.recent.entries()) {
     if (line.sender!=="user") continue;
+    if (c.scheduleId && (!line.createdAt || !c.delegatedAt || line.createdAt<=c.delegatedAt)) continue;
     const previous = ctx.recent[i+1];
-    const relevant = sameTopic(c.topicKey,line.content) || !!previous && previous.sender==="assistant" &&
+    const relevant = sameTopic(c.topicKey,line.content) || !c.scheduleId && !!previous && previous.sender==="assistant" &&
       sameTopic(c.topicKey,previous.content) && line.content.length<=32;
-    if (stop.test(line.content) && (relevant || /(?:全部|所有|任何|这类|这种|这件事)|(?:提醒|通知)(?:我)?[了啦吧。！! ]*$/u.test(line.content)))
+    if (!/(?:别|不要|不用)取消|如果|假如|转述|他说|她说|[“「『]/u.test(line.content) && stop.test(line.content) && (relevant || !c.scheduleId && /(?:全部|所有|任何|这类|这种|这件事)|(?:提醒|通知)(?:我)?[了啦吧。！! ]*$/u.test(line.content)))
       return {status:"cancelled",reason:"USER_STOPPED"};
     if (relevant && resolved(line.content)) return {status:"superseded",reason:"TOPIC_RESOLVED"};
+  }
+  // 真实委托只由同版本、委托之后的相关原话解除。无关来信先让路，下一次重读当前上下文。
+  if (c.scheduleId) {
+    if (ctx.pendingUser || ctx.typing) return {status:"scheduled",reason:ctx.pendingUser?"USER_MESSAGE":"USER_TYPING"};
+    return;
   }
   if (ctx.pendingUser || ctx.revision!==c.conversationRevision || ctx.edited)
     return {status:"superseded",reason:ctx.pendingUser?"USER_MESSAGE":"CONTEXT_CHANGED"};

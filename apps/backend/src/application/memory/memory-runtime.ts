@@ -1,3 +1,4 @@
+import { MemoryFormationUnitStore } from "../../storage/memory/memory-formation-unit-store.js";
 import type { OutboundNetwork } from "../../model/outbound-network.js";
 import {
   InvalidRoleIdError,
@@ -44,6 +45,7 @@ export type MemoryModelFactory = (
 
 export interface MemoryDrainCompletedEvent {
   hasDirectInput: boolean;
+  formations: {formationKey:string;sourceIds:string[]}[];
   roleId: string;
   triggerKinds: MemoryTriggerKind[];
   organizedWindows: OrganizedWindowProgress[];
@@ -211,7 +213,7 @@ export class MemoryRuntime {
             // 触发写入若仍受阻，保留唤醒标记，待存储恢复或维护结束后再补写（283 §21）。
           }
           shouldWake =
-            store.listPendingTriggers(index.roleId).length > 0 ||
+            store.hasPriorityEvidence(index.roleId,now) || store.listPendingTriggers(index.roleId).length > 0 ||
             store.listFinishedTasksNeedingTrigger(index.roleId).length > 0 ||
             (this.nextRoomDrain(store, index.roleId)?.at ?? Infinity) <= Date.parse(now);
         } finally {
@@ -548,6 +550,11 @@ export class MemoryRuntime {
         if (retryAt !== null) {
           wakeAt = Date.parse(retryAt);
         }
+        const units=new MemoryFormationUnitStore(storage.business.db,roleId);
+        const priorityAt=units.nextPriorityAt();
+        if (priorityAt) wakeAt=Math.min(wakeAt ?? Infinity,Date.parse(priorityAt));
+        const repairAt=units.nextRetry();
+        if (repairAt) wakeAt=Math.min(wakeAt ?? Infinity,Date.parse(repairAt));
         if (room && (wakeAt === null || room.at < wakeAt)) wakeAt = room.at;
         const maintenanceRetryAt = this.maintenanceRetryAt(store, roleId);
         if (maintenanceRetryAt !== null) {
@@ -870,15 +877,19 @@ export class MemoryRuntime {
           const checkAt = this.maintenanceCheckAt(store, roleId);
           const dueMaintenanceCheck = checkAt !== null && checkAt <= nowIso;
           const pendingTriggers = store.listPendingTriggers(roleId);
-          const room = pendingTriggers.length || dueRetry ? undefined : this.nextRoomDrain(store, roleId);
+          const nextRepair=new MemoryFormationUnitStore(store.getDatabase(),roleId).nextRetry();
+          const repair=!!nextRepair && nextRepair<=nowIso;
+          const priority=store.hasPriorityEvidence(roleId,nowIso);
+          const room = pendingTriggers.length || dueRetry || priority || repair ? undefined : this.nextRoomDrain(store, roleId);
           const dueRoom = room && room.at <= Date.parse(nowIso) ? room : undefined;
-          if (pendingTriggers.length > 0 || dueRetry || dueRoom) {
+          if (pendingTriggers.length > 0 || dueRetry || dueRoom || priority || repair) {
             this.notifyFeedChange(roleId);
             let drainResult: MemoryDrainResult | null = null;
             try {
               drainResult = await service.runPending(roleId, dueRoom ? {
                 scope: { kind: "room", roomId: dueRoom.roomId, throughSequence: dueRoom.throughSequence },
               } : {
+                priorityOnly:priority && !pendingTriggers.length && !dueRetry && !repair,
                 excludeRooms: !pendingTriggers.length || !this.canOrganizeRooms(roleId),
                 includeRefinement: true,
                 includeDeferred: pendingTriggers.some((trigger) => trigger.kind === "manual" && trigger.batchId === null),
@@ -892,10 +903,11 @@ export class MemoryRuntime {
               this.notifyFeedChange(roleId);
             }
             const digestedEvidence = drainResult.batches
-              .filter((b) => !b.maintenance && b.status === "completed")
+              .filter((b) => !b.maintenance && (b.status === "completed" || b.status==="partial"))
               .reduce((sum, b) => sum + b.evidenceProcessed, 0);
             if (digestedEvidence > 0 || drainResult.organizedWindows.length > 0) {
               completedDrainEvent = {
+                formations:drainResult.batches.flatMap(b=>b.hasDirectInput && b.batchId ? [{formationKey:b.batchId,sourceIds:b.sourceIds ?? []}] : []),
                 hasDirectInput:drainResult.batches.some(b => b.hasDirectInput),
                 roleId,
                 triggerKinds: drainResult.triggerKinds,
@@ -1062,6 +1074,7 @@ const PEER_MEMORY_RULES = ["",
 
 const MEMORY_SYSTEM_PROMPT = [
   "你是记忆整理器，不是对话角色。",
+  "如有 repairClues，只核对所列原件未覆盖的具体线索，优先补充相关已有事件，不得重复创建或杜撰。",
   "阅读用户提供的 JSON（batchId、currentRound、evidence、relatedEvents、refineCandidates、summaryCandidates），只输出一个 JSON 对象，不要 Markdown、解释或代码围栏。",
   '输出格式：{"operations":[...]}；没有合适操作时输出 {"operations":[]}。',
   '可选顶层 characterThreads 数组，每项 {kind:"promise"|"open_loop"|"personal_wish"|"concern",subjectIds:["player"或角色编号],description,salience:0到1,sourceEvidenceIds,storyDeadline?,transient?}。只用本批明确原话，短期身体或心情标 transient，剧情期限保留原词，不安排现实唤醒。',
@@ -1100,16 +1113,7 @@ function extractJson(text: string): unknown {
   try {
     return JSON.parse(candidate) as unknown;
   } catch {
-    const start = candidate.indexOf("{");
-    const end = candidate.lastIndexOf("}");
-    if (start < 0 || end <= start) {
-      return null;
-    }
-    try {
-      return JSON.parse(candidate.slice(start, end + 1)) as unknown;
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 

@@ -8,7 +8,7 @@ import { detectImageFormat } from "../../infra/media-formats.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import type { RoleStorage } from "../../storage/core/role-storage.js";
 import type { DirectGrant } from "../../storage/role/mobile-history.js";
-import { MOBILE_IMAGE_PIXELS, mobileImageInfo, type MobileImageInfo } from "../../storage/role/mobile-images.js";
+import { transientAttachments, MOBILE_IMAGE_PIXELS, mobileImageInfo, type MobileImageInfo } from "../../storage/role/mobile-images.js";
 import { visibleIndex } from "../../storage/role/mobile-sync.js";
 import { MODEL_IMAGE_MAX_EDGE } from "../media/image-prepare.js";
 import type { RoleAccess } from "../role/role-access.js";
@@ -190,4 +190,33 @@ export async function readMobileImage(roles: RoleAccess, grant: DirectGrant, ref
     return { messageId: ref.messageId, revision: ref.revision, mediaType: "image/jpeg",
       dataBase64: result.data.toString("base64"), width: result.width, height: result.height };
   });
+}
+
+/** 短期附件仅由本机生成的 UUID 定位。只为这次清理导致的修订推进同一执行输入，不能修复任何旧的失配。 */
+export function cleanupMobileImages(storage: RoleStorage, executionId?: string, now = Date.now()) {
+  const db = storage.business.db;
+  for (const row of transientAttachments(db, executionId, now)) {
+    if (!/^[a-f0-9-]{36}$/.test(row.id) || row.path !== "attachments/" + row.id + ".jpg") continue;
+    try {
+      fs.rmSync(path.join(attachmentRoot(storage), row.id + ".jpg"), { force: true });
+    } catch { continue; }
+    db.transaction(() => {
+      db.prepare("UPDATE message_attachments SET status='deleted' WHERE attachment_id=? AND message_id=? AND status='committed'")
+        .run(row.id, row.messageId);
+      db.prepare("UPDATE mobile_submissions SET attachment_id=NULL WHERE message_id=? AND attachment_id=?").run(row.messageId, row.id);
+      db.prepare("UPDATE mobile_execution_inputs SET revision=revision+1 WHERE execution_id=? AND message_id=? AND revision=?")
+        .run(executionId ?? null, row.messageId, row.revision);
+      db.prepare("UPDATE mobile_reply_batch_inputs SET revision=revision+1 WHERE message_id=? AND revision=?")
+        .run(row.messageId, row.revision);
+      // 只从用户自己的配文摘取主题；绝不写入模型识图结果或 OCR。
+      if (row.retention === "rememberTopic" && row.state === "replied" && row.content !== "[图片]") {
+        const id = "topic:" + row.messageId;
+        db.prepare("INSERT OR IGNORE INTO mobile_cognition_sources VALUES(?,?,?,?,'imageTopic',?,?,?,NULL)")
+          .run(id,row.chatId,row.chatId,row.chatId,row.messageId,row.revision + 1,row.ordinal);
+        db.prepare("INSERT OR IGNORE INTO mobile_cognition_items VALUES(?,?,?,'imageTopic','confirmed',?,NULL,?)")
+          .run(id,row.chatId,row.chatId,Array.from(row.content).slice(0,80).join(""),now);
+        db.prepare("INSERT OR IGNORE INTO mobile_cognition_dependencies VALUES(?,?)").run(id,id);
+      }
+    })();
+  }
 }

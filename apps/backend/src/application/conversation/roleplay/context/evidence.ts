@@ -220,9 +220,12 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
     draft.add("requiredFooter", "dialogue.beat", "无作者节拍时按本轮对话需要收束",
       "按人物一贯的说法接住眼前的话，长短随当下情境自然收束。");
   }
+  if (userMessages.some(line => /nd-continuity/iu.test(line))) {
+    draft.add("requiredFooter", "dialogue.literal", "协议字面量转义", "讨论标签时把尖括号写成全角，勿输出真实私密标签。");
+    return;
+  }
   // 只有越过空白或重核约定时才单列。承接新身份本身不意味着有空白需要补问。
   if (policy.lightweight || policy.proseOnly || input.interval || !input.allowContinuityRecord || !userMessages.length || input.storyContinue ||
-      userMessages.some(line => /nd-continuity/iu.test(line)) ||
       policy.resolvedPreset?.captureSpecs.some(s => /nd-continuity/iu.test(s.open + s.close))) return;
   const check = input.laterScene || userMessages.some(asksAboutOutcome) ||
     (input.previousProposal && input.continuity?.changedChannel) ||

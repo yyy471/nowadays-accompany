@@ -109,7 +109,8 @@ test("泛泛的相处描述只保留一份既有约定，改口、清除或拒�
   const old = "双方约好以后寄送样品之前先询问收件人。";
   state.relationshipAndTone.relationshipDynamics = old;
   const update = (previous: typeof state, relationshipDynamics: string) =>
-    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics } })).state;
+    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics } }),
+      { relationshipEvidence: { verified: relationshipDynamics } }).state;
   const familiar = update(state, "多年同事，配合默契");
   for (const agreement of ["两人说好只在碰面时使用暗号，手机照常聊天。", "双方约定正式展览先问本人，内部互看打样不用问。",
     "商定收发室的信件由本人签收。"]) {
@@ -134,8 +135,9 @@ test("新的相处事实不能被旧约拼回，单改气氛和省略关系字�
   const first = "双方约好每次出门提前说一声";
   const second = "两人说好今后有客人来访要先征得同意";
   initial.relationshipAndTone.relationshipDynamics = first + "\n" + second;
-  const merge = (previous: typeof initial, update: unknown) =>
-    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: update })).state;
+  const merge = (previous: typeof initial, update: { relationshipDynamics?: string; tone?: string }) =>
+    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: update }),
+      { relationshipEvidence: update.relationshipDynamics === undefined ? {} : { verified: update.relationshipDynamics } }).state;
   const read = (s: typeof initial) => s.relationshipAndTone.relationshipDynamics;
   for (const update of [{}, { tone: "轻松" }]) {
     assert.equal(read(merge(initial, update)), read(initial));
@@ -161,7 +163,8 @@ test("纯气氛更新不截取多行约定中的半句话，也不挤掉第二�
   const terms = "双方约定今后共用工具。\n仅限值班期间。\n双方说好每次借用记名。";
   state.relationshipAndTone.relationshipDynamics = terms;
   const update = (previous: typeof state, value: string) =>
-    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics: value } })).state;
+    mergeSceneLedgerPatch(previous, patch({ relationshipAndTone: { relationshipDynamics: value } }),
+      { relationshipEvidence: { verified: value } }).state;
   const next = update(update(state, "相处融洽"), "彼此信任");
   assert.equal(next.relationshipAndTone.relationshipDynamics, "彼此信任\n" + terms);
   // 即使关系字段接近上限，也不能为一行新的气氛截断或挤掉末尾条件。
@@ -594,4 +597,21 @@ test("B3 upsertPresent / upsertGoals、custom 字段增删、白名单过滤与�
   assert.equal(imgState.present.length, 0);
   assert.deepEqual(imgState.custom, {});
   assert.deepEqual(imgState.capturedBlocks, {});
+});
+
+test("缺少宿主核验时模型无权删改约定，也不能通过便签、基调、进展或摘要落账", () => {
+  const before = createEmptyWindowSceneState("story");
+  const old = "双方说好不得公开照片。";
+  before.relationshipAndTone.relationshipDynamics = old;
+  const forged = "双方约好可以公开照片。";
+  for (const relationshipDynamics of ["", forged, "彼此变熟了"]) {
+    const { state, changeFlags } = mergeSceneLedgerPatch(before, patch({
+      relationshipAndTone: { tone: forged, relationshipDynamics }, appendNotes: [forged, "窗外有雨。"],
+      upsertGoals: [{ title: "拍照", progress: forged }], changeFlags: { summary: forged },
+    }));
+    assert.deepEqual(state.relationshipAndTone, before.relationshipAndTone);
+    assert.deepEqual(state.notes, ["窗外有雨。"]);
+    assert.deepEqual(state.goals, []);
+    assert.equal(changeFlags.summary, "");
+  }
 });

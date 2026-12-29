@@ -77,7 +77,7 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
   const turnRequiredLines: string[] = [];
   if (input.sceneLedger?.incomplete) {
     const scope = describeUncertainFields(input.sceneLedger.uncertainKeys ?? []);
-    turnRequiredLines.push((scope || "最近一幕") + "尚待核对，以原话和实际动作接续，未交代的结果留空。");
+    turnRequiredLines.push((scope || "最近一幕") + "尚待核对，空白不表示已经清空或离场。以原话和实际动作接续，未交代的结果留空。");
   }
   const prior = !input.room?.declaredPlace && (!!input.laterScene || !!input.returningFromPhone);
   const formattedScene = formatSceneStateForPrompt(scene, {
@@ -94,6 +94,10 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
       prior ? "【上次见面记录】" : input.sceneLedger?.incomplete ? "【当前仍可确认的现场】" : "【当前场景账本（最新一份，仅此一份）】",
       formattedScene,
     );
+  }
+  if (policy.directCharacterReply && scene.relationshipAndTone.relationshipDynamics &&
+      (!resolvedPreset || resolvedPreset.enabledBuiltinGroups.has("relationship_and_tone"))) {
+    turnRequiredLines.push("旧关系描述只供回顾。以当事人最后明确的原话为准，勿据此新增授权或认定已履约。");
   }
   if (writableSceneOutput && (isSceneLedgerEmpty(scene) || !formattedScene)) {
     turnRequiredLines.push("【当前场景账本】尚未初始化。请在正文结束后输出本轮已启用字段的初始场景状态。");
@@ -151,13 +155,10 @@ export const stagePerformance: ContextProvider = ({ stage, projection, policy, g
   }
   if (stage.review) {
     lines.push(`【本条起止】这一整条仍属于${JSON.stringify(stage.currentTitle)}。能对谁说话、知道什么、能亲手做什么，直到写完都受这份设定约束。外部条件刚改变时，只写当前权限内的即时反应，可以给出你自己的答复。把获得新能力或新身份后的第一句话、第一个动作留到下次生效后再做。`);
-    draft.reductions.push({
-      layer: "requiredFooter", minimumOnly: true, full: lines.join("\n"),
-      compact: "整条按当前设定行动和答复。新权限生效前只写即时反应，不追加考验。",
-    });
+    // 当前阶段的行动边界必须完整保留。
   }
   draft.add("requiredFooter", "stage.performance", "当前身份下的选择与行动范围", lines, 0,
-    { reductionPolicy: stage.review ? "bounded" : "never" });
+    { reductionPolicy: "never" });
 };
 
 export const currentInput: ContextProvider = ({ input }, draft) => {

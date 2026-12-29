@@ -233,6 +233,10 @@ test("an autonomous wake reads local material, shares to the main window and sch
     assert.equal(next?.intent, "把旧地图的来历补进阅读笔记");
 
     const stored = withStorage(fixture, (storage) => {
+      // 主窗分享、过程笔记与工作区工具来自同一次执行，仅有实际成功的写入领取优先权。
+      const db=storage.business.db;
+      assert.deepEqual(db.prepare("SELECT proof_kind FROM autonomy_evidence_policy WHERE disposition='priority'").pluck().all(),["workspace_result"]);
+      assert.equal(db.prepare("SELECT record_kind FROM autonomy_records").pluck().get(),"grounded_experience");
       const execution = storage.business.db
         .prepare(
           "SELECT execution_id, trigger_type, status FROM executions WHERE role_id = ?",
@@ -423,7 +427,7 @@ test("autonomous skill tool calls consume points and write metering", { timeout:
   }
 });
 
-test("autonomous activity messages enter the memory evidence pipeline", { timeout: 20_000 }, async () => {
+test("无凭据的离线独白只保留短期笔记，手动整理也不消费", { timeout: 20_000 }, async () => {
   const clock: Clock = { value: new Date("2026-11-04T02:00:00.000Z") };
   const model = new ScriptedChatModel([
     [
@@ -467,7 +471,7 @@ test("autonomous activity messages enter the memory evidence pipeline", { timeou
     assert.ok(evidence.length >= 1);
     assert.ok(
       evidence.every(
-        (row) => row.source_kind === "message" && row.status === "processed",
+        (row) => row.source_kind === "message" && row.status === "pending",
       ),
     );
     const batch = withStorage(fixture, (storage) =>
@@ -477,7 +481,10 @@ test("autonomous activity messages enter the memory evidence pipeline", { timeou
         )
         .get(fixture.roleId),
     ) as { status: string } | undefined;
-    assert.equal(batch?.status, "completed");
+    assert.equal(batch,undefined);
+    const policy=withStorage(fixture,storage=>storage.business.db.prepare(
+      "SELECT disposition FROM autonomy_evidence_policy WHERE role_id=?").pluck().all(fixture.roleId));
+    assert.deepEqual(policy,["context_only"]);
   } finally {
     await fixture.close();
   }

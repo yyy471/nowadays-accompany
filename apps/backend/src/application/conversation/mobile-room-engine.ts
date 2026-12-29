@@ -3,6 +3,7 @@ import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
 import { localDecision, rankSpeakers } from "../../domain/room-speaker.js";
 import type { MobileRoomScope, RoomSeat, RoomState, RoomTurn } from "../../domain/room-turn.js";
 import type { RoomStore } from "../../storage/conversation/room-store.js";
+import { mobileInteractionState } from "../../storage/conversation/mobile-room-interactions.js";
 import { roomPhoneRows } from "../../storage/conversation/mobile-room-data.js";
 import { playerAddress } from "./room-address.js";
 import { mobileRoomVisible } from "./room-mobile-scope.js";
@@ -75,7 +76,8 @@ export function validateMobileCommand(room: RoomStore, state: RoomState, last: R
 export function mobileRoomPlan(room: RoomStore, state: RoomState, scope: MobileRoomScope, cast: RoomSeat[],
     redo: RoomTurn | null, canSpeak: (roleId: string) => boolean) {
   const audience = cast.map(s => s.roleId);
-  const visible = (turn: RoomTurn) => mobileRoomVisible(turn, scope, audience);
+  const visible = (turn: RoomTurn) => mobileRoomVisible(turn, scope, audience) &&
+    (!turn.mobile || turn.mobile.audienceVersion === scope.audienceVersion);
   const recent = roomPhoneRows(room, scope, { limit: ROOM_INTERACTION_WINDOW * 2 }).map(row => row.turn).filter(visible);
   const previous = recent.at(-1);
   const player = recent.find(t => t.kind === "user" && t.turnId === state.activePlayerTurnId);
@@ -89,7 +91,8 @@ export function mobileRoomPlan(room: RoomStore, state: RoomState, scope: MobileR
   if (!candidates.length || (!manual && state.used >= cast.length)) return;
   // 只给无副作用的本地排序还原本次见证名单。房间入库和特权入口仍不授予这些见证。
   const shared = recent.map(turn => ({ ...turn, witnesses: turn.mobileWitnesses ?? turn.witnesses }));
-  const ranked = rankSpeakers(candidates.map(s => s.roleId), audience, shared, [], new Map());
+  const { interactions, activity } = mobileInteractionState(room, scope, recent, audience);
+  const ranked = rankSpeakers(candidates.map(s => s.roleId), audience, shared, interactions, activity);
   const direction = fastDecision(requested, player, ranked, previous, state.used) ??
     localDecision(ranked, previous?.kind === "role" && state.used > 0);
   if (direction.kind !== "speak") return;

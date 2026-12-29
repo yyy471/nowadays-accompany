@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { selectDialogueSpans } from "../../src/domain/dialogue-excerpt.js";
 import { selectAgentContext } from "../../src/application/conversation/agent-context.js";
 import type { ModelMessage, ModelProtocol, ModelRequest } from "../../src/domain/model.js";
 import { HttpModelAdapter, serializeModelRequest } from "../../src/model/protocols.js";
@@ -330,3 +331,95 @@ function submit(fixture: Fixture, content: string): void {
     sourcePlatform: "nowadays",
   });
 }
+
+test("8K、16K、32K 按执行保留连续来句和两轮完整互动，格式与文风先让位", () => {
+  for (const contextWindowTokens of [8192, 16384, 32768]) {
+    const full = "场记例文".repeat(Math.floor(contextWindowTokens / 4));
+    const guide = "通用写法".repeat(150);
+    const core = "当前阶段仍然保密。说话简短，称对方为师兄。";
+    const messages: ModelMessage[] = [];
+    for (const interactionKey of ["first", "second"]) {
+      for (const [i, role] of (["user", "user", "user", "assistant"] as const).entries()) {
+        messages.push({ role, content: interactionKey + i + "原话".repeat(150),
+          source: { interactionKey, messageId: interactionKey + i, messageChannel: "scene" } });
+      }
+    }
+    messages.push({ role: "user", content: "本轮不能裁掉", source: { currentUserRequest: true } });
+    const selected = selectAgentContext({
+      protocol: "openai-chat", baseUrl: "https://offline.invalid/v1", resuming: false, evidenceQuery: "",
+      request: { system: "", modelName: "offline", tools: [], messages },
+      prompt: { required: core, stablePrefix: core, sessionStable: full, requiredFooter: guide + "\n" + core, optional: [],
+        sessionReductions: [
+          { blockId: "scene.schema", pressure: "L2", full, compact: "紧凑协议" },
+          { blockId: "dialogue.speaker", layer: "requiredFooter", pressure: "Never", full: core, compact: "" },
+          { blockId: "dialogue.writing", layer: "requiredFooter", pressure: "L1", full: guide, compact: "短句" },
+        ] },
+      contextWindowTokens, maxOutputTokens: 1024,
+    });
+    assert.ok(selected.budgetUsed <= selected.budgetLimit);
+    assert.deepEqual(selected.messages.map(m => m.content), messages.map(m => m.content));
+    assert.ok(selected.turnContext?.includes(core));
+    assert.deepEqual(selected.promptBudgetReport.reducedBlockIds, ["dialogue.writing", "scene.schema"]);
+    assert.equal(selected.promptBudgetReport.completeRecentInteractions, 2);
+    assert.equal(selected.promptBudgetReport.reductionTier, "L2");
+    assert.doesNotMatch(serializeModelRequest("openai-chat", "https://offline.invalid/v1", selected), /interactionKey/);
+  }
+});
+
+test("超长互动整组摘录，拒绝、转折、数量和中断标记不被相关词窗口顶掉", () => {
+  const premise = "我之前确实答应过。";
+  const reversal = "但是我现在反悔了，你别去了。";
+  const content = premise + "路上有风。".repeat(1500) + reversal;
+  const selected = selectAgentContext({
+    protocol: "openai-chat", baseUrl: "https://offline.invalid/v1", resuming: false, evidenceQuery: "答应",
+    request: { system: "", modelName: "offline", tools: [], messages: [
+      { role: "user", content, source: { messageId: "u1", interactionKey: "batch", memoryReads: [{ type: "event", id: "old" }] } },
+      { role: "assistant", content: "知道了。", source: { messageId: "r1", interactionKey: "batch", interrupted: true } },
+      { role: "user", content: "你记得吗？", source: { currentUserRequest: true } },
+    ] }, prompt: { required: "角色", optional: [] }, maxInputChars: 1300, maxOutputChars: 100,
+  });
+  assert.equal(selected.messages.length, 3);
+  assert.ok(selected.messages[0]!.content.includes(reversal));
+  assert.ok(selected.messages[0]!.content.includes(premise));
+  assert.match(selected.messages[1]!.content, /中断/u);
+  assert.deepEqual(selected.memoryReads, []);
+  assert.equal(selected.promptBudgetReport.partialRecentInteractions, 1);
+  for (const last of ["改由小周送，不是小林。", "我没答应。", "不是3箱，而是13箱。", "她说：“我不去。”", "除非我到场，否则不能打开。"]) {
+    const raw = "🐾先说好。" + "路上有风。".repeat(80) + last;
+    const result = selectDialogueSpans(raw);
+    assert.ok(result.display.includes(last), result.display);
+    assert.ok([...result.display].length <= 65);
+    for (const span of result.spans) assert.ok(result.display.includes(raw.slice(span.start, span.end)));
+  }
+  assert.equal(selectDialogueSpans("“我答应" + "很长".repeat(200) + "”").stancePreserved, false);
+  assert.match(selectDialogueSpans("我同意。" + "拖".repeat(200) + "“我不同意").display, /待核对/u);
+});
+
+test("8K、16K 必选本身未超限时，仍先压缩通用场记示例，保住最近两轮", () => {
+  for (const contextWindowTokens of [8192, 16384]) {
+    const full = "场记例文".repeat(contextWindowTokens / 8);
+    const messages: ModelMessage[] = ["a", "b"].flatMap(interactionKey =>
+      (["user", "assistant"] as const).map(role => ({
+        role, content: "真实对话".repeat(Math.floor(contextWindowTokens / 48)),
+        source: { messageId: role + interactionKey, interactionKey, messageChannel: "scene" as const },
+      })));
+    messages.push({ role: "user", content: "请续写", source: { currentUserRequest: true } });
+    const input = {
+      protocol: "openai-chat" as const, baseUrl: "https://offline.invalid/v1", resuming: false, evidenceQuery: "",
+      request: { modelName: "offline", system: "", tools: [], messages },
+      prompt: { required: "身份", stablePrefix: "身份", sessionStable: full, optional: [] },
+      contextWindowTokens, maxOutputTokens: 1024,
+    };
+    const original = selectAgentContext(input);
+    assert.ok(original.budgetUsed <= original.budgetLimit);
+    assert.ok(original.promptBudgetReport.completeRecentInteractions! < 2);
+    const reduced = selectAgentContext({ ...input, prompt: { ...input.prompt, sessionReductions: [
+      { blockId: "scene.schema", pressure: "L2", full, compact: "紧凑协议" },
+    ] } });
+    assert.equal(reduced.promptBudgetReport.reductionTier, "L2");
+    assert.equal(reduced.promptBudgetReport.completeRecentInteractions, 2);
+    assert.ok(reduced.budgetUsed <= reduced.budgetLimit);
+  }
+  const middle = "我答应过。" + "天气好。".repeat(50) + "我现在撤回同意。" + "天黑了。".repeat(40) + "别的事我不知道。";
+  assert.match(selectDialogueSpans(middle).display, /撤回同意/u);
+});

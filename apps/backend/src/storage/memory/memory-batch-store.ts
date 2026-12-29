@@ -10,7 +10,7 @@ import type {
 } from "../../domain/memory.js";
 import type { MemoryEventStore } from "./memory-event-store.js";
 import type { MemoryEvidenceStore } from "./memory-evidence-store.js";
-import { evidenceRoundShieldSql, RELEASED_DEFERRED_SQL } from "./evidence.js";
+import { formationEligibleSql,priorityEvidenceSql,evidenceRoundShieldSql, RELEASED_DEFERRED_SQL } from "./evidence.js";
 import {
   loadEvidenceContent,
   mapBatch,
@@ -51,7 +51,21 @@ export class MemoryBatchStore {
     return row.round;
   }
 
-  /** 判断角色是否已完成过至少一次真实证据整理批次，用于冷启动首轮加速且避免空结果无限重复触发。 */
+  /** 仅正式直聊原件支持的有效记忆有资格消耗冷启动。 */
+  hasMaterializedDirectMemory(roleId:string) {
+    return !!this.db.prepare(`SELECT 1 FROM experience_references x JOIN experience_derivations d USING(evidence_id)
+      JOIN messages m ON m.message_id=x.source_id LEFT JOIN executions e ON e.execution_id=m.execution_id
+      WHERE x.role_id=? AND x.scope_kind='direct' AND x.status='completed' AND m.deleted_at IS NULL AND m.is_opening=0
+      AND NOT EXISTS (SELECT 1 FROM autonomy_evidence_policy ap WHERE ap.evidence_id=x.evidence_id)
+      AND (m.sender='user' OR e.trigger_type='user_message') AND (
+        d.target_kind='event' AND EXISTS(SELECT 1 FROM memory_events WHERE event_id=d.target_id)
+        OR d.target_kind='thread' AND EXISTS(SELECT 1 FROM character_threads WHERE thread_id=d.target_id AND status='active')
+        OR d.target_kind='fact' AND EXISTS(SELECT 1 FROM memory_fact_versions WHERE fact_version_id=d.target_id AND status='active')
+        OR d.target_kind='preference' AND EXISTS(SELECT 1 FROM learned_preferences WHERE preference_id=d.target_id AND status IN ('active','locked'))
+      ) LIMIT 1`).get(roleId);
+  }
+
+  /** 旧批次统计仅供历史核对。 */
   hasCompletedEvidenceBatch(roleId: string): boolean {
     const row = this.db
       .prepare(
@@ -140,7 +154,7 @@ export class MemoryBatchStore {
              FROM evidence_records er
              JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
              WHERE er.role_id = t.role_id
-               AND er.task_id = t.task_id
+               AND er.task_id = t.task_id AND ${formationEligibleSql} AND NOT ${priorityEvidenceSql} AND NOT ${evidenceRoundShieldSql("er")}
                AND ep.status = 'pending'
            )
            AND NOT EXISTS (
@@ -201,7 +215,7 @@ export class MemoryBatchStore {
       if (maintenanceRequested) {
         return this.startMaintenanceBatch(input, now, false);
       }
-      const includeDeferred = !scope && input.includeDeferred === true;
+      const includeDeferred = !scope && !input.priorityOnly && input.includeDeferred === true;
       const excludeRooms = input.excludeRooms ? "AND er.source_kind <> 'group_turn'" : "";
       if (includeDeferred) {
         // 手动整理领取时固定本轮延后证据；本轮再次 defer 的证据不会被重复领取。
@@ -209,19 +223,20 @@ export class MemoryBatchStore {
         this.db.prepare(`UPDATE evidence_processing SET status = 'pending'
           WHERE status = 'deferred' AND evidence_id IN
             (SELECT er.evidence_id FROM evidence_records er WHERE er.role_id = ? ${excludeRooms}
-               AND NOT ${evidenceRoundShieldSql("er")})`)
+               AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")})`)
           .run(input.roleId);
       }
       const rows = this.db
         .prepare(
           `SELECT er.*, mirror.roomId AS room_id, turn.sessionId AS exchange_session_id, ep.status AS processing_status, ep.next_retry_at,
-                  ep.deferred_after_sequence, ep.attempt_count
+                  ep.deferred_after_sequence, ep.attempt_count,ep.last_error_code
            FROM evidence_records er
            JOIN evidence_processing ep ON ep.evidence_id = er.evidence_id
            LEFT JOIN group_turn_mirrors mirror ON er.source_kind='group_turn' AND mirror.turnId=er.source_id
            LEFT JOIN role_exchange_turns turn ON er.source_kind='role_exchange' AND turn.exchangeId=er.source_id
            WHERE er.role_id = ?
              ${scope ? "AND er.source_kind = 'group_turn' AND mirror.roomId = ? AND er.role_sequence <= ?" : excludeRooms}
+             AND ${input.priorityOnly ? priorityEvidenceSql+" AND EXISTS (SELECT 1 FROM autonomy_evidence_policy ap WHERE ap.evidence_id=er.evidence_id AND (ap.eligible_at IS NULL OR ap.eligible_at<=?))" : "NOT "+priorityEvidenceSql}
              AND (er.source_kind <> 'role_exchange' OR EXISTS (
                SELECT 1 FROM role_exchange_sessions s WHERE s.sessionId=turn.sessionId AND s.status <> 'active'))
              AND (
@@ -235,21 +250,22 @@ export class MemoryBatchStore {
                  )
                )
              )
-             AND NOT ${evidenceRoundShieldSql("er")}
-           ORDER BY er.role_sequence ASC`,
+             AND ${formationEligibleSql} AND NOT ${evidenceRoundShieldSql("er")}
+           ORDER BY CASE WHEN ep.last_error_code='MEMORY_FORMATION_REPAIR' THEN 0 ELSE 1 END, er.role_sequence ASC`,
         )
         .all(input.roleId, ...(scope ? [scope.roomId, scope.throughSequence] : []),
-          now, includeDeferred ? 1 : 0) as Array<
+          ...(input.priorityOnly?[now]:[]),now, includeDeferred ? 1 : 0) as Array<
         EvidenceRow & {
           attempt_count: number;
           room_id: string | null;
           exchange_session_id: string | null;
           processing_status: string;
+          last_error_code:string|null;
         }
       >;
-      const eligibleRows = scope ? rows : this.filterRetainedWindowMessages(input, rows);
+      const eligibleRows = scope || input.priorityOnly ? rows : this.filterRetainedWindowMessages(input, rows);
       if (eligibleRows.length === 0) {
-        if (scope || input.includeRefinement !== true) {
+        if (scope || input.priorityOnly || input.includeRefinement !== true) {
           return null;
         }
         const maintenance = this.startMaintenanceBatch(input, now, true);
@@ -276,7 +292,8 @@ export class MemoryBatchStore {
             )
           : undefined) ?? eligibleRows[0]!;
       const grouped = eligibleRows.filter(
-        (row) => row.window_id === first.window_id && row.room_id === first.room_id &&
+        (row) => (first.last_error_code==="MEMORY_FORMATION_REPAIR" ? row.evidence_id===first.evidence_id :
+          row.last_error_code!=="MEMORY_FORMATION_REPAIR") && row.window_id === first.window_id && row.room_id === first.room_id &&
           row.exchange_session_id === first.exchange_session_id,
       );
       const selected: Array<{ row: EvidenceRow & { attempt_count: number }; content: string }> = [];
@@ -340,7 +357,7 @@ export class MemoryBatchStore {
           attemptCount: item.row.attempt_count,
         });
       }
-      if (!scope) {
+      if (!scope && !input.priorityOnly && first.last_error_code!=='MEMORY_FORMATION_REPAIR') {
         // 仅当目标窗口本批已覆盖全部可入批消息（selected.length === grouped.length）时才消费该窗口的 message_threshold/idle 触发；
         // 若因 budgetChars 拆批仍有剩余消息待下一批消化，保留未消费触发以支持崩溃/中断后恢复冷启动（Codex M12-1）。
         const windowExhausted = selected.length >= grouped.length;

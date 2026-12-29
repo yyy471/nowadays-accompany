@@ -53,6 +53,8 @@ export class ExperienceResolver {
   }
 
   private permits(ref: ExperienceReference): boolean {
+    if (this.db.prepare("SELECT 1 FROM autonomy_evidence_policy WHERE role_id=? AND evidence_id=? AND disposition='excluded'")
+      .get(this.roleId,ref.evidenceId)) return false;
     const rights = experiencePermission(ref, this.audience ?? {
       actorId: this.roleId, scope: ref.scope, presentIds: [], recipientIds: [],
     });
@@ -61,6 +63,8 @@ export class ExperienceResolver {
 
   evidence(id: string): boolean {
     const ref = this.refs.get(this.roleId, id);
+    if (!ref && this.db.prepare("SELECT 1 FROM autonomy_evidence_policy WHERE role_id=? AND evidence_id=? AND disposition='excluded'")
+      .get(this.roleId,id)) return false;
     if (ref) return this.permits(ref);
     // v1 可能只有旧工具回执。缺失原件、旧群房或互聊参与信息一律不能授权。
     return !this.audience && !!this.db.prepare(`SELECT 1 FROM evidence_records

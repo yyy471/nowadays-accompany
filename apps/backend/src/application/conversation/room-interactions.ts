@@ -1,3 +1,5 @@
+import { questionParts } from "../../domain/room-exchange.js";
+import { publishedForHistory } from "../../domain/room-observation.js";
 import { roomOwnSpeech, type OpenInteraction, type RoomInteractionSignals } from "../../domain/room-interaction.js";
 import type { RoomTurn } from "../../domain/room-turn.js";
 import { playerAddress, playerSpeech } from "./room-address.js";
@@ -23,22 +25,53 @@ export function directPeerRequest(turn: RoomTurn) {
 }
 
 export function roomInteractionSignals(turn: RoomTurn): RoomInteractionSignals {
+  const parts: RoomInteractionSignals["parts"] = [];
   const requests: RoomInteractionSignals["requests"] = [];
-  if (turn.kind === "narrator" || turn.status !== "completed" || turn.deleted) return { requests, declined: false };
+  if (turn.kind === "narrator" || !publishedForHistory(turn)) return { requests, parts };
   const cast = turn.before?.cast ?? [];
-  const speech = turn.kind === "user" ? playerSpeech(turn.content) : roomOwnSpeech(turn);
+  const speech = playerSpeech(turn.kind === "user" ? turn.content : roomOwnSpeech(turn));
   const declared = (turn.addressedTo ?? []).filter(id => turn.witnesses.includes(id) && id !== turn.speakerRoleId);
-  for (const sentence of speech.split(/(?<=[。!?！？;；\n])/u)) {
+  let inherited: string[] = [], cursor = 0, priorQuestion = "";
+  // playerSpeech 已去掉引文、动作和心声。将规范化后的子句映回原件 UTF-16 区间。
+  const offsets: number[] = [];
+  let normalized = "";
+  for (const char of turn.content) {
+    const value = char.normalize("NFKC").toLowerCase();
+    for (let i = 0; i < value.length; i++) offsets.push(cursor);
+    normalized += value;
+    cursor += char.length;
+  }
+  offsets.push(cursor);
+  cursor = 0;
+  for (const [ordinal, raw] of speech.split(/(?<=[。!?;\n])|(?<=[吗呢么],)/u).entries()) {
+    const sentence = raw.trim().replace(/,$/u, "");
+    if (!sentence) continue;
+    const from = normalized.indexOf(sentence, cursor);
+    if (from < 0) continue;
+    cursor = from + sentence.length;
     const kind = requestKind(sentence);
-    if (!kind) continue;
     const { targets, silent } = playerAddress(sentence, cast);
-    const recipients = targets.length ? targets : turn.kind === "role" && declared.length === 1 ? declared : [];
+    // 连续呼语按各自对象拆分。面对全场的邀请不建立逐人催答。
+    const listed = cast.filter(member => sentence.split(/[,、]/u).slice(0, -1)
+      .some(n => n.trim() === member.name.normalize("NFKC").toLowerCase()));
+    const group = listed.length > 1 && new Set(listed.map(m => m.name)).size === listed.length &&
+      /你们|各自|分别|都|每人/u.test(sentence);
+    if (group) inherited = listed.map(m => m.roleId);
+    else if (targets.length) inherited = targets;
+    else if (silent.size || /^(?:大家|各位|谁|你们|有人)/u.test(sentence) || listed.length || !kind) inherited = [];
+    if (!kind || /转述|听说|据说|他说|她说|曾经问|如果|假如/u.test(sentence)) continue;
+    const recipients = inherited.length ? inherited : turn.kind === "role" && declared.length === 1 &&
+      !/大家|各位|你们|有人/u.test(sentence) ? declared : [];
+    if (turn.status === "interrupted" && (kind !== "question" || !targets.length || !/[?？]$/u.test(sentence))) continue;
+    const topic = /^(?:[^,]+,)?你呢[?？]$/u.test(sentence) && priorQuestion ? priorQuestion : sentence;
+    if (kind === "question") priorQuestion = topic;
     for (const targetId of recipients) {
-      if (turn.witnesses.includes(targetId) && targetId !== turn.speakerRoleId && !silent.has(targetId))
+      if (!turn.witnesses.includes(targetId) || targetId === turn.speakerRoleId || silent.has(targetId)) continue;
+      for (const part of questionParts(turn, topic, targetId, kind, ordinal, [offsets[from]!, offsets[cursor]!])) {
         requests.push({ kind, targetId });
+        parts.push(part);
+      }
     }
   }
-  // “说给某人听”和“等某人应答”分开，不把导演指定的受话人当成又一次交办。
-  const declined = /(?:^|[“「『，,。！!\s])(?:我|这次我)?(?:还是|先|暂时)?(?:拒绝|不(?:想|愿|方便)(?:说|答|回答|回应|去|参加)|不回答|不去了|不参加|算了吧|不了[。！!，,\s]|请跳过我)/u.test(speech);
-  return { requests, declined };
+  return { requests, parts };
 }

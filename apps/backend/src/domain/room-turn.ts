@@ -1,3 +1,4 @@
+
 import type { SpriteMotion } from "./appearance.js";
 import type { MessageSegmentDraft } from "./message-segments.js";
 import type { SceneBackground } from "./scene-background.js";
@@ -23,6 +24,9 @@ export interface RoomSeat {
   /** 只随本人席位快照保存，避免把个人的打算或观察写进公共场景。 */
   privateScene?: Pick<WindowSceneState, "characterProfiles" | "goals" | "relationshipAndTone" | "notes"> & {
     witnessedNpcNames?: string[];
+    source?: FactSource;
+    witnessIds?: string[];
+    audienceEpoch?: number;
   };
   roleId: string;
   name: string;
@@ -37,6 +41,7 @@ export interface RoomSeat {
   summarizedThrough?: number;
   /** 滚动摘要各棒共同见证者的交集。旧摘要无名单时不得投到公开轮。 */
   summaryWitnessIds?: string[];
+  summaryEpoch?: number;
 }
 
 export type RoomBackground = SceneBackground & {
@@ -102,6 +107,8 @@ export interface RoomScenePreparation {
 }
 
 export interface RoomSceneState extends RoomScenePreparation {
+  zoneId?: string;
+  spatialRevision?: number;
   cast?: Array<{ roleId: string; name: string }>;
   background: RoomBackground | null;
   present: string[];
@@ -126,7 +133,50 @@ export interface MobileRoomScope {
   action: "send" | "nominate" | "continue";
 }
 
+export interface FactSource {
+  turnId: string;
+  revision: number;
+  ordinal: number;
+  sourceHash: string;
+}
+
+export interface DisclosureProof {
+  roomId: string;
+  actorId: string;
+  turnId: string;
+  revision: number;
+  audienceEpoch: number;
+  scopeKey: string;
+  evidenceRevision: string;
+  sourceHash: string;
+  policyVersion: 1;
+}
+
+export interface RoomSpatialState {
+  generation: number;
+  revision: number;
+  zones: { zoneId: string; name: string }[];
+  assignments: Record<string, string>;
+  focusZoneId: string;
+  links: { from: string; to: string; perception: "audible" | "visible" | "both" }[];
+}
+
+export interface AudienceSnapshot {
+  audienceEpoch: number;
+  scopeKey: string;
+  playerWitnessed: boolean;
+  witnessIds: string[];
+  zoneId?: string;
+  spatialRevision?: number;
+}
+
 export interface RoomTurn {
+  audienceSnapshot?: AudienceSnapshot;
+  disclosureProof?: DisclosureProof;
+  priorSpace?: RoomSpatialState;
+  /** 仅由受控读取投影设置，不能用存档标记代替原件校验。 */
+  publicationKind?: "interrupted";
+  historicalAgreement?: boolean;
   /** 早期房间只有现场发言，缺失时按 scene 读取。 */
   channel?: MessageChannel;
   mobile?: MobileRoomScope;
@@ -187,9 +237,11 @@ export interface RoomTurn {
 /** 长线回看只取已发表的正文和来源。席位快照、私人账本和输入底稿不进入候选集。 */
 export type RoomRecallSource = Pick<RoomTurn,
   "seq" | "turnId" | "revision" | "channel" | "kind" | "name" | "content" | "replyToTurnId" | "replyToRevision"> &
-  { includesOtherSpeaker?: 0 | 1; startsScene?: 0 | 1 };
+  { publicationKind?: "interrupted"; historicalAgreement?: boolean; includesOtherSpeaker?: 0 | 1; startsScene?: 0 | 1 };
 
 export interface RoomState extends RoomScenePreparation {
+  audienceEpoch?: number;
+  spatialState?: RoomSpatialState;
   channel?: MessageChannel;
   /** 等待角色、读完交棒、重演时保持派发来源。 */
   mobile?: MobileRoomScope;
@@ -209,6 +261,7 @@ export interface RoomState extends RoomScenePreparation {
   seats: RoomSeat[];
   /** 仅在由本条玩家发言发起的自动轮次内沿用点名、依次发言与静默要求。 */
   activePlayerTurnId?: string;
+  activePlayerRevision?: number;
   used: number;
   pending: string | null;
   // 与点名分开，忙碌等待不改变导演意图、回复目标和自动轮次计数。
@@ -238,6 +291,7 @@ export type DirectorDecision = {
   beatIntent?: string;
   addressedTo?: string[];
   replyToTurnId?: string;
+  replyToRevision?: number;
 } | {
   kind: "public_cue";
   text: string;

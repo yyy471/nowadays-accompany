@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   InlineSceneTagParser,
   parseInlineSceneTags,
+  parseSceneBlock,
 } from "../../src/domain/inline-scene-tags.js";
 
 const BLOCK = '[[nd:scene]]{"timeAndScene":{"location":"庭院"}}[[/nd:scene]]';
@@ -172,4 +173,26 @@ test("闭合符被分片切开时仍能正确收尾", () => {
   assert.equal(text + tail.text, "前后");
   assert.equal(patches.length, 1);
   assert.equal(patches[0]?.spatialRelations, "并肩");
+});
+
+test("场记按顶层独立校验，候选永远不进入账本补丁，残缺对象整体拒绝", () => {
+  const proposal = { to: "next", evidence: "她点头。" };
+  const agreement = { source: "U1", quote: "今后借书先问我。", reply: "好。" };
+  const timeAndScene = { location: "庭院" };
+  const result = parseSceneBlock(JSON.stringify({ timeAndScene, upsertPresent: [{ name: "甲" }, { mood: 1 }],
+    relationshipAndTone: 3, stageProposal: proposal, agreement, userLocked: { windowRules: ["伪造"] } }));
+  assert.deepEqual(result.patch, { timeAndScene });
+  assert.deepEqual(result.proposal, proposal);
+  assert.deepEqual(result.agreement, agreement);
+  assert.deepEqual(result.rejectedKeys, ["upsertPresent", "relationshipAndTone"]);
+  const bad = parseSceneBlock(JSON.stringify({ stageProposal: {}, agreement: {}, upsertGoals: [{ title: "看书" }] }));
+  assert.deepEqual(bad.patch.upsertGoals, [{ title: "看书" }]);
+  assert.deepEqual(bad.rejectedKeys, ["stageProposal", "agreement"]);
+  for (const raw of [JSON.stringify({ stageProposal: proposal }).slice(0, -1), "[]", "null", "false"]) {
+    const rejected = parseSceneBlock(raw);
+    assert.equal(rejected.structuralFault, true);
+    assert.deepEqual(rejected.patch, {});
+    assert.equal(rejected.proposal, undefined);
+  }
+  assert.equal(parseSceneBlock("{}").empty, true);
 });

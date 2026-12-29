@@ -145,7 +145,11 @@ export class ConversationPromptBuilder {
         model: {
           role: message.sender,
           content: text,
-          source: message.autonomous ? { ...source(message), messageChannel: "autonomy" } : source(message),
+          source: message.autonomous ? { ...source(message), messageChannel: "autonomy" } : {
+            ...source(message),
+            ...(message.interactionKey && { interactionKey: message.interactionKey }),
+            ...(message.status === "interrupted" && { interrupted: true }),
+          },
         },
       }];
     });

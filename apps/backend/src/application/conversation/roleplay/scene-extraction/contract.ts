@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { Agreement } from "../../../../domain/scene-agreement.js";
+export { agreementSchema, type Agreement } from "../../../../domain/scene-agreement.js";
 import type { BuiltinSceneGroupKey, ResolvedDialoguePreset } from "../../../../domain/dialogue-preset.js";
 import { goalStepSchema } from "../../../../domain/goal-evidence.js";
 import { sceneLedgerPatchSchema, type SceneLedgerPatch, type WindowSceneState } from "../../../../domain/scene-ledger.js";
@@ -17,6 +19,8 @@ export interface SceneExtractionResult {
   readonly agreement?: Agreement;
   /** 只返回固定错误码，不把原文、模型输出或校验器错误带回诊断。 */
   readonly rejected: readonly string[];
+  /** 有明确字段归属的拒绝只影响该字段。缺省表示未能解析响应。 */
+  readonly rejectedFields?: readonly DiagnosticField[];
   /** 可选的细分拒绝诊断原因（如超长或超预算），不改变既有 rejected 错误码契约。 */
   readonly diagnosticReason?: string;
 }
@@ -43,10 +47,6 @@ export interface ExtractionMetrics {
 }
 
 const shortText = z.string().trim().min(1).max(96).regex(/^[^\p{C}<>\[\]{}]+$/u);
-export const agreementSchema = z.strictObject({
-  source: z.string().regex(/^U[1-9]\d?$/u), quote: shortText.min(2), reply: shortText,
-});
-export type Agreement = z.infer<typeof agreementSchema>;
 const step = goalStepSchema.extract(["intent", "proposal", "accepted", "started", "done", "changed", "declined"]);
 const source = z.string().regex(/^(?:U[1-9]\d?|R1)$/u);
 const title = shortText.min(2).max(48);

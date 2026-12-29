@@ -290,7 +290,7 @@ test("同一玩家棒分句识别四类短期关系，拒绝不变成新问题�
   const actor = turn(2, "我不想回答。", "0");
   actor.segments.push({ segmentId: "npc", text: "晓枫，你呢？", otherSpeaker: "路人" },
     { segmentId: "stage", kind: "narration", text: "青山，你呢？" });
-  assert.deepEqual(roomInteractionSignals(actor), { requests: [], declined: true });
+  assert.deepEqual(roomInteractionSignals(actor), { requests: [], parts: [] });
   assert.deepEqual(roomInteractionSignals(turn(3, "她说过“晓枫，你呢？”")).requests, []);
   assert.deepEqual(roomInteractionSignals({ ...source, status: "interrupted" }).requests, []);
   assert.deepEqual(roomInteractionSignals({ ...source, witnesses: ["1"] }).requests, [{ kind: "invitation", targetId: "1" }]);

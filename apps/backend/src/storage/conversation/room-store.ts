@@ -1,13 +1,17 @@
+import { createHash } from "node:crypto";
+import { RoomKnowledgeStore } from "./room-knowledge-store.js";
+import { isArrangement, publicTurn, type PersonalKnowledgeFrame, type PublicDisclosureFrame } from "../../domain/room-knowledge.js";
 import Database from "better-sqlite3";
 import type { RoomHistorySearch } from "../../domain/history-search.js";
 import { AppError } from "../../domain/errors.js";
 import { legacySpeakerCorrections } from "../../domain/message-segments.js";
+import { observationHash, projectPublishedObservation, roomSourceHash } from "../../domain/room-observation.js";
 import { ROOM_INTERACTION_WINDOW } from "../../domain/room-interaction.js";
 import { MAX_SCENE_GOALS } from "../../domain/scene-ledger.js";
 import { RoomInteractionStore } from "./room-interaction-store.js";
-import type { RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomRecallSource, RoomState, RoomTurn } from "../../domain/room-turn.js";
-import { roomV3, roomV4, roomV5, roomV6, roomV7,
-  verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5, verifyRoomV6, verifyRoomV7 } from "./room-schema.js";
+import type { FactSource, RoomImageAnchor, RoomImageStatus, RoomIndex, RoomPresentationProgress, RoomPublishedSegment, RoomRecallSource, RoomState, RoomTurn } from "../../domain/room-turn.js";
+import { roomV3, roomV4, roomV5, roomV6, roomV7, roomV8, roomV9,
+  verifyRoomV2, verifyRoomV3, verifyRoomV4, verifyRoomV5, verifyRoomV6, verifyRoomV7, verifyRoomV8, verifyRoomV9 } from "./room-schema.js";
 import type { MainStageScope, RoomStageDelivery, RoomStagePolicyState, StageEvidencePolicy } from "../../domain/stage-evidence-scope.js";
 
 const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
@@ -15,7 +19,11 @@ const schema = `CREATE TABLE IF NOT EXISTS room_scheduler_state(id INTEGER PRIMA
  CREATE TABLE IF NOT EXISTS room_scene_images(assetId TEXT PRIMARY KEY,turnId TEXT NOT NULL,revision INTEGER NOT NULL,layer TEXT NOT NULL,data BLOB NOT NULL,mediaType TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS room_receipts(key TEXT PRIMARY KEY, operation TEXT NOT NULL);`;
 
-const version = 7;
+const version = 9;
+const published = `json_extract(data,'$.status') IN ('completed','interrupted')
+  AND coalesce(json_extract(data,'$.deleted'),0)=0 AND json_extract(data,'$.content')<>''`;
+const observable = published + " AND json_extract(data,'$.mobile') IS NULL";
+const playerVisible = "coalesce(json_extract(data,'$.audienceSnapshot.playerWitnessed'),1)=1";
 const damaged = () => new AppError(503, "ROOM_STORAGE_DAMAGED", "房间数据损坏，请从备份恢复后重试");
 type Row = { data: string };
 
@@ -114,9 +122,13 @@ export class RoomDirectory {
 export class RoomStore {
   readonly db: Database.Database;
   readonly interactions: RoomInteractionStore;
+  readonly knowledge: RoomKnowledgeStore;
+  private initialized = false;
+  private backfilled = false;
   constructor(path: string, readonly info: RoomIndex, initial?: RoomState, policy: StageEvidencePolicy = "isolated") {
     this.db = new Database(path, { fileMustExist: !initial });
-    this.interactions = new RoomInteractionStore(this.db, info.roomId);
+    this.knowledge = new RoomKnowledgeStore(this.db, ref => this.resolveObservation(ref));
+    this.interactions = new RoomInteractionStore(this.db, info.roomId, ref => this.resolveObservation(ref));
     try {
       const previous = this.db.pragma("user_version", { simple: true }) as number;
       if (previous < 0 || previous > version)
@@ -137,6 +149,8 @@ export class RoomStore {
         if (previous >= 5) verifyRoomV5(this.db);
         if (previous >= 6) verifyRoomV6(this.db);
         if (previous >= 7) verifyRoomV7(this.db);
+        if (previous >= 8) verifyRoomV8(this.db);
+        if (previous >= 9) verifyRoomV9(this.db);
       }
       if (previous < version) this.db.transaction(() => {
         if (previous === 0) this.db.exec(schema);
@@ -161,14 +175,21 @@ export class RoomStore {
         }
         if (previous < 6) this.db.exec(roomV6);
         if (previous < 7) this.db.exec(roomV7);
+        if (previous < 8) this.db.exec(roomV8);
+        if (previous < 9 && !this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='room_mobile_cognition'").get())
+          this.db.exec(roomV9);
         verifyRoomV2(this.db);
         verifyRoomV3(this.db);
         verifyRoomV4(this.db);
         verifyRoomV5(this.db);
         verifyRoomV6(this.db);
         verifyRoomV7(this.db);
+        verifyRoomV8(this.db);
+        verifyRoomV9(this.db);
         this.db.pragma("user_version = " + version);
       })();
+      this.initialized = true;
+      this.backfilled = !!creating;
     } catch (error) {
       this.db.close();
       if (error instanceof AppError) throw error;
@@ -176,6 +197,30 @@ export class RoomStore {
           ["SQLITE_ERROR", "SQLITE_CORRUPT", "SQLITE_NOTADB"].includes(error.code))) throw damaged();
       throw error;
     }
+  }
+
+  audienceChanged(state: RoomState, kind: "enter" | "leave" | "move" | "reunite" | "restore",
+      roleIds: readonly string[], source: string) {
+    const epoch = state.audienceEpoch = (state.audienceEpoch ?? 0) + 1;
+    const sequence = this.latest()?.seq ?? 0;
+    const save = this.db.prepare("INSERT INTO room_audience_events VALUES(?,?,?,?,?,?,?,?)");
+    for (const roleId of roleIds) save.run(roomSourceHash([epoch, roleId]), sequence, epoch, state.boundary?.generation ?? 0,
+      kind, roleId, state.spatialState?.assignments[roleId] ?? null, source);
+  }
+  changeStamp() {
+    return this.db.prepare("SELECT total_changes() || '/' || data_version FROM pragma_data_version").pluck().get() as string;
+  }
+  /** 只绑定本人可见的原件，不绑定媒体、投递回执或当前棒自己的增量。 */
+  sourceRevision(roleId: string, before: number) {
+    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<? AND ${observable}
+      AND ${witnessedByAll([roleId])} ORDER BY seq`).iterate(before, roleId) as Iterable<Row>;
+    const hash = createHash("sha256");
+    for (const t of this.observations(rows)) {
+      const seat = t.seatSnapshot?.roleId === roleId ? t.seatSnapshot : undefined;
+      hash.update(roomSourceHash([observationHash(t), t.before, t.afterLedger,
+        seat?.summary, seat?.summaryEpoch, seat?.summaryWitnessIds, seat?.summarizedThrough]));
+    }
+    return hash.digest("hex");
   }
 
   stagePolicy(): RoomStagePolicyState {
@@ -238,7 +283,7 @@ export class RoomStore {
 
   /** 只读来源之后、本人见证的玩家更正。尚未封存的新话可以否定旧证，不可充当正证。 */
   *stageCorrections(roleId: string, after: number) {
-    const rows = this.db.prepare(`SELECT data FROM group_turns t WHERE seq>? AND json_extract(data,'$.kind')='user'
+    const rows = this.db.prepare(`SELECT data FROM group_turns t WHERE seq>? AND json_extract(data,'$.kind')='user' AND ${playerVisible}
       AND coalesce(json_extract(data,'$.deleted'),0)=0 AND EXISTS
         (SELECT 1 FROM json_each(t.data,'$.witnesses') WHERE value=?)
       ORDER BY seq`).iterate(after, roleId) as Iterable<Row>;
@@ -257,9 +302,78 @@ export class RoomStore {
       .run(unit.turnId, unit.revision, unit.ordinal, unit.segmentId, JSON.stringify(unit));
   }
   published(turn: RoomTurn): RoomPublishedSegment[] {
-    const rows = this.db.prepare("SELECT data FROM room_published_units WHERE turn_id=? AND revision=? ORDER BY ordinal")
-      .all(turn.turnId, turn.revision) as Row[];
-    return rows.map(row => JSON.parse(row.data));
+    const rows = this.db.prepare("SELECT ordinal,segment_id,data FROM room_published_units WHERE turn_id=? AND revision=? ORDER BY ordinal")
+      .all(turn.turnId, turn.revision) as (Row & { ordinal: number; segment_id: string })[];
+    try {
+      const units: RoomPublishedSegment[] = rows.map(row => JSON.parse(row.data));
+      return units.every((u, i) => u?.ordinal === rows[i]!.ordinal && u.segmentId === rows[i]!.segment_id) ? units : [];
+    } catch { return []; }
+  }
+  private observation(turn: RoomTurn) {
+    return projectPublishedObservation(turn, turn.status === "interrupted" ? this.published(turn) : [], this.info.roomId);
+  }
+  resolveObservation(ref: Pick<RoomTurn, "turnId" | "revision">) {
+    const turn = this.find(ref.turnId);
+    if (turn && turn.revision === ref.revision && !turn.mobile) return this.observation(turn);
+  }
+  private *observations(rows: Iterable<Row>, limit = Infinity) {
+    for (const row of rows) {
+      if (limit <= 0) return;
+      const item = this.observation(parseTurn(row));
+      if (item) { limit--; yield item; }
+    }
+  }
+  indexObservation(turn: RoomTurn) {
+    if (turn.mobile || turn.deleted) return;
+    const item = this.observation(turn);
+    if (!item) return;
+    const save = this.db.prepare("INSERT OR IGNORE INTO room_observation_index VALUES(?,?,?,?,?,?,?,?,?)");
+    const scope = turn.audienceSnapshot?.scopeKey ?? roomSourceHash([turn.channel ?? "scene", turn.witnesses]);
+    const hash = observationHash(item);
+    if (item.status === "completed") save.run(turn.turnId, turn.revision, 0, turn.seq, "completed", 0, turn.content.length, hash, scope);
+    else for (const [ordinal, unit] of turn.segments.entries()) {
+      if (item.segments.some(s => s.segmentId === unit.segmentId))
+        save.run(turn.turnId, turn.revision, ordinal, turn.seq, unit.kind === "speech" ? "utterance" : "visible_action",
+          unit.startOffset!, unit.endOffset!, hash, scope);
+    }
+    this.knowledge.record(item);
+    return item;
+  }
+  /** 升级事务只建表。首次认知读取按序分批修补缺失的旧版索引，始终以原件而非缓存为准。 */
+  private ensureKnowledge() {
+    if (this.backfilled) return;
+    let after = 0;
+    const batch = this.db.prepare(`SELECT seq,data FROM group_turns t WHERE seq>? AND ${observable}
+      AND NOT EXISTS (SELECT 1 FROM room_observation_index i WHERE i.turn_id=t.turnId
+        AND i.revision=json_extract(t.data,'$.revision')) ORDER BY seq LIMIT 128`);
+    for (;;) {
+      const rows = batch.all(after) as (Row & { seq: number })[];
+      if (!rows.length) break;
+      this.db.transaction(() => { for (const row of rows) this.indexObservation(parseTurn(row)); })();
+      after = rows.at(-1)!.seq;
+    }
+    this.backfilled = true;
+  }
+  personalHistory(roleId: string, before: number, limit = 80): PersonalKnowledgeFrame {
+    this.ensureKnowledge();
+    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<? AND ${observable}
+      AND ${witnessedByAll([roleId])} ORDER BY seq DESC`).iterate(before, roleId) as Iterable<Row>;
+    const history = [...this.observations(rows, limit)].reverse().map(t => publicTurn(t, [roleId], t.audienceSnapshot?.audienceEpoch ?? 0));
+    return this.knowledge.frame(roleId, before, history);
+  }
+  /** 仅供个人判断回查远期的已索引原件。来源指纹与本人见证都通过才交给宿主守卫。 */
+  personalEarlierLine(roleId: string, before: number, ref: FactSource) {
+    const turn = this.resolveObservation(ref);
+    if (!turn || turn.seq >= before || !turn.witnesses.includes(roleId) || observationHash(turn) !== ref.sourceHash) return;
+    return publicTurn(turn, [roleId], turn.audienceSnapshot?.audienceEpoch ?? 0);
+  }
+  publicHistory(roleId: string, audience: readonly string[], before: number, limit = 80,
+      epoch = this.read().audienceEpoch ?? 0): PublicDisclosureFrame {
+    if (!audience.includes(roleId)) return { kind: "public", audience, history: [], facts: [] };
+    this.ensureKnowledge();
+    const history = this.actorHistory(roleId, before, limit, audience).map(t => publicTurn(t, audience, epoch, roleId));
+    const { facts } = this.knowledge.frame(roleId, before, history, audience);
+    return { kind: "public", audience, history, facts };
   }
   progress(client: string, position: RoomPresentationProgress, now: string) {
     this.db.prepare(`INSERT INTO room_presentation_acks VALUES(?,?,?,?,?)
@@ -276,11 +390,12 @@ export class RoomStore {
     this.db.prepare("DELETE FROM room_effect_candidates WHERE turn_id=? AND revision=?").run(turn.turnId, turn.revision);
   }
   invalidate(turn: RoomTurn, now: string) {
-    this.interactions.invalidate(turn, this.recent(turn.seq), now);
+    this.knowledge.invalidate(turn);
+    this.interactions.invalidate(turn, this.recent(turn.seq, ROOM_INTERACTION_WINDOW, true), now);
     this.db.prepare(`UPDATE room_stage_evidence_outbox SET status='cancelled',updated_at=?
       WHERE turn_id=? AND revision=?`).run(now, turn.turnId, turn.revision);
     this.clearEffects(turn);
-    for (const table of ["room_published_units", "room_presentation_acks"])
+    for (const table of ["room_published_units", "room_presentation_acks", "room_observation_index"])
       this.db.prepare(`DELETE FROM ${table} WHERE turn_id=? AND revision=?`).run(turn.turnId, turn.revision);
     this.db.prepare(`UPDATE room_image_jobs SET status='discarded',updated_at=?
       WHERE turn_id=? AND revision=? AND status IN ('queued','generating','succeeded')`).run(now, turn.turnId, turn.revision);
@@ -309,6 +424,7 @@ export class RoomStore {
     return this.db.prepare(`SELECT i.data,i.mediaType FROM room_scene_images i
       JOIN group_turns t ON t.turnId=i.turnId
       WHERE i.assetId=? AND i.revision=json_extract(t.data,'$.revision')
+        AND coalesce(json_extract(t.data,'$.audienceSnapshot.playerWitnessed'),1)=1
         AND coalesce(json_extract(t.data,'$.deleted'),0)=0 AND json_extract(t.data,'$.scene.assetId')=i.assetId`).get(assetId) as {
       data: Buffer;
       mediaType: string;
@@ -369,26 +485,28 @@ export class RoomStore {
     const params = search ? [search.channel ?? null, search.channel ?? null, search.speaker ?? null, search.speaker ?? null,
       search.day?.[0] ?? null, search.day?.[0] ?? null, search.day?.[1] ?? null, JSON.stringify(search.query)] : [];
     const rows = this.db.prepare(`SELECT seq,turnId,data,original_text AS original FROM group_turns
-      LEFT JOIN room_player_inputs ON turn_id=turnId WHERE seq<? ${where} ORDER BY seq DESC LIMIT ?`)
+      LEFT JOIN room_player_inputs ON turn_id=turnId WHERE seq<? AND ${playerVisible} ${where} ORDER BY seq DESC LIMIT ?`)
       .all(before, ...params, limit + 1) as Array<Row & {seq: number; turnId: string; original: string | null}>;
     const nextBefore = rows.length > limit ? rows[limit - 1]!.seq : null;
     const originals = new Map(rows.flatMap(row => row.original ? [[row.turnId, row.original] as const] : []));
     return { nextBefore, originals, turns: rows.slice(0, limit).reverse().map(parseTurn) };
   }
-  recent(before = Number.MAX_SAFE_INTEGER, limit = ROOM_INTERACTION_WINDOW) {
-    const rows = this.db.prepare(`SELECT data FROM group_turns
-      WHERE seq<? AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-        AND json_extract(data,'$.content')<>''
-      ORDER BY seq DESC LIMIT ?`).all(before, limit) as Row[];
-    return rows.reverse().map(parseTurn);
+  recent(before = Number.MAX_SAFE_INTEGER, limit = ROOM_INTERACTION_WINDOW, desktopOnly = false) {
+    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<? AND ${desktopOnly ? observable : published} AND ${playerVisible}
+      ORDER BY seq DESC`).iterate(before) as Iterable<Row>;
+    return [...this.observations(rows, limit)].reverse();
   }
   /** 插入多次预点名后，先前的单人指名可能已在接话窗口以外。只承认正式答复了这一版的当前发言。 */
-  answeredCall(player: RoomTurn, roleId: string) {
+  tookCall(player: RoomTurn, roleId: string) {
+    // 本人确实接过点名即可停止自动重派。未答子问题仍由 openFor 单独保留，不因点名完成而销账。
     return !!this.db.prepare(`SELECT 1 FROM group_turns WHERE seq>?
       AND json_extract(data,'$.speakerRoleId')=? AND json_extract(data,'$.replyToTurnId')=?
       AND coalesce(json_extract(data,'$.replyToRevision'),1)=?
       AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
       LIMIT 1`).get(player.seq, roleId, player.turnId, player.revision);
+  }
+  answeredCall(player: RoomTurn, roleId: string) {
+    return this.tookCall(player, roleId) && !this.interactions.hasUnresolved(player, roleId);
   }
   // 发言和阶段复核只看最近的共同见证。即使摘要连续失败，也不会把全部旧记录加载到内存。
   actorHistory(roleId: string, before: number, limit = 12, audience: readonly string[] = []) {
@@ -401,15 +519,14 @@ export class RoomStore {
   private witnessedTurns(roleId: string, audience: readonly string[], after: number, before: number,
       limit: number, direction: "ASC" | "DESC") {
     const ids = [...new Set([roleId, ...audience])];
-    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<?
-      AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-      AND ${witnessedByAll(ids)} ORDER BY seq ${direction} LIMIT ?`).all(after, before, ...ids, Math.max(0, limit)) as Row[];
-    return rows.map(parseTurn);
+    const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<? AND ${observable}
+      AND ${playerVisible} AND ${witnessedByAll(ids)} ORDER BY seq ${direction}`).iterate(after, before, ...ids) as Iterable<Row>;
+    return [...this.observations(rows, limit)];
   }
   hasEarlierSpeech(roleId: string, audience: readonly string[], before: number) {
     const ids = [...new Set([roleId, ...audience])];
     return !!this.db.prepare(`SELECT 1 FROM group_turns WHERE seq<? AND json_extract(data,'$.speakerRoleId')=?
-      AND json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
+      AND ${observable} AND ${playerVisible} AND json_extract(data,'$.status')='completed'
       AND ${witnessedByAll(ids)} ORDER BY seq DESC LIMIT 1`).get(before, roleId, ...ids);
   }
   /** 角色只能直接接续最近八条有效原件。按提议的序号一次取回本人原件及这个窗口内同版、共同见证的直接答复。 */
@@ -418,55 +535,54 @@ export class RoomStore {
     const wanted = [...new Set(sequences.filter(seq => Number.isSafeInteger(seq) && seq > 0 && seq < before))]
       .slice(0, MAX_SCENE_GOALS);
     if (!ids.includes(roleId) || !wanted.length) return [];
-    // 和 recent 一样先数有效棒次，再核对见证。删除或中断不占名额，未共同见证的中间棒不延长接续期限。
-    const valid = `json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-      AND json_extract(data,'$.content')<>''`;
-    // CROSS JOIN 固定从少量提议按主键寻找后继，避免 SQLite 反向扫描整间房的答复。
-    const rows = this.db.prepare(`WITH proposals AS MATERIALIZED (
-      SELECT seq,turnId,json_extract(data,'$.revision') AS revision FROM group_turns
-      WHERE seq IN (SELECT value FROM json_each(?)) AND ${valid} AND ${witnessedByAll(ids)}
-        AND json_extract(data,'$.kind')='role' AND json_extract(data,'$.speakerRoleId')=?
-    )
-    SELECT json_remove(data,'$.preSeat','$.seatSnapshot','$.previousScene','$.before.ledger','$.afterLedger','$.beatIntent') AS data
-    FROM group_turns WHERE seq IN (
-      SELECT seq FROM proposals UNION ALL
-      SELECT r.seq FROM proposals p CROSS JOIN group_turns r WHERE r.seq IN (
-        SELECT seq FROM group_turns WHERE seq>p.seq AND seq<? AND ${valid} ORDER BY seq LIMIT ?
-      ) AND json_extract(r.data,'$.replyToTurnId')=p.turnId
-        AND coalesce(json_extract(r.data,'$.replyToRevision'),1)=p.revision
-    ) AND json_extract(data,'$.kind')='role' AND ${witnessedByAll(ids)} ORDER BY seq`)
-      .all(JSON.stringify(wanted), ...ids, roleId, before, ROOM_INTERACTION_WINDOW, ...ids) as Row[];
-    return rows.map(parseTurn);
+    const sources = this.db.prepare(`SELECT data FROM group_turns WHERE seq IN (SELECT value FROM json_each(?))
+      AND ${observable} AND ${playerVisible} AND ${witnessedByAll(ids)} AND json_extract(data,'$.speakerRoleId')=?`)
+      .iterate(JSON.stringify(wanted), ...ids, roleId) as Iterable<Row>;
+    const epoch = this.read().audienceEpoch ?? 0;
+    const found = new Map<number, RoomTurn>();
+    const include = (t: RoomTurn) => {
+      const { afterLedger, before, ...rest } = publicTurn(t, ids, epoch);
+      found.set(t.seq, { ...rest, ...(before && { before: { present: before.present, cast: before.cast ?? [], background: null } }) });
+    };
+    for (const source of this.observations(sources)) {
+      include(source);
+      const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq>? AND seq<? AND ${observable}
+        AND ${playerVisible} ORDER BY seq`).iterate(source.seq, before) as Iterable<Row>;
+      let shared = 0;
+      for (const t of this.observations(rows, 2 * ROOM_INTERACTION_WINDOW)) {
+        if (!ids.every(id => t.witnesses.includes(id))) continue;
+        if (++shared > ROOM_INTERACTION_WINDOW) break;
+        if (t.kind === "role" && t.replyToTurnId === source.turnId && (t.replyToRevision ?? 1) === source.revision) include(t);
+      }
+    }
+    return [...found.values()].sort((a, b) => a.seq - b.seq);
   }
   /** 先按本次听众过滤再计条数，离席期间的谈话不挤占回看窗口。只读现行版本，不建立第二份记忆。 */
   earlierSharedLines(before: number, audience: readonly string[], distantTerms?: readonly string[]): RoomRecallSource[] {
     const ids = [...new Set(audience)];
     if (!ids.length || before <= 1) return [];
-    const visible = `json_extract(data,'$.status')='completed' AND coalesce(json_extract(data,'$.deleted'),0)=0
-      AND json_extract(data,'$.content')<>'' AND ${witnessedByAll(ids)}`;
-    const select = `SELECT seq,turnId,
-      json_extract(data,'$.revision') AS revision, coalesce(json_extract(data,'$.channel'),'scene') AS channel,
-      json_extract(data,'$.kind') AS kind, json_extract(data,'$.name') AS name, json_extract(data,'$.content') AS content,
-      (json_extract(data,'$.boundary.sourceTurnId') IS turnId AND
-       json_extract(data,'$.boundary.sourceRevision') IS json_extract(data,'$.revision')) AS startsScene,
-      EXISTS (SELECT 1 FROM json_each(data,'$.segments') WHERE json_extract(value,'$.otherSpeaker') IS NOT NULL) AS includesOtherSpeaker,
-      json_extract(data,'$.replyToTurnId') AS replyToTurnId, coalesce(json_extract(data,'$.replyToRevision'),1) AS replyToRevision
-      FROM group_turns WHERE seq<? AND ${visible}`;
-    const rows = this.db.prepare(select + " ORDER BY seq DESC LIMIT 512").all(before, ...ids) as RoomRecallSource[];
+    const select = `SELECT data FROM group_turns WHERE seq<? AND ${observable} AND ${playerVisible} AND ${witnessedByAll(ids)}`;
+    const read = (until: number, order: "ASC" | "DESC", limit: number, near?: number[]) => {
+      const rows = this.db.prepare(select + (near ? " AND seq IN (SELECT value FROM json_each(?))" : "") + " ORDER BY seq " + order)
+        .iterate(until, ...ids, ...(near ? [JSON.stringify(near)] : [])) as Iterable<Row>;
+      return this.observations(rows, limit);
+    };
+    const rows = [...read(before, "DESC", 512)];
     const first = rows.at(-1)?.seq;
-    // 明确追问旧事才向更早的记录定位。三人依次接话后玩家才可能交接物件，相邻原件逐条核验可见性。
     if (distantTerms?.length && rows.length === 512 && first && first > 1) {
-      const olderLines = this.db.prepare(`SELECT seq, json_extract(data,'$.content') AS content
-        FROM group_turns WHERE seq<? AND ${visible} ORDER BY seq`).iterate(first, ...ids);
-      const hits = distantAnchors(olderLines as Iterable<{ seq: number; content: string }>, distantTerms);
-      if (hits.length) {
-        const near = hits.flatMap(seq => Array.from({ length: ROOM_INTERACTION_WINDOW + 1 }, (_, i) => seq + i));
-        const older = this.db.prepare(select + " AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq DESC")
-          .all(first, ...ids, JSON.stringify(near)) as RoomRecallSource[];
-        rows.push(...older);
-      }
+      const hits = distantAnchors(read(first, "ASC", Infinity), distantTerms);
+      const near = hits.flatMap(seq => Array.from({ length: ROOM_INTERACTION_WINDOW + 1 }, (_, i) => seq + i));
+      if (near.length) rows.push(...read(first, "DESC", Infinity, near));
     }
-    return rows.reverse();
+    const epoch = this.read().audienceEpoch ?? 0;
+    return rows.reverse().map(t => ({
+      seq: t.seq, turnId: t.turnId, revision: t.revision, channel: t.channel ?? "scene", kind: t.kind,
+      name: t.name, content: t.content, replyToTurnId: t.replyToTurnId ?? null, replyToRevision: t.replyToRevision ?? 1,
+      ...(t.publicationKind && { publicationKind: t.publicationKind }),
+      ...((!t.audienceSnapshot || t.audienceSnapshot.audienceEpoch !== epoch) && isArrangement(t.content) && { historicalAgreement: true }),
+      startsScene: t.boundary?.sourceTurnId === t.turnId && t.boundary.sourceRevision === t.revision ? 1 : 0,
+      includesOtherSpeaker: t.segments.some(s => s.otherSpeaker) ? 1 : 0,
+    }));
   }
   find(turnId: string) {
     const row = this.db.prepare("SELECT data FROM group_turns WHERE turnId=?").get(turnId) as Row | undefined;
@@ -478,6 +594,9 @@ export class RoomStore {
   }
   update(turn: RoomTurn) {
     this.db.prepare("UPDATE group_turns SET data=? WHERE turnId=?").run(JSON.stringify(turn), turn.turnId);
+    if (this.initialized && !turn.mobile && !turn.deleted && (turn.status === "completed" || turn.status === "interrupted") &&
+        !this.db.prepare("SELECT 1 FROM room_observation_index WHERE turn_id=? AND revision=? LIMIT 1").get(turn.turnId, turn.revision))
+      this.indexObservation(turn);
     if (turn.deleted && turn.kind === "user") this.db.prepare("DELETE FROM room_player_inputs WHERE turn_id=?").run(turn.turnId);
   }
   insert(turn: RoomTurn, original?: string) {
@@ -507,7 +626,7 @@ export class RoomStore {
       return { seq: row.seq, revision: row.revision,
         turn: turn?.seq === row.seq && turn.revision === row.revision && turn.sealed && turn.deliveryPending &&
           !turn.deleted && (turn.status === "completed" || (turn.status === "interrupted" && turn.segments.length > 0)) &&
-          turn.witnesses.includes(roleId) ? turn : undefined };
+          turn.witnesses.includes(roleId) ? this.observation(turn) : undefined };
     });
   }
   acknowledge(roleId: string, seq: number, revision: number) {

@@ -1,9 +1,8 @@
 import type Database from "better-sqlite3";
 import type { StoryLine, StoryProgressProjection } from "../../domain/story-progress.js";
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
-import { projectSceneForPrompt, sceneFields, type SceneFieldAnchor } from "../../domain/scene-field-overlay.js";
+import { sceneFields } from "../../domain/scene-field-overlay.js";
 import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
-import { SceneFieldStore } from "./scene-field-store.js";
 import { SceneLedgerStore } from "./scene-ledger-store.js";
 
 function sanitizePresentValue(value: unknown): unknown {
@@ -34,19 +33,9 @@ export class StoryProgressStore {
       FROM messages m JOIN windows w USING(window_id)
       WHERE w.role_id=? AND m.window_id=? AND COALESCE(m.channel, 'scene')=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
       ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId,channel) as StoryLine[];
-    const scene = new SceneLedgerStore(this.db,this.roleId).getWindowState(windowId,"story");
-    const fieldStore = new SceneFieldStore(this.db, this.roleId);
-    const rawAnchors = fieldStore.anchors(windowId);
-    const pendingOverlays = fieldStore.pending(windowId, scene.lastMessageId);
-    // 复用 SceneFieldStore 的待办筛选与修订号时序判断，与直聊共用同一套正式场景投影。
-    const uncertainSet = new Set(uncertain);
-    const anchors: SceneFieldAnchor[] = [
-      ...rawAnchors.map(anchor => uncertainSet.has(anchor.key) ? { ...anchor, status: "uncertain" as const } : anchor),
-      ...[...uncertainSet]
-        .filter(key => !rawAnchors.some(anchor => anchor.key === key))
-        .map(key => ({ key, revision: 0, sourceSequence: 0, manualRevision: 0, status: "uncertain" as const })),
-    ];
-    const projected = projectSceneForPrompt(scene.state, anchors, pendingOverlays);
+    const ledger = new SceneLedgerStore(this.db, this.roleId);
+    const scene = ledger.getWindowState(windowId, "story");
+    const projected = ledger.projectCurrent(windowId, scene, uncertain);
     const fields = sceneFields(projected.state);
     const hidden = new Set([...uncertain, ...projected.uncertainKeys]);
     const confirmedAnchors = this.db.prepare(`SELECT a.field_key AS key,a.updated_at AS at FROM scene_field_versions a

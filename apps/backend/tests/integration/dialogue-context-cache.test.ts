@@ -1109,3 +1109,28 @@ test("Gate 9 (P1-07)：超长单条消息压缩基于完整原文核验否定与
     await fixture.close();
   }
 });
+
+test("窗口按实际处理执行归组，压缩起点不截掉同批连续来句，也不跨短信", async t => {
+  const fixture = createCustomFixture(new ScriptedChatModel([]));
+  t.after(() => fixture.close());
+  withStorage(fixture, ({ business }) => {
+    const { windowId, roleId } = fixture;
+    const store = new ConversationStore(business.db, roleId);
+    for (const count of [1, 3]) {
+      for (let i = 0; i < count; ++i) {
+        business.submitMessage(roleId, windowId, { content: "消息" + i, submissionId: randomUUID(), sourcePlatform: "nowadays" });
+      }
+      const { execution, messages } = store.beginExecution({ windowId })!;
+      assert.equal(messages.length, count);
+      store.commitConversation({ executionId: execution.executionId, content: "回复", statePatch: {}, countsAsConversationRound: false });
+    }
+    const cycle = selectCycleHistory(business.db, roleId, windowId, new Set(), new Date().toISOString(),
+      { baseMessages: 2, triggerNewMessages: 1 });
+    const last = cycle.messages.at(-1)!.interactionKey;
+    assert.ok(last);
+    assert.deepEqual(cycle.messages.slice(-4).map(m => m.interactionKey), [last, last, last, last]);
+    assert.notEqual(cycle.messages[1]!.interactionKey, last);
+    assert.equal(cycle.compaction?.evictedMessages.length, 2);
+    assert.equal(alignKeepStartIndex(cycle.messages.map((m, i) => i === 2 ? { ...m, channel: "phone" } : m), 2), 3);
+  });
+});

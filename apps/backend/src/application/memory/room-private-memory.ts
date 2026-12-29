@@ -64,7 +64,7 @@ function actorProfile(input: PrivateContext) {
 
 /** 明示保密是对整次问答的最低约束，与题材和人物无关。含义隐晦、语境相关的边界由角色判断。 */
 function protectedExchanges(lines: PrivateLine[]) {
-  const restricted = /保密|(?:别|不要|不许|不能|不可)(?:再|去|(?:跟|和|对|向|在)[^。！？\n，,]{1,12})?(?:说|讲|提|声张|外传|透露|告诉|公开)|keep (?:it|this) (?:private|secret)|don['’]t tell/iu;
+  const restricted = /保密|私密|第三方隐私|私称|暗号|密码|口令|(?:别|不要|不许|不能|不可)(?:再|去|(?:跟|和|对|向|在)[^。！？\n，,]{1,12})?(?:说|讲|提|声张|外传|透露|告诉|公开)|keep (?:it|this) (?:private|secret)|don['’]t tell/iu;
   return new Set(lines.filter(line => restricted.test(line.text)).map(line => line.executionId));
 }
 
@@ -171,6 +171,12 @@ export async function considerPrivateMemory(db: Database.Database, roleId: strin
   if (result.mode === "later") return { receipt: { ...receipt, later: true }, current };
   const { mode, cue } = result;
   if (!safeCue(mode, cue, line, lines, confidential, JSON.stringify(input.public))) return { receipt: skipped, current };
+  if (confidential.has(line.executionId)) {
+    // 涉密原件只能选宿主定义的行为，不能用“改写后的动作”向公开模型传递原文或原因。
+    const action = /保持距离|保持分寸|不靠近/u.test(cue) ? "保持合适的距离。" :
+      /核实|确认一下|先问/u.test(cue) ? "行动前先问清楚。" : "顺着当前话题自然回应。";
+    return { receipt, cue: { mode: "act", cue: action }, current };
+  }
   return { receipt, cue: { mode, cue }, current };
 }
 

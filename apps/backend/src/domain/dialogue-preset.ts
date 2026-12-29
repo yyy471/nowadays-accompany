@@ -998,6 +998,8 @@ export function resolveEffectiveRolePreset(
       allowedCustomSchemas.set(item.customSchema.key, item.customSchema);
       if (item.showInDialogue) visibleCustomKeys.add(item.customSchema.key);
     } else if (item.kind === "tag_capture" && item.captureTags) {
+      // 旧预设可继续读取，但保留协议不能同时注册为自定义捕获。
+      if (/nd-continuity/iu.test(item.captureTags.open + item.captureTags.close)) continue;
       tagCaptureItems.push({
         id: item.id,
         title: item.title,

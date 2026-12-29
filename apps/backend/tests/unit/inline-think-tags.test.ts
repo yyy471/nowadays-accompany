@@ -9,7 +9,9 @@ const long = "🐾".repeat(257);
 
 test("continuity_unclosed_is_bounded", () => {
   const parser = new InlineThinkTagParser(options);
-  assert.equal(parser.push(open + "a".repeat(1_000_000)).fault, "CONTINUITY_BLOCK_TOO_LONG");
+  assert.equal(parser.push(open + "a".repeat(1_000_000)).text, "");
+  assert.equal(parser.sawOverflow, true);
+  assert.equal(parser.flush().fault, "CONTINUITY_BLOCK_TOO_LONG");
   assert.equal(parser["buffer"].length, 0);
   assert.equal(parser.truncatedCount, 1);
   const short = new InlineThinkTagParser(options);
@@ -22,16 +24,17 @@ test("continuity_closed_in_same_chunk_checks_length", () => {
   const safe = "🐾".repeat(256);
   assert.equal(parseInlineThinkTags(open + safe + close + "答".repeat(100_000), options).text.length, 100_000);
   const result = parseInlineThinkTags("先" + open + long + close + "后", options);
-  assert.equal(result.text, "先");
-  assert.equal(result.fault, "CONTINUITY_BLOCK_TOO_LONG");
-  assert.equal(parseInlineThinkTags(open + "一".repeat(180) + open + "二".repeat(80) + close.repeat(2), options).fault,
-    "CONTINUITY_BLOCK_TOO_LONG");
+  assert.equal(result.text, "先后");
+  assert.equal(result.fault, undefined);
+  assert.equal(result.truncatedCount, 1);
+  assert.equal(parseInlineThinkTags(open + "一".repeat(180) + open + "二".repeat(80) + close.repeat(2) + "正文", options).text, "正文");
 });
 
 test("continuity_overflow_never_leaks_next_chunk", () => {
   const parser = new InlineThinkTagParser(options);
   assert.equal(parser.push("安全" + open + long).text, "安全");
-  for (const chunk of ["秘密", "[[nd:sprite=smile]]", close, "假正文"]) assert.equal(parser.push(chunk).text, "");
+  for (const chunk of ["秘密", "[[nd:sprite=smile]]", open, "内层", close, "仍然私密"]) assert.equal(parser.push(chunk).text, "");
+  assert.equal(parser.push(close + "外层闭合才公开").text, "外层闭合才公开");
   assert.equal(parser.flush().text, "");
   assert.equal(parser.truncatedCount, 1);
 });
@@ -44,7 +47,10 @@ test("continuity_nested_depth_is_bounded", () => {
 });
 
 test("continuity_all_split_points_are_equivalent", () => {
+  const crossed = "前<think>" + open + long + "</think>绝密" + close + "仍在思考</think>后";
+  assert.equal(parseInlineThinkTags(crossed, options).text, "前后");
   const samples = [
+    crossed,
     "前" + open + "a🐾\r\n" + open + "b" + close + "</ND-CONTINUITY" + " ".repeat(100) + ">\r\n后",
     open + "🐾".repeat(256) + close + "好",
     "甲" + open + long + close + "安全？", open.repeat(5) + "秘密", "甲" + open + "秘密[[nd:scene]]{}",
