@@ -639,7 +639,7 @@ export class MobileDevices {
         this.claim = undefined;
       }
       const { address, port } = this.state.config;
-      return { ...session, hostName: mobileHostName(binding.hostId),
+      return { ...session, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true }),
         ...(this.remote && { endpoints: { via: external ? "ipv6" : "lan",
           lan: { address, port }, ipv6: this.remote.endpoint() } }) };
     }

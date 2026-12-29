@@ -63,6 +63,23 @@ function receipt(binding: MobileBinding, grant: GroupGrant, room: RoomStore, sco
 }
 
 export class MobileRooms extends MobileRoomGrants {
+  avatar(grant: GroupGrant, memberId?: string) {
+    if (!grant.seats.some(s => s.phonePresent)) throw roomDenied();
+    const room = this.rooms.mobileStore(grant.roomId);
+    if (!memberId) {
+      const { avatarId } = room.info;
+      return avatarId ? { version: avatarId, read: () => this.rooms.avatar(grant.roomId, avatarId) } : undefined;
+    }
+    // 群内只展示该席位的形象，不能借群成员编号去读角色在单聊里换上的服饰。
+    const roleId = role(grant, memberId);
+    const state = room.read();
+    const seat = state.seats.find(s => s.roleId === roleId);
+    if (!seat?.present || (state.channelOnly?.[roleId] ?? "phone") !== "phone" ||
+        !this.rooms.mobileMemberExists(roleId)) throw roomDenied();
+    const assetId = seat.homeAssetId ?? seat.assetId;
+    return assetId ? { roleId, assetId } : undefined;
+  }
+
   history(binding: MobileBinding, grant: GroupGrant) {
     return roomHistory(this.rooms.mobileStore(grant.roomId), binding, grant);
   }

@@ -111,7 +111,7 @@ export function withMobileImage<T>(storage: RoleStorage, image: PreparedMobileIm
   }
 }
 
-function fileVersion(stat: fs.BigIntStats) {
+export function fileVersion(stat: fs.BigIntStats) {
   if (!stat.isFile()) throw unavailable();
   return [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join("/");
 }
@@ -131,20 +131,27 @@ function checkedFile(storage: RoleStorage, info: MobileImageInfo) {
   } catch { throw unavailable(); }
 }
 
-async function readCheckedImage(storage: RoleStorage, info: MobileImageInfo, signal?: AbortSignal) {
-  const source = checkedFile(storage, info);
+/** 打开前后核对同一文件，避免异步读取期间目标被替换。 */
+export async function readMobileFile(source: { file: string; version: string; mediaType: string }, signal?: AbortSignal) {
   try {
     const file = await open(source.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     try {
       if (fileVersion(await file.stat({ bigint: true })) !== source.version) throw unavailable();
       const data = await file.readFile({ signal });
-      if (digest(data) !== info.sha256 || detectImageFormat(data)?.mediaType !== source.mediaType) throw unavailable();
-      return { data, version: source.version };
+      if (detectImageFormat(data)?.mediaType !== source.mediaType) throw unavailable();
+      return data;
     } finally { await file.close(); }
   } catch {
     signal?.throwIfAborted();
     throw unavailable();
   }
+}
+
+async function readCheckedImage(storage: RoleStorage, info: MobileImageInfo, signal?: AbortSignal) {
+  const source = checkedFile(storage, info);
+  const data = await readMobileFile(source, signal);
+  if (digest(data) !== info.sha256) throw unavailable();
+  return { data, version: source.version };
 }
 
 /** 模型只使用本轮已去掉元数据的手机附件。图片数据只存在于出站请求内存中。 */

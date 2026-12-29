@@ -3,6 +3,7 @@ import { isMobileExecution } from "../role/mobile-history.js";
 import type Database from "better-sqlite3";
 import type { TurnMutationOperation } from "../../domain/conversation.js";
 import { AppError, WindowNotFoundError } from "../../domain/errors.js";
+import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
 import { SceneLedgerStore } from "./scene-ledger-store.js";
 import { SceneFieldStore } from "./scene-field-store.js";
 
@@ -226,10 +227,11 @@ const MESSAGE_COLUMNS = `m.message_id, m.window_id, m.sender, m.content, m.statu
 /** 用户消息按处理执行归属，未处理时回退到实际领取执行；助手消息按自身执行归属。 */
 function ownerExecutionId(row: MessageRow): string | null {
   if (row.sender === "user") {
+    // 手机重试和中断恢复入队后仍保留上次执行。新执行领取前按待处理原文保护，不能在桌面改写。
     return (
       row.processed_by_execution_id ??
       row.claimed_by_execution_id ??
-      row.execution_id
+      (row.submission_id?.startsWith(MOBILE_SUBMISSION_PREFIX) ? null : row.execution_id)
     );
   }
   return row.execution_id;
