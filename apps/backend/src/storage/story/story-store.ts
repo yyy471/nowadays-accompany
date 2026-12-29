@@ -3,7 +3,7 @@ import path from "node:path";
 import { AppError } from "../../domain/errors.js";
 import type { Original } from "../../domain/novel-events.js";
 import { randomUUID } from "node:crypto";
-import { storyPageSize, type SourceDocument, type Artwork, type Bookmark, type StoryHead, type StoryTurn,
+import { storyExcerpt, storyPageSize, type StorySearchPage, type StorySearchQuery, type StoryHit, type SourceDocument, type Artwork, type Bookmark, type StoryHead, type StoryTurn,
   type TurnHeader, type StoryPage, type ThreadPage, type VolumeQuery, type ThreadQuery } from "../../domain/story.js";
 import type { Edition, Manuscript } from "../../domain/story-state.js";
 import { openVersionedDatabase } from "../core/schema-verify.js";
@@ -85,6 +85,14 @@ export class StoryStore {
   read(): Edition {
     const row = this.db.prepare("SELECT state,progress FROM book WHERE singleton=1").get() as { state: string; progress: string };
     return { manuscript: JSON.parse(row.state), progress: JSON.parse(row.progress) };
+  }
+
+  // 书架不需要正文、草稿或完整创作状态。
+  readingPosition() {
+    const row = this.db.prepare(`SELECT t.sequence, t.volume, json_extract(b.progress, '$.novel') AS novel
+      FROM book b JOIN turns t ON t.id=json_extract(b.progress, '$.turnId') WHERE b.singleton=1`)
+      .get() as { sequence: number; volume: number; novel: number } | undefined;
+    return row && { sequence: row.sequence, volume: row.volume, novel: !!row.novel };
   }
 
   /** 进度保存与内容修订分开，避免一次翻页破坏已经发起的创作。 */
@@ -183,6 +191,30 @@ export class StoryStore {
     if (more) rows.pop();
     const items: TurnHeader[] = rows.reverse().map(raw => JSON.parse(raw));
     return { items, nextBefore: more ? items[0]!.sequence : null };
+  }
+
+  searchPage({ before, keyword, volume, person, limit = storyPageSize }: StorySearchQuery): StorySearchPage {
+    // 序号倒序遍历，每轮只取第一个匹配分镜。SQLite 单个 min 使同组列来自对应行。
+    const filters = ["t.sequence < ?"];
+    const params: (string | number)[] = [before];
+    if (volume) { filters.push("t.volume = ?"); params.push(volume); }
+    if (person) {
+      filters.push("EXISTS (SELECT 1 FROM json_each(t.header, '$.people') WHERE value=?)");
+      params.push(person);
+    }
+    if (keyword) {
+      filters.push("(instr(lower(json_extract(f.value,'$.text')), lower(?)) OR instr(lower(json_extract(f.value,'$.speaker')), lower(?)))");
+      params.push(keyword, keyword);
+    }
+    const rows = this.db.prepare(`SELECT t.id, t.volume, t.sequence, min(f.key) AS frame,
+        coalesce(json_extract(f.value,'$.speaker'), '') AS speaker, json_extract(f.value,'$.text') AS excerpt
+      FROM turns t CROSS JOIN json_each(t.content, '$.frames') f
+      WHERE ${filters.join(" AND ")}
+      GROUP BY t.sequence ORDER BY t.sequence DESC LIMIT ?`).all(...params, limit + 1) as StoryHit[];
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    const items = rows.map(row => ({ ...row, excerpt: storyExcerpt(row.excerpt, keyword) }));
+    return { items, nextBefore: more ? items.at(-1)!.sequence : null };
   }
 
   headers(): TurnHeader[] {

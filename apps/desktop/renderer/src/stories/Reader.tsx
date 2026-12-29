@@ -2,10 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Button, ControlButton, DropdownMenu, Icon, Modal, Select, useConfirm, useMotionPolicy, type IconName, type MenuItem } from '../ui';
 import { artCover, fallbackArt, imageOf, localArt } from './art';
 import { anchor, volumeCaption } from './playback';
+import { Archive, ReadingMemory, type ArchiveState } from './readingMemory';
 import { StoryPassage } from './StoryPassage';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
-import { artPath, type LibraryData, type StoryDetail } from './story-api';
+import { artPath, type ChapterDraft, type LibraryData, type StoryDetail } from './story-api';
 import { stories } from './story-api';
 import { errorText } from '../lib/error-text';
 import { StoryPanel } from './StoryPanel';
@@ -87,6 +88,7 @@ function Backdrop({ src, fallback }: { src: string; fallback: string }) {
 export function Reader({ shelf, change, back, opening, begin, session, models }: ReaderProps) {
   const [book, ...others] = shelf.books;
   const patch = (value: Partial<Book>) => change({ books: [{ ...book, ...value }, ...others] });
+  const chronicle = useRef<ChapterDraft | undefined>(undefined);
   const [panel, show] = useState<Panel | null>(null);
   const [lastResource, setLastResource] = useState<Panel>('人物');
   const [auto, play] = useState(false);
@@ -111,6 +113,10 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   const input = useRef<HTMLTextAreaElement>(null);
   const player = usePlayerComposer('story:' + book.id, book.draft, draft => patch({ draft }), 32000, input);
   const novel = useRef<HTMLDivElement>(null);
+  // 保存资料会改变版本。保留当前作品的筛选与选中项，仅重新核对带版本的分页数据。
+  const fields = useMemo<Partial<ArchiveState>>(() => ({}), [book.id]);
+  const memory = useMemo(() => new ReadingMemory(fields), [fields, session?.story.revision, session?.story.turns[0].id]);
+  const [reviewing, review] = useState(false);
   const reviewPosition = useRef<{ key: string; top: number } | null>(null);
   const reduced = useMotionPolicy().reduced || !shelf.motion;
   const { probe, end } = usePage(book);
@@ -199,6 +205,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   }
   function step() {
     if (hidden) { hide(false); return; }
+    if (reviewing) { returnToProgress(); play(false); return; }
     if (!done) { complete(); return; }
     if (atPageEnd && session?.story.nextAfter) {
       // 自动播放跨页时等正文就绪再计时。读页失败后停下来，避免循环请求。
@@ -210,7 +217,15 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     }
   }
 
+  function returnToProgress() {
+    const host = novel.current;
+    if (host) host.scrollTop = host.scrollHeight;
+    reviewPosition.current = null;
+    review(false);
+  }
+
   function focus(initial = '') {
+    if (novel.current && reviewing) returnToProgress();
     if (finished) return;
     play(false);
     complete();
@@ -274,13 +289,28 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
 
   useLayoutEffect(() => {
     const node = novel.current;
-    if (!node) { reviewPosition.current = null; return; }
+    if (!node) { review(false); return; }
     // 从服务设置返回同一段时保留回看位置。换段后继续跟随最新正文。
     if (reviewPosition.current?.key !== key) reviewPosition.current = null;
     if (reviewPosition.current) node.scrollTop = reviewPosition.current.top;
-    const follow = () => { if (!reviewPosition.current) node.scrollTop = node.scrollHeight; };
+    let followed = -1;
+    const follow = () => {
+      if (reviewPosition.current && node.scrollTop + node.clientHeight < node.scrollHeight - 4) {
+        review(true);
+        return;
+      }
+      reviewPosition.current = null;
+      review(false);
+      node.scrollTop = node.scrollHeight;
+      followed = node.scrollTop;
+    };
     const readPosition = () => {
-      reviewPosition.current = node.scrollTop + node.clientHeight >= node.scrollHeight - 4 ? null : { key, top: node.scrollTop };
+      // 初次排版时最后一行和字体可能晚于 scroll 事件到达。跟随产生的事件不能误判为上翻。
+      if (!reviewPosition.current && node.scrollTop === followed) return;
+      const away = node.scrollTop + node.clientHeight < node.scrollHeight - 4;
+      reviewPosition.current = away ? { key, top: node.scrollTop } : null;
+      review(away);
+      if (away) play(false);
     };
     follow();
     const observer = new ResizeObserver(follow);
@@ -288,7 +318,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     if (node.firstElementChild) observer.observe(node.firstElementChild);
     node.addEventListener('scroll', readPosition);
     return () => { observer.disconnect(); node.removeEventListener('scroll', readPosition); };
-  }, [key, book.novel, hidden]);
+  }, [key, book.novel, hidden, memory]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -322,7 +352,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
   function tool(name: string, icon: IconName, action: () => void, caption?: string, pressed?: boolean) {
     return <ControlButton key={name} title={name} aria-label={name} aria-pressed={pressed}
       className="story-link" disabled={icon === 'play' && last} onClick={action}>
-      <Icon name={icon} size={19} />{caption && <span title={caption}>{caption}</span>}
+      <Icon name={icon} size={19} />{caption && <span className="story-tool-caption" title={caption}>{caption}</span>}
     </ControlButton>;
   }
 
@@ -331,12 +361,18 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
     { id: 'settings', icon: 'settings', label: '阅读设置', onSelect: () => openPanel('阅读设置') },
     { id: 'hide', icon: 'expand', label: '隐藏界面', onSelect: () => { play(false); hide(true); } },
     ...(undoable && session ? [
-      { id: 'rewrite', icon: 'refresh' as const, label: '重新生成本轮', separatorBefore: true, onSelect: () => { play(false); void session.turn('rewrite'); } },
+      { id: 'rewrite', icon: 'refresh' as const, label: '重新生成本轮', separatorBefore: true, onSelect: async () => {
+        play(false);
+        if (await confirm({ title: '重新生成最新一轮？', tone: 'danger', confirmLabel: '确认重新生成',
+          description: '生成成功后将替换最新一轮原文及相关剧情变化。会重新请求模型，可能产生文字和绘影费用。' })) {
+          await session.turn('rewrite');
+        }
+      } },
       { id: 'undo', icon: 'reset' as const, label: '撤回本轮', tone: 'danger' as const, onSelect: () => { void undoTurn(); } },
     ] : []),
   ];
 
-  return <main className="story-stage story-reader" data-novel={book.novel && !hidden}
+  return <Archive.Provider value={memory}><main className="story-stage story-reader" data-novel={book.novel && !hidden}
     data-novel-paper={book.novel ? novelPaper : undefined}
     data-hidden={hidden} data-compose={compose} data-busy={busy} data-rest={rest} aria-label={book.title}>
     <Backdrop key={[book.id, book.volumeNumber, session?.story.validFrom, session?.story.retired?.length].join('/')}
@@ -386,6 +422,9 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
             </ControlButton>}
           </div>
         )}
+        {book.novel && reviewing && <ControlButton className="story-return" onClick={returnToProgress}>
+          <Icon name="chev-down" size={16} />正在回看 · 回到当前进度
+        </ControlButton>}
         {book.novel ? <div className="story-novel" ref={novel}>
           <article className="story-novel-page">
             <ControlButton className="story-novel-ribbon" aria-label="打开故事资料" title="资料"
@@ -418,7 +457,7 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
               {auto ? '自动播放中' : !done ? '显示全文' : end < text.length ? '下一页' : '下一段'}<Icon name="arrow-right" />
             </ControlButton> : !busy && !finished && (session?.story.awaitingChoice
               ? <ControlButton className="story-cta" onClick={() => focus()}>轮到你决定<Icon name="pen" /></ControlButton>
-              : hasMore ? <ControlButton className="story-cta" disabled={asking || session?.saving} onClick={() => {
+              : hasMore ? <ControlButton className="story-cta" disabled={reviewing || asking || session?.saving} title={reviewing ? '请先回到当前进度' : undefined} onClick={() => {
                   if (session) void session.turn('continue');
                   else patch(nextTurn(book));
                 }}>继续故事<Icon name="arrow-right" /></ControlButton>
@@ -471,10 +510,10 @@ export function Reader({ shelf, change, back, opening, begin, session, models }:
       {session && activeSceneArt && <Modal open={zoomed} title="本幕画面" className="story-style-large" onClose={() => setZoomed(false)}>
         <div className="ui-modal-content"><img src={artPath(session.story.id, activeSceneArt.id)} alt="本幕画面" /></div>
       </Modal>}
-      {panel && session && <StoryPanel panel={panel} term={term} open={openPanel} close={() => show(null)}
+      {panel && session && <StoryPanel chronicle={chronicle} panel={panel} term={term} open={openPanel} close={() => show(null)}
         session={session} complete={done} models={models ?? []} shelf={shelf} change={change} patch={patch} end={end} />}
       {panel && !session && <ReaderPanel panel={panel} shelf={shelf} change={change} patch={patch} end={end}
         open={openPanel} close={() => show(null)} />}
     </>}
-  </main>;
+  </main></Archive.Provider>;
 }

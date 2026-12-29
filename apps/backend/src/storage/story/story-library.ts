@@ -216,6 +216,20 @@ export class StoryLibrary {
     }
   }
 
+  readingPosition(id: string) {
+    if (this.entry(id).phase !== "ready") throw unavailable();
+    const opened = this.opened.get(id);
+    let temporary: StoryStore | undefined;
+    try {
+      // 仅预览当前选书，不访问正文、不改变最近阅读排序，也不长期占用其他作品的连接。
+      if (!opened) temporary = new StoryStore(this.directory(id), false);
+      const position = (opened ?? temporary!).readingPosition();
+      if (!position) throw unavailable();
+      return position;
+    } catch { throw unavailable(); }
+    finally { temporary?.close(); }
+  }
+
   get(id: string, visit = false): StoryStore {
     const row = this.entry(id);
     let book = this.opened.get(id);

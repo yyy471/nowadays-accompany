@@ -15,6 +15,7 @@ import { StoryWorkshopChat, StoryWorkshopNotes, StoryWorkshopNotesBody, useIdeaE
 import { InlineVisuals } from './StoryVisuals';
 import { SourceList, StorySources } from './StorySources';
 import { WorldReviewPanel } from './WorldReviewPanel';
+import { StoryEdits, useEditGate } from './StoryEdits';
 import { PlanRecords } from './Dossier';
 import { PlanCover, planSections } from './PlanCover';
 import { prepareFirstPlan } from '../../../../backend/src/domain/story';
@@ -280,7 +281,13 @@ export function StoryStudio({ library, back, start }: Props) {
   const [draft, display] = useState(() => library.project.draft ?? newProject(library.models));
   const initialOptions = useRef(draft.options);
   const [costs, setCosts] = useState(library.project.proofCosts);
-  const [candidate, propose] = useState<StoryPlan>();
+  const edits = useEditGate();
+  const [candidate, setCandidate] = useState<StoryPlan>();
+  const proposal = useRef<StoryPlan | undefined>(undefined);
+  function propose(next: StoryPlan | undefined) {
+    proposal.current = next;
+    setCandidate(next);
+  }
   const [progress, preview] = useState<PublicPreview>();
   const [instruction, instruct] = useState('');
   const [pending, respond] = useState<{ user: string; reply: string }>();
@@ -374,7 +381,8 @@ export function StoryStudio({ library, back, start }: Props) {
     }
   };
 
-  function jumpToMissing(key: MissingKey) {
+  async function jumpToMissing(key: MissingKey) {
+    if (!await edits.check()) return;
     if (key === 'title' || key === 'genre') {
       pendingFocus.current = key;
       if (editingBasic) {
@@ -464,7 +472,7 @@ export function StoryStudio({ library, back, start }: Props) {
   }
 
   async function leave() {
-    if (busy || pending) return;
+    if (busy || pending || !await edits.check()) return;
     if (candidate && !await confirm({ title: '离开本次审阅？', description: '未采用的修订将丢弃，原企划保留。',
       confirmLabel: '保留原企划' })) return;
     if (!valid && !await confirm({ title: '保留最后一次有效草稿？', description: '未填完的字段无法保存。',
@@ -473,7 +481,7 @@ export function StoryStudio({ library, back, start }: Props) {
     wait(true);
     try {
       cancelAutosave();
-      if (canSave(draft) && hasWork) await persist(draft);
+      if (canSave(current.current) && hasWork) await persist(current.current);
       back();
     } catch (cause) { error(cause); wait(false); }
   }
@@ -544,7 +552,8 @@ export function StoryStudio({ library, back, start }: Props) {
   }
 
   async function generate(customInstruction?: string) {
-    if (request.current || !draft.idea.trim() || !modelReady) return;
+    if (request.current || !draft.idea.trim() || !modelReady || !await edits.check()) return;
+    const submitted = current.current;
     const text = customInstruction ?? '';
     const controller = request.current = new AbortController();
     report('');
@@ -557,10 +566,10 @@ export function StoryStudio({ library, back, start }: Props) {
     setEditingOutline(false);
     setEditingOpening(false);
     try {
-      await persist(draft);
+      await persist(submitted);
       if (controller.signal.aborted) return;
-      let research = draft.research;
-      const result = await stories.propose(draft, text, controller.signal, event => {
+      let research = submitted.research;
+      const result = await stories.propose(submitted, text, controller.signal, event => {
         if (event.research) research = event.research;
         preview(event);
       });
@@ -589,7 +598,8 @@ export function StoryStudio({ library, back, start }: Props) {
     }
   }
 
-  function openTrial() {
+  async function openTrial() {
+    if (!await edits.check()) return;
     if (section === 'production') {
       styleHostRef.current?.querySelector<HTMLButtonElement>('.story-style-link')?.click();
     } else {
@@ -647,9 +657,9 @@ export function StoryStudio({ library, back, start }: Props) {
   }
 
   async function publish() {
-    if (!draft.plan || busy || creating || candidate) return;
+    if (!draft.plan || busy || creating || candidate || !await edits.check()) return;
     wait(true);
-    try { await persist(draft); start(await stories.publish(revision.current)); }
+    try { await persist(current.current); start(await stories.publish(revision.current)); }
     catch (cause) { error(cause); wait(false); }
   }
 
@@ -852,9 +862,9 @@ export function StoryStudio({ library, back, start }: Props) {
             <nav ref={planNav} className="story-plan-nav" aria-label="企划内容">
               {(Object.keys(planSections) as (keyof typeof planSections)[]).map(id =>
                 (id !== 'production' || !candidate) && <ControlButton key={id} className="story-plan-select" aria-pressed={section === id}
-                  onClick={() => {
+                  onClick={async () => {
                     if (id === section) planNav.current?.scrollIntoView({ block: 'start' });
-                    else { scrollSection.current = true; showSection(id); }
+                    else if (await edits.check()) { scrollSection.current = true; showSection(id); }
                   }}>{planSections[id]}</ControlButton>)}
             </nav>
             <div key={section} className="story-plan-body story-stack">
@@ -875,9 +885,11 @@ export function StoryStudio({ library, back, start }: Props) {
                 />
               )}
               {(section === 'people' || section === 'world') &&
-                <PlanRecords world={plan.world} sources={draft.research?.sources} people={section === 'people'}
-                  picture={(target, subject) => inlineVisual(target, subject, target === 'person' ? '人物参考图' : '场景参考图')}
-                  save={change => updatePlan({ world: { ...plan.world, ...change } })} />}
+                <StoryEdits.Provider value={edits.slot}>
+                  <PlanRecords check={edits.check} world={plan.world} sources={draft.research?.sources} people={section === 'people'}
+                    picture={(target, subject) => inlineVisual(target, subject, target === 'person' ? '人物参考图' : '场景参考图')}
+                    save={change => updatePlan({ world: { ...plan.world, ...change } })} />
+                </StoryEdits.Provider>}
               {section === 'sources' && <>
                 <div className="story-row story-wrap story-sources-toolbar">
                   <h2>创作资料与核对</h2>
@@ -920,8 +932,10 @@ export function StoryStudio({ library, back, start }: Props) {
             <div className="story-row story-commit-actions">
               {!candidate && <Button variant="ghost" disabled={busy || !valid} onClick={() => focusChat('discuss')}>继续共创</Button>}
               {candidate ? <>
-                <Button onClick={() => propose(undefined)}>保留原稿</Button>
-                <Button variant="primary" disabled={!valid} onClick={() => { patch({ plan: candidate }); propose(undefined); }}>采用修订</Button>
+                <Button onClick={async () => { if (await edits.check()) { propose(undefined); showSection('opening'); } }}>保留原稿</Button>
+                <Button variant="primary" disabled={!valid} onClick={async () => {
+                  if (await edits.check() && proposal.current) { patch({ plan: proposal.current }); propose(undefined); }
+                }}>采用修订</Button>
               </> : <>
                 <small>{draft.proof?.asCover ? '试画已选作首卷封面，不再重复绘制。' : draft.options.painter && ['keyframes', 'cinema'].includes(draft.options.drawing) && draft.options.imageLimit !== 0
                   ? '开演后会自动绘制封面。' : '可随时调整阅读与绘影。'}</small>
@@ -951,5 +965,6 @@ export function StoryStudio({ library, back, start }: Props) {
     </Modal>
 
     {ideaEditor.modals(library.models)}
+    {edits.dialog}
   </main>;
 }

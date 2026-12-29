@@ -4,6 +4,7 @@ import {
   changedCharacterFields, hasCharacterProtection, normalizeLockedFields, revisedArticle,
   type CharacterLockedField,
 } from '../../../../backend/src/domain/story';
+import { usePendingEdit } from './StoryEdits';
 import { ArticleSource } from './StorySources';
 import type { Article, Character, SourceDocument, StoryWorld } from './story-api';
 
@@ -53,9 +54,11 @@ export function PersonForm({ initial, save, cancel, existing, immutable }: Edito
             onChange={e => onChange(e.target.value)} />}
     </Field>;
   }
-  return <form className="story-stack" onSubmit={async e => {
-    e.preventDefault();
-    if (!person.name.trim() || duplicate || busy) return;
+  const valid = !!person.name.trim() && !duplicate;
+  const dirty = clearedProtection || JSON.stringify(person) !== JSON.stringify(initial);
+  usePendingEdit(dirty ? { label: '人物档案', valid, busy, save: submit } : null);
+  async function submit() {
+    if (!valid || busy) return false;
     wait(true);
     try {
       const next: Character = { ...person, name: person.name.trim(), locked: person.locked };
@@ -68,10 +71,11 @@ export function PersonForm({ initial, save, cancel, existing, immutable }: Edito
         delete next.lockedFields;
       }
       await save(next);
-    }
-    catch (error) { report(error instanceof Error ? error.message : '保存人物失败。'); }
+      return true;
+    } catch (error) { report(error instanceof Error ? error.message : '保存人物失败。'); return false; }
     finally { wait(false); }
-  }}>
+  }
+  return <form className="story-stack" onSubmit={e => { e.preventDefault(); void submit(); }}>
     <div className="story-pair">{field('name', '人物称呼')}{field('bond', '关系')}</div>
     {field('identity', '身份与来历', 2)}
     {field('appearance', '形象与衣着', 2)}
@@ -88,7 +92,7 @@ export function PersonForm({ initial, save, cancel, existing, immutable }: Edito
       ) : null}
     </div> : null}
     {error && <p role="alert">{error}</p>}
-    <FormActions busy={busy} valid={!!person.name.trim() && !duplicate} cancel={cancel} />
+    <FormActions busy={busy} valid={valid} cancel={cancel} />
   </form>;
 }
 
@@ -99,14 +103,17 @@ export function ArticleForm({ initial, save, cancel, existing, immutable, source
   const changed = entry.text !== initial.text || entry.title !== initial.title || entry.category !== initial.category;
   const duplicate = existing?.includes(entry.title.trim());
   const valid = !!entry.title.trim() && !!entry.text.trim() && !duplicate;
-  return <form className="story-stack" onSubmit={async e => {
-    e.preventDefault();
-    if (!valid || busy) return;
+  usePendingEdit(changed || initial.locked !== entry.locked ? { label: '世界书设定', valid, busy, save: submit } : null);
+  async function submit() {
+    if (!valid || busy) return false;
     wait(true);
-    try { await save(revisedArticle(initial, { ...entry, title: entry.title.trim(), locked: changed || entry.locked })); }
-    catch (error) { report(error instanceof Error ? error.message : '保存设定失败。'); }
+    try {
+      await save(revisedArticle(initial, { ...entry, title: entry.title.trim(), locked: changed || entry.locked }));
+      return true;
+    } catch (error) { report(error instanceof Error ? error.message : '保存设定失败。'); return false; }
     finally { wait(false); }
-  }}>
+  }
+  return <form className="story-stack" onSubmit={e => { e.preventDefault(); void submit(); }}>
     <div className="story-pair">
       <Field label="条目名" error={duplicate ? '条目名已存在。' : undefined}>
         <Input maxLength={160} readOnly={immutable} value={entry.title} onChange={e => update({ ...entry, title: e.target.value })} />
@@ -123,7 +130,8 @@ export function ArticleForm({ initial, save, cancel, existing, immutable, source
   </form>;
 }
 
-export function PlanRecords({ world, save, sources, people, picture }: {
+export function PlanRecords({ world, save, sources, people, picture, check }: {
+  check: () => boolean | Promise<boolean>;
   world: StoryWorld;
   sources: SourceDocument[] | undefined;
   people: boolean;
@@ -200,20 +208,23 @@ export function PlanRecords({ world, save, sources, people, picture }: {
   return <ListDetailLayout className="story-plan-directory" listTitle={people ? '人物名单' : '世界书'}
     listTools={<div className="story-plan-filters">
       <SearchInput label="搜索资料" placeholder={people ? '姓名、身份或经历' : '条目、正文或关键词'} value={filter}
-        onChange={e => { search(e.target.value); cancel(); }}
-        clear={{ label: '清除检索', onClear: () => { search(''); cancel(); } }} />
+        onChange={e => search(e.target.value)}
+        clear={{ label: '清除检索', onClear: () => search('') }} />
       <div className="story-row">
-        {!people && <Field label="分类"><Select truncateLabel value={group} onChange={e => { choose(e.target.value); cancel(); }}>
+        {!people && <Field label="分类"><Select truncateLabel value={group} onChange={e => choose(e.target.value)}>
           <option value="">全部分类</option>
           {categories.map(c => <option key={c} value={c}>{c}</option>)}
         </Select></Field>}
-        <Button size="sm" icon="plus" onClick={() => edit(rows.length)}>添加{label}</Button>
+        <Button size="sm" icon="plus" onClick={async () => { if (await check()) edit(rows.length); }}>添加{label}</Button>
       </div>
     </div>}
     list={open => <div className="story-stack story-plan-index">
       {!visible.length && <p className="story-plan-empty-list">没有符合条件的资料。</p>}
       {visible.map(r => <ControlButton key={r.i} aria-current={editing === undefined && r.i === row?.i} className="story-index-item"
-        onClick={event => { cancel(); select(r.i); open(event.currentTarget); }}>
+        onClick={async event => {
+          const target = event.currentTarget;
+          if (await check()) { cancel(); select(r.i); open(target); }
+        }}>
         <strong>{r.title}{r.locked ? ' · 已保护' : ''}</strong>
         <span className="story-file-excerpt">{r.text}</span>
       </ControlButton>)}

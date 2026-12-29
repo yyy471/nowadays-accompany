@@ -200,8 +200,18 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: .06em;
 }
-.story-meta-line {
+.story-resume {
   flex: none;
+  font: 500 13px/1.3 var(--nd-semantic-font-body);
+  letter-spacing: .06em;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--theater-brass);
+}
+.story-meta-line {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font: 500 13px/1.3 var(--nd-semantic-font-body);
   letter-spacing: .12em;
   color: var(--theater-brass);

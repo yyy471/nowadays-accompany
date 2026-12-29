@@ -78,12 +78,10 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
     wait(true);
     try {
       const story = await stories.open(book.id);
-      const next = options?.novel && !story.progress.novel
-        ? { ...story, progress: { ...story.progress, novel: true } }
+      const next = options?.novel !== undefined && options.novel !== story.progress.novel
+        ? { ...story, progress: { ...story.progress, novel: options.novel } }
         : story;
-      if (options?.novel && !story.progress.novel) {
-        void stories.progress(story.id, story.revision, next.progress).catch(() => {});
-      }
+      if (next !== story) await stories.progress(story.id, story.revision, next.progress);
       select({ story: next, fresh: false });
       report('');
     } catch (error) { report(errorText(error)); }
@@ -110,7 +108,7 @@ export default function Stories({ night, exit, configure }: { night: boolean; ex
       : <>
         <Library shelf={{ ...prefs, draft: null, hasProject: !!library.project.draft, books: library.books.map(poster) }}
           paintingIds={paintingIds}
-          change={settings} onOpen={open} onOpenNovel={book => open(book, { novel: true })} create={() => create(true)} back={exit}
+          change={settings} onOpen={open} onMode={(book, novel) => open(book, { novel })} create={() => create(true)} back={exit}
           manageStory={{
             async save(id, value) {
               const edit = value.title ? { kind: 'rename' as const, title: value.title } :

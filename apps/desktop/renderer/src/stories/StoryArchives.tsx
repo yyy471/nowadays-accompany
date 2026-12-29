@@ -3,6 +3,8 @@ import { Button, ControlButton, Disclosure, Field, Input, Select, Textarea, useC
 import { errorText } from '../lib/error-text';
 import { fallbackArt, localArt } from './art';
 import { artPath, stories, type ChapterDraft, type StoryWorld, type TurnHeader } from './story-api';
+import { useArchive, useArchiveValue } from './readingMemory';
+import { usePendingEdit } from './StoryEdits';
 import { Elapsed } from './StorySettings';
 import type { Reading } from './useReading';
 import type { PassageTarget } from './StoryPassage';
@@ -17,8 +19,15 @@ export interface ArchivesProps {
 export function Threads({ session, editable, world, read }: ArchivesProps) {
   const { story, edit } = session;
   const [focus, change] = useState(world.direction || world.focus);
-  const [person, select] = useState('');
+  const [person, select] = useArchiveValue('related', '');
   const [problem, report] = useState('');
+  const dirty = focus.trim() !== (world.direction || world.focus).trim();
+  const valid = editable && !!focus.trim() && dirty;
+  async function save() {
+    try { await edit({ kind: 'focus', focus }); report(''); return true; }
+    catch (error) { report(errorText(error)); return false; }
+  }
+  usePendingEdit(dirty ? { label: '剧情方向', valid, busy: session.saving, save } : null);
   const before = editable ? undefined : (story.turns.find(turn => turn.id === session.progress.turnId) ?? story.turns.at(-1))?.sequence;
   return <>
     <div className="story-thread">
@@ -29,8 +38,7 @@ export function Threads({ session, editable, world, read }: ArchivesProps) {
     <Disclosure title="调整方向" description="下一次继续时沿新方向发展，过去的经历会保留。">
       <div className="story-stack">
         <Field label="新的方向"><Textarea rows={2} value={focus} maxLength={3000} onChange={e => change(e.target.value)} /></Field>
-        <Button variant="primary" disabled={!editable || !focus.trim() || focus.trim() === (world.direction || world.focus)} busy={session.saving}
-          onClick={() => edit({ kind: 'focus', focus }).catch(error => report(errorText(error)))}>保存方向</Button>
+        <Button variant="primary" disabled={!valid} busy={session.saving} onClick={save}>保存方向</Button>
       </div>
     </Disclosure>
     <Field label="查看关联经历"><Select value={person} onChange={e => select(e.target.value)}>
@@ -44,8 +52,11 @@ export function Threads({ session, editable, world, read }: ArchivesProps) {
 
 function ThreadList({ session, person, before, read }: Pick<ArchivesProps, 'session' | 'read'> & { person: string; before?: number }) {
   const { id, revision } = session.story;
-  const [shown, list] = useState<TurnHeader[]>([]);
-  const [cursor, setCursor] = useState<number | null | undefined>(before);
+  const memory = useArchive();
+  const key = JSON.stringify([person, before]);
+  const cached = memory.thread?.key === key ? memory.thread : undefined;
+  const [shown, list] = useState<TurnHeader[]>(cached?.rows ?? []);
+  const [cursor, setCursor] = useState<number | null | undefined>(cached ? cached.cursor : before);
   const [problem, report] = useState('');
   const [busy, wait] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -63,7 +74,9 @@ function ThreadList({ session, person, before, read }: Pick<ArchivesProps, 'sess
       if (controller.signal.aborted) return;
       const line = timeline.current?.querySelector('article');
       if (line) saved.current = { line, top: line.getBoundingClientRect().top };
-      list(current => [...page.items, ...current]);
+      const rows = [...page.items, ...shown];
+      memory.thread = { key, rows, cursor: page.nextBefore };
+      list(rows);
       setCursor(page.nextBefore);
     } catch (error) {
       if (!controller.signal.aborted) report(errorText(error));
@@ -72,11 +85,11 @@ function ThreadList({ session, person, before, read }: Pick<ArchivesProps, 'sess
     }
   }
   useEffect(() => {
-    void load();
+    if (!cached) void load();
     return () => { request.current?.abort(); request.current = null; };
   }, []);
   useLayoutEffect(() => {
-    const host = timeline.current?.closest<HTMLElement>('.story-drawer-panel');
+    const host = timeline.current?.closest<HTMLElement>('.story-drawer-body');
     const old = saved.current;
     if (host && old?.line.isConnected) host.scrollTop += old.line.getBoundingClientRect().top - old.top;
     saved.current = null;
@@ -105,17 +118,30 @@ function ThreadList({ session, person, before, read }: Pick<ArchivesProps, 'sess
   </>;
 }
 
-export function Volumes({ session, editable, world, read }: ArchivesProps) {
+export function Volumes({ session, editable, world, read, chronicle }: ArchivesProps & {
+  chronicle: React.RefObject<ChapterDraft | undefined>;
+}) {
   const { story, edit } = session;
-  const [number, select] = useState(story.volumes.length);
-  const [draft, write] = useState<ChapterDraft>();
+  const [number, select] = useArchiveValue('volume', story.volumes.length);
+  const [draft, write] = useState<ChapterDraft | undefined>(() => editable ? chronicle.current : undefined);
+  const [original, baseline] = useState(draft);
+  const dirty = draft && JSON.stringify(original) !== JSON.stringify(draft);
+  usePendingEdit(dirty ? {
+    label: '编年史', temporary: true, busy: session.saving,
+    save: () => { chronicle.current = draft; return true; },
+  } : null);
+  function handwrite() {
+    const value = { title: '', outline: '', chronicle: world.summary };
+    baseline(value);
+    write(value);
+  }
   const [problem, report] = useState('');
   const [preparing, wait] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const preparingDraft = !!draft;
   useLayoutEffect(() => {
-    if (preparingDraft) heading.current?.closest('[role="dialog"]')?.scrollTo({ top: 0 });
+    if (preparingDraft) heading.current?.closest('.story-drawer-body')?.scrollTo({ top: 0 });
   }, [preparingDraft]);
   const confirm = useConfirm();
   const volume = story.volumes[number - 1]!;
@@ -125,7 +151,7 @@ export function Volumes({ session, editable, world, read }: ArchivesProps) {
   async function prepare() {
     const op = controller.current = new AbortController();
     report(''); wait(true);
-    try { write(await stories.chronicle(story.id, story.revision, op.signal)); }
+    try { baseline(undefined); write(await stories.chronicle(story.id, story.revision, op.signal)); }
     catch (error) { report(errorText(error)); }
     finally { wait(false); controller.current = null; }
   }
@@ -134,6 +160,7 @@ export function Volumes({ session, editable, world, read }: ArchivesProps) {
     try {
       if (kind === 'resume') await edit({ kind });
       else if (draft) await edit(kind === 'volume' ? { kind, ...draft } : { kind, chronicle: draft.chronicle });
+      chronicle.current = undefined;
       write(undefined);
       if (kind !== 'finish') select(story.volumes.length + 1);
     } catch (error) { report(errorText(error)); }
@@ -147,7 +174,11 @@ export function Volumes({ session, editable, world, read }: ArchivesProps) {
     <Field label="下卷方向"><Textarea rows={2} maxLength={3000} value={draft.outline} onChange={e => write({ ...draft, outline: e.target.value })} /></Field>
     {problem && <p role="alert">{problem}</p>}
     <div className="story-row story-wrap">
-      <Button onClick={() => write(undefined)}>继续本卷</Button>
+      <Button disabled={session.saving} onClick={async () => {
+        if ((dirty || chronicle.current) && !await confirm({ title: '放弃编年史草稿？', description: '清除暂存内容，保留当前连载。', confirmLabel: '放弃草稿' })) return;
+        chronicle.current = undefined;
+        write(undefined);
+      }}>继续本卷</Button>
       <Button disabled={!draft.chronicle.trim() || session.saving} onClick={() => seal('finish')}>全书完结</Button>
       <Button variant="primary" busy={session.saving} disabled={!draft.chronicle.trim() || !draft.title.trim()}
         onClick={() => seal('volume')}>确认并开新卷</Button>
@@ -176,7 +207,7 @@ export function Volumes({ session, editable, world, read }: ArchivesProps) {
           <Button busy={session.saving} onClick={() => seal('resume')}>开启续篇</Button>
           : preparing ? <div className="story-row"><Elapsed label="整理编年史" /><Button onClick={() => controller.current?.abort()}>停止</Button></div>
           : <div className="story-row story-wrap">
-            <Button disabled={!editable} onClick={() => write({ title: '', outline: '', chronicle: world.summary })}>手写编年史</Button>
+            <Button disabled={!editable} onClick={handwrite}>手写编年史</Button>
             <Button disabled={!editable} icon="notebook" variant="primary" onClick={prepare}>起草编年史</Button>
           </div>)}
         {problem && <p role="alert">{problem}</p>}

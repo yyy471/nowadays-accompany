@@ -15,7 +15,7 @@ import { replace, restoreBefore } from "../../domain/story-continuity.js";
 import type { StoryNarrator } from "./narrator.js";
 import type { StoryPainter } from "./painter.js";
 import type { PaintInput, StoryEvent, TurnInput, Supplement, StyleTrial } from "../../domain/story.js";
-import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, ThreadQuery, VolumeQuery } from "../../domain/story.js";
+import type { Bookmark, LibraryData, StoryDetail, StoryEdit, StoryProject, StorySearchQuery, ThreadQuery, VolumeQuery } from "../../domain/story.js";
 import type { StoryLibrary } from "../../storage/story/story-library.js";
 import type { StoryCalls } from "../../storage/story/story-calls.js";
 import { revisionConflict, type StoryStore, type StoryImage } from "../../storage/story/story-store.js";
@@ -177,11 +177,17 @@ export class StoryService {
     store.checkPage(query.revision, volume);
     return store.turnPage(volume, query);
   }
+  search(id: string, query: StorySearchQuery) {
+    const store = this.library.get(id);
+    store.checkPage(query.revision, query.volume);
+    return store.searchPage(query);
+  }
   thread(id: string, query: ThreadQuery = {}) {
     const store = this.library.get(id);
     store.checkPage(query.revision);
     return store.threadPage(query);
   }
+  readingPosition(id: string) { return this.library.readingPosition(id); }
   progress(id: string, revision: number, mark: Bookmark): void { this.library.get(id).saveProgress(mark, revision); }
   image(id: string, asset: string) {
     const image = this.library.get(id).image(asset);

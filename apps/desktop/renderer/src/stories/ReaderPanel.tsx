@@ -40,7 +40,7 @@ export function DrawerTabs({ active, onSelect }: { active: Panel; onSelect: (pan
   </div>;
 }
 
-interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; visibleEnd?: number; }
+interface PassageProps { book: Book; end: number; onPerson: (name: string) => void; inline?: string; visibleEnd?: number; highlight?: string | undefined; }
 
 export function usePassageNames({ people, person, terms }: Book) {
   return useMemo(() => [...new Set([...(people ?? [person]), ...(terms ?? [])])]
@@ -67,33 +67,45 @@ export function passageParts(value: string, known: string[]) {
   return parts;
 }
 
-function paragraph(value: string, known: string[], onPerson: PassageProps['onPerson'], visibleEnd = value.length) {
+export function markedText(text: string, keyword?: string) {
+  if (!keyword) return text;
+  const value = text.toLowerCase(), term = keyword.toLowerCase();
+  const parts = [];
+  let start = 0;
+  for (let match = value.indexOf(term); match >= 0; match = value.indexOf(term, start)) {
+    parts.push(text.slice(start, match), <mark key={match}>{text.slice(match, match + term.length)}</mark>);
+    start = match + term.length;
+  }
+  return [...parts, text.slice(start)];
+}
+
+function paragraph(value: string, known: string[], onPerson: PassageProps['onPerson'], visibleEnd = value.length, highlight?: string) {
   return passageParts(value, known).map(({ start, end, name }) => {
     const split = Math.max(start, visibleEnd);
-    const text = end <= visibleEnd ? value.slice(start, end) :
+    const text = end <= visibleEnd ? markedText(value.slice(start, end), highlight) :
       <span key={start}>{value.slice(start, split)}<span className="story-unread" aria-hidden="true">{value.slice(split, end)}</span></span>;
     return name ? <ControlButton key={start} className="story-name" disabled={end > visibleEnd}
       aria-hidden={start >= visibleEnd || undefined} onClick={() => onPerson(name)}>{text}</ControlButton> : text;
   });
 }
 
-const Line = memo(function Line({ text, speaker, turnId, known, onPerson }: {
-  text: string; speaker?: string; turnId?: string; known: string[]; onPerson: PassageProps['onPerson'];
+const Line = memo(function Line({ text, speaker, turnId, known, onPerson, highlight }: {
+  text: string; speaker?: string; turnId?: string; highlight?: string | undefined; known: string[]; onPerson: PassageProps['onPerson'];
 }) {
   return <p data-turn={turnId}>
-    {speaker && <><b title={speaker}>{paragraph(speaker, known, onPerson)}</b>　</>}
-    {paragraph(text, known, onPerson)}
+    {speaker && <><b title={speaker}>{paragraph(speaker, known, onPerson, undefined, highlight)}</b>　</>}
+    {paragraph(text, known, onPerson, undefined, highlight)}
   </p>;
 });
 
 /** 只取已打开的公开片段。输入草稿时复用已排好的正文，翻页只重排可见范围变化的行。 */
-export function Passage({ book, end, onPerson, inline, visibleEnd }: PassageProps) {
+export function Passage({ book, end, onPerson, inline, visibleEnd, highlight }: PassageProps) {
   const { frames, index } = book;
   const known = usePassageNames(book);
   const content = useMemo(() => inline !== undefined ? paragraph(inline, known, onPerson, visibleEnd) :
-    frames.slice(0, index + 1).map((frame, i) => <Line key={frame.turnId ? frame.turnId + '/' + frame.frame : i} turnId={frame.turnId} speaker={frame.speaker} known={known}
+    frames.slice(0, index + 1).map((frame, i) => <Line highlight={highlight} key={frame.turnId ? frame.turnId + '/' + frame.frame : i} turnId={frame.turnId} speaker={frame.speaker} known={known}
       onPerson={onPerson} text={i === index ? frame.text.slice(0, end) : frame.text} />),
-  [inline, visibleEnd, known, onPerson, frames, index, end]);
+  [inline, visibleEnd, known, onPerson, frames, index, end, highlight]);
   if (inline !== undefined) return content;
   return <ReadingArea className="story-passage">
     <small><span title={book.title}>{book.title}</span>　／　{book.volume}</small>
@@ -127,7 +139,7 @@ export function ReaderPanel({ panel, shelf, change, patch, end, open, close }: P
     className={wide ? 'story-drawer-panel story-wide' : 'story-drawer-panel'}
     headerExtra={<Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
     <DrawerTabs active={panel} onSelect={open} />
-    <div className={gallery ? 'ui-modal-content story-stack story-gallery' : 'ui-modal-content story-stack'}>
+    <div key={panel} className={'ui-modal-content story-drawer-body story-stack' + (gallery ? ' story-gallery' : '')}>
       {history && <Passage book={book} end={end} onPerson={() => open('人物速览')} />}
       {(panel === '人物' || panel === '人物速览') && (book.person ? <>
         {panel === '人物速览' && <div className="story-row">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type WheelEvent } from 'react';
 import { Button, ControlButton, DropdownMenu, Field, Icon, Input, Modal, SearchInput, useConfirm } from '../ui';
 import { artCover, covers, fallbackArt, localArt } from './art';
-import { artPath, type Artwork } from './story-api';
+import { artPath, stories, type Artwork } from './story-api';
 import type { Book, Shelf } from './story';
 import { StoryBrand } from './StoryImprint';
 
@@ -10,7 +10,7 @@ interface LibraryProps {
   paintingIds?: ReadonlySet<string>;
   change: (patch: Partial<Shelf>) => void;
   onOpen: (book: Book) => void;
-  onOpenNovel?: (book: Book) => void;
+  onMode?: (book: Book, novel: boolean) => void;
   create: () => void;
   back?: () => void;
   manageStory?: {
@@ -20,11 +20,23 @@ interface LibraryProps {
   };
 }
 
-export function Library({ shelf, paintingIds, change, onOpen, onOpenNovel, create, back, manageStory }: LibraryProps) {
+export function Library({ shelf, paintingIds, change, onOpen, onMode, create, back, manageStory }: LibraryProps) {
   const { books } = shelf;
   const [selectedId, setSelectedId] = useState<string>();
   const index = Math.max(0, books.findIndex(b => b.id === selectedId));
   const book = books[index];
+  const [position, remember] = useState<{ id: string; sequence: number; volume: number; novel: boolean }>();
+  const progress = book && book.id === position?.id ? position : undefined;
+  useEffect(() => {
+    if (!book || book.needsRepair || !onMode) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void stories.readingPosition(book.id, controller.signal).then(value => {
+        if (!controller.signal.aborted) remember({ ...value, id: book.id });
+      }).catch(() => { /* 进度预览失败不阻断正常开书，打开时显示存档错误。 */ });
+    }, 100);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [book?.id, book?.needsRepair, !!onMode]);
   const prevBookRef = useRef<Book | undefined>(undefined);
   const prevBook = prevBookRef.current;
   useEffect(() => {
@@ -217,6 +229,8 @@ export function Library({ shelf, paintingIds, change, onOpen, onOpenNovel, creat
         <div className="story-eyebrow">
           <span className="story-seal">{book ? `卷 ${book.volumeNumber ?? 1}` : '序'}</span>
           <span className="story-meta-line">{book ? `${book.genre || '互动故事'} · ${statusOf(book)}` : '故事书架'}</span>
+          {progress && progress.volume === book.volumeNumber &&
+            <span className="story-resume">第 {progress.sequence} 轮</span>}
           <span className="story-eyebrow-rule" aria-hidden="true" />
         </div>
         <div className="story-heading">
@@ -235,9 +249,9 @@ export function Library({ shelf, paintingIds, change, onOpen, onOpenNovel, creat
             <span>{book ? book.needsRepair ? '存档需要修复' : '继续阅读' : hasDraft ? '继续创作' : '开启第一部故事'}</span>
             <Icon name="arrow-right" size={16} />
           </ControlButton>
-          {book && !book.needsRepair && onOpenNovel && (
-            <ControlButton className="story-secondary-cta" onClick={() => { chime(784); onOpenNovel(book); }}>
-              <Icon name="book" size={16} /><span>小说模式</span>
+          {book && !book.needsRepair && onMode && progress && (
+            <ControlButton className="story-secondary-cta" onClick={() => { chime(784); onMode(book, !progress.novel); }}>
+              <Icon name={progress.novel ? 'image' : 'book'} size={16} /><span>{progress.novel ? '剧场模式' : '小说模式'}</span>
             </ControlButton>
           )}
           {book && (

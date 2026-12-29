@@ -782,7 +782,7 @@
   }
   .story-studio-workspace.is-plan .story-studio-chat-pane,
   .story-studio-workspace.is-progress .story-studio-chat-pane,
-  .story-chat-toggle,
+  .story-app .story-work-actions .story-chat-toggle,
   .story-work-notes,
   .story-work-actions .story-status,
   .story-composer-tools .story-hints {

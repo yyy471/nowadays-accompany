@@ -120,10 +120,14 @@ async function run() {
       // 按结束事件验证时序，避免按墙钟断言。纸幕先收起时不能卸载还在飞行的纸飞机。
       await ev(`(() => {
         window.storyArrivalEvents = [];
+        window.storyArrivalTiming = {};
         function record(event) {
           if (!event.target.matches('.story-arrival')) return;
           window.storyArrivalEvents.push(event.animationName);
-          if (event.animationName === 'story-unfold') document.removeEventListener('animationend', record, true);
+          // 卡帧时容器与伪元素的结束事件可能同帧逆序派发，收齐两个事件再移除监听。
+          const timing = window.storyArrivalTiming;
+          timing[event.animationName] = { elapsed: event.elapsedTime, stamp: event.timeStamp };
+          if (timing['story-unfold'] && timing['story-peel']) document.removeEventListener('animationend', record, true);
         }
         document.addEventListener('animationend', record, true);
       })()`);
@@ -136,6 +140,9 @@ async function run() {
       await wait("document.querySelector('.story-brand-emblem .ui-brand-mark')?.naturalWidth > 0", '品牌徽标随桌面资源正常加载');
       await wait("window.storyArrivalEvents.includes('story-unfold') && !document.querySelector('.story-arrival')", '纸飞机完整退出');
       assert.ok(await ev("window.storyArrivalEvents.includes('story-peel')"));
+      const arrival = await ev('window.storyArrivalTiming');
+      assert.ok(arrival['story-peel'].elapsed < arrival['story-unfold'].elapsed &&
+        arrival['story-peel'].stamp <= arrival['story-unfold'].stamp, '纸幕先于飞机收起，且二者都完整结束');
       await cmd('Emulation.setEmulatedMedia', { features: [] });
       if (process.argv.includes('--writing')) {
         await require('../helpers/writing-flow.cjs')({ cmd, ev, click, wait, insert, button, layouts, press });
@@ -404,6 +411,8 @@ async function run() {
 
       // 首卷企划：永久变化默认展开
       await wait("document.querySelector('.story-sheet')?.innerText.includes('2 位人物')", '完成世界书与人物分稿');
+      assert.equal(await ev("!!document.querySelector('.story-chat-toggle')?.getClientRects().length"), false, '窄窗仅保留切换对话入口');
+      assert.ok(await ev("document.querySelector('.story-plan-nav').getBoundingClientRect().bottom <= document.querySelector('.story-commit').getBoundingClientRect().top"), '企划首屏显示分区导航');
       const factTextarea = "document.querySelector('[data-plan-field=\"facts\"] textarea')";
       await wait(`${factTextarea}?.value==='在风暴中彻底坍塌。'`, '只抄入已确认的开场事实');
       await click('添加永久变化');
@@ -462,6 +471,11 @@ async function run() {
       await click('林岚档案', "document.querySelector('.story-plan-directory .story-index-item')");
       await click('编辑人物');
       await wait("document.querySelector('.story-plan-directory form input')?.value==='林岚'", '筛选后右侧就地编辑正确人物');
+      await click('修改身份', "document.querySelector('.story-plan-directory form textarea')");
+      await insert('保留输入');
+      await click('世界书与场景');
+      await click('继续编辑');
+      await wait("document.querySelector('.story-plan-directory form textarea')?.value.includes('保留输入')", '切换企划分区前保护未保存档案');
       await click('取消', "[...document.querySelectorAll('.story-plan-directory button')].find(b=>b.innerText.trim()==='取消')");
       await wait("!document.querySelector('.story-plan-directory form')", '退出人物就地编辑');
 
@@ -782,6 +796,7 @@ async function run() {
       await wait("!document.querySelector('[role=dialog]')", '收起档案');
       await click('返回选书');
       await wait("document.querySelectorAll('.story-poster').length===1 && !document.querySelector('.story-count,.story-neighbor')", '单部故事全幅展示，隐藏计数与相邻入口');
+      await wait(`!!(${button('剧场模式')}) && !!document.querySelector('.story-resume')`, '上次是小说时显示进度和剧场入口');
       await click('管理作品', "document.querySelector('.story-feature-actions [aria-haspopup]')");
       await click('重命名');
       await click('修改作品名称', "document.querySelector('[role=dialog] input')");
@@ -793,6 +808,17 @@ async function run() {
       await wait("document.querySelector('.story-novel')?.innerText.includes('翻开时刻表。')", '小说模式与原文恢复');
       await click('资料');
       await click('卷册标签', drawerTab('卷册'));
+      await click('手写编年史');
+      await click('编辑编年史', "document.querySelector('.story-drawer-body textarea')");
+      await insert('本卷暂存');
+      await press('Escape', 27);
+      await click('暂存草稿');
+      await wait("!document.querySelector('[role=dialog]')", '暂存并关闭卷册');
+      await click('资料');
+      await click('卷册标签', drawerTab('卷册'));
+      await wait("document.querySelector('.story-drawer-body textarea')?.value.includes('本卷暂存')", '重新打开卷册恢复草稿');
+      await click('继续本卷');
+      await click('放弃草稿');
       await click('起草编年史');
       await click('确认并开新卷');
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('港湾')", '封卷后开启下一卷');
@@ -809,6 +835,7 @@ async function run() {
       const history = "document.querySelector('.story-history')";
       const rows = host => `${host}?.querySelectorAll('p[data-turn]').length`;
       await wait(`${rows(novel)}===12 && ${novel}.innerText.includes('车站纪事第25轮') && ${novel}.scrollTop>40`, '长篇首屏只取最后一页');
+      await wait(`${novel}.scrollTop+${novel}.clientHeight >= ${novel}.scrollHeight-2 && !document.querySelector('.story-return')`, '排版完成后仍跟随当前进度');
       const textTop = index => ev(`(() => {
         const host = ${novel};
         if (${index} === 0) host.scrollTop = 0;
@@ -816,9 +843,21 @@ async function run() {
         range.selectNodeContents(host.querySelectorAll('p[data-turn]')[${index}]);
         return range.getBoundingClientRect().top;
       })()`);
+      assert.ok(await ev("document.querySelector('[aria-label=更多阅读操作] svg').getBoundingClientRect().width > 10"), '窄窗仍能看到更多菜单图标');
+      await click('更多阅读操作');
+      await click('重新生成本轮');
+      await wait("document.querySelector('[role=alertdialog]')?.innerText.includes('替换最新一轮')", '重写前展示覆盖范围');
+      await press('Escape', 27);
+      await wait("!document.querySelector('[role=alertdialog]')", '取消重新生成');
       const originalTop = await textTop(0);
       await wait(`${rows(novel)}===24`, '小说上翻只补一页');
       assert.ok(Math.abs(await textTop(12) - originalTop) < 2, '补页时文字保持原位');
+      const away = await ev(`${novel}.scrollTop`);
+      await click('切到剧场');
+      await click('切到小说');
+      await wait(`${rows(novel)}===24 && Math.abs(${novel}.scrollTop - ${away}) < 2`, '切换模式保留小说回看位置');
+      await click('回到进度', "document.querySelector('.story-return')");
+      await wait(`${novel}.scrollTop+${novel}.clientHeight>=${novel}.scrollHeight-2`, '一键回到当前进度');
       await click('历史');
       await wait(`${rows(history)}===12 && ${history}.scrollTop>0`, '历史独立从最新一页开始');
       await ev(`${history}.scrollTop = 0`);
@@ -826,10 +865,31 @@ async function run() {
       await ev(`${history}.scrollTop = 0`);
       await wait(`${rows(history)}===25 && !${history}.querySelector('.story-page-control')`, '历史页到卷首停止');
       await click('脉络标签', drawerTab('脉络'));
+      await click('历史标签', drawerTab('历史'));
+      await wait(`${rows(history)}===25`, '返回历史保留已翻页部分');
+      await click('搜索历史');
+      await click('检索原文', "document.querySelector('input[aria-label=搜索已读正文]')");
+      await insert('车站纪事');
+      const hits = "document.querySelectorAll('.story-hit')";
+      await wait(`${hits}.length===12`, '搜索已读正文只取一页');
+      await click('加载更多结果');
+      await wait(`${hits}.length===24`, '搜索沿游标翻页');
+      await click('定位搜索命中', `${hits}[23]`);
+      await wait(`${history}?.querySelector('mark')?.innerText==='车站纪事' && ${history}.innerText.includes('车站纪事第2轮')`, '定位早期命中并高亮');
+      await click('返回搜索结果');
+      await wait(`${hits}.length===24`, '返回搜索结果时保留分页');
+      await click('返回原文');
+      await click('回到当前进度');
+      await wait(`${rows(history)}===12 && ${history}.innerText.includes('车站纪事第25轮')`, '返回最新已读正文');
+      await click('脉络标签', drawerTab('脉络'));
       const entries = "document.querySelectorAll('.story-timeline article')";
       await wait(`${entries}.length===12`, '脉络只读一页摘要');
       await click('加载更早的经历');
       await wait(`${entries}.length===24`, '脉络追加一页');
+      await click('设置标签', drawerTab('设置'));
+      await wait("document.querySelector('.story-drawer-body').scrollTop===0 && document.querySelector('.story-archive-header').getBoundingClientRect().top>=0", '首次查看设置独立从页首开始');
+      await click('脉络标签', drawerTab('脉络'));
+      await wait(`${entries}.length===24`, '切回脉络保留两页记录');
       // desk 协议不会将代理请求列入资源计时，直接计数窗口发出的翻页请求。
       await ev(`(() => {
         const original = window.fetch;
@@ -876,6 +936,10 @@ async function run() {
       await wait(`${rows(history)}===1 && ${history}.innerText.includes('车站纪事第14轮')`, '跨页后重开历史也只展示已读正文');
       await click('加载更早的正文');
       await wait(`${rows(history)}===13 && !${history}.innerText.includes('车站纪事第15轮')`, '补回前页不提前显示后文');
+      await click('搜索历史');
+      await click('搜索未读文字', "document.querySelector('input[aria-label=搜索已读正文]')");
+      await insert('车站纪事第15轮');
+      await wait("document.querySelector('.story-history-results')?.innerText.includes('没有符合条件')", '全文检索也不暴露未读的轮次');
     });
     console.log('互动故事真实后端与 Electron 离线验收通过');
   } finally {

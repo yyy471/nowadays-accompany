@@ -345,6 +345,28 @@ const pageQuery = z.object({
 export const volumeQuery = pageQuery.extend({ after: z.coerce.number().int().min(0).safe().optional() })
   .strict().refine(q => q.before === undefined || q.after === undefined);
 export const threadQuery = pageQuery.extend({ person: z.string().trim().min(1).max(160).optional() }).strict();
+// before 是已读边界。当前轮可能只看了一部分，由阅读器在可见分镜内另行匹配。
+export const storySearchQuery = threadQuery.extend({
+  before: z.number().int().positive().safe(), revision,
+  volume: z.number().int().positive().safe().optional(),
+  keyword: z.string().trim().max(100),
+}).strict().refine(q => !!(q.keyword || q.person || q.volume));
+export type StorySearchQuery = z.infer<typeof storySearchQuery>;
+export interface StoryHit {
+  id: string;
+  sequence: number;
+  volume: number;
+  frame: number;
+  speaker: string;
+  excerpt: string;
+}
+export interface StorySearchPage { items: StoryHit[]; nextBefore: number | null }
+
+export function storyExcerpt(text: string, keyword: string) {
+  const start = Math.max(0, text.toLowerCase().indexOf(keyword.toLowerCase()) - 32);
+  const end = start + 88 + keyword.length;
+  return (start ? "…" : "") + text.slice(start, end) + (text.length > end ? "…" : "");
+}
 export type VolumeQuery = z.infer<typeof volumeQuery>;
 export type ThreadQuery = z.infer<typeof threadQuery>;
 export interface StoryPage {

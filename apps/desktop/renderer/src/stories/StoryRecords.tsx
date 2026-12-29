@@ -4,6 +4,8 @@ import { errorText } from '../lib/error-text';
 import { hasCharacterProtection } from '../../../../backend/src/domain/story';
 import { ArticleForm, emptyArticle, emptyPerson, PersonForm } from './Dossier';
 import { artPath, type Article, type Character, type StoryWorld } from './story-api';
+import { usePendingEdit } from './StoryEdits';
+import { useArchiveValue } from './readingMemory';
 import { StoryImage } from './StoryImage';
 import { InlineVisuals } from './StoryVisuals';
 import { currentVisual } from './playback';
@@ -23,14 +25,14 @@ export function People({ term, session, world, editable, quick, details, onOpenS
 }) {
   const { story, edit, paint } = session;
   const confirm = useConfirm();
-  const [selected, choose] = useState(term);
+  const [selected, choose] = useArchiveValue('person', term);
   const [editing, form] = useState<Character>();
   const [portrait, show] = useState<string>();
   const [direction, say] = useState('');
   const [portraitFormOpen, setPortraitFormOpen] = useState(false);
   const [error, report] = useState('');
   const [busy, wait] = useState(false);
-  const [query, filter] = useState('');
+  const [query, filter] = useArchiveValue('peopleQuery', '');
   useEffect(() => {
     if (!term) return;
     choose(term);
@@ -184,15 +186,23 @@ export function People({ term, session, world, editable, quick, details, onOpenS
 function Facts({ world, editable, session }: Omit<RecordProps, 'term'>) {
   const [subject, identify] = useState('');
   const [value, change] = useState('');
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<{ subject: string; value: string }>();
+  function begin(name: string, text: string) {
+    identify(name);
+    change(text);
+    setEditing({ subject: name, value: text });
+    report('');
+  }
+  const dirty = editing && (subject !== editing.subject || value !== editing.value);
+  usePendingEdit(dirty ? { label: '事实修正', valid: !!subject.trim(), busy: session.saving, save } : null);
   const [problem, report] = useState('');
   const confirm = useConfirm();
   async function save() {
-    if (!subject.trim()) return;
+    if (!subject.trim()) return false;
     if (!await confirm({ title: '确认修正事实？', description: '后续文字与新图会遵守修正后的事实，旧正文仍保留。',
-      confirmLabel: '确认修正' })) return;
-    try { await session.edit({ kind: 'fact', subject, detail: value }); setEditing(false); report(''); }
-    catch (cause) { report(errorText(cause)); }
+      confirmLabel: '确认修正' })) return false;
+    try { await session.edit({ kind: 'fact', subject, detail: value }); setEditing(undefined); report(''); return true; }
+    catch (cause) { report(errorText(cause)); return false; }
   }
   return <section className="story-settings-group story-stack" aria-label="已发生的永久变化">
     <div className="story-row">
@@ -201,8 +211,8 @@ function Facts({ world, editable, session }: Omit<RecordProps, 'term'>) {
     </div>
     {world.facts.map((fact, i) => <div className="story-row" key={i}>
       <div><strong>{fact.subject}</strong><p>{fact.detail}</p></div>
-      <Button size="sm" disabled={!editable} onClick={() => {
-        identify(fact.subject); change(world.facts.filter(f => f.subject === fact.subject).map(f => f.detail).join('\n')); setEditing(true);
+      <Button size="sm" disabled={!editable || !!editing} onClick={() => {
+        begin(fact.subject, world.facts.filter(f => f.subject === fact.subject).map(f => f.detail).join('\n'));
       }}>修正</Button>
     </div>)}
     {world.facts.length === 0 && !editing && <small>尚未记录永久变化。</small>}
@@ -211,19 +221,19 @@ function Facts({ world, editable, session }: Omit<RecordProps, 'term'>) {
       <Field label="当前事实" hint="替换同一事项的现状。留空可撤消该事项的记录。">
         <Textarea value={value} rows={4} maxLength={1800} onChange={e => change(e.target.value)} />
       </Field>
-      <div className="story-row"><Button onClick={() => setEditing(false)}>取消</Button>
+      <div className="story-row"><Button onClick={() => setEditing(undefined)}>取消</Button>
         <Button variant="primary" disabled={!subject.trim()} busy={session.saving} onClick={save}>保存修正</Button></div>
       {problem && <p role="alert">{problem}</p>}
-    </> : <div><Button disabled={!editable} size="sm" icon="plus" onClick={() => { identify(''); change(''); setEditing(true); }}>补充事实</Button></div>}
+    </> : <div><Button disabled={!editable} size="sm" icon="plus" onClick={() => begin('', '')}>补充事实</Button></div>}
   </section>;
 }
 
-export function WorldBook({ term, session, editable, world }: RecordProps) {
+export function WorldBook({ term, session, editable, world, check }: RecordProps & { check: () => boolean | Promise<boolean> }) {
   const { story, edit } = session;
-  const [view, setView] = useState<'entries' | 'state'>('entries');
-  const [category, group] = useState('');
-  const [filter, search] = useState('');
-  const [title, select] = useState(term);
+  const [view, setView] = useArchiveValue('view', 'entries');
+  const [category, group] = useArchiveValue('category', '');
+  const [filter, search] = useArchiveValue('loreQuery', '');
+  const [title, select] = useArchiveValue('article', term);
   const [editing, form] = useState<Article>();
   useEffect(() => {
     if (!term) return;
@@ -248,7 +258,7 @@ export function WorldBook({ term, session, editable, world }: RecordProps) {
     }} />;
   return <>
     <div className="story-subtabs" role="group" aria-label="世界书视图">
-      <ControlButton className="story-subtab" aria-pressed={view === 'entries'} onClick={() => setView('entries')}>
+      <ControlButton className="story-subtab" aria-pressed={view === 'entries'} onClick={async () => { if (await check()) setView('entries'); }}>
         设定条目（{world.lore.length}）
       </ControlButton>
       <ControlButton className="story-subtab" aria-pressed={view === 'state'} onClick={() => setView('state')}>

@@ -420,19 +420,24 @@
   margin: 0 0 14px;
 }
 
-@media (max-width: 1120px) {
-  .story-plan-lead { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1120px), (max-height: 680px) {
+  .story-plan-lead { grid-template-columns: minmax(0, 38%) minmax(0, 1fr); gap: 16px; padding: 16px; }
+  .story-plan-summary.story-stack { gap: 10px; }
+  .story-plan-summary p { max-height: 4.8em; }
+  .story-cover-option { padding-inline: 6px; }
+  .story-plan-cover .story-cover-frame { max-width: 38vh; justify-self: center; align-self: center; }
+  .story-cover-bar { gap: 4px; }
+  .story-statline { gap: 4px; }
 }
 @media (max-width: 959px) {
   .story-plan-lead, .story-plan-body { padding: 16px; gap: 16px; }
-  .story-plan-summary.story-stack { gap: 12px; }
   .story-plan-nav { justify-content: flex-start; gap: 8px; }
   .story-plan-select { font-size: 14px; }
   .story-plan-body > .story-plan-directory { --ui-layout-inset: 8px; }
   .story-review .story-commit .story-row { flex-wrap: nowrap; }
 }
 @media (max-width: 640px) {
-  .story-plan-meta-grid { grid-template-columns: minmax(0, 1fr); }
+  .story-plan-meta-grid, .story-plan-lead { grid-template-columns: minmax(0, 1fr); }
   .story-commit-actions { flex-wrap: wrap; }
   .story-commit-actions small { width: 100%; }
 }

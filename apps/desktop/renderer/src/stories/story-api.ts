@@ -1,12 +1,12 @@
 import type { VisualEdit } from '../../../../backend/src/domain/visual-library';
 import { api, desktopFetch, readError } from '../api';
 import type {
-  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryCosts, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryPage, ThreadPage, VolumeQuery, ThreadQuery, StyleTrial, TurnInput, Supplement, WorldReview, SourceDocument,
+  Bookmark, Discussion, LibraryData, PaintInput, ProjectProgress, ProofPreview, StoryCosts, StoryDetail, StoryEdit, StoryEvent, StoryPlan, StoryProject, StoryPage, StorySearchQuery, StorySearchPage, ThreadPage, VolumeQuery, ThreadQuery, StyleTrial, TurnInput, Supplement, WorldReview, SourceDocument,
 } from '../../../../backend/src/domain/story';
 
 export type {
   Article, Artwork, Bookmark, Character, Consequence, LibraryData, PaintInput, ProofPreview, StoryCard, StoryDetail, StoryEdit,
-  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, StoryPage, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument, StoryResearch,
+  StoryEvent, StoryFrame, StoryModel, StoryOptions, StoryPlan, StoryProject, StoryTurn, StoryWorld, StoryHit, StoryPage, TurnHeader, TurnInput, Supplement, WorldReview, SourceDocument, StoryResearch,
 } from '../../../../backend/src/domain/story';
 
 export type PublicPreview = ProjectProgress;
@@ -112,8 +112,12 @@ export const stories = {
     stream<StoryEvent>(path(id) + '/turns', input, signal, receive),
   stop: (id: string, requestId: string, keep?: TurnInput['anchor']) =>
     api<StoryDetail>(path(id) + '/stop', { method: 'POST', body: { requestId, keep } }),
+  readingPosition: (id: string, signal: AbortSignal) =>
+    api<{ sequence: number; volume: number; novel: boolean }>(path(id) + '/progress', { signal }),
   history: (id: string, volume: number, query: VolumeQuery, signal: AbortSignal) =>
     api<StoryPage>(path(id) + '/volumes/' + volume + pageQuery(query), { signal }),
+  search: (id: string, query: StorySearchQuery, signal: AbortSignal) =>
+    api<StorySearchPage>(path(id) + '/search', { method: 'POST', body: query, signal }),
   thread: (id: string, query: ThreadQuery, signal: AbortSignal) =>
     api<ThreadPage>(path(id) + '/thread' + pageQuery(query), { signal }),
   ideas: (id: string, revision: number, signal: AbortSignal, anchor?: TurnInput['anchor']) =>

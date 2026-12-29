@@ -2,28 +2,32 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { storyPageSize } from '../../../../backend/src/domain/story';
 import { Button } from '../ui';
 import { errorText } from '../lib/error-text';
+import { useArchive } from './readingMemory';
 import { Passage } from './ReaderPanel';
 import { stories, type StoryTurn } from './story-api';
 import type { Reading } from './useReading';
 
-export interface PassageTarget { id: string; sequence: number }
+export interface PassageTarget { id: string; sequence: number; frame?: number }
 type Direction = 'open' | 'earlier' | 'later';
-interface Range {
+export interface PassageRange {
   turns: StoryTurn[];
   before: number | null;
   after: number | null;
   current: boolean;
 }
 
-export function StoryPassage({ session, end, volume, target, lookup, novel = false }: {
+export function StoryPassage({ session, end, volume, target, lookup, keyword, novel = false }: {
   session: Reading; end: number; volume: number; target?: PassageTarget;
-  lookup: (name: string) => void; novel?: boolean;
+  lookup: (name: string) => void; keyword?: string; novel?: boolean;
 }) {
   const { story, book } = session;
   const active = story.volumes.length === volume;
   const boundary = story.turns[0].sequence;
-  const [range, setRange] = useState<Range | null>(() => active && (!target || target.sequence >= boundary)
-    ? { turns: [], before: story.nextBefore, after: null, current: true } : null);
+  const memory = useArchive();
+  const [initial] = useState(() => novel ? undefined : memory.history);
+  const [range, setRange] = useState<PassageRange | null>(() => (novel ? memory.novel : initial?.range) ??
+    (active && (!target || target.sequence >= boundary)
+      ? { turns: [], before: story.nextBefore, after: null, current: true } : null));
   const [loading, setLoading] = useState<Direction | null>(null);
   const [failure, setFailure] = useState<{ direction: Direction; message: string }>();
   const request = useRef<AbortController | null>(null);
@@ -91,21 +95,26 @@ export function StoryPassage({ session, end, volume, target, lookup, novel = fal
     const saved = anchor.current;
     anchor.current = null;
     if (saved?.line.isConnected) host.scrollTop += saved.line.getBoundingClientRect().bottom - saved.bottom;
+    if (novel) memory.novel = range;
     if (!placed.current && !novel) {
-      const line = target && node.querySelector<HTMLElement>(`[data-turn="${CSS.escape(target.id)}"]`);
-      if (line) line.scrollIntoView({ block: 'center' });
+      const lines = target && node.querySelectorAll<HTMLElement>(`[data-turn="${CSS.escape(target.id)}"]`);
+      const line = lines?.[target?.frame ?? 0];
+      if (initial) host.scrollTop = initial.top;
+      else if (line) (line.querySelector('mark') ?? line).scrollIntoView({ block: 'center' });
       else host.scrollTop = host.scrollHeight;
     }
+    if (!novel) memory.history = { range, top: host.scrollTop };
     placed.current = true;
     let previous = host.scrollTop;
     const scroll = () => {
       const top = host.scrollTop;
+      if (!novel && memory.history?.range === range) memory.history.top = top;
       if (top < previous && top <= 64 && range.before && !failure && !loading) void load('earlier');
       previous = top;
     };
     host.addEventListener('scroll', scroll);
     return () => host.removeEventListener('scroll', scroll);
-  }, [range, loading, failure, novel, target]);
+  }, [range, loading, failure, novel, target, initial, memory]);
 
   const prefix = useMemo(() => range?.turns.flatMap(turn => turn.frames.map((line, frame) =>
     ({ ...line, turnId: turn.id, frame }))) ?? [], [range?.turns]);
@@ -125,7 +134,7 @@ export function StoryPassage({ session, end, volume, target, lookup, novel = fal
   return <div className="story-paged-passage" ref={root}>
     {!range && (failure ? control('open', '读取原文') : <p role="status">正在打开原文…</p>)}
     {!!range?.before && control('earlier', '加载更早的正文')}
-    {!!frames.length && <Passage book={shown} end={range?.current ? end : frames.at(-1)!.text.length} onPerson={lookup} />}
+    {!!frames.length && <Passage highlight={keyword} book={shown} end={range?.current ? end : frames.at(-1)!.text.length} onPerson={lookup} />}
     {!!range?.after && control('later', '加载后续正文')}
   </div>;
 }

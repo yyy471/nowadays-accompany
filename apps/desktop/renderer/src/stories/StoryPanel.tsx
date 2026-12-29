@@ -3,7 +3,7 @@ import { modelOption } from '../../../../backend/src/domain/model-directory';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, ControlButton, Disclosure, Field, Modal, Select, Switch, useConfirm } from '../ui';
 import { errorText } from '../lib/error-text';
-import { artPath, type LibraryData } from './story-api';
+import { artPath, type ChapterDraft, type LibraryData } from './story-api';
 import { StorySettings, Usage } from './StorySettings';
 import { allowsStyleImage } from '../../../../backend/src/domain/illustration-style';
 import { referenceConsent, StoryArtStyle } from './StoryArtStyle';
@@ -11,12 +11,16 @@ import { imageOf } from './art';
 import { validOptions } from './preferences';
 import { People, WorldBook } from './StoryRecords';
 import { Threads, Volumes } from './StoryArchives';
-import { StoryPassage, type PassageTarget } from './StoryPassage';
+import { StoryEdits, useEditGate, usePendingEdit } from './StoryEdits';
+import { useArchive, useArchiveValue, type Location } from './readingMemory';
+import { StoryHistory } from './StoryHistory';
+import type { PassageTarget } from './StoryPassage';
 import type { Book, Shelf } from './story';
 import type { Reading } from './useReading';
 import { DrawerTabs, type Panel } from './ReaderPanel';
 
 interface Props {
+  chronicle: React.RefObject<ChapterDraft | undefined>;
   panel: Panel;
   term: string;
   session: Reading;
@@ -30,9 +34,7 @@ interface Props {
   close: () => void;
 }
 
-function Settings({ session, models, shelf, patch, change, onDirtyChange }: Props & {
-  onDirtyChange: (dirty: boolean) => void;
-}) {
+function Settings({ session, models, shelf, patch, change }: Props) {
   const { story, book, pending } = session;
   const [draft, update] = useState<typeof story.options>();
   const options = draft ?? story.options;
@@ -50,10 +52,7 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
   // 跳到模型服务会隐藏阅读器并中止续写，先让本轮书写或保存完成。
   const configureDisabledReason = pending ? '请等本轮写完，或回到正文停止书写后再管理模型服务。'
     : session.saving ? '故事保存后即可管理模型服务。' : undefined;
-  useEffect(() => {
-    onDirtyChange(changed);
-    return () => onDirtyChange(false);
-  }, [changed, onDirtyChange]);
+  usePendingEdit(changed ? { label: '故事设置', valid: !pending && validOptions(options, models), busy: session.saving, save } : null);
   function editOptions(next: typeof options) {
     setSavedNote(false);
     report('');
@@ -74,7 +73,8 @@ function Settings({ session, models, shelf, patch, change, onDirtyChange }: Prop
       update(current => current === options ? undefined : current);
       upload(current => current === data ? '' : current);
       setSavedNote(true);
-    } catch (error) { report(errorText(error)); }
+      return true;
+    } catch (error) { report(errorText(error)); return false; }
   }
   return <>
     <section className="story-settings-group" aria-label="阅读偏好">
@@ -126,7 +126,7 @@ function Gallery({ session, shelf, open, models }: Props) {
     return n < current || (n === current && a.frame <= progress.frame);
   });
   // 沿用前面的画面时，画册直接选中原图，让当前分镜保留独立的绘制入口。
-  const [selection, view] = useState(() => {
+  const [selection, view] = useArchiveValue('gallery', () => {
     if (book.picture) return list.find(a => a.kind === 'scene' && artPath(story.id, a.id) === book.picture)?.id ?? '';
     const recent = list.filter(a => a.kind === 'scene' && a.volume === book.volumeNumber && positions.has(a.turnId));
     recent.sort((a, b) => positions.get(b.turnId)! - positions.get(a.turnId)! || b.frame - a.frame);
@@ -170,24 +170,32 @@ function Gallery({ session, shelf, open, models }: Props) {
   const [selected, mark] = useState('');
   const canSetCover = !!candidate && candidate.volume === story.volumes.length && story.volumes.at(-1)?.cover !== candidate.id;
   const canSetRef = !!candidate && !!painter && allowsStyleImage(modelOption(models, 'image', painter));
+  const empty = !exact && list.length === 0;
   const canPaintCover = !item && !exact && !!painter && !story.volumes.at(-1)?.cover;
   return <>
-    <ControlButton className="story-picture-trigger" aria-label={item ? '放大故事插画' : '放大本幕画面'} onClick={() => setZoomed(true)}>
-      <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
-    </ControlButton>
-    <Modal open={zoomed} title={item ? '故事插画' : '本幕画面'} className="story-style-large" onClose={() => setZoomed(false)}>
-      <div className="ui-modal-content"><img src={image} alt={item ? '故事插画' : '本幕画面'} /></div>
-    </Modal>
-    {list.length > 0 && <div className="story-film story-strip" ref={strip}>
-      <ControlButton className="story-tile" aria-pressed={!item} onClick={() => view('')}>
-        <img src={imageOf(book, shelf)} alt="" />当前分镜
+    {empty ? <section className="story-gallery-empty">
+      <small>第 {story.volumes.length} 卷</small>
+      <h3>{story.painting ? '正在绘制画面' : '还没有收录画面'}</h3>
+      <p>{story.painting ? '离开画册后仍会继续绘制。' : painter
+        ? '可以从当前分镜开始，插画会按故事进度收录。' : '选择绘影服务后，就可以为故事绘制插画。'}</p>
+    </section> : <>
+      <ControlButton className="story-picture-trigger" aria-label={item ? '放大故事插画' : '放大本幕画面'} onClick={() => setZoomed(true)}>
+        <img className="story-picture" src={image} alt={item ? '故事插画' : '本幕画面'} />
       </ControlButton>
-      {list.map(a => <ControlButton key={a.id} className="story-tile" aria-pressed={a.id === item?.id} onClick={() => view(a.id)}>
-        <img src={artPath(story.id, a.id)} loading="lazy" alt="" />
-        卷 {a.volume} · {a.kind === 'cover' ? '封面' : '场景'}
-      </ControlButton>)}
-    </div>}
-    <div className="story-gallery-footer">
+      <Modal open={zoomed} title={item ? '故事插画' : '本幕画面'} className="story-style-large" onClose={() => setZoomed(false)}>
+        <div className="ui-modal-content"><img src={image} alt={item ? '故事插画' : '本幕画面'} /></div>
+      </Modal>
+      {list.length > 0 && <div className="story-film story-strip" ref={strip}>
+        <ControlButton className="story-tile" aria-pressed={!item} onClick={() => view('')}>
+          <img src={imageOf(book, shelf)} alt="" />当前分镜
+        </ControlButton>
+        {list.map(a => <ControlButton key={a.id} className="story-tile" aria-pressed={a.id === item?.id} onClick={() => view(a.id)}>
+          <img src={artPath(story.id, a.id)} loading="lazy" alt="" />
+          卷 {a.volume} · {a.kind === 'cover' ? '封面' : '场景'}
+        </ControlButton>)}
+      </div>}
+    </>}
+    <div className={'story-gallery-footer' + (empty ? ' is-empty' : '')}>
       {list.length > 0 && <div className="story-gallery-nav">
         <Button size="sm" icon="chev-left" onClick={() => step(-1)}>上一张</Button>
         <small className="story-gallery-index">{index + 1} / {list.length + 1}</small>
@@ -240,10 +248,11 @@ function Gallery({ session, shelf, open, models }: Props) {
 export function StoryPanel(props: Props) {
   const { panel, term, open, close, session, end, complete } = props;
   const { story, book } = session;
-  const confirm = useConfirm();
+  const edits = useEditGate();
   const [wide, expand] = useState(false);
-  const [settingsDirty, setSettingsDirty] = useState(false);
-  const [at, target] = useState<{ number: number; turn?: PassageTarget }>();
+  const memory = useArchive();
+  const [at, target] = useArchiveValue('location', undefined);
+  const [searching, search] = useArchiveValue('searching', false);
   const history = panel === '历史记录';
   const gallery = panel === '画册';
   const editable = !session.pending && !story.nextAfter && complete && book.index === book.end && end === book.frames[book.index].text.length;
@@ -252,45 +261,55 @@ export function StoryPanel(props: Props) {
   const recordPanel = ['人物', '世界书', '卷册', '脉络'].includes(panel);
   const displayTitle = panel === '人物速览' ? '人物' : panel === '历史记录' ? '历史' : panel === '阅读设置' ? '设置' : panel;
 
-  async function confirmLeaveSettings() {
-    if (panel !== '阅读设置' || !settingsDirty) return true;
-    return confirm({
-      title: '放弃未保存的故事设置？',
-      description: '模型、绘影或画风参考改动尚未保存，离开后将丢失这些修改。',
-      confirmLabel: '放弃并离开',
-      cancelLabel: '继续编辑',
-    });
+  const page = useRef<HTMLDivElement>(null);
+  const { positions } = memory;
+  useLayoutEffect(() => {
+    const host = page.current;
+    if (!host || history) return;
+    host.scrollTop = term ? 0 : positions.get(panel) ?? 0;
+  }, [panel, term, history, positions]);
+
+  async function canLeave() {
+    if (!await edits.check()) return false;
+    if (!history && page.current) positions.set(panel, page.current.scrollTop);
+    return true;
   }
   async function requestSwitch(next: Panel, name?: string) {
     if (next === panel && !name) return;
-    if (!await confirmLeaveSettings()) return;
-    setSettingsDirty(false);
-    open(next, name);
+    if (await canLeave()) open(next, name);
   }
-  async function requestClose() {
-    if (!await confirmLeaveSettings()) return;
-    setSettingsDirty(false);
-    close();
+  function locate(next?: Location) {
+    delete memory.history;
+    target(next);
+    search(false);
   }
-  const read = (number: number, turn?: PassageTarget) => { target({ number, turn }); void requestSwitch('历史记录'); };
+  async function read(number: number, turn?: PassageTarget) {
+    if (!await canLeave()) return;
+    locate({ number, turn });
+    open('历史记录');
+  }
 
-  return <Modal open headerClassName="story-archive-header" title={displayTitle} onClose={() => { void requestClose(); }} eyebrow={book.title}
-    backdropClassName="story-drawer"
-    className={wide ? 'story-drawer-panel story-wide' : 'story-drawer-panel'}
-    headerExtra={<Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
-    <DrawerTabs active={panel} onSelect={next => { void requestSwitch(next); }} />
-    <div className={history ? 'ui-modal-content story-history' : gallery ? 'ui-modal-content story-stack story-gallery' : 'ui-modal-content story-stack'}>
-      {!editable && recordPanel && <small>显示已读经历。读完本轮后可编辑资料。</small>}
-      {history && <StoryPassage key={[story.revision, story.turns[0].id, at?.number, at?.turn?.id].join('/')}
-        session={session} end={end} volume={at?.number ?? story.volumes.length} target={at?.turn}
-        lookup={name => { void requestSwitch(book.people?.includes(name) ? '人物速览' : '世界书', name); }} />}
-      {(panel === '人物' || panel === '人物速览') && <People {...info} quick={panel === '人物速览'}
-        details={name => { void requestSwitch('人物', name); }} onOpenSettings={() => { void requestSwitch('阅读设置'); }} />}
-      {panel === '世界书' && <WorldBook {...info} />}
-      {panel === '脉络' && <Threads {...info} read={read} />}
-      {panel === '卷册' && <Volumes {...info} read={read} />}
-      {gallery && <Gallery {...props} open={(next, name) => { void requestSwitch(next, name); }} />}
-      {panel === '阅读设置' && <Settings {...props} onDirtyChange={setSettingsDirty} />}
-    </div>
-  </Modal>;
+  return <StoryEdits.Provider value={edits.slot}>
+    {edits.dialog}
+    <Modal open headerClassName="story-archive-header" title={displayTitle} onClose={async () => { if (await canLeave()) close(); }} eyebrow={book.title}
+      backdropClassName="story-drawer"
+      className={wide ? 'story-drawer-panel story-wide' : 'story-drawer-panel'}
+      headerExtra={<Button size="sm" icon="expand" onClick={() => expand(!wide)}>{wide ? '收起' : '展开'}</Button>}>
+      <DrawerTabs active={panel} onSelect={next => { void requestSwitch(next); }} />
+      <div key={panel} ref={page} className={'ui-modal-content ' + (history ? 'story-history-wrap' :
+        'story-drawer-body story-stack' + (gallery ? ' story-gallery' : ''))}>
+        {!editable && recordPanel && <small>显示已读经历。读完本轮后可编辑资料。</small>}
+        {history && <StoryHistory at={at} locate={locate} searching={searching} search={search}
+          session={session} end={end}
+          lookup={name => { void requestSwitch(book.people?.includes(name) ? '人物速览' : '世界书', name); }} />}
+        {(panel === '人物' || panel === '人物速览') && <People {...info} quick={panel === '人物速览'}
+          details={name => { void requestSwitch('人物', name); }} onOpenSettings={() => { void requestSwitch('阅读设置'); }} />}
+        {panel === '世界书' && <WorldBook {...info} check={edits.check} />}
+        {panel === '脉络' && <Threads {...info} read={read} />}
+        {panel === '卷册' && <Volumes {...info} chronicle={props.chronicle} read={read} />}
+        {gallery && <Gallery {...props} open={(next, name) => { void requestSwitch(next, name); }} />}
+        {panel === '阅读设置' && <Settings {...props} />}
+      </div>
+    </Modal>
+  </StoryEdits.Provider>;
 }

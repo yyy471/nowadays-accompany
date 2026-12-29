@@ -1,7 +1,7 @@
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { StoryStore } from "../../src/storage/story/story-store.js";
-import { storyPageSize, type StoryTurn } from "../../src/domain/story.js";
+import { storyPageSize, type StoryHit, type StoryTurn } from "../../src/domain/story.js";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -51,6 +51,23 @@ test("长篇按轮分页，读取和改写只返回一页，旧书签、回看�
   assert.deepEqual((thread.body.items as StoryTurn[]).map(row => row.sequence), [21, 24]);
   assert.equal(thread.body.nextBefore, 21);
   assert.doesNotMatch(thread.raw, /同轮对白/);
+  const find = (query: object) => api(base, "POST", route + "/search", { revision: 1, before: total, keyword: "原文", limit: 2, ...query });
+  const hits = await find({ volume: 1, person: "旅人" });
+  assert.deepEqual(hits.body.items, [24, 21].map(sequence => ({ sequence, frame: 0, speaker: "", volume: 1,
+    id: turns[sequence - 1]!.id, excerpt: "原文第" + sequence + "轮" })));
+  assert.equal(hits.body.nextBefore, 21);
+  assert.doesNotMatch(hits.raw, /同轮对白|原文第25轮|frames/);
+  const next = await find({ before: hits.body.nextBefore, keyword: "对白", person: "旅人", limit: 10 });
+  const matches = next.body.items as StoryHit[];
+  assert.deepEqual(matches.map(i => i.sequence), [18, 15, 12, 9, 6, 3]);
+  assert.equal(matches[0]!.frame, 1);
+  assert.equal(matches[0]!.speaker, "旅人");
+  assert.equal(next.body.nextBefore, null);
+  assert.deepEqual((await find({ keyword: "%_" })).body.items, []);
+  assert.equal(((await find({ keyword: "", volume: 1 })).body.items as StoryHit[]).length, 2);
+  assert.equal((await find({ before: 0 })).status, 400);
+  assert.equal((await find({ keyword: "  " })).status, 400);
+  assert.equal((await find({ volume: 99 })).status, 404);
   assert.deepEqual(service.detail(id).progress, mark);
   for (const query of ["?before=0", "?after=-1", "?before=3&after=1", "?limit=41"]) {
     assert.equal((await api(base, "GET", page + query)).status, 400);
@@ -60,11 +77,13 @@ test("长篇按轮分页，读取和改写只返回一页，旧书签、回看�
   assert.deepEqual(edit.body.turns, turns.slice(-storyPageSize));
   assert.equal((await api(base, "GET", page + "?revision=1")).status, 409);
   assert.equal((await api(base, "GET", route + "/thread?revision=1")).status, 409);
+  assert.equal((await find({})).status, 409);
   service.progress(id, 2, { ...mark, turnId: turns[1]!.id });
   const restored = service.detail(id);
   assert.equal(restored.turns[0]!.id, turns[1]!.id);
   assert.equal(restored.nextAfter, storyPageSize + 1);
   assert.equal(restored.nextBefore, 2);
+  assert.deepEqual((await api(base, "GET", route + "/progress")).body, { sequence: 2, volume: 1, novel: mark.novel });
   const forward = service.history(id, 1, { revision: 2, after: restored.nextAfter });
   assert.deepEqual([...restored.turns, ...forward.items], turns.slice(1));
   assert.equal(forward.nextAfter, null);
