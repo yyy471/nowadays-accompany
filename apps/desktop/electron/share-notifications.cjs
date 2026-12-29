@@ -47,4 +47,54 @@ function createShareNotifications({ Notification, window, reveal, open, icon }) 
   };
 }
 
-module.exports = { createShareNotifications };
+// 只向本次托管后端发送在席状态。锁屏优先，未锁屏时任一可见窗口有焦点即为在席。
+function watchDesktopPresence({ app, BrowserWindow, powerMonitor, stdin }) {
+  const events = ["focus", "blur", "hide", "show", "minimize", "restore"];
+  const disposers = new Set();
+  // 重启后端时屏幕可能已锁定。仅检查锁屏，普通空闲不视为离开。
+  let locked = false;
+  try { locked = powerMonitor.getSystemIdleState(1) === "locked"; }
+  catch { /* 平台无法查询初始状态时沿用窗口焦点，等待锁屏事件。 */ }
+  let pending, last;
+  function publish() {
+    pending = undefined;
+    if (!stdin.writable) return;
+    const focused = BrowserWindow.getFocusedWindow();
+    const state = !locked && focused && !focused.isDestroyed() && focused.isVisible() && !focused.isMinimized()
+      ? "H" : "A";
+    if (state === last) return;
+    last = state;
+    stdin.write(state);
+  }
+  // 合并同轮失焦、聚焦事件，避免在应用内部切换窗口时短暂误报离开。
+  function schedule() { pending ??= setImmediate(publish); }
+  function lock() { locked = true; schedule(); }
+  function unlock() { locked = false; schedule(); }
+  function watch(win) {
+    function remove() {
+      for (const name of events) win.off(name, schedule);
+      win.off("closed", remove);
+      disposers.delete(remove);
+      schedule();
+    }
+    for (const name of events) win.on(name, schedule);
+    win.once("closed", remove);
+    disposers.add(remove);
+  }
+  function created(_event, win) { watch(win); schedule(); }
+  for (const win of BrowserWindow.getAllWindows()) watch(win);
+  app.on("browser-window-created", created);
+  powerMonitor.on("lock-screen", lock);
+  powerMonitor.on("unlock-screen", unlock);
+  publish();
+
+  return () => {
+    app.off("browser-window-created", created);
+    powerMonitor.off("lock-screen", lock);
+    powerMonitor.off("unlock-screen", unlock);
+    for (const remove of disposers) remove();
+    clearImmediate(pending);
+  };
+}
+
+module.exports = { createShareNotifications, watchDesktopPresence };

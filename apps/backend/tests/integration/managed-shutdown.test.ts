@@ -41,9 +41,10 @@ for (const duringStartup of [true, false]) {
     let stderr = "";
     child.stderr.on("data", data => { stderr += data; });
     child.stdin.on("error", () => {});
+    child.stdin.write("H");
     createInterface({ input: child.stdout }).on("line", (line: string) => {
       lines.push(line);
-      if (duringStartup ? line === "TEST_LISTEN_PENDING" : line.includes('"event":"listening"')) child.stdin.end();
+      if (duringStartup ? line === "TEST_LISTEN_PENDING" : line.includes('"event":"listening"')) child.stdin.end("A");
     });
     const timer = setTimeout(() => child.kill(), 10_000);
     t.after(async () => {

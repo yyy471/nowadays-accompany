@@ -94,6 +94,7 @@ import { checkAppDatabaseFiles, lockInstallation } from "../storage/core/install
 import { recoverRoleTransfer } from "../application/transfer/role-transfer-publication.js";
 
 export interface BackendAppOptions {
+  desktopAway?: () => boolean | undefined;
   piLeaseMs?: number;
   coplayWindowMs?: number;
   extensionTimeouts?: { initMs: number; callMs: number };
@@ -795,7 +796,15 @@ function assembleBackendApp(
       (roleId, windowId) => conversation.notifyMobileMessage(roleId, windowId), new MobileRooms(rooms), feedEvents), calls,
     new MobileServer("ipv6"),
   ) : undefined;
-  if (mobile) conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
+  if (mobile) {
+    conversation.setMobileAuthorization((roleId, windowId, id) => mobile.mayReply(roleId, windowId, id));
+    autonomy.setMobileContactProbe((roleId, windowId) => {
+      const presence = mobile.contactPresence(roleId, windowId);
+      if (!presence) return undefined;
+      const desktopAway = options.desktopAway?.();
+      return desktopAway == null ? presence : { ...presence, desktopAway };
+    });
+  }
   if (calls) {
     conversation.setMobileCallContext(owner => calls.context(owner));
     autonomy.setMobileCallCheck(roleId => calls.talking(roleId));

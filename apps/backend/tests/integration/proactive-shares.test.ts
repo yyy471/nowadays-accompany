@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createBackendApp } from "../../src/bootstrap/app.js";
 import { loadAgentTools } from "../../src/application/conversation/agent-tools.js";
+import type { ShareContactState } from "../../src/domain/proactive-share.js";
 import { ProactiveShareStore } from "../../src/storage/conversation/proactive-share-store.js";
 import { createFixture, setFaceToFace, type Fixture } from "../fixtures/conversation-fixture.js";
 
@@ -21,6 +22,102 @@ function typing({app,roleId,windowId}:Fixture,value:boolean) {
 function candidate({app,roleId}:Fixture,id:string) {
   return app.roleAccess.withStore(roleId,({business}) => new ProactiveShareStore(business.db,roleId).get(id)!);
 }
+
+test("主动分享只参考获准主窗和真实输入，手机前后台、电脑离开与失联不改变普通回复", async t => {
+  const start = Date.parse("2026-12-01T04:00:00Z");
+  let now = start;
+  const f = createFixture(Array.from({ length: 3 }, () => [
+    { type: "text_delta", text: "好。" }, { type: "completed", stopReason: "stop" },
+  ]), { now: () => new Date(now) });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  const { autonomy, messages } = app.services;
+  const { executionId } = activity(f);
+  const probes: string[][] = [];
+  let device: ShareContactState | undefined = { online: true, foreground: true, desktopAway: true };
+  autonomy.setMobileContactProbe((role, window) => {
+    probes.push([role, window]);
+    return device;
+  });
+  async function send(channel: "scene" | "phone") {
+    app.conversation.submitMessage(roleId, windowId, {
+      channel, content: "今天一起看云吧。", sourcePlatform: "nowadays", submissionId: randomUUID(),
+    });
+    await app.conversation.waitForIdle(roleId);
+    const reply = messages.list(roleId, windowId, 0, 50).items.at(-1)!;
+    assert.equal(reply.sender, "assistant");
+    assert.equal(reply.channel, channel);
+  }
+  function share() {
+    const receipt = autonomy.shareMessage(roleId, { executionId, candidateId: randomUUID(), content: "云散了。" });
+    assert.equal(receipt.status, "delivered");
+    return messages.get(roleId, windowId, receipt.messageId).message.channel;
+  }
+
+  await send("scene");
+  assert.deepEqual(probes, []);
+  assert.equal(share(), "phone");
+  assert.deepEqual(probes, [[roleId, windowId]]);
+  device = { online: true, foreground: true, desktopAway: false };
+  assert.equal(share(), "scene");
+  now += 6 * 60_000;
+  assert.equal(share(), "phone");
+  device = { online: true, foreground: false, lastForegroundAt: now - 1000 };
+  assert.equal(share(), "phone");
+  device = { online: true, foreground: false, lastForegroundAt: start };
+  assert.equal(share(), "scene");
+  device = { online: false, foreground: false, lastForegroundAt: now };
+  assert.equal(share(), "phone");
+  device = undefined;
+  assert.equal(share(), "phone");
+  device = { online: true, foreground: false };
+  now = start + 15 * 60_000;
+  assert.equal(share(), "phone");
+  await send("scene");
+  assert.equal(share(), "scene");
+  const { state, version } = app.conversation.getWindowSceneState(roleId, windowId);
+  app.conversation.updateWindowSceneState(roleId, windowId, {
+    state: { ...state, contactPresence: "apart" }, expectedVersion: version,
+  });
+  assert.equal(share(), "phone");
+  app.conversation.resetWindowSceneState(roleId, windowId);
+  await send("phone");
+  assert.equal(share(), "phone");
+  setFaceToFace(f);
+  device = { online: true, foreground: true, desktopAway: true };
+  assert.equal(share(), "scene");
+});
+
+test("待投递现场分享不会因设备切换转成短信，状态读取失败与通话不破坏候选复核", async t => {
+  const f = createFixture([], { typingMs: 30_000 });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  const { autonomy, messages } = app.services;
+  const { executionId } = activity(f);
+  setFaceToFace(f);
+  typing(f, true);
+  const scene = autonomy.shareMessage(roleId, { executionId, content: "（她把纸条放上桌）给你。" });
+  assert.equal(scene.status, "scheduled");
+  const { state, version } = app.conversation.getWindowSceneState(roleId, windowId);
+  app.conversation.updateWindowSceneState(roleId, windowId, {
+    state: { ...state, contactPresence: "unknown" }, expectedVersion: version,
+  });
+  autonomy.setMobileContactProbe(() => ({ online: true, foreground: true, desktopAway: true }));
+  typing(f, false);
+  await app.conversation.waitForIdle(roleId);
+  const delivered = candidate(f, scene.candidateId);
+  assert.equal(messages.get(roleId, windowId, delivered.deliveredMessageId!).message.channel, "scene");
+
+  autonomy.setMobileCallCheck(() => true);
+  const pending = autonomy.shareMessage(roleId, { executionId, content: "晚些再聊。" });
+  assert.equal(pending.status, "scheduled");
+  assert.equal(pending.reason, "MOBILE_CALL_ACTIVE");
+  autonomy.setMobileCallCheck(() => false);
+  autonomy.setMobileContactProbe(() => { throw Error("PRESENCE_UNAVAILABLE"); });
+  autonomy.flushShares(roleId);
+  autonomy.flushShares(roleId);
+  assert.deepEqual(messages.list(roleId, windowId, 0, 50).items.map(m => m.channel), ["scene", "phone"]);
+});
 
 test("工具在输入中只回 scheduled，输入结束复查渠道后 delivered，重放只保留一份消息与通知",async t => {
   const f = createFixture([],{typingMs:30_000});

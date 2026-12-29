@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { MessageChannel } from "./conversation-records.js";
+import type { WindowSceneState } from "./scene-ledger.js";
 
 export const shareArguments = z.object({
   content:z.string().trim().min(1).max(2000),
@@ -20,7 +22,7 @@ export interface ProactiveShareCandidate {
   executionId:string;
   sourceEvidenceIds:readonly string[];
   threadId?:string;
-  preferredChannel:"scene" | "phone";
+  preferredChannel:MessageChannel;
   content:string;
   topicKey:string;
   createdAt:string;
@@ -42,8 +44,39 @@ export type ShareContext = {
   pendingUser:boolean;
   edited:boolean;
   typing:boolean;
-  recent:readonly {sender:"assistant" | "user";content:string}[];
+  recent:readonly {sender:"assistant" | "user";content:string;inputChannel?:MessageChannel | null;createdAt?:string}[];
 };
+
+/** 仅限当前设备仍获准读取的主窗。时间来自电脑，连接状态不写入剧情或角色记忆。 */
+export interface ShareContactState {
+  online: boolean;
+  foreground: boolean;
+  lastForegroundAt?: number;
+  desktopAway?: boolean;
+}
+
+const RECENT_CONTACT_MS = 5 * 60_000;
+const SCENE_IDLE_MS = 15 * 60_000;
+
+/** 只为自主分享选渠道。明确的相处状态优先，设备信号不能将已指定现场的候选改发短信。 */
+export function shareChannel(presence: WindowSceneState["contactPresence"], preferred: MessageChannel,
+    ctx: ShareContext, device: ShareContactState | undefined): MessageChannel {
+  if (presence === "face_to_face") return "scene";
+  if (presence === "apart") return "phone";
+  if (preferred === "scene" || !device?.online) return preferred;
+  if (device.desktopAway) return "phone";
+
+  const latest = ctx.recent.find(line => line.inputChannel);
+  if (latest?.inputChannel !== "scene" || !latest.createdAt) return "phone";
+  const now = Date.parse(ctx.now);
+  const elapsed = now - Date.parse(latest.createdAt);
+  if (!(elapsed >= 0 && elapsed < SCENE_IDLE_MS)) return "phone";
+  // 刚在现场说过话时，手机仅打开或保活不抢走对话。稍后才参考手机最近一次前台活动。
+  if (elapsed < RECENT_CONTACT_MS) return "scene";
+  const last = device.lastForegroundAt;
+  return device.foreground || (last !== undefined && last <= now && now - last < RECENT_CONTACT_MS)
+    ? "phone" : "scene";
+}
 
 const normalize = (s:string) => s.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{Z}\s]/gu,"");
 const stop = /(?:别|不要|不用|不必|无需|别再|停止|取消|关掉|不要再|不用再).{0,6}(?:提醒|提示|催|通知|发这|提这)|(?:提醒|通知).{0,4}(?:取消|关掉|停掉)/u;

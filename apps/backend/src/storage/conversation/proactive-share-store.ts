@@ -37,7 +37,9 @@ export class ProactiveShareStore {
   }
 
   context(c:ProactiveShareCandidate, windowId:string, now:string, typing:boolean):ShareContext {
-    const recent = this.db.prepare(`SELECT m.sender,m.content FROM messages m
+    const recent = this.db.prepare(`SELECT m.sender,m.content,m.created_at AS createdAt,
+      CASE WHEN m.sender='user' AND m.source_platform='nowadays' AND m.status='received'
+        AND m.submission_id IS NOT NULL THEN m.channel END AS inputChannel FROM messages m
       WHERE m.window_id=? AND ${LIVE_MESSAGE_SQL} AND m.is_opening=0
       AND m.status IN ('received','completed','interrupted') ORDER BY sequence DESC LIMIT 24`)
       .all(windowId) as ShareContext["recent"];

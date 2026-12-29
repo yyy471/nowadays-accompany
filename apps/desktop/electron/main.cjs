@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeTheme, net, protocol, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeTheme, net, powerMonitor, protocol, safeStorage, shell } = require("electron");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -15,7 +15,7 @@ const { isBlockedProxyPath, proxyBackendRequest } = require("./backend-proxy.cjs
 const importPicker = require("./import-picker.cjs");
 const { createWindowIntent } = require("./window-intent.cjs");
 
-const { createShareNotifications } = require("./share-notifications.cjs");
+const { createShareNotifications, watchDesktopPresence } = require("./share-notifications.cjs");
 
 if (process.platform === "win32") app.setAppUserModelId("app.nowadays.desk");
 const home = "desk://bundle/index.html";
@@ -161,6 +161,7 @@ async function startManagedBackend() {
   managed.drained = new Promise(resolveClose => {
     child.once("close", (code, signal) => {
       managed.closed = true;
+      managed.stopPresence?.();
       clearTimeout(managed.startTimer);
       resolveClose({ code, signal });
     });
@@ -181,6 +182,7 @@ async function startManagedBackend() {
     rejectStart(failure);
     return failure;
   });
+  managed.stopPresence = watchDesktopPresence({ app, BrowserWindow, powerMonitor, stdin: child.stdin });
   return started;
 }
 
@@ -218,6 +220,7 @@ function stopManagedBackend() {
   if (!managed) return Promise.resolve();
   const { child, log } = managed;
   managed.stopPromise ??= (async () => {
+    managed.stopPresence?.();
     managed.bootAbort.abort();
     if (quitting) managed.cancelStart();
     if (!managed.closed && !child.stdin.destroyed && !child.stdin.writableEnded) {

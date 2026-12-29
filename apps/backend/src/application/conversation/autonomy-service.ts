@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { phoneSpeech } from "../../domain/phone-speech.js";
-import { reviewShare, type ProactiveShareCandidate, type ProactiveShareInput, type ShareReceipt } from "../../domain/proactive-share.js";
+import { reviewShare, shareChannel, type ProactiveShareCandidate, type ProactiveShareInput,
+  type ShareContactState, type ShareReceipt } from "../../domain/proactive-share.js";
 import { ProactiveShareStore } from "../../storage/conversation/proactive-share-store.js";
 import { directAudience } from "../../domain/experience-visibility.js";
 import { ExperienceResolver } from "../memory/experience-resolver.js";
@@ -73,6 +74,7 @@ export class AutonomyService {
     | undefined;
   private isTyping: (roleId:string) => boolean = () => false;
   private talking: (roleId: string) => boolean = () => false;
+  private mobileContact?: (roleId: string, windowId: string) => ShareContactState | undefined;
   private wakeListener: ((roleId: string) => void) | null = null;
   private readonly shareListeners = new Set<(notice: CommittedShare) => void>();
   private proactiveMessageListener:
@@ -98,6 +100,10 @@ export class AutonomyService {
   }
 
   setMobileCallCheck(check: (roleId: string) => boolean) { this.talking = check; }
+
+  setMobileContactProbe(probe: (roleId: string, windowId: string) => ShareContactState | undefined) {
+    this.mobileContact = probe;
+  }
 
   setProactiveMessageListener(
     listener: ((notice: ProactiveMessageNotice) => void) | null,
@@ -422,12 +428,15 @@ export class AutonomyService {
   }
 
   private settleShare(roleId:string,candidateId:string):ShareReceipt {
-    // 输入状态可能触发到期调度，在进入写事务之前读取。真正插入前再核验主窗、原件和当前渠道。
+    // 输入或连接检查可能触发到期清理，在进入写事务之前读取。真正插入前再核验主窗、原件和当前渠道。
     const typing = this.isTyping(roleId);
     return this.access.withStore(roleId,({business}) => {
       const {db} = business;
       const window = business.getDefaultWindow(roleId);
       const windowId = window.windowId;
+      let device: ShareContactState | undefined;
+      try { device = this.mobileContact?.(roleId, windowId); }
+      catch { /* 设备状态暂不可用时沿用原渠道，不阻塞来信。 */ }
       const store = new ConversationStore(db,roleId,this.timeZone);
       const candidates = new ProactiveShareStore(db,roleId);
       const now = this.now().toISOString();
@@ -439,13 +448,14 @@ export class AutonomyService {
         const autonomy = this.store(db,roleId);
         const activity = autonomy.getActivityByExecution(c.executionId);
         const presence = new SceneLedgerStore(db,roleId).getWindowState(windowId,window.dialogueMode).state.contactPresence;
-        const channel = presence==="face_to_face"?"scene":"phone";
+        const context = candidates.context(c,windowId,now,typing);
+        const channel = shareChannel(presence, c.preferredChannel, context, device);
         const audience = directAudience(roleId,windowId,channel);
         const resolver = new ExperienceResolver(db,roleId,audience);
         const thread = c.threadId ? new CharacterThreadService(db,roleId).history(c.threadId,audience)?.thread : undefined;
         const denied = activity?.wakeId.startsWith("role-exchange:") ||
           c.sourceEvidenceIds.some(id => !resolver.evidence(id)) || (c.threadId && !thread);
-        let decision = reviewShare(c,candidates.context(c,windowId,now,typing));
+        let decision = reviewShare(c,context);
         if (thread?.expiresAt && thread.expiresAt <= now)
           decision = {status:"expired",reason:"THREAD_EXPIRED"};
         else if (denied || thread && thread.status !== "active" && thread.status !== "resolved")

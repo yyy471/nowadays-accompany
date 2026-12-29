@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { listen, createBackendApp, type BackendApp } from "./bootstrap/app.js";
 import { parseBackendConfig } from "./bootstrap/config.js";
+import { watchManagedStdin } from "./bootstrap/managed-stdin.js";
 
 function sessionTokenPath(appRoot: string): string {
   return path.join(appRoot, "runtime", "session.token");
@@ -70,20 +71,14 @@ async function main(): Promise<void> {
     shutdownSource = source;
     requestShutdown();
   };
-  const stdinClosed = () => shutdown("stdin");
   const interrupt = () => shutdown("SIGINT");
   const terminate = () => shutdown("SIGTERM");
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
-  if (config.watchStdin) {
-    process.stdin.once("end", stdinClosed);
-    process.stdin.once("close", stdinClosed);
-    if (process.stdin.readableEnded || process.stdin.destroyed) stdinClosed();
-    else process.stdin.resume();
-  }
+  const managed = config.watchStdin ? watchManagedStdin(process.stdin, () => shutdown("stdin")) : undefined;
 
   try {
-    const started = createBackendApp(config);
+    const started = createBackendApp(config, managed && { desktopAway: managed.desktopAway });
     app = started;
     if (!shutdownSource) {
       const port = await listen(started.server, config.port, config.host);
@@ -112,11 +107,7 @@ async function main(): Promise<void> {
     } finally {
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", terminate);
-      if (config.watchStdin) {
-        process.stdin.off("end", stdinClosed);
-        process.stdin.off("close", stdinClosed);
-        process.stdin.pause();
-      }
+      managed?.stop();
     }
   }
   console.log(JSON.stringify({ event: "shutdown_complete", source: shutdownSource }));
