@@ -24,7 +24,7 @@ export async function compileNativePc(source: string, destination: string, entry
     "/nologo", "/optimize+", "/target:exe", "/platform:x64", "/codepage:65001", "/out:" + output,
     "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll",
     ...["UIAutomationClient", "UIAutomationTypes", "WindowsBase"].map(name => "/r:" + path.join(framework, "WPF", name + ".dll")),
-    ...["Program.cs", "Windows.cs", "Interaction.cs", "Recycle.cs"].map(name => path.join(source, name)),
+    ...["Program.cs", "PackagedApp.cs", "Windows.cs", "Interaction.cs", "Recycle.cs"].map(name => path.join(source, name)),
     ...(entry ? ["/main:" + entry.name, entry.source] : []),
   ], { windowsHide: true, timeout: 25_000, cwd: source, env: nativeEnvironment() });
   return output;

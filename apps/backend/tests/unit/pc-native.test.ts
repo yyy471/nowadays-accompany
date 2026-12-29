@@ -33,6 +33,22 @@ test("电脑工具只接受当前动作所需的参数，拒绝命令、任意�
   }
 });
 
+test("托管窗口完整传递外框和内容标识，拒绝缺段或无效的子窗口", async () => {
+  const hosted = windowId + ":987:654:321";
+  const requests: NativeRequest[] = [];
+  const pc = createNativePc(async request => {
+    requests.push(request);
+    return { data: { windowId: hosted } };
+  });
+  await pc.runNativePc("pc_windows", { action: "inspect", windowId: hosted }, {});
+  await pc.runNativePc("pc_interact", { action: "press", key: "Escape", windowId: hosted }, {});
+  for (const suffix of [":987", ":987:654", ":0:654:321", ":987:0:321", ":987:654:0", ":987:654:321:1"]) {
+    await assert.rejects(pc.runNativePc("pc_windows", { action: "focus", windowId: windowId + suffix }, {}),
+      { code: "PC_INVALID_ARGUMENTS" });
+  }
+  assert.deepEqual(requests.map(request => request.args.windowId), [hosted, hosted]);
+});
+
 test("电脑工具只把窗口截图作为图片返回，普通回执不夹带图像", async () => {
   assert.deepEqual(nativePcTools.filter(tool => tool.readOnlyHint).map(tool => tool.name), ["pc_system", "pc_screenshot"]);
   const pc = createNativePc(async () => ({ data: { width: 200 }, jpeg: "YWJj" }));
@@ -90,7 +106,7 @@ test("Windows 正式辅助进程在启动前拒绝未登记应用", { skip: proc
   assert.equal(dispatched, 1);
 });
 
-test("Windows 离线进程验证应用范围、回收守卫和动作前的二次权限检查", { skip: process.platform !== "win32" }, async t => {
+test("Windows 离线进程验证应用包、外框复用、回收守卫和动作前的二次权限检查", { skip: process.platform !== "win32" }, async t => {
   const dir = await mkdtemp(path.join(tmpdir(), "nowadays-pc-test-"));
   t.after(async () => {
     await rm(path.join(dir, "Nowadays.Pc.exe"), { force: true });
@@ -103,6 +119,7 @@ test("Windows 离线进程验证应用范围、回收守卫和动作前的二次
   let dispatched = 0;
   const result = await exchangeNative(exe, request, { onDispatch: () => { dispatched++; } });
   assert.deepEqual(result.data, { text: "中文🎉", input: true, browserInput: false, blocked: true, refused: true,
+    packageWindows: true, available: ["notepad", "paint"],
     allowed: true, missingReceipt: true, recycled: true });
   assert.equal(dispatched, 1);
   let revoked = false;

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
 
-const windowId = z.string().regex(/^[1-9]\d{0,9}:[1-9]\d{0,18}:[1-9]\d{0,18}:\d{1,10}$/)
+// 普通窗口沿用四段标识。系统托管窗口额外绑定内容进程、子窗口和进程启动时间。
+const windowId = z.string().regex(/^[1-9]\d{0,9}:[1-9]\d{0,18}:[1-9]\d{0,18}:\d{1,10}(?::[1-9]\d{0,9}:[1-9]\d{0,18}:[1-9]\d{0,18})?$/)
   .describe("pc_windows/list 或上次交互返回的最新窗口标识，用户操作后失效");
 const coordinate = z.int().min(0).max(65_535);
 const inputs = {

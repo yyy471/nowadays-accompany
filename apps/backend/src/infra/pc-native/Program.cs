@@ -112,10 +112,11 @@ static class SystemInfo
     }
 }
 
-// 只认系统安装路径。命令、启动参数、协议、快捷方式、用户路径和 PATH 搜索一律不接受。
+// 只认系统安装路径或预置应用包。命令、启动参数、协议、快捷方式、用户路径和 PATH 搜索一律不接受。
 sealed class Applications
 {
     readonly string path;
+    readonly PackagedApp package;
     internal readonly string id;
     internal readonly bool SupportsInput;
     Applications(string app, string image, bool input)
@@ -124,7 +125,8 @@ sealed class Applications
         path = image;
         SupportsInput = input;
     }
-    static IEnumerable<Applications> Installed()
+    Applications(PackagedApp packaged) : this(packaged.Id, null, true) { package = packaged; }
+    static IEnumerable<Applications> DesktopApps()
     {
         string system = Environment.SystemDirectory;
         yield return new Applications("notepad", Path.Combine(system, "notepad.exe"), true);
@@ -145,10 +147,24 @@ sealed class Applications
 
     internal object Describe() { return new { appId = id }; }
 
+    // 优先保留原系统入口。某些新版应用（例如画图）只注册应用包，没有 System32 启动器。
+    static IEnumerable<Applications> Available()
+    {
+        return Available(File.Exists, package => package.Installed());
+    }
+
+    internal static IEnumerable<Applications> Available(Func<string, bool> hasFile, Func<PackagedApp, bool> hasPackage)
+    {
+        var found = new HashSet<string>();
+        foreach (var app in DesktopApps())
+            if (hasFile(app.path) && found.Add(app.id)) yield return app;
+        foreach (var candidate in PackagedApp.Known)
+            if (!found.Contains(candidate.Id) && hasPackage(candidate)) yield return new Applications(candidate);
+    }
+
     internal static object List()
     {
-        return Installed().Where(app => File.Exists(app.path)).GroupBy(app => app.id)
-            .Select(group => group.First().Describe()).ToArray();
+        return Available().Select(app => app.Describe()).ToArray();
     }
 
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
@@ -169,32 +185,27 @@ sealed class Applications
 
     internal static object Open(string id, uint? expectedInput)
     {
-        var app = Installed().FirstOrDefault(a => a.id == id && File.Exists(a.path));
+        var app = Available().FirstOrDefault(a => a.id == id);
         if (app == null) throw new Rejected("PC_APP_UNAVAILABLE");
         uint input = Interaction.LastInput();
         Interaction.CheckPrevious(expectedInput, input);
         IsolatePipes();
         Program.Ready();
         Interaction.CheckInput(input);
-        using (Process.Start(new ProcessStartInfo(app.path) {
+        if (app.package != null) app.package.Activate();
+        else Process.Start(new ProcessStartInfo(app.path) {
             UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(app.path)
-        })) return new { data = new { appId = id, launchRequested = true }, input };
+        }).Dispose();
+        return new { data = new { appId = id, launchRequested = true }, input };
     }
 
-    // 新版 Windows 中这些系统工具会跳转至内置应用包。禁止仅靠进程名匹配。
-    internal static Applications Identify(string image)
+    internal static Applications Identify(string image, int pid = 0, bool packagedOnly = false)
     {
-        var app = Installed().FirstOrDefault(a => String.Equals(a.path, image, StringComparison.OrdinalIgnoreCase));
-        if (app != null) return app;
-        string store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + "\\";
-        if (!image.StartsWith(store, StringComparison.OrdinalIgnoreCase)) return null;
-        var parts = image.Substring(store.Length).Split('\\');
-        if (parts.Length < 2 || !parts[0].EndsWith("__8wekyb3d8bbwe", StringComparison.OrdinalIgnoreCase)) return null;
-        string package = parts[0].Split('_')[0].ToLowerInvariant();
-        string filename = Path.GetFileName(image).ToLowerInvariant();
-        if (package == "microsoft.windowsnotepad" && filename == "notepad.exe") return new Applications("notepad", image, true);
-        if (package == "microsoft.paint" && filename == "mspaint.exe") return new Applications("paint", image, true);
-        if (package == "microsoft.windowscalculator" && filename == "calculatorapp.exe") return new Applications("calculator", image, true);
-        return null;
+        if (!packagedOnly) {
+            var app = DesktopApps().FirstOrDefault(a => String.Equals(a.path, image, StringComparison.OrdinalIgnoreCase));
+            if (app != null) return app;
+        }
+        var packaged = PackagedApp.Identify(image, pid);
+        return packaged == null ? null : new Applications(packaged);
     }
 }
