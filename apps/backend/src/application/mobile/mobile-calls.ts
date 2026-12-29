@@ -8,14 +8,14 @@ import { callOwner } from "../../storage/core/mobile-live-store.js";
 import type { DirectGrant } from "../../storage/role/mobile-history.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { MobileLiveCall } from "./mobile-live-call.js";
-import { liveInstructions, savedCallText } from "./mobile-live-context.js";
+import { liveContext, savedCallText } from "./mobile-live-context.js";
 import { liveBusy, liveDenied, liveUnavailable, liveUnconfirmed, MobileLiveSettings } from "./mobile-live-settings.js";
 
 const token = z.string().uuid();
 const version = z.strictObject({ scopeVersion: z.number().int().positive() });
 const target = version.extend({ chatId: token });
 const start = target.extend({ callId: token, offer: z.string().min(1).max(48_000), remember: z.boolean(),
-  captions: z.boolean(), consentLimitSeconds: z.number().int().min(30).max(3600) });
+  captions: z.boolean(), recall: z.boolean().optional(), consentLimitSeconds: z.number().int().min(30).max(3600) });
 const heartbeat = version.extend({ media: z.enum(["connecting", "connected", "disconnected"]) });
 const memory = version.extend({ segmentIds: z.array(token).max(80) });
 const malformed = () => new AppError(400, "MOBILE_INVALID_REQUEST", "请检查通话请求");
@@ -170,6 +170,7 @@ export class MobileCalls {
     return {
       scopeVersion: binding.scopeVersion, chatId: grant.chatId,
       enabled: state.enabled && state.credential === "stored" && this.deps.ready(grant.peer.roleId),
+      supportsRecall: true,
       limitSeconds: state.limitSeconds, remainingSeconds: state.remainingSeconds,
       busy: !!state.current && state.current.status !== "unconfirmed", blocked: state.current?.status === "unconfirmed",
       ...(last && { last: this.present(binding, grant, last, true) }),
@@ -179,7 +180,8 @@ export class MobileCalls {
   private create(binding: MobileBinding, grant: DirectGrant, input: z.infer<typeof start>) {
     const owner = ownerOf(binding, grant);
     const { callId, offer, remember, captions } = input;
-    const hash = digest([owner, offer, remember, captions, input.consentLimitSeconds]);
+    // 旧版及未勾选时保持原始摘要。不能通过重放改变这次通话的外发范围。
+    const hash = digest([owner, offer, remember, captions, input.consentLimitSeconds, ...(input.recall ? [true] : [])]);
     const previous = this.store.find(callId);
     if (previous) {
       if (previous.owner !== owner) throw liveDenied();
@@ -191,8 +193,8 @@ export class MobileCalls {
     if (!this.authorized(owner) || !this.store.options().enabled) throw liveUnavailable();
     const key = this.settings.key();
     const now = this.now();
-    const context = () => liveInstructions(this.deps.roles, this.store, binding, grant, now, this.deps.timeZone);
-    const instructions = context();
+    const context = () => liveContext(this.deps.roles, this.store, binding, grant, now, this.deps.timeZone, input.recall);
+    const { instructions, revision } = context();
     // 在第一次出站前持久登记占位。即使请求响应丢失和主机重启，也不再次建会。
     const record = this.store.transaction(() => {
       const opts = this.store.options();
@@ -207,7 +209,10 @@ export class MobileCalls {
       this.store.insert(entry);
       return entry;
     });
-    void this.attach(record, roleId, key, captions).create(offer, instructions, () => instructions === context());
+    void this.attach(record, roleId, key, captions).create(offer, instructions, () => {
+      const live = context();
+      return instructions === live.instructions && revision === live.revision;
+    });
     return this.present(binding, grant, record);
   }
 

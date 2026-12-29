@@ -121,7 +121,7 @@ function toSource(db: Database.Database, row: DirectRow, images = false): Mobile
 
 export function directSources(db: Database.Database, grant: DirectGrant, before = Number.MAX_SAFE_INTEGER, contextOnly = false) {
   // 索引只保留非空标记，正文按页回读。扫描完整授权范围，确保跨页回复能获得原文证据。
-  const sql = projection(contextOnly);
+  const sql = projection(false);
   const rows = db.prepare(sql + `
     WHERE m.window_id=? AND w.role_id=? AND m.channel='phone' AND m.sequence>=? AND m.sequence<?
       AND v.ordinal>=? AND m.source_platform='nowadays' AND m.deleted_at IS NULL
@@ -245,12 +245,11 @@ export function mobileQuotedText(db: Database.Database, executionId: string) {
   return target.image && !text.trim() ? "[图片]" : text;
 }
 
-// 模型上下文采用与手机显示相同的授权投影。限制在触发本轮的原话之前。
-export function mobileReplyHistory(db: Database.Database, executionId: string) {
+// 仅投影本轮之前已结算的授权短信索引。正文等到确定近期范围和候选后再读取。
+export function mobileReplyIndex(db: Database.Database, executionId: string) {
   const scope = executionScope(db, executionId);
   if (!scope) return [];
   const { identity, grant, row } = scope;
   return mobileMessages({ ...identity, active: true, grants: [grant] },
-    { ...identity, protocolVersion: 1, chatId: row.chat_id }, directSources(db, grant, row.sequence, true))
-    .slice(-40).map(({ sender, text, createdAt }) => ({ sender, text, createdAt }));
+    { ...identity, protocolVersion: 1, chatId: row.chat_id }, directSources(db, grant, row.sequence, true));
 }

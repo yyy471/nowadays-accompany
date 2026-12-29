@@ -23,7 +23,7 @@ export type LiveChange =
   | { action: 'live-forget'; body: { callId: string } };
 type Actions = { blocked: boolean; busy?: string; submit: (change: LiveChange) => Promise<boolean | void> };
 
-export const callGrant = '本机启用 GPT Live 后，拨号时手机会把音频直传 OpenAI，电脑会发送角色设定、近期已授权短信和你保留的通话片段。通话另行计费，静音期间也计费。';
+export const callGrant = '本机启用 GPT Live 后，拨号时手机会把音频直传 OpenAI，电脑会发送角色设定、近期已授权短信和你保留的通话片段。手机可为当次通话选用较早的已授权短信片段。通话另行计费，静音期间也计费。';
 const statusLabels = {
   dialing: '正在拨号', ready: '等待接通', connected: '通话中', reconnecting: '正在重连',
   closing: '正在确认通话结束', unconfirmed: '通话结束待核实',

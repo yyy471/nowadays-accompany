@@ -113,6 +113,9 @@ test("并发同号只建一次，媒体只拿到答复，转写双向去重并�
   assert.match(engine.instructions[0]!, /阿澄/);
   assert.doesNotMatch(JSON.stringify(h.mobile.status()), /test-live-only|test_remote_|offline-answer/);
   assert.equal((await start({ offer: "different" })).data.error.code, "MOBILE_CALL_CONFLICT");
+  assert.equal((await check()).data.supportsRecall, true);
+  assert.equal((await start({ recall: true })).data.error.code, "MOBILE_CALL_CONFLICT");
+  assert.equal(engine.created, 1);
   assert.equal((await start({ callId: randomUUID() })).data.error.code, "MOBILE_CALL_BUSY");
   assert.equal((await state()).data.answer, "offline-answer");
   assert.equal((await check()).data.last.answer, undefined);

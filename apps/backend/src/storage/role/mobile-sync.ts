@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
 import { mobileMessages, type MobileBinding, type MobileMessage, type MobileReference } from "../../domain/mobile.js";
 import { directSources, mobileWhitespace, type DirectGrant } from "./mobile-history.js";
+import { TaskReplyRequests } from "../conversation/task-reply-requests.js";
 
 const changed = () => new AppError(409, "MOBILE_HISTORY_CHANGED", "消息已变更，请刷新会话");
 const eligible = "m.channel='phone' AND m.sender='assistant' AND m.status IN ('completed','interrupted','receipt_delivered') AND m.deleted_at IS NULL";
@@ -21,6 +22,7 @@ export function messageCursor(chatId: string, rows: readonly MobileMessage[], co
   for (let i = 0; i < count; i++) {
     const m = rows[i]!;
     hash.update(JSON.stringify([m.messageId, m.revision, m.senderName, m.replyTo]));
+    if (m.invite) hash.update(m.invite);
   }
   return "v1_" + count + "_" + hash.digest("base64url");
 }
@@ -34,7 +36,19 @@ export function visibleIndex(db: Database.Database, binding: MobileBinding, gran
   if (previous?.key === key) return previous.snapshot;
   const request = { hostId: binding.hostId, deviceId: binding.deviceId, scopeVersion: binding.scopeVersion,
     chatId: grant.chatId, protocolVersion: 1 };
-  const entries = mobileMessages(binding, request, directSources(db, grant));
+  const sources = directSources(db, grant);
+  const entries = mobileMessages(binding, request, sources);
+  // 只标注已通过手机可见性检查的正式分享。任务关闭不改动原文修订，交互状态另计入游标。
+  const shares = new Set(sources.filter(s => s.origin?.kind === "proactive").map(s => s.messageId));
+  if (shares.size) {
+    const questions = new Set(new TaskReplyRequests(db, grant.peer.roleId)
+      .listPendingByWindow(grant.windowId).map(r => r.messageId));
+    for (const item of entries) {
+      if (item.sender === "role" && shares.has(item.messageId)) {
+        item.invite = questions.has(item.messageId) ? "question" : "share";
+      }
+    }
+  }
   const read = new Map(db.prepare(`SELECT r.message_id AS id, r.revision FROM mobile_read_marks r
     JOIN messages m USING(message_id) WHERE m.window_id=?`).all(grant.windowId)
     .map(row => { const item = row as { id: string; revision: number }; return [item.id, item.revision] as const; }));

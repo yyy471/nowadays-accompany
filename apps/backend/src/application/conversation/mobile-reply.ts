@@ -4,7 +4,8 @@ import type { ModelMessage } from "../../domain/model.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
-import { mobileExecutionOwner, mobileQuotedText, mobileReplyHistory } from "../../storage/role/mobile-history.js";
+import { mobileExecutionOwner, mobileQuotedText } from "../../storage/role/mobile-history.js";
+import { mobileReplyContext } from "../../storage/role/mobile-recall.js";
 import { callOwner } from "../../storage/core/mobile-live-store.js";
 import { mobileImageInfo, mobileReplyAttachment } from "../../storage/role/mobile-images.js";
 import { mobileModelImage } from "../mobile/mobile-images.js";
@@ -55,6 +56,8 @@ export function prepareMobileReply(
   const owner = mobileExecutionOwner(db, executionId);
   const readMemory = () => owner && ctx.mobileCallContext?.(callOwner(owner, owner.chatId, roleId, windowId));
   const remembered = readMemory();
+  const readHistory = () => mobileReplyContext(db, executionId, current.content, remembered ?? "", ctx.timeZone);
+  const history = readHistory();
   function checkMessage() {
     const latest = authorize();
     if (latest.message.content !== current.content || latest.image?.attachmentId !== image?.attachmentId ||
@@ -64,6 +67,7 @@ export function prepareMobileReply(
     checkMessage();
     if (quote && mobileQuotedText(db, executionId) !== quote) forbidden();
     if (remembered && remembered !== readMemory()) forbidden();
+    if (history.revision !== readHistory().revision) forbidden();
   }
   function beforeModelDispatch() {
     checkCurrent();
@@ -87,7 +91,7 @@ export function prepareMobileReply(
     "只接这段短信里能知道的事。沿用自己的称呼和口吻，直接发简短口语，不写动作、旁白、心理、渠道标签或演出标记。",
     "本次只能回复文字，不能查其他会话、操作电脑、修改状态或代发消息。不要声称完成了这些操作。",
   ].filter(Boolean).join("\n");
-  const messages: ModelMessage[] = mobileReplyHistory(storage.business.db, executionId).map(message => ({
+  const messages: ModelMessage[] = history.recent.map(message => ({
     role: message.sender === "role" ? "assistant" : "user", content: message.text,
     source: { messageChannel: "phone", sentAt: message.createdAt },
   }));
@@ -133,7 +137,7 @@ export function prepareMobileReply(
     ...(ctx.onModelCallFinished && { onModelCallFinished: ctx.onModelCallFinished }),
     ...(resolvedPreset?.sampling && { sampling: resolvedPreset.sampling }),
     systemPrompt: () => ({
-      required: system, optional: [], stripContinuityTags: true,
+      required: system, optional: history.earlier ? [history.earlier] : [], stripContinuityTags: true,
       dialogueClock: { today: clock.localDate, timeZone: ctx.timeZone },
     }),
     stripReplyChannelHeader: !mentionsReplyChannelLabel(current.content),

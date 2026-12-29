@@ -40,6 +40,7 @@ export interface MobileReference {
 export type MobileMessage = MobileReference & {
   chatId: string;
   text: string;
+  invite?: "share" | "question";
   image?: { width: number; height: number };
   createdAt: string;
   replyTo?: MobileReference;
