@@ -107,6 +107,7 @@ import {
 } from "./schemas.js";
 import { parseBody, queryInt } from "./validation.js";
 import { registerMobileRoutes } from "./mobile-routes.js";
+import { registerPcRoutes } from "./pc-routes.js";
 import { saveGlobalProfileSchema, saveRoleProfileSchema } from "../domain/user-profile.js";
 import { startSse } from "./sse.js";
 import { registerAppearanceRoutes } from "./appearance-routes.js";
@@ -134,6 +135,7 @@ export function registerApiRoutes(
   version: string,
 ): Router {
   registerMobileRoutes(router, services);
+  registerPcRoutes(router, services);
   registerRoomRoutes(router, services);
   registerStoryRoutes(router, services);
   router.add("GET", "/v1/user-profile", () => ({ status: 200, body: services.roles.globalUserProfile() }));

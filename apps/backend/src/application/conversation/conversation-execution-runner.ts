@@ -421,7 +421,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         directDialogue ? { mode: "direct", query: userLine || storyQuery || extraQuery, userLine } : { mode: "passive" });
       const turnTools = {
         roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
-        desktopRequest: directDialogue && this.ctx.adminServices?.delegation?.allowed({
+        freshPcTurn: !!this.ctx.adminServices?.pcTools && directDialogue && !input.resume && !store.wasReplyRetry(execution.executionId),
+        desktopRequest: directDialogue && this.ctx.adminServices?.desktopRequest?.({
           roleId, windowId, executionId: execution.executionId,
         }) === true,
         allowAutonomyShare: autonomy !== null && !peer, soloActivity: autonomy !== null && !exchangeTurn && !peer, reflection,

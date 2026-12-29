@@ -8,6 +8,7 @@ import { Sheet } from '../sheet/Sheet';
 import { useSheet } from '../sheet/sheet-context';
 import { roleResourceLists } from '../summary';
 import { useWrite } from '../write-runner';
+import { PcAssistant } from './PcAssistant';
 
 type ResourceKind = 'mcp' | 'skill';
 type Props = {
@@ -66,12 +67,13 @@ export function RoleResources({ kind, roleId, roleName, activityState, resources
   return <div className="config-prose config-role-resources">
     <header className="config-sec-head">
       <h2 tabIndex={-1}>{title}</h2>
-      {ready && !choices.length ? <small className="config-muted">{current.some(item => item.enabled) ? '已全部添加' : '暂无可用项'}</small>
+      {ready && !choices.length ? <small className="config-muted">{kind === 'mcp' ? '暂无其他可添加项' : current.some(item => item.enabled) ? '已全部添加' : '暂无可用项'}</small>
         : <Button icon="plus" size="sm" aria-label={'添加 ' + title} aria-haspopup="dialog" disabled={disabled} onClick={event => show(event.currentTarget)}>添加</Button>}
     </header>
+    {kind === 'mcp' && <PcAssistant key={roleId} roleId={roleId}/>}
     {alert || (!loaded && <p role="status">正在读取{title}…</p>)}
     {ready && <>
-      {current.length === 0 && <p className="config-muted">{roleName || '当前角色'}还没有添加 {title}。</p>}
+      {current.length === 0 && kind === 'skill' && <p className="config-muted">{roleName || '当前角色'}还没有添加 {title}。</p>}
       {current.map(item => <div className="config-role-resource" key={item.resourceId}>
         <ResourceName item={item}/>
         {!item.enabled ? <small className="config-muted">暂不可用</small>
@@ -85,7 +87,7 @@ export function RoleResources({ kind, roleId, roleName, activityState, resources
     </>}
     <Sheet idPrefix="role-resource:" footer={<div className="config-sheet-actions config-role-save-actions">
       <div className="config-sheet-spacer" role={error || stale ? 'alert' : undefined}>{stale ? (removing ? '该项已移除，请关闭窗口。' : '可用项已变化，请核对选择。') : error || (busy ? write.pauseNotice || '正在更新…' : '')}</div>
-      <button type="button" className="config-sheet-cancel" disabled={locked} onClick={() => requestClose()}>取消</button>
+      <ControlButton className="config-sheet-cancel" disabled={locked} onClick={() => requestClose()}>取消</ControlButton>
       <ControlButton className="config-save-btn" busy={busy} data-on={canSubmit || undefined} disabled={locked || !canSubmit}
         onClick={submit}>{pause ? '暂停并' + label : label}</ControlButton>
     </div>}>

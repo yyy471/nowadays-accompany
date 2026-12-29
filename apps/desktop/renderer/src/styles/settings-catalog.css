@@ -722,6 +722,17 @@
 }
 .config-service-kinds .config-kind-tabs { flex: 1 1 240px; max-width: 360px; }
 .config-role-resources .config-sec-head { justify-content: space-between; }
+.config-pc-assistant {
+  display: grid; gap: var(--nd-primitive-space-3); padding-block: var(--nd-primitive-space-3);
+  border-block-end: 1px solid var(--cfg-line);
+}
+.config-pc-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nd-primitive-space-2); }
+.config-pc-row p { margin: 0; }
+.config-pc-assistant .ui-disclosure .config-pc-row {
+  padding-block: var(--nd-primitive-space-1); font-size: var(--nd-semantic-type-caption-size);
+}
+.config-pc-assistant time { color: var(--cfg-muted); }
+.config-pc-assistant time + span { flex: 1; }
 .config-role-resource, .config-resource-choice {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--nd-primitive-space-2);
   padding-block: var(--nd-primitive-space-3); border-block-end: 1px solid var(--cfg-line);

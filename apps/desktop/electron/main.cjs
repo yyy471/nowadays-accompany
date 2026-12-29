@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeTheme, net, powerMonitor, protocol, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, Notification, dialog, globalShortcut, ipcMain, nativeTheme, net, powerMonitor, protocol, safeStorage, screen, shell } = require("electron");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -14,6 +14,8 @@ const { extensionHandler, allowSlotNavigation } = require("./extension-protocol.
 const { isBlockedProxyPath, proxyBackendRequest } = require("./backend-proxy.cjs");
 const importPicker = require("./import-picker.cjs");
 const { createWindowIntent } = require("./window-intent.cjs");
+const { createPcControl } = require("./pc-control.cjs");
+const { createPcIndicator } = require("./pc-indicator.cjs");
 
 const { createShareNotifications, watchDesktopPresence } = require("./share-notifications.cjs");
 
@@ -43,6 +45,7 @@ let quitting = false;
 let allowQuit = false;
 let windowIntents;
 let quitPromise = null;
+let pcShutdown;
 let backendChild = null;
 let canOpenBackendLogs = false;
 const configuredBackend = process.env.NOWADAYS_BACKEND_URL?.replace(/\/$/, "");
@@ -288,7 +291,7 @@ function startDesk() {
 
     // 2. 同源代理 /v1/* 请求（含 HTTP 与 SSE）至真实本地后端；使用独立 Node 连接池避免 Chromium 单源 6 连接阻塞。
     if (pathname.startsWith("/v1/")) {
-      // 扩展文件只通过 nd-ext 加载、workspace/path 只允许主进程 IPC 访问，渲染层一律 404。
+      // 扩展文件、电脑控制和角色目录路径均不通过通用代理提供。
       if (isBlockedProxyPath(pathname)) return new Response(null, { status: 404 });
       const offline = () => Response.json(
         { error: { code: "BACKEND_OFFLINE", message: "本地服务暂时连不上" } }, { status: 503 }
@@ -336,6 +339,13 @@ function startDesk() {
   // 协议只注册一次。离线时返回 503，恢复后每次请求读取新端口。
   window.webContents.session.protocol.handle("nd-ext", request =>
     extensionHandler(backendBaseUrl, (url, init) => net.fetch(url, { ...init, headers: hostHeaders }))(request));
+  const pc = createPcControl({
+    window, dialog, shell, trusted, reveal: revealDesk, headers: hostHeaders,
+    getBase: () => hostToken ? backendBaseUrl : "",
+    indicator: createPcIndicator({ BrowserWindow, screen, ipcMain, globalShortcut }, () => pc.stop())
+  });
+  ipcMain.handle("desk:pc-assistant", pc.configure);
+  if (hostToken) void pc.start();
   let restartTimer;
   let retryDelay = 1000;
   function scheduleRecovery() {
@@ -543,6 +553,7 @@ function startDesk() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "打开光影书房", click: revealDesk },
+      { label: "停止电脑操作", enabled: !!hostToken, click: () => pc.stop() },
       { label: "退出 Nowadays", click: () => intents.request("quit") }
     ])
   );
@@ -581,6 +592,7 @@ function startDesk() {
     void showFailure("页面进程已退出（" + details.reason + "）。");
   });
   window.once("closed", () => {
+    pcShutdown = pc.dispose();
     shares.setEnabled(false);
     clearTimeout(coverTimer);
     clearTimeout(restartTimer);
@@ -600,14 +612,11 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     quitting = true;
-    if (configuredBackend) {
-      allowQuit = true;
-      return;
-    }
     event.preventDefault();
     quitPromise ??= (async () => {
       try {
-        await stopManagedBackend();
+        await pcShutdown;
+        if (!configuredBackend) await stopManagedBackend();
       } finally {
         allowQuit = true;
         app.quit();

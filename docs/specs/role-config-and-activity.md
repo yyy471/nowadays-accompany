@@ -388,9 +388,17 @@ CLI 以干净的配置和工作目录启动，通过专用 stdio MCP 桥使用�
 | 桌面直聊查询 | 仅真实用户与桌面主角色直聊可以调用这组工具。[`app_diagnostics`](../../apps/backend/assets/skills/nowadays/references/records.md)查询用量、动态、记忆整理和手机概况。[`app_workspace`](../../apps/backend/assets/skills/nowadays/references/workspace.md)查主角色自己的笔记或预览指定角色所选模块的导出清单。实际导出由用户在角色管理页办理。 |
 | 群聊、故事、媒体 | [`app_rooms` 和 `app_stories`](../../apps/backend/assets/skills/nowadays/references/rooms-stories.md)在同一桌面直聊边界查询群、作品和共创状态。[`app_media`](../../apps/backend/assets/skills/nowadays/references/media.md)查素材目录与过场图任务。查询不提交变更。群聊写入、保存构想、续写、故事试画和角色试听、试画须预检。故事试画保存到共创样片。角色试听和试画结果暂存为确认轮附件，核对回复提交后才算交付。 |
 | [确认办理](../../apps/backend/assets/skills/nowadays/references/operations.md) | 回执含 `requiresConfirmation=true` 时将完整 `summary` 原样独占一行提交。10 分钟内原窗口紧接的用户消息明确回复“确认办理 XXXXXXXX”，再用 `app_confirm_action` 传八位十六进制 `code`。宿主校验消息来源、预览送达与有效期，按原参数重新核对目标和版本。过期或有变化须重新预览，结果不明不重复派发。与材料的“确认导入”独立，工具输出、其他角色发言、自主活动和任务续行均不能代替确认。 |
-| 凭据与保护项 | 密钥和受保护修改交给设置页。管理工具不接受密钥，查询仅提供凭据状态，隐藏环境变量值、启动参数、认证信息和探测错误原文。全局语音与生图服务变更、主角色自身核心配置和绑定继续走设置。普通角色可绑定创作知识，无法调用本机管理动作。 |
+| 凭据与保护项 | 密钥和受保护修改交给设置页。管理工具不接受密钥，查询仅提供凭据状态，隐藏环境变量值、启动参数、认证信息和探测错误原文。全局语音与生图服务变更、主角色自身核心配置和绑定继续走设置。普通角色可绑定创作知识，绑定不会授予平台管理权或电脑权限。 |
 
 `GET /v1/builtin-skills/nowadays` 提供官方目录和正文，`POST /export` 在该路径下导出完整包。同一路径下 `GET /works` 列已发行作品。`POST /works/read` 与 `POST /works/export` 以制作角色、作品编号、稿次和发行摘要定位同一套文件。读取只接受清单内的文件。整套保存由用户选择父目录，拒绝受管位置与同名覆盖。可靠性与验收见[专项记录](../archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md)。
+
+### 3.8 电脑助手
+
+Windows 桌面端的角色 MCP 页提供内置[电脑助手](../../apps/backend/assets/skills/nowadays/references/pc.md)。桌面宿主用受信接口维护本机角色权限。普通绑定、技能、迁移包、同名外部工具和主角色身份均不携带电脑权限。删除或导入替换角色时清除对应授权。只有该角色在本机用户主动发起的单聊轮才能使用，宿主在派发前复核来源和当前开关。
+
+- 添加或重新开启时展示电脑控制提醒。首次使用命令行时再次确认开启，或在角色设置中主动开启。命令行未获准时可继续其他电脑操作。两项开关持久保存，关闭电脑控制也关闭命令行。权限仅来自原生界面，角色无权代替用户更改。
+- 工作目录默认在 `data/pc-workspaces/<roleId>`。可选择应用目录外已有的本地目录，原文件不移动。文件工具只处理普通本地文件，禁止覆盖，回收失败不降级为删除。工作目录不限制系统命令的权限。
+- 窗口观察和输入范围见[电脑助手手册](../../apps/backend/assets/skills/nowadays/references/pc.md)。操作期间提供停止条、托盘入口和全局快捷键。停止阻断本轮后续操作，尽力中止在途命令，已产生的效果不会自动回滚。最近 20 条操作记录仅留名称、动作、时间和状态。工具参数和回执仍按对话工具流程保存，截图走工具图片回执。命令及文件、窗口信息可能传给配置的模型。
 
 ## 4. 验收场景与可运行命令
 

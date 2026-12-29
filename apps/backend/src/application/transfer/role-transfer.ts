@@ -401,6 +401,8 @@ function applyInspectPackage(
   context.write((store) => publishRoleTransfer(config, store, installation, {...bindings,packageDigest:installation.digest}, () => {
     const role = incoming.tables.roles[0]!;
     const stoppedAt = new Date().toISOString();
+    // 同 ID 重新发布也可能替换角色行为。新时间线不能继承本机电脑授权。
+    store.clearPcPermissions(incoming.roleId);
     store.db.prepare(`
       INSERT INTO roles (role_id, relative_dir, builtin_key, init_status, init_error, init_payload_json, created_at, updated_at)
       VALUES (?, ?, ?, 'ready', NULL, NULL, ?, ?)

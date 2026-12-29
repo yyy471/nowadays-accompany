@@ -51,6 +51,8 @@ test("拖放仅转发操作系统提供的同名路径，不能手填或伪造",
     return bridge.importSource("role", [file]);
   };
   assert.deepEqual(bridge.importSource("skill"), ["settings:import-source", "skill"]);
+  assert.deepEqual(bridge.pcAssistant("example", "enable", "v1", "forged"),
+    ["desk:pc-assistant", "example", "enable", "v1"]);
   assert.equal(pick("角色卡.PNG")[2][0], "C:\\材料\\角色卡.PNG");
   assert.equal(pick("角色包")[2][0], "C:\\材料\\角色包");
   assert.ok((await pick("manifest.json", "别的.json")).error);
@@ -65,7 +67,11 @@ test("主进程代理补签宿主令牌并透传中止信号，不再注册 onBe
   assert.match(main, /maxSockets:\s*64/);
 });
 
-test("桌面代理拦截扩展 UI 与 workspace/path，放行普通角色接口", () => {
+test("桌面代理拦截电脑控制、扩展 UI 与 workspace/path，放行普通角色接口", () => {
+  for (const path of ["/v1/pc", "/v1/pc/roles/a", "/v1/pc/decision", "/v1/%70c/hold", "/v1/pc%2Fstop", "/v1/pc\\status"]) {
+    assert.equal(isBlockedProxyPath(path), true, path);
+  }
+  assert.equal(isBlockedProxyPath("/v1/roles/pc/bindings"), false);
   assert.equal(isBlockedProxyPath("/v1/roles/abc/workspace/path"), true);
   assert.equal(isBlockedProxyPath("/v1/roles/abc/workspace/path/"), true);
   assert.equal(isBlockedProxyPath("/v1/extensions/demo/ui/index.html"), true);

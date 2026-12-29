@@ -26,10 +26,10 @@ const runSkill = z.object({ callId, id: z.string(), path: z.string().min(1), arg
 
 // 以 MCP 握手身份（stdio 或 Streamable HTTP）和原始能力名判定；角色可编辑的资源显示名称不参与授权。
 function external(client: McpToolClient) {
-  return !!client.serverName && !["nowadays-pi", "nowadays-browser", "nowadays-local-tools", "admin-tools", "nowadays-desktop-takeover"].includes(client.serverName.toLowerCase());
+  return !!client.serverName && !["nowadays-pi", "nowadays-browser", "nowadays-local-tools", "admin-tools", "nowadays-desktop-takeover", "nowadays-pc"].includes(client.serverName.toLowerCase());
 }
 function permitted(name: string) {
-  return !/^(?:engineering_task_|pi_task_|admin[_-]|app_|ext_|extension_|desktop_|computer_|takeover_|(?:command_run|shell_exec|run_command|exec_command|run_shell_command|shell|bash|powershell)$)/i.test(name);
+  return !/^(?:engineering_task_|pi_task_|admin[_-]|app_|ext_|extension_|desktop_|computer_|pc_|takeover_|(?:command_run|shell_exec|run_command|exec_command|run_shell_command|shell|bash|powershell)$)/i.test(name);
 }
 
 // 工具提供方可能在描述、schema、回执或错误里照抄启动环境；命中即不转发该载荷。

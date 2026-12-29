@@ -12,6 +12,7 @@ import type { ResourceService } from "../resources/resource-service.js";
 import type { RoleActivityService } from "./role-activity-service.js";
 import type { RoleService } from "./role-service.js";
 import type { AdminDelegation } from "./admin-delegation.js";
+import type { ConversationTool } from "../../domain/conversation.js";
 
 export interface AdminConversation {
   listTasks(roleId: string): TaskRecord[];
@@ -20,7 +21,10 @@ export interface AdminConversation {
 }
 
 export interface AdminToolServices {
-  delegation?: Pick<AdminDelegation, "allowed" | "forWindow">;
+  /** 本机用户来源只决定投递范围。管理席位和电脑权限分别核验。 */
+  desktopRequest?: (request: { roleId: string; windowId: string; executionId: string }) => boolean;
+  pcTools?: { forWindow(roleId: string, windowId: string): ConversationTool[] };
+  delegation?: Pick<AdminDelegation, "forWindow">;
   proxy?: import("../settings/network-proxy-settings.js").NetworkProxySettingsService;
   engineering?: import("../../mcp/engineering-pool.js").EngineeringPool;
   roleTransfer?: import("../transfer/role-transfer-service.js").RoleTransferHttpService;

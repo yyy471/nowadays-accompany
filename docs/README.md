@@ -16,7 +16,7 @@
 | **用户与 Agent 手册** | 换设备如何迁移、怎样制作仅设定角色包 | [手册目录](./handbook/README.md) · [角色导入与导出](./handbook/role-import-export.md) · [角色设定材料制作](./handbook/role-materials.md) | 标准目录、实际操作和可运行样包 |
 | **开发接入** | 如何登记导出模块、预览目录与确认写出 | [角色文件接入说明](./specs/role-materials.md) | 桌面及后端 |
 | **工具与技能** | 如何导入本地 MCP、测试连接和选择技能包 | [MCP 与 Skill 导入](./specs/role-config-and-activity.md#本地-mcp-与-skill-导入) | 全局添加后按角色启用 |
-| **官方系统 Skill** | 主角色能代办什么、怎样确认操作、如何制作角色卡与世界书 | [使用手册](../apps/backend/assets/skills/nowadays/SKILL.md) · [对话办理范围与电脑授权评估](./design/digital-life/main-role-skill-plan.md) · [原设计与实施](./archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md) | 已接入桌面直聊，电脑管理仍为设计建议 |
+| **官方系统 Skill** | 主角色能代办什么、怎样确认操作、如何制作角色卡与世界书 | [使用手册](../apps/backend/assets/skills/nowadays/SKILL.md) · [电脑助手](../apps/backend/assets/skills/nowadays/references/pc.md) · [对话办理范围与授权](./design/digital-life/main-role-skill-plan.md) · [原设计与实施](./archive/09-role-runtime-and-transfer/nowadays-system-skill-design.md) | 桌面直聊支持按角色开启电脑助手，命令行另行开启 |
 | **RP 对话** | 角色何时主动查证、履约、切换阶段，怎样验收工具调用后的文风 | [阶段补判与角色主动行动开发方案](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#12-阶段补判与角色主动行动开发方案) · [只读查证合并](./archive/05-model-settings-and-dialogue/dialogue-context-staged-cards-and-presets-plan.md#1211-只读查证合并) | DL-236、DL-241 |
 | **聊天文生图** | 哪些提示词固定，换装、同框和场景如何随剧情变化 | [文生图提示词与配置](./specs/tts-and-image-services.md#33-comfyui-工作流按节点类型打补丁与运行时回退策略) | 包含设置页试画与正式出图 |
 | **受托管工程 MCP** | 如何启用 Pi、Codex 和 Claude，配置模型、审查和发布草稿 | [工程服务契约](./specs/role-config-and-activity.md#36-受托管工程-mcpdl-195) · [统一接入与验收记录](./archive/09-role-runtime-and-transfer/external-engineering-agents.md) | DL-195、DL-201、DL-258 |

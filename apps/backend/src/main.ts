@@ -78,7 +78,11 @@ async function main(): Promise<void> {
   const managed = config.watchStdin ? watchManagedStdin(process.stdin, () => shutdown("stdin")) : undefined;
 
   try {
-    const started = createBackendApp(config, managed && { desktopAway: managed.desktopAway });
+    const started = createBackendApp(config, managed && {
+      desktopAway: managed.desktopAway,
+      // 只有托管管道与桌面宿主令牌同时存在时才提供电脑助手。独立 CLI 的会话令牌不能复用授权。
+      desktopPc: process.platform === "win32" && !generatedToken,
+    });
     app = started;
     if (!shutdownSource) {
       const port = await listen(started.server, config.port, config.host);

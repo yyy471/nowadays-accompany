@@ -25,7 +25,7 @@ const { click, pickRole, tab, openRoleRow } = configControls(ev, until);
 async function request(route, options = {}) { const response = await fetch(base + route, { ...options, headers: { ...hostHeaders, ...options.headers } }); const body = await response.json(); if (!response.ok) throw Error(`${response.status}: ${JSON.stringify(body)}`); return body; }
 const json = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 async function run() {
-  backend = spawn(node, ['--import', 'tsx', 'src/main.ts', '--app-root', path.join(temp, 'app'), '--port', '0', '--preset-assets-dir', emptyPresets], { cwd: backendDir, env: { ...process.env, NOWADAYS_HOST_TOKEN: hostToken }, windowsHide: true });
+  backend = spawn(node, ['--import', 'tsx', 'src/main.ts', '--watch-stdin', '--app-root', path.join(temp, 'app'), '--port', '0', '--preset-assets-dir', emptyPresets], { cwd: backendDir, env: { ...process.env, NOWADAYS_HOST_TOKEN: hostToken }, windowsHide: true });
   backend.stdout.on('data', data => backendLog += data); backend.stderr.on('data', data => backendLog += data);
   const port = await until(() => { const match = /"event":"listening","host":"[^"]+","port":(\d+)/.exec(backendLog); return match?.[1]; });
   base = `http://127.0.0.1:${port}`;
@@ -126,6 +126,9 @@ async function run() {
   });
   assert.equal(initialFailure.retry, true, '首次读取失败必须有恢复入口');
   await tab('MCP');
+  await until(() => ev("!!document.querySelector('.config-pc-assistant button[aria-label=添加并开启电脑助手]:enabled')"),
+    '独立管理的电脑助手不依赖普通绑定的读取');
+  assert.equal(await ev("fetch('/v1/pc/status').then(response => response.status)"), 404, '通用代理不允许访问电脑助手');
   assert.equal(await ev(`!!${initialRetry}`), true, '扩展分区也应能恢复绑定');
   assert.equal(await ev(`!!${element(visible + ' .config-role-resources header button:not(:disabled)')}`), false, '读取前不能修改未知的扩展绑定');
   await tab('模型');

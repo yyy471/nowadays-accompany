@@ -6,9 +6,17 @@ const http = require("node:http");
 const https = require("node:https");
 const { Readable } = require("node:stream");
 
-// 扩展资源只能走 nd-ext；workspace/path 只能由主进程 IPC 内部访问，渲染层一律 404。
+// 电脑控制与工作空间路径只允许主进程访问；扩展资源只能走 nd-ext。
 function isBlockedProxyPath(pathname) {
-  return /^\/v1\/extensions\/[^/]+\/ui\//.test(pathname) ||
+  // desk 与 HTTP 对反斜线的规范化方式不同，不能让转发目标变成另一条路径。
+  if (pathname.includes("\\")) return true;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    return true;
+  }
+  return /^\/v1\/pc(?:\/|$)/i.test(pathname) ||
+    /^\/v1\/extensions\/[^/]+\/ui\//.test(pathname) ||
     /^\/v1\/roles\/[^/]+\/workspace\/path(?:\/|$)/.test(pathname);
 }
 

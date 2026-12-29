@@ -46,6 +46,7 @@ if (process.isMainFrame && location.href === "desk://bundle/index.html") {
       if (paths.includes(null)) return Promise.resolve({ error: "请从本机拖入文件或文件夹。" });
       return ipcRenderer.invoke("settings:import-source", kind, paths);
     },
-    openRoleWorkspace: roleId => ipcRenderer.invoke("desk:open-role-workspace", roleId)
+    openRoleWorkspace: roleId => ipcRenderer.invoke("desk:open-role-workspace", roleId),
+    pcAssistant: (roleId, action, revision) => ipcRenderer.invoke("desk:pc-assistant", roleId, action, revision)
   });
 }

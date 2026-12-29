@@ -25,6 +25,7 @@ import type { EngineeringPool } from "../mcp/engineering-pool.js";
 
 export interface ApiServices {
   mobile?: import("../application/mobile/mobile-devices.js").MobileDevices;
+  pc?: import("../application/pc/pc-permissions.js").PcPermissions;
   rooms: import("../application/conversation/group-rooms.js").GroupRooms;
   engineeringPool: EngineeringPool;
   browser: import("../application/resources/managed-browser.js").ManagedBrowser;

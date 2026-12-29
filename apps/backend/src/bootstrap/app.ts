@@ -60,6 +60,8 @@ import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
 import { ensureOfficialSkill } from "../skills/official-skill.js";
 import type { AdminToolServices } from "../application/role/admin-services.js";
 import { AdminDelegation } from "../application/role/admin-delegation.js";
+import { PcPermissions } from "../application/pc/pc-permissions.js";
+import { pcToolsForWindow } from "../application/pc/pc-tools.js";
 import { createDiagnosticsTool } from "../application/role/admin-diagnostics.js";
 import { createMediaTool } from "../application/role/admin-media.js";
 import { createRoomsTool } from "../application/role/admin-rooms.js";
@@ -101,6 +103,7 @@ import { checkAppDatabaseFiles, lockInstallation } from "../storage/core/install
 import { recoverRoleTransfer } from "../application/transfer/role-transfer-publication.js";
 
 export interface BackendAppOptions {
+  desktopPc?: boolean;
   desktopAway?: () => boolean | undefined;
   piLeaseMs?: number;
   coplayWindowMs?: number;
@@ -506,7 +509,12 @@ function assembleBackendApp(
   () => appStore.listRoleIndexes().filter(r => r.initStatus === "ready" && isAdminSeat(r.builtinKey)).map(r => r.roleId),
   roleId => wakePendingWork(roleId), options.piLeaseMs);
   const browser = new ManagedBrowser(appStore, roleAccess, externalRuntimes, config.dataRoot, outboundNetwork, options.browserFixture);
+  const pc = config.hostToken && options.desktopPc ? new PcPermissions({ appStore, roleAccess, config, now }) : undefined;
+  const desktopRequest: NonNullable<AdminToolServices["desktopRequest"]> = request =>
+    roleAccess.withStore(request.roleId, ({ business }) => isDesktopAdminTurn(business.db, request));
   const adminServices: AdminToolServices = {
+    desktopRequest,
+    ...(pc && { pcTools: { forWindow: (roleId, windowId) => pcToolsForWindow(pc, config.appRoot, roleId, windowId) } }),
     proxy: networkProxySettings, engineering: engineeringPool,
     managedEngineering, browser, extensions,
     roles: roleService,
@@ -870,10 +878,11 @@ function assembleBackendApp(
     }, { inspectModuleExport: roleTransfer.inspectModuleExport.bind(roleTransfer) }),
   ], {
     now, seat: id => roleAccess.requireReady(id).builtinKey,
-    desktop: request => roleAccess.withStore(request.roleId, ({ business }) => isDesktopAdminTurn(business.db, request)),
+    desktop: desktopRequest,
     confirmed: request => roleAccess.withStore(request.roleId, ({ business }) => hasAdminConfirmation(business.db, request)),
   });
   const services: ApiServices = {
+    ...(pc && { pc }),
     ...(mobile && { mobile }),
     modelDirectory,
     stories,
@@ -919,6 +928,7 @@ function assembleBackendApp(
   let closing: Promise<void> | undefined;
   const closeRuntime = (): Promise<void> => closing ??= (async () => {
     draining = true;
+    pc?.close();
     clearInterval(imageSweep);
     unsubscribeRuntimes();
     try {

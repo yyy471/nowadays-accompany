@@ -1,6 +1,7 @@
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { roleProfileKey } from "../role/user-profile-store.js";
 import { sceneAssistantRecord, type SceneAssistantRecord } from "../../domain/scene-assistant.js";
+import { pcPermissionRecord, type PcPermissionRecord } from "../../domain/pc-permission.js";
 import { randomUUID } from "node:crypto";
 import {
   ResourceNotFoundError,
@@ -503,6 +504,7 @@ export class AppStore {
         .run(roleId);
       this.db.prepare("DELETE FROM app_meta WHERE key = ?").run(roleProfileKey(roleId));
       this.db.prepare("DELETE FROM app_meta WHERE key = ?").run("scene-assistant:" + roleId);
+      this.clearPcPermissions(roleId);
       this.db.prepare("DELETE FROM roles WHERE role_id = ?").run(roleId);
     })();
   }
@@ -555,6 +557,21 @@ export class AppStore {
 
   setSceneAssistant(roleId: string, record: SceneAssistantRecord): void {
     this.setMeta("scene-assistant:" + roleId, JSON.stringify(sceneAssistantRecord.parse(record)));
+  }
+
+  pcPermissions(roleId: string): PcPermissionRecord | null {
+    const value = this.getMeta("pc-permissions:" + roleId);
+    if (!value) return null;
+    try { return pcPermissionRecord.parse(JSON.parse(value)); }
+    catch { return null; } // 损坏的本机记录不能作为电脑控制授权。
+  }
+
+  setPcPermissions(roleId: string, value: PcPermissionRecord): void {
+    this.setMeta("pc-permissions:" + roleId, JSON.stringify(pcPermissionRecord.parse(value)));
+  }
+
+  clearPcPermissions(roleId: string): void {
+    this.db.prepare("DELETE FROM app_meta WHERE key = ?").run("pc-permissions:" + roleId);
   }
 
   /** 全局库的通用键值元数据（如投影回填版本标记）。 */

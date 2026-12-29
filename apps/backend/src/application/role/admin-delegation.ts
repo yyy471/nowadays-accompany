@@ -80,15 +80,12 @@ export class AdminDelegation {
     confirmed(request: {roleId: string; windowId: string; executionId: string; previewExecution: string; summary: string; code: string}): boolean;
   }) {}
 
-  allowed(request: Pick<Context, "roleId" | "windowId" | "executionId">) {
-    return isAdminSeat(this.host.seat(request.roleId)) && this.host.desktop(request);
-  }
-
   forWindow(roleId: string, windowId: string): ConversationTool[] {
     const check = (ctx: Context) => {
       ctx.signal.throwIfAborted();
       ctx.checkDispatch?.();
-      if (ctx.autonomous || ctx.roleId !== roleId || ctx.windowId !== windowId || !this.allowed(ctx))
+      if (ctx.autonomous || ctx.roleId !== roleId || ctx.windowId !== windowId ||
+          !isAdminSeat(this.host.seat(roleId)) || !this.host.desktop(ctx))
         throw new AppError(403, "ADMIN_DIRECT_REQUIRED", "请在桌面主角色的原对话中办理。");
     };
     const execute = (tool?: DelegatedTool): ConversationTool["execute"] => async (args, ctx) => {

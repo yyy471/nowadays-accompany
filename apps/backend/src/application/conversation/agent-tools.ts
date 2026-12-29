@@ -77,6 +77,8 @@ export interface LoadAgentToolsInput {
   /** 独处活动的写作场景，与是否允许主动分享分别判断。 */
   soloActivity?: boolean;
   desktopRequest?: boolean;
+  /** 重启后只接回已有回执，不恢复用户可能已经停止的电脑动作。 */
+  freshPcTurn?: boolean;
   reflection?: boolean;
   continuationResourceIds?: readonly string[];
   legacyResourceIds?: readonly string[];
@@ -134,6 +136,7 @@ export async function loadAgentTools(
 }
 
 type TurnToolBinding = Pick<LoadAgentToolsInput,
+  "freshPcTurn" |
   "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "desktopRequest" | "autonomy" | "allowAutonomyShare" | "shareThread">;
 
 function directWindow(input: TurnToolBinding) {
@@ -162,6 +165,7 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
       // 仅替换原目录已有的席位，不能因重新绑定增加授权或丢失动态刷新的工程工具。
       return base.tools.flatMap(tool => {
         if (tool.directOnly && !directWindow(input)) return [];
+        if (!input.freshPcTurn && tool.source === "mcp" && tool.name.startsWith("pc_")) return [];
         if (tool.name === "autonomy_share") return share ? [share] : [];
         if (tool.source === "memory" && (tool.name === "memory_query" || tool.name === "memory_write")) {
           const current = memory.get(tool.name);
@@ -279,8 +283,9 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
     const builtinAdmin = isAdminSeat(builtinKey);
     if (builtinAdmin) managedEngineering = input.admin.managedEngineering;
     adminSeat = builtinAdmin && !inRoom;
+    const windowId = directWindow(input);
+    if (windowId && input.freshPcTurn && input.admin.pcTools) tools.push(...input.admin.pcTools.forWindow(input.roleId, windowId));
     if (adminSeat) {
-      const windowId = directWindow(input);
       if (windowId && input.admin.delegation) tools.push(...input.admin.delegation.forWindow(input.roleId, windowId));
       if (exchanges) tools.push({
         name: "app_role_chat_start", source: "admin", description: "就指定话题与另一角色发起一次有界对话。默认最多 6 轮。",

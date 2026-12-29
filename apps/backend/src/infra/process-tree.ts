@@ -46,6 +46,9 @@ interface ProcessOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   timeoutSignal: NodeJS.Signals;
+  signal?: AbortSignal;
+  /** cmd /S /C 由调用方提供整条命令的外层引号。 */
+  windowsVerbatimArguments?: boolean;
   unrefTimer?: boolean;
   onOutput(stream: "stdout" | "stderr", chunk: Buffer): void;
   onError(error: Error): void;
@@ -53,6 +56,7 @@ interface ProcessOptions {
 }
 
 export function runScopedProcess(options: ProcessOptions): void {
+  options.signal?.throwIfAborted();
   const { command, args, cwd, env, timeoutSignal, onOutput } = options;
   const windows = process.platform === "win32";
   let timedOut = false;
@@ -72,6 +76,7 @@ export function runScopedProcess(options: ProcessOptions): void {
     if (closeJob) closeJob();
     else child.kill(timeoutSignal);
   };
+  options.signal?.addEventListener("abort", stop, { once: true });
   const timer = setTimeout(() => {
     timedOut = true;
     stop();
@@ -80,12 +85,14 @@ export function runScopedProcess(options: ProcessOptions): void {
   const fail = (error: Error): void => {
     if (settled || timedOut) return;
     settled = true;
+    options.signal?.removeEventListener("abort", stop);
     clearTimeout(timer);
     if (windows) stop();
     options.onError(error);
   };
   child.once("error", fail);
   child.once("close", (code, signal) => {
+    options.signal?.removeEventListener("abort", stop);
     clearTimeout(timer);
     closeJob?.();
     if (settled) return;
@@ -103,14 +110,15 @@ export function runScopedProcess(options: ProcessOptions): void {
   child.stderr?.on("data", (chunk: Buffer) => onOutput("stderr", chunk));
   if (!windows) return;
   child.on("message", (message: LaunchMessage) => {
-    if (settled || timedOut) return;
+    if (settled || timedOut || options.signal?.aborted) return;
     switch (message.type) {
       case "ready":
         try {
           if (closeJob || child.pid === undefined) throw new Error("PROCESS_LAUNCHER_NOT_READY");
           // Launcher 绑定 Job 之前不接触目标命令，消除后代抢先派生的竞态。
           closeJob = attachWindowsJob(child.pid);
-          child.send({ command, args, cwd, env }, (error) => { if (error) fail(error); });
+          child.send({ command, args, cwd, env, windowsVerbatimArguments: options.windowsVerbatimArguments },
+            (error) => { if (error) fail(error); });
         } catch (error) {
           fail(error instanceof Error ? error : new Error(String(error)));
         }
