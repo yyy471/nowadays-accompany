@@ -35,8 +35,9 @@ export class MobileRoomGrants {
     return this.rooms.list().flatMap(({ roomId }) => {
       try {
         const { title, seats } = this.roster(roomId);
-        const memberCount = seats.filter(s => s.phonePresent).length;
-        return memberCount ? [{ roomId, title, memberCount }] : [];
+        // 仅供电脑上的授权设置确认当前手机名单，设备协议仍按已授权 memberId 独立投影。
+        const memberNames = seats.filter(s => s.phonePresent).map(s => s.name);
+        return memberNames.length ? [{ roomId, title, memberCount: memberNames.length, memberNames }] : [];
       } catch { return []; }
     });
   }

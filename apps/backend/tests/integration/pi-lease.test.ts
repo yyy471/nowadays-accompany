@@ -108,7 +108,8 @@ for (const mode of ["pi_task_cancel", "role_stop", "task_cancel", "task_finish"]
         await Promise.race([firstRequest.promise, delay(10_000, undefined, { ref: false })]);
       }
       yield* model.stream(request);
-    } }, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+    } }, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
     try {
       const { app } = f;
       const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;

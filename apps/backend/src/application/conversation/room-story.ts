@@ -21,6 +21,7 @@ interface StoryInput extends Pick<RoomScenePreparation, "sceneScope"> {
 }
 
 export interface RoomStoryBeat {
+  environment?: ReturnType<typeof import("../../domain/room-environment-anchor.js").publicEnvironment>;
   channel: MessageChannel;
   premise: string;
   action: "reply" | "opening" | "continue";

@@ -87,6 +87,7 @@ export interface SegmentBackground {
 }
 
 export interface SegmentView {
+  performancePublished?: true;
   segmentId: string;
   messageId: string;
   windowId: string;

@@ -41,6 +41,10 @@ export function messageCursor(chatId: string, rows: readonly MobileMessage[], co
   for (let i = 0; i < count; i++) {
     const m = rows[i]!;
     hash.update(JSON.stringify([m.messageId, m.revision, m.senderName, m.replyTo]));
+    // 新分支也会改变旧气泡的计数，不能把带旧计数的页当作未变的前缀。
+    if (m.mentionedMe !== undefined) hash.update(JSON.stringify([
+      m.topicId, m.threadRoot, m.replyKind, m.branchCount, m.mentionedMe,
+    ]));
     if (m.invite) hash.update(m.invite);
     if (m.topicSelected) hash.update("imageTopic");
   }

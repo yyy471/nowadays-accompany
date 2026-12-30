@@ -6,7 +6,7 @@ import { modelSetup, type OnboardingBinding, type OnboardingResource } from '../
 import { useRoleFaces } from '../components/use-role-faces';
 import { appearanceAssetUrl, type RoleListItem } from '../types';
 import { Checkbox, IconButton, Modal } from '../ui';
-import { roomChannelLabels, seatPresent } from './room-performance';
+import { roomChannelLabels, roomZone, seatPresent } from './room-performance';
 import type { RoomChannel, Snapshot } from './room-sync';
 
 function useRoomRoles(roles: RoleListItem[], room?: Snapshot) {
@@ -86,13 +86,13 @@ export function RoomPresence({ room, roles, channel, locked, save, savePosition,
   }
   return <Modal open={open} title="房间成员" onClose={() => setOpen(false)} closeDisabled={saving} onExited={close}>
     <div className="room-presence room-modal-content">
-      <p>只约几个人见面时，改「同场对话」这一栏就好。没到场的人看不到新的现场对话。</p>
+      <p>两栏分别控制现场和手机参与。{room.audiences?.scene.zoneLabel && '当前区域为' + room.audiences.scene.zoneLabel + '。'}其他区域的成员可能听不到这里的对话。</p>
       <div className="room-presence-list">
         <table aria-label="成员参与范围" aria-busy={saving}>
           <thead><tr>
             <th scope="col">角色</th>
             {channels.map(column => <th scope="col" key={column} aria-current={column === channel}>
-              {roomChannelLabels[column]} · {room.seats.filter(seat => seatPresent(seat, column)).length}
+              {roomChannelLabels[column]} · {room.audiences?.[column].listenerIds.length ?? room.seats.filter(seat => seatPresent(seat, column)).length} 位听众
             </th>)}
           </tr></thead>
           <tbody>{[...available, ...unavailable].map(role => {
@@ -100,7 +100,11 @@ export function RoomPresence({ room, roles, channel, locked, save, savePosition,
             const ready = role.status === 'ready';
             const status = !ready ? role.initError ? '初始化失败' : '正在准备'
               : reasons[role.roleId] || (seat && !seat.available ? '暂不可用' : '');
-            const note = [!seat ? '未邀请' : !seat.present ? '暂离' : '', status].filter(Boolean).join(' · ');
+            const zone = seat?.sceneJoined && roomZone(room, seat.roleId);
+            const audience = room.audiences?.[channel];
+            const listening = audience?.listenerIds.includes(role.roleId) && !audience.speakableIds.includes(role.roleId);
+            const note = [!seat ? '未邀请' : !seat.present ? '暂离' : '', zone && (seat?.scenePresent ? zone : zone + ' · 听不到本区'),
+              listening && '仅旁听', status].filter(Boolean).join(' · ');
             const asset = seat?.homeAssetId ?? seat?.assetId;
             return <tr key={role.roleId}>
               <th scope="row"><div><RoomFace name={role.displayName} url={asset ? appearanceAssetUrl(role.roleId, asset) : faces[role.roleId]?.url}/>
@@ -109,7 +113,7 @@ export function RoomPresence({ room, roles, channel, locked, save, savePosition,
                   disabled={saving} onClick={() => onDirect(role.roleId)}/>}
               </div></th>
               {channels.map(column => {
-                const checked = !!seat && seatPresent(seat, column);
+                const checked = !!seat && (column === 'scene' ? seat.sceneJoined ?? seatPresent(seat, column) : seatPresent(seat, column));
                 return <td key={column}><label>
                   <Checkbox checked={checked} aria-label={role.displayName + ' · ' + roomChannelLabels[column]}
                     disabled={locked || (!ready && !checked)} aria-disabled={saving || undefined}

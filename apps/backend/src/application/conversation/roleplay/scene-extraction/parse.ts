@@ -7,7 +7,8 @@ import {
 import { beforeRelocation, confirmedReleases, evidenceSpan, finalContactAction, indexEvidence, validEvidence } from "./evidence.js";
 import { projectGoals } from "./goals.js";
 import { selectHeldItem } from "./handoff.js";
-import { turnSources } from "./prompt.js";
+import { extractionSourcePlan } from "./prompt.js";
+import { omittedRisks, sentQuote, windowEvidence, type ExtractionSourcePlan } from "./source-plan.js";
 import { agreementText } from "../../../../domain/scene-agreement.js";
 
 // 最外层拒绝多余键。两个区块单独检查类型与容量，避免一处失误吞掉另一组有效证据。
@@ -101,7 +102,8 @@ function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: Scene
 }
 
 export function parseSceneExtraction(input: SceneExtractionInput, text: string,
-  metrics: ExtractionMetrics = { candidateCount: 0, appliedFields: [], rejectedByField: {} }): SceneExtractionResult {
+  metrics: ExtractionMetrics = { candidateCount: 0, appliedFields: [], rejectedByField: {} },
+  plan = extractionSourcePlan(input)): SceneExtractionResult {
   const rejected: string[] = [];
   const reject = (code: string, field: DiagnosticField) => {
     rejected.push(code);
@@ -112,8 +114,8 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
     return { patch: null, rejected };
   };
   if (text.length > 6144) return fail("OUTPUT_TOO_LARGE");
-  const sources = turnSources(input);
-  if (!sources) return fail("INPUT_UNAVAILABLE");
+  if (!plan) return fail("INPUT_UNAVAILABLE");
+  const { sources } = plan;
   let data: unknown;
   try {
     const raw = text.trim();
@@ -157,6 +159,14 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
       reject("DISABLED_GROUP", change.data.field);
       continue;
     }
+    if (!sentQuote(plan, change.data.source, change.data.quote)) {
+      reject("INVALID_EVIDENCE", change.data.field);
+      continue;
+    }
+    if (!windowEvidence(plan, change.data.field, change.data, input)) {
+      reject("WINDOW_UNCERTAIN", change.data.field);
+      continue;
+    }
     const key = changeKey(change.data);
     const { field } = change.data;
     if (field === "holding" || field === "release") {
@@ -197,17 +207,40 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
   }
   for (const [key, change] of selected) observations.set(key, change);
   const goalFailures: string[] = [];
-  const upsertGoals = projectGoals(input, sources, goalEvents, goalFailures);
+  const grounded = goalEvents.filter(event => {
+    if (windowEvidence(plan, "goal", event, input)) return true;
+    reject(sentQuote(plan,event.source,event.quote) ? "WINDOW_UNCERTAIN" : "INVALID_EVIDENCE", "goal");
+    return false;
+  });
+  const upsertGoals = projectGoals(input, sources, grounded, goalFailures);
   for (const code of goalFailures) reject(code, "goal");
-  const patch: SceneLedgerPatch = observations.size ? projectObservations(input, evidence, observations, reject, metrics) : {};
+  const patch: SceneLedgerPatch = observations.size ? projectObservations(input, evidence, observations, reject, metrics, plan) : {};
   if (upsertGoals.length) {
     patch.upsertGoals = upsertGoals;
     for (const _goal of upsertGoals) metrics.appliedFields.push("goal");
   }
+  if (plan.clipped) {
+    const groups = input.preset.enabledBuiltinGroups;
+    const fields: DiagnosticField[] = (Object.keys(fieldGroups) as SceneChange["field"][]).filter(field =>
+      groups.has(fieldGroups[field]) && !metrics.appliedFields.includes(field));
+    if (groups.has("goals") && !metrics.appliedFields.includes("goal")) fields.push("goal");
+    if (groups.has("relationship_and_tone") && parsed.data.agreement == null) fields.push("relationshipDynamics");
+    for (const field of omittedRisks(plan, fields)) {
+      if (!metrics.rejectedByField[field]) reject("WINDOW_UNCERTAIN", field);
+    }
+  }
   if (parsed.data.agreement != null) {
     metrics.candidateCount++;
     const agreement = agreementSchema.safeParse(parsed.data.agreement).data;
+    if (agreement && plan.clipped && sentQuote(plan,agreement.source,agreement.quote) && sentQuote(plan,"R1",agreement.reply) &&
+        (!windowEvidence(plan,"relationshipDynamics",agreement,input) ||
+         !windowEvidence(plan,"relationshipDynamics",{source:"R1",quote:agreement.reply},input))) {
+      reject("WINDOW_UNCERTAIN","relationshipDynamics");
+      return { patch: Object.keys(patch).length ? patch : null, rejected };
+    }
     const text = agreement && input.preset.enabledBuiltinGroups.has("relationship_and_tone") &&
+      sentQuote(plan, agreement.source, agreement.quote) &&
+      (!plan.clipped || sentQuote(plan, "R1", agreement.reply)) &&
       agreementText({ ...input, reply: sources.get("R1")!, previous: input.scene.relationshipAndTone.relationshipDynamics }, agreement);
     if (agreement && text) {
       patch.relationshipAndTone = { ...patch.relationshipAndTone, relationshipDynamics: text };
@@ -221,7 +254,7 @@ export function parseSceneExtraction(input: SceneExtractionInput, text: string,
 
 function projectObservations(input: SceneExtractionInput, evidence: ReturnType<typeof indexEvidence>,
   selected: Map<string, SceneChange | null>, reject: (code: string, field: DiagnosticField) => void,
-  metrics: ExtractionMetrics): SceneLedgerPatch {
+  metrics: ExtractionMetrics, plan: ExtractionSourcePlan): SceneLedgerPatch {
   for (const { person, change } of confirmedReleases(input, evidence)) {
     const key = person.kind + ":holding";
     if (selected.has(key)) continue;
@@ -237,8 +270,13 @@ function projectObservations(input: SceneExtractionInput, evidence: ReturnType<t
     else if ((change.field === "position" || change.field === "spatialRelations") &&
         beforeRelocation(evidenceSpan(change, evidence.sources), change.source === "R1" ? "role" : "protagonist", evidence.places)) {
       reject("BEFORE_RELOCATION", change.field);
-    } else if (!appendChange(patch, finalContactAction(input, change, evidence), input)) reject("CONFLICTING_CHANGE", change.field);
-    else metrics.appliedFields.push(change.field);
+    } else {
+      // 补出的交接或后续收手同样不能从未投递的段落引入新证据。
+      const resolved = finalContactAction(input, change, evidence);
+      if (plan.clipped && !windowEvidence(plan, resolved.field, resolved, input)) reject("WINDOW_UNCERTAIN", resolved.field);
+      else if (!appendChange(patch, resolved, input)) reject("CONFLICTING_CHANGE", change.field);
+      else metrics.appliedFields.push(change.field);
+    }
   }
   const validated = extractedPatch.safeParse(patch);
   if (validated.success) return validated.data;

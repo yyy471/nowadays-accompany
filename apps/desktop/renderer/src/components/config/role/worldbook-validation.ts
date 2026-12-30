@@ -17,6 +17,10 @@ export type WorldbookEntry = {
   title: string;
   keywords: string[];
   constant?: boolean;
+  authorPriority?: number;
+  aliases?: string[];
+  semanticPolicy?: 'off' | 'aliases' | 'bounded_semantic';
+  triggerMode?: 'keyword' | 'constant';
   activation?: { constant?: boolean };
   content: string;
   enabled: boolean;
@@ -35,7 +39,23 @@ export const WORLDBOOK_KEYWORDS_MAX = 16;
 export const WORLDBOOK_KEYWORD_MAX = 64;
 export const WORLDBOOK_CONTENT_MAX = 1800;
 
-export type WorldbookField = 'name' | 'title' | 'keywords' | 'content' | 'aliases';
+export type WorldbookField = 'name' | 'title' | 'keywords' | 'content' | 'aliases' | 'placeAliases' | 'authorPriority' | 'semanticPolicy';
+
+export const SEMANTIC_POLICY_LABELS = {
+  off: '关闭',
+  aliases: '仅触发别名',
+  bounded_semantic: '触发别名与有限语义联想',
+} as const;
+
+function uniqueTerms(items?: readonly string[]) {
+  return [...new Set(items?.map(item => item.trim()).filter(Boolean))];
+}
+
+/** 允许编辑中暂存负号、小数点等，校验和提交使用同一份转换结果。 */
+export function worldbookEntryFromFields(draft: WorldbookEntry, keywords: string, priority: string): WorldbookEntry {
+  const { authorPriority: _previous, ...rest } = draft;
+  return { ...rest, keywords: keywords.split('\n'), ...(priority.trim() && { authorPriority: Number(priority) }) };
+}
 
 /**
  * 单条字段原因；`entryId` 为 null 表示书名这类书本级字段。
@@ -49,6 +69,7 @@ export type WorldbookIssue = {
 };
 
 export function isConstantEntry(entry: WorldbookEntry) {
+  if (entry.triggerMode) return entry.triggerMode === 'constant';
   return entry.constant === true || entry.activation?.constant === true;
 }
 
@@ -95,9 +116,20 @@ export function worldbookEntryIssues(bookId: string, entry: WorldbookEntry): Wor
       message: `设定正文最多 ${WORLDBOOK_CONTENT_MAX} 个字符，当前 ${content.length} 个。`,
     });
   }
-  const aliases = [...new Set(entry.place?.aliases?.map(alias => alias.trim()).filter(Boolean))];
-  if (aliases.length > 16 || aliases.some(alias => alias.length > 64)) {
-    issues.push({ bookId, entryId: entry.id, field: 'aliases', message: '最多填写 16 个别名，每个不超过 64 字。' });
+  for (const [field, label, values] of [
+    ['aliases', '触发别名', entry.aliases],
+    ['placeAliases', '地点别名', entry.place?.aliases],
+  ] as const) {
+    const terms = uniqueTerms(values);
+    if (terms.length > WORLDBOOK_KEYWORDS_MAX || terms.some(term => term.length > WORLDBOOK_KEYWORD_MAX)) {
+      issues.push({ bookId, entryId: entry.id, field, message: label + '最多 16 个，每个不超过 64 字。' });
+    }
+  }
+  if (entry.authorPriority !== undefined && !Number.isFinite(entry.authorPriority)) {
+    issues.push({ bookId, entryId: entry.id, field: 'authorPriority', message: '请输入有限数字，或留空使用默认优先级。' });
+  }
+  if (entry.semanticPolicy !== undefined && !Object.hasOwn(SEMANTIC_POLICY_LABELS, entry.semanticPolicy)) {
+    issues.push({ bookId, entryId: entry.id, field: 'semanticPolicy', message: '请选择有效的语义联想方式。' });
   }
   return issues;
 }
@@ -178,6 +210,7 @@ export function filterWorldbookEntries(
     return (
       entry.title.toLowerCase().includes(needle) ||
       entry.keywords.some(key => key.toLowerCase().includes(needle)) ||
+      entry.aliases?.some(alias => alias.toLowerCase().includes(needle)) ||
       entry.place?.aliases?.some(alias => alias.toLowerCase().includes(needle)) ||
       entry.content.toLowerCase().includes(needle)
     );
@@ -186,14 +219,16 @@ export function filterWorldbookEntries(
 
 /** 规范化单条数据（裁剪首尾空白并去重关键词）。 */
 export function sanitizeWorldbookEntry(entry: WorldbookEntry): WorldbookEntry {
-  const { place, ...text } = entry;
-  const aliases = [...new Set(place?.aliases?.map(alias => alias.trim()).filter(Boolean))];
+  const { place, aliases: triggers, ...text } = entry;
+  const aliases = uniqueTerms(place?.aliases);
+  const triggerAliases = uniqueTerms(triggers);
   return {
     ...text,
+    ...(triggerAliases.length && { aliases: triggerAliases }),
     ...(place ? { place: { ...place, aliases: aliases.length ? aliases : undefined } } : {}),
     title: entry.title.trim(),
     content: entry.content.trim(),
-    keywords: [...new Set(entry.keywords.map(key => key.trim()).filter(Boolean))],
+    keywords: uniqueTerms(entry.keywords),
   };
 }
 

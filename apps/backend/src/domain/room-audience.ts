@@ -1,5 +1,5 @@
 import { roomSourceHash } from "./room-observation.js";
-import type { AudienceSnapshot, RoomSeat, RoomSpatialState, RoomState, RoomTurn } from "./room-turn.js";
+import type { AudienceSnapshot, AudienceView, RoomSeat, RoomSpatialState, RoomState, RoomTurn } from "./room-turn.js";
 
 export type { AudienceSnapshot, RoomSpatialState } from "./room-turn.js";
 export interface RoomMove {
@@ -56,6 +56,41 @@ export function freezeAudience(state: RoomState, channel: "scene" | "phone", sea
     space?.generation, space?.revision, space?.focusZoneId]);
   return { audienceEpoch, witnessIds, playerWitnessed, scopeKey,
     ...(space && { zoneId: space.focusZoneId, spatialRevision: space.revision }) };
+}
+
+export interface ExpectedAudience {
+  expectedAudienceEpoch?: number | undefined;
+  expectedAudienceKey?: string | undefined;
+  zoneId?: string | undefined;
+}
+
+/** 发送保护只关注目标渠道。认知隔离仍使用原来的全局 audienceEpoch 和 scopeKey。 */
+export function currentAudienceView(state: RoomState, channel: AudienceView["channel"],
+    listeners: readonly Pick<RoomSeat, "roleId">[], canSpeak: (id: string) => boolean): AudienceView {
+  const listenerIds = listeners.map(s => s.roleId);
+  const audienceEpoch = state.audienceEpochs?.[channel] ?? state.audienceEpoch ?? 0;
+  const space = channel === "scene" ? state.spatialState ?? initialSpace(state) : undefined;
+  const zone = space?.zones.find(z => z.zoneId === space.focusZoneId);
+  const zoneLabel = !space ? "手机群聊" : zone?.name && zone.name !== "现场" ? zone.name :
+    state.ledger?.timeAndScene.location || state.background?.location || "现场";
+  return { channel, zoneLabel, ...(space && { zoneId: space.focusZoneId }), listenerIds,
+    addressedIds: [], speakableIds: listenerIds.filter(canSpeak), audienceEpoch,
+    audienceKey: roomSourceHash([channel, audienceEpoch, [...listenerIds].sort(), space?.focusZoneId, space?.revision]),
+    originKind: "desktop", isHistorical: false };
+}
+
+export function historicalAudience(turn: RoomTurn): AudienceView {
+  const channel = turn.channel ?? "scene";
+  const listenerIds = turn.mobileWitnesses ?? turn.audienceSnapshot?.witnessIds ?? turn.witnesses;
+  const details = turn.audienceDetails;
+  const zoneId = turn.audienceSnapshot?.zoneId ?? turn.before?.zoneId;
+  const location = (turn.afterLedger ?? turn.before?.ledger)?.timeAndScene.location;
+  return { channel, ...(channel === "scene" && zoneId && { zoneId }),
+    zoneLabel: channel === "phone" ? "手机群聊" : details?.zoneLabel || location || "现场",
+    listenerIds, addressedIds: (turn.addressedTo ?? []).filter(id => id === "player" || listenerIds.includes(id)),
+    speakableIds: (details?.speakableIds ?? []).filter(id => listenerIds.includes(id)),
+    audienceEpoch: details?.audienceEpoch ?? turn.audienceSnapshot?.audienceEpoch ?? 0,
+    originKind: turn.mobile ? "restricted_mobile" : "desktop", isHistorical: true };
 }
 
 /** 只有本人已完成、明确离开当前人群的动作能越区。口头计划、临时配角和普通换站位都不改权限。 */

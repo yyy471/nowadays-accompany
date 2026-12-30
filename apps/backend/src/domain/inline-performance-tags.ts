@@ -2,7 +2,7 @@
  * DL-206 内联演出标签解析：从模型增量流中剥离 `[[nd:sprite=...;voice=...]]`，
  * 按净正文的字符偏移返回演出元数据，供后续接线写入句段。
  *
- * 约定：标签位于其关联句段正文之前，作用范围从该净正文偏移起直到下一个标签；
+ * 约定：标签位于其关联句段正文之前，按净正文偏移归入该段，后续继承由发布端裁定。
  * 同一偏移上的多个标签按出现顺序累积，同名字段后者覆盖前者。标签语法：
  * `[[nd:key=value;key=value]]`，键名目前支持 `sprite`（差分标识）与 `voice`
  * （语音情绪）。非法、未知键或缺值只丢弃该字段；整个标签始终从正文中剥离，
@@ -26,8 +26,9 @@ export interface InlinePerformanceChunk {
 export interface InlinePerformanceDirective {
   /** 标签在净正文中的字符偏移，作用于该位置起的后续句段正文。 */
   offset: number;
-  /** 差分资源标识；已按 `spriteWhitelist` 过滤，缺失时由接线回退默认立绘。 */
+  /** 差分资源标识，已按当前服饰的 `spriteWhitelist` 过滤。 */
   sprite?: string;
+  spriteConflict?: boolean;
   outfit?: string;
   place?: ScenePlace;
   /** 语音情绪短标签，用于 TTS。 */
@@ -150,12 +151,14 @@ export class InlinePerformanceTagParser {
   }
 
   private parseTag(raw: string): {
+    spriteConflict?: boolean;
     sprite?: string;
     voice?: string;
     outfit?: string;
     place?: ScenePlace;
   } | null {
     let sprite: string | undefined;
+    let spriteConflict = false;
     let voice: string | undefined;
     let outfit: string | undefined;
     let location = "";
@@ -203,12 +206,17 @@ export class InlinePerformanceTagParser {
       !this.spriteWhitelist.has(sprite)
     ) {
       const alias = this.spriteAliases?.get(sprite);
+      // 新套装出现重名，或明确点了其他套装的素材，都不能让旧表情兜底。
+      const requested = sprite;
+      spriteConflict = alias === null || (alias === undefined && (outfit !== undefined ||
+        [...(this.options.wardrobeOutfits?.values() ?? [])].some(item => item.sprites.has(requested))));
       sprite = alias && this.spriteWhitelist.has(alias) ? alias : undefined;
     }
-    if (sprite === undefined && voice === undefined && outfit === undefined && location === "") {
+    if (!spriteConflict && sprite === undefined && voice === undefined && outfit === undefined && location === "") {
       return null;
     }
     return {
+      ...(spriteConflict && { spriteConflict }),
       ...(sprite === undefined ? {} : { sprite }),
       ...(voice === undefined ? {} : { voice }),
       ...(outfit === undefined ? {} : { outfit }),

@@ -707,7 +707,7 @@ export class AutonomyStore {
       .run(until, this.roleId, FIRST_ACTIVATION_WAKE_PREFIX + this.roleId, until);
   }
 
-  enqueueFirstActivation(now: string): void {
+  enqueueFirstActivation(now: string, delayMs: number): void {
     this.db.transaction(() => {
       const claimed = this.db.prepare(
         "UPDATE roles SET first_activation_pending = 0 WHERE role_id = ? AND first_activation_pending = 1",
@@ -716,7 +716,7 @@ export class AutonomyStore {
       this.createWake({
         wakeId: `${FIRST_ACTIVATION_WAKE_PREFIX}${this.roleId}`,
         kind: "scheduled",
-        scheduledAt: now,
+        scheduledAt: new Date(Date.parse(now) + delayMs).toISOString(),
         intent: "你第一次开始活动。按照自己的设定想想现在是否有想做的事。你可以使用已经启用的能力采取行动、安排稍后的活动，也可以保持等待。只有确实想主动告诉用户的内容才用 autonomy_share 分享。",
         now,
       });

@@ -1,6 +1,8 @@
 // 世界书草稿校验的纯逻辑测试（DL-205）。运行：在 apps/desktop/renderer 下执行 `npm test`。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { exportPortableWorldbook, parsePortableWorldbook } from '../../../backend/src/domain/portable-worldbook.ts';
+import { parseImportedWorldbook, worldbooksSchema } from '../../../backend/src/domain/worldbook.ts';
 import {
   entryKeywordsSummary,
   filterWorldbookEntries,
@@ -10,6 +12,7 @@ import {
   WORLDBOOK_CONTENT_MAX,
   WORLDBOOK_KEYWORD_MAX,
   WORLDBOOK_KEYWORDS_MAX,
+  worldbookEntryFromFields,
   worldbookEntryIssues,
   worldbookFieldError,
   worldbookIssues,
@@ -33,6 +36,52 @@ const book = (overrides: Partial<WorldbookBook> = {}): WorldbookBook => ({
   enabled: true,
   entries: [entry()],
   ...overrides,
+});
+
+test('常驻新字段与触发别名保存后不丢失，地点别名独立', () => {
+  const item = entry({ triggerMode: 'constant', keywords: [], authorPriority: 42, aliases: ['风铃铺'],
+    semanticPolicy: 'bounded_semantic', place: { aliases: ['西街'] } });
+  const draft = [book({ entries: [item] })];
+  assert.deepEqual(worldbookIssues(draft), []);
+  assert.deepEqual(sanitizeWorldbookDraftForSave(draft), draft);
+  assert.deepEqual(filterWorldbookEntries([item], '风铃铺', 'known'), [item]);
+  assert.ok(worldbookEntryIssues('book-1', { ...item, triggerMode: 'keyword', constant: true }).length);
+});
+
+test('编辑器的优先级、触发别名和联想方式在保存、重开与两种导入中保持一致', () => {
+  for (const semanticPolicy of ['off', 'aliases', 'bounded_semantic'] as const) {
+    const candidate = worldbookEntryFromFields(entry({
+      aliases: [' 夕照 ', '', '夕照', '晚霞'], semanticPolicy, authorPriority: 42,
+      ...(semanticPolicy !== 'off' && { place: { aliases: [' 西街 ', '西街'] } }),
+    }), '关键词', semanticPolicy === 'off' ? '0' : '-2.5');
+    assert.deepEqual(worldbookEntryIssues('book-1', candidate), []);
+    const draft = sanitizeWorldbookDraftForSave([book({ entries: [candidate] })]);
+    const [reopened] = worldbooksSchema.parse(JSON.parse(JSON.stringify(draft)));
+    const raw = JSON.parse(JSON.stringify(exportPortableWorldbook(reopened)));
+    const strict = parsePortableWorldbook(raw, 'restored', 'book.json').book;
+    const loose = parseImportedWorldbook({ data: raw, fileName: 'book.json' }).book;
+    for (const restored of [reopened, strict, loose]) {
+      const item = restored?.entries[0];
+      assert.equal(item?.authorPriority, semanticPolicy === 'off' ? 0 : -2.5);
+      assert.equal(item?.semanticPolicy, semanticPolicy);
+      assert.deepEqual(item?.aliases, ['夕照', '晚霞']);
+      assert.deepEqual(item?.place?.aliases, semanticPolicy === 'off' ? undefined : ['西街']);
+    }
+  }
+});
+
+test('优先级可清空，拒绝非法数字与未知联想方式，分别定位两种别名错误', () => {
+  const reset = worldbookEntryFromFields(entry({ authorPriority: 10 }), '关键词', ' ');
+  assert.equal(reset.authorPriority, undefined);
+  assert.equal(reset.semanticPolicy ?? 'off', 'off');
+  for (const priority of ['-', 'NaN', '1e999']) {
+    assert.deepEqual(worldbookEntryIssues('book-1', worldbookEntryFromFields(reset, '关键词', priority))
+      .map(issue => issue.field), ['authorPriority']);
+  }
+  const invalid = entry({ aliases: ['字'.repeat(65)], place: { aliases: Array.from({ length: 17 }, (_, i) => String(i)) },
+    semanticPolicy: 'unknown' as WorldbookEntry['semanticPolicy'] });
+  assert.deepEqual(worldbookEntryIssues('book-1', invalid).map(issue => issue.field),
+    ['aliases', 'placeAliases', 'semanticPolicy']);
 });
 
 test('完整草稿没有任何问题', () => {

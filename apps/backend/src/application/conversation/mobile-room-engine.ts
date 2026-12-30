@@ -104,7 +104,9 @@ export function mobileRoomPlan(room: RoomStore, state: RoomState, scope: MobileR
     const source = roomPhoneRows(room, scope, { turnId: player.replyToTurnId })[0]?.turn;
     if (source && source.revision === player.replyToRevision && source.seq < player.seq && visible(source)) recent.unshift(source);
   }
-  return { seat, manual, recent, replyTo: replyTo?.speakerRoleId === seat.roleId ? undefined : replyTo };
+  // 引用上一棒是排序时的回退。只有明确指定了同一受话人的决策才构成提及。
+  const inferredAudience = !direction.addressedTo?.includes(replyTo?.speakerRoleId ?? "player");
+  return { seat, manual, recent, inferredAudience, replyTo: replyTo?.speakerRoleId === seat.roleId ? undefined : replyTo };
 }
 
 export interface MobileRoomActorInput {

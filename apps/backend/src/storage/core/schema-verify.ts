@@ -28,11 +28,14 @@ export interface RequiredIndex {
   unique: boolean;
   partial: boolean;
   predicate?: string;
+  descending?: readonly string[];
+  collations?: Readonly<Record<string, string>>;
 }
 
 export interface RequiredColumns {
   /** 新增表共用新建与升级 DDL，逐字面量核对约束，避免同名残表绕过 IF NOT EXISTS。 */
   strictDefinition?: boolean;
+  checkForeignKeys?: boolean;
   addedColumns?: Readonly<Record<string, string>>;
   primaryKey?: readonly string[];
   table: string;
@@ -227,14 +230,16 @@ function assertIndexes(
     ) {
       throw new Error(`SCHEMA_INDEX_INVALID:${spec.name}`);
     }
-    const info = db.pragma(`index_info("${spec.name}")`) as Array<{
-      seqno: number;
-      name: string;
+    const info = db.pragma(`index_xinfo("${spec.name}")`) as Array<{
+      seqno: number; name: string | null; key: number; desc: number; coll: string;
     }>;
-    const columns = info
-      .sort((left, right) => left.seqno - right.seqno)
-      .map((row) => row.name);
-    if (columns.join(",") !== spec.columns.join(",")) {
+    // 排除 SQLite 隐含的 rowid/主键附列，表达式索引的空列名不能匹配普通列。
+    const keys = info.filter(row => row.key === 1).sort((a,b) => a.seqno - b.seqno);
+    if (keys.length !== spec.columns.length || spec.columns.some((name, i) => {
+      const key = keys[i]!;
+      return key.name !== name || key.desc !== Number(spec.descending?.includes(name) ?? false) ||
+        key.coll !== (spec.collations?.[name] ?? "BINARY");
+    })) {
       throw new Error(`SCHEMA_INDEX_INVALID:${spec.name}`);
     }
     if (!spec.partial) {
@@ -328,6 +333,10 @@ function assertColumns(
             !actual.includes(clause + ",") && !actual.endsWith(clause + ")"))
           throw new Error("SCHEMA_COLUMN_DEFINITION_INVALID:" + spec.table + "." + column);
       }
+    }
+    // 与结构校验同属开库事务，已是目标版本的数据库也必须验证存量行。
+    if (spec.checkForeignKeys && db.prepare(`PRAGMA foreign_key_check("${spec.table}")`).get()) {
+      throw new Error("SCHEMA_FOREIGN_KEY_INVALID:" + spec.table);
     }
     if (spec.primaryKey) {
       const actual = rows.filter(row => row.pk).sort((a, b) => a.pk - b.pk).map(row => row.name);

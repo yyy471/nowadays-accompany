@@ -85,7 +85,7 @@ test("V81 独立旧库无损升至 V82，保留选择、单次提取索引、偏
   for (let i = 0; i < 2; i++) {
     const { db, schemaVersion } = openBusinessDatabase(file, { create: false });
     try {
-      assert.equal(schemaVersion, 83);
+      assert.equal(schemaVersion, 84);
       assert.deepEqual(db.pragma("foreign_key_check"), []);
       assert.deepEqual(db.prepare("SELECT description,revision,time_domain FROM character_threads").get(),
         { description: "带着谱子", revision: 7, time_domain: "real_utc" });

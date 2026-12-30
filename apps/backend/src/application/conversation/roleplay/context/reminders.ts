@@ -1,6 +1,7 @@
 import { filterPresetItemsByChannel, RECENCY_REMINDER_LIMIT, renderDialoguePresetText } from "../../../../domain/dialogue-preset.js";
 import { asksAboutOutcome, pendingProgressHint, possibleRevision } from "../../dialogue-continuity.js";
 import { decisionEvidence } from "../../role-decision.js";
+import { sceneBlock } from "./scene-output.js";
 import { groupTurn } from "./group-turn.js";
 import { groupVoiceSamples } from "./group-voice.js";
 import type { ContextProvider } from "./provider.js";
@@ -57,11 +58,10 @@ export const reminders: ContextProvider = (frame, draft) => {
     }
     if (writableSceneOutput) {
       // 现场长对话里，演员容易照着末尾的缩写漏掉闭标签，整份场记就不会生效。
-      footerParts.push(groupChat
-        ? "末行完整写成 [[nd:scene]]{}[[/nd:scene]]，花括号内填本轮增量" +
-          (resolvedPreset?.enabledBuiltinGroups.has("present_and_spatial") ? '，本人移动或拿放物品时填 upsertPresent 数组，带本人 name 和 "kind":"role"' : "") +
-          "，确无变化才留空对象"
-        : "正文结束后附增量 [[nd:scene]] JSON（无变化输出 {}）");
+      footerParts.push(`末行完整写成 ${sceneBlock()}，花括号内填本轮允许的增量` +
+        (groupChat && resolvedPreset?.enabledBuiltinGroups.has("present_and_spatial")
+          ? '，本人移动或拿放物品时填 upsertPresent 数组，带本人 name 和 "kind":"role"' : "") +
+        "，确无变化才留空对象");
     }
     requiredFooter = `${footerParts.join("；")}。${knownFactsReminder}`;
   }
@@ -136,10 +136,8 @@ export const reminders: ContextProvider = (frame, draft) => {
     }
     const playerContext = [input.room?.peerLine, input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
     const recentContext = frame.stage?.entering ? "" : (input.recentReplies ?? []).slice(-2).join("\n");
-    // 玩家本轮输入作为主信号，避免角色自己上一轮的措辞循环触发无关手法；空输入故事续写时沿用近期上下文。
-    const context = playerContext
-      ? { primary: playerContext, ...(recentContext ? { secondary: recentContext } : {}) }
-      : recentContext;
+    // 空输入续写时，上一轮自己的修辞也只能参与排序，不能独立激活技法。
+    const context = groupChat && !playerContext ? recentContext : { primary: playerContext, secondary: recentContext };
     const guide = writingGuide(resolvedPreset.writing, mode, context, {
       includeSceneExample: frame.allowWritingExample,
       includeSceneHint: !frame.guidedScene,

@@ -36,6 +36,7 @@ export class MobileLiveCall {
   private terminal = false;
   private timer: ReturnType<typeof setInterval>;
   private key: string;
+  private sourceTimer?: ReturnType<typeof setTimeout>;
   private resolve!: () => void;
   readonly done = new Promise<void>(resolve => { this.resolve = resolve; });
 
@@ -250,7 +251,19 @@ export class MobileLiveCall {
     }
   }
 
+  /** 遗忘和撤权同步唤醒，过期不等待下一次手机心跳。关停仍等待上游最终用量。 */
+  recheck() {
+    if (!this.terminal && this.record.status !== "closing" && !this.deps.authorized()) this.revoke();
+  }
+
+  watchExpiry(expiresAt: number) {
+    const delay = expiresAt - this.deps.now();
+    if (!Number.isFinite(delay) || delay > this.record.limitSeconds * 1000) return;
+    this.sourceTimer = setTimeout(() => this.recheck(),Math.max(0,delay)).unref();
+  }
+
   heartbeat(media: MediaState) {
+    this.recheck();
     if (this.terminal || this.record.status === "closing") return;
     this.lastSeen = this.deps.now();
     if (this.media !== media) { this.media = media; this.changed(); }
@@ -328,6 +341,7 @@ export class MobileLiveCall {
     if (this.terminal) return;
     this.terminal = true;
     clearInterval(this.timer);
+    clearTimeout(this.sourceTimer);
     this.record.status = status;
     this.revision++;
     this.changed(true);

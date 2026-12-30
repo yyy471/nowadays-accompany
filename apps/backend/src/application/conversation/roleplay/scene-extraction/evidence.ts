@@ -30,10 +30,20 @@ const eventBreak = /[。！？!?\n，,；;]|随后|接着|然后|转身|起身|�
 export const sightLine = /目光|视线|眼神|[看望瞥盯朝][向着]|扫过|望去|指向|指了指/u;
 
 // 长引语可能被切成多个句段，只有第一个句段紧跟开引号。
-function quotedUserText(text: string, offset: number): boolean {
-  const head = text.slice(0, offset);
-  return Object.entries({ ...QUOTE_PAIRS, "‘": "’" }).some(([open, close]) =>
-    head.lastIndexOf(open) > head.lastIndexOf(close)) || head.split('"').length % 2 === 0;
+function userQuoteScanner(text: string) {
+  // 句段按原文位置递增。只扫描新增的前缀，避免每段都重扫整篇长文。
+  const pairs: Readonly<Record<string, string>> = { ...QUOTE_PAIRS, "‘": "’" };
+  const pending = new Set<string>();
+  let cursor = 0;
+  return (offset: number) => {
+    while (cursor < offset) {
+      const char = text[cursor++]!;
+      if (pending.delete(char)) continue;
+      const closing = char === '"' ? char : pairs[char];
+      if (closing) pending.add(closing);
+    }
+    return pending.size > 0;
+  };
 }
 
 /** 只保留最后一次明确换场以后的现场材料。角色台词和用户引用不属于现场演出。 */
@@ -49,8 +59,9 @@ export function indexEvidence(input: SceneExtractionInput, sources: ReadonlyMap<
       if (isLaterScene(text) || correctionSignal(text) || /^\s*说错了?[，,。！!]/u.test(text)) parts.clear();
     }
     const segments = segmentMessage(text, input.preset.dialogueMode, [], input.roleName);
+    const quoted = userQuoteScanner(text);
     parts.set(id, segments.filter(part => !part.otherSpeaker && (id === "R1"
-      ? part.kind === "narration" : !quotedUserText(text, part.startOffset))));
+      ? part.kind === "narration" : !quoted(part.startOffset))));
   }
   const places = [...sources].flatMap(([id, text], index) =>
     indexPlaces(input, id, index, text, parts.get(id) ?? []));
@@ -523,7 +534,9 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
       beforeRelocation({ ...place, valueEnd: until }, kind, evidence.places))) return false;
   }
   if ((field === "position" || field === "spatialRelations") && misplacedPosture(evidence, source, at, until)) return false;
-  const lead = text.slice(0, at).match(/[^。！？!?]*$/u)![0];
+  let sentenceStart = at;
+  while (sentenceStart > 0 && !"。！？!?".includes(text[sentenceStart - 1]!)) sentenceStart--;
+  const lead = text.slice(sentenceStart, at);
   const nextLine = lead.lastIndexOf("\n") + 1;
   const left = (source === "R1" && nextLine && !introducesExample(lead.slice(0, nextLine))
     ? lead.slice(nextLine) : lead).replace(/^[”」』’*\s]+/u, "");

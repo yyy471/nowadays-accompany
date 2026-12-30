@@ -1,3 +1,4 @@
+import { AutonomyQueue } from "./autonomy-queue.js";
 import { logReflectionFailure } from "./autonomy-reflection.js";
 import type { PeerAvailability } from "./peer-contact.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
@@ -32,6 +33,10 @@ import type {
 } from "./conversation-internal-types.js";
 import { windowKey } from "./conversation-prompt-builder.js";
 
+function isReminder(wake: AutonomyWakeRecord) {
+  return wake.wakeId.startsWith("user-reminder:") || (wake.kind === "budget_resume" && !!wake.scheduleId);
+}
+
 const FIRST_ACTIVATION_CREDENTIAL_RETRY_MS = 1_000;
 
 interface SchedulerDeps extends Pick<ConversationContext,
@@ -46,7 +51,15 @@ interface SchedulerDeps extends Pick<ConversationContext,
  * 角色排队调度、抢占、唤醒计时器、自主活动与任务续行。
  */
 export class ConversationScheduler implements ConversationSchedulerPort {
-  constructor(private readonly ctx: SchedulerDeps) {}
+  private readonly queue: AutonomyQueue;
+  constructor(private readonly ctx: SchedulerDeps) {
+    this.queue = ctx.foregroundGuards.autonomyQueue ?? new AutonomyQueue(() => ctx.now().getTime());
+  }
+
+  private resourceFor(roleId: string, taskId?: string | null) {
+    return (taskId ? this.ctx.bindings.taskChatResourceId(roleId,taskId) : null) ??
+      this.ctx.bindings.chatResourceId(roleId) ?? roleId;
+  }
   resumeRoomTask?: (roleId: string, canRun: (taskId: string) => boolean) => boolean;
 
   private get state() {
@@ -205,6 +218,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
   ): boolean {
     const guards = this.ctx.foregroundGuards;
     if (!this.available(roleId)) {
+      this.queue.cancel("wake:"+roleId);
       if (!this.state.closed && !guards.isRoleDeleting?.(roleId) && this.ctx.activity?.canStart(roleId)===false)
         this.ctx.autonomy?.reconcileReminders(roleId,true);
       return false;
@@ -237,7 +251,9 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         this.ctx.withConversationStore(roleId, store => store.nextBurstDeadline()));
     const outfit = guards.outfitPreparation;
     if (outfit.state(roleId) !== "idle") {
-      if (!pending.some(w => w.messageCount > w.mobileCount &&
+      const reminder = outfit.state(roleId) === "queued" && this.ctx.autonomy &&
+        this.executableWakes(roleId).some(w => isReminder(w) && Date.parse(w.scheduledAt) <= this.ctx.now().getTime());
+      if (!reminder && !pending.some(w => w.mobileCount > 0 || w.messageCount > 0 &&
           !this.state.blockedWindows.has(windowKey(roleId, w.windowId)))) return false;
       const waiting = outfit.yieldToForeground(roleId);
       if (waiting) {
@@ -348,9 +364,10 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       this.state.wakeTimers.delete(roleId);
     }
     const guards = this.ctx.foregroundGuards;
+    const outfit = guards.outfitPreparation.state(roleId);
     if (this.state.closed || autonomy === null || this.state.running.has(roleId) ||
         guards.isRoomBusy(roleId) || guards.isRoleDeleting?.(roleId) ||
-        guards.outfitPreparation.state(roleId) !== "idle" ||
+        (outfit !== "idle" && outfit !== "queued") ||
         this.ctx.activity?.canStart(roleId) === false) {
       return;
     }
@@ -366,9 +383,9 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     };
     try {
       const wakes=this.executableWakes(roleId);
-      for (const w of wakes) consider(Date.parse(w.scheduledAt),
+      for (const w of wakes) if (outfit === "idle" || isReminder(w)) consider(Date.parse(w.scheduledAt),
         `${w.wakeId}\u0000${w.scheduledAt}:${w.scheduleRevision ?? 0}:${w.attemptNo ?? 0}`);
-      if (options.allowReflection!==false) {
+      if (outfit === "idle" && options.allowReflection!==false) {
         const reflection=this.ctx.reflection.nextCandidate(roleId);
         if (reflection) consider(reflection.wakeAtMs,reflection.dueKey);
       }
@@ -510,9 +527,11 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     // 反思只能从下方 dueReflection 续领，不能作为独立的额度唤醒接回。
     return autonomy.pendingWakes(roleId).filter(w => Number.isFinite(Date.parse(w.scheduledAt)) &&
       !(w.kind === "budget_resume" && w.reflectionOpportunityId) &&
-      !((w.wakeId.startsWith("user-reminder:") || w.kind==="budget_resume" && w.scheduleId) && Date.parse(w.scheduledAt)<=now && (paused || typing)) &&
+      !(isReminder(w) && Date.parse(w.scheduledAt)<=now && (paused || typing)) &&
       (!w.wakeId.startsWith("role-exchange:contact:") || !autonomy.peerBlocked(roleId,w.wakeId)) &&
       this.canStartAutonomyWake(roleId,w)).sort((a,b) =>
+        Number(Date.parse(b.scheduledAt)<=now && b.wakeId.startsWith("user-reminder:")) -
+        Number(Date.parse(a.scheduledAt)<=now && a.wakeId.startsWith("user-reminder:")) ||
         Number(Date.parse(b.scheduledAt)<=now && !!b.scheduleId)-Number(Date.parse(a.scheduledAt)<=now && !!a.scheduleId));
   }
 
@@ -562,7 +581,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     try {
       if (autonomy.hasPendingFirstActivation(roleId) &&
           this.firstActivationModelReady(roleId)) {
-        autonomy.enqueueFirstActivation(roleId);
+        autonomy.enqueueFirstActivation(roleId, this.ctx.reflection.firstActivationDelayMs(roleId));
       }
     } catch {
       // 状态与唤醒落在不同的库；下次调度重新检查资格。
@@ -686,6 +705,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     input: TurnInput,
     settled?: (running: RunningExecution, resolved: boolean) => void,
     mobileAuthorized?: () => boolean,
+    reserved?: () => void,
   ): void {
     const { roleId, executionId } = input.execution;
     const running: RunningExecution = {
@@ -694,7 +714,12 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       superseded: false, autonomous: !!input.autonomy, promise: Promise.resolve(),
     };
     this.state.running.set(roleId, running);
-    running.promise = this.ctx.runner.runExecution({ ...input, storage: lease.storage, store, running })
+    const resource = this.resourceFor(roleId,input.taskId);
+    const run = () => this.ctx.runner.runExecution({ ...input, storage: lease.storage, store, running });
+    const done = input.autonomy ? reserved : this.queue.foregroundStarted(resource);
+    running.promise = (input.autonomy && !reserved
+      ? this.queue.run("resume:"+executionId,roleId,resource,running.controller.signal,run)
+      : run())
       .then(() => settled?.(running, true), () => settled?.(running, false))
       .finally(lease.release)
       .catch(() => {
@@ -703,6 +728,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       .finally(() => {
         if (this.state.running.get(roleId) === running) this.state.running.delete(roleId);
         this.state.detached.delete(running);
+        done?.();
         if (this.state.closed) return;
         // 停止通知可能立即触发恢复和下一次停止，不能让它们看到上一轮还占着执行槽。
         this.confirmStopIfIdle(roleId, executionId);
@@ -718,6 +744,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     if (autonomy === null) {
       return false;
     }
+    if (this.ctx.inputStates.list(roleId).length || [...this.state.detached].some(r => r.roleId === roleId)) return false;
     const due = this.executableWakes(roleId).find(w=>Date.parse(w.scheduledAt)<=this.ctx.now().getTime()) ?? null;
     if ((!due || isFirstActivationWake(due.wakeId)) && this.ctx.stageVerifier?.hasPendingReview(roleId)) return false;
     const coplay = due === null ? autonomy.coplay.due(roleId) : undefined;
@@ -732,8 +759,15 @@ export class ConversationScheduler implements ConversationSchedulerPort {
     const virtualWake = coplay ?? reflection;
     const next = due ?? virtualWake;
     if (!next || (coplay && (!this.isIdle(roleId) || this.ctx.hasExternalWork(roleId))) || !this.canStartAutonomyWake(roleId, next)) {
+      this.queue.cancel("wake:"+roleId);
       return false;
     }
+    const release = this.queue.acquire("wake:"+roleId,roleId,this.resourceFor(roleId,next.taskId),
+      () => {
+        try { this.schedule(roleId,options); }
+        catch (error) { logReflectionFailure("AUTONOMY_QUEUE_RETRY_FAILED",roleId,error); }
+      }, !!due && isReminder(due));
+    if (!release) return false;
     let lease: RoleStorageLease | null = null;
     try {
       lease = this.ctx.roleAccess.borrow(roleId);
@@ -750,6 +784,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       ), turn => ({ taskId: turn.taskId, activityId: turn.activity.activityId }));
       if (!begun) {
         lease.release();
+        release();
         return false;
       }
       if (virtualWake && (begun.wake.wakeId === virtualWake.wakeId || begun.wake.reflectionOpportunityId === virtualWake.wakeId)) virtualWake.claimed();
@@ -764,9 +799,10 @@ export class ConversationScheduler implements ConversationSchedulerPort {
           resumed:
             begun.wake.kind === "budget_resume" || begun.wake.taskId !== null,
         },
-      });
+      }, undefined, undefined, release);
       return true;
     } catch (error) {
+      release();
       logReflectionFailure("AUTONOMY_WAKE_CLAIM_FAILED", roleId, error);
       lease?.release();
       return false;
@@ -1115,7 +1151,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
   async waitForIdle(roleId: string, timeoutMs = 15_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (this.isIdle(roleId)) {
+      if (this.isIdle(roleId) && !this.queue.isWaiting("wake:"+roleId)) {
         return;
       }
       await delay(20);

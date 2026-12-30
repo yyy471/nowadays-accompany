@@ -5,7 +5,7 @@ import {
 import { hasPromptClock } from "../../../../domain/prompt-macros.js";
 import { voiceEmotionEngineHint } from "../../segment-annotation-service.js";
 import type { ContextProvider } from "./provider.js";
-import { buildSceneOutputInstructions } from "./scene-output.js";
+import { buildSceneOutputInstructions, stageProposalExample } from "./scene-output.js";
 
 export const privateSession: ContextProvider = (_, draft) => {
   draft.add("sessionStable", "channel.private", "自主活动与角色互聊", [
@@ -161,7 +161,7 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext, loca
 export const stageInstructions: ContextProvider = ({ stage, policy }, draft) => {
   draft.add("sessionStable", "stage.proposal", "允许提名当前阶段的可达转换",
     policy.lightweight
-      ? '新事实符合可达条件且未被排除时，可在末行提名 [[nd:scene]]{"stageProposal":{"to":"目标stageId","evidence":"事实短引"}}[[/nd:scene]]。'
+      ? `新事实符合可达条件且未被排除时，可在末行提名 ${stageProposalExample()}。`
       : stage?.review?.instructions ?? "");
 };
 

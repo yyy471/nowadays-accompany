@@ -1,3 +1,4 @@
+import { NostalgiaProjection } from "./nostalgia-projection.js";
 import { relationshipGuidance } from "./relationship-projection.js";
 import { LifeProjectService } from "./life-project-service.js";
 import type Database from "better-sqlite3";
@@ -44,10 +45,14 @@ export class BehaviorContextFactory {
   private gentleThreadId: string | undefined;
   private considered?: CharacterThread;
   private reflectionQuery = "";
+  private readonly nostalgia?: NostalgiaProjection;
 
   constructor(private readonly db: Database.Database, private readonly roleId: string,
-      private readonly audience: ExperienceAudience, private readonly focus: Focus) {
+      private readonly audience: ExperienceAudience, private readonly focus: Focus,
+      turn?: { executionId: string; timeZone: string | undefined }) {
     this.visibility = new ExperienceResolver(db, roleId, audience);
+    if (turn && focus.mode === "direct") this.nostalgia = new NostalgiaProjection(db,roleId,audience,
+      this.visibility,turn.executionId,turn.timeZone,focus.userLine);
     this.threads = new CharacterThreadService(db, roleId);
     this.preferences = new LearnedPreferenceService(db, roleId);
   }
@@ -112,9 +117,13 @@ export class BehaviorContextFactory {
       ? deferredPrivateMemory(this.db, this.roleId, this.audience, now, roomMemories) : undefined;
     const peers = focus.mode === "direct" && !roomNamed && !roomMemories.length && !mentionsPrivateChat(focus.userLine)
       ? peerContext(this.db,this.roleId,this.audience,now,{ userLine: focus.userLine }) : undefined;
+    // 短寒暄只控制轻量牵挂。怀旧单独依据完整正文、离别时长及共同习惯判断重逢。
+    const nostalgia = !round && !promiseHistory && !roomNamed && !privateHandoff && !roomMemories.length &&
+      this.nostalgia?.recall(now,directGentle,visible.recallBriefs.filter(b => b.type === "event").map(b => b.id));
     const label = focus.mode === "room" ? "玩家" : "用户";
     return {
       ...visible,
+      ...(nostalgia && { nostalgia }),
       recallBriefs: this.choices(visible.recallBriefs, query, now),
       ...(project && {lifeProject:project}),
       ...(guidance.length && {relationshipGuidance:guidance}),
@@ -132,6 +141,7 @@ export class BehaviorContextFactory {
 
   /** 被裁掉的材料不能记为用户参与或独处想起。群内听到某事也不等于本人已向用户提出。 */
   accepted(retained: readonly string[], now: string) {
+    if (retained.includes("memory.nostalgia")) this.nostalgia?.retained(now);
     for (const [index, thread] of this.projected.entries()) {
       if (!retained.includes("memory.thread." + index)) continue;
       if (this.focus.mode === "autonomy") {
@@ -147,6 +157,10 @@ export class BehaviorContextFactory {
         }
       }
     }
+  }
+
+  mentioned(messageId: string, content: string, now: string) {
+    this.nostalgia?.mentioned(messageId,content,now);
   }
 
   /** 只关联本次确实交给模型且话题和分享正文都点明的那一件事。编号留在宿主。 */

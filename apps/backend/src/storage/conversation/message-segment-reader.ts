@@ -6,7 +6,10 @@ import { MessageSegmentNotFoundError } from "../../domain/errors.js";
 import { sceneBackgroundSchema, type SceneBackground } from "../../domain/scene-background.js";
 import type { DialogueMode } from "../role/role-store.js";
 
+const published = "EXISTS (SELECT 1 FROM published_output_units u WHERE u.segment_id=s.segment_id AND u.performance_json IS NOT NULL) AS performance_published";
+
 export interface SegmentRow {
+  performance_published?: number;
   other_speaker: string | null;
   background_json: string | null;
   reply_dialogue_mode?: DialogueMode | null;
@@ -35,7 +38,7 @@ export class MessageSegmentReader {
   listMessageSegments(messageId: string, fromOrdinal = 0): MessageSegmentRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
+        `SELECT s.*, ${published}, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
@@ -50,7 +53,7 @@ export class MessageSegmentReader {
   getSegment(windowId: string, segmentId: string): MessageSegmentRecord & { coversMessage: boolean } {
     const row = this.db
       .prepare(
-        `SELECT s.*, m.content AS message_content, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
+        `SELECT s.*, ${published}, m.content AS message_content, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = s.window_id
@@ -74,7 +77,7 @@ export class MessageSegmentReader {
     const placeholders = messageIds.map(() => "?").join(", ");
     const rows = this.db
       .prepare(
-        `SELECT s.*, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
+        `SELECT s.*, ${published}, e.dialogue_mode AS reply_dialogue_mode FROM message_segments s
            JOIN messages m ON m.message_id = s.message_id
            LEFT JOIN executions e ON e.execution_id = m.execution_id
            JOIN windows w ON w.window_id = m.window_id
@@ -111,6 +114,7 @@ export function mapSegment(row: SegmentRow): MessageSegmentRecord {
   const background = readSceneBackground(row.background_json);
   return {
     ...(background === undefined ? {} : { background }),
+    ...(row.performance_published && { performancePublished: true as const }),
     segmentId: row.segment_id,
     messageId: row.message_id,
     windowId: row.window_id,

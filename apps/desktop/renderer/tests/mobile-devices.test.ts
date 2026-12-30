@@ -31,7 +31,7 @@ const rotation = { deviceId: device.deviceId, code: {
   uri: 'nowadays://rotate?v=1&pin=test&deviceId=private-device-id&ticketId=rotation-id&ticket=rotation-secret',
 } };
 const rooms = [
-  { roomId: 'book', title: '小满', memberCount: 3 },
+  { roomId: 'book', title: '小满', memberCount: 3, memberNames: ['阿澄', '晓枫', '小雨'] },
   { roomId: 'town', title: '小镇', memberCount: 5 },
 ];
 const readOnly = { roomId: 'book', canSend: false, canNominate: false, canContinue: false };
@@ -176,6 +176,7 @@ test('多位角色审批逐一核对全部授权，超限、重复或不再可�
 test('可只授权群聊，默认空选、只读且不带历史，独立的三种操作都需明确勾选', () => {
   const html = access({ rooms, roles: [] });
   assert.match(html, /小满 · 3 人/);
+  assert.match(html, /手机群成员 · 阿澄、晓枫、小雨/);
   assert.match(html, /每个群默认只读。群聊授权不包含成员单聊。.*产生费用/);
   assert.doesNotMatch(html, /checked=""|mobile-role|mobile-room-send/);
   assert.match(html, /<button[^>]*disabled[^>]*>生成配对二维码/);

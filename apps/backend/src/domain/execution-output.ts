@@ -23,6 +23,8 @@ export interface ExecutionDraft extends ExecutionOutputIdentity {
 }
 
 export interface PublishedPerformance {
+  /** 仅宿主恢复演出时读取，不进入消息正文和前端投影。 */
+  performanceV1?: import("./performance-seed.js").PerformanceSeed;
   outfitId: string | null;
   homeAssetId: string | null;
   spriteAssetId: string | null;

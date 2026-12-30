@@ -22,7 +22,7 @@ import { actorScene, namedRoomScene, publicRoomLedger, withoutDepartedRoomSeats 
 import type { createRoomModel } from "./room-model.js";
 import { TaskLifecycle } from "./task-lifecycle.js";
 import { RoomStageEvidenceService } from "./room-stage-evidence-service.js";
-import { invalidateRoomWorldbook, isRoomWorldbookCurrent, listRoomWorldbooks, validateRoomWorldbook } from "./room-worldbook.js";
+import { invalidateRoomWorldbook, isRoomBackgroundCurrent, isRoomWorldbookCurrent, listRoomWorldbooks, roomEnvironmentBook, validateRoomWorldbook } from "./room-worldbook.js";
 import { roomStoryChanges, roomStoryProgress } from "./room-story.js";
 import { recentPartners } from "./room-actions.js";
 import { excerptWithStance } from "../../domain/story-progress.js";
@@ -105,11 +105,28 @@ export function createRoomHandlers(deps: {
     worldbooks: ids => listRoomWorldbooks(roleAccess, ids),
     resolveWorldbook: (ids, ref) => validateRoomWorldbook(roleAccess, ids, ref),
     worldbookCurrent: ref => deps.exists(ref.roleId) && isRoomWorldbookCurrent(roleAccess, ref),
+    environmentBook: ref => deps.exists(ref.roleId) ? roomEnvironmentBook(roleAccess, ref) : undefined,
+    backgroundCurrent: source => deps.exists(source.roleId) && isRoomBackgroundCurrent(roleAccess, source),
     stageEvidence: new RoomStageEvidenceService(roleAccess, conversation.stageVerifier, deps.exists, deps.canStart, now),
     authorPosition(id) {
       // 只读取作者主动声明的公开定位，绝不扫描角色卡正文或阶段。
       const payload = roleService.getRole(id).definition.payload as { directorPublicProfile?: unknown } | null;
       return publicPosition(payload?.directorPublicProfile);
+    },
+    dailyAppearance(id) {
+      const date = localDateFromIso(now().toISOString(),deps.timeZone);
+      const outfitId = roleAccess.withStore(id, ({business}) => {
+        const state = business.getRole(id).state;
+        if (state.outfitReviewedOn !== date || typeof state.outfitId !== "string") return;
+        const applied = business.db.prepare(`SELECT 1 FROM daily_outfit_reviews
+          WHERE role_id=? AND local_date=? AND status='applied' AND outfit_id=?`).get(id,date,state.outfitId);
+        return applied ? state.outfitId : undefined;
+      });
+      if (!outfitId) return;
+      const outfit = appearanceService.list(id).items.find(item => item.outfitId === outfitId);
+      if (!outfit) return;
+      return { outfitId, homeAssetId: outfit.home?.assetId ?? null,
+        assetId: outfit.sprites[0]?.assetId ?? outfit.home?.assetId ?? null };
     },
     seat(id) {
       const role = roleService.getRole(id);
@@ -121,6 +138,7 @@ export function createRoomHandlers(deps: {
       return {
         roleId: id, name: role.displayName, present: true,
         stageId: progression?.currentStageId ?? null, stageLocked: progression?.stageLocked ?? false,
+        inheritedOutfitId: outfit?.outfitId ?? null,
         outfitId: outfit?.outfitId ?? null, homeAssetId: outfit?.home?.assetId ?? null,
         assetId: outfit?.sprites[0]?.assetId ?? outfit?.home?.assetId ?? null,
       };
@@ -226,6 +244,7 @@ export function createRoomHandlers(deps: {
         '发言人从 seats 选，优先让被直接叫到、问到的人接话。受话人从 present 选，可含上一位发言人，排除本人。玩家用 player，面向全场用 []。',
         '从 history 选实际接续的原话。要回先前的问题或邀请，replyToTurnId 就填那条原话的 turnId，别挂到刚才另一人的话上。分清谁在等谁回答，允许同伴彼此接话。只点出未决事项，别预写台词、动作、内心、亲疏关系和答案。',
         'history 只含共同见证的内容。有人新加入时，勿追问其缺席时的事。短信是群里发出的文字，不证明到场。开场设定只交代起点，已发生的变化以原话为准。',
+        !phone && story.environment && '本区公共环境以 environment 为准，历史地点不代表当前地点。只补充在本区可见的变化。',
         story.recollections?.length && 'recollections 是共同见证的更早原话。按后来的改口和实际行动接续，优先让当事人回应；只从 history 选接话编号。',
         allowCue && '环境旁白 {"publicCue":"简短环境变化"} 只写所有人可感知且有来由的客观变化，给人物留出反应的机会。不得代替玩家或在场成员说话或决定。回应只用动作或间接叙述，正文不写引号、直接台词、姓名前缀或演出标记。',
         allowCue && '若玩家或同伴直接招呼已在场的临时配角，可简述对方演示的动作、回答的要点或阻碍。不能由成员替对方答应，不替旁人揭晓未交代的往事和重要结果。',
@@ -264,6 +283,7 @@ export function createRoomHandlers(deps: {
           ? { profiles: present.map(({ roleId,profile:p }) => ({ roleId, ...publicPosition(p),
             currentStance:p.currentStance,currentStake:p.currentStake,visibleTension:p.visibleTension.slice(0,2) })) } : {}),
         recentBehavior: repeatedBehavior(witnessed),
+        ...(!phone && story.environment && { environment: story.environment }),
         remaining, ...(story.premise && { premise: story.premise }), ...(earlier.length && { earlier }),
         ...(story.recollections?.length && { recollections: story.recollections }),
         ...(pending.length && { pendingPlayerChoices: pending }),

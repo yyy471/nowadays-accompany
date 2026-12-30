@@ -3,6 +3,7 @@ import { importDialoguePreset, resolveEffectiveRolePreset } from "../../domain/d
 import { AppError, RoleNotFoundError } from "../../domain/errors.js";
 import { conversationWindowIndexFile, type ConversationWindowIndex } from "../../domain/role-module-format.js";
 import { nowadaysStageCardSetSchema, readStageCardSetFromPayload, STAGE_CARD_BUNDLE_SPEC } from "../../domain/stage-card.js";
+import { exportPortableWorldbook } from "../../domain/portable-worldbook.js";
 import { worldbooksSchema } from "../../domain/worldbook.js";
 import { RoleDialoguePresetStore } from "../../storage/role/role-dialogue-preset-store.js";
 import { readWorldbooks } from "../../storage/role/worldbook-store.js";
@@ -57,15 +58,7 @@ function captureWorldbooks({ db, roleId }: ModuleSource): CapturedModule {
       try {
         const files = books.map((book, index): [string, string] => [
           `worldbooks/${value[index]}.json`,
-          exportJson({
-            format: book.entries.some(entry => entry.place || entry.visuals?.length) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
-            book: {
-              name: book.name, enabled: book.enabled,
-              entries: book.entries.map(({ title, keywords, content, enabled, visibility, channels, activation, place, visuals }) =>
-                ({ title, keywords, content, enabled, visibility, channels, activation, place,
-                  ...(visuals?.length && { visuals: visuals.map(v => ({ ...v, permission: "display" })) }) })),
-            },
-          }, 10 * MIB),
+          exportJson(exportPortableWorldbook(book), 10 * MIB),
         ]);
         await validateWorldbookImages(books);
         return { value, files };

@@ -215,6 +215,7 @@ test("全链路 7 类调用记账、缓存字段保留、删角色与删服务�
     timeZone: "Asia/Shanghai",
     disablePresetAssistant: true,
     disableMemoryRuntime: true,
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 },
     modelPortFactory: () => modelPort,
     // 离线链路未配置 ComfyUI，显式注入占位生成器。
     sceneImageGenerator: new FakeSceneImageGenerator(),

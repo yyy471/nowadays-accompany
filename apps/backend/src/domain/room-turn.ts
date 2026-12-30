@@ -6,6 +6,19 @@ import type { SceneImageLayerMode } from "./scene-image.js";
 import type { WindowSceneState } from "./scene-ledger.js";
 import type { MessageChannel } from "./conversation-records.js";
 import type { RoomWorldbookOption } from "./room-worldbook.js";
+import type { WorldbookActivationState } from "./worldbook.js";
+
+/** 只在现场角色棒完成时结算。重演按序号排除原棒，查阅和生图不消费冷却。 */
+export interface RoomEnvironmentUsage {
+  scope: string;
+  turn: number;
+  states: [string, WorldbookActivationState][];
+  /** 冻结本棒共享地点的最终激活条目（null 表示未激活），供同棒生图直接复用。 */
+  activatedEntryId?: string | null;
+  /** 本棒（含共享地点与本席个人世界书）是否已消费语义联想额度。 */
+  associationUsed?: boolean;
+}
+
 type Person = WindowSceneState["present"][number];
 export interface RoomLedger {
   timeAndScene: WindowSceneState["timeAndScene"];
@@ -65,6 +78,9 @@ export interface RelationPulse {
 }
 
 export interface RoomSeat {
+  /** 群内显式换装后不再跟随日常穿搭。仅房间内部保存。 */
+  outfitLocked?: boolean;
+  inheritedOutfitId?: string | null;
   subtext?: string;
   mood?: string;
   attire?: WindowSceneState["roleAttire"];
@@ -217,7 +233,42 @@ export interface AudienceSnapshot {
   spatialRevision?: number;
 }
 
+/** 桌面只显示来源种类，移动端的设备、授权和见证凭据始终留在宿主。 */
+export interface AudienceView {
+  channel: MessageChannel;
+  zoneId?: string;
+  zoneLabel: string;
+  listenerIds: string[];
+  addressedIds: string[];
+  speakableIds: string[];
+  audienceEpoch: number;
+  audienceKey?: string;
+  originKind: "desktop" | "restricted_mobile";
+  isHistorical: boolean;
+}
+
+export interface RoomReentryState {
+  departureEpoch: number;
+  departedAtSequence: number;
+  sourceTurnId?: string;
+  returnEpoch?: number;
+  subLocation?: string;
+  lastZoneId: string;
+  lastCarryRefs: string[];
+  lastOutfitId: string | null;
+  sourceRevision: number;
+  confidence: "confirmed" | "last_known";
+  sceneGeneration: number;
+  location: string;
+  storyTime: string;
+  departedAt: string;
+}
+
 export interface RoomTurn {
+  environmentUsage?: RoomEnvironmentUsage;
+  /** 只冻结无法从历史见证名单还原的字段。 */
+  audienceDetails?: Pick<AudienceView, "zoneLabel" | "speakableIds" | "audienceEpoch">;
+  departureEpochs?: Record<string, number>;
   audienceSnapshot?: AudienceSnapshot;
   disclosureProof?: DisclosureProof;
   priorSpace?: RoomSpatialState;
@@ -291,6 +342,8 @@ export type RoomRecallSource = Pick<RoomTurn,
   { publicationKind?: "interrupted"; historicalAgreement?: boolean; includesOtherSpeaker?: 0 | 1; startsScene?: 0 | 1 };
 
 export interface RoomState extends RoomScenePreparation {
+  audienceEpochs?: Record<MessageChannel, number>;
+  reentry?: Record<string, RoomReentryState>;
   audienceEpoch?: number;
   spatialState?: RoomSpatialState;
   channel?: MessageChannel;

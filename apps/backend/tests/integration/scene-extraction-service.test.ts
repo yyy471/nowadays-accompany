@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { buildSceneExtractionPrompt } from "../../src/application/conversation/roleplay/scene-extraction/index.js";
 import { SceneExtractionService } from "../../src/application/conversation/scene-extraction-service.js";
 import { ModelBindingResolver } from "../../src/application/resources/model-binding-resolver.js";
 import { defaultStageCardDialoguePresetConfig, resolveEffectiveRolePreset } from "../../src/domain/dialogue-preset.js";
@@ -93,6 +94,67 @@ test("读取显式的角色范围和型号，提取不执行工具、不落场�
   });
 });
 
+test("长文在每个边界只发一次辅助请求，投递原文不超过 8192，末尾反转保留待核标记", async t => {
+  const lengths = [8191, 8192, 8193, 16_384, 32_768, 65_536];
+  const change = { field: "location", source: "R1", quote: "她走进车站", value: "车站" };
+  const model = new ScriptedChatModel(Array.from({ length: lengths.length + 1 }, () => [
+    { type: "text_delta", text: JSON.stringify({ changes: [change] }) }, { type: "completed", stopReason: "stop" },
+  ]));
+  const { roleId, service, start, records } = setup(t, model, 10_000);
+  for (const [i, length] of lengths.entries()) {
+    const begin = "*她走进车站。*";
+    const reply = begin + "风".repeat(length - begin.length);
+    const result = await service.forRole(roleId)!.extract(start(), { ...sample(), userLines: [], reply }, new AbortController().signal);
+    assert.equal(result.patch?.timeAndScene?.location, "车站", JSON.stringify({ length, result }));
+    assert.equal(model.requests.length, i + 1);
+    const wire = JSON.parse(model.requests[i]!.messages[0]!.content as string);
+    const windows = wire.sources.R1;
+    assert.equal(Array.isArray(windows), length > 8192);
+    const sent = typeof windows === "string" ? windows.length :
+      windows.reduce((n: number, item: { text: string }) => n + item.text.length, 0);
+    assert.ok(sent <= 8192 && sent > 0);
+    assert.equal(records().length, i + 1);
+  }
+  const invalid = await service.forRole(roleId)!.extract(start(), {
+    ...sample(), reply: "*她走进车站。*" + "路灯亮着。".repeat(4000) + "*她转身离开车站。*",
+  }, new AbortController().signal);
+  assert.equal(invalid.patch, null);
+  assert.ok(invalid.rejectedFields?.includes("location"));
+  assert.equal(model.requests.length, lengths.length + 1);
+  const refused = await service.forRole(roleId)!.extract(start(), { ...sample(), userLines: Array(33).fill("收到") },
+    new AbortController().signal);
+  assert.equal(refused.diagnosticReason, "SCENE_EXTRACTION_INPUT_TOO_LONG");
+  assert.equal(model.requests.length, lengths.length + 1);
+});
+
+test("模型预算收窄后只采信最终实际投递的区间，连最小窗口都超限时不试发", async t => {
+  const model = new ScriptedChatModel([[
+    { type: "text_delta", text: JSON.stringify({ changes: [
+      { field: "location", source: "R1", quote: "她走进车站", value: "车站" },
+      { field: "note", source: "R1", quote: "木门边有朵白花", value: "白花" },
+    ] }) },
+    { type: "completed", stopReason: "stop" },
+  ]]);
+  const { app, roleId, service, start, resourceId, records } = setup(t, model, 10_000);
+  const input = { ...sample(), userLines: [],
+    reply: "*她走进车站。*" + "风".repeat(12_000) + "。*木门边有朵白花。*" + "雨".repeat(6900) };
+  const limit = (maxInputChars: number) => app.appStore.updateResource({ resourceId, enabled: true, config: {
+    protocol: "openai-chat", baseUrl: "http://auxiliary.invalid/v1", provider: "deepseek", modelName: "default-only", maxInputChars,
+  } });
+  const run = () => service.forRole(roleId)!.extract(start(), input, new AbortController().signal);
+  assert.match(buildSceneExtractionPrompt(input)!.user, /木门边有朵白花/u);
+  limit(11_000);
+  const result = await run();
+  assert.equal(result.patch?.timeAndScene?.location, "车站");
+  assert.equal(result.patch?.appendNotes, undefined);
+  assert.ok(result.rejectedFields?.includes("note"));
+  assert.doesNotMatch(model.requests[0]!.messages[0]!.content as string, /木门边有朵白花/u);
+  limit(4000);
+  assert.equal((await run()).diagnosticReason, "SCENE_EXTRACTION_BUDGET_EXCEEDED");
+  assert.equal(model.requests.length, 1);
+  assert.equal(records().length, 1);
+});
+
 test("提取诊断仅按白名单字段与错误码统计，不能回显未知字段、证据或私密原文", async t => {
   const model = new ScriptedChatModel([[
     { type: "text_delta", text: JSON.stringify({ changes: [
@@ -113,13 +175,13 @@ test("提取诊断仅按白名单字段与错误码统计，不能回显未知�
   assert.deepEqual(trace.rejectedByCode, { INVALID_EVIDENCE: 1, UNKNOWN_FIELD: 1 });
 });
 
-test("选用后维护、停用、服务换站或输入过长均不外发，不回退到对话绑定", async t => {
+test("选用后维护、停用、服务换站或来信超量均不外发，不回退到对话绑定", async t => {
   const model = new ScriptedChatModel([]);
   const { app, roleId, resources, resourceId, service, start, records, events } = setup(t, model);
   const executionId = start();
   const selected = service.forRole(roleId)!;
   const run = (input = sample()) => selected.extract(executionId, input, new AbortController().signal);
-  assert.deepEqual((await run({ ...sample(), reply: "甲".repeat(9000) })).rejected, ["SCENE_EXTRACTION_INPUT_UNAVAILABLE"]);
+  assert.deepEqual((await run({ ...sample(), userLines: Array(33).fill("甲") })).rejected, ["SCENE_EXTRACTION_INPUT_UNAVAILABLE"]);
   resources.beginMaintenance(resourceId);
   assert.equal(service.forRole(roleId), null);
   assert.equal((await run()).patch, null);

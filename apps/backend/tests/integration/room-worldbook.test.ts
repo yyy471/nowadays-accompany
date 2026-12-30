@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { GroupRooms, RoomTurn } from "../../src/application/conversation/group-rooms.js";
 import { invalidateRoomWorldbook, roomTurnWorldbook } from "../../src/application/conversation/room-worldbook.js";
+import { roomEnvironmentAnchor } from "../../src/domain/room-environment-anchor.js";
+import { roomEnvironmentBook } from "../../src/application/conversation/room-worldbook.js";
 import type { ModelRequest } from "../../src/domain/model.js";
 import { lookupWorldbooks, prepareWorldbooks, type Worldbook } from "../../src/domain/worldbook.js";
 import { deferred } from "../fixtures/conversation-fixture.js";
@@ -98,9 +100,12 @@ test("跨库合并先确定来源再查阅，个人旧副本不绕过渠道、�
     access.withStore(actor, ({ business }) => roomTurnWorldbook(business.db, {
       access, roleId: actor, roomId: "r", turnId: randomUUID(), turnSeq: 1,
       executionId: randomUUID(), channel, sharedWorldbook: ref, sources: [{ text }],
+      sharedPlace: roomEnvironmentAnchor({zoneId:"z",zoneLabel:"现场",sceneGeneration:0,audienceEpoch:0,
+        change:{location:"白楼"},speech:text, shared:{ref,book:roomEnvironmentBook(access,ref) ?? {
+          id:ref.bookId,name:"",enabled:false,entries:[]}}}).activation,
     }));
   const turn = plan(secondId, "旧站沿河");
-  assert.deepEqual(turn.automatic.map(m => [m.content, m.revision]), [["台阶有七级", 2], ["木窗朝西", 2], ["我认识站长", 1]]);
+  assert.deepEqual(turn.automatic.map(m => [m.content, m.revision]), [["台阶有七级", 2], ["我认识站长", 1]]);
   assert.doesNotMatch(JSON.stringify(turn.access.snapshot), /私人图片|imageId|作者未公开|已停用的条目|书主才知道|同名旧版|旧址/);
   const place = { location: "白楼", subLocation: "" };
   assert.deepEqual(turn.resolveBackground(place), { ...place, category: "cafe", roleId, bookRevision: 2 });

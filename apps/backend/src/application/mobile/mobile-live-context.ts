@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { isAdminSeat } from "../../domain/admin-seat.js";
+import { activePolicy } from "../../domain/mobile-cognition.js";
+import { closingHint } from "../../domain/mobile-live.js";
 import type { MobileBinding, MobileMessage } from "../../domain/mobile.js";
-import { callOwner, type MobileLiveStore } from "../../storage/core/mobile-live-store.js";
+import { callOwner, type LiveSourceProof, type MobileLiveStore } from "../../storage/core/mobile-live-store.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
@@ -17,6 +19,25 @@ export function noteScope(grant: DirectGrant) {
   const p = grant.cognition;
   return { grantId: (p?.grantId ?? "legacy:" + grant.chatId) + "/" + (grant.voiceEpoch ?? "original"),
     version: p?.version ?? 0 };
+}
+
+export function callAfterglow(store: MobileLiveStore, owner: string, grant: DirectGrant, now: number,
+    callId?: string, desktop?: { builtinKey: string | null }) {
+  if (!grant.canSend || !grant.canCall || !grant.fromOrdinal) return;
+  const policy = activePolicy(grant.cognition, grant.peer.roleId, now);
+  if (grant.cognition && !policy) return;
+  if (desktop && (!policy?.sources.includes("selectedCalls") || !policy.destinations.includes("desktopRp") ||
+      !policy.categories.includes("emotion"))) return;
+  const scope = noteScope(grant);
+  const glow = store.afterglow(owner, scope.grantId, scope.version, now, callId, desktop);
+  if (glow && policy?.expiresAt) glow.expiresAt = Math.min(glow.expiresAt, policy.expiresAt);
+  return glow;
+}
+
+function continuity(store: MobileLiveStore, owner: string, grant: DirectGrant, now: number, use: "futureSms" | "futureLive") {
+  const glow = callAfterglow(store, owner, grant, now);
+  if (!glow?.allowedUses.includes(use)) return "";
+  return closingHint(glow);
 }
 
 export function callSegments(store: MobileLiveStore, owner: string, grant: DirectGrant,
@@ -36,19 +57,20 @@ export function savedCallText(store: MobileLiveStore, owner: string, grant: Dire
     remaining -= cost;
     return [line];
   });
-  return lines.length ? [prefix, ...lines].join("\n") : "";
+  return lines.length ? [continuity(store, owner, grant, now, "futureSms"), prefix, ...lines].filter(Boolean).join("\n") : "";
 }
 
 type Priority = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
-export interface LiveBlock { priority: Priority; text: string }
+export interface LiveBlock { priority: Priority; text: string; proof?: LiveSourceProof }
 /** 只舍弃完整语义块。称谓和边界优先于同级背景，即便写在角色卡末尾。 */
-export function liveBudget(blocks: LiveBlock[], limit = 9800) {
+export function liveBudget(blocks: LiveBlock[], limit = 9800, used?: Set<LiveSourceProof>) {
   const selected: LiveBlock[] = [];
   for (const block of [...blocks].sort((a,b) => a.priority - b.priority)) {
     if (!block.text.trim()) continue;
     const cost = tokens(block.text) + 2;
     if (block.priority && cost > limit) continue;
     selected.push(block);
+    if (block.proof) used?.add(block.proof);
     limit -= cost;
   }
   return selected.map(b => b.text).join("\n");
@@ -76,6 +98,23 @@ export function callPrelude(recent: MobileMessage[]): LiveBlock[] {
   });
 }
 
+export function liveSourcesCurrent(store: MobileLiveStore, owner: string, grant: DirectGrant,
+    proofs: ReadonlySet<LiveSourceProof>, now: number) {
+  if (!proofs.size) return true;
+  if (!grant.canSend || !grant.canCall || !grant.fromOrdinal ||
+      grant.cognition && !activePolicy(grant.cognition,grant.peer.roleId,now)) return false;
+  const scope = noteScope(grant);
+  for (const p of proofs) {
+    if (now >= p.expiresAt || p.use !== "futureLive" || p.grantId !== scope.grantId || p.policyVersion !== scope.version ||
+        store.liveProof(owner,p.callId,scope.grantId,scope.version,now)?.revision !== p.revision) return false;
+    if (p.afterglowRevision) {
+      const glow = callAfterglow(store,owner,grant,now,p.callId);
+      if (!glow?.allowedUses.includes(p.use) || glow.sourceRevision !== p.afterglowRevision) return false;
+    }
+  }
+  return true;
+}
+
 export function liveContext(roles: RoleAccess, store: MobileLiveStore, binding: MobileBinding, grant: DirectGrant,
     now: number, timeZone?: string, recall = false, authority?: MobileCognitionAuthority,
     consent?: { useDesktopExperiences?: boolean | undefined; useRecentSms?: boolean | undefined;
@@ -91,7 +130,19 @@ export function liveContext(roles: RoleAccess, store: MobileLiveStore, binding: 
       userCallName: typeof role.definitionPayload.userCallName === "string" ? role.definitionPayload.userCallName : undefined,
     });
     const owner = callOwner(binding, grant.chatId, roleId, windowId);
-    const segments = consent?.useSavedCalls === false ? [] : callSegments(store, owner, grant, "futureLive", now);
+    const scope = noteScope(grant);
+    const policy = activePolicy(grant.cognition,roleId,now);
+    const notes = consent?.useSavedCalls === false || grant.cognition && !policy ? [] :
+      store.selected(owner,"futureLive",scope.grantId,scope.version,now);
+    const segments = notes.flatMap(note => {
+      const proof = store.liveProof(owner,note.callId,scope.grantId,scope.version,now);
+      if (!proof) return [];
+      proof.expiresAt = Math.min(proof.expiresAt,policy?.expiresAt ?? Infinity);
+      return note.segments.map(s => ({...s,proof}));
+    });
+    const latest = segments[0]?.proof;
+    const glow = latest && callAfterglow(store,owner,grant,now,latest.callId);
+    const proofs = new Set<LiveSourceProof>();
     const history = liveSmsContext(db, binding, grant, segments.map(s => s.text).join("\n"), timeZone,
       consent?.usePreferences ?? recall);
     const recent = consent?.useRecentSms === false ? [] : history.recent;
@@ -103,10 +154,14 @@ export function liveContext(roles: RoleAccess, store: MobileLiveStore, binding: 
       ...personaBlocks(portrait.identity),
       { priority: 2, text: shared?.text ?? "" },
       ...callPrelude(recent),
+      ...(latest && glow?.allowedUses.includes("futureLive") ? [{
+        priority: 4 as const, text: closingHint(glow),
+        proof: {...latest,afterglowRevision:glow.sourceRevision,expiresAt:Math.min(latest.expiresAt,glow.expiresAt)},
+      }] : []),
       { priority: 4, text: history.earlier },
-      ...segments.map(s => ({ priority: 5 as const, text: prefix + "\n" + (s.speaker === "user" ? "对方" : "角色") + "：" + s.text })),
+      ...segments.map(s => ({ priority: 5 as const, proof:s.proof, text: prefix + "\n" + (s.speaker === "user" ? "对方" : "角色") + "：" + s.text })),
       { priority: 6, text: portrait.style }, { priority: 6, text: portrait.known },
-    ]);
-    return { instructions, shared, revision: createHash("sha256").update(history.revision + instructions).digest("hex") };
+    ], undefined, proofs);
+    return { instructions, shared, proofs, revision: createHash("sha256").update(history.revision + instructions).digest("hex") };
   });
 }

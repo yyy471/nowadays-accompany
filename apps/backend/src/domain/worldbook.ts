@@ -56,6 +56,10 @@ const entryFields = z.object({
   id: text(96),
   title: text(WORLDBOOK_TITLE_MAX),
   keywords: terms,
+  authorPriority: z.number().finite().optional(),
+  aliases: terms.optional(),
+  semanticPolicy: z.enum(["off","aliases","bounded_semantic"]).optional(),
+  triggerMode: z.enum(["keyword","constant"]).optional(),
   constant: z.boolean().optional(),
   content: text(WORLDBOOK_CONTENT_MAX),
   enabled: z.boolean(),
@@ -64,7 +68,11 @@ const entryFields = z.object({
   mobileVisibility: z.enum(["disabled", "direct", "directAndLive", "approvedRoom"]).optional(),
   channels: z.array(z.enum(["scene","phone"])).min(1).max(2).optional(),
 }).strict();
-const hasTrigger = (e: z.infer<typeof entryFields>) => e.keywords.length > 0 || !!e.constant || !!e.activation?.constant;
+function isConstant(entry: { triggerMode?: unknown; constant?: unknown; activation?: unknown }) {
+  return entry.triggerMode === "constant" || (entry.triggerMode === undefined &&
+    (entry.constant === true || asRecord(entry.activation)?.constant === true));
+}
+const hasTrigger = (e: z.infer<typeof entryFields>) => e.keywords.length > 0 || isConstant(e);
 const entrySchema = entryFields.extend({ place: placeSchema.optional(),
   visuals: visualSet(visualInfo.extend({ image: worldbookImageSchema })).optional() }).refine(hasTrigger, "非常驻条目须有关键词");
 const runtimeEntrySchema = entryFields.extend({ place: runtimePlaceSchema.optional(),
@@ -119,9 +127,12 @@ export interface WorldbookMatch {
   messageIds: string[];
   /** 递归命中仅在其父条目确实进入本次提示时可见。 */
   parentKey?: string;
+  core?: boolean;
+  association?: "alias" | "synonym";
 }
 export type WorldbookSelection = Omit<WorldbookMatch, "content" | "title"> & {
   status: "included" | "budget_omitted";
+  reason?: "CORE_BUDGET_OMITTED";
   /** 在当前执行内计入预算的字符数，不写入历史使用记录。 */
   entryChars?: number;
 };
@@ -139,7 +150,7 @@ export function worldbookEntryCost(match: WorldbookMatch): number {
   return JSON.stringify(worldbookResultEntry(match)).length + 1;
 }
 
-export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot): IterableIterator<WorldbookMatch & { keywords: string[]; activation?: WorldbookActivationPolicy }> {
+export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot): IterableIterator<WorldbookMatch & Pick<z.infer<typeof entryFields>, "keywords" | "authorPriority" | "semanticPolicy" | "aliases" | "activation">> {
   for (const book of snapshot.books) {
     if (!book.enabled) continue;
     for (const entry of book.entries) {
@@ -147,8 +158,10 @@ export function* matchableWorldbookEntries(snapshot: MatchableWorldbookSnapshot)
       yield {
         revision: book.sourceRevision ?? snapshot.revision, bookId: book.id, entryId: entry.id,
         title: entry.title, content: entry.content, messageIds: [],
-        keywords: entry.keywords, ...(entry.constant ? { activation: { ...entry.activation, constant:true } } :
-          entry.activation && { activation:entry.activation }),
+        keywords: entry.keywords, authorPriority: entry.authorPriority, aliases: entry.aliases,
+        semanticPolicy: entry.semanticPolicy,
+        ...(isConstant(entry) ? { activation: { ...entry.activation, constant:true } } :
+          entry.activation && { activation: { ...entry.activation, constant: false } }),
       };
     }
   }
@@ -258,7 +271,7 @@ function normalizeBookEntries(
       }
       continue;
     }
-    const constant = entry.constant === true || asRecord(entry.activation)?.constant === true;
+    const constant = isConstant(entry);
     if (!constant && options.requireKeysArray && !Array.isArray(entry.keys)) continue;
 
     const rawKeywordsSource = entry.keywords ?? entry.keys ?? entry.key;
@@ -347,6 +360,8 @@ function normalizeBookEntries(
       enabled,
       visibility,
       ...(constant && {constant:true}),
+      ...Object.fromEntries(["authorPriority","aliases","semanticPolicy","triggerMode"]
+        .filter(key => entry[key] !== undefined).map(key => [key, entry[key]])),
       ...(Object.keys(policy).length && {activation:policy}),
       ...(entry.channels !== undefined && {channels:entry.channels}),
     });
@@ -613,6 +628,7 @@ export interface WorldbookActivationState {
 }
 
 export interface WorldbookActivationContext {
+  associationUsed?: boolean;
   channel: "scene" | "phone";
   turn: number;
   states: ReadonlyMap<string,WorldbookActivationState>;
@@ -634,26 +650,30 @@ export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources:
     ...book, entries:book.entries.filter(entry => {
       if (!entry.enabled || entry.visibility !== "known" || entry.channels && !entry.channels.includes(channel)) return false;
       const policy = entry.activation;
-      if (!policy) return true;
+      const effective = policy ?? {};
       const has = (term:string, requireSpeech = false) => tests.some(({ test, contextOnly }) =>
-        (!requireSpeech || !contextOnly) && test(normalize(term),policy.matchMode));
-      if (policy.excludeAny?.some(term => has(term)) || policy.excludeAll?.length && policy.excludeAll.every(term => has(term)) ||
+        (!requireSpeech || !contextOnly) && test(normalize(term),effective.matchMode));
+      if (policy && (policy.excludeAny?.some(term => has(term)) || policy.excludeAll?.length && policy.excludeAll.every(term => has(term)) ||
         policy.requireAny?.length && !policy.requireAny.some(term => has(term,true)) ||
-        policy.requireAll?.some(term => !has(term, true)) || policy.useRegex && entry.keywords.some(k=>!boundedWorldbookRegex(k))) return false;
+        policy.requireAll?.some(term => !has(term, true)) || policy.useRegex && entry.keywords.some(k=>!boundedWorldbookRegex(k)))) return false;
       const key = worldbookEntryKey({revision:book.sourceRevision ?? snapshot.revision,bookId:book.id,entryId:entry.id});
       const state = states.get(key);
       if ((state?.cooldownUntilTurn ?? 0) >= turn && (state?.stickyUntilTurn ?? 0) < turn) return false;
+      if (!policy) return true;
       policies.set(key,policy);
       if (policy.delayTurns && state?.delayUntilTurn !== turn && (state?.stickyUntilTurn ?? 0)<turn) blocked.add(key);
       return true;
     }),
   })) };
-  const direct = findWorldbookMatches(filtered,sources,false);
+  // 粘性可以保留已经明确触发的内容，不能让新的联想越过冷却期。
+  const direct = findWorldbookMatches(filtered,sources,false,undefined,!context.associationUsed)
+    .filter(m => !m.association || (states.get(worldbookEntryKey(m))?.cooldownUntilTurn ?? 0) < turn);
   const hits = new Map(direct.map(m => [worldbookEntryKey(m),m]));
-  const matches = direct.filter(m => !blocked.has(worldbookEntryKey(m)));
-  for (const {keywords:_,activation:__,...entry} of matchableWorldbookEntries(filtered)) {
+  const matches = direct.filter(m => !m.association && !blocked.has(worldbookEntryKey(m)));
+  for (const {keywords:_,activation:__,aliases,semanticPolicy,authorPriority,...entry} of matchableWorldbookEntries(filtered)) {
     const key = worldbookEntryKey(entry), state = states.get(key);
-    if (!state || hits.has(key)) continue;
+    // 旧状态没有语义来源标记，开启联想的项不能无本轮证据借延迟或粘性扩散。
+    if (!state || hits.has(key) || semanticPolicy && semanticPolicy !== "off") continue;
     if (state.delayUntilTurn === turn || (state.lastInjectedTurn !== null && (state.stickyUntilTurn ?? 0) >= turn)) {
       matches.push(entry);
       blocked.delete(key);
@@ -670,6 +690,7 @@ export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources:
     slots--;
     return true;
   };
+  // 此处只决定递归边界。核心条目是否被预算裁掉由实际组装提示词时统一记录。
   let frontier = matches.filter(admit);
   for (let depth=0;depth<2 && frontier.length && slots;depth++) {
     const next: WorldbookMatch[] = [];
@@ -689,6 +710,10 @@ export function prepareWorldbooks(snapshot: MatchableWorldbookSnapshot, sources:
     matches.push(...next);
     frontier = next;
   }
+  // 明确命中和两层递归完成后才分配剩余额度，联想不会成为递归父项。
+  const association = direct.find(m => m.association && !visited.has(worldbookEntryKey(m)) &&
+    !blocked.has(worldbookEntryKey(m)) && admit(m));
+  if (association) matches.push(association);
   const lookup = blocked.size ? {...filtered,books:filtered.books.map(book => ({...book,
     entries:book.entries.filter(e => !blocked.has(worldbookEntryKey({revision:book.sourceRevision ?? snapshot.revision,bookId:book.id,entryId:e.id}))),
   }))} : filtered;
@@ -767,18 +792,31 @@ export function lookupRecallWorldbooks(snapshot: MatchableWorldbookSnapshot, clu
   return grounded.map(item => ({ ...item, ...((titleCounts.get(normalize(item.match.title)) ?? 0) > 1 ? { ambiguous: true } : {}) }));
 }
 
+// 仅扩展作者填写的完整词条。无需模型、向量或跨角色语料，不做传递闭包。
+const synonymGroups = [
+  ["咖啡馆","咖啡厅","咖啡店"], ["图书馆","藏书馆"], ["车站","车站候车厅"],
+  ["地铁","地下铁"], ["电影院","影城","影院"], ["自行车","单车"],
+  ["下雨","雨天","下雨天"], ["下雪","雪天","下雪天"], ["海边","海滨","海岸边"],
+  ["书店","书铺"], ["散步","散散步","遛弯"], ["生日","生辰"], ["手机","移动电话"],
+];
+const synonyms = new Map(synonymGroups.flatMap(group => group.map(term =>
+  [term, group.filter(other => other !== term)] as const)));
+
 function findWorldbookMatches<T extends WorldbookSource>(
   snapshot: MatchableWorldbookSnapshot,
   sources: T[],
   includeTitle: boolean,
   onMatch?: (entry: WorldbookMatch, source: T) => void,
+  allowAssociation = false,
 ): WorldbookMatch[] {
   const inputs = sources.filter(source => source.text).map(source => ({ source, text: normalize(source.text), test:matcher(source.text) }));
-  const matches: { match: WorldbookMatch; sourcePriority: number; specificity: number }[] = [];
+  const matches: { match: WorldbookMatch; sourcePriority: number; specificity: number; author: number; mode: number; sourceOrder: number }[] = [];
   let regexBudget = 128 * 2048;
-  for (const { keywords, activation, ...entry } of matchableWorldbookEntries(snapshot)) {
+  for (const { keywords, activation, authorPriority, semanticPolicy, aliases, ...entry } of matchableWorldbookEntries(snapshot)) {
     const always = !includeTitle && activation?.constant;
     let specificity = always ? 1 : 0;
+    let sourceOrder = inputs.length;
+    let association: WorldbookMatch["association"];
     let sourcePriority = always ? Number.MAX_SAFE_INTEGER : -Infinity;
     const messageIds = new Set<string>();
     const title = includeTitle ? normalize(entry.title) : "";
@@ -786,7 +824,7 @@ function findWorldbookMatches<T extends WorldbookSource>(
       const regex = activation?.useRegex && raw !== title;
       const pattern = regex ? boundedWorldbookRegex(raw) : undefined;
       const keyword = normalize(raw);
-      for (const { source, test } of inputs) {
+      for (const [order, { source, test }] of inputs.entries()) {
         if (activation && source.historical) continue;
         if (regex) {
           if (!pattern || source.text.length>2048 || (regexBudget-=source.text.length)<0 || !pattern.test(source.text)) continue;
@@ -794,6 +832,7 @@ function findWorldbookMatches<T extends WorldbookSource>(
         const prio = source.priority ?? 0;
         if (prio > sourcePriority) {
           sourcePriority = prio;
+          sourceOrder = order;
           specificity = keyword.length;
         } else if (prio === sourcePriority) {
           specificity = Math.max(specificity, keyword.length);
@@ -812,9 +851,38 @@ function findWorldbookMatches<T extends WorldbookSource>(
         onMatch?.(entry, first.source);
       }
     }
-    if (specificity > 0) matches.push({ sourcePriority, specificity, match: { ...entry, messageIds: [...messageIds] } });
+    if (!specificity && allowAssociation && semanticPolicy && semanticPolicy !== "off") {
+      const groups = [
+        ["alias", aliases ?? []],
+        ["synonym", semanticPolicy === "bounded_semantic" && !activation?.useRegex
+          ? keywords.flatMap(word => synonyms.get(normalize(word)) ?? []) : []],
+      ] as const;
+      for (const [kind, words] of groups) {
+        for (const [order, {source, test}] of inputs.entries()) {
+          if (source.historical || source.contextOnly) continue;
+          for (const word of words) {
+            if (!test(normalize(word),activation?.matchMode)) continue;
+            if (source.id) messageIds.add(source.id);
+            const priority = source.priority ?? 0;
+            if (priority < sourcePriority || priority === sourcePriority && specificity >= word.length) continue;
+            sourcePriority = priority;
+            specificity = word.length;
+            sourceOrder = order;
+            association = kind;
+          }
+        }
+        if (association) break;
+      }
+    }
+    const mode = activation?.matchMode === "exact" ? 3 : activation?.matchMode === "token" ? 2 : activation?.useRegex ? 0 : 1;
+    if (specificity > 0) matches.push({ sourcePriority, specificity, author: authorPriority ?? 0, mode, sourceOrder,
+      match: { ...entry, messageIds: [...messageIds], ...(always && {core:true}), ...(association && {association}) } });
   }
   return matches
-    .sort((a, b) => (b.sourcePriority - a.sourcePriority) || (b.specificity - a.specificity))
+    .sort((a,b) => Number(!!b.match.core) - Number(!!a.match.core) ||
+      Number(!!a.match.association) - Number(!!b.match.association) ||
+      b.sourcePriority - a.sourcePriority ||
+      Number(a.match.association === "synonym") - Number(b.match.association === "synonym") ||
+      b.author - a.author || b.specificity - a.specificity || b.mode - a.mode || a.sourceOrder - b.sourceOrder)
     .map(item => item.match);
 }

@@ -784,6 +784,7 @@ test("包2 R04：管理工具写入失败后恢复角色活动态并在错误回
   ]);
   const app = createBackendApp(config, {
     disableMemoryRuntime: true,
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 },
     modelPortFactory: () => new ScriptedChatModel([[{ type: "completed", stopReason: "stop" }]]),
   });
   try {

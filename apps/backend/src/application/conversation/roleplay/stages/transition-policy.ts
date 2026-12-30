@@ -1,6 +1,7 @@
 import { renderDialoguePresetText } from "../../../../domain/dialogue-preset.js";
 import type { StageTransitionRule } from "../../../../domain/stage-card.js";
 import { minimumStageEvents } from "../../../../domain/stage-evidence-contract.js";
+import { stageProposalExample } from "../context/scene-output.js";
 import type { ChannelKind } from "../runtime-types.js";
 
 export interface StageTransitionPolicy {
@@ -76,10 +77,9 @@ export class VerifiedStageTransitionPolicy implements StageTransitionPolicy {
   }
 
   private instructions(writableSceneOutput: boolean) {
-    const proposal = '"stageProposal":{"to":"目标stageId","evidence":"本轮已发生的明确事实"}';
     const format = writableSceneOutput
-      ? `在 [[nd:scene]] 补丁内附加 ${proposal}。否则省略此字段。`
-      : `在回复末行单独附上 [[nd:scene]]{${proposal}}[[/nd:scene]]，勿附其他字段。否则省略整个标签。`;
+      ? '在同一补丁内附加 "stageProposal" 对象，to 写目标 stageId，evidence 逐字短引本轮事实。否则省略此字段。'
+      : `在回复末行单独附上 ${stageProposalExample()}，勿附其他字段。否则省略整个标签。`;
     return `仅在本轮新事实满足某条可达条件且未命中其排除项时，才${format}正文不提阶段与编号。`;
   }
 

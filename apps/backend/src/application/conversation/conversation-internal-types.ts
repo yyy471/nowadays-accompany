@@ -186,6 +186,7 @@ export interface OutfitPreparationPort {
 }
 
 export interface ForegroundGuards {
+  autonomyQueue?: import("./autonomy-queue.js").AutonomyQueue;
   isRoomBusy(roleId: string): boolean;
   isRoleDeleting?(roleId: string): boolean;
   outfitPreparation: OutfitPreparationPort;

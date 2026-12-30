@@ -48,7 +48,8 @@ export function cognitionProjection(db: Database.Database, binding: MobileBindin
   const visible = projected.flatMap(item => {
     const saved = override.get(p.grantId, grant.chatId, item.itemId) as { state: string; summary: string } | undefined;
     if (!saved) return [item];
-    return saved.state === "corrected" ? [{ ...item, summary: saved.summary }] : [];
+    const { afterglow: _closing, ...original } = item;
+    return saved.state === "corrected" ? [{ ...original, summary: saved.summary }] : [];
   });
   // 每类有效来源先保留一条，再按时间补齐。新批准的群片段不会被短信或通话独占的窗口挤掉。
   const first = new Set(visible.map(item => item.source));

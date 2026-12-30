@@ -62,7 +62,7 @@ async function importOutfit(
 }
 
 // 只推进选衣的前台等待，不影响真实 SQLite 事务、模型结算与输入计时。
-function controlledOutfit(t: TestContext, holdChat = false) {
+function controlledOutfit(t: TestContext, holdChat = false, clock?: () => Date) {
   let now = 0;
   const timers = new Map<() => void, number>();
   const outfit = deferred<void>(), chat = deferred<void>();
@@ -85,7 +85,7 @@ function controlledOutfit(t: TestContext, holdChat = false) {
       }
     },
   }, {
-    now: () => new Date("2026-11-08T01:00:00.000Z"),
+    now: clock ?? (() => new Date("2026-11-08T01:00:00.000Z")),
     outfitWaitClock(ms, elapsed) {
       timers.set(elapsed, now + ms);
       return () => timers.delete(elapsed);
@@ -128,7 +128,7 @@ test("queued_outfit_never_blocks_foreground_message", limit, async t => {
   await f.prepare();
   await f.another("甲");
   const target = await f.another("乙");
-  assert.equal(f.selections.length, 2);
+  assert.equal(f.selections.length, 1, "同资源只派发一次选衣");
   submit(target, "你在吗？");
   await f.talking.promise;
   await f.app.conversation.waitForIdle(target.roleId);
@@ -137,6 +137,26 @@ test("queued_outfit_never_blocks_foreground_message", limit, async t => {
   f.outfit.resolve();
   await tick();
   assert.equal(f.selections.length, 2);
+});
+
+for (const notify of [false,true]) test("选衣排队后提醒到期，资源让路且不扣点 "+notify,limit,async t=>{
+  let clock = Date.parse("2026-11-08T01:00:00.000Z");
+  const f = controlledOutfit(t,true,()=>new Date(clock));
+  await f.prepare();
+  const target = await f.another("等候");
+  const id = target.roleId;
+  const reminder = f.app.services.autonomy.scheduleWake(id,{wakeAt:new Date(clock+1000).toISOString(),intent:"带花"},"desktop-user");
+  clock+=1001;
+  if (notify) f.app.conversation.wakePendingWork(id);
+  f.outfit.resolve();
+  await f.talking.promise;
+  assert.equal(f.selections.length,1);
+  assert.equal(withStorage(target,s=>s.business.db.prepare("SELECT count(*) FROM daily_outfit_reviews").pluck().get()),0);
+  assert.equal(withStorage(target,s=>s.business.db.prepare(
+    "SELECT count(*) FROM model_calls WHERE execution_id IS NULL AND purpose='autonomous'").pluck().get()),0);
+  f.chat.resolve();
+  await f.app.conversation.waitForQuiescent(id);
+  assert.equal(f.app.services.autonomy.listWakes(id).find(w=>w.wakeId===reminder.wakeId)?.status,"completed");
 });
 
 test("slow_outfit_yields_to_direct_message", limit, async t => {
@@ -189,9 +209,9 @@ test("cancelled_outfit_cannot_overwrite_manual_change", limit, async t => {
   assert.equal(f.state().outfitReviewedOn, undefined);
 });
 
-test("cancelled_outfit_can_retry_same_day", limit, async t => {
+test("前台抢占后当天不重复扣点", limit, async t => {
   const f = controlledOutfit(t);
-  const { next } = await f.prepare();
+  const { prior } = await f.prepare();
   submit(f, "出门吗？");
   await f.advance(200);
   await f.app.conversation.waitForIdle(f.roleId);
@@ -201,9 +221,10 @@ test("cancelled_outfit_can_retry_same_day", limit, async t => {
   assert.equal(f.app.services.activity.requestStop(f.roleId).confirmed, true);
   f.app.services.activity.resume(f.roleId);
   await tick();
-  assert.equal(f.selections.length, 2);
-  assert.equal(f.state().outfitReviewedOn, "2026-11-08");
-  assert.equal(f.state().outfitId, next);
+  assert.equal(f.selections.length, 1);
+  assert.equal(f.state().outfitReviewedOn, "2026-11-07");
+  assert.equal(f.state().outfitId, prior);
+  assert.equal(withStorage(f,s=>s.business.db.prepare("SELECT status FROM daily_outfit_reviews").pluck().get()),"interrupted");
 });
 
 test("protected_story_attire_survives_outfit_preemption", limit, async t => {
@@ -277,7 +298,7 @@ test("排队选衣不阻塞玩家点名，自动选角仍等待正常选衣", li
   const second = rooms.create("点名", [other.roleId]);
   rooms.submit(second.roomId, randomUUID(), "乙，你先说。");
   await f.talking.promise;
-  assert.equal(f.selections.length, 2);
+  assert.equal(f.selections.length, 1);
   assert.equal(f.timers.size, 0);
   assert.equal(f.selections[0]!.signal?.aborted, false);
 });
@@ -417,7 +438,7 @@ test("morning checks after a clock jump claim one call and respect the lease", a
   }
 });
 
-test("选衣请求被取消后，同日恢复仍可重新完成选衣并去重", async () => {
+test("选衣请求被取消后同日不再派发，次日可以重新领取", async () => {
   const clock = { now: new Date("2026-11-08T23:20:00.000Z") };
   const fixture = createFixture([], { now: () => clock.now });
   let daily: DailyOutfitCoordinator | undefined;
@@ -464,11 +485,16 @@ test("选衣请求被取消后，同日恢复仍可重新完成选衣并去重",
     daily.request(fixture.roleId);
     daily.checkMorning();
     await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(callCount, 1);
+    assert.equal(releases, 1);
+    clock.now = new Date("2026-11-09T23:20:00.000Z");
+    daily.checkMorning();
+    await tick();
     assert.equal(callCount, 2);
     assert.equal(releases, 2);
     const state = fixture.app.services.roles.getState(fixture.roleId).state;
     assert.equal(state.outfitId, next);
-    assert.equal(state.outfitReviewedOn, "2026-11-09");
+    assert.equal(state.outfitReviewedOn, "2026-11-10");
 
     daily.request(fixture.roleId);
     daily.checkMorning();

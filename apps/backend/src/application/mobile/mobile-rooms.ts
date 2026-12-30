@@ -6,14 +6,14 @@ import type { DirectGrant } from "../../storage/role/mobile-history.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../domain/errors.js";
-import type { MobileBinding, MobileReference } from "../../domain/mobile.js";
+import { authorizeChat, type MobileBinding, type MobileReference } from "../../domain/mobile.js";
 import type { MobileRoomScope } from "../../domain/room-turn.js";
 import { recordRoomRequest, roomRequest } from "../../storage/conversation/mobile-room-data.js";
 import type { RoomStore } from "../../storage/conversation/room-store.js";
 import type { MobileSyncWatch } from "../../storage/role/mobile-sync.js";
 import type { MobileRoomCommand } from "../conversation/mobile-room-engine.js";
 import { type GroupGrant, MobileRoomGrants, permits, roomChanged, roomDenied, roomScope } from "./mobile-room-grants.js";
-import { roomHistory, roomPage, roomRead, roomSummary } from "./mobile-room-history.js";
+import { roomHistory, roomPage, roomRead, roomSummary, threadPage } from "./mobile-room-history.js";
 
 const token = z.string().min(1).max(128);
 const version = z.number().int().positive();
@@ -28,6 +28,7 @@ const next = command.extend({ expected: ref.nullable() });
 const nominate = next.extend({ memberId: z.string().uuid() });
 const present = request.extend({ ...ref.shape, segmentId: token });
 const read = ref.extend({ scopeVersion: version, cursor: token });
+const threadRequest = z.strictObject({ scopeVersion: version, topicId: token, rootRef: ref, cursor: token.optional() });
 const quoteSchema = request.extend({ expected: ref.nullable(), maxTurns: z.number().int().min(1).max(5),
   audienceToken: token });
 const confirmSchema = quoteSchema.extend({ quoteId:z.string().uuid(), submissionId:z.string().uuid(),
@@ -268,6 +269,14 @@ export class MobileRooms extends MobileRoomGrants {
 
   history(binding: MobileBinding, grant: GroupGrant) {
     return roomHistory(this.rooms.mobileStore(grant.roomId), binding, grant);
+  }
+
+  thread(binding: MobileBinding, chatId: string, paused: ReadonlySet<string>, body: unknown) {
+    const request = parse(threadRequest, body);
+    const grant = authorizeChat(binding, { ...binding, protocolVersion: 1, scopeVersion: request.scopeVersion, chatId });
+    if (grant.kind !== "group" || paused.has(chatId) || !grant.seats.some(s => s.phonePresent)) throw roomDenied();
+    return threadPage(this.history(binding, grant), grant.chatId, binding.scopeVersion,
+      request.topicId, request.rootRef, request.cursor);
   }
 
   summary(binding: MobileBinding, grant: GroupGrant, watch?: MobileSyncWatch) {

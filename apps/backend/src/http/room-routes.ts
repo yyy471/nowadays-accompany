@@ -27,12 +27,12 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return { status: 200, body: rooms.worldbooks(roleIds) };
   });
   router.add("POST", "/v1/rooms", async ({ request }) => {
-    const body = parseBody(z.object({ name: roomName, roleIds: members, channel, avatar: roomAvatar.optional(),
+    const body = parseBody(z.object({ name: roomName, roleIds: members, channel, dialogueMode: z.enum(["chat","story"]).optional(), avatar: roomAvatar.optional(),
       premise: z.string().trim().max(2000).optional(), sharedWorldbook: roomWorldbookRefSchema.nullable().optional(),
       directorModelBinding: director.optional(), stageEvidencePolicy: stageEvidencePolicy.optional() }), await readJsonBody(request));
     const avatar = body.avatar ? await prepareRoomAvatar(body.avatar) : undefined;
     return { status: 201, body: rooms.create(body.name, body.roleIds, body.directorModelBinding ?? null, body.stageEvidencePolicy,
-      { channel: body.channel, premise: body.premise, sharedWorldbook: body.sharedWorldbook, avatar }) };
+      { channel: body.channel, dialogueMode: body.dialogueMode, premise: body.premise, sharedWorldbook: body.sharedWorldbook, avatar }) };
   });
   router.add("PUT", path + "/worldbook", async ({ params, request }) => {
     const body = parseBody(z.object({ sharedWorldbook: roomWorldbookRefSchema.nullable(),
@@ -92,8 +92,10 @@ export function registerRoomRoutes(router: Router, { rooms, voice }: Pick<ApiSer
     return undefined;
   });
   router.add("POST", path + "/messages", async ({ params, request }) => {
-    const body = parseBody(z.object({ submissionId: id, text: z.string().trim().min(1).max(32000), channel }), await readJsonBody(request));
-    return { status: 200, body: rooms.submit(params.roomId!, body.submissionId, body.text, body.channel) };
+    const body = parseBody(z.object({ submissionId: id, text: z.string().trim().min(1).max(32000), channel,
+      expectedAudienceEpoch: z.number().int().nonnegative().safe().optional(), expectedAudienceKey: id.optional(),
+      zoneId: id.optional() }), await readJsonBody(request));
+    return { status: 200, body: rooms.submit(params.roomId!, body.submissionId, body.text, body.channel, body) };
   });
   router.add("POST", path + "/nominate", async ({ params, request }) => {
     const b = parseBody(key.extend({ roleId: id, basedOnTurnId: id.nullable(), basedOnRevision: z.number().int().positive().nullable(), channel }), await readJsonBody(request));

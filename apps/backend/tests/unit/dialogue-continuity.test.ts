@@ -93,9 +93,10 @@ test("进展追问只有缺少具体对象时才延续旧话题，分批输入�
 
 test("识别本人连续的提问和动作结构，不把一句旁白或一次中断当作征求同意", () => {
   const replies = ["*他转过身。*“等一班车吗？”", "*他把杯子放下。*“你愿意帮我吗？”"];
-  assert.match(recentRhythmHint(replies,false),/先铺动作.*用问题收尾/u);
+  assert.equal(recentRhythmHint(replies,false), "");
+  assert.match(recentRhythmHint([...replies, "*他侧过身。*“要我留下来吗？”"],false),/先铺动作/u);
   assert.equal(recentRhythmHint([replies[0]!,"“走吧。”"],false),"");
-  assert.match(recentRhythmHint(["干嘛？","怎么了？"],true),/用问题收尾/u);
+  assert.equal(recentRhythmHint(["干嘛？","怎么了？"],true), "");
   assert.equal(lastReplyProposed([message(1,replies[0]!,"assistant")]),true);
   assert.equal(lastReplyProposed([message(1,replies[0]!,"assistant","interrupted")]),false);
   assert.equal(lastReplyProposed([message(1,"*为什么会这样？*“走吧。”","assistant")]),false);
@@ -216,7 +217,7 @@ test("仅有一行设定的角色沿用同一套选择与语体规则，兼顾�
       roleContext:{builtinKey:null,isBuiltin:false,displayName:"秦城",bioText:"",definitionText:"住在山里的木工。",definitionPayload:{},state:{},stateVersion:1},
       recallBriefs:[],recallWarning:null,skillBriefs:[],warnings:[],tools:[],pendingMessages:[message(3,"下雨了。")],taskBrief:null,continuation:null,autonomy:null,
       outfitBrief:null,segmentHalt:null,groupChat,replyChannel:channel,dialoguePreset:resolveEffectiveRolePreset(preset),
-      dialogueMode:groupChat?"story":"chat",recentReplies:["*点头。*“走吗？”","*走近。*“来吗？”"],previousProposal:true,repeatedTopic:true,
+      dialogueMode:groupChat?"story":"chat",recentReplies:["*她放下书。*“还等一会儿吗？”","*点头。*“走吗？”","*走近。*“来吗？”"],previousProposal:true,repeatedTopic:true,
     });
   };
   const scene = make("scene");

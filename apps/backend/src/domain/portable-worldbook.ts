@@ -1,5 +1,21 @@
 import { AppError } from "./errors.js";
-import { parseImportedWorldbook, worldbooksSchema } from "./worldbook.js";
+import { parseImportedWorldbook, worldbooksSchema, type Worldbook } from "./worldbook.js";
+
+/** 只导出作者设定。运行时 ID、移动端授权和原图使用许可不随材料转移。 */
+export function exportPortableWorldbook({ name, enabled, entries }: Worldbook) {
+  return {
+    format: entries.some(entry => entry.place || entry.visuals?.length) ? "nowadays-worldbook-v2" : "nowadays-worldbook-v1",
+    book: {
+      name, enabled,
+      entries: entries.map(({ title, keywords, content, enabled, visibility, channels, activation, place, visuals,
+        authorPriority, aliases, semanticPolicy, triggerMode, constant }) => ({
+        title, keywords, content, enabled, visibility, channels, activation, place,
+        authorPriority, aliases, semanticPolicy, triggerMode, constant,
+        ...(visuals?.length && { visuals: visuals.map(v => ({ ...v, permission: "display" })) }),
+      })),
+    },
+  };
+}
 
 function record(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -19,7 +35,7 @@ export function parsePortableWorldbook(raw: unknown, id: string, file: string) {
   }
   const entries = source.entries.map((entry, index) => {
     const raw=record(entry);
-    const value:Record<string,unknown>={...(raw.constant===true || record(raw.activation).constant===true ? {keywords:[]} : {}),...raw};
+    const value:Record<string,unknown>={...(raw.triggerMode==="constant" || raw.constant===true || record(raw.activation).constant===true ? {keywords:[]} : {}),...raw};
     // 兼容作者使用的激活字段。仅归一化显式支持的条件，其余字段仍由严格材料格式校验。
     if (raw.use_regex===true || raw.selective===true) {
       const parsed=parseImportedWorldbook({fileName:file,data:{entries:[raw]}});

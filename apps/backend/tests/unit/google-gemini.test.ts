@@ -973,6 +973,7 @@ test("SQLite 老库迁移（v7->v8 与 v17->v18）及 ModelService / 资源创�
     const rawBiz = new Database(paths.businessDatabasePath);
     try {
       rawBiz.exec(`
+        DROP TABLE daily_outfit_reviews;
         ALTER TABLE model_calls RENAME TO _tmp_old_calls;
         DROP INDEX IF EXISTS idx_model_calls_role_time;
         DROP INDEX IF EXISTS idx_model_calls_task;

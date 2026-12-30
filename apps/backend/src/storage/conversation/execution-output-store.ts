@@ -5,6 +5,7 @@ import type { MessageSegmentRecord } from "../../domain/conversation.js";
 import { assertOutputRange, assertPublishedEnd, hasInterruptedObservation, OUTPUT_PARSER_VERSION, type ExecutionDraft, type ExecutionOutputIdentity,
   type PublishedOutputView, type PublishedPerformance, type PublishedUnit } from "../../domain/execution-output.js";
 import type { MessageSegmentDraft } from "../../domain/message-segments.js";
+import type { PerformanceSeed } from "../../domain/performance-seed.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
 import { registerMessageEvidence } from "../memory/evidence.js";
 import { insertAssistantRow } from "./assistant-message.js";
@@ -115,13 +116,17 @@ export class ExecutionOutputStore extends ExecutionOutputReader {
           ...(changes.length ? { sceneBackgroundChanges: changes, sceneBackgroundMessageId: messageId } : {}) } });
       let publicationEventId = event.streamEventId;
       let records: MessageSegmentRecord[] = [];
+      const seeds: PerformanceSeed[] = [];
       if (!phone) {
         const outfit = inlinePerformance?.outfitId ?? input.sceneOutfitId ?? null;
         records = this.writer.appendSegments(messageId, windowId, segments, outfit, now, backgrounds,
           current.units.at(-1)?.performance?.background);
         if (records.length !== segments.length) throw new Error("OUTPUT_SEGMENTS_INCONSISTENT");
         if (inlinePerformance) records = this.writer.applyInlinePerformance(
-          messageId, windowId, records, inlinePerformance.directives, now, outfit);
+          messageId, windowId, records, inlinePerformance, now, outfit, {
+            from: current.units.at(-1)?.endOffset ?? 0, previous: current.units.at(-1)?.performance?.performanceV1, seeds,
+          });
+        records = records.map(record => ({ ...record, performancePublished: true }));
         publicationEventId = appendStreamEvent(this.db, this.roleId, { executionId, windowId, type: "message_segments", now,
           payload: { outputEpoch, replyMessageId: messageId, replySequence: sequence, replyCreatedAt: createdAt, partial: true, segments: records },
         }).streamEventId;
@@ -134,7 +139,8 @@ export class ExecutionOutputStore extends ExecutionOutputReader {
           segmentId: record?.segmentId ?? null, startOffset: record?.startOffset ?? 0,
           endOffset: record?.endOffset ?? publishedText.length,
           kind: !record ? "bubble" : input.literal ? "literal" : record.kind,
-          performance: record ? anchor(record) : null, publicationEventId };
+          performance: record ? { ...anchor(record), ...(seeds[index] && { performanceV1: seeds[index] }) } : null,
+          publicationEventId };
         insert.run(executionId, outputEpoch, unit.ordinal, unit.segmentId, unit.startOffset, unit.endOffset, unit.kind,
           publicationEventId, unit.performance ? JSON.stringify(unit.performance) : null, now);
         return unit;
@@ -163,11 +169,12 @@ export class ExecutionOutputStore extends ExecutionOutputReader {
     if (segments.length !== (output.channel === "phone" ? 0 : output.publishedOrdinal) ||
         segments.some((segment, index) => {
           const unit = output.units[index]!;
+          const { performanceV1: _seed, ...published } = unit.performance ?? {};
           return segment.ordinal !== index || unit.segmentId !== segment.segmentId ||
             unit.startOffset !== segment.startOffset || unit.endOffset !== segment.endOffset ||
             output.publishedText.slice(unit.startOffset, unit.endOffset) !== segment.text ||
             (unit.kind !== "literal" && unit.kind !== segment.kind) ||
-            !isDeepStrictEqual(unit.performance, anchor(segment));
+            !isDeepStrictEqual(published, anchor(segment));
         })) throw new Error("OUTPUT_SEGMENTS_INCONSISTENT");
     return segments;
   }

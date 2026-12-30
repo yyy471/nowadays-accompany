@@ -7,6 +7,47 @@ export function seatPresent(seat: Seat, channel: RoomChannel) {
   return (channel === 'scene' ? seat.scenePresent : seat.phonePresent) ?? seat.present;
 }
 
+export function roomZone(room: Snapshot, id: string) {
+  const space = room.spatialState;
+  return space?.zones.find(z => z.zoneId === space.assignments[id])?.name;
+}
+
+export function audienceNames(room: Snapshot, ids: string[], turn?: Turn) {
+  return ids.map(id => id === 'player' ? '我' : turn?.before?.cast?.find(s => s.roleId === id)?.name ??
+    room.seats.find(s => s.roleId === id)?.name ?? '已离开的成员').join('、');
+}
+
+export function audienceLabel(room: Snapshot, channel: RoomChannel, full = false) {
+  const view = room.audiences?.[channel];
+  const ids = view?.listenerIds ?? room.seats.filter(s => s.available && seatPresent(s, channel)).map(s => s.roleId);
+  const names = audienceNames(room, ids);
+  if (channel === 'phone') return '手机群聊 · ' + ids.length + ' 位成员可见' + (full && names ? ' · ' + names : '');
+  const people = ids.length > 3 && !full ? audienceNames(room, ids.slice(0, 2)) + ' 等 ' + ids.length + ' 位' : names;
+  return ['同场对话', view?.zoneLabel || room.ledger?.timeAndScene.location, people ? people + ' 在场' : '暂无听众'].filter(Boolean).join(' · ');
+}
+
+export function roomListeners(room: Snapshot, channel: RoomChannel) {
+  const view = room.audiences?.[channel];
+  if (!view) return room.seats.filter(seat => seatPresent(seat, channel));
+  return room.seats.filter(seat => view.listenerIds.includes(seat.roleId)).map(seat =>
+    view.speakableIds.includes(seat.roleId) ? seat : { ...seat, canSpeak: false });
+}
+
+export function audienceHint(room: Snapshot, channel: RoomChannel) {
+  const view = room.audiences?.[channel];
+  if (!view) return '';
+  const away = channel === 'scene' && room.seats.find(s => s.sceneJoined && !s.scenePresent);
+  const unavailable = room.seats.filter(s => seatPresent(s, channel) && !s.available && !view.listenerIds.includes(s.roleId));
+  const quiet = view.listenerIds.filter(id => !view.speakableIds.includes(id));
+  const pending = room.pendingAudience;
+  return [
+    pending && pending.channel !== channel && '下一棒已点名' + audienceNames(room, pending.addressedIds) + '在' + roomChannelLabels[pending.channel] + '接话',
+    away && away.name + '在' + (roomZone(room, away.roleId) || '其他区域') + '，听不到这里的对话',
+    unavailable.length && unavailable.map(s => s.name).join('、') + '暂不可用，收不到这条消息',
+    quiet.length && audienceNames(room, quiet) + '仅旁听，暂无可用对话模型',
+  ].filter(Boolean).join(' · ');
+}
+
 export function nominationIssue(seat: Seat) {
   if (!seat.available) return '角色暂不可用';
   return seat.canSpeak === false ? '对话模型不可用' : '';
@@ -58,10 +99,16 @@ export function roomPersonName(name: string, seats: readonly Seat[]) {
 /** 阅读锚点属于棒次和修订。后台图片只影响本棒图层，不参与揭示、语音和末段确认。 */
 export function roomPerformance(room: Snapshot | null, read: {key: string; index: number; chars: number}, channel: RoomChannel = 'scene') {
   const current = room?.turns.at(-1);
-  const seats = room?.seats.filter(seat => seatPresent(seat, channel)) ?? [];
-  const hasAudience = seats.some(seat => seat.available);
-  const nextSpeaker = (!room?.pendingChannel || room.pendingChannel === channel)
-    ? seats.find(seat => seat.roleId === room?.pending) : undefined;
+  const listeners = room ? roomListeners(room, channel) : [];
+  // 暂停的角色仍可留在原来的舞台上，但不能被点名，也不计入本条消息的听众。
+  const seats = room?.audiences && channel === 'scene'
+    ? room.seats.filter(seat => seatPresent(seat, channel)).map(seat =>
+      listeners.find(listener => listener.roleId === seat.roleId) ?? { ...seat, available: false, canSpeak: false })
+    : listeners;
+  const hasAudience = listeners.some(seat => seat.available);
+  const pendingChannel = room?.pendingAudience?.channel ?? room?.pendingChannel;
+  const nextSpeaker = (!pendingChannel || pendingChannel === channel)
+    ? seats.find(seat => seat.roleId === room?.pending && !nominationIssue(seat)) : undefined;
   const phone = channel === 'phone';
   const newest = room?.turns.filter(t => !t.deleted && channelOf(t) === channel).reverse();
   const display = current && channelOf(current) === channel && !current.deleted && current.status === 'generating' && current.segments.length

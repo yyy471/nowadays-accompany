@@ -578,7 +578,8 @@ test("DL-256 主角色在群聊派发真实离线 Pi 工程，在原房间接回
   const model = new ScriptedChatModel([
     say("就绪"), call("pi_task_start", { extId: "sample", prompt: "核对样例" }), say("已交办"), say("已经收到工程回执"),
   ]);
-  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
   const upstream = http.createServer((req, res) => {
     req.resume();
     res.writeHead(200, { "Content-Type": "text/event-stream" });

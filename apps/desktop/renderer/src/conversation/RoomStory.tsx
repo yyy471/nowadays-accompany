@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { RoomPublicPosition } from './RoomPublicPosition';
 import { api } from '../api';
 import { Button, Field, Icon, Input, Modal, Select, Textarea, useConfirm } from '../ui';
-import { channelOf, replyTarget, roomChannelLabels, roomHistoryLine, roomPersonName } from './room-performance';
+import { audienceLabel, channelOf, replyTarget, roomChannelLabels, roomHistoryLine, roomPersonName, seatPresent } from './room-performance';
 import type { RoomChannel, Snapshot, WorldbookOption, WorldbookRef } from './room-sync';
 
 export function RoomMemoryNote() {
@@ -172,9 +172,17 @@ export function RoomStory({ room, path, close, apply }: {
         save={async body => { apply(await api<Snapshot>(path + '/public-position', { method: 'POST', body })); }}/>
       <section>
         <h3><Icon name="locate" size={17}/>现场</h3>
+        <p className="room-zone-label">{audienceLabel(room, 'scene', true)}</p>
+        {room.spatialState?.zones.filter(zone => zone.zoneId !== room.spatialState?.focusZoneId).map(zone => {
+          const names = members.filter(s => s.sceneJoined && room.spatialState?.assignments[s.roleId] === zone.zoneId)
+            .map(s => s.name);
+          return names.length > 0 && <p key={zone.zoneId}>{zone.name} · {names.join('、')}</p>;
+        })}
         <p>{where || '时间和地点还未写明。'}</p>
         {details.map((detail, i) => <p key={i}>{detail}</p>)}
         {ledger?.positions.map((person, i) => {
+          if (person.name.startsWith('role:') && !members.some(s =>
+            'role:' + s.roleId === person.name && seatPresent(s, 'scene'))) return null;
           const description = [person.position, person.action, person.holding, person.appearanceDelta, person.mood].filter(Boolean).join(' · ');
           return description && <p key={i}><strong>{roomPersonName(person.name, members)}</strong>　{description}</p>;
         })}

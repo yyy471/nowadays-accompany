@@ -1466,7 +1466,9 @@ export class ConversationStore {
                 sprite_motion = CASE WHEN other_speaker IS NULL THEN ? END,
                 annotated_at = ?
           WHERE segment_id = ? AND message_id = ? AND window_id = ?
-            AND annotated_at IS NULL`,
+            AND annotated_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM published_output_units u
+              WHERE u.segment_id=message_segments.segment_id AND u.performance_json IS NOT NULL)`,
       );
       const select = this.db.prepare(
         "SELECT * FROM message_segments WHERE segment_id = ?",
@@ -2015,7 +2017,7 @@ export class ConversationStore {
               messageMeta.messageId,
               input.windowId,
               inserted,
-              input.inlinePerformance.directives,
+              input.inlinePerformance,
               now,
             );
         if (segments.length > 0) {
@@ -2249,7 +2251,7 @@ export class ConversationStore {
               replyMessage.messageId,
               windowId,
               insertedSegments,
-              input.inlinePerformance.directives,
+              input.inlinePerformance,
               now,
               inlineSwitch ? input.inlinePerformance.outfitId : undefined,
             );
@@ -2465,7 +2467,7 @@ export class ConversationStore {
                 replyMessage.messageId,
                 execution.windowId,
                 insertedSegments,
-                input.inlinePerformance.directives,
+                input.inlinePerformance,
                 now,
                 inlineSwitch ? input.inlinePerformance.outfitId : undefined,
               );

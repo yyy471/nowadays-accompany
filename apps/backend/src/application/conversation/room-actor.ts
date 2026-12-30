@@ -19,7 +19,7 @@ import { phoneSpeech } from "../../domain/phone-speech.js";
 import { statedRoomTime } from "../../domain/player-input.js";
 import type { MessageChannel } from "../../domain/conversation-records.js";
 import type { RoomWorldbookRef } from "../../domain/room-worldbook.js";
-import type { WorldbookSource } from "../../domain/worldbook.js";
+import { worldbookEntryKey, type WorldbookSource } from "../../domain/worldbook.js";
 import { considerPrivateMemory } from "../memory/room-private-memory.js";
 import { peerContext } from "../memory/peer-memory.js";
 import { prepareScenePatchesForTurn, type SceneLedgerPatch } from "../../domain/scene-ledger.js";
@@ -77,8 +77,12 @@ export interface RoomActorResult {
   directives: RoomDirective[];
   spritePerformances?: Record<string, SpritePerformance>;
   seat?: RoomSeat;
+  /** 本棒共享地点或个人世界书是否实际消耗了语义联想额度。 */
+  associationUsed?: boolean;
 }
 export interface RoomActorInput {
+  sharedPlace?: import("../../domain/room-environment-anchor.js").SharedPlaceActivation | undefined;
+  environment?: ReturnType<typeof import("../../domain/room-environment-anchor.js").publicEnvironment>;
   premise?: string;
   sharedWorldbook?: RoomWorldbookRef | null;
   /** 仅绑定发言角色本人的模型，不使用导演资源。 */
@@ -519,7 +523,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     if (placeText) sources.push({ text: placeText, contextOnly: true, priority: 5 });
     const booksForTurn = roomTurnWorldbook(db, {
       access: ctx.roleAccess, roleId, roomId, turnId: turn.turnId, turnSeq: turn.seq, executionId, channel, stageId: seat.stageId ?? null,
-      sharedWorldbook: input.sharedWorldbook ?? null, sources,
+      sharedWorldbook: input.sharedWorldbook ?? null, sharedPlace: input.sharedPlace, sources,
     });
     if (booksForTurn.lookupTool) tools.push(booksForTurn.lookupTool);
     const preset = resolveEffectiveRolePreset(new RoleDialoguePresetStore(db, roleId).getVersionConfig(null));
@@ -542,6 +546,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
       !phone && preset.enabledBuiltinGroups.has("goals") ? input.readProposals : undefined, input.constraints, input.canUsePlan);
     const story = [
       roomStoryDirection(beat),
+      !phone && input.environment ? "【本区公共环境】当前场记优先，未确认的细节不作推断。" + JSON.stringify(input.environment) : "",
       judgementInstruction(input.constraints ?? []),
       phone && preset.enabledBuiltinGroups.has("present_and_spatial") ? roomPhoneSceneHint(turn, history) : "",
       !phone && preset.enabledBuiltinGroups.has("goals") && proposals.responses.length
@@ -598,7 +603,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
         ...(peers && { peerContext: peers }),
         recallWarning: recall.warning, skillBriefs, warnings, tools,
         pendingMessages: [], taskBrief, continuation: input.pendingTask && taskBrief ? taskBrief : null,
-        autonomy: null, segmentHalt: null, dialogueMode: phone ? "chat" : "story", replyChannel: channel,
+        autonomy: null, segmentHalt: null, dialogueMode: phone || scene.timeAndScene.clockMode === "realtime" ? "chat" : "story", replyChannel: channel,
         groupChat: true, recentReplies, decisionReplies, returningFromPhone,
         ...(playerTime && { playerTime }),
         ...(progress && { storyContinue: true, storyProgress: progress }),
@@ -758,8 +763,12 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const spritePerformances: Record<string, SpritePerformance> = {};
     for (const [assetId, performance] of Object.entries(bindings))
       if (usedSprites.has(assetId)) spritePerformances[assetId] = performance;
+    if (!phone && directives.some(item => item.outfit)) seat.outfitLocked = true;
+    const associationUsed = !!input.sharedPlace?.association || booksForTurn.automatic.some(m =>
+      !!m.association && booksForTurn.access.deliveredKeys.has(worldbookEntryKey(m)));
     const reply: RoomActorResult = { channel, text, directives, seat, spritePerformances,
       ...(!phone && { ledger: publicRoomLedger(scene) }),
+      ...(associationUsed && { associationUsed: true }),
       ...(final && { tail: final.tail }) };
     if (deferred && decision) {
       reply.pendingTask = { taskId: decision.taskId, executionId, roleId, roomId, turnId: turn.turnId, revision: turn.revision };

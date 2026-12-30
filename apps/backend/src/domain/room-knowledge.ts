@@ -46,7 +46,8 @@ export function isArrangement(text: string) {
 }
 
 export function publicTurn(t: RoomTurn, audience: readonly string[], epoch: number, owner?: string): RoomTurn {
-  const { previousScene, priorSpace, preSeat, disclosureProof, seatSnapshot, proposedAudience, beatIntent, beatFunction, budgetEvent, ...rest } = t;
+  const { previousScene, priorSpace, preSeat, disclosureProof, seatSnapshot, proposedAudience, beatIntent, beatFunction,
+    budgetEvent, environmentUsage, audienceDetails, departureEpochs, ...rest } = t;
   const visible: RoomTurn = rest;
   const saved = seatSnapshot && owner && seatSnapshot.roleId === owner && seatSnapshot.summary && seatSnapshot.summaryWitnessIds &&
     (seatSnapshot.summaryEpoch ?? 0) === epoch && sharedWith(seatSnapshot.summaryWitnessIds, audience) &&

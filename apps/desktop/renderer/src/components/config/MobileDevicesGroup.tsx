@@ -12,9 +12,9 @@ import './mobile-devices.css';
 type Grant = { roleIds: string[]; includeHistory: boolean; allowMessages?: boolean; allowImages?: boolean; allowCalls?: boolean };
 type RoleGrant = { roleId: string; chatId?: string;
   rp?: { crossDeviceAllowed: boolean; enabled?: boolean; roomApproval?: boolean; policyVersion?: number }; title?: string; includeHistory: boolean; allowMessages: boolean; canImage?: boolean; canCall?: boolean };
-type Room = { roomId: string; title: string; memberCount: number };
+type Room = { roomId: string; title: string; memberCount: number; memberNames?: string[] };
 type RoomOptions = { roomId: string; canSend: boolean; canNominate: boolean; canContinue: boolean };
-type RoomPreview = RoomOptions & { title: string };
+type RoomPreview = RoomOptions & { title: string; memberNames?: string[] };
 type RoomGrant = RoomPreview & { includeHistory: boolean };
 type Preview = Grant & { rooms?: RoomPreview[] };
 type MobileDevice = Grant & {
@@ -73,7 +73,12 @@ const roomActions = [
   { key: 'canNominate', name: 'mobile-room-nominate', label: '点名' },
   { key: 'canContinue', name: 'mobile-room-continue', label: '继续接话' },
 ] as const;
-const roomBoundary = '群聊授权不包含成员单聊。';
+const roomBoundary = '群聊授权不包含成员单聊。手机只能查看获准的群消息，不能查看现场对话。';
+
+function PhoneMembers({ room }: { room?: Pick<Room, 'memberNames'> }) {
+  return <span className="nd-usage-caption">{room?.memberNames?.length
+    ? '手机群成员 · ' + room.memberNames.join('、') : '当前手机群成员名单不可用，请刷新后核对。'}</span>;
+}
 const roomCost = '发消息、点名或继续接话可能调用模型并产生费用。';
 const photoGrant = '手机可查看授权短信中的用户图片，发送的新图片会交给电脑配置的模型处理。';
 
@@ -232,7 +237,7 @@ export function MobileRoomPicker({ rooms, selection, blocked, onSelect }: {
             <Checkbox name="mobile-room" value={roomId} checked={!!item} disabled={blocked || (full && !item)}
               onChange={event => onSelect(event.target.checked ? [...selection, readOnlyRoom(roomId)]
                 : selection.filter(entry => entry.roomId !== roomId))}/>
-            <span>{name} · {memberCount} 人</span>
+            <span>{name} · {memberCount} 人<br/><PhoneMembers room={room}/></span>
           </label>
           {item && <RoomPermissions value={item} title={name} blocked={blocked}
             onChange={next => onSelect(selection.map(entry => entry.roomId === roomId ? next : entry))}/>}
@@ -427,6 +432,7 @@ function RoomScope({ entries, rooms, blocked, remove, edit }: {
         return <div key={item.roomId}>
           <div className="config-mobile-scope">
             <span>{title} · {roomAccess(item)}</span>
+            <PhoneMembers room={item.memberNames ? item : source}/>
             {title !== item.title && <span className="nd-usage-caption">手机显示为「{item.title}」</span>}
             <span className="nd-usage-caption">{item.includeHistory ? '包括已有的可见群消息' : '仅授权后的新群消息'}</span>
           </div>
@@ -508,6 +514,7 @@ function AddRoom({ device, rooms, candidates, submit, blocked, busy }: Actions &
       </Select>
     </Field>
     {chosen && <>
+      <PhoneMembers room={chosen}/>
       <RoomPermissions value={selection} title={roomName(chosen, rooms)} blocked={blocked} onChange={setSelection}/>
       <p className="nd-usage-caption">默认只读。{roomBoundary}{roomCost}</p>
     </>}

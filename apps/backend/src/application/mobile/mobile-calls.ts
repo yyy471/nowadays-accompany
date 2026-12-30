@@ -5,12 +5,12 @@ import { activePolicy, destinations, requireCognitionAdmin, scopeChanged, type M
 import type { MobileCognitionAuthority } from "./mobile-cognition-authority.js";
 import { authorizeChat, type MobileBinding } from "../../domain/mobile.js";
 import type { MobilePacket } from "../../domain/mobile-link.js";
-import type { CallRecord, CallSegment, LiveTransport } from "../../domain/mobile-live.js";
+import { afterglowKinds, type CallRecord, type CallSegment, type LiveTransport } from "../../domain/mobile-live.js";
 import { callOwner } from "../../storage/core/mobile-live-store.js";
 import type { DirectGrant } from "../../storage/role/mobile-history.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { MobileLiveCall } from "./mobile-live-call.js";
-import { liveContext, savedCallText, callSegments, noteScope } from "./mobile-live-context.js";
+import { callAfterglow, liveContext, liveSourcesCurrent, savedCallText, callSegments, noteScope } from "./mobile-live-context.js";
 import { liveBusy, liveDenied, liveUnavailable, liveUnconfirmed, MobileLiveSettings } from "./mobile-live-settings.js";
 
 const token = z.string().uuid();
@@ -24,7 +24,8 @@ const interruption = version.extend({ interactionId: token, expectedOutputGenera
 const heartbeat = version.extend({ media: z.enum(["connecting", "connected", "disconnected"]) });
 const memory = version.extend({ segmentIds: z.array(token).max(80), selectionVersion: z.literal(1).optional(),
   uses: z.array(destinations).min(1).max(4).optional(), expiresAt: z.number().int().positive().nullable().optional(),
-  confirmationMode: z.enum(["explicit","selected"]).optional() });
+  confirmationMode: z.enum(["explicit","selected"]).optional(), afterglowKind: z.enum(afterglowKinds).optional() })
+  .refine(data => !data.afterglowKind || data.confirmationMode === "explicit" && data.segmentIds.length > 0);
 const malformed = () => new AppError(400, "MOBILE_INVALID_REQUEST", "请检查通话请求");
 const missing = () => new AppError(404, "MOBILE_CALL_NOT_FOUND", "找不到本次通话");
 const conflict = () => new AppError(409, "MOBILE_CALL_CONFLICT", "本次通话编号或记忆选择与已登记的内容不符");
@@ -81,8 +82,14 @@ export class MobileCalls {
   evidence(binding: MobileBinding, grant: DirectGrant, policy: MobileCognitionPolicy, dest: Destination) {
     if (!grant.canCall || !policy.sources.includes("selectedCalls") || (dest !== "desktopRp" && dest !== "concernTracking")) return [];
     const key = this.cross(grant, dest);
-    return callSegments(this.store, ownerOf(binding, grant), grant, dest, this.now(), key).map(s =>
-      ({ source: "selectedCalls" as const, ref: s.ref, revision: s.id, speaker: s.speaker, text: s.text, at: s.at }));
+    const owner = ownerOf(binding, grant), now = this.now();
+    const segments = callSegments(this.store, owner, grant, dest, now, key);
+    const callId = segments[0]?.ref.split("/")[0];
+    // 余韵依附于通过审查的同一通选留原话，不参与牵挂判定，也不独立写入共享记忆。
+    const afterglow = dest === "desktopRp" && callId && this.authorized(owner)
+      ? callAfterglow(this.store, owner, grant, now, callId, { builtinKey: key }) : undefined;
+    return segments.map(s => ({ source: "selectedCalls" as const, ref: s.ref, revision: s.id,
+      speaker: s.speaker, text: s.text, at: s.at, ...(afterglow && s.ref.startsWith(callId + "/") && { afterglow }) }));
   }
   private readonly ended = new Map<string, number>();
   lastCall(roleId: string) { return this.ended.get(roleId); }
@@ -110,7 +117,10 @@ export class MobileCalls {
     const page = Math.min(requestedPage, pages);
     return { page, pages, notes: this.store.notes(undefined, pageSize, (page - 1) * pageSize) };
   }
-  forget(callId: string) { this.store.forget(callId); }
+  forget(callId: string) {
+    this.store.forget(callId);
+    this.active?.recheck();
+  }
 
   private attach(record: CallRecord, roleId: string, key: string, captions: boolean, checkProjection?: () => void) {
     const allowed = () => {
@@ -177,6 +187,7 @@ export class MobileCalls {
     };
     for (const [id, item] of this.pending) if (!same(item.record)) this.drop(id);
     if (this.active && !same(this.active.record)) this.active.revoke();
+    else this.active?.recheck();
   }
 
   end(callId: string) {
@@ -198,12 +209,15 @@ export class MobileCalls {
     const open = this.pending.get(record.callId);
     if (open && now >= open.expires) this.drop(record.callId);
     const segments = this.pending.get(record.callId)?.segments;
+    const afterglow = record.memory === "saved" && this.authorized(record.owner)
+      ? callAfterglow(this.store, record.owner, grant, now, record.callId) : undefined;
     const elapsed = record.connectedAt === undefined ? 0 : Math.max(0, (record.finishedAt ?? now) - record.connectedAt);
     return {
       scopeVersion: binding.scopeVersion, chatId: grant.chatId, callId: record.callId, status: record.status,
       limitSeconds: record.limitSeconds, elapsedSeconds: Math.floor(elapsed / 1000),
       usageSeconds: record.usageSeconds, usageFinal: record.usageFinal, reviewed: record.reviewedAt !== undefined,
       memory: record.memory === "available" && !segments ? "expired" : record.memory,
+      ...(afterglow && { afterglow }),
       ...(record.code && { code: record.code }), ...(segments && { segments }),
       ...(!check && this.active?.record.callId === record.callId && this.active.extra()),
     };
@@ -240,8 +254,8 @@ export class MobileCalls {
     if (!this.authorized(owner) || !this.store.options().enabled) throw liveUnavailable();
     const key = this.settings.key();
     const now = this.now();
-    const context = () => liveContext(this.deps.roles, this.store, binding, grant, now, this.deps.timeZone, input.recall, this.authority, input.contextConsent);
-    const { instructions, revision, shared } = context();
+    const context = () => liveContext(this.deps.roles, this.store, binding, grant, this.now(), this.deps.timeZone, input.recall, this.authority, input.contextConsent);
+    const { instructions, revision, shared, proofs } = context();
     // 在第一次出站前持久登记占位。即使请求响应丢失和主机重启，也不再次建会。
     const record = this.store.transaction(() => {
       const opts = this.store.options();
@@ -256,7 +270,13 @@ export class MobileCalls {
       this.store.insert(entry);
       return entry;
     });
-    const call = this.attach(record, roleId, key, captions, shared?.check);
+    const call = this.attach(record, roleId, key, captions, () => {
+      shared?.check();
+      if (!proofs.size) return;
+      const current = this.binding?.(), liveGrant = current && match(current,owner);
+      if (!liveGrant || !liveSourcesCurrent(this.store,owner,liveGrant,proofs,this.now())) scopeChanged();
+    });
+    call.watchExpiry(Math.min(...Array.from(proofs,p => p.expiresAt)));
     if (shared) {
       const controller = new AbortController();
       controller.signal.addEventListener("abort", () => call.revoke(), { once: true });
@@ -283,7 +303,7 @@ export class MobileCalls {
     if (record.grantId !== scope.grantId || record.policyVersion !== scope.version) throw expired();
     if (data.expiresAt && data.expiresAt <= this.now()) throw expired();
     const hash = digest(data.uses || data.selectionVersion || data.expiresAt || data.confirmationMode ?
-      [ids, uses, data.selectionVersion, data.expiresAt, data.confirmationMode] : ids);
+      [ids, uses, data.selectionVersion, data.expiresAt, data.confirmationMode, ...(data.afterglowKind ? [data.afterglowKind] : [])] : ids);
     if (record.memoryDigest) {
       if (record.memoryDigest !== hash) throw conflict();
       return record;
@@ -295,7 +315,9 @@ export class MobileCalls {
     const update: CallRecord = { ...record, memory: ids.length ? "saved" : "discarded", memoryDigest: hash };
     this.store.transaction(() => {
       if (rows.length) {
-        this.store.archive(record, grant.peer.roleId, rows);
+        const permitsTone = uses.includes("futureSms") || uses.includes("futureLive") ||
+          uses.includes("desktopRp") && grant.cognition?.categories.includes("emotion");
+        this.store.archive(record, grant.peer.roleId, rows, permitsTone ? data.afterglowKind : undefined);
         this.store.scope(record.callId, scope.grantId, scope.version, data.selectionVersion ?? 1,
           uses, data.expiresAt ?? null, data.confirmationMode ?? "explicit", builtin);
       }

@@ -2,7 +2,7 @@ import { formatSceneStateForPrompt, isSceneLedgerEmpty } from "../../../../domai
 import { describeUncertainFields } from "../../../../domain/scene-field-overlay.js";
 import { isUserSelfCorrection } from "../../conversation-history.js";
 import {
-  keepsReturningToTopic, phoneRelationshipHint, recentExpressionHint, recentRhythmHint, startsLaterScene,
+  keepsReturningToTopic, phoneRelationshipHint, recentExpressionHint, recentRhythmHint, groupRhythmHint, startsLaterScene,
 } from "../../dialogue-continuity.js";
 import { formatWindowRollingSummary } from "../../window-context-cycle.js";
 import type { ContextProvider } from "./provider.js";
@@ -12,17 +12,25 @@ export const rollingSummary: ContextProvider = ({ input }, draft) => {
   draft.add("cycleStable", "history.summary", "本窗口滚动摘要", formatWindowRollingSummary(input.windowContextState ?? null));
 };
 
-export const continuity: ContextProvider = ({ input, policy, defaultPacing }, draft) => {
+export const continuity: ContextProvider = (frame, draft) => {
+  const { input, policy, defaultPacing, projection, voice, risk } = frame;
   const { phoneReply, resolvedPreset, groupChat } = policy;
   const turnRequiredLines: string[] = [];
   if ((resolvedPreset?.guardrailRules.antiRepetition ?? true)) {
-    const hint = recentExpressionHint(input.recentReplies ?? [], phoneReply);
+    const replies = input.recentReplies ?? [];
+    const hint = groupChat ? recentExpressionHint(replies, phoneReply) : recentRhythmHint(replies, phoneReply, {
+      author: [projection.style, projection.coreText, voice.stageVoice, voice.voiceSamples, voice.phoneVoiceHint,
+        frame.macroContext.userName, input.sceneLedger?.state.relationshipAndTone.relationshipDynamics].filter(Boolean).join("\n"),
+      player: frame.userMessages.join("\n"), story: !!input.storyContinue || input.dialogueMode === "story",
+      strong: !defaultPacing, protectedTurn: !!(input.stageJustChanged || frame.gap || input.hasUnsettledAction ||
+        risk.hasActualToolCalls || risk.hasToolReceipts || risk.hasActiveTask || input.recentBoundary),
+    });
     if (hint) turnRequiredLines.push(hint);
     if (input.repeatedTopic || (groupChat && input.roomPlayerLine && keepsReturningToTopic(input.recentReplies ?? [], [input.roomPlayerLine]))) {
       turnRequiredLines.push("最近自己反复提过同一件事。对方若换了话题，就让旧事暂时搁着，别每轮都绕回去催答。对方重新提起、到了约定时间或影响眼前选择时，再接上。");
     }
-    if (defaultPacing && (phoneReply || input.dialogueMode !== "story" || groupChat)) {
-      const rhythm = recentRhythmHint(input.recentReplies ?? [], phoneReply);
+    if (groupChat && defaultPacing) {
+      const rhythm = groupRhythmHint(replies, phoneReply);
       if (rhythm) turnRequiredLines.push(rhythm);
     }
   }

@@ -614,6 +614,32 @@
 .room-reply { min-width: 0; }
 .room-reply :is(small, [role="alert"]) { display: block; margin: 0; font-size: var(--nd-semantic-type-control-size); color: var(--nd-semantic-color-text-muted); }
 .room-reply [role="alert"] { color: var(--nd-semantic-color-danger); }
+.room-audience, .room-audience-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--nd-semantic-type-control-size);
+  color: var(--nd-semantic-color-text-muted);
+  line-height: 1.5;
+}
+.room-audience {
+  max-height: 5.5rem;
+  overflow-y: auto;
+  padding-inline-start: var(--nd-primitive-space-1);
+}
+.room-audience > span, .room-story .room-zone-label {
+  display: flex;
+  align-items: center;
+  gap: var(--nd-primitive-space-2);
+  color: var(--nd-semantic-color-entry);
+}
+.room-audience svg { flex: none; }
+.room-audience[data-changed="true"] {
+  border-inline-start: var(--nd-primitive-space-1) solid var(--nd-semantic-color-line-binding);
+  padding-inline-start: var(--nd-primitive-space-2);
+}
+.room-audience-details { margin-block: var(--nd-primitive-space-2) var(--nd-primitive-space-3); }
+.room-audience-details summary { cursor: pointer; color: var(--nd-semantic-color-entry); }
+.room-audience-details[open] > div { padding-block-start: var(--nd-primitive-space-1); }
 .room-session:not([data-layout="avg"]) .room-reply { display: grid; gap: var(--nd-primitive-space-2); }
 .room-session:not([data-layout="avg"]) .room-reply textarea { min-height: 3.5rem; max-height: 8rem; }
 .room-feedback { display: flex; gap: var(--nd-primitive-space-2); flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
@@ -622,7 +648,7 @@
 .room-session:not([data-layout="avg"]) .room-feedback { min-height: var(--nd-semantic-size-compact); }
 .room-session[data-layout="split"] .room-feedback .theater-turn-tools { margin-inline-start: 0; }
 .room-session[data-layout="avg"] .room-feedback { max-height: 4rem; overflow: auto; }
-.room-session[data-layout="avg"] .theater-panel:has(.room-feedback:not(:empty)) { height: auto; grid-template-rows: calc(var(--theater-height) - var(--theater-top-gap) - var(--theater-reply-height) - 2px) auto; }
+.room-session[data-layout="avg"] .theater-panel:has(.room-feedback:not(:empty), .room-audience) { height: auto; grid-template-rows: calc(var(--theater-height) - var(--theater-top-gap) - var(--theater-reply-height) - 2px) auto; }
 .room-dialogue form textarea { flex: 1; min-width: 0; }
 .room-expanded { position: absolute; inset: 0; z-index: var(--nd-semantic-layer-sheet); border: 0; background: var(--nd-component-theater-shade); }
 .room-expanded img { width: 100%; height: 100%; object-fit: contain; }

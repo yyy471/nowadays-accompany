@@ -46,7 +46,8 @@ async function endpoint(name: string) {
 async function setup() {
   const chat = await endpoint("对话"), a = await endpoint("A"), b = await endpoint("B");
   const model = new ScriptedChatModel([[{ type: "text_delta", text: "就绪" }, { type: "completed", stopReason: "stop" }]]);
-  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
   const { app } = f;
   const roleId = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
   const windowId = app.services.roles.initializeRole(roleId).defaultWindowId;

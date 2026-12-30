@@ -81,7 +81,8 @@ export function projectRoomContext(room: RoomStore, turn: RoomTurn, seat: RoomSe
     .flatMap(f => f.sources.map(ref => ref.turnId)));
   const canUsePlan = (sourceId: string) => !blocked.has(sourceId);
   // 执行层只需要棒前外观。撤回复原件及披露凭据都留在宿主。
-  const { previousScene, priorSpace, budgetEvent, disclosureProof: proofRecord, seatSnapshot, preSeat, ...actorTurn } = turn;
+  const { previousScene, priorSpace, budgetEvent, disclosureProof: proofRecord, seatSnapshot, preSeat,
+    environmentUsage, audienceDetails, departureEpochs, ...actorTurn } = turn;
   const acting: RoomTurn = actorTurn;
   if (preSeat) acting.preSeat = { roleId: preSeat.roleId, name: preSeat.name, present: true, assetId: preSeat.assetId,
     ...(preSeat.homeAssetId && { homeAssetId: preSeat.homeAssetId }), ...(preSeat.outfitId && { outfitId: preSeat.outfitId }) };

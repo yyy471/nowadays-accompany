@@ -28,7 +28,8 @@ for (const channel of ["直聊", "自主", "群聊"]) {
         await Promise.race([received.promise, delay(15_000, undefined, { ref: false })]);
       }
       yield* model.stream(request);
-    } }, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+    } }, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
     let requests = 0;
     const upstream = http.createServer(async (req, res) => {
       req.resume();

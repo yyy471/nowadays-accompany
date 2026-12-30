@@ -17,7 +17,7 @@ export function episodeScope(a: Pick<ExperienceAudience, "scope" | "storyTime">)
 const HYPOTHETICAL_OR_QUESTION_RE = /如果|假如|假设|要是|的话|除非|倘若|万一|若是|假使|倘使|(?:^|[，,、\s])若|听说|据说|示例|[?？]/u;
 const THIRD_PARTY_REPORT_RE = /(?:^|[，,、\s])(?:他|她|别人|人家|朋友|同事|有人).{0,6}(?:跟我|对我|向我|跟你说|对你说|说了|说|讲|提|聊)/u;
 const NON_BOUNDARY_NEGATION_RE = /不愿意|不愿|不想|不信|不相信|不再|从未|从没|没说过|没说|别说|不要说|不用说|别再说|不打算/u;
-function factualSentences(content: string, kind?: EpisodeKind): string[] {
+export function factualSentences(content: string, kind?: EpisodeKind): string[] {
   const ritual = kind === "shared_ritual";
   const allowNegation = kind === "boundary_adjustment";
   const sentences = content.match(/[^。！？!?；;\n]+[。！？!?；;\n]?/gu) ?? [content];

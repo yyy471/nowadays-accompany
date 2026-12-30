@@ -142,7 +142,7 @@ export class ConversationOutputDelivery {
     const directives = performance.inlinePerformance?.directives ?? [];
     const backgrounds = performance.sceneBackgrounds ?? [];
     const breakOffsets = [
-      ...directives.slice(this.directiveCount).filter(d => d.outfit || d.sprite || d.voice),
+      ...directives.slice(this.directiveCount).filter(d => d.outfit || d.sprite || d.spriteConflict || d.voice),
       ...backgrounds.slice(this.backgroundCount),
     ].map(point => point.offset);
     this.directiveCount = directives.length;

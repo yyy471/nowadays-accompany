@@ -1,5 +1,15 @@
 import { renderDialoguePresetText, type ResolvedDialoguePreset } from "../../../../domain/dialogue-preset.js";
 
+/** 完整示范与极简尾注共用同一封装。姓名等文本中的协议前缀只能作为 JSON 数据。 */
+export function sceneBlock(patch: Record<string, unknown> = {}): string {
+  const body = JSON.stringify(patch).replace(/\[\[(?=\/?nd:)/gu, "\\u005b\\u005b");
+  return "[[nd:scene]]" + body + "[[/nd:scene]]";
+}
+
+export function stageProposalExample() {
+  return sceneBlock({ stageProposal: { to: "目标stageId", evidence: "本轮已发生的明确事实" } });
+}
+
 /** 根据已启用的可写场景分组与自定义字段动态生成 `[[nd:scene]]` 输出指令。 */
 export function buildSceneOutputInstructions(
   resolved: ResolvedDialoguePreset | null,
@@ -18,7 +28,7 @@ export function buildSceneOutputInstructions(
   if (allowBuiltin("present_and_spatial")) {
     sample.roleAttire = { state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾" };
     sample.upsertPresent = [
-      { name: groupChat ? roleName : "角色名", kind: "role", position: "窗边", holding: "信封", mood: "迟疑", subtext: "想问清寄信缘由" },
+      { name: roleName, kind: "role", position: "窗边", holding: "信封", mood: "迟疑", subtext: "想问清寄信缘由" },
       { name: "用户", kind: "protagonist" },
     ];
     sample.spatialRelations = "隔着书桌";
@@ -55,8 +65,8 @@ export function buildSceneOutputInstructions(
   }
 
   const lines: string[] = [
-    "正文完全结束后，在最后一行按下方示例的标签包住一个 JSON 对象。不要在正文提及该块。空状态首次填入已知信息，后续只输出变化字段，无变化输出空对象 {}。未知字段省略，禁止编造事实或写入 userLocked。",
-    `严格按下例的 JSON 类型输出，示例内容不要照抄：[[nd:scene]]${JSON.stringify(sample)}[[/nd:scene]]`,
+    "正文完全结束后，在最后一行按下方示例的标签包住一个 JSON 对象。不要在正文提及该块。空状态首次填入已知信息，后续只输出变化字段，确认无变化才输出空对象 {}。未知字段省略，禁止编造事实或写入 userLocked。",
+    `严格按下例的 JSON 类型输出，示例内容不要照抄：${sceneBlock(sample)}`,
   ];
 
   const rules: string[] = [];
@@ -92,7 +102,7 @@ export function buildSceneOutputInstructions(
     rules.push("appendNotes / removeNotes 为字符串数组（只增量追加或移除笔记，不要全量重写）");
   }
   // 小窗口仍须遵守自定义字段原文、启用分组和增量写入约束。删去示例取值，改为字段类型速查。
-  const compact = ["正文后另起一行 [[nd:scene]]{}[[/nd:scene]]，仅填已知增量，未知省略，无变化用 {}，禁止改 userLocked。"];
+  const compact = [`正文后另起一行 ${sceneBlock()}，仅填已知增量，未知省略，确认无变化才用 {}，禁止改 userLocked。`];
   if (allowBuiltin("time_and_scene")) compact.push("timeAndScene 对象含 storyTime、location、fixedAppearance");
   if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
   if (groupChat && allowBuiltin("present_and_spatial")) compact.push(memberState);

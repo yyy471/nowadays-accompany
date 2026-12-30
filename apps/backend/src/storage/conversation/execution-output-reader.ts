@@ -1,3 +1,5 @@
+import type { PerformanceSeed } from "../../domain/performance-seed.js";
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import type Database from "better-sqlite3";
 import { assertOutputRange, assertPublishedEnd, interruptedObservations, type PublishedOutputView, type PublishedUnit } from "../../domain/execution-output.js";
 
@@ -10,6 +12,34 @@ const projection = `SELECT execution_id AS executionId, output_epoch AS outputEp
 /** 只读业务库。零发布、无记录与损坏分别处理，任何一种都不能靠草稿修复。 */
 export class ExecutionOutputReader {
   constructor(protected readonly db: Database.Database, protected readonly roleId: string) {}
+
+  /** 只看最近回复的最后一次正式发布。中断、换渠道、旧快照或来源撤回时都不向前翻找。 */
+  performanceSeed(windowId: string, channel: string, scope: string): PerformanceSeed | undefined {
+    const row = this.db.prepare(`SELECT u.performance_json AS performance FROM messages m
+      JOIN execution_outputs o ON o.message_id=m.message_id AND o.execution_id=m.execution_id
+      JOIN published_output_units u ON u.execution_id=o.execution_id AND u.output_epoch=o.output_epoch
+        AND u.ordinal=o.published_ordinal
+      WHERE o.role_id=? AND o.window_id=? AND o.channel=? AND o.state='completed'
+        AND m.message_id=(SELECT message_id FROM messages WHERE window_id=? AND sender='assistant'
+          ORDER BY sequence DESC LIMIT 1)
+        AND m.status='completed' AND m.channel=o.channel AND m.window_id=o.window_id
+        AND u.kind<>'literal' AND ${LIVE_MESSAGE_SQL}`).get(this.roleId, windowId, channel, windowId) as
+      { performance: string | null } | undefined;
+    if (!row?.performance) return;
+    let seed: PerformanceSeed | undefined;
+    try { seed = JSON.parse(row.performance)?.performanceV1; } catch { return; }
+    if (!seed || seed.scope !== scope || !(seed.sprite || seed.voice)) return;
+    const published = this.db.prepare(`SELECT 1 FROM published_output_units u JOIN execution_outputs o
+      USING(execution_id, output_epoch) JOIN messages m ON m.message_id=o.message_id
+      WHERE u.segment_id=? AND o.message_id=? AND o.role_id=? AND o.window_id=? AND o.channel=?
+        AND o.state='completed' AND m.status='completed' AND u.performance_json IS NOT NULL AND ${LIVE_MESSAGE_SQL}`);
+    for (const source of [seed.sprite, seed.voice]) {
+      if (source && (typeof source.messageId !== "string" || typeof source.segmentId !== "string" ||
+          typeof source.value !== "string" || ![1, 2].includes(source.remaining) ||
+          !published.get(source.segmentId, source.messageId, this.roleId, windowId, channel))) return;
+    }
+    return seed;
+  }
 
   readLatestOutput(executionId: string): PublishedOutputView | null {
     const row = this.db.prepare(projection + " AND execution_id=? ORDER BY output_epoch DESC LIMIT 1")

@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { turnToken } from "../conversation/mobile-room-run.js";
 import { AppError } from "../../domain/errors.js";
 import { mobileMessages, type MobileBinding, type MobileGroupSource, type MobileMessage, type MobileReference } from "../../domain/mobile.js";
-import { mobileInteractionState } from "../../storage/conversation/mobile-room-interactions.js";
+import { mobileInteractionState, phoneInteraction } from "../../storage/conversation/mobile-room-interactions.js";
 import { markRoomMessages, roomPhoneRows } from "../../storage/conversation/mobile-room-data.js";
 import type { RoomStore } from "../../storage/conversation/room-store.js";
 import { messageCursor, messagePage } from "../../storage/role/mobile-sync.js";
@@ -20,6 +21,67 @@ export interface RoomPhoneHistory {
 const indexes = new WeakMap<RoomStore, { key: string; history: RoomPhoneHistory }>();
 const changed = () => new AppError(409, "MOBILE_HISTORY_CHANGED", "群消息已更新，请刷新后再试");
 
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
+
+// mobileMessages 已按顺序剔除失效引用。单次前向遍历，不沿存档中的父指针跨过不可见棒。
+export function projectThreads(entries: MobileMessage[], binding: MobileBinding, grant: GroupGrant,
+    signals: ReadonlyMap<string, ReturnType<typeof phoneInteraction>>) {
+  const roots = new Map<string, MobileMessage>();
+  const topics = new Map<MobileMessage, MobileMessage[]>();
+  for (const entry of entries) {
+    const signal = signals.get(entry.messageId);
+    entry.mentionedMe = signal?.mentionedMe ?? false;
+    delete entry.threadRoot;
+    delete entry.topicId;
+    delete entry.branchCount;
+    delete entry.replyKind;
+    if (!entry.replyTo) {
+      roots.set(entry.messageId, entry);
+      continue;
+    }
+    const root = roots.get(entry.replyTo.messageId);
+    if (!root) {
+      delete entry.replyTo;
+      continue;
+    }
+    roots.set(entry.messageId, root);
+    entry.replyKind = signal?.replyKind ?? "answer";
+    const replies = topics.get(root) ?? [];
+    replies.push(entry);
+    topics.set(root, replies);
+  }
+  for (const [root, replies] of topics) {
+    const threadRoot = { messageId: root.messageId, revision: root.revision };
+    const topicId = digest(["thread-v1", binding.hostId, binding.deviceId, binding.scopeVersion,
+      grant.chatId, grant.audienceVersion, threadRoot]);
+    for (const message of [root, ...replies]) {
+      Object.assign(message, { topicId, threadRoot, branchCount: replies.length });
+    }
+  }
+}
+
+export function threadPage(history: RoomPhoneHistory, chatId: string, scopeVersion: number,
+    topicId: string, rootRef: MobileReference, cursor?: string) {
+  const [root, ...replies] = history.entries.filter(m => m.topicId === topicId);
+  if (!root || root.messageId !== rootRef.messageId || root.revision !== rootRef.revision || !replies.length)
+    throw new AppError(409, "MOBILE_REFERENCE_CHANGED", "原消息已变更或不可见");
+  // 独立分页，仅以本话题可见版本为锚点，不能用时间线游标或其他话题的页码。
+  const snapshot = messageCursor(topicId, [root, ...replies]);
+  const token = (index: number) => digest([snapshot, index]);
+  const offset = cursor ? replies.findIndex((_, index) => token(index) === cursor) : 0;
+  if (offset < 0) throw changed();
+  const messages: MobileMessage[] = [];
+  let bytes = Buffer.byteLength(JSON.stringify(root));
+  for (const message of replies.slice(offset, offset + 30)) {
+    bytes += Buffer.byteLength(JSON.stringify(message)) + 1;
+    if (bytes > 800_000) break;
+    messages.push(message);
+  }
+  if (!messages.length) throw new AppError(413, "MOBILE_MESSAGE_TOO_LONG", "请在电脑上查看超长消息");
+  const end = offset + messages.length;
+  return { chatId, scopeVersion, topicId, rootRef, root, messages, ...(end < replies.length && { nextCursor: token(end) }) };
+}
+
 export function roomHistory(room: RoomStore, binding: MobileBinding, grant: GroupGrant): RoomPhoneHistory {
   const scope = roomScope(binding, grant, "send");
   const key = JSON.stringify([scope, grant.seats, room.db.pragma("data_version", { simple: true }),
@@ -30,18 +92,20 @@ export function roomHistory(room: RoomStore, binding: MobileBinding, grant: Grou
   const sources: MobileGroupSource[] = [];
   // 只在本群公开发言通过两层可见性校验后统计。手机不接收受话人名单。
   const pending = new Map<string, boolean>();
+  const signals = new Map<string, ReturnType<typeof phoneInteraction>>();
   if (audience.length) for (const row of roomPhoneRows(room, scope)) {
     const { turn } = row;
     if (!mobileRoomVisible(turn, scope, audience)) continue;
-    if (!row.read && turn.kind === "role") {
-      pending.set(turn.turnId, Array.isArray(turn.addressedTo) && turn.addressedTo.includes("player"));
-    }
+    const signal = phoneInteraction(turn, audience);
+    signals.set(turn.turnId, signal);
+    if (!row.read && turn.kind === "role") pending.set(turn.turnId, signal.mentionedMe);
     sources.push({ kind: "group", roomId: grant.roomId, public: true, turn,
       ...(turn.kind === "user" && (row.submission ?
         { origin: { kind: "device", hostId: scope.hostId, deviceId: scope.deviceId, chatId: grant.chatId }, submissionId: row.submission }
         : { origin: { kind: "desktop" } })) });
   }
   const entries = mobileMessages(binding, { ...scope, protocolVersion: 1 }, sources);
+  projectThreads(entries, binding, grant, signals);
   let unread = 0, mentioned = false;
   for (const entry of entries) {
     if (entry.sender !== "role" || !pending.has(entry.messageId)) continue;

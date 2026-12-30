@@ -10,6 +10,7 @@ import type { SceneExtractionOptions } from "../application/conversation/scene-e
 import type { ChatModelPortFactory } from "../application/conversation/turn-model.js";
 import { AutonomyService } from "../application/conversation/autonomy-service.js";
 import { FeedEventHub } from "../application/conversation/feed-events.js";
+import { AutonomyQueue } from "../application/conversation/autonomy-queue.js";
 import { DailyOutfitCoordinator } from "../application/conversation/daily-outfit-coordinator.js";
 import { ConversationStreamWake } from "../application/conversation/conversation-stream-wake.js";
 import { HttpModelAdapter } from "../model/protocols.js";
@@ -54,7 +55,6 @@ import { TokenUsageService } from "../application/resources/token-usage-service.
 import { NetworkProxySettingsService } from "../application/settings/network-proxy-settings.js";
 import {
   OutboundNetwork,
-  readWindowsSystemProxy,
 } from "../model/outbound-network.js";
 import { ensurePresetAssistant } from "../application/role/preset-assistant.js";
 import { ensureOfficialSkill } from "../skills/official-skill.js";
@@ -242,7 +242,7 @@ function assembleBackendApp(
     ...(config.warnFallbackMasterKey === undefined ? {} : { warnFallback: config.warnFallbackMasterKey }),
   });
   const credentials = new CredentialResolver(config.appRoot, new SecretStore(appStore.db, cipher));
-  const roleService = new RoleService(appStore, config.dataRoot, roleAccess);
+  const roleService = new RoleService(appStore, config.dataRoot, roleAccess, now, options.timeZone);
   const activity = new RoleActivityService(appStore, { now });
   // 状态流只广播变更主题与角色，前端据此增量重取。
   const feedEvents = new FeedEventHub(now);
@@ -330,7 +330,9 @@ function assembleBackendApp(
   };
   const modelPortFactory: ChatModelPortFactory = options.modelPortFactory ?? (binding =>
     new HttpModelAdapter(binding.config, credentials.boundValue(binding.resourceId, binding.config), {outbound: outboundNetwork}));
+  const autonomyQueue = new AutonomyQueue(() => now().getTime());
   const dailyOutfit = new DailyOutfitCoordinator({
+    autonomyQueue,
     ...(options.outfitWaitClock && { waitClock: options.outfitWaitClock }),
     access: roleAccess, bindings, now, timeZone: options.timeZone,
     model: modelPortFactory,
@@ -581,6 +583,7 @@ function assembleBackendApp(
         (memoryRuntime?.isBusy(roleId) ?? false) ||
         memoryService.isBackfilling(roleId),
       foregroundGuards: {
+        autonomyQueue,
         isRoomBusy: roleId => roomBusy(roleId),
         isRoleDeleting: roleId => isRoleDeleting(roleId),
         outfitPreparation: dailyOutfit,

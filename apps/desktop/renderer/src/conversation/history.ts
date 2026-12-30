@@ -12,6 +12,7 @@ import type {
 export type HistoryAttachmentFilter = AttachmentHistoryFilter;
 
 export interface PerfRow {
+  performancePublished?: true;
   channel?: "scene" | "phone";
   sequence?: number;
   deliveredReceipt?: string;

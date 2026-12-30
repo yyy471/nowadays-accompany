@@ -520,7 +520,9 @@ export function recentExpressionHint(replies: readonly string[], phone: boolean)
 }
 
 /** 动作换了词，轮轮仍是同一套开场、追问。只观察本人的公开输出，不把这些习惯写回人设。 */
-export function recentRhythmHint(replies: readonly string[], phone: boolean): string {
+export { recentRhythmHint } from "./dialogue-rhythm.js";
+
+export function groupRhythmHint(replies: readonly string[], phone: boolean): string {
   if (replies.length < 2) return "";
   const turns = replies.slice(-3).map(reply => {
     if (phone) return { pose: false, end: reply.trimEnd() };

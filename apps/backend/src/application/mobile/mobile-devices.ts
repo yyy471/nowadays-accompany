@@ -150,6 +150,7 @@ export class MobileDevices {
         deviceId: device.binding.deviceId, scopeVersion: device.binding.scopeVersion, roleIds: device.snapshots.map(r => r.roleId),
         ...(this.lastContact?.deviceId === device.binding.deviceId && { lastContactAt: this.lastContact.at }),
         roomGrants: device.binding.grants.flatMap(g => g.kind === "group" ? [{ roomId: g.roomId, title: g.title,
+          memberNames: g.seats.filter(seat => seat.phonePresent).map(seat => seat.name),
           canSend: g.canSend, canNominate: !!g.canNominate, canContinue: !!g.canContinue, includeHistory: !!g.includeHistory }] : []),
         roleGrants: device.binding.grants.flatMap(g => g.kind === "direct" ? [{
           roleId: g.peer.roleId, title: g.title ?? g.peer.name, allowMessages: g.canSend, canImage: g.canImage === true,
@@ -185,7 +186,8 @@ export class MobileDevices {
         const uses = active?.destinations.filter(dest => dest === "futureLive" || dest === "futureSms"
           ? active.sources.includes("desktopExperiences") : active.sources.includes("selectedCalls")) ?? [];
         return { crossDeviceAllowed: true, policyVersion: grant.cognition?.version ?? 0,
-          enabled: !!active, uses, roomApproval: !!active?.sources.includes("mobileRoom") };
+          enabled: !!active, uses, roomApproval: !!active?.sources.includes("mobileRoom"),
+          ...(uses.includes("desktopRp") && active?.categories.includes("emotion") && { callAfterglow: true }) };
       }
     } catch { /* 无法确认持久化席位时按隔离处理。 */ }
     return { crossDeviceAllowed: false };
@@ -772,7 +774,7 @@ export class MobileDevices {
       return { ...session, features: { cognition: chats.some(c => c.rp.crossDeviceAllowed), replyStatus: true, replyUpdates: true, imageRetention: true,
         burst: { version: 1, quietMs: 800, maxWaitMs: 3000, maxMessages: 6, maxCharacters: 4000 },
         segments: true, imageTopics: true, viewSync: true, noticeInbox: true, roomRuns: true, liveUpdates: true,
-        singleAttempt: true, roomInteraction: true, contextConsent: true, callMemoryUses: true },
+        singleAttempt: true, roomInteraction: true, roomThreads: true, contextConsent: true, callMemoryUses: true, afterglow: true },
         chats, hostName: mobileHostName(binding.hostId), ...(this.chats && { avatars: true, events: true }),
         ...(this.remote && { endpoints: { via: external ? "ipv6" : "lan",
           lan: { address, port }, ipv6: this.remote.endpoint() } }) };
@@ -843,7 +845,7 @@ export class MobileDevices {
     }
     if (chats) {
       const result = await chats.receive(binding, data, paused, verify);
-      if (method === "POST" && path.startsWith("/mobile/v1/chats/")) {
+      if (method === "POST" && path.startsWith("/mobile/v1/chats/") && !/\/(locate|thread)$/.test(path)) {
         this.events?.wake();
         const direct = binding.grants.find(g => g.chatId === path.split("/")[4]);
         if (direct?.kind === "direct" && /\/(messages|images)$/.test(path) &&

@@ -23,6 +23,21 @@ export interface CallSegment {
   text: string;
 }
 
+export const afterglowKinds = ["warm", "relieved", "unfinished", "quiet"] as const;
+export interface CallAfterglow {
+  kind: typeof afterglowKinds[number];
+  sourceKind: "confirmed" | "selected";
+  expiresAt: number;
+  allowedUses: ("futureSms" | "futureLive" | "desktopRp")[];
+  sourceRevision: string;
+}
+
+export function closingHint(glow: CallAfterglow) {
+  const tone = { warm: "温暖", relieved: "释然", unfinished: "话还没说完", quiet: "平静" }[glow.kind];
+  const detail = glow.sourceKind === "confirmed" ? "对方确认的收尾感受是「" + tone + "」。" : "";
+  return "刚结束的通话中，对方选留了片段。" + detail + "可自然接续选留的话题，不推断感情变化，不补写其他通话内容。";
+}
+
 export interface CallRecord {
   callId: string;
   owner: string;

@@ -494,7 +494,7 @@ test("连续短句分别落表情与语气，未绑定差分继续遵循模型�
     await fixture.app.conversation.waitForIdle(fixture.roleId);
     const { segments } = fixture.app.services.messages.list(fixture.roleId, fixture.windowId, null, 50);
     assert.deepEqual(segments.slice(0, 4).map(s => [s.text, s.voiceEmotion, s.spriteMotion]), [
-      ["好。", "平声", undefined], ["嗯。", "带笑", "lean"], ["咦？", "平声", "back"], ["听。", "轻声", "back"],
+      ["好。", "平声", undefined], ["嗯。", "带笑", "lean"], ["咦？", "平声", "back"], ["听。", "轻声", undefined],
     ]);
     const guest = segments.find(s => s.otherSpeaker === "店员");
     assert.ok(guest);
@@ -562,12 +562,12 @@ test("流式 partial 句段在揭示时即带差分，最终提交保持同一�
     );
     assert.equal(detail.message.content, "我在这里。\n然后继续。");
     assert.equal(detail.message.content.includes("[[nd:"), false);
-    // 单个差分标记延续到下一个标记，后续句段沿用同一差分。
+    // 后续句段短时沿用差分和绑定语气，不重放点头。
     assert.deepEqual(
       detail.segments.map((segment) => segment.spriteAssetId),
       [ids.sprite, ids.sprite],
     );
-    assert.deepEqual(detail.segments.map(s => [s.voiceEmotion, s.spriteMotion]), [["带笑", "nod"], ["带笑", "nod"]]);
+    assert.deepEqual(detail.segments.map(s => [s.voiceEmotion, s.spriteMotion]), [["带笑", "nod"], ["带笑", undefined]]);
     assert.equal(annotationModelCalls(fixture), 0);
   } finally {
     release.resolve();

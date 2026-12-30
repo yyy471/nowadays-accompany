@@ -64,9 +64,13 @@ export class MobileTranscript {
   }
 
   finish() {
+    if (!this.remember || !this.valid || this.discarded) {
+      this.discard();
+      return [];
+    }
     // 两种说话人的片段可能交错迟到。按起点稳定排序，相同时间保留接收次序与词间空格。
     const ordered: Line[] = [];
-    if (this.valid) for (const item of this.parts.sort((a, b) => a.startMs - b.startMs)) this.append(ordered, item);
+    for (const item of this.parts.sort((a, b) => a.startMs - b.startMs)) this.append(ordered, item);
     const segments = ordered.length <= 512 ? this.projection(ordered) : [];
     this.discard();
     return segments.some(line => line.speaker === "user") && segments.some(line => line.speaker === "role") ? segments : [];

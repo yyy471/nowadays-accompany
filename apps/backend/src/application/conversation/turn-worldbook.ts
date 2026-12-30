@@ -8,13 +8,13 @@ import type { TurnEngineDeps } from "./turn-engine.js";
 /** 一个执行段只有一个可用书库版本。跨轮只累计实际送达的条目，恢复时从用量记录重建。 */
 export function turnWorldbook(db: Database.Database, roleId: string, executionId: string,
   snapshot: WorldbookRuntimeSnapshot, resume = false,
-  activation?: { scope?: ActivationScope; channel:"scene" | "phone"; sources:WorldbookSource[]; isCurrent?: () => boolean }) {
+  activation?: { associationUsed?: boolean; scope?: ActivationScope; channel:"scene" | "phone"; sources:WorldbookSource[]; isCurrent?: () => boolean }) {
   const hasPolicies = snapshot.books.some(book => book.entries.some(e => e.activation));
   const store = activation?.scope && (hasPolicies || activation.scope.kind !== "direct")
     ? new WorldbookActivationStore(db,roleId,activation.scope,snapshot.revision) : undefined;
   const state = hasPolicies || activation?.scope?.kind==="autonomy" ? store?.prepare(executionId) : undefined;
   const plan = prepareWorldbooks(snapshot,activation?.sources ?? [],{
-    channel:activation?.channel ?? "scene", turn:state?.turn ?? 1, states:state?.states ?? new Map(),
+    associationUsed:activation?.associationUsed ?? false, channel:activation?.channel ?? "scene", turn:state?.turn ?? 1, states:state?.states ?? new Map(),
   });
   const previous = resume ? readWorldbookUsage(db,roleId,executionId) : [];
   const enabled = previous.every(entry => entry.revision === snapshot.revision);

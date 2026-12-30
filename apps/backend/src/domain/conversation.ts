@@ -83,6 +83,7 @@ export type ConversationWaitReason =
   | "QUEUE_PENDING";
 
 export interface MessageSegmentRecord {
+  performancePublished?: true;
   segmentId: string;
   messageId: string;
   windowId: string;

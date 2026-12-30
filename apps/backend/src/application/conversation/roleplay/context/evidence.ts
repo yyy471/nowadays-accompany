@@ -121,9 +121,10 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
 };
 
 export function addInteractionHints(
-  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences" | "lifeProject" | "relationshipGuidance">,
+  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences" | "lifeProject" | "relationshipGuidance" | "nostalgia">,
   draft: ContextDraft,
 ) {
+  if (input.nostalgia) draft.add("optional","memory.nostalgia","可略过的共同经历",input.nostalgia,-20);
   if (input.lifeProject) draft.add("optional","memory.project","自己的兴趣",
     "只在想继续或话题相关时自然接续。计划和尝试都不证明结果，时间过去不算进展。" + input.lifeProject,-2);
   if (input.relationshipGuidance?.length) draft.add("optional","memory.relationship","相处分寸",

@@ -36,7 +36,7 @@ export type SummaryCoverage = {
 const invalid = /取消|拒绝|不去|不答应|改(?:口|约|为|到|成)|作废|更正|不对|撤回|别再|不参加|延期/;
 const item = /雨伞|折叠伞|伞|车票|门票|票据|行李箱|行李|背包|书包|钱包|手机|钥匙|相机|外套|帽子|围巾|水杯|杯子|水瓶|地图|信封|证件|护照|药箱|袋子|手提包|扇子|手套|充电宝|登机牌|雨衣|箱子|笔记本|书本|盒子|花束|蛋糕/;
 const placing = /放(?:了?[在进到下回入]|好)|塞进|藏在|寄存|搁在|挂在|存进|留在|摆在/;
-const moving = /拿(?:起|走|回)|取(?:走|回|出)|接(?:过|住)|收起|捡起|带走|握住|拎起/;
+const moving = /拿(?:起|走|回|着)|取(?:走|回|出)|接(?:过|住)|收起|捡起|带走|握住|拎起|拎着|提着|背着/;
 const uncertain = /听说|据说|好像|转述|说过|假如|如果|可能|大概|也许|要是|想象|似乎|[?？]|没(?:有)?(?:拿|放|接|走|到|出发)|还没|并未|不要|别把/;
 const intention = /正要|准备|打算|计划|想要|想去|将要|就要|要去|明天|待会|等会|稍后/;
 const deniedAction = /没有|没能|没把|没将|未曾|尚未|还未|仍未|暂未|从未|未把|未将|不把|不将|不肯|不愿|不想|不准|不许|不打算|不曾|并非|并不|不能|不会|不再?(?:拿|取|放|收|接|递|走|带|捡|拎)|没.{0,18}(?:拿|取|放|收|接|递|走|带|捡|拎)/u;
@@ -94,7 +94,8 @@ export function continuityFacts(t: RoomTurn): ContinuityFact[] {
           /^(?:玩家|他人|别人|对方|大家|他们|她们|你)/.test(clause)) continue;
       if (deniedAction.test(clause) || hypotheticalAction.test(clause) || otherAction.test(clause)) continue;
       const planned = intention.test(clause);
-      const key = item.exec(clause)?.[0] ?? /把(?:一[本只个把张件袋])?([\p{Script=Han}]{1,8}?)(?:放在|放进|拿走|搁在|递向|拿起|交给)/u.exec(clause)?.[1];
+      const key = item.exec(clause)?.[0] ?? /把(?:一[本只个把张件袋])?([\p{Script=Han}]{1,8}?)(?:放在|放进|拿走|搁在|递向|拿起|交给)/u.exec(clause)?.[1] ??
+        /(?:拿起|拿着|拎起|拎着|提着|背着|放下|搁下|把|将)(?:了)?(?:手里的)?(包)(?!子|装|含|裹|厢)/u.exec(clause)?.[1];
       if (key && !planned) {
         const state = /递向|递给|递出|递到|交给|伸向/.test(clause) ? "offered" :
           placing.test(clause) ? "placed" : moving.test(clause) ? "held" : /归还|还回/.test(clause) ? "returned" : undefined;

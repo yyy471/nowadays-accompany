@@ -36,6 +36,12 @@ export function withoutDepartedRoomSeats(ledger: RoomLedger | undefined, present
   return positions.length === ledger.positions.length ? ledger : { ...ledger, positions, spatialRelations: "" };
 }
 
+// 站位是模型自由文本。跨听众只重建独立的空间词，未知描述宁可置空。
+function spatialPosition(text: string) {
+  const phrase = text.split(/[，,。；;、！!？?\s]/u,1)[0]!.replace(/^(?:站在|坐在|靠在|停在|位于|在)/u,"");
+  return /^(?:(?:大门|门|窗|桌|长椅|椅|沙发|柜台|吧台|墙|床|楼梯|出口|入口|路|走廊|舞台|站台|车站|角落|房间|大厅|人群|队伍|舞池|玩家)(?:口|前|后|旁|边|角|外|内|下|上|左侧|右侧|一侧|对面|中央|附近|中间)?|左侧|右侧|前排|后排|中间|中央|左边|右边|外侧|内侧|远处|近处)$/u.test(phrase) ? phrase : "";
+}
+
 /** 新到场者能看见这里和当前站位。上一组的动作、物品、关系描述、便签和配角细节不随位置转交。 */
 export function reentryLedger(ledger: RoomLedger | undefined, present: readonly string[]) {
   if (!ledger) return;
@@ -43,7 +49,7 @@ export function reentryLedger(ledger: RoomLedger | undefined, present: readonly 
   const fresh = createEmptyWindowSceneState("story");
   fresh.timeAndScene = { ...fresh.timeAndScene, location, subLocation, storyTime, clockMode };
   fresh.present = ledger.positions.filter(p => p.name.startsWith("role:") && present.includes(p.name.slice(5)))
-    .map(p => ({ name: p.name, kind: p.kind, position: p.position, holding: "", action: "", appearanceDelta: "", mood: "", subtext: "" }));
+    .map(p => ({ name: p.name, kind: p.kind, position: spatialPosition(p.position), holding: "", action: "", appearanceDelta: "", mood: "", subtext: "" }));
   return publicRoomLedger(fresh);
 }
 

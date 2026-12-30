@@ -245,6 +245,8 @@ test("单聊与两个同成员群独立，群引用和提及限定在同群，�
   assert.equal(model.requests.length, 2);
   const partial = host.mobile.removeRole(id, f.roleId);
   assert.equal(partial.device!.roomGrants.length, 2);
+  assert.deepEqual(partial.device!.roomGrants.find(room => room.roomId === a)?.memberNames, first.members.map(member => member.name));
+  assert.doesNotMatch(JSON.stringify(firstPage), /memberNames|audienceKey|listenerIds|speakableIds|zoneLabel|spatialState|sourceRefs/u);
   assert.equal((await page()).status, 409);
   assert.equal((await page(first, 2)).data.messages.length, 4);
   host.mobile.removeRoom(id, a);

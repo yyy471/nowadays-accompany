@@ -48,6 +48,11 @@ export type MobileMessage = MobileReference & {
   image?: { width: number; height: number };
   createdAt: string;
   replyTo?: MobileReference;
+  topicId?: string;
+  threadRoot?: MobileReference;
+  replyKind?: "answer" | "agree" | "invite" | "disagree" | "handoff";
+  branchCount?: number;
+  mentionedMe?: boolean;
 } & (
   | { sender: "user"; senderName: "我" }
   | { sender: "role"; senderName: string; memberId: string }
@@ -190,6 +195,8 @@ export function mobileMessages(
   const ids = new Set(rows.map(messageId));
   if (ids.size !== rows.length) throw new AppError(409, "MOBILE_REVISION_AMBIGUOUS", "无法确认消息的当前版本");
   const visible = new Map<string, MobileMessage>();
+  // 仅在本次投影中传播断链。仍可读的正文不能重新充当其后代的根。
+  const detached = new Set<string>();
   for (const row of rows.sort((a, b) => sequence(a) - sequence(b))) {
     if (!Number.isSafeInteger(sequence(row)) || sequence(row) < grant.fromSequence) continue;
     const source = row.kind === "direct" ? row : row.turn;
@@ -234,7 +241,10 @@ export function mobileMessages(
           ...(row.kind === "direct" && grant.kind === "direct" && grant.canImage && row.image &&
             { image: { width: row.image.width, height: row.image.height } }) };
     // 引用只传本会话已授权原文的编号和版本，绝不复制原始引用对象或摘录。
-    if (replyTo && visible.get(replyTo.messageId)?.revision === replyTo.revision) {
+    if (row.kind === "group" && (row.turn.replyToTurnId || row.turn.replyToRevision !== undefined) &&
+        (!replyTo || detached.has(replyTo.messageId) || visible.get(replyTo.messageId)?.revision !== replyTo.revision)) {
+      detached.add(base.messageId);
+    } else if (replyTo && visible.get(replyTo.messageId)?.revision === replyTo.revision) {
       message.replyTo = { messageId: replyTo.messageId, revision: replyTo.revision };
     }
     visible.set(base.messageId, message);

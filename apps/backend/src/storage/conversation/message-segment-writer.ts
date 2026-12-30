@@ -1,6 +1,8 @@
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { resolveSpritePerformance, type OutfitAssetRecord } from "../../domain/appearance.js";
+import { advancePerformance, type PerformanceSeed } from "../../domain/performance-seed.js";
+import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
+import type { OutfitAssetRecord } from "../../domain/appearance.js";
 import type { MessageSegmentRecord } from "../../domain/conversation.js";
 import { segmentMessage, settledMessageSegments, type MessageSegmentDraft } from "../../domain/message-segments.js";
 import type { SceneBackground } from "../../domain/scene-background.js";
@@ -12,15 +14,12 @@ import { MessageSegmentReader } from "./message-segment-reader.js";
 export type SceneBackgroundPoint = { offset: number; background: SceneBackground };
 
 /** 内联演出标签的净正文偏移绑定；`offset` 对应该句段正文起点（字符偏移）。 */
-export interface InlinePerformanceDirectiveInput {
-  offset: number;
-  sprite?: string;
-  outfit?: string;
-  voice?: string;
-}
+export type InlinePerformanceDirectiveInput = InlinePerformanceDirective;
 
 /** 主对话流内联演出标签落到句段的输入；流式句段采用当次模型调用的服饰。 */
 export interface InlinePerformanceInput {
+  scope?: string;
+  seed?: PerformanceSeed;
   outfitId: string | null;
   directives: readonly InlinePerformanceDirectiveInput[];
 }
@@ -32,65 +31,58 @@ export class MessageSegmentWriter {
     this.reader = new MessageSegmentReader(db, roleId);
   }
 
-  /**
-   * DL-206：把内联演出标签按净正文偏移落到尚未标注的句段。
-   *
-   * 标签位于其关联句段正文之前，作用范围从该净正文偏移起直到下一个标签，
-   * 因此句段取最后一个 `offset < endOffset` 的标签；没有前置标签的句段保持
-   * 默认立绘回退（不写入差分，也不额外调用独立标注模型）。语音情绪只写入
-   * 台词句段。已标注的句段不再改写，便于 partial 与最终提交重复调用。
-   */
+  /** 旧执行在最终提交时重放净正文偏移。新执行始终从已发布边界继续，不再消费旧标签。 */
   applyInlinePerformance(
     messageId: string,
     windowId: string,
     segments: readonly MessageSegmentRecord[],
-    input: readonly InlinePerformanceDirectiveInput[],
+    input: InlinePerformanceInput,
     now: string,
     baseOutfitId?: string | null,
+    publication?: { from: number; previous: PerformanceSeed | undefined; seeds: PerformanceSeed[] },
   ): MessageSegmentRecord[] {
-    if (segments.length === 0 || input.length === 0) {
-      return [...segments];
-    }
-    const takeDirectives = segmentDirectives(input);
-    const update = this.db.prepare(
-      `UPDATE message_segments
-          SET outfit_id = ?, home_asset_id = ?, sprite_asset_id = ?,
-              voice_emotion = ?, sprite_motion = ?, annotated_at = ?
-        WHERE segment_id = ? AND message_id = ? AND window_id = ?`,
-    );
-    let directiveIndex = 0;
+    if (!segments.length) return [];
+    const wardrobe = new Map(new AppearanceStore(this.db, this.roleId).listOutfits().map(o => [o.outfitId, o]));
+    const from = publication?.from ?? 0;
+    const takeDirectives = segmentDirectives(input.directives);
     let outfitId = baseOutfitId === undefined ? segments[0]!.outfitId : baseOutfitId;
-    let homeAssetId = baseOutfitId === undefined ? segments[0]!.homeAssetId : this.homeAssetIdOf(outfitId);
-    let sprite: OutfitAssetRecord | null = null;
-    let voice: string | null = null;
-    const updated = new Map<string, MessageSegmentRecord>();
-    for (const segment of segments) {
-      for (const directive of takeDirectives(segment.endOffset)) {
-        directiveIndex++;
-        if (directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null) {
-          if (outfitId !== directive.outfit) {
-            outfitId = directive.outfit;
-            homeAssetId = this.homeAssetIdOf(outfitId);
-            sprite = null;
-          }
-        }
-        if (directive.sprite !== undefined) {
-          sprite = this.activeSprite(directive.sprite, outfitId);
-        }
-        if (directive.voice !== undefined) voice = directive.voice;
-      }
-      if (directiveIndex === 0 && segment.outfitId === outfitId) continue;
-      const spriteAssetId = sprite?.assetId ?? null;
-      const { voiceEmotion, spriteMotion } = resolveSpritePerformance(sprite?.performance, segment, voice);
-      if (outfitId === segment.outfitId && sprite === null && voiceEmotion === null && segment.annotatedAt === null) continue;
-      const annotatedAt = directiveIndex > 0 ? segment.annotatedAt ?? now : null;
-      update.run(outfitId, homeAssetId, spriteAssetId, voiceEmotion, spriteMotion, annotatedAt, segment.segmentId, messageId, windowId);
-      updated.set(segment.segmentId, {
-        ...segment, outfitId, homeAssetId, spriteAssetId, voiceEmotion, annotatedAt,
-        ...(spriteMotion || segment.spriteMotion ? { spriteMotion } : {}),
-      });
+    for (const tag of takeDirectives(from)) {
+      if (tag.outfit && wardrobe.has(tag.outfit)) outfitId = tag.outfit;
     }
-    return segments.map((segment) => updated.get(segment.segmentId) ?? segment);
+    let previous = from ? publication?.previous : input.seed;
+    const update = this.db.prepare(
+      `UPDATE message_segments SET outfit_id=?, home_asset_id=?, sprite_asset_id=?,
+          voice_emotion=?, sprite_motion=?, annotated_at=?
+        WHERE segment_id=? AND message_id=? AND window_id=?
+          AND NOT EXISTS (SELECT 1 FROM published_output_units u
+            WHERE u.segment_id=message_segments.segment_id AND u.performance_json IS NOT NULL)`,
+    );
+    const first = segments[0]!.ordinal;
+    const replay = !publication && first ? this.reader.listMessageSegments(messageId) : segments;
+    const records: MessageSegmentRecord[] = [];
+    for (const segment of replay) {
+      const { seed, ...performance } = advancePerformance({
+        previous, outfitId, scope: input.scope ?? "", segment, wardrobe, directives: takeDirectives(segment.endOffset),
+      });
+      outfitId = performance.outfitId;
+      previous = seed;
+      if (segment.ordinal < first) continue;
+      publication?.seeds.push(seed);
+      const { homeAssetId, spriteAssetId, voiceEmotion, spriteMotion } = performance;
+      const annotatedAt = spriteAssetId || voiceEmotion ? segment.annotatedAt ?? now : null;
+      if (segment.outfitId === outfitId && segment.homeAssetId === homeAssetId &&
+          segment.spriteAssetId === spriteAssetId && segment.voiceEmotion === voiceEmotion &&
+          (segment.spriteMotion ?? null) === spriteMotion && segment.annotatedAt === annotatedAt) {
+        records.push(segment);
+        continue;
+      }
+      const result = update.run(outfitId, homeAssetId, spriteAssetId, voiceEmotion, spriteMotion,
+        annotatedAt, segment.segmentId, messageId, windowId);
+      const { spriteMotion: _old, ...original } = segment;
+      records.push(result.changes ? { ...original, outfitId, homeAssetId, spriteAssetId, voiceEmotion,
+        annotatedAt, ...(spriteMotion && { spriteMotion }) } : segment);
+    }
+    return records;
   }
 
   insertMessageSegments(
@@ -211,7 +203,7 @@ export class MessageSegmentWriter {
     for (const directive of directives) {
       const switchOutfit = directive.outfit !== undefined && this.outfitIdOf({ outfitId: directive.outfit }) !== null;
       if (switchOutfit) inlineSwitch = true;
-      if (switchOutfit || directive.sprite || directive.voice) breakOffsets.push(directive.offset);
+      if (switchOutfit || directive.sprite || directive.spriteConflict || directive.voice) breakOffsets.push(directive.offset);
     }
     return { breakOffsets, inlineSwitch };
   }

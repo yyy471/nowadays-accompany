@@ -67,7 +67,7 @@ test("V78 原库无损升级，两次打开不重复，兼容旧预约且不提�
   for (let i = 0; i < 2; i++) {
     const { db, schemaVersion } = openBusinessDatabase(path, { create: false, timeZone: "Asia/Shanghai" });
     try {
-      assert.equal(schemaVersion, 83);
+      assert.equal(schemaVersion, 84);
       assert.equal(db.prepare("SELECT definition_text FROM roles").pluck().get(), "保留原件");
       assert.deepEqual(db.prepare("SELECT origin FROM autonomy_schedules ORDER BY origin").pluck().all(), ["desktop_user", "legacy_independent"]);
       assert.equal(db.prepare("SELECT schedule_id FROM reminder_deliveries").pluck().get(), reminder);

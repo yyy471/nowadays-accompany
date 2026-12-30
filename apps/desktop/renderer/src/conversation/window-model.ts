@@ -173,6 +173,7 @@ export function rowsForMessage(message: MessageView, segments: SegmentView[], id
     action: segment.kind === 'narration' ? segment.text : '',
     actionVisible: segment.kind === 'narration',
     sprite: segment.spriteAssetId ?? null,
+    ...(segment.performancePublished && { performancePublished: true as const }),
     ...(segment.spriteMotion && { spriteMotion: segment.spriteMotion }),
     outfitId: segment.outfitId ?? null,
     homeAssetId: segment.homeAssetId ?? null,
@@ -229,7 +230,7 @@ export function applySegmentAnnotations(
   const byId = new Map(items.map(item => [item.segmentId, item]));
   return segments.map(segment => {
     const item = byId.get(segment.segmentId);
-    if (!item) return segment;
+    if (!item || segment.performancePublished) return segment;
     return {
       ...segment,
       outfitId: item.outfitId ?? segment.outfitId,
@@ -328,6 +329,8 @@ export function lastRowOf(rows: readonly PerfRow[]): PerfRow | null {
 /** 差分仅从当前句段及其之前的同轮句段回退，不能提前采用后续句段的姿态。 */
 export function spriteForRow(rows: readonly PerfRow[], current: PerfRow | null): string | null {
   if (!current) return null;
+  // 已发布的空差分表示回到当时穿搭的主页立绘，不能用旧句重新延长表情。
+  if (current.performancePublished) return current.sprite;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
     if (row.messageId !== current.messageId || row.ordinal > current.ordinal) continue;

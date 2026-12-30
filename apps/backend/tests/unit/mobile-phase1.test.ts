@@ -47,7 +47,7 @@ test("V28、V79 原库迁移后保留绑定和原角色，外键完整，重复�
     const one = openAppDatabase(app).db, two = openBusinessDatabase(business).db;
     try {
       assert.equal(one.pragma("user_version",{simple:true}),29);
-      assert.equal(two.pragma("user_version",{simple:true}), 83);
+      assert.equal(two.pragma("user_version",{simple:true}), 84);
       assert.equal(one.prepare("SELECT value FROM app_meta WHERE key='mobile-link:v1'").pluck().get(),"保留原密文");
       assert.equal(two.prepare("SELECT definition_text FROM roles").pluck().get(),"保留原角色");
       assert.ok(scope.every(k=>tables(one).includes(k)));

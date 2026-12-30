@@ -22,6 +22,7 @@ export type SceneBackground = z.infer<typeof sceneBackgroundSchema>;
 interface LocationBook {
   enabled: boolean;
   entries: readonly {
+    id?: string;
     title: string;
     enabled: boolean;
     visibility: string;
@@ -50,7 +51,7 @@ export function matchSceneBackground(books: readonly LocationBook[], place: Scen
   const subLocation = normalizePlace(place.subLocation);
   const matches = books.filter(book => book.enabled).flatMap(book =>
     book.entries.flatMap(entry => entry.enabled && entry.visibility === "known" && entry.place
-      ? [{ ...entry.place, names: [entry.title, ...(entry.place.aliases ?? [])].map(normalizePlace) }]
+      ? [{ ...entry.place, entryId: entry.id, names: [entry.title, ...(entry.place.aliases ?? [])].map(normalizePlace) }]
       : []));
   const find = (name: string) => name ? matches.filter(entry => entry.names.includes(name)) : [];
   const main = find(location);
@@ -71,5 +72,5 @@ export function matchSceneBackground(books: readonly LocationBook[], place: Scen
     ...(fallback === undefined ? {} : { fallbackCategory: fallback }),
     ...(entry?.image === undefined ? {} : { assetId: entry.image.imageId }),
   };
-  return { background, matched: candidates.length > 0 };
+  return { background, matched: candidates.length > 0, entryId: entry?.entryId };
 }

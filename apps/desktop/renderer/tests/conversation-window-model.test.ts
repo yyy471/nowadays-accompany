@@ -331,6 +331,22 @@ test("快照确认时只清空未编辑过的恢复草稿", async () => {
   assert.equal(shouldClearRecoveredDraft(null, "在吗"), false);
 });
 
+test("已发布的默认帧截断同轮回退，迟到补标不能改表情、动作、语气或服饰", () => {
+  const { rowsForMessage, createRowIdRegistry, spriteForRow, applySegmentAnnotations } = targetModule;
+  const segments = [
+    segment(0, "speech", "之前", { performancePublished: true, outfitId: "a", spriteAssetId: "smile", voiceEmotion: "带笑" }),
+    segment(1, "speech", "现在", { performancePublished: true, outfitId: "a", spriteAssetId: null, voiceEmotion: null }),
+  ];
+  const after = applySegmentAnnotations(segments, segments.map(s => ({
+    segmentId: s.segmentId, outfitId: "b", spriteAssetId: "late", spriteMotion: "nod", voiceEmotion: "迟到",
+  })));
+  assert.deepEqual(after, segments);
+  const rows = rowsForMessage(message(), after, createRowIdRegistry().id);
+  assert.equal(spriteForRow(rows, rows[0]), "smile");
+  assert.equal(spriteForRow(rows, rows[1]), null);
+  assert.equal(rows[1].voiceEmotion, undefined);
+});
+
 test("晚到表情标注只更新目标句段", async () => {
   const { applySegmentAnnotations } = await load();
   const segments = [segment(0, "speech", "第一段"), segment(1, "speech", "第二段")];

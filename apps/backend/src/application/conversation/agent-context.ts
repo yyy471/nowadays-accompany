@@ -573,6 +573,7 @@ function selectForWire(
     const messageIds = [...new Set([...(existing?.messageIds ?? []), ...match.messageIds])];
     const entryChars = included ? worldbookEntryCost(match) : 0;
     worldbookSelection.set(key, { revision, bookId, entryId, messageIds,
+      ...(!included && match.core && { reason: "CORE_BUDGET_OMITTED" as const }),
       status: included ? "included" : "budget_omitted", ...(included ? { entryChars } : {}) });
     if (!included) return;
     projected.add(key);

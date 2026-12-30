@@ -3,6 +3,20 @@ import type { RoomStore } from "./room-store.js";
 import { speakerActivity, type OpenInteraction } from "../../domain/room-interaction.js";
 import type { MobileRoomScope, RoomTurn } from "../../domain/room-turn.js";
 import { observationHash } from "../../domain/room-observation.js";
+import type { MobileMessage } from "../../domain/mobile.js";
+
+// 只解释当前公开棒的结构化信号。正文里的「@我」、推断的受话人和席位私有记录均不算提及。
+export function phoneInteraction(turn: RoomTurn, audience: readonly string[]) {
+  const targets = Array.isArray(turn.addressedTo) && !turn.inferredAudience ? turn.addressedTo : [];
+  const mentionedMe = turn.kind === "role" && targets.includes("player");
+  const handoff = turn.explicitHandoff && targets.some(id => id === "player" || audience.includes(id));
+  const replyKind: NonNullable<MobileMessage["replyKind"]> =
+    handoff || turn.beatFunction === "yield" ? "handoff" :
+    turn.beatFunction === "support" ? "agree" :
+    turn.beatFunction === "counter" || turn.beatFunction === "challenge" ? "disagree" :
+    turn.kind === "user" && targets.some(id => audience.includes(id)) ? "invite" : "answer";
+  return { mentionedMe, replyKind };
+}
 
 export function invalidateMobileRoom(room: RoomStore, chatId?: string, turnId?: string) {
   room.db.prepare(`DELETE FROM room_mobile_cognition WHERE (? IS NULL OR chat_id=?) AND (? IS NULL OR turn_id=?)`)

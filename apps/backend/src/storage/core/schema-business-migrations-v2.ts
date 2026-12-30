@@ -1634,6 +1634,45 @@ CREATE TABLE IF NOT EXISTS mobile_bursts (
 CREATE INDEX IF NOT EXISTS idx_mobile_batch_inputs ON mobile_reply_batch_inputs(batch_id);
 `;
 
+export const BUSINESS_V84_SQL = `
+CREATE TABLE IF NOT EXISTS autonomy_rhythm (
+  role_id TEXT NOT NULL PRIMARY KEY REFERENCES roles(role_id) ON DELETE CASCADE,
+  cycle_seq INTEGER NOT NULL DEFAULT 0 CHECK(typeof(cycle_seq)='integer' AND cycle_seq>=0),
+  local_date TEXT NOT NULL CHECK(date(local_date) IS local_date),
+  last_event_key TEXT NOT NULL CHECK(length(last_event_key)>0),
+  next_idle_at TEXT NOT NULL CHECK(julianday(next_idle_at) IS NOT NULL),
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_outfit_reviews (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  local_date TEXT NOT NULL CHECK(date(local_date) IS local_date),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','charged','selected','applied','interrupted','failed','stale')),
+  expected_state_version INTEGER NOT NULL CHECK(typeof(expected_state_version)='integer' AND expected_state_version>=0),
+  model_call_id TEXT UNIQUE REFERENCES model_calls(model_call_id),
+  counted INTEGER NOT NULL DEFAULT 0 CHECK(counted IN (0,1)),
+  outfit_id TEXT REFERENCES outfits(outfit_id),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY(role_id,local_date),
+  CHECK(model_call_id IS NOT NULL OR (counted=0 AND status IN ('pending','selected','applied','stale'))),
+  CHECK(status<>'pending' OR model_call_id IS NULL),
+  CHECK(status NOT IN ('selected','applied') OR outfit_id IS NOT NULL),
+  CHECK(status IN ('selected','applied','stale') OR outfit_id IS NULL)
+);
+CREATE TABLE IF NOT EXISTS memory_surface_receipts (
+  role_id TEXT NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+  execution_id TEXT NOT NULL REFERENCES executions(execution_id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL REFERENCES memory_events(event_id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'recalled' CHECK(status IN ('recalled','retained','mentioned')),
+  recalled_at TEXT NOT NULL, retained_at TEXT, mentioned_at TEXT,
+  message_id TEXT REFERENCES messages(message_id) ON DELETE CASCADE,
+  PRIMARY KEY(role_id,execution_id),
+  CHECK((status='recalled')=(retained_at IS NULL)),
+  CHECK((status='mentioned')=(mentioned_at IS NOT NULL)),
+  CHECK((status='mentioned')=(message_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_surface_cooldown ON memory_surface_receipts(role_id,event_id,mentioned_at);
+`;
+
 export function openBusinessDatabase(
   dbPath: string,
   options: DatabaseOpenOptions = {},
@@ -1642,7 +1681,7 @@ export function openBusinessDatabase(
     dbPath,
     BUSINESS_SCHEMA_VERSION,
     BUSINESS_SCHEMA_V75_SQL + MOBILE_MESSAGE_SCHEMA + MOBILE_SYNC_SCHEMA + MOBILE_MEDIA_SCHEMA + MOBILE_MEDIA_TRIGGERS + BUSINESS_V79_SQL + BUSINESS_V80_SQL +
-      "ALTER TABLE scene_extraction_jobs ADD COLUMN strategy " + EXTRACTION_STRATEGY_COLUMN + ";" + BUSINESS_V81_TABLES_SQL + BUSINESS_V82_SQL + BUSINESS_V83_SQL,
+      "ALTER TABLE scene_extraction_jobs ADD COLUMN strategy " + EXTRACTION_STRATEGY_COLUMN + ";" + BUSINESS_V81_TABLES_SQL + BUSINESS_V82_SQL + BUSINESS_V83_SQL + BUSINESS_V84_SQL,
     {
       1: (db) => {
         db.exec(BUSINESS_V2_SQL);
@@ -1782,6 +1821,7 @@ export function openBusinessDatabase(
       76: db => db.exec(MOBILE_SYNC_SCHEMA),
       79: db => db.exec(BUSINESS_V80_SQL),
       82: db => db.exec(BUSINESS_V83_SQL),
+      83: db => db.exec(BUSINESS_V84_SQL),
       81: db => {
         for (const [name, type] of Object.entries(V82_THREAD_COLUMNS)) addColumnIfMissing(db,"character_threads",name,type);
         db.exec(BUSINESS_V82_TABLES_SQL);

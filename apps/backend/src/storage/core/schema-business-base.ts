@@ -22,9 +22,10 @@ import {
   BUSINESS_V22_SQL,
 } from "./schema-business-migrations.js";
 
-export const BUSINESS_SCHEMA_VERSION = 83;
+export const BUSINESS_SCHEMA_VERSION = 84;
 
 export const BUSINESS_TABLES = [
+  "autonomy_rhythm", "daily_outfit_reviews", "memory_surface_receipts",
   "mobile_cognition_sources",
   "mobile_cognition_items",
   "mobile_cognition_dependencies",

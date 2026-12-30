@@ -122,7 +122,7 @@ test("业务库原件只有在听众可见且摘要就是原话时才等价，�
   }
 });
 
-test("无授权或有自定义字段、捕获时完整回退，纯正文须双重显式选择，32 条和 8192 字边界不变", () => {
+test("无授权或有自定义字段、捕获时完整回退，纯正文须双重显式选择，保留 32 条边界和长文原件", () => {
   const draft = new SceneOutputDraft(planSceneOutput({
     execution: { roleId: "r", windowId: "w", executionId: "e", triggerType: "user_message", triggerMessageId: "m101",
       status: "running", stateVersionLoaded: 0, stateVersionCommitted: null, decisionRound: null,
@@ -149,7 +149,7 @@ test("无授权或有自定义字段、捕获时完整回退，纯正文须双�
   assert.ok(turnSources({ ...materials, userLines: Array(32).fill("句") }));
   assert.ok(turnSources({ ...materials, userLines: ["甲".repeat(8191)] }));
   assert.equal(turnSources({ ...materials, userLines: Array(33).fill("句") }), null);
-  assert.equal(turnSources({ ...materials, userLines: ["甲".repeat(8192)] }), null);
+  assert.equal(turnSources({ ...materials, userLines: ["甲".repeat(8192)] })?.get("U1")?.length, 8192);
   for (const p of [custom, capture]) assert.equal(turnSources({ ...materials, preset: p }), null);
 });
 

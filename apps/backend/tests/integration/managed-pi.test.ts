@@ -127,7 +127,8 @@ assert.equal(label,"verified-label","FIRST_TEST_FAILED");console.log("MOD_TEST_P
     ...Array.from({ length: 60 }, () => finish),
   ];
   const model = new ScriptedChatModel(scripts);
-  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
   const { app } = f;
   async function send(role: string, window: string, content: string) {
     app.conversation.submitMessage(role, window, { content, sourcePlatform: "nowadays", submissionId: randomUUID() });
@@ -242,7 +243,8 @@ test("同名工程分别发布自己的内容；重复终态与归属不匹配�
 
 test("重启收敛遗留 running，停机保留 wake，恢复时用户新消息先于工程续行", async () => {
   const model = new ScriptedChatModel([say("等待用户"),say("先处理新的消息"),say("旧工程结果待核查")]);
-  const f = createFixtureWithModel(model, {disablePresetAssistant:false,presetAssetsDir:"tests/fixtures"});
+  const f = createFixtureWithModel(model, {disablePresetAssistant:false,presetAssetsDir:"tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 }});
   const {app} = f;
   const id = app.appStore.getRoleIndexByBuiltinKey("xiacheng")!.roleId;
   const windowId = app.services.roles.initializeRole(id).defaultWindowId;
@@ -303,7 +305,8 @@ test("自主工程在前台提交前结束，只在自主窗口领取一次并�
   const f = createFixtureWithModel({async *stream(request) {
     if (model.requests.length === 1) { reached.resolve(); await allowReply.promise; }
     yield* model.stream(request);
-  }}, {disablePresetAssistant:false,presetAssetsDir:"tests/fixtures"});
+  }}, {disablePresetAssistant:false,presetAssetsDir:"tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 }});
   const upstream = http.createServer((req,res) => {
     req.resume();
     res.writeHead(200,{"Content-Type":"text/event-stream"});
@@ -351,7 +354,8 @@ for (const reason of ["AWAITING_USER_INPUT", "CIRCUIT_BREAKER"]) {
       : [...Array.from({ length: 3 }, () => event("engineering_task_status", { jobId: randomUUID() })[0]!), { type: "completed" as const, stopReason: "stop" as const }];
     const model = new ScriptedChatModel([say("就绪"), event("engineering_task_start", { extId: "sample", prompt: "准备工程" }),
       pause, say("等你确认"), say("工程回执已收到")]);
-    const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+    const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
     const upstream = http.createServer(req => req.resume());
     try {
       const port = await listen(upstream, 0, "127.0.0.1");
@@ -398,7 +402,8 @@ for (const reason of ["AWAITING_USER_INPUT", "CIRCUIT_BREAKER"]) {
 
 test("工程登记失败回收本次草稿，保留已有工程目录", async t => {
   const model = new ScriptedChatModel([say("就绪")]);
-  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+  const f = createFixtureWithModel(model, { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
   const { app } = f;
   try {
     await listen(app.server, 0, "127.0.0.1");
@@ -537,7 +542,8 @@ test("工程终态先保存后唤醒，写失败、断线重投和重启均保�
 });
 
 test("New jobs read the current shell setting for the same parent task", async t => {
-  const f = createFixtureWithModel(new ScriptedChatModel([say("done")]), { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures" });
+  const f = createFixtureWithModel(new ScriptedChatModel([say("done")]), { disablePresetAssistant: false, presetAssetsDir: "tests/fixtures",
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 } });
   const { app } = f;
   try {
     await listen(app.server, 0, "127.0.0.1");

@@ -327,9 +327,9 @@ export class AutonomyService {
     );
   }
 
-  enqueueFirstActivation(roleId: string): void {
+  enqueueFirstActivation(roleId: string, delayMs: number): void {
     this.access.withStore(roleId, (storage) =>
-      this.store(storage.business.db, roleId).enqueueFirstActivation(this.now().toISOString()),
+      this.store(storage.business.db, roleId).enqueueFirstActivation(this.now().toISOString(), delayMs),
     );
     this.notifyFeed("activity", roleId);
   }

@@ -136,7 +136,7 @@ test("提示仅含启用字段必要前态和本轮编号原文，移除原补�
   assert.deepEqual(parse({ ...turn, scene, preset }, location).patch, { timeAndScene: { location: "车站" } });
 });
 
-test("停用组不传前态也不可写，只有锁定区、外部捕获、自定义字段或超长输入不发请求", () => {
+test("停用组不传前态也不可写，只有锁定区、外部捕获、自定义字段或超过 32 条来信不发请求", () => {
   const turn = input();
   const config = createDefaultRoleDialoguePresetConfig();
   config.builtinGroups.user_locked.enabled = true;
@@ -154,7 +154,7 @@ test("停用组不传前态也不可写，只有锁定区、外部捕获、自�
   assert.equal(canExtractScene({ ...turn.preset, customSceneItems: [{
     id: "custom", title: "专用", text: "专用", showInDialogue: false, customSchema: { key: "custom", valueKind: "text", description: "" },
   }] }), false);
-  for (const invalid of [input(""), input("<think>无公开文</think>"), input("长".repeat(8193)), input("*回复*", Array(33).fill("来信"))]) {
+  for (const invalid of [input(""), input("<think>无公开文</think>"), input("*回复*", Array(33).fill("来信"))]) {
     assert.equal(buildSceneExtractionPrompt(invalid), null);
     assert.deepEqual(parse(invalid, location), { patch: null, rejected: ["INPUT_UNAVAILABLE"] });
   }

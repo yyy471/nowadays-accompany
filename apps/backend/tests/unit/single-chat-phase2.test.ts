@@ -21,7 +21,7 @@ import type { StageExampleItem } from "../../src/domain/stage-card.js";
 
 const v80 = readFileSync(new URL("../fixtures/business-v80.sql", import.meta.url), "utf8");
 
-test("冻结 V80 升级 V83 并重开，保留角色、文风和潜台词计龄锚点", t => {
+test("冻结 V80 升级 V84 并重开，保留角色、文风和潜台词计龄锚点", t => {
   const folder = mkdtempDisposableSync(join(tmpdir(), "nowadays-business81-"));
   t.after(() => folder.remove());
   const file = join(folder.path, "role.sqlite");
@@ -39,7 +39,7 @@ test("冻结 V80 升级 V83 并重开，保留角色、文风和潜台词计龄�
   for (let n = 0; n < 2; n++) {
     const migrated = openBusinessDatabase(file).db;
     try {
-      assert.equal(migrated.pragma("user_version", { simple: true }), 83);
+      assert.equal(migrated.pragma("user_version", { simple: true }), 84);
       assert.deepEqual(migrated.pragma("foreign_key_check"), []);
       assert.equal(migrated.pragma("integrity_check",{simple:true}),"ok");
       const schema = (conn: Database.Database) => conn.prepare("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")

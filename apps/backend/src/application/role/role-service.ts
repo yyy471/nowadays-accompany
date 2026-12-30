@@ -1,3 +1,5 @@
+import { DailyOutfitStore } from "../../storage/conversation/daily-outfit-store.js";
+import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { randomUUID } from "node:crypto";
 import { UserProfileStore } from "../../storage/role/user-profile-store.js";
 import type { SaveGlobalProfile, SaveRoleProfile } from "../../domain/user-profile.js";
@@ -106,6 +108,8 @@ export class RoleService {
     private readonly appStore: AppStore,
     private readonly dataRoot: string,
     private readonly access: RoleAccess,
+    private readonly now: () => Date = () => new Date(),
+    private readonly timeZone?: string,
   ) {}
 
   /** 新建角色默认已停止：先完成配置，再由用户显式开始活动（268 §4）。 */
@@ -495,15 +499,20 @@ export class RoleService {
       expectedVersion?: number | undefined;
     },
   ): { stateVersion: number; updatedAt: string } {
-    return this.access.withStore(roleId, (storage) =>
-      storage.business.setState({
-        roleId,
-        state: input.state,
-        ...(input.expectedVersion === undefined
-          ? {}
-          : { expectedVersion: input.expectedVersion }),
-      }),
-    );
+    return this.access.withStore(roleId, ({business}) => business.db.transaction(() => {
+      const previous = business.getState(roleId).state;
+      const saved = business.setState({roleId,state:input.state,
+        ...(input.expectedVersion === undefined ? {} : { expectedVersion:input.expectedVersion })});
+      const { outfitId, outfitReviewedOn } = input.state;
+      // 只识别这次编辑真正改变的有效穿搭。导入带历史确认日期的状态仍沿用原日期。
+      if (typeof outfitId === "string" && outfitId !== previous.outfitId &&
+          (outfitReviewedOn === undefined || outfitReviewedOn === previous.outfitReviewedOn) &&
+          business.db.prepare("SELECT 1 FROM outfits WHERE role_id=? AND outfit_id=? AND deleted_at IS NULL").get(roleId,outfitId)) {
+        const now = this.now().toISOString();
+        new DailyOutfitStore(business.db,roleId,localDateFromIso(now,this.timeZone)).protectManual(saved.stateVersion,now);
+      }
+      return saved;
+    }).immediate());
   }
 
   createWindow(

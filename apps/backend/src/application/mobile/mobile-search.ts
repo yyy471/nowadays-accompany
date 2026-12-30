@@ -133,6 +133,7 @@ export function locateMobile(roles: RoleAccess, rooms: MobileRooms | undefined, 
       bytes -= size(messages.pop()!);
     }
   }
-  return { chatId, scopeVersion, messages, cursor: h.cursor, unread: h.unread, hasMore: first > 0,
+  // 此处的 cursor 只证明引用所依据的可见快照，定位页不签发已读或交棒凭证。
+  return { chatId, scopeVersion, targetRef: { messageId, revision }, messages, cursor: h.cursor, unread: h.unread, hasMore: first > 0,
     hasNewer: end < h.entries.length };
 }

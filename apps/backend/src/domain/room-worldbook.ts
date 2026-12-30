@@ -24,10 +24,14 @@ export function roomWorldbookOption(roleId: string, revision: number, book: Worl
 }
 
 /** 共享的是可知文字及地点元数据。图片引用、版本和使用许可都留在素材所属角色库。 */
-function publicEntry(entry: Entry): Entry {
+export function publicEntry(entry: Entry): Entry {
   const { id, title, keywords, content, enabled, visibility, channels, activation, place } = entry;
   return {
-    id, title, keywords, content, enabled, visibility,
+    id, title, keywords, content, enabled, visibility, ...(entry.constant && { constant: true }),
+    ...(entry.authorPriority !== undefined && { authorPriority: entry.authorPriority }),
+    ...(entry.triggerMode && { triggerMode: entry.triggerMode }),
+    ...(entry.semanticPolicy && { semanticPolicy: entry.semanticPolicy }),
+    ...(entry.aliases && { aliases: entry.aliases }),
     ...(channels && { channels }), ...(activation && { activation }),
     ...(place && { place: {
       ...(place.aliases && { aliases: place.aliases }), ...(place.category && { category: place.category }),

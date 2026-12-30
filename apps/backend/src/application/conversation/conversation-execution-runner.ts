@@ -62,6 +62,7 @@ import { matchableWorldbookEntries, WORLDBOOK_LOOKUP_TOOL } from "../../domain/w
 import { turnWorldbook } from "./turn-worldbook.js";
 import { resolveSceneBackground, type SceneBackground } from "../../domain/scene-background.js";
 import { acquireTurnModel } from "./turn-model.js";
+import { breaksPerformance, type PerformanceSeed } from "../../domain/performance-seed.js";
 import { performanceCatalog } from "../../domain/segment-performance.js";
 import { readWorldbookRuntime } from "../../storage/role/worldbook-store.js";
 import { TURN_PREPARATION_TIMEOUT_MS, TurnPreparation } from "./turn-preparation.js";
@@ -299,7 +300,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
     // DL-206：主对话按每次模型调用生效的服饰差分／语音开关启用内联演出；
     // 指令偏移由 agent-graph 的净正文累计偏移换算为最终正文绝对偏移。
     let inlinePerformance:
-      | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[] }
+      | { outfitId: string | null; directives: InlinePerformanceDirectiveInput[]; scope?: string; seed?: PerformanceSeed }
       | null = null;
     const sceneBackgrounds: { offset: number; background: SceneBackground }[] = [];
     let output: ConversationOutputDelivery | undefined;
@@ -420,7 +421,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const storyQuery = storyContinue ? storyContextQuery(recent) : "";
       const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
       const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
-      const recentReplies = completedReplies.filter(sameChannel).slice(-4).map(message => message.content);
+      const recentReplies = completedReplies.filter(sameChannel).slice(-6).map(message => message.content);
       const recentBoundary = hasRecentBoundary(recent);
       const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
       let contextPressureTriggered = false;
@@ -453,7 +454,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const behavior = new BehaviorContextFactory(storage.business.db, roleId, audience,
         exchangeTurn || opening ? { mode: "passive" } :
         autonomy ? { mode: "autonomy", query: extraQuery, reflection } :
-        directDialogue ? { mode: "direct", query: userLine || storyQuery || extraQuery, userLine } : { mode: "passive" });
+        directDialogue ? { mode: "direct", query: userLine || storyQuery || extraQuery, userLine } : { mode: "passive" },
+        directDialogue && !mobile && !continuationTask && !replyToolSource && dialogueMode === "chat" && pendingMessages.length
+          ? { executionId: execution.executionId, timeZone: this.ctx.timeZone } : undefined);
       const signalStore=new ConcernCaptureService(storage.business.db,roleId);
       const signalWindow=autonomy?storage.business.getDefaultWindow(roleId).windowId:windowId;
       const concern=!peer && !mobile && (directDialogue || reflection)
@@ -664,6 +667,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const resetScene = laterScene && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
       const gap = !!previousDate && !!firstDate && previousDate < firstDate;
+      if (inlinePerformance && directDialogue) {
+        const scope = JSON.stringify([roleId, windowId, replyChannel, dialogueMode, initialRoleMeta.definitionRevision,
+          frozenReplyStage?.stageId, frozenReplyStage?.stageEntryId, inlineVoice.revision, inlineVoice.ttsEngine, inlineVoice.enabled]);
+        inlinePerformance.scope = scope;
+        if (!stageJustChanged && !laterScene && !gap && !input.resume && !pendingLines.some(breaksPerformance)) {
+          const seed = store.outputs.performanceSeed(windowId, replyChannel, scope);
+          if (seed) inlinePerformance.seed = seed;
+        }
+      }
       const carried = resetScene && arrivedState && sceneGroups
         ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups, decayEmotion: true }, true) : arrivedState;
       const inertia = carried && projectEmotionalInertia(carried, roleplayTurn.emotionAges,
@@ -1200,15 +1212,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const automaticScene = replyChannel === "scene" && !completionOnly && autonomy === null && content.trim()
         ? this.ctx.autoScenes?.captureAutomaticConfig(roleId, storage.business.db) ?? null : null;
       const waiting = taskDecision?.action.kind === "pause" && taskDecision.action.waitReason === engineeringWait;
-      // DL-206：直接对话启用内联演出后，即使模型漏标或只有无效标记也走默认立绘链，
+      // 直接对话漏标时只消费已发布的短时预算，用尽即回默认立绘，
       // 不再提交后调用独立标注模型；未启用内联的特殊通道保留既有标注（含自主额度语义）。
       const inlineApplied = inlinePerformance !== null;
-      const inlineBinding =
-        inlinePerformance !== null && inlinePerformance.directives.length > 0
-          ? inlinePerformance
-          : null;
       const appearance = new AppearanceStore(storage.business.db, roleId);
-      const inlineOutfitId = inlineBinding?.directives.reduce<string | undefined>((latest, directive) =>
+      const inlineOutfitId = inlinePerformance?.directives.reduce<string | undefined>((latest, directive) =>
         directive.outfit && appearance.getOutfit(directive.outfit) !== null ? directive.outfit : latest, undefined);
       const replyStatePatch = { ...result.statePatch };
       if (replyChannel === "phone") {
@@ -1229,11 +1237,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ),
         countsAsConversationRound: autonomy === null,
         ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
-        ...(inlineBinding === null ? {} : { inlinePerformance: inlineBinding }),
+        ...(inlinePerformance === null ? {} : { inlinePerformance }),
         ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: context => {
           booksForTurn?.commit(context.now);
+          behavior.mentioned(context.replyMessage.messageId,context.replyMessage.content,context.now);
           return commitTurnScene({
             ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
             initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
@@ -1988,12 +1997,13 @@ function readInlineVoice(
   resolve: (
     settings: VoiceSettingsRecord,
   ) => { enabled: boolean; ttsEngine: string | null },
-): { enabled: boolean; ttsEngine: string | null } {
+): { enabled: boolean; ttsEngine: string | null; revision?: string } {
   try {
     const settings = new VoiceStore(storage.business.db, roleId).getSettings();
     return settings === null
       ? { enabled: false, ttsEngine: null }
-      : resolve(settings);
+      : { ...resolve(settings), revision: JSON.stringify([settings.updatedAt, settings.serviceId, settings.engine,
+        settings.voiceSource.kind === "preset" ? settings.voiceSource.voiceId : settings.voiceSource.referenceAssetId]) };
   } catch {
     return { enabled: false, ttsEngine: null };
   }

@@ -122,6 +122,8 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   assert.ok(!JSON.stringify(await read()).includes('我在雨天喜欢热茶'), '房间快照不带单聊原文');
   await capture('story');
   await closeDialog();
+  await wait("document.querySelector('.room-audience')?.textContent.includes('手机群聊 · 2 位成员可见')", '手机草稿显示群内范围');
+  await input('textarea[aria-label=群消息]', '核对群成员后再发');
   await openMembers();
   await toggleMember('晓枫', '同场对话', false);
   await toggleMember('晓枫', '手机群聊', false);
@@ -134,6 +136,13 @@ async function verifyRoomStory({ base, roleId, cmd, ev, wait, click, input, clos
   await toggleMember('小雨', '同场对话', false);
   assert.equal(await ev('memoryRequests'), 0, '创建、查看手记和调整成员都不读取单聊候选');
   await closeDialog();
+  await click('核对并发送');
+  await wait("document.querySelector('[role=alertdialog]')?.textContent.includes('阿澄、晓枫')", '听众退群后又重新加入也需核对');
+  await click('保留草稿');
+  await wait("!document.querySelector('[role=alertdialog]')", '取消后回到手机输入框');
+  assert.equal(await ev("document.querySelector('textarea[aria-label=群消息]').value"), '核对群成员后再发');
+  assert.deepEqual((await read()).turns, []);
+  await input('textarea[aria-label=群消息]', '');
 
   await input('textarea[aria-label=群消息]', '（心声：这句不想让大家听到）');
   await click('发到群里');

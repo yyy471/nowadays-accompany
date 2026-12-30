@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { shouldAdvanceFromGlobalKey } from './advance';
 import type { DialogueNavigation, RoomPosition } from './dialogue-navigation';
-import type { RoomDrafts } from './room-drafts';
+import { needsAudienceConfirmation, type RoomDrafts } from './room-drafts';
 import { segmentSpeechKey } from './segment-voice-key';
 import { AUTO_DEBOUNCE_MS } from './segment-voice-player';
 import { createTypingState } from './typing-state';
@@ -32,7 +32,7 @@ import cafe from '../assets/scene-backgrounds/cafe.webp';
 import neutral from '../assets/scene-backgrounds/neutral.webp';
 import './rooms.css';
 const sceneCategories={indoor,street,outdoor,cafe,neutral};
-import { bookCast, channelOf, nominationIssue, roomChannelLabels, roomHistoryLine, roomPerformance } from './room-performance';
+import { audienceHint, audienceLabel, bookCast, channelOf, nominationIssue, roomChannelLabels, roomHistoryLine, roomPerformance } from './room-performance';
 import { RoomBookField, RoomChannels, RoomMemoryNote, RoomOpening, RoomStory, useRoomBooks } from './RoomStory';
 import { RoomHistory, RoomPhone, SceneLog } from './RoomTranscript';
 import { RoomStageDialog, StagePolicyField } from './RoomStageSettings';
@@ -156,6 +156,7 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
   const [members,setMembers]=useState<string[]>([]);
   const [channel, setChannel] = useState<RoomChannel>('scene');
   const [premise, setPremise] = useState('');
+  const [realtime, setRealtime] = useState(false);
   const [sharedWorldbook, setBook] = useState<WorldbookRef | null>(null);
   const books = useRoomBooks(active && showCreate && !selected ? members : []);
   const cast = members.flatMap(roleId => {
@@ -234,12 +235,12 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
     setCreating(true); setError('');
     try {
       const room=await api<Snapshot>(roomsPath,{method:'POST',body:{name:name.trim(),roleIds:members,stageEvidencePolicy:policy,
-        channel, premise: premise.trim(), sharedWorldbook, ...(newAvatar && { avatar: newAvatar }),
+        channel, dialogueMode: realtime ? 'chat' : 'story', premise: realtime ? '' : premise.trim(), sharedWorldbook, ...(newAvatar && { avatar: newAvatar }),
         ...(service ? { directorModelBinding: { resourceId: service, modelName: model.trim() } } : {})}});
       openRoom(room.roomId, channel);setShowCreate(false);setName(null);setMembers([]);setAdvanced(false);setService('');setModel('');
       setNewAvatar(null); setQuery(''); scroll.current = 0;
       setPolicy('isolated');
-      setChannel('scene'); setPremise(''); setBook(null);
+      setChannel('scene'); setPremise(''); setRealtime(false); setBook(null);
     } catch(e){setError(errorText(e)); if (sharedWorldbook) books.refresh();}finally{setCreating(false);}
   }
   useLayoutEffect(() => {
@@ -263,7 +264,7 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
   }
   async function back() {
     if (showCreate && list.length) return setShowCreate(false);
-    if ((members.length || customName || newAvatar || premise || service || policy !== 'isolated') &&
+    if ((members.length || customName || newAvatar || premise || realtime || service || policy !== 'isolated') &&
       !await confirm({ title: '放弃新建群聊？', description: '尚未创建的房间和故事起点将不会保存。', confirmLabel: '放弃创建', cancelLabel: '继续编辑' })) return;
     onBack();
   }
@@ -334,12 +335,15 @@ export function RoomPage({ active, navigation, menuOpen, roles, onBack, drafts, 
             <RoomMemoryNote/>
             </div>
             <div className="room-new-story">
-              <h3><Icon name="notebook" size={17}/>故事开场</h3>
+              <h3><Icon name="notebook" size={17}/>房间开场</h3>
               <fieldset><legend>从哪里开始</legend>
                 <RoomChannels label="开场方式" value={channel} change={setChannel} disabled={creating}/>
-                <p>{channel === 'scene' ? '面对面说话，也能写下动作和场景。' : '先在群里发消息，约好见面再切到现场。'}两边是同一个故事。</p>
+                <p>{channel === 'scene' ? '面对面说话，也能写下动作和场景。' : '先在群里发消息，约好见面再切到现场。'}{!realtime && '两边是同一个故事。'}</p>
               </fieldset>
-              <RoomOpening premise={premise} change={setPremise} disabled={creating}/>
+              <Switch label="现实群聊" layout="trailing" hideValue checked={realtime}
+                disabled={creating} onCheckedChange={setRealtime}/>
+              {realtime ? <p>跟随现实时间，成员在下一次现场发言时同步今日穿搭。手动指定的穿搭保持不变。</p>
+                : <RoomOpening premise={premise} change={setPremise} disabled={creating}/>}
               <RoomBookField members={cast} options={books} value={sharedWorldbook} change={setBook} disabled={creating}/>
             </div>
             <Disclosure title="高级选项" description={(service ? '导演模型 · ' + (model || '待填写') : '自动选择导演模型') +
@@ -396,7 +400,11 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
   const [performing, setPerforming] = useState<RoomChannel>();
   const [requesting, setRequesting] = useState(false);
   const requestLock = useRef(false);
-  const { text: draft, sending, error: sendError } = useSyncExternalStore(drafts.subscribe, () => drafts.get(id, channel));
+  const currentDraft = useSyncExternalStore(drafts.subscribe, () => drafts.get(id, channel));
+  const { text: draft, sending, error: sendError } = currentDraft;
+  const audience = room?.audiences?.[channel];
+  const recheck = needsAudienceConfirmation(currentDraft, audience);
+  const hint = room && audienceHint(room, channel);
   const otherDraft = useSyncExternalStore(drafts.subscribe, () => drafts.get(id, other));
   const [voice,setVoice]=useState(()=>pref('voice'));
   const typing = useRef<ReturnType<typeof createTypingState> | null>(null);
@@ -563,7 +571,7 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
         snapshot: receive,
         delta: receive,
         metadata(data) {
-          const info = data as Pick<Snapshot, keyof Index | 'version' | 'seats' | 'sharedWorldbook'>;
+          const info = data as Pick<Snapshot, keyof Index | 'version' | 'seats' | 'sharedWorldbook' | 'audiences' | 'pendingAudience' | 'spatialState'>;
           if (info?.roomId === id && Number.isSafeInteger(info.metadataRevision) && typeof info.name === 'string' && Array.isArray(info.seats))
             session.metadata(info, info.seats, info.sharedWorldbook);
         },
@@ -691,6 +699,19 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
     const text = draft.trim();
     if (!room || !hasAudience || !text || sending || otherDraft.sending || requestLock.current || composing.current !== null) return;
     stopTyping();
+    if (recheck) {
+      if (!audience) return;
+      requestLock.current = true;
+      setConfirming(true);
+      try {
+        const accepted = await confirm({ title: '确认新的发送范围？', description: audienceLabel(room, channel, true),
+          confirmLabel: '确认发送', cancelLabel: '保留草稿' });
+        if (!accepted || drafts.get(id, channel).text.trim() !== text) return;
+      } finally {
+        requestLock.current = false;
+        setConfirming(false);
+      }
+    }
     if (phone && /[（(【*]\s*(?:心声[：:]|心理[：:]|内心独白|(?:我)?(?:心想|心里想|心中暗想|暗想|在心里(?:想|说|默念)))/u.test(text)) {
       requestLock.current = true;
       setConfirming(true);
@@ -706,7 +727,8 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
         setConfirming(false);
       }
     }
-    if (await drafts.send(id, body => command('messages', body), channel) && !phone) setInputOpen(false);
+    if (await drafts.send(id, body => command('messages', body), channel,
+      { view: audience, confirmed: recheck, refresh: () => void sync.current?.refresh() }) && !phone) setInputOpen(false);
   }
   const visibleText=live ? (waitingToRead ? segment?.text : Array.from(segment?.text??'').slice(0,chars).join('')) :display?.content;
   const roomLine = segment?.text ?? display?.content ?? '';
@@ -718,7 +740,7 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
   const callMember = !empty && <Button className="room-nominate" size="sm" variant="ghost"
     icon="person" aria-label="点名" title="选择一位成员接话" onClick={() => setChoosingSpeaker(true)}>点名</Button>;
   const opening = !current;
-  const canContinue = room && !room.ready && !unread && room.waitReason !== 'ROOM_DIRECTOR_UNAVAILABLE' && current?.status !== 'generating';
+  const canContinue = room && seats.some(s => !nominationIssue(s)) && !room.ready && !unread && room.waitReason !== 'ROOM_DIRECTOR_UNAVAILABLE' && current?.status !== 'generating';
   const continueAction = unread && elsewhere
     ? <Button size="sm" icon="play" onClick={() => switchChannel(other, true)}>{phone ? '回现场接着读' : '去群里接着读'}</Button>
     : waitingToRead ? <Button size="sm" icon="play" onClick={advance}>接着读</Button>
@@ -848,6 +870,13 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
         {tools}
       </div>}
       <div className="room-reply">
+        {room && <div className="room-audience" data-changed={recheck} role="status">
+          <span title={audienceLabel(room, channel, true)}><Icon name={phone ? 'phone' : 'accounts'} size={15}/>
+            {audienceLabel(room, channel)}</span>
+          {hint && <small>{hint}</small>}
+          {elsewhere && <small>上一棒来自{roomChannelLabels[channelOf(current)]}，这条将发到{roomChannelLabels[channel]}。</small>}
+          {recheck && !sendError && <small>发送范围有变化，请重新确认。</small>}
+        </div>}
         <div className="room-feedback">
         {!avg && activity && <small role="status">{activity}</small>}
         {room && !hasAudience && !empty && <small role="status">选中的成员暂时都收不到消息。</small>}
@@ -888,11 +917,11 @@ function RoomSession({ id, onBack, roles, drafts, position, onDirect, navigation
               onCompositionEnd={() => { endComposition(); typing.current?.input(); }}
               onBlur={stopTyping}
               rows={avg ? 1 : 2} value={draft} onChange={event => {
-                drafts.edit(id, event.target.value, channel);
+                drafts.edit(id, event.target.value, channel, audience);
                 typing.current?.input();
               }}/>
             <Button type="submit" variant="primary" size="sm" icon="send" disabled={!hasAudience || !draft.trim() || otherDraft.sending || requesting}
-              busy={sending}>{phone ? '发到群里' : '发送'}</Button>
+              busy={sending}>{recheck ? '核对并发送' : phone ? '发到群里' : '发送'}</Button>
           </form>
         </TheaterReply>
       </div>

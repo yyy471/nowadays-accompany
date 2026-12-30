@@ -9,7 +9,7 @@ import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("V82 升 V83 不改变旧批次，部分安装重跑和二次打开均幂等", t => {
+test("V82 升 V84 不改变旧批次，部分安装重跑和二次打开均幂等", t => {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nd-m4-"));
   t.after(() => dir.remove());
   const path = join(dir.path,"test.db");
@@ -21,7 +21,7 @@ test("V82 升 V83 不改变旧批次，部分安装重跑和二次打开均幂�
   for (let i=0;i<3;i++) {
     const next = openBusinessDatabase(path).db;
     try {
-      assert.equal(next.pragma("user_version",{simple:true}),83);
+      assert.equal(next.pragma("user_version",{simple:true}),84);
       assert.equal(next.prepare("SELECT state_version FROM mobile_reply_batches").pluck().get(),3);
       assert.equal(next.prepare("SELECT count(*) FROM mobile_bursts").pluck().get(),0);
       assert.deepEqual(next.pragma("foreign_key_check"),[]);

@@ -1,7 +1,7 @@
 import { requireCognitionAdmin } from "../../domain/mobile-cognition.js";
 import { createHash } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
-import { isCallTerminal, type CallRecord, type CallSegment, type LiveOptions } from "../../domain/mobile-live.js";
+import { afterglowKinds, isCallTerminal, type CallAfterglow, type CallRecord, type CallSegment, type LiveOptions } from "../../domain/mobile-live.js";
 import type { SecretCipher } from "../../security/secret-cipher.js";
 import type { AppStore } from "./app-store.js";
 
@@ -24,6 +24,16 @@ function read(value: unknown): CallRecord | undefined {
 function slot(record: CallRecord) {
   if (record.status === "unconfirmed" && record.reviewedAt === undefined) return 1;
   return isCallTerminal(record.status) ? null : 1;
+}
+
+export interface LiveSourceProof {
+  callId: string;
+  revision: string;
+  use: "futureLive";
+  grantId: string;
+  policyVersion: number;
+  expiresAt: number;
+  afterglowRevision?: string;
 }
 
 export class MobileLiveStore {
@@ -101,10 +111,45 @@ export class MobileLiveStore {
     return;
   }
 
-  archive(record: CallRecord, roleId: string, segments: CallSegment[]) {
-    const data = this.cipher.encrypt(JSON.stringify({ id: record.callId, owner: record.owner, segments }));
+  archive(record: CallRecord, roleId: string, segments: CallSegment[], kind?: CallAfterglow["kind"]) {
+    const data = this.cipher.encrypt(JSON.stringify({ id: record.callId, owner: record.owner, segments, kind }));
     this.app.db.prepare("INSERT INTO mobile_live_notes(call_id,role_id,encrypted) VALUES(?,?,?)")
       .run(record.callId, roleId, data);
+  }
+
+  // 余韵没有独立存档。每次重新校验原件、选留版本和用途，未选留的后一通不能复活前一通。
+  afterglow(owner: string, grantId: string, version: number, now: number, callId?: string,
+      desktop?: { builtinKey: string | null }): CallAfterglow | undefined {
+    if (desktop) requireCognitionAdmin(desktop.builtinKey);
+    const row = this.app.db.prepare(`SELECT c.state_json,n.encrypted,s.selection_version,s.uses_json,s.expires_at
+      FROM mobile_live_calls c JOIN mobile_live_notes n USING(call_id) JOIN mobile_live_note_scopes s USING(call_id)
+      WHERE c.owner_key=? AND s.grant_id=? AND s.policy_version=? AND c.call_id=(
+        SELECT call_id FROM mobile_live_calls WHERE owner_key=? AND json_extract(state_json,'$.status')='ended'
+        ORDER BY registered DESC,rowid DESC LIMIT 1)`).get(owner, grantId, version, owner) as
+      { state_json: string; encrypted: string; selection_version: number; uses_json: string; expires_at: number | null } | undefined;
+    if (!row || !this.options().enabled) return;
+    const record = read(row.state_json);
+    if (!record || (callId !== undefined && record.callId !== callId) || record.owner !== owner ||
+        record.status !== "ended" || record.memory !== "saved" ||
+        record.grantId !== grantId || record.policyVersion !== version || !record.memoryDigest ||
+        record.finishedAt === undefined || now < record.finishedAt || row.selection_version !== 1) return;
+    const expiresAt = Math.min(record.finishedAt + 30 * 60_000, row.expires_at ?? Infinity);
+    if (expiresAt <= now) return;
+    try {
+      const saved = JSON.parse(this.cipher.decrypt(row.encrypted) ?? "null");
+      if (saved?.id !== record.callId || saved.owner !== owner || !Array.isArray(saved.segments) || !saved.segments.length) return;
+      const uses = JSON.parse(row.uses_json);
+      if (!Array.isArray(uses)) return;
+      const destinations: CallAfterglow["allowedUses"] = desktop ? ["desktopRp"] : ["futureSms", "futureLive"];
+      const allowedUses = destinations.filter(use => uses.includes(use));
+      if (!allowedUses.length) return;
+      const confirmed = afterglowKinds.includes(saved.kind);
+      if (desktop && !confirmed) return;
+      const sourceRevision = createHash("sha256").update(JSON.stringify([record.callId, record.memoryDigest,
+        grantId, version, row.selection_version, allowedUses, expiresAt])).digest("base64url");
+      return { kind: confirmed ? saved.kind : "quiet", sourceKind: confirmed ? "confirmed" : "selected",
+        allowedUses, expiresAt, sourceRevision };
+    } catch { return; }
   }
 
   scope(callId: string, grantId: string, version: number, selection: number, uses: readonly string[],
@@ -123,6 +168,32 @@ export class MobileLiveStore {
       return scope.grant_id === grantId && scope.policy_version === version && (scope.expires_at === null || scope.expires_at > now)
         && (JSON.parse(scope.uses_json) as string[]).includes(use);
     }).slice(0, 3);
+  }
+
+  /** 只验证已投递的原件，不重算整份通话提示。绑定密文以识别选留正文被替换但编号未变的情况。 */
+  liveProof(owner: string, callId: string, grantId: string, policyVersion: number, now: number): LiveSourceProof | undefined {
+    const row = this.app.db.prepare(`SELECT c.state_json,n.encrypted,s.grant_id,s.policy_version,s.selection_version,
+      s.uses_json,s.expires_at FROM mobile_live_calls c JOIN mobile_live_notes n USING(call_id)
+      LEFT JOIN mobile_live_note_scopes s USING(call_id) WHERE c.owner_key=? AND c.call_id=?`).get(owner,callId) as
+      { state_json:string; encrypted:string; grant_id:string|null; policy_version:number|null; selection_version:number|null;
+        uses_json:string|null; expires_at:number|null } | undefined;
+    const record = row && read(row.state_json);
+    if (!row || !record || record.callId !== callId || record.owner !== owner || record.status !== "ended" ||
+        record.memory !== "saved" || !record.memoryDigest || !this.options().enabled) return;
+    if (row.grant_id === null) {
+      // 历史无范围记录仅限原手机授权，丢失新式范围行不能降级成历史记录。
+      if (record.grantId || policyVersion || !grantId.startsWith("legacy:") || !grantId.endsWith("/original")) return;
+    } else {
+      const uses: unknown = JSON.parse(row.uses_json ?? "null");
+      if (record.grantId !== grantId || record.policyVersion !== policyVersion || row.grant_id !== grantId ||
+          row.policy_version !== policyVersion || row.selection_version !== 1 ||
+          !Array.isArray(uses) || !uses.includes("futureLive")) return;
+    }
+    const expiresAt = row.expires_at ?? Infinity;
+    if (!(expiresAt > now)) return;
+    const revision = createHash("sha256").update(JSON.stringify([callId,record.memoryDigest,row.encrypted,
+      grantId,policyVersion,row.selection_version,row.uses_json,row.expires_at])).digest("base64url");
+    return { callId,revision,grantId,policyVersion,use:"futureLive",expiresAt };
   }
 
   get noteCount() {

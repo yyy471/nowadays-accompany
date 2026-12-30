@@ -15,6 +15,8 @@ import {
   PLACE_IMAGE_TYPES,
   sanitizeWorldbookDraftForSave,
   sanitizeWorldbookEntry,
+  SEMANTIC_POLICY_LABELS,
+  worldbookEntryFromFields,
   summarizeWorldbook,
   WORLDBOOK_BOOKS_MAX,
   WORLDBOOK_CONTENT_MAX,
@@ -37,6 +39,7 @@ type EntryModalState = {
   bookId: string;
   draft: Entry;
   keywordsText: string;
+  priorityText: string;
   imageRequest?: symbol;
   readingVisual?: boolean;
   imageError?: string;
@@ -177,10 +180,11 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
   }, [draft, saved]);
   const entryDirty = useMemo(() => {
     if (!entryModal) return false;
-    const initial = entryModal.isNew
+    const initial: Entry | undefined = entryModal.isNew
       ? { id: entryModal.draft.id, title: '', keywords: [], content: '', enabled: true, visibility: 'known' }
       : draft.find(item => item.id === entryModal.bookId)?.entries.find(row => row.id === entryModal.draft.id);
     return !!entryModal.imageRequest || entryModal.keywordsText !== initial?.keywords.join('\n')
+      || entryModal.priorityText !== String(initial?.authorPriority ?? '')
       || JSON.stringify(entryModal.draft) !== JSON.stringify(initial);
   }, [entryModal, draft]);
   preserveDraft.current = count > 0 || entryDirty || busy || choosingSource;
@@ -263,6 +267,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       bookId: book.id,
       draft: { id: crypto.randomUUID(), title: '', keywords: [], content: '', enabled: true, visibility: 'known' },
       keywordsText: '',
+      priorityText: '',
       isNew: true,
       showErrors: false,
       source: trigger,
@@ -275,6 +280,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
       bookId: targetBookId,
       draft: { ...targetEntry, keywords: [...targetEntry.keywords] },
       keywordsText: targetEntry.keywords.join('\n'),
+      priorityText: String(targetEntry.authorPriority ?? ''),
       isNew: false,
       showErrors: false,
       source: trigger,
@@ -283,10 +289,8 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
 
   const modalIssues = useMemo(() => {
     if (!entryModal) return [];
-    return worldbookEntryIssues(entryModal.bookId, {
-      ...entryModal.draft,
-      keywords: entryModal.keywordsText.split('\n'),
-    });
+    return worldbookEntryIssues(entryModal.bookId,
+      worldbookEntryFromFields(entryModal.draft, entryModal.keywordsText, entryModal.priorityText));
   }, [entryModal]);
 
   const modalFieldError = (field: Exclude<WorldbookField, 'name'>) =>
@@ -304,10 +308,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
 
   const commitEntryModal = () => {
     if (!entryModal || busy || entryModal.imageRequest || entryModal.readingVisual) return;
-    const candidate: Entry = {
-      ...entryModal.draft,
-      keywords: entryModal.keywordsText.split('\n'),
-    };
+    const candidate = worldbookEntryFromFields(entryModal.draft, entryModal.keywordsText, entryModal.priorityText);
     const entryProblems = worldbookEntryIssues(entryModal.bookId, candidate);
     if (entryProblems.length > 0) {
       setEntryModal(prev => prev ? { ...prev, showErrors: true } : prev);
@@ -362,6 +363,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           bookId: first.bookId,
           draft: { ...targetEntry, keywords: [...targetEntry.keywords] },
           keywordsText: targetEntry.keywords.join('\n'),
+          priorityText: String(targetEntry.authorPriority ?? ''),
           isNew: false,
           showErrors: true,
           source: null,
@@ -532,6 +534,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           </Field>
           <Switch label="常驻条目" layout="trailing" hideValue checked={isConstantEntry(entryModal.draft)}
             disabled={busy} onCheckedChange={constant => updateModalDraft({
+              ...(entryModal.draft.triggerMode && { triggerMode: constant ? 'constant' : 'keyword' }),
               constant, ...(entryModal.draft.activation && { activation: { ...entryModal.draft.activation, constant } }),
             })} />
           <Field
@@ -545,6 +548,23 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               disabled={busy}
               onChange={event => setEntryModal(prev => prev ? { ...prev, keywordsText: event.target.value } : prev)}
             />
+          </Field>
+          <Field label="作者优先级" error={modalFieldError('authorPriority')} hint="同等条件下数字越大越优先，留空按 0 处理。">
+            <Input inputMode="decimal" placeholder="0" disabled={busy} value={entryModal.priorityText}
+              onChange={event => {
+                const priorityText = event.currentTarget.value;
+                setEntryModal(prev => prev ? { ...prev, priorityText } : prev);
+              }} />
+          </Field>
+          <Field label="语义联想" error={modalFieldError('semanticPolicy')} hint="默认关闭。开启后，关键词未命中时可尝试联想。">
+            <Select value={entryModal.draft.semanticPolicy ?? 'off'} disabled={busy}
+              onChange={event => updateModalDraft({ semanticPolicy: event.target.value as Entry['semanticPolicy'] })}>
+              {Object.entries(SEMANTIC_POLICY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </Select>
+          </Field>
+          <Field label="触发别名" error={modalFieldError('aliases')} hint="每行一个，最多 16 个。仅用于开启后的联想，地点别名请在下方单独填写。">
+            <Textarea rows={2} value={entryModal.draft.aliases?.join('\n') ?? ''} disabled={busy}
+              onChange={event => updateModalDraft({ aliases: event.target.value.split('\n') })} />
           </Field>
           <Field label="设定正文" error={modalFieldError('content')}>
             <Textarea
@@ -591,7 +611,7 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
               } : prev)} />
           </div>
           {place && <>
-            <Field label="地点别名" error={modalFieldError('aliases')}
+            <Field label="地点别名" error={modalFieldError('placeAliases')}
               hint="每行一个，填写与条目标题指向同一处的名称。">
               <Textarea rows={2} value={place.aliases?.join('\n') ?? ''} disabled={busy}
                 onChange={event => updatePlace({ aliases: event.target.value.split('\n') })} />
@@ -776,6 +796,9 @@ export function WorldbooksPanel({ roleId, roleName, active, pausedWrite, guardWr
           <p className="config-worldbook-content">{selectedEntry.content}</p>
           <dl className="config-worldbook-fields">
             <div><dt>关键词</dt><dd>{isConstantEntry(selectedEntry) ? '常驻' : selectedEntry.keywords.join('、')}</dd></div>
+            <div><dt>作者优先级</dt><dd>{selectedEntry.authorPriority ?? 0}</dd></div>
+            <div><dt>语义联想</dt><dd>{SEMANTIC_POLICY_LABELS[selectedEntry.semanticPolicy ?? 'off']}</dd></div>
+            {selectedEntry.aliases?.length ? <div><dt>触发别名</dt><dd>{selectedEntry.aliases.join('、')}</dd></div> : null}
             {selectedEntry.place?.aliases?.length ? <div><dt>地点别名</dt><dd>{selectedEntry.place.aliases.join('、')}</dd></div> : null}
             {selectedEntry.place?.category && <div><dt>地点类别</dt><dd>{PLACE_CATEGORY_LABELS[selectedEntry.place.category]}</dd></div>}
           </dl>

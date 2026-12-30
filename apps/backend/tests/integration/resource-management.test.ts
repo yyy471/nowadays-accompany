@@ -66,7 +66,9 @@ test("配置闭环：建角色、配服务、存绑定后可以对话", { timeou
       { type: "completed", stopReason: "stop" },
     ],
   ]);
-  const fixture = createFixtureWithModel(model);
+  const fixture = createFixtureWithModel(model, {
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0 },
+  });
   try {
     const base = await start(fixture);
     const created = await api(base, "POST", "/v1/roles", {

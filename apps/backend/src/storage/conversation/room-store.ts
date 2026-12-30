@@ -208,7 +208,10 @@ export class RoomStore {
   }
 
   audienceChanged(state: RoomState, kind: "enter" | "leave" | "move" | "reunite" | "restore",
-      roleIds: readonly string[], source: string) {
+      roleIds: readonly string[], source: string, channels: readonly ("scene" | "phone")[] = ["scene"]) {
+    const previous = state.audienceEpoch ?? 0;
+    state.audienceEpochs ??= { scene: previous, phone: previous };
+    for (const channel of channels) state.audienceEpochs[channel]++;
     const epoch = state.audienceEpoch = (state.audienceEpoch ?? 0) + 1;
     const sequence = this.latest()?.seq ?? 0;
     const save = this.db.prepare("INSERT INTO room_audience_events VALUES(?,?,?,?,?,?,?,?)");
@@ -515,6 +518,14 @@ export class RoomStore {
     const originals = new Map(rows.flatMap(row => row.original ? [[row.turnId, row.original] as const] : []));
     return { nextBefore, originals, turns: rows.slice(0, limit).reverse().map(parseTurn) };
   }
+  /** 激活回执属于已完成的现场棒。撤回、重演和中断都不推进公共书的轮次。 */
+  environmentUsageBefore(before = Number.MAX_SAFE_INTEGER) {
+    const raw = this.db.prepare(`SELECT json_extract(data,'$.environmentUsage') FROM group_turns
+      WHERE seq<? AND ${observable} AND ${playerVisible} AND json_extract(data,'$.status')='completed'
+      AND json_extract(data,'$.kind')='role' AND coalesce(json_extract(data,'$.channel'),'scene')='scene'
+      ORDER BY seq DESC LIMIT 1`).pluck().get(before);
+    return typeof raw === "string" ? JSON.parse(raw) as RoomTurn["environmentUsage"] : undefined;
+  }
   recent(before = Number.MAX_SAFE_INTEGER, limit = ROOM_INTERACTION_WINDOW, desktopOnly = false) {
     const rows = this.db.prepare(`SELECT data FROM group_turns WHERE seq<? AND ${desktopOnly ? observable : published} AND ${playerVisible}
       ORDER BY seq DESC`).iterate(before) as Iterable<Row>;
@@ -664,6 +675,13 @@ export class RoomStore {
   }
   find(turnId: string) {
     const row = this.db.prepare("SELECT data FROM group_turns WHERE turnId=?").get(turnId) as Row | undefined;
+    return row && parseTurn(row);
+  }
+  /** 生成中的临时棒尚未写入当前场记，不能用它为离席时的状态背书。 */
+  latestSceneSource(): RoomTurn | undefined {
+    const row = this.db.prepare(`SELECT data FROM group_turns WHERE json_extract(data,'$.status')='completed'
+      AND coalesce(json_extract(data,'$.deleted'),0)=0 AND coalesce(json_extract(data,'$.channel'),'scene')='scene'
+      ORDER BY seq DESC LIMIT 1`).get() as Row | undefined;
     return row && parseTurn(row);
   }
   latest(): RoomTurn | undefined {

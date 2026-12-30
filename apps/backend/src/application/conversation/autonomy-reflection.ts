@@ -1,3 +1,4 @@
+import { planIdle, rhythmJitter } from "../../storage/conversation/autonomy-rhythm.js";
 import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
 import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { roomReflectionProjection } from "../memory/room-reflection-projection.js";
@@ -34,7 +35,7 @@ export const DEFAULT_REFLECTION_EVENING_JITTER_MAX_MS = 15 * 60_000;
 export const DEFAULT_REFLECTION_QUIET_START_HOUR = 0;
 export const DEFAULT_REFLECTION_QUIET_END_HOUR = 7;
 export const DEFAULT_REFLECTION_STARTUP_DELAY_BASE_MS = 15_000;
-export const DEFAULT_REFLECTION_STARTUP_JITTER_MAX_MS = 45_000;
+export const DEFAULT_REFLECTION_STARTUP_JITTER_MAX_MS = 105_000;
 
 export const REFLECTION_IDLE_WAKE_PREFIX = "reflection:idle:";
 export const REFLECTION_MEMORY_WAKE_PREFIX = "reflection:memory:";
@@ -149,6 +150,10 @@ export class AutonomyReflectionCoordinator {
     this.bootedAtMs = deps.now().getTime();
   }
 
+  firstActivationDelayMs(roleId: string) {
+    return this.startupDelayBaseMs + rhythmJitter([roleId, "first-activation"], this.startupJitterMaxMs);
+  }
+
   noteDirectChatActivity(roleId: string): void {
     if (!this.enabled || this.closed) {
       return;
@@ -238,8 +243,8 @@ export class AutonomyReflectionCoordinator {
 
     const snapshot = this.deps.roleAccess.withStore(roleId, (storage) => {
       const db = storage.business.db;
-      const role = db.prepare("SELECT first_activation_pending, last_opportunity_at, pending_reflection_seq,pending_reflection_at, pending_reflection_immediate FROM roles WHERE role_id = ?")
-        .get(roleId) as { first_activation_pending: number; last_opportunity_at:string|null; pending_reflection_seq:number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
+      const role = db.prepare("SELECT first_activation_pending, last_opportunity_at, last_meaningful_at, pending_reflection_seq,pending_reflection_at, pending_reflection_immediate FROM roles WHERE role_id = ?")
+        .get(roleId) as { first_activation_pending: number; last_opportunity_at:string|null; last_meaningful_at:string|null; pending_reflection_seq:number; pending_reflection_at: string | null; pending_reflection_immediate: number } | undefined;
       if (!role || role.first_activation_pending !== 0) return null;
       new ReflectionOpportunityStore(db,roleId).expire(nowIso);
       new ThreadFeedbackService(db,roleId).reconcile(nowIso);
@@ -249,18 +254,18 @@ export class AutonomyReflectionCoordinator {
 
       const directRows = db
         .prepare(
-          `SELECT m.created_at, m.status
+          `SELECT m.message_id, m.created_at, m.status
              FROM messages m
              JOIN windows w ON w.window_id = m.window_id
             WHERE w.role_id = ?
               AND w.source <> 'nowadays-autonomy'
-              AND ${LIVE_MESSAGE_SQL}
+              AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
               AND m.is_opening = 0
               AND m.status IN ('received', 'pending', 'generating', 'completed', 'interrupted')
             ORDER BY m.created_at DESC, m.rowid DESC
             LIMIT 50`,
         )
-        .all(roleId) as Array<{ created_at: string; status: string }>;
+        .all(roleId) as Array<{ message_id: string; created_at: string; status: string }>;
       const dbLastDirectMs = directRows.length > 0 ? parseMs(directRows[0]!.created_at) : null;
       // 只参加过群聊的普通角色也有空闲起点。这里仅读亲历的发言时间，不把群原文带进独处反思。
       const lastRoomAt = isAdminSeat(index.builtinKey) ? null : db.prepare(`
@@ -290,7 +295,7 @@ export class AutonomyReflectionCoordinator {
 
       const activityRows = db
         .prepare(
-          `SELECT started_at, finished_at, wake_id,
+          `SELECT activity_id, started_at, finished_at, wake_id,
               (SELECT record_kind FROM autonomy_records r WHERE r.execution_id=a.execution_id) AS record_kind
              FROM autonomy_activities a
             WHERE role_id = ?
@@ -298,6 +303,7 @@ export class AutonomyReflectionCoordinator {
             LIMIT 50`,
         )
         .all(roleId) as Array<{
+          activity_id: string;
           started_at: string;
           finished_at: string | null;
           wake_id: string | null;
@@ -354,6 +360,8 @@ export class AutonomyReflectionCoordinator {
         generation: role.pending_reflection_seq,
         formedAtMs: parseMs(role.pending_reflection_at),
         immediate: role.pending_reflection_immediate === 1,
+        eventKey: JSON.stringify([directRows[0]?.message_id, dbLastDirectMs, lastRoomAt,
+          activityRows[0]?.activity_id, dbLastAutonomyMs, role.last_meaningful_at]),
         dbLastDirectMs,
         lastRoomMs: parseMs(lastRoomAt),
         sharedRoomMs: parseMs(roomReflectionProjection(db,roleId,todayLocalDate,nowIso).latest),
@@ -457,13 +465,14 @@ export class AutonomyReflectionCoordinator {
     // 3) DL-224 A：空闲 3–5 小时防断链唤醒（避开本地安静时段 00:00–07:00，并在冷启动时错峰避免多角色齐发）
     const lastTouchMs = Math.max(lastDirectMs, lastActivityMs, snapshot.lastRoomMs ?? 0);
     if (lastTouchMs > 0) {
-      const idleIntervalMs =
-        this.idleBaseMs + deterministicJitterMs(`${roleId}:idle`, this.idleJitterMaxMs);
-      const startupFloorMs =
-        this.bootedAtMs +
-        this.startupDelayBaseMs +
-        deterministicJitterMs(`${roleId}:startup`, this.startupJitterMaxMs);
-      let idleDueMs = Math.max(lastTouchMs + idleIntervalMs, startupFloorMs, lastDirectMs + this.directChatCooldownMs);
+      const planned = this.deps.roleAccess.withStore(roleId, ({business}) => planIdle(business.db, {
+        roleId, eventKey: snapshot.eventKey, localDate: todayLocalDate, now: nowIso,
+        anchorMs: lastTouchMs, baseMs: this.idleBaseMs, jitterMs: this.idleJitterMaxMs,
+        earliestMs: Math.max(this.bootedAtMs + this.firstActivationDelayMs(roleId), lastDirectMs + this.directChatCooldownMs),
+      }));
+      // 同一周期重开会原样返回过期的 next_idle_at。仅在调度层叠加本次启动门槛，不改周期、提醒或记忆机会。
+      let idleDueMs = Math.max(planned, this.bootedAtMs + this.firstActivationDelayMs(roleId),
+        lastDirectMs + this.directChatCooldownMs);
       idleDueMs = this.deferPastQuietHours(Math.max(idleDueMs, nowMs), idleDueMs);
       candidates.push({
         priority: 3,

@@ -11,7 +11,7 @@ import type { RoleAccess } from "../role/role-access.js";
 import { estimateWireRequestTokens, getTokenEstimationMeta } from "./context-budget.js";
 import { DeferredSceneExtraction, matchesPublishedReply, ownsExtraction, SCENE_EXTRACTION_CONCURRENCY } from "./deferred-scene-extraction.js";
 import {
-  buildSceneExtractionPrompt,
+  buildSceneExtractionPrompt, extractionSourcePlan, planSourceWindows, SOURCE_WINDOW, type ExtractionSourcePlan,
   parseSceneExtraction,
   type ExtractionMetrics,
   type SceneExtractionInput,
@@ -59,16 +59,15 @@ const rejected = (code: string, diagnosticReason?: string): SceneExtractionResul
   ...(diagnosticReason && diagnosticReason !== code ? { diagnosticReason } : {}),
 });
 
-/** 超预算时保留未知，不裁剪原话，以免截掉否定、假设或证据位置；返回明确原因便于诊断。 */
+/** 只在本地调整原文窗口。每次都按真实协议复算，所有候选都超预算才拒绝，不试发。 */
 function requestFor(
   { config, modelName, resourceId }: SceneExtractionBinding,
   input: SceneExtractionInput,
   signal: AbortSignal,
-): { request: ModelRequest; reason?: undefined } | { request: null; reason: string } {
-  const prompt = buildSceneExtractionPrompt(input);
-  if (!prompt) {
-    const totalChars = input.userLines.reduce((n, text) => n + text.length, input.reply.length);
-    const reason = input.userLines.length > 32 || totalChars > 8192
+): { request: ModelRequest; plan: ExtractionSourcePlan; reason?: undefined } | { request: null; reason: string } {
+  const initial = extractionSourcePlan(input);
+  if (!initial) {
+    const reason = input.userLines.length > 32
       ? "SCENE_EXTRACTION_INPUT_TOO_LONG"
       : "SCENE_EXTRACTION_INPUT_UNAVAILABLE";
     return { request: null, reason };
@@ -76,20 +75,24 @@ function requestFor(
   const maxOutputTokens = Math.min(1024, config.maxOutputTokens ?? Infinity,
     Math.floor((config.maxOutputChars ?? Infinity) / 4));
   if (maxOutputTokens < 64) return { request: null, reason: "SCENE_EXTRACTION_BUDGET_EXCEEDED" };
-  const request: ModelRequest = {
-    modelName, resourceId, system: prompt.system, tools: [], signal, maxOutputTokens,
-    messages: [{ role: "user", content: prompt.user }],
-    sampling: { reasoningEffort: "off" },
-  };
-  const wire = serializeModelRequest(config.protocol, config.baseUrl, request, config.provider, config.vertexSafety);
   const { maxErrorRatio } = getTokenEstimationMeta(config.protocol, modelName, config.provider);
-  const tokens = estimateWireRequestTokens(wire, config.protocol, modelName, config.provider);
-  if (wire.length > Math.min(64_000, (config.maxInputChars ?? Infinity) - maxOutputTokens * 4) ||
-      tokens * (1 + maxErrorRatio) > Math.min(16_000, config.maxInputTokens ?? Infinity,
-        (config.contextWindowTokens ?? Infinity) - maxOutputTokens)) {
-    return { request: null, reason: "SCENE_EXTRACTION_BUDGET_EXCEEDED" };
+  const limits = initial.clipped ? [SOURCE_WINDOW, 6144, 4096, 2048, 1024] : [SOURCE_WINDOW];
+  for (const limit of limits) {
+    const plan = limit === SOURCE_WINDOW ? initial : planSourceWindows(initial.sources, limit);
+    if (!plan.windows.some(w => w.source === "R1")) continue;
+    const prompt = buildSceneExtractionPrompt(input, plan)!;
+    const request: ModelRequest = {
+      modelName, resourceId, system: prompt.system, tools: [], signal, maxOutputTokens,
+      messages: [{ role: "user", content: prompt.user }],
+      sampling: { reasoningEffort: "off" },
+    };
+    const wire = serializeModelRequest(config.protocol, config.baseUrl, request, config.provider, config.vertexSafety);
+    const tokens = estimateWireRequestTokens(wire, config.protocol, modelName, config.provider);
+    if (wire.length <= Math.min(64_000, (config.maxInputChars ?? Infinity) - maxOutputTokens * 4) &&
+        tokens * (1 + maxErrorRatio) <= Math.min(16_000, config.maxInputTokens ?? Infinity,
+          (config.contextWindowTokens ?? Infinity) - maxOutputTokens)) return { request, plan };
   }
-  return { request };
+  return { request: null, reason: "SCENE_EXTRACTION_BUDGET_EXCEEDED" };
 }
 
 async function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -218,7 +221,7 @@ export class SceneExtractionService {
       const work = withModelClaim(
         this.deps.claimModelCall(roleId, binding.resourceId),
         () => new Error("SCENE_EXTRACTION_UNAVAILABLE"),
-        () => this.run(roleId, executionId, binding, input, request, abortCode, job),
+        () => this.run(roleId, executionId, binding, input, request, prepared.plan, abortCode, job),
       ).finally(() => {
         this.pending.delete(roleId);
         if (!job) this.deps.onIdle?.(roleId, executionId);
@@ -234,7 +237,7 @@ export class SceneExtractionService {
   }
 
   private async run(roleId: string, executionId: string, binding: SceneExtractionBinding,
-    input: SceneExtractionInput, request: ModelRequest, abortCode: () => string,
+    input: SceneExtractionInput, request: ModelRequest, plan: ExtractionSourcePlan, abortCode: () => string,
     job?: SceneExtractionJob): Promise<SceneExtractionResult> {
     const { resourceId, modelName, config } = binding;
     const model = this.deps.modelFactory(binding);
@@ -270,7 +273,7 @@ export class SceneExtractionService {
         onUsage: value => { usage = value; },
       }), this.shutdown.signal);
       request.signal?.throwIfAborted();
-      result = parseSceneExtraction(input, text, metrics);
+      result = parseSceneExtraction(input, text, metrics, plan);
       if (result.rejected.length && !metrics.rejectedByField.response) {
         const rejectedFields = (Object.keys(metrics.rejectedByField) as typeof metrics.appliedFields)
           .filter(field => !metrics.appliedFields.includes(field));

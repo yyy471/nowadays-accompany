@@ -19,7 +19,8 @@ const definition = { displayName: "阿临", definition: { text: "你叫阿临，
 function installation(t: TestContext, options: BackendAppOptions = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nowadays-first-activation-"));
   const config = parseBackendConfig(["--app-root", root, "--port", "0"]);
-  const open = () => createBackendApp(config, { disableMemoryRuntime: true, ...options });
+  const open = () => createBackendApp(config, { disableMemoryRuntime: true, ...options,
+    autonomyReflection: { startupDelayBaseMs: 0, startupJitterMaxMs: 0, ...options.autonomyReflection } });
   let app = open();
   t.after(async () => {
     await app.close();

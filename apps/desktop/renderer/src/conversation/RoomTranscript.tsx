@@ -7,7 +7,7 @@ import { Button, ControlButton, Icon, SearchInput, Select } from '../ui';
 import { RoomChannels } from './RoomStory';
 import { useHistorySearch } from './history-search';
 import { dateLabel, dayKey, keyToDate, termsFor } from './history';
-import { channelOf, nominationIssue, replyTarget, roomChannelLabels, roomHistoryLine, seatPresent } from './room-performance';
+import { audienceNames, channelOf, nominationIssue, replyTarget, roomChannelLabels, roomHistoryLine, roomListeners } from './room-performance';
 import { mergeRoomHistory, type Page, type RoomChannel, type Snapshot, type Turn } from './room-sync';
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -18,6 +18,24 @@ function Time({ value }: { value?: string }) {
   if (!Number.isFinite(time)) return null;
   const label = "消息记录时间 " + new Date(time).toLocaleString('zh-CN');
   return <time dateTime={value} title={label} aria-label={label}>{clock.format(time)}</time>;
+}
+
+export function AudienceDetails({ room, turn }: { room: Snapshot; turn: Turn }) {
+  const view = turn.audience;
+  const ids = view?.listenerIds ?? turn.witnesses;
+  if (!ids) return null;
+  const phone = channelOf(turn) === 'phone';
+  const addressed = view?.addressedIds ?? turn.addressedTo;
+  const origin = !view ? '来源未记录' : view.originKind === 'restricted_mobile' ? '真实移动端（受限授权）' :
+    phone ? '桌面手机群聊' : '桌面同场对话';
+  const reply = turn.replyToTurnId && room.turns.find(t => t.turnId === turn.replyToTurnId &&
+    t.revision === (turn.replyToRevision ?? 1) && roomHistoryLine(t));
+  return <details className="room-audience-details">
+    <summary>{origin}{view && !phone && ' · ' + view.zoneLabel} · {ids.length} 位听众</summary>
+    <div>{phone ? '当时可见' : '当时在场'}　{audienceNames(room, ids, turn) || '仅自己'}</div>
+    {!!addressed?.length && <div>对谁说　{audienceNames(room, addressed, turn)}</div>}
+    {reply && <div>回应　{reply.name} · {roomChannelLabels[channelOf(reply)]}</div>}
+  </details>;
 }
 
 export function RoomHistory({ path, room, initial }: { path: string; room: Snapshot; initial: RoomChannel | 'all' }) {
@@ -132,6 +150,7 @@ export function RoomHistory({ path, room, initial }: { path: string; room: Snaps
             <Time value={turn.createdAt}/>
           </header>
           <p>{turn.content}</p>
+          <AudienceDetails room={room} turn={turn}/>
           {turn.scene && <>
             <Button size="sm" icon="image" aria-expanded={imageId === turn.scene.assetId}
               onClick={() => setImageId(imageId === turn.scene?.assetId ? '' : turn.scene!.assetId)}>
@@ -214,6 +233,7 @@ export function RoomPhone({ room, atEnd, onEnd, history, position, directMember 
           {turn.kind === 'role' && <MessageFace turn={turn} room={room} directMember={directMember}/>}
           <div>
             <header><strong>{turn.name}</strong>{target && <span>回应 {target}</span>}
+              {turn.audience?.originKind === 'restricted_mobile' && <span>受限移动端</span>}
               {turn.status === 'interrupted' && <span>已中断</span>}<Time value={turn.createdAt}/></header>
             <p>{turn.status === 'generating' ? turn.segments.map(segment => segment.text).join('') : turn.content}</p>
           </div>
@@ -255,7 +275,7 @@ export function SceneLog({ room, display, nominate, position, directMember }: {
     {entries.map(turn => <p className="room-log-entry" key={turn.turnId}>
       {turn.speakerRoleId && <MessageFace turn={turn} room={room} directMember={directMember}/>}
       <span>
-        {turn.speakerRoleId && room.seats.some(s => s.roleId === turn.speakerRoleId && seatPresent(s, 'scene') && !nominationIssue(s))
+        {turn.speakerRoleId && roomListeners(room, 'scene').some(s => s.roleId === turn.speakerRoleId && !nominationIssue(s))
           ? <ControlButton data-no-advance title={'点名' + turn.name + '接话，会使用模型'} onClick={() => nominate(turn.speakerRoleId!)}>{turn.name}</ControlButton>
           : <strong>{turn.name}</strong>}{turn.status === 'interrupted' && '（已中断）'}　{turn.content}
       </span>

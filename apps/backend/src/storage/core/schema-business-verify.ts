@@ -15,6 +15,12 @@ export const BUSINESS_TRIGGERS = [
 
 const stageEvidenceKey = ["role_id", "target_scope", "stage_entry_id", "card_revision", "rule_id", "evidence_fingerprint"];
 export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
+  { table: "autonomy_rhythm", strictDefinition: true, checkForeignKeys: true, primaryKey: ["role_id"],
+    columns: ["role_id","cycle_seq","local_date","last_event_key","next_idle_at","updated_at"] },
+  { table: "daily_outfit_reviews", strictDefinition: true, checkForeignKeys: true, primaryKey: ["role_id","local_date"],
+    columns: ["role_id","local_date","status","expected_state_version","model_call_id","counted","outfit_id","created_at","updated_at"] },
+  { table: "memory_surface_receipts", strictDefinition: true, checkForeignKeys: true, primaryKey: ["role_id","execution_id"],
+    columns: ["role_id","execution_id","event_id","status","recalled_at","retained_at","mentioned_at","message_id"] },
   { table: "mobile_cognition_sources", columns: ["source_id","chat_id","grant_id","source_epoch","kind","ref_id","revision","ordinal","revoked_at"] },
   { table: "mobile_cognition_items", columns: ["item_id","chat_id","grant_id","category","state","summary","expires_at","updated_at"] },
   { table: "mobile_cognition_dependencies", columns: ["item_id","source_id"] },
@@ -535,6 +541,7 @@ export const BUSINESS_COLUMNS: readonly RequiredColumns[] = [
 ];
 
 export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
+  { name: "idx_surface_cooldown", table: "memory_surface_receipts", columns: ["role_id","event_id","mentioned_at"], unique: false, partial: false },
   { name: "idx_mobile_sources_scope", table: "mobile_cognition_sources", columns: ["chat_id","grant_id","ordinal"], unique: false, partial: false },
   { name: "idx_mobile_items_scope", table: "mobile_cognition_items", columns: ["chat_id","grant_id","state"], unique: false, partial: false },
   { name: "idx_mobile_delivery_grant", table: "mobile_cognition_deliveries", columns: ["grant_id","invalidated_at"], unique: false, partial: false },
@@ -932,6 +939,7 @@ export const BUSINESS_INDEXES: readonly RequiredIndex[] = [
     name: "idx_message_scene_snapshots_window_seq",
     table: "message_scene_snapshots",
     columns: ["window_id", "sequence"],
+    descending: ["sequence"],
     unique: false,
     partial: false,
   },

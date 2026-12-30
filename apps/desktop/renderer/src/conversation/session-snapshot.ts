@@ -336,7 +336,7 @@ export function applyAnnotationUpdate(current: SessionState, messageId: string, 
   if (!items.length) return;
   const matches = new Set(items.map(item => item.segmentId));
   const updated = (entry: Pick<MessageEntry, 'segments' | 'revision'>) => {
-    if (!entry.segments.some(segment => matches.has(segment.segmentId))) return;
+    if (!entry.segments.some(segment => !segment.performancePublished && matches.has(segment.segmentId))) return;
     const revision = revisionOf(entry);
     return { segments: applySegmentAnnotations(entry.segments, items),
       revision: { ...revision, annotationRevision: revision.annotationRevision + 1 } };

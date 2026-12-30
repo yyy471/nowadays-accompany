@@ -1,6 +1,7 @@
 import type { MobileActorMeter } from "./room-model.js";
 import { MobileRoomRun, roomPrice, runChanged, turnToken, type RoomPrice } from "./mobile-room-run.js";
-import { audienceSeats, departedZone, freezeAudience, inFocus, initialSpace, moveMembers, type RoomMove } from "../../domain/room-audience.js";
+import { audienceSeats, currentAudienceView, departedZone, freezeAudience, historicalAudience, inFocus,
+  initialSpace, moveMembers, type ExpectedAudience, type RoomMove } from "../../domain/room-audience.js";
 import { disclosureProof, projectRoomContext, publicTurn } from "./room-context-projector.js";
 import { observationHash, projectPublishedObservation, roomSourceHash, validPublicationUnit } from "../../domain/room-observation.js";
 import type Database from "better-sqlite3";
@@ -33,7 +34,10 @@ import type { DirectorPublicSeat, RoomPublicPosition } from "../../domain/room-t
 import { directorSeats, publicPosition } from "./room-director-context.js";
 import { fastDecision, speakerEligibility, newExchange, spendBeat, refundBeat, returnSpeaker } from "./room-speaker-funnel.js";
 import { startsLaterScene } from "./dialogue-continuity.js";
-import { preparePublicRoomScene, reentryLedger, withoutDepartedRoomSeats } from "./room-ledger.js";
+import { createEmptyWindowSceneState } from "../../domain/scene-ledger.js";
+import { publicRoomLedger, preparePublicRoomScene, reentryLedger, withoutDepartedRoomSeats } from "./room-ledger.js";
+import { departedAfter, departureEpochs, leaveScene, reconcileCarry, returnToScene,
+  validateRestoredScene, visibleCarry } from "./room-reentry.js";
 import type { RoomTaskAnchor } from "./task-lifecycle.js";
 import type { RoomSceneState, RoomSeat, RoomTurn } from "./room-turn.js";
 import { invalidateMobileRoom } from "../../storage/conversation/mobile-room-interactions.js";
@@ -55,23 +59,27 @@ import type { RoomStageEvidenceService } from "./room-stage-evidence-service.js"
 import type { MessageChannel } from "../../domain/conversation-records.js";
 import type { RoomWorldbookOption, RoomWorldbookRef } from "../../domain/room-worldbook.js";
 import { roomStoryBeat, type RoomStoryBeat } from "./room-story.js";
+import { roomEnvironment, type RoomEnvironmentSources } from "./room-environment.js";
+import { publicEnvironment } from "../../domain/room-environment-anchor.js";
 import { continuityContext, summaryReadiness } from "./room-continuity.js";
 import { roomRecollections } from "./room-recollections.js";
 
 interface RoomSetup {
+  dialogueMode?: "chat" | "story" | undefined;
   avatar?: Buffer | undefined;
   channel?: MessageChannel | undefined;
   premise?: string | undefined;
   sharedWorldbook?: RoomWorldbookRef | null | undefined;
 }
 
-interface RoomDeps {
+interface RoomDeps extends RoomEnvironmentSources {
   stageEvidence?: RoomStageEvidenceService;
   now(): Date;
   index: Database.Database;
   root: string;
   scenes: RoomSceneGenerator;
   seat(id: string): RoomSeat;
+  dailyAppearance?(id: string): { outfitId: string; assetId: string | null; homeAssetId: string | null } | undefined;
   available(id: string): boolean;
   canSpeak(id: string): boolean;
   observeActivity?(listener: (roleId: string) => void): () => void;
@@ -107,7 +115,7 @@ function nextChannel(state: State) {
   return state.pendingChannel ?? state.channel ?? "scene";
 }
 
-function sceneBefore(state: State, turn: RoomTurn): RoomSceneState {
+function sceneBefore(room: RoomStore, state: State, turn: RoomTurn): RoomSceneState {
   const present = turn.mobileWitnesses ?? turn.witnesses;
   const before: RoomSceneState = {
     background: null, present,
@@ -118,15 +126,23 @@ function sceneBefore(state: State, turn: RoomTurn): RoomSceneState {
   };
   // 群消息不携带现场快照。即使消息由全群见证，也不能据此向后来者转交上次见面的站位和持物。
   if (turn.channel === "phone") return before;
+  const returning = new Map(present.filter(id => state.reentry?.[id]?.returnEpoch !== undefined)
+    .map(id => [id,turn.departureEpochs?.[id] ?? 0]));
+  const consume = (ledger?: State["ledger"]) =>
+    visibleCarry(state,ledger,returning,new Date(turn.createdAt),id => room.find(id),turn.kind === "role");
   const snapshot = { background: state.background ?? null, ...(state.ledger && { ledger: state.ledger }) };
   if (state.sceneScope && !sharedWith(state.sceneScope.witnesses, present)) {
     turn.previousScene = snapshot;
     if (!state.sceneScope.paused && (state.spatialState?.revision ?? 0) === 0) {
       const visible = reentryLedger(state.ledger, present);
-      if (visible) before.ledger = visible;
+      if (visible) {
+        before.ledger = visible;
+      }
     }
+    consume(before.ledger);
     return before;
   }
+  consume();
   return { ...before, ...snapshot };
 }
 
@@ -153,6 +169,7 @@ function resetRevision(state: State, turn: RoomTurn) {
     turn.assetId = turn.preSeat.assetId;
   }
   restoreScene(state, turn);
+  validateRestoredScene(state, turn);
   if (turn.proposedAudience) {
     turn.addressedTo = turn.proposedAudience;
     delete turn.proposedAudience;
@@ -160,6 +177,7 @@ function resetRevision(state: State, turn: RoomTurn) {
   delete turn.disclosureProof;
   delete turn.explicitHandoff;
   delete turn.afterLedger;
+  delete turn.environmentUsage;
   turn.scene = null;
   turn.content = "";
   turn.segments = [];
@@ -267,13 +285,33 @@ export class GroupRooms {
     const room = this.get(id), turn = room.latest();
     if (this.closed || !turn || turn.channel === "phone" || turn.turnId !== turnId || turn.revision !== revision || turn.deleted || turn.status !== "completed")
       throw conflict("发言已更新");
-    const { anchor: target, generate } = this.deps.scenes.prepare(id, turn, layer, automatic);
+    const initial = room.read();
+    const capture = (source: RoomTurn, state: State, config?: SceneImageConfigSnapshot) =>
+      this.deps.scenes.prepare(id, source, layer, roomEnvironment(room, state, source.witnesses, this.deps, source).anchor, config);
+    const { anchor: target, generate } = capture(turn, initial, automatic);
     if (turn.scene?.layer === layer && turn.scene.inputHash === target.inputHash) return Promise.resolve();
     const key = JSON.stringify(target);
     const active = this.images.get(key);
     if (active) return active.promise;
     const jobId = randomUUID(), controller = new AbortController();
     const now = () => this.deps.now().toISOString();
+    // 允许同一现场继续交棒。换幕、换区、公开环境或素材变化后，旧图不得回填。
+    const sceneKey = (state: State) => roomSourceHash([state.boundary?.generation, state.spatialState?.focusZoneId,
+      state.spatialState?.revision, state.ledger?.timeAndScene, state.ledger?.userLocked.windowRules,
+      state.background, state.sharedWorldbook, state.seats.find(s => s.roleId === turn.speakerRoleId)?.outfitId]);
+    const acceptedScene = sceneKey(initial);
+    const currentSource = () => {
+      const source = room.find(target.turnId), state = room.read();
+      if (this.closed || controller.signal.aborted || !source || source.deleted || source.revision !== target.revision ||
+          source.status !== "completed" || source.channel === "phone" || source.audienceSnapshot?.playerWitnessed === false ||
+          sceneKey(state) !== acceptedScene || !source.speakerRoleId || !this.deps.exists(source.speakerRoleId)) return;
+      try {
+        if (capture(source, state).anchor.inputHash === target.inputHash) return source;
+      } catch { /* 参考图、服务或角色库已不可用，原授权不再有效。 */ }
+    };
+    const discard = () => {
+      if (room.transitionImage(jobId, target, "discarded", now())) this.mediaChanged(room);
+    };
     room.db.transaction(() => {
       const acceptedAt = now();
       room.queueImage(jobId, target, acceptedAt);
@@ -290,26 +328,23 @@ export class GroupRooms {
       if (!started) return;
       this.publish(id);
       try {
-        controller.signal.throwIfAborted();
+        if (!currentSource()) return room.db.transaction(discard)();
         const image = await generate(controller.signal);
         room.db.transaction(() => {
-          const source = room.find(target.turnId);
-          if (this.closed || controller.signal.aborted || !source || source.deleted || source.revision !== target.revision ||
-              source.status !== "completed" || source.audienceSnapshot?.playerWitnessed === false || (source.witnesses.length > 1 && target.layer !== "background")) {
-            room.transitionImage(jobId, target, "discarded", now());
-            return;
-          }
+          const source = currentSource();
+          if (!source) return discard();
           if (!room.transitionImage(jobId, target, "succeeded", now())) return;
           source.scene = { ...storeRoomScene(room.db, source, target.layer, image.data, image.mediaType), inputHash: target.inputHash };
           room.update(source);
           this.mediaChanged(room);
         })();
       } catch (error) {
-        room.db.transaction(() => {
-          if (room.transitionImage(jobId, target, controller.signal.aborted ? "discarded" : "failed", now()))
-            this.mediaChanged(room);
+        const failed = room.db.transaction(() => {
+          if (!currentSource()) return discard();
+          if (room.transitionImage(jobId, target, "failed", now())) this.mediaChanged(room);
+          return true;
         })();
-        if (!controller.signal.aborted) throw error;
+        if (failed) throw error;
       } finally {
         if (!this.closed) this.publish(id);
       }
@@ -343,13 +378,13 @@ export class GroupRooms {
         // 暂停后再恢复也可能回到相同的名单。只比当前集合会误认旧摘要和旧约仍然有效。
         const state = room.read(), latest = room.latest();
         const channel = state.channel ?? "scene";
-        const participating = state.seats.some(s => s.roleId === id && participates(state, s, channel)) &&
-          (channel === "phone" || inFocus(state, id));
+        const channels = (["scene", "phone"] as const).filter(c =>
+          audienceSeats(state, c, () => true).some(s => s.roleId === id));
         const prior = wasActive ?? (latest?.audienceSnapshot && latest.channel === channel &&
           latest.audienceSnapshot.audienceEpoch === (state.audienceEpoch ?? 0) ? latest.witnesses.includes(id) : active);
-        if (!state.mobile && participating && active !== prior) {
+        if (!state.mobile && channels.length && active !== prior) {
           room.db.transaction(() => {
-            room.audienceChanged(state, active ? "enter" : "leave", [id], "availability");
+            room.audienceChanged(state, active ? "enter" : "leave", [id], "availability", channels);
             delete state.planned;
             this.changed(room, state);
           })();
@@ -435,6 +470,8 @@ export class GroupRooms {
     const info = { metadataRevision: 0, roomId: randomUUID(), name, avatarId: setup.avatar ? randomUUID() : null,
       directorResourceId: director?.resourceId ?? null, directorModelName: director?.modelName ?? null, createdAt: this.deps.now().toISOString() };
     this.open(info, { seats, spatialState: initialSpace({ seats }), audienceEpoch: 0, used: 0, pending: null, presented: null, ready: false, version: 0, waitReason: null,
+      ...(setup.dialogueMode === "chat" && !setup.premise?.trim() &&
+        { ledger: publicRoomLedger(createEmptyWindowSceneState("chat")) }),
       channel: setup.channel ?? "scene", premise: setup.premise?.trim() ?? "",
       sharedWorldbook: this.resolveWorldbook(seats, setup.sharedWorldbook) }, policy);
     this.directory.add(info, setup.avatar);
@@ -557,7 +594,8 @@ export class GroupRooms {
         "addressedTo", "before", "afterLedger", "boundary", "scene", "deleted"] as const) {
         if (source[key] !== undefined) Object.assign(turn, { [key]: source[key] });
       }
-      return { ...turn, ...(seatSnapshot ? { seatSnapshot: this.publicSeat(seatSnapshot) } : {}) };
+      return { ...turn, audience: historicalAudience(source),
+        ...(seatSnapshot ? { seatSnapshot: this.publicSeat(seatSnapshot) } : {}) };
     }) };
   }
   speechTurn(id: string, turnId: string, revision: number) {
@@ -571,12 +609,23 @@ export class GroupRooms {
       const available = this.deps.available(s.roleId);
       // 成员可以在场旁听，但只有具备可用对话模型的成员可以被点名。
       return { ...this.publicSeat(s), ...(room && { publicPosition: room.position(s.roleId) ?? {} }), present, available, canSpeak: present && available && this.deps.canSpeak(s.roleId),
+        sceneJoined: present && participates(state, s, "scene"),
         scenePresent: present && participates(state, s, "scene") && inFocus(state, s.roleId), phonePresent: present && participates(state, s, "phone") };
     });
   }
+  private desktopAudience(state: State, channel: MessageChannel) {
+    return currentAudienceView(state, channel, audienceSeats(state, channel, id => this.deps.available(id)),
+      id => this.deps.canSpeak(id));
+  }
   private storySettings(state: State) {
     const book = state.sharedWorldbook;
+    const audiences = { scene: this.desktopAudience(state, "scene"), phone: this.desktopAudience(state, "phone") };
+    const pending = state.pending && (state.mobile
+      ? currentAudienceView(state, "phone", this.mobileCast(state), id => this.deps.available(id) && this.deps.canSpeak(id))
+      : audiences[nextChannel(state)]);
     return { channel: state.channel ?? "scene", spatialState: state.spatialState ?? initialSpace(state), premise: state.premise ?? "", ready: state.ready,
+      audiences, pendingAudience: pending ? { ...pending, addressedIds: [state.pending!],
+        originKind: state.mobile ? "restricted_mobile" as const : "desktop" as const } : null,
       sharedWorldbook: book ? { ...book, stale: !this.deps.worldbookCurrent(book) } : null };
   }
   view(id: string, previousVersion?: number) {
@@ -618,8 +667,8 @@ export class GroupRooms {
   private changed(room: RoomStore, state: State) {
     // 参与手机群聊与留在现场相互独立。离席后，迟到的演出或撤回快照也不能把旧站位带回来。
     if (state.ledger) {
-      const present = state.seats.filter(seat => participates(state, seat, "scene") && inFocus(state, seat.roleId) &&
-        !state.departedSinceTurn?.includes(seat.roleId)).map(seat => seat.roleId);
+      const present = state.seats.filter(seat => participates(state, seat, "scene") && inFocus(state, seat.roleId))
+        .map(seat => seat.roleId);
       const current = withoutDepartedRoomSeats(state.ledger, present);
       if (current) state.ledger = current;
       else delete state.ledger;
@@ -757,20 +806,29 @@ export class GroupRooms {
     }
   }
   private currentAudience(state: State, turn: RoomTurn) {
+    if (turn.channel !== "phone" && turn.witnesses.some(id => departedAfter(state, turn, id))) return false;
     const listeners = audienceSeats(state, turn.channel ?? "scene", id => this.deps.available(id));
     const current = freezeAudience(state, turn.channel ?? "scene", listeners);
     if (turn.audienceSnapshot && turn.audienceSnapshot.scopeKey !== current.scopeKey) return false;
     return (state.audienceEpoch ?? 0) === (turn.audienceSnapshot?.audienceEpoch ?? 0) &&
       listeners.length === turn.witnesses.length && listeners.every(s => turn.witnesses.includes(s.roleId));
   }
+  private audienceDetails(state: State, channel: MessageChannel, cast: RoomSeat[]) {
+    const { zoneLabel, speakableIds, audienceEpoch } = currentAudienceView(state, channel, cast,
+      id => this.deps.available(id) && this.deps.canSpeak(id));
+    return { zoneLabel, speakableIds, audienceEpoch };
+  }
   private makeTurn(state: State, kind: RoomTurn["kind"], trigger: RoomTurn["trigger"], seat?: RoomSeat): RoomTurn {
     const scope = state.mobile;
     const channel = state.channel ?? "scene";
-    const audienceSnapshot = freezeAudience(state, channel, audienceSeats(state, channel, id => this.deps.available(id)));
+    const cast = scope ? this.mobileCast(state) : audienceSeats(state, channel, id => this.deps.available(id));
+    const audienceSnapshot = freezeAudience(state, channel, cast);
     return { turnId: randomUUID(), revision: 1, seq: 0, kind, trigger, speakerRoleId: seat?.roleId ?? null,
       channel: state.channel ?? "scene", ...(state.advance && { advance: state.advance }),
       ...(seat && !scope ? { preSeat: { ...seat }, seatSnapshot: { ...seat } } : {}), name: seat?.name ?? (kind === "user" ? "我" : "旁白"), assetId: seat?.assetId ?? null, content: "", segments: [],
-      ...(scope && { mobile: scope, mobileWitnesses: this.mobileCast(state).map(s => s.roleId) }),
+      audienceDetails: this.audienceDetails(state, channel, cast),
+      ...(channel === "scene" && { departureEpochs: departureEpochs(state, audienceSnapshot.witnessIds) }),
+      ...(scope && { mobile: scope, mobileWitnesses: cast.map(s => s.roleId) }),
       status: "generating", witnesses: scope ? [] : [...audienceSnapshot.witnessIds], ...(!scope && { audienceSnapshot }),
       sealed: false, deliveryPending: false, createdAt: this.deps.now().toISOString() };
   }
@@ -919,7 +977,7 @@ export class GroupRooms {
         delete state.advance;
         delete state.exchange;
         turn = this.makeTurn(state,"user","user");
-        turn.before = sceneBefore(state,turn);
+        turn.before = sceneBefore(room, state, turn);
         this.finish(turn,text);
         room.insert(turn);
         publishMobileTurn(room,turn);
@@ -969,7 +1027,7 @@ export class GroupRooms {
       if (command.kind === "send") {
         this.seal(room);
         sent = this.makeTurn(state, "user", "user");
-        sent.before = sceneBefore(state, sent);
+        sent.before = sceneBefore(room, state, sent);
         if (targets?.length) sent.addressedTo = targets;
         if (command.replyTo) {
           sent.replyToTurnId = command.replyTo.turnId;
@@ -1051,7 +1109,7 @@ export class GroupRooms {
     }
     return this.view(id);
   }
-  submit(id: string, key: string, original: string, channel?: MessageChannel) {
+  submit(id: string, key: string, original: string, channel?: MessageChannel, expected: ExpectedAudience = {}) {
     const visible = channel === "phone" ? original : publicRoomSceneText(original);
     const operation = visible !== original ? JSON.stringify(["player", channel, createHash("sha256").update(original).digest("hex")]) :
       channel ? JSON.stringify(["send", channel, original]) : "send:" + original;
@@ -1063,6 +1121,14 @@ export class GroupRooms {
         room.clearEffects(last);
         room.update(last);
         this.projectInteractions(room, last);
+      }
+      // 插话可能先结算已发表的离场动作。在同一写事务内核对最终听众，冲突时连同中断一起回滚。
+      if (expected.expectedAudienceEpoch !== undefined || expected.expectedAudienceKey !== undefined || expected.zoneId !== undefined) {
+        const actual = this.desktopAudience(state, channel ?? state.channel ?? "scene");
+        if (expected.expectedAudienceEpoch !== undefined && actual.audienceEpoch !== expected.expectedAudienceEpoch ||
+            expected.expectedAudienceKey !== undefined && actual.audienceKey !== expected.expectedAudienceKey ||
+            expected.zoneId !== undefined && actual.zoneId !== expected.zoneId)
+          throw new AppError(409, "ROOM_AUDIENCE_CHANGED", "发送范围已变化，请核对最新听众后重新发送。");
       }
       this.seal(room);
       delete state.mobile;
@@ -1079,7 +1145,7 @@ export class GroupRooms {
         last.audienceSnapshot?.playerWitnessed !== false && room.resolveObservation(last) ? last.turnId : null;
       // 重演后玩家接的可能是第 2 版甚至更晚。回看省略物件的短答时仍要能核对实际原件。
       if (turn.replyToTurnId && last) turn.replyToRevision = last.revision;
-      turn.before = sceneBefore(state, turn);
+      turn.before = sceneBefore(room, state, turn);
       if (turn.channel === "phone") state.sceneScope = { witnesses: state.sceneScope?.witnesses ?? [], paused: true };
       const cast = turn.before.cast ?? [];
       const { targets } = playerAddress(text, cast);
@@ -1099,9 +1165,18 @@ export class GroupRooms {
           state.spatialState.generation = state.boundary.generation;
           turn.audienceSnapshot = freezeAudience(state, "scene", cast);
         }
+        // 换幕或换地立即使尚未消费的回场持物凭据失效，避免新幕场记继承旧持物或残留有效凭据。
+        const returning = new Map(Object.entries(state.reentry ?? {})
+          .filter(([, entry]) => entry.returnEpoch !== undefined)
+          .map(([roleId, entry]) => [roleId, entry.departureEpoch]));
+        if (returning.size) {
+          visibleCarry(state, turn.before.ledger, returning, new Date(turn.createdAt), turnId => room.find(turnId), true);
+        }
         const ledger = preparePublicRoomScene(turn.before.ledger, state.seats, true, elapsed ? { storyTime: elapsed } : arrival);
         if (ledger) turn.afterLedger = state.ledger = ledger;
         if (arrival) {
+          if (arrival.location && turn.audienceDetails && state.spatialState?.zones.find(z =>
+              z.zoneId === state.spatialState?.focusZoneId)?.name === "现场") turn.audienceDetails.zoneLabel = arrival.location;
           // 此刻公开写下的新地点对本幕成员可见，上一幕只用原快照撤销。
           state.sceneScope = { witnesses: turn.witnesses, paused: false };
           if (ledger?.timeAndScene.location !== turn.before.background?.location)
@@ -1299,13 +1374,18 @@ export class GroupRooms {
           const listeners = audienceSeats(state, channel, id => this.deps.available(id));
           if (!listeners.some(s => s.roleId === t.speakerRoleId)) throw conflict("发言人已离开当前分区");
           t.audienceSnapshot = freezeAudience(state, channel, listeners);
+          t.audienceDetails = this.audienceDetails(state, channel, listeners);
           t.witnesses = [...t.audienceSnapshot.witnessIds];
           t.addressedTo = (t.addressedTo ?? []).filter(id => id === "player" || t.witnesses.includes(id));
           delete t.beatIntent;
           delete t.beatFunction;
           delete t.replyToTurnId;
           delete t.replyToRevision;
-          t.before = sceneBefore(state, t);
+          t.before = sceneBefore(room, state, t);
+        }
+        if (t.channel !== "phone") {
+          t.departureEpochs = departureEpochs(state, t.witnesses);
+          delete state.departedSinceTurn;
         }
         t.revision++;
         t.status = "generating";
@@ -1325,6 +1405,9 @@ export class GroupRooms {
       const prior = state.spatialState ?? initialSpace(state);
       const next = moveMembers(prior, move, randomUUID());
       if (!next) throw conflict("分区或成员无效");
+      const joined = state.seats.filter(s => participates(state, s, "scene"));
+      const leaving = joined.filter(s => inFocus(state, s.roleId) && !inFocus({ spatialState: next }, s.roleId));
+      for (const seat of leaving) leaveScene(state, seat, room.latestSceneSource(), this.deps.now());
       state.spatialState = next;
       room.audienceChanged(state, "zoneId" in move.destination ? "reunite" : "move", move.members, key);
       if (state.pending && nextChannel(state) === "scene" && !inFocus(state, state.pending)) {
@@ -1343,6 +1426,8 @@ export class GroupRooms {
         state.background = null;
         state.sceneScope = { witnesses: [], paused: true };
       }
+      for (const seat of joined) if (!inFocus({ spatialState: prior }, seat.roleId) && inFocus(state, seat.roleId))
+        returnToScene(state, seat, this.deps.now(), source => room.find(source));
     });
   }
   setPublicPosition(id: string, key: string, roleId: string, expectedVersion: number, input: RoomPublicPosition) {
@@ -1361,18 +1446,19 @@ export class GroupRooms {
       const nextScene = channel === "phone" ? scene : present;
       const nextPhone = channel === "scene" ? phone : present;
       if (scene === nextScene && phone === nextPhone) return false as const;
-      if (scene && !nextScene && !state.departedSinceTurn?.includes(roleId))
-        (state.departedSinceTurn ??= []).push(roleId);
+      if (seat && scene && !nextScene) leaveScene(state, seat, room.latestSceneSource(), this.deps.now());
       if (!seat) {
         seat = this.deps.seat(roleId);
         state.seats.push(seat);
       }
       if (state.spatialState && !Object.hasOwn(state.spatialState.assignments, roleId))
         state.spatialState.assignments[roleId] = state.spatialState.focusZoneId;
-      room.audienceChanged(state, present ? "enter" : "leave", [roleId], key);
+      const channels = (["scene", "phone"] as const).filter(c => c === "scene" ? scene !== nextScene : phone !== nextPhone);
+      room.audienceChanged(state, present ? "enter" : "leave", [roleId], key, channels);
       seat.present = nextScene || nextPhone;
       if (nextScene === nextPhone) delete state.channelOnly?.[roleId];
       else (state.channelOnly ??= {})[roleId] = nextScene ? "scene" : "phone";
+      if (!scene && nextScene) returnToScene(state, seat, this.deps.now(), source => room.find(source));
       if (state.pending === roleId && !participates(state, seat, nextChannel(state))) {
         state.pending = null;
         delete state.pendingChannel;
@@ -1485,11 +1571,12 @@ export class GroupRooms {
         throw conflict("手机群聊授权已变化");
       if (permit) state.mobileRun = permit.checkpoint(turn);
       if (!redo) {
-        turn.before = sceneBefore(state, turn);
+        turn.before = sceneBefore(room, state, turn);
         if (replyTo) {
           turn.replyToTurnId = replyTo.turnId;
           turn.replyToRevision = replyTo.revision;
           turn.addressedTo = [replyTo.speakerRoleId ?? "player"];
+          turn.inferredAudience = plan.inferredAudience;
         }
         this.seal(room);
         room.insert(turn);
@@ -1572,6 +1659,26 @@ export class GroupRooms {
     this.deliver(room);
     this.publish(id);
   }
+  /** 只为下一棒生成外观副本。原席位和旧棒由原来的提交、撤回与补偿路径管理。 */
+  private nextAppearance(room: RoomStore, state: State, seat: RoomSeat): RoomSeat {
+    const ledger = state.ledger;
+    if (state.channel === "phone" || ledger?.timeAndScene.clockMode !== "realtime" ||
+        state.premise || ledger.timeAndScene.storyTime || seat.outfitLocked ||
+        seat.inheritedOutfitId !== undefined && seat.inheritedOutfitId !== seat.outfitId ||
+        seat.attire && (seat.attire.state !== "intact" || seat.attire.baseOutfitId || seat.attire.effectiveClothing ||
+          seat.attire.hairAndBodyDelta || seat.attire.occlusionNote) ||
+        ledger.positions.some(p => p.name === "role:"+seat.roleId && p.appearanceDelta) ||
+        ledger.userLocked.windowRules.some(rule => /穿|衣|换装|外观|服饰|着装/u.test(rule))) return seat;
+    const appearance = this.deps.dailyAppearance?.(seat.roleId);
+    if (!appearance || appearance.outfitId === seat.outfitId) return seat;
+    // 老席位没有继承标记。历史中出现过席内换装时保守保留原样。
+    if (seat.inheritedOutfitId === undefined && room.db.prepare(`SELECT 1 FROM group_turns
+      WHERE json_extract(data,'$.speakerRoleId')=? AND json_extract(data,'$.status')='completed'
+        AND NOT coalesce(json_extract(data,'$.deleted'),0) AND json_extract(data,'$.preSeat.outfitId')
+        IS NOT json_extract(data,'$.seatSnapshot.outfitId') LIMIT 1`).get(seat.roleId)) return seat;
+    return { ...seat, ...appearance, inheritedOutfitId: appearance.outfitId };
+  }
+
   private startTurn(id: string, continuation?: RoomTaskAnchor) {
     if (this.closed || this.running.has(id) || this.deciding.has(id))
       return;
@@ -1666,6 +1773,9 @@ export class GroupRooms {
         const directorWindow = discloseReplyWindow(window, t => publicTurn(t, audience, state.audienceEpoch ?? 0));
         const shared = directorWindow.sharedTail;
         const story = roomStoryBeat(state, shared);
+        const environment = story.channel === "scene" ? roomEnvironment(room, state, audience, this.deps) : undefined;
+        if (environment && (shared.length || environment.anchor.zoneLabel !== "现场" || environment.anchor.sourceRefs.length))
+          story.environment = publicEnvironment(environment.anchor);
         if (budget.cueUsed) story.narrated = true;
         direction ??= localDecision(ranked, previous?.kind === "role" && state.used > 0 && !story.invitePeer);
         try {
@@ -1685,7 +1795,8 @@ export class GroupRooms {
             }
             const profiles = directorSeats(seats,shared,room.pulses(audience),roleId => room.position(roleId) ?? {},this.deps.authorPosition);
             const decision = await this.deps.direct(binding, ranked, profiles, directorWindow, remaining, controller.signal, story, () => {
-              if (stale()) throw conflict("导演接话依据已变化");
+              if (stale() || environment && roomEnvironment(room, room.read(), audience, this.deps).anchor.anchorHash !== environment.anchor.anchorHash)
+                throw conflict("导演接话依据已变化");
             });
             // 一次自由推进只由旁白引入一处变化。若导演再次试图跳过过程，停在人物已经接住的地方。
             if (decision?.kind === "yield" && story.openInvitation && !state.used && ranked[0] &&
@@ -1730,7 +1841,7 @@ export class GroupRooms {
         return;
       }
       const selected = direction.kind === "speak" ? direction.roleId : null;
-      const seat = (continuation ? last?.seatSnapshot : undefined) ?? redo?.preSeat ?? redo?.seatSnapshot ??
+      let seat = (continuation ? last?.seatSnapshot : undefined) ?? redo?.preSeat ?? redo?.seatSnapshot ??
         (selected ? candidates.find(candidate => candidate.roleId === selected) : candidates[0] ?? (cueOnly ? seats[0] : undefined));
       if (!seat || (selected && seat.roleId !== selected)) throw conflict("发言候选已失效");
       const cue = direction.kind === "public_cue" ? direction.text : null;
@@ -1759,6 +1870,8 @@ export class GroupRooms {
       }
       delete state.planned;
       if (!continuation && !redo && state.pendingChannel) state.channel = state.pendingChannel;
+      if (!cue && !continuation && !redo && !state.redo && !this.pendingTasks.has(id))
+        seat = this.nextAppearance(room,state,seat);
       const turn = continuation ? last! : redo ?? this.makeTurn(state, cue ? "narrator" : "role", manual ? "nomination" : "director", cue ? undefined : seat);
       room.db.transaction(() => {
         // 工程或计划续行仍是原来这一棒，不挤占点名、不增加自动交棒次数。
@@ -1769,7 +1882,7 @@ export class GroupRooms {
         }
         if (!redo) {
           turn.replyToTurnId = previous?.turnId ?? null;
-          turn.before = sceneBefore(state, turn);
+          turn.before = sceneBefore(room, state, turn);
           if (direction.kind === "speak") {
             // 接话只能引用本人见证的公开内容。点名或导演省略对象时自然接上一位。
             const canReply = (t: RoomTurn) => sharedWith(t.witnesses, turn.witnesses) && t.speakerRoleId !== seat.roleId;
@@ -1825,8 +1938,15 @@ export class GroupRooms {
       this.publish(id);
       try {
         const audienceCurrent = () => this.currentAudience(room.read(), turn);
+        const environment = turn.channel === "phone" ? undefined : roomEnvironment(room, state, turn.witnesses, this.deps, turn);
+        if (environment?.usage) turn.environmentUsage = environment.usage;
         const context = projectRoomContext(room, turn, seat, ROOM_STAGE_HISTORY_LIMIT, audienceCurrent, !!continuation);
-        context.check();
+        const checkDisclosure = (text?: string) => {
+          context.check(text);
+          if (environment?.anchor.sharedBookRevision && state.sharedWorldbook &&
+              !this.deps.worldbookCurrent(state.sharedWorldbook)) throw conflict("共享地点已变化，请重试");
+        };
+        checkDisclosure();
         const { history } = context;
         // 摘要前的接续原话单独读取，绝不扩大历史或阶段证据窗口。
         const replySource = turn.replyToTurnId && !history.some(t => t.turnId === turn.replyToTurnId)
@@ -1835,9 +1955,10 @@ export class GroupRooms {
         const timeline = turn.before?.ledger?.timeAndScene ?? state.ledger?.timeAndScene;
         const knowsTime = !!turn.before?.ledger || state.sceneScope?.witnesses.includes(seat.roleId);
         const input: RoomActorInput = { roomId: id, name: room.info.name, turn: context.actorTurn, seat: context.seat, history, signal: controller.signal,
-          constraints: context.constraints, checkDisclosure: context.check, canUsePlan: context.canUsePlan,
+          constraints: context.constraints, checkDisclosure, canUsePlan: context.canUsePlan,
           ...(timeline?.clockMode === "story" && { privateStoryTime: knowsTime ? timeline.storyTime : "" }),
           premise: state.premise ?? "", sharedWorldbook: state.sharedWorldbook ?? null,
+          ...(environment && { environment: publicEnvironment(environment.anchor), sharedPlace: environment.activation }),
           privateAudienceCurrent: audienceCurrent,
           readEarlier: (before, terms) => room.earlierSharedLines(before, turn.witnesses, terms),
           hasEarlierSpeech: () => history.length === ROOM_STAGE_HISTORY_LIMIT &&
@@ -1878,9 +1999,9 @@ export class GroupRooms {
           } finally { await enriched; }
         }
         controller.signal.throwIfAborted();
-        context.check();
+        checkDisclosure();
         const reply = await this.deps.actor(input);
-        context.check(reply.text);
+        checkDisclosure(reply.text);
         if (!controller.signal.aborted && this.deps.available(seat.roleId))
           result = { ...reply, seat: input.seat };
       } catch (error) {
@@ -1943,6 +2064,8 @@ export class GroupRooms {
     const next = moveMembers(previous, { members: [turn.speakerRoleId], destination: { name: departure.name } }, randomUUID());
     if (!next) return;
     turn.priorSpace = previous;
+    const seat = state.seats.find(s => s.roleId === turn.speakerRoleId);
+    if (seat) leaveScene(state, seat, turn, this.deps.now());
     state.spatialState = next;
     room.audienceChanged(state, "move", [turn.speakerRoleId], anchor(turn));
   }
@@ -1953,8 +2076,9 @@ export class GroupRooms {
       if (!turn || anchor(turn) !== anchor(expected) || turn.deleted || turn.sealed || turn.status !== "generating") return;
       const state = room.read();
       state.ready = false;
-      if (result && !turn.mobile && turn.disclosureProof && (!this.currentAudience(state, turn) ||
-          roomSourceHash(disclosureProof(room, turn)) !== roomSourceHash(turn.disclosureProof))) {
+      if (result && !turn.mobile && (turn.channel !== "phone" && turn.witnesses.some(id => departedAfter(state, turn, id)) ||
+          turn.disclosureProof && (!this.currentAudience(state, turn) ||
+          roomSourceHash(disclosureProof(room, turn)) !== roomSourceHash(turn.disclosureProof)))) {
         result = undefined;
         interrupted = true;
       }
@@ -1979,11 +2103,34 @@ export class GroupRooms {
         this.finish(turn, result.text);
         const peer = directPeerRequest({ ...turn, witnesses: turn.mobileWitnesses ?? [] });
         turn.explicitHandoff = !!peer;
-        if (peer) turn.addressedTo = [peer];
+        if (peer) {
+          turn.addressedTo = [peer];
+          turn.inferredAudience = false;
+        }
         state.sceneScope = { witnesses: state.sceneScope?.witnesses ?? [], paused: true };
         state.waitReason = null;
       } else if (result) {
         this.commitActor(room, turn, result);
+        reconcileCarry(turn);
+        if (expected.environmentUsage && !turn.environmentUsage) turn.environmentUsage = expected.environmentUsage;
+        if (turn.channel !== "phone" && turn.environmentUsage) {
+          const usedAssociation = !!(turn.environmentUsage.associationUsed || result.associationUsed);
+          turn.environmentUsage.associationUsed = usedAssociation;
+          const previousPlace = turn.before?.ledger?.timeAndScene.location || turn.before?.background?.location || "";
+          const arrivedPlace = turn.afterLedger?.timeAndScene.location ||
+            turn.segments.slice().reverse().find(s => s.background)?.background?.location || "";
+          if (!turn.environmentUsage.activatedEntryId && arrivedPlace && arrivedPlace !== previousPlace) {
+            const settled = roomEnvironment(room, state, turn.witnesses, this.deps, turn, {
+              recompute: true, associationUsed: usedAssociation,
+            });
+            if (settled.usage) {
+              turn.environmentUsage = {
+                ...settled.usage,
+                associationUsed: usedAssociation || !!settled.usage.associationUsed,
+              };
+            }
+          }
+        }
         const peer = directPeerRequest(turn);
         if (peer && !turn.addressedTo?.includes(peer)) {
           turn.proposedAudience = turn.addressedTo ?? [];

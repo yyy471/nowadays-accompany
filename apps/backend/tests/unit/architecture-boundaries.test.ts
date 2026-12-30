@@ -312,3 +312,27 @@ test("运行时图无环时，仍会发现类型闭合的整组依赖、纯类�
     assert.throws(() => checkCycles(new Map([["a", ["missing"]]]), label), /a → missing/);
   }
 });
+
+test("启动、场记和会话提交入口不保留闲置导入，内联演出只使用一个来源", () => {
+  const runner = path.join(root, "application/conversation/conversation-execution-runner.ts");
+  const files = [path.join(root, "bootstrap/app.ts"), path.join(root, "application/conversation/roleplay/scene-output.ts"), runner];
+  // 只检查这三个模块的局部绑定，不加载应用、适配器和数据库依赖。类型导入也必须有实际引用。
+  const program = ts.createProgram(files, {
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext, noUnusedLocals: true,
+    noResolve: true, noLib: true, types: [],
+  });
+  for (const file of files) {
+    const source = program.getSourceFile(file)!;
+    const unused = program.getSemanticDiagnostics(source)
+      .filter(diagnostic => [6133, 6192, 6196, 6198].includes(diagnostic.code))
+      .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    assert.deepEqual(unused, [], relative(file));
+  }
+  function check(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.initializer)) {
+      assert.notEqual(node.initializer.text, "inlinePerformance", "提交和服装解析直接使用同一份内联演出");
+    }
+    ts.forEachChild(node, check);
+  }
+  check(program.getSourceFile(runner)!);
+});

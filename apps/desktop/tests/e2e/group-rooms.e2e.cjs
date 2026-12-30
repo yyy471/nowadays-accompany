@@ -232,6 +232,7 @@ async function run(){
       fs.mkdirSync(testResultsDir, { recursive: true });
       fs.writeFileSync(path.join(testResultsDir,'avg-room-720.png'),Buffer.from((await cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       await require('../helpers/theater-reply.cjs').verifyTheaterReply({cmd, ev, wait});
+      assert.match(await ev("document.querySelector('.room-audience').textContent"), /同场对话.*阿澄、晓枫.*4 位.*小雨、远山仅旁听/u);
       await click('说点什么');
       await input('[aria-label="房间消息"]','保留这句草稿');
       await click('收起输入');
@@ -262,6 +263,9 @@ async function run(){
       const url=base+'/v1/rooms/'+info.items[0].roomId;
       const snapshot=async()=>await (await fetch(url)).json();
       assert.equal((await snapshot()).turns.length,2);
+      await wait("!!document.querySelector('.room-audience-details summary')", "历史消息可核对当时范围");
+      await ev("document.querySelector('.room-audience-details summary').click()");
+      assert.match(await ev("document.querySelector('.room-audience-details[open]').textContent"), /桌面同场对话.*4 位听众.*阿澄.*晓枫/u);
       await ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
       await wait("!document.querySelector('[role=dialog]')","退出回看");
       await click('点名');
@@ -270,6 +274,9 @@ async function run(){
       assert.equal(await ev("document.querySelector('.room-seats [aria-label=点名晓枫]').disabled"), false, '可发言成员仍能点名');
       await ev("document.querySelector('.room-seats [aria-label=点名晓枫]').click()");
       await until(async()=>(await snapshot()).pending===secondId,"点名已预约");
+      const pendingAudience = (await snapshot()).pendingAudience;
+      assert.equal(pendingAudience.channel, 'scene');
+      assert.deepEqual(pendingAudience.addressedIds, [secondId]);
       await wait("document.querySelector('.room-pending')?.textContent.includes('晓枫') && !document.querySelector('.room-seats')", "点名后回到当前对白并显示下一位");
       await click('点名');
       await wait("document.querySelector('.room-seat[aria-pressed=true]')?.getAttribute('aria-label')==='点名晓枫' && document.querySelector('[role=dialog]').getAnimations().every(a=>a.playState!=='running')", '再次打开仍标出下一位');
@@ -345,7 +352,14 @@ async function run(){
       await wait("roomAudioEvents.filter(e => e[0]==='playing').length>" + beforeVoice, "绘图期间继续配音");
       assert.equal((await snapshot()).imageJob.status, 'generating');
       await ev("document.querySelector('.room-line').click()");
+      // 这轮问答可能已经把发言权交还玩家。明确请求接续，不能靠绘图任务触发额外的一棒。
+      await until(async () => {
+        const next = await snapshot();
+        return next.waitReason === 'PLAYER' || !!next.turns[3];
+      }, '末段已读，等待玩家或下一棒');
+      if (!(await snapshot()).turns[3]) await click('继续故事');
       await until(async () => (await snapshot()).turns[3]?.status === 'completed', '绘图期间仍正常交棒');
+      assert.ok(!(await snapshot()).turns[2].scene, '接棒无需等待上一张图返回');
       child.send('finish-image');
       await until(async () => !!(await snapshot()).turns[2].scene, '迟到画面回填原棒');
       const late = (await snapshot()).turns[2].scene.assetId;

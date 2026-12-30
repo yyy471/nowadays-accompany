@@ -2466,6 +2466,8 @@ test("temporary reference preview writes zero assets, and atomic multipart save 
 
 /** 把业务库还原到 V16（去掉 V17 的外观软删除与句段立绘快照），用于复现旧库迁移。 */
 function stripAppearanceV17(db: Database.Database): void {
+  // V18 会重建 model_calls，模拟旧库时不能留下 V84 指向它的外键。
+  db.exec("DROP TABLE daily_outfit_reviews");
   db.exec("DROP INDEX IF EXISTS idx_outfits_role_name");
   db.exec("DROP INDEX IF EXISTS idx_outfits_role_preset_key");
   db.exec("DROP INDEX IF EXISTS idx_outfit_assets_single_home");

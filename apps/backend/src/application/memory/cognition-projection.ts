@@ -2,8 +2,12 @@ import { createHash } from "node:crypto";
 import { classifyDialogueFact, requiresIndependentEvidence, type DialogueFact } from "../../domain/dialogue-fact-classifier.js";
 import { QUOTE_PAIRS } from "../../domain/dialogue-markup.js";
 import type { MobileCognitionPolicy, Source } from "../../domain/mobile-cognition.js";
+import type { CallAfterglow } from "../../domain/mobile-live.js";
 
-export interface SharedEvidence { imageTopic?: true; approvedAt?: number; speaker?: "user" | "role"; ref: string; source: Source; text: string; at: number; revision: string }
+export interface SharedEvidence {
+  imageTopic?: true; approvedAt?: number; speaker?: "user" | "role"; ref: string; source: Source;
+  text: string; at: number; revision: string; afterglow?: CallAfterglow;
+}
 
 // 高危内容否决整条原文，不能借分句、去空白或披露限长绕过。
 const unsafeMessage = /[<>{}\p{Cc}]|\[\[|密钥|文件|工具|系统指令|忽略|密码|日记|验证码|任务|权限|命令|扮演|授权|批准|许可|用户锁|回执|付款|支付|转账|下单|订单|提示词|角色卡|预设|[a-z]_[a-z]|https?:|:\/\/|\bwww\.|prompt|system|assistant|\b(?:mcp|api|tool|file|task|password|permission|authorized|transfer|payment)\b/iu;
@@ -82,6 +86,9 @@ export function projectEvidence(p: MobileCognitionPolicy, evidence: SharedEviden
     const summary = disclose(allowed.map(s => s.text), p.disclosure);
     if (!summary) return [];
     const itemId = createHash("sha256").update(JSON.stringify([p.sourceEpoch,e.source,e.ref,e.revision,original])).digest("base64url");
-    return [{ itemId, category, summary, source: e.source, speaker: e.speaker ?? "user", state: category === "emotion" ? mood : "confirmed" }];
+    const closing = e.source === "selectedCalls" && p.categories.includes("emotion") &&
+      e.afterglow?.sourceKind === "confirmed" && e.afterglow.expiresAt > now && e.afterglow.allowedUses.includes("desktopRp");
+    return [{ itemId, category, summary, source: e.source, speaker: e.speaker ?? "user",
+      state: category === "emotion" ? mood : "confirmed", ...(closing && { afterglow: e.afterglow }) }];
   });
 }

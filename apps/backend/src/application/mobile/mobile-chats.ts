@@ -295,6 +295,8 @@ export class MobileChats {
       if (data.path === "/mobile/v1/view-sync") return this.view(binding, paused, data.body);
       const route = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/locate$/.exec(data.path);
       if (route) return locateMobile(this.roles, this.rooms, binding, paused, route[1]!, data.body);
+      const thread = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/thread$/.exec(data.path);
+      if (thread && this.rooms) return this.rooms.thread(binding, thread[1]!, paused, data.body);
       if (data.path === "/mobile/v1/search") return searchMobile(this.roles, this.rooms, binding, paused, data.body);
     }
     const avatar = /^\/mobile\/v1\/chats\/([a-f0-9-]{36})\/avatar\?scopeVersion=([1-9]\d{0,8})(?:&memberId=([a-f0-9-]{36}))?$/.exec(data.path);

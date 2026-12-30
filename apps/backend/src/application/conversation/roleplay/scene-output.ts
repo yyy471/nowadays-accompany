@@ -5,7 +5,7 @@ import type { Agreement } from "../../../domain/scene-agreement.js";
 import type { SceneTrustDelta } from "../../../domain/scene-field-overlay.js";
 import type { SceneBlockResult } from "../../../domain/inline-scene-tags.js";
 import type { CapturedTagBlock } from "../../../domain/inline-capture-tags.js";
-import type { SceneLedgerPatch, WindowSceneState } from "../../../domain/scene-ledger.js";
+import type { SceneLedgerPatch } from "../../../domain/scene-ledger.js";
 import type { TurnPresentation } from "../turn-engine.js";
 import type { RoleSceneExtraction } from "../scene-extraction-service.js";
 import type { OutfitBrief } from "./prompt-input.js";
