@@ -1,4 +1,5 @@
 import { episodeBasis } from "../memory/relationship-evolution-service.js";
+import { LifeProjectService } from "../memory/life-project-service.js";
 import { patterns,type EpisodeKind } from "../../domain/relationship-episode.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
 import { backfillAutonomyHistory } from "../../storage/core/business-v79-backfill.js";
@@ -6,7 +7,7 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { directAudience } from "../../domain/experience-visibility.js";
 import { threadMatches } from "../../domain/character-thread.js";
-import { activeProject,type ProjectStatus } from "../../domain/life-project.js";
+import { activeProject, projectDecision, type ProjectStatus } from "../../domain/life-project.js";
 import { preferenceKey,suppressionKey } from "../../domain/learned-preference.js";
 import { interactionSources } from "../../storage/memory/interaction-evidence.js";
 import { preferenceFingerprint } from "../../storage/memory/learned-preference-store.js";
@@ -14,6 +15,7 @@ import { backfillExperienceReferences } from "../../storage/memory/experience-re
 import { MemoryStore } from "../../storage/memory/memory-store.js";
 import { restoreAutonomyShareLinks } from "../../storage/conversation/autonomy-store.js";
 import { rebuildSceneFieldVersions } from "../../storage/conversation/scene-field-store.js";
+import { verifiedEarlierProjectSteps } from "./role-transfer-autonomy.js";
 
 export type TransferCell = string | number | null;
 export type TransferRow = Record<string, TransferCell>;
@@ -409,8 +411,26 @@ function filterNarratives(db:Database.Database,t:TransferTables,roleId:string,pr
     return rows.length>0 && valid.length===rows.length && valid.every(r=>r.scopeKey==="direct") && keep(rows);
   });
   const steps=t.life_project_steps ?? [];
+  const projects = new Map((t.life_projects ?? []).map(p => [p.project_id, p]));
+  const history = new LifeProjectService(db, roleId);
+  const earlier = steps.length ? verifiedEarlierProjectSteps(db, roleId, history) : undefined;
   const validSteps=steps.filter(step=>{
     const rows=basis("project_step",step.step_id);
+    const prior = earlier?.get(String(step.step_id));
+    if (prior) return rows.length === prior.size && rows.every(d => prior.has(String(d.evidence_id)));
+    if (!rows.length && step.result_state === "planned") {
+      // 私人收尾没有消息边。源机和目标机均需凭同一份完整的终止回执复核，不能仅信导入的步骤。
+      const project = projects.get(step.project_id);
+      const kind = step.step_kind;
+      if (!project || typeof step.description !== "string" || (kind !== "thought" && kind !== "decision")) return false;
+      if (step.revision === project.revision && (kind === "decision"
+        ? projectDecision(step.description)?.status !== project.status
+        : project.status !== "exploring" && project.status !== "working")) return false;
+      return history.verifiedPrivateStep(String(project.title), {
+        id: String(step.step_id), executionId: String(step.execution_id), kind, description: step.description,
+        result: "planned", revision: Number(step.revision)
+      });
+    }
     return rows.length && rows.every(d=>{
       const ref=original(d);
       if (!ref || ref.status!=="completed" || ref.scope.kind!=="autonomy" || ref.actorId!==roleId) return false;

@@ -332,8 +332,9 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
         if (!context.autonomous || context.roleId!==input.roleId || (outcome!=="quiet" && outcome!=="noted" && outcome!=="produced"))
           return failedOutcome("AUTONOMY_FINISH_PROTECTED","仅限普通自主活动");
         context.checkDispatch?.();
-        input.roleAccess.withStore(input.roleId,({business})=>assertAutonomyFinish(business.db,input.roleId,context.executionId,outcome));
-        return {status:"success",adaptedResult:{outcome}};
+        const noteHash = input.roleAccess.withStore(input.roleId, ({ business }) =>
+          assertAutonomyFinish(business.db, input.roleId, context.executionId, outcome, args.digest));
+        return { status: "success", adaptedResult: { outcome }, ...(noteHash && { feedMeta: { noteHash } }) };
       }),
     });
     if (input.allowAutonomyShare === true) {

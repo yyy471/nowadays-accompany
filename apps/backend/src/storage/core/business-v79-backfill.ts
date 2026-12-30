@@ -9,7 +9,7 @@ export function backfillAutonomyHistory(db: Database.Database) {
            WHEN a.status<>'completed' THEN 'operational'
            WHEN EXISTS (SELECT 1 FROM web_reading_deliveries r WHERE r.execution_id=a.execution_id AND r.accepted_at IS NOT NULL)
              THEN 'grounded_experience' ELSE 'legacy_unclassified' END,
-      substr(coalesce(a.summary,''),1,320),'LEGACY_ACTIVITY',1,coalesce(a.finished_at,a.started_at),a.created_at
+      substr(coalesce(a.summary,''),1,360),'LEGACY_ACTIVITY',1,coalesce(a.finished_at,a.started_at),a.created_at
     FROM autonomy_activities a WHERE a.status<>'running';
     INSERT OR IGNORE INTO autonomy_evidence_policy
     SELECT e.evidence_id,e.role_id,r.execution_id,

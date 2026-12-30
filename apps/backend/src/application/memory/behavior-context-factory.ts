@@ -40,6 +40,7 @@ export function isOpenEndedDirectGreeting(text: string): boolean {
 export class BehaviorContextFactory {
   readonly visibility: ExperienceResolver;
   private readonly threads: CharacterThreadService;
+  private readonly projects: LifeProjectService;
   private readonly preferences: LearnedPreferenceService;
   private projected: CharacterThread[] = [];
   private gentleThreadId: string | undefined;
@@ -54,6 +55,7 @@ export class BehaviorContextFactory {
     if (turn && focus.mode === "direct") this.nostalgia = new NostalgiaProjection(db,roleId,audience,
       this.visibility,turn.executionId,turn.timeZone,focus.userLine);
     this.threads = new CharacterThreadService(db, roleId);
+    this.projects = new LifeProjectService(db, roleId);
     this.preferences = new LearnedPreferenceService(db, roleId);
   }
 
@@ -103,10 +105,10 @@ export class BehaviorContextFactory {
         this.gentleThreadId = this.projected[0]!.threadId;
       }
     }
-    const projects=new LifeProjectService(this.db,this.roleId);
-    if (!round && focus.mode==="autonomy") projects.fromCard(now);
-    const project=focus.mode!=="room" && this.audience.storyTime===undefined ?
-      projects.project(now,focus.mode==="autonomy" ? undefined : query) : undefined;
+    if (!round && focus.mode === "autonomy") this.projects.fromCard(now);
+    const project = focus.mode !== "room" && this.audience.storyTime === undefined
+      ? this.projects.project(now, focus.mode === "autonomy" ? { intent: query, reflection: open } : query)
+      : undefined;
     const guidance=focus.mode==="autonomy" ? [] : relationshipGuidance(this.db,this.roleId,this.audience,query,now);
     const preferences = this.preferences.relevant(this.audience, query);
     const roomRapport = focus.mode === "room" && roomRapportHint(this.db, this.roleId, this.audience, focus.channel);
@@ -141,6 +143,7 @@ export class BehaviorContextFactory {
 
   /** 被裁掉的材料不能记为用户参与或独处想起。群内听到某事也不等于本人已向用户提出。 */
   accepted(retained: readonly string[], now: string) {
+    if (retained.includes("memory.project")) this.projects.accepted();
     if (retained.includes("memory.nostalgia")) this.nostalgia?.retained(now);
     for (const [index, thread] of this.projected.entries()) {
       if (!retained.includes("memory.thread." + index)) continue;

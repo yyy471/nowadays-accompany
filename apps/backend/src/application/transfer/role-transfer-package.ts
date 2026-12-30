@@ -26,6 +26,8 @@ import {
 } from "./role-transfer-data.js";
 import { assertRegularPath, captureTransferFiles, readBoundedFile, stageTransferFiles, validateTransferFiles } from "./role-transfer-files.js";
 import { backfillExperienceReferences } from "../../storage/memory/experience-reference-store.js";
+import { backfillAutonomyHistory } from "../../storage/core/business-v79-backfill.js";
+import { restoreEarlierProjectHistory } from "./role-transfer-autonomy.js";
 import { withReadableTransferSource } from "./role-transfer-source.js";
 
 export type { RoleTransferBinding, RoleTransferBindings } from "./role-transfer-bindings.js";
@@ -527,6 +529,11 @@ function writeBusinessFacts(
               AND status='completed' AND source_revision=?`).get(pkg.roleId,edge.dependency_id,edge.dependency_revision))
             throw Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
           db.prepare("INSERT INTO experience_derivations VALUES(?,?,?)").run(edge.dependency_id,edge.target_kind,edge.target_id);
+        }
+        if (tables.life_project_steps?.length) {
+          // 同一活动的前段先凭各自原话还原，末段与无消息私记再按一般历史回填，随后统一复核。
+          restoreEarlierProjectHistory(db, pkg.roleId);
+          backfillAutonomyHistory(db);
         }
         const checked = {...tables};
         for (const table of [...THREAD_TABLES,...PREFERENCE_TABLES,...NARRATIVE_TABLES]) checked[table] ??= [];

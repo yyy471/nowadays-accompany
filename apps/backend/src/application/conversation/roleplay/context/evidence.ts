@@ -126,7 +126,7 @@ export function addInteractionHints(
 ) {
   if (input.nostalgia) draft.add("optional","memory.nostalgia","可略过的共同经历",input.nostalgia,-20);
   if (input.lifeProject) draft.add("optional","memory.project","自己的兴趣",
-    "只在想继续或话题相关时自然接续。计划和尝试都不证明结果，时间过去不算进展。" + input.lifeProject,-2);
+    "这是你自己的旧记录，未必说给对方听过，也未必还想继续。计划、尝试和时间过去都不证明结果。" + input.lifeProject,-2);
   if (input.relationshipGuidance?.length) draft.add("optional","memory.relationship","相处分寸",
     "只作参考。优先尊重用户此刻的意愿、作者硬约束和现行可信事实，不推断新的许可。"+input.relationshipGuidance.join("\n"),-3);
   if (input.promiseHistory) draft.add("optional","memory.promiseHistory","旧约定及改变依据",
