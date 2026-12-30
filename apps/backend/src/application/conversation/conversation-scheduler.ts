@@ -6,7 +6,7 @@ import { isAdminSeat } from "../../domain/admin-seat.js";
 import { isManagedPiResource } from "../../domain/resource.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationWaitReason } from "../../domain/conversation.js";
-import { ModelCredentialUnavailableError } from "../../domain/errors.js";
+import { AppError, ModelCredentialUnavailableError } from "../../domain/errors.js";
 import { ROLE_STOP_TASK_END_REASON } from "../../domain/role-activity.js";
 import {
   ConversationStore,
@@ -15,6 +15,7 @@ import {
 } from "../../storage/conversation/conversation-store.js";
 import { isMobileExecution } from "../../storage/role/mobile-history.js";
 import {
+  AutonomyStore,
   isFirstActivationWake,
   type AutonomyWakeRecord,
 } from "../../storage/conversation/autonomy-store.js";
@@ -459,7 +460,7 @@ export class ConversationScheduler implements ConversationSchedulerPort {
   }
 
   /**
-   * 恢复活动后的重新调度（RA-R02）：把因停止而暂停的任务链改回 active 并排队
+   * 恢复活动后的重新调度（RA-R02）：把因停止而暂停的任务链排队
    * 续行，再交给统一调度接上到期待办与后台工具留下的续行。待办、任务链与
    * 自主额度原样保留，不新建任务、不清空排队、不重置额度。
    */
@@ -486,19 +487,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
           roleId,
           this.ctx.timeZone,
         );
-        const targets = store.listStoppedTaskContinuations(
-          ROLE_STOP_TASK_END_REASON,
-        );
-        const queued: PendingTaskContinuation[] = [];
-        for (const target of targets) {
-          try {
-            storage.business.resumeTask({ roleId, taskId: target.taskId });
-            queued.push(target);
-          } catch {
-            // 任务已被其他路径结束或恢复时跳过，不影响其余任务。
-          }
-        }
-        return queued;
+        // 保留暂停依据直到续行真正领取，重启可据此重建用户和自主任务的队列。
+        return store.listStoppedTaskContinuations(ROLE_STOP_TASK_END_REASON);
       });
     } catch {
       // 存储暂不可用时不阻塞恢复：下一次调度或新消息会重新接上。
@@ -828,32 +818,30 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       });
       const business = storage.business;
       const turn = this.claimTurn(storage, store, continuation.windowId, () => {
-        if (continuation.engineering) {
-          const task = business.getTask(roleId, continuation.taskId);
-          if (task.status !== "paused" || task.waitReason !== engineeringWait) return null;
-          business.resumeTask({ roleId, taskId: task.taskId });
-        }
+        const task = business.getTask(roleId, continuation.taskId);
+        const stopped = task.status === "paused" &&
+          task.endReason === ROLE_STOP_TASK_END_REASON && continuation.sourceExecutionId;
+        if (continuation.engineering && (task.status !== "paused" || task.waitReason !== engineeringWait)) return null;
+        if (continuation.engineering || stopped) business.resumeTask({ roleId, taskId: task.taskId });
         const execution = begin();
+        if (stopped && !execution) throw new AppError(409, "STOP_CONTINUATION_STALE", "暂停的原执行已变化");
         if (continuation.engineering && (!execution || !new EngineeringJobs(business.db).claim(continuation.taskId, execution.executionId))) {
           throw new Error("PI_WAKE_CLAIM_CONFLICT");
         }
         if (!execution) return null;
-        const task = business.getTask(roleId, continuation.taskId);
         let autonomy: AutonomyExecutionContext | null = null;
         if (task.origin === "autonomous") {
-          const activity = this.ctx.autonomy?.getLatestActivityByTask(roleId, task.taskId);
-          if (activity?.status === "paused") {
-            this.ctx.autonomy?.updateActivity(roleId, {
-              activityId: activity.activityId, executionId: execution.executionId, status: "running",
-            });
-          }
+          const activity = new AutonomyStore(business.db, roleId, this.ctx.timeZone)
+            .resumeActivity(task.taskId, execution, continuation.sourceExecutionId);
+          if (stopped && !activity && business.getWindow(roleId, continuation.windowId).source === "nowadays-autonomy")
+            throw new AppError(409, "AUTONOMY_CONTINUATION_STALE", "自主活动归属已变化");
           autonomy = {
             activityId: activity?.activityId ?? null, wakeId: activity?.wakeId ?? null,
             intent: task.goal, resumed: true,
           };
         }
         return { execution, autonomy };
-      }, () => ({ taskId: continuation.taskId }));
+      }, turn => ({ taskId: continuation.taskId, ...(turn.autonomy?.activityId && {activityId: turn.autonomy.activityId}) }));
       this.removePendingContinuation(roleId, continuation.taskId);
       if (!turn) {
         lease.release();
@@ -866,6 +854,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       return true;
     } catch (error) {
       if (continuation.engineering) console.error("PI_DELIVERY_START_FAILED", roleId, continuation.taskId, error);
+      if (error instanceof AppError && (error.code === "AUTONOMY_CONTINUATION_STALE" || error.code === "STOP_CONTINUATION_STALE"))
+        this.removePendingContinuation(roleId, continuation.taskId);
       // 领取事务已回滚，保留原续行与工具目录，等下一次外部唤醒再试。
       lease?.release();
       return false;

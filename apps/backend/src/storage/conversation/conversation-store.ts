@@ -405,9 +405,7 @@ export class ConversationStore {
       LIMIT 1`).get(taskId, this.roleId) !== undefined;
   }
 
-  listStoppedTaskContinuations(
-    endReason: string,
-  ): Array<{ taskId: string; windowId: string }> {
+  listStoppedTaskContinuations(endReason: string) {
     return this.recovery.listStoppedTaskContinuations(endReason).filter(row => !this.isMobileTask(row.taskId));
   }
 
@@ -2049,7 +2047,8 @@ export class ConversationStore {
       const execution=this.getExecution(executionId);
       const store=new AutonomyStore(this.db,this.roleId,this.timeZone);
       const activity=store.getActivityByExecution(executionId);
-      if (!activity || execution.status!=="running" || execution.triggerType!=="autonomous")
+      if (!activity || activity.executionId!==executionId || execution.status!=="running" ||
+          !["autonomous","tool_result"].includes(execution.triggerType))
         throw new AppError(409,"AUTONOMY_FINISH_PROTECTED","执行身份无效");
       const records=new AutonomyRecordStore(this.db,this.roleId);
       if (outcome!=="peer") records.assertFinish(executionId,outcome);
@@ -2296,6 +2295,10 @@ export class ConversationStore {
       }
       if (!mobileReply) registerMessageEvidence(this.db, {
         roleId: this.roleId,
+        ...(sharedReply && windowId && {
+          readonlyStoryTime: new SceneLedgerStore(this.db, this.roleId)
+            .readonlyStoryTime(windowId, this.getExecutionStoryContext(input.executionId).dialogueMode),
+        }),
         messageIds: [
           ...userMessages.map((message) => message.message_id),
           ...(!sharedReply && (input.content || deliveredAttachments.length > 0) ? [replyMessage.messageId] : []),
@@ -2304,7 +2307,7 @@ export class ConversationStore {
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
         now,
       });
-      if (execution.triggerType==="autonomous") new AutonomyRecordStore(this.db,this.roleId)
+      if (execution.triggerType==="autonomous" || execution.triggerType==="tool_result") new AutonomyRecordStore(this.db,this.roleId)
         .record(input.executionId,input.content,now);
       if (!mobileReply && userMessages.length) {
         const capture=new ConcernSignalStore(this.db,this.roleId,this.timeZone);

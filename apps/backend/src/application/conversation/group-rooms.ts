@@ -15,7 +15,7 @@ import { AppError } from "../../domain/errors.js";
 import { storeRoomScene, type RoomSceneGenerator } from "../media/room-scenes.js";
 import type { SceneImageConfigSnapshot, SceneImageLayerMode } from "../../domain/scene-image.js";
 import { resolveSpritePerformance } from "../../domain/appearance.js";
-import { segmentMessage } from "../../domain/message-segments.js";
+import { ROOM_SPEECH_MARKER, segmentMessage } from "../../domain/message-segments.js";
 import { publicRoomSceneText, statedRoomArrival, statedRoomElapsed } from "../../domain/player-input.js";
 import { segmentDirectives } from "../../domain/segment-performance.js";
 import { assertPublishedEnd } from "../../domain/execution-output.js";
@@ -835,7 +835,7 @@ export class GroupRooms {
   private finish(turn: RoomTurn, text: string, breaks: number[] = []) {
     turn.content = text;
     // 兼容整棒只返回无引号短答的角色。有对白标记时按剧场规则处理动作与旁白。
-    const plainReply = turn.kind === "role" && !/[“「『]/u.test(text);
+    const plainReply = turn.kind === "role" && !ROOM_SPEECH_MARKER.test(text);
     const mode = turn.channel === "phone" ? "phone" : turn.kind === "user" || plainReply ? "chat" : "story";
     turn.segments = segmentMessage(text, mode, breaks, turn.name).map(s => ({ ...s, segmentId: anchor(turn) + "/" + s.ordinal }));
     turn.status = "completed";

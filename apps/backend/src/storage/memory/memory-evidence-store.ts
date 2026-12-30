@@ -557,7 +557,7 @@ export class MemoryEvidenceStore {
     return row !== undefined;
   }
 
-  getEvidenceDetail(roleId: string, evidenceId: string, visibleMessagesOnly = false): MemoryEvidenceDetail {
+  getEvidenceDetail(roleId: string, evidenceId: string, visibleMessagesOnly = false, storyTime?: string): MemoryEvidenceDetail {
     const row = this.db
       .prepare(
         `SELECT er.*, ep.status AS processing_status, ep.attempt_count
@@ -583,7 +583,7 @@ export class MemoryEvidenceStore {
       sender: readEvidenceMessageContext(this.db, row.source_kind, row.source_id).sender,
       processingStatus: row.processing_status,
       attemptCount: row.attempt_count,
-      content: loadEvidenceContent(this.db, row, { activeReferencesOnly: visibleMessagesOnly }),
+      content: loadEvidenceContent(this.db, row, { storyTime }),
     };
     if (row.source_kind === "tool_result") {
       const web = readWebEvidenceProjection(this.db, roleId, row.source_id);

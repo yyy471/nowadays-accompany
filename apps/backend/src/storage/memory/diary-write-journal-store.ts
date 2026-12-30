@@ -15,6 +15,8 @@ export interface PrepareDiaryWrite {
     experienceDate: string;
     snapshotHash?: string;
     requestHash?: string;
+    /** 仅宿主在独处工具调用中登记，不从日记正文、操作号或导入数据推测作者。 */
+    soloEntry?: { executionId: string; eventId: string };
   };
   createdAt: string;
 }

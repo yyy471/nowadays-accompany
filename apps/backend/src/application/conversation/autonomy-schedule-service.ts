@@ -4,7 +4,7 @@ import type Database from "better-sqlite3";
 import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { directPlayerClauses } from "../../domain/direct-player-clauses.js";
 import { AppError } from "../../domain/errors.js";
-import { AutonomyScheduleStore, delegated, reminderDecision, reminderSubject, scheduleTopic, type Schedule } from "../../storage/conversation/autonomy-schedule-store.js";
+import { AutonomyScheduleStore, delegated, scheduleCreateSource, scheduleChangeSource, scheduleTopic, type Schedule } from "../../storage/conversation/autonomy-schedule-store.js";
 import { sha256 } from "../../storage/memory/evidence.js";
 
 export type ScheduleCommand = {
@@ -16,23 +16,6 @@ type Original = { messageId: string; content: string };
 const protectedError = () => new AppError(409, "AUTONOMY_SCHEDULE_PROTECTED", "只能管理自己的独立计划，变更委托需要本轮明确的本人原话");
 const limitError = () => new AppError(409, "AUTONOMY_SCHEDULE_LIMIT", "独立安排应提前 15 分钟，限未来 30 天、每次 2 条、共 8 条");
 
-function authorizes(text: string, op: string, topic: string) {
-  const { speech, clauses } = directPlayerClauses(text);
-  // 明确重新委托可以取代较早的取消，后续的否定或有条件反悔仍具有否决权。
-  if (op === "create") {
-    const latest = clauses.reverse().find(clause => reminderDecision(clause, topic) === "create");
-    if (!latest || reminderDecision(text, topic) !== "create") return false;
-    return !/不要|不用|取消|无需|不必|别再?(?:帮我|给我)?(?:提醒|叫我|通知我|设|定)/u.test(speech.slice(speech.lastIndexOf(latest)));
-  }
-  if (/(?:不要|不用|别|无需|不必)再?(?:取消|改|删掉|挪到|推迟|提前)/u.test(speech)) return false;
-  // “别再提醒我”可以取消已有委托，不能据此创建或改期。
-  if (op !== "cancel" && /(?:别|不要|不用|无需|不必)再?(?:帮我|给我)?(?:提醒|叫我|通知我|设|定)/u.test(speech)) return false;
-  const explicit = op === "cancel" ? /取消|不用再?提醒|别再?提醒|删掉|不要再?提醒/u : /改到|改成|挪到|推迟|提前|改一下|修改/u;
-  // 只能用原话中实际出现的事项授权，不能靠一个公共词顺带给另一事项提权。
-  const subject = reminderSubject(topic);
-  return subject.length >= 2 && clauses.some(clause => explicit.test(clause) && scheduleTopic(clause).includes(subject));
-}
-
 /** 每次调度与投递都重读委托原件，改稿、撤回或无关句中的时刻不能授权夜间联系。 */
 export function schedulePermitsContact(db: Database.Database, now: string, zone?: string, schedule?: Schedule) {
   const policy = new AutonomyQuietPolicy(zone);
@@ -42,18 +25,24 @@ export function schedulePermitsContact(db: Database.Database, now: string, zone?
       AND x.source_revision=s.source_revision AND x.content_hash=s.source_hash
     JOIN messages m ON m.message_id=x.source_id
     WHERE s.schedule_id=? AND s.revision=? AND s.origin='direct_user' AND s.due_at=? AND x.scope_kind='direct'
-      AND x.status='completed' AND x.actor_id='player' AND m.deleted_at IS NULL AND m.sender='user'`)
+      AND x.status='completed' AND x.actor_id='player' AND x.story_time IS NULL
+      AND m.window_id=x.scope_id AND m.deleted_at IS NULL AND m.sender='user'`)
     .get(schedule.scheduleId, schedule.revision, schedule.dueAt) as { content: string; createdAt: string } | undefined;
   if (!original || sha256(original.content) !== schedule.sourceHash) return false;
-  const clause = directPlayerClauses(original.content).clauses.reverse().find(line =>
-    authorizes(line, "create", schedule.topicKey) || authorizes(line, "update", schedule.topicKey));
-  return policy.permits(now, schedule, clause, original.createdAt);
+  if (scheduleCreateSource([original], schedule.topicKey) === null) return false;
+  const lines = directPlayerClauses(original.content).clauses.reverse().map(content => ({ content }));
+  const clause = scheduleCreateSource(lines, schedule.topicKey) ?? scheduleChangeSource(lines, schedule.topicKey, "update");
+  return policy.permits(now, schedule, clause?.content, original.createdAt);
 }
 
 export class AutonomyScheduleService {
   readonly store: AutonomyScheduleStore;
   constructor(private readonly db: Database.Database, private readonly roleId: string, zone?: string) {
     this.store = new AutonomyScheduleStore(db, roleId, zone);
+  }
+
+  assertRealClock(executionId: string) {
+    if (this.store.storyClock(executionId)) throw new AppError(409, "STORY_CLOCK_SCHEDULE", "剧情约定只在剧情中接续");
   }
 
   projection(now: string, mode: "autonomy" | "direct" | "room", query: string, wakeId?: string | null) {
@@ -88,6 +77,8 @@ export class AutonomyScheduleService {
 
   command(c: ScheduleCommand, now: string) {
     return this.db.transaction(() => {
+      // 先核对当前时钟，历史步骤的列表回执同样不能进入剧情。
+      this.assertRealClock(c.executionId);
       const prior = this.db.prepare(`SELECT result_json FROM autonomy_schedule_commands WHERE role_id=? AND execution_id=? AND step_key=?`)
         .pluck().get(this.roleId, c.executionId, c.stepKey) as string | undefined;
       if (prior) return JSON.parse(prior) as Record<string, unknown>;
@@ -99,11 +90,6 @@ export class AutonomyScheduleService {
           .run(randomUUID(), this.roleId, c.operation, c.executionId, c.stepKey, JSON.stringify(result), now);
         return result;
       }
-      if (c.operation !== "cancel" && this.db.prepare(`SELECT 1 FROM executions x JOIN windows w USING(window_id)
-        LEFT JOIN window_scene_states s ON s.window_id=w.window_id
-        WHERE x.execution_id=? AND x.role_id=? AND w.source<>'nowadays-autonomy'
-          AND coalesce(json_extract(s.state_json,'$.timeAndScene.clockMode'),w.dialogue_mode)='story'`)
-        .get(c.executionId,this.roleId)) throw new AppError(409,"STORY_CLOCK_SCHEDULE","剧情约定只在剧情中接续");
       const previous = c.operation === "create" ? undefined : this.store.mutable(c.scheduleId ?? "", c.expectedRevision ?? -1);
       const intent = (c.intent ?? previous?.intent ?? "").trim();
       if (!intent || intent.length > 2000) throw new AppError(400, "INVALID_TOOL_ARGUMENTS", "需要清楚的日程目标");
@@ -116,14 +102,11 @@ export class AutonomyScheduleService {
         AND m.sender='user' AND m.source_platform='nowadays' AND m.deleted_at IS NULL AND m.submission_id IS NOT NULL
         AND w.source<>'nowadays-autonomy' ORDER BY m.sequence DESC`).all(this.roleId, c.executionId) as Original[];
       const topic = previous?.topicKey ?? scheduleTopic(intent);
-      const decision = originals.map(o => reminderDecision(o.content, topic)).find(Boolean);
-      // 已取消的委托不能回落成独立日程，尤其是到期时间超过 15 分钟时。
-      if (c.operation === "create" && decision === "cancel") throw protectedError();
-      const original = (!previous || delegated(previous.origin)) &&
-        originals.find(o => authorizes(o.content, c.operation, topic));
-      if (previous && delegated(previous.origin) && !original) throw protectedError();
+      const original = !previous ? scheduleCreateSource(originals, topic)
+        : delegated(previous.origin) && scheduleChangeSource(originals, topic, c.operation);
+      if (original === null || previous && delegated(previous.origin) && !original) throw protectedError();
       if (original && previous && c.intent && scheduleTopic(c.intent) !== previous.topicKey &&
-        !authorizes(original.content, c.operation, scheduleTopic(c.intent))) throw protectedError();
+        scheduleChangeSource(originals, scheduleTopic(c.intent), c.operation) !== original) throw protectedError();
       const p: Payload = {
         id: previous?.scheduleId ?? randomUUID(), intent, dueAt: new Date(at).toISOString(),
         ...(original && { messageId: original.messageId, hash: sha256(original.content) })

@@ -5,12 +5,16 @@ import { AppError } from "../../domain/errors.js";
 /** 领取、结束在存储事务内进行。应用层负责候选投递和重启后的状态核对。 */
 export class ReminderDeliveryService extends ReminderDeliveryStore {
   forExecution(executionId: string) {
-    const row = this.db.prepare(`SELECT w.schedule_id id,w.schedule_revision rev FROM autonomy_activities a
-      JOIN autonomy_wakes w USING(wake_id) JOIN reminder_deliveries d ON d.schedule_id=w.schedule_id AND d.schedule_revision=w.schedule_revision
-      WHERE a.role_id=? AND a.execution_id=?`).get(this.roleId, executionId) as { id: string; rev: number } | undefined;
+    const row = this.db.prepare(`SELECT w.schedule_id id,w.schedule_revision rev,w.wake_id wake,
+      a.status='running' AND w.status='claimed' AND w.activity_id=a.activity_id
+        AND d.message_id IS NULL AND d.status='executing' AS active
+      FROM autonomy_activities a JOIN autonomy_wakes w USING(role_id,wake_id)
+      JOIN reminder_deliveries d USING(role_id,schedule_id,schedule_revision)
+      WHERE a.role_id=? AND a.execution_id=?`).get(this.roleId, executionId) as
+      { id: string; rev: number; wake: string; active: number } | undefined;
     if (!row) return;
     const s = this.schedules.get(row.id);
-    if (!s || s.revision !== row.rev || s.status !== "executing")
+    if (!row.active || !s || s.revision !== row.rev || s.activeWakeId !== row.wake || s.status !== "executing")
       throw new AppError(409, "REMINDER_NOT_EXECUTING", "委托已经结束或已有待发消息");
     return s;
   }
@@ -27,13 +31,8 @@ export class ReminderDeliveryService extends ReminderDeliveryStore {
       this.status(s, "candidate_pending", now, reason, until);
       this.db.prepare("UPDATE proactive_share_candidates SET defer_until=? WHERE schedule_id=? AND schedule_revision=? AND status='pending'")
         .run(until, s.scheduleId, s.revision);
-    } else if (messageId) {
-      this.status(s, "delivered", now);
-      const done = this.db.prepare(`UPDATE reminder_deliveries SET message_id=?,delivered_at=? WHERE role_id=?
-        AND schedule_id=? AND schedule_revision=? AND message_id IS NULL AND status='delivered'`)
-        .run(messageId, now, this.roleId, s.scheduleId, s.revision);
-      if (done.changes !== 1) throw Error("REMINDER_DELIVERY_CONFLICT");
-    } else if (reason === "PROACTIVE_EMPTY_SPEECH") this.retry(s, now, reason);
+    } else if (messageId) this.delivered(s, messageId, now);
+    else if (reason === "PROACTIVE_EMPTY_SPEECH" || reason === "REMINDER_SUBJECT_MISMATCH") this.retry(s, now, reason);
     else this.status(s, status === "expired" ? "expired" : "cancelled", now, reason);
   }
 
@@ -45,6 +44,7 @@ export class ReminderDeliveryService extends ReminderDeliveryStore {
           AND s.status IN ('pending','executing','candidate_pending','paused')`).all(this.roleId, now) as { id: string; wakeStatus: string }[];
       for (const row of rows) {
         const s = this.schedules.get(row.id)!;
+        if (this.restorePublished(s, now)) continue;
         if (!this.valid(s, now)) {
           this.schedules.cancel(s, now, "REMINDER_SOURCE_INVALID");
           if (s.expiresAt && s.expiresAt <= now) this.status(s, "expired", now, "REMINDER_EXPIRED");

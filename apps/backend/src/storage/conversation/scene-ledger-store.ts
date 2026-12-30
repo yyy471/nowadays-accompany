@@ -224,6 +224,13 @@ export class SceneLedgerStore {
     this.fields = new SceneFieldStore(db, roleId);
   }
 
+  /** 只读现场不会写回复快照。读历史与封存本轮玩家原话时仍需用同一条时间线。 */
+  readonlyStoryTime(windowId: string, dialogueMode: DialogueMode): string | undefined {
+    const clock = this.getWindowState(windowId, dialogueMode).state.timeAndScene;
+    if (clock.clockMode === "story") return clock.storyTime ?? "";
+    return dialogueMode === "story" ? "" : undefined;
+  }
+
   /** 读取窗口最新账本；尚无记录时返回对应模式的空状态与版本 0。 */
   getWindowState(
     windowId: string,

@@ -85,33 +85,31 @@ export class ExecutionRecoveryStore {
 
   /**
    * 因角色停止而暂停、等待恢复后继续的任务链及其窗口（RA-R02）。
-   * 恢复时据此把原任务改回 active 并排队续行，不重新创建任务。
+   * 旧版在排队前先把任务改回 active，此时还需要同一执行的角色停止回执。
    */
   listStoppedTaskContinuations(
     endReason: string,
-  ): Array<{ taskId: string; windowId: string }> {
+  ): Array<{ taskId: string; windowId: string; sourceExecutionId: string }> {
     const rows = this.db
       .prepare(
-        `SELECT t.task_id AS task_id, e.window_id AS window_id
+        `SELECT t.task_id AS taskId, e.window_id AS windowId, e.execution_id AS sourceExecutionId
            FROM tasks t
-           JOIN execution_tasks et ON et.task_id = t.task_id
-           JOIN executions e ON e.execution_id = et.execution_id
-          WHERE t.role_id = ? AND t.status = 'paused' AND t.end_reason = ?
-            AND e.status = 'paused' AND e.window_id IS NOT NULL
+           JOIN executions e ON e.role_id=t.role_id AND e.execution_id=(
+             SELECT x.execution_id FROM execution_tasks et JOIN executions x USING(execution_id)
+             WHERE et.task_id=t.task_id AND et.relation IN ('initiates','continues') ORDER BY x.rowid DESC LIMIT 1)
+          WHERE t.role_id = ? AND e.status = 'paused' AND e.window_id IS NOT NULL
+            AND ((t.status = 'paused' AND t.end_reason = ?) OR (t.status = 'active' AND EXISTS (
+              SELECT 1 FROM execution_stream_events s WHERE s.role_id=e.role_id AND s.execution_id=e.execution_id
+                AND s.window_id=e.window_id AND s.event_type='execution_paused'
+                AND json_extract(s.payload_json,'$.errorCode')=?)))
           ORDER BY t.created_at ASC, e.created_at DESC, e.rowid DESC`,
       )
-      .all(this.roleId, endReason) as Array<{
-      task_id: string;
-      window_id: string;
+      .all(this.roleId, endReason, endReason) as Array<{
+      taskId: string;
+      windowId: string;
+      sourceExecutionId: string;
     }>;
-    const seen = new Set<string>();
-    const result: Array<{ taskId: string; windowId: string }> = [];
-    for (const row of rows) {
-      if (seen.has(row.task_id)) continue;
-      seen.add(row.task_id);
-      result.push({ taskId: row.task_id, windowId: row.window_id });
-    }
-    return result;
+    return rows;
   }
 
   listInterruptedExecutions(excludedExecutionIds: readonly string[] = []) {

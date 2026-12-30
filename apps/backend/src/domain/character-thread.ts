@@ -88,14 +88,16 @@ const genericWords = new Set([
   "周末", "假期", "新年", "春节", "元旦", "中秋", "国庆", "圣诞", "节日", "过年", "愉快", "快乐",
 ]);
 
+/** 话题匹配与事件关联都不能凭一个通用动词、称呼或时段认领旧事。 */
+export function specificTopicAnchors(text: string) {
+  return [...adjacentTopicAnchors(text)].filter(term => !genericWords.has(term));
+}
+
 export function threadMatches(description: string, query: string): boolean {
   const canonical = (text:string) => text.normalize("NFKC").toLowerCase().replaceAll("头痛","头疼")
     .replaceAll("胃痛","胃疼").replaceAll("发热","发烧").replaceAll("不舒服","身体不适");
   const text = canonical(description);
-  for (const token of adjacentTopicAnchors(canonical(query))) {
-    if (!genericWords.has(token) && text.includes(token)) return true;
-  }
-  return false;
+  return specificTopicAnchors(canonical(query)).some(token => text.includes(token));
 }
 
 /** 疑问、否定和假设均不足以核销承诺。要求同一句原话同时点明对象和变化。 */

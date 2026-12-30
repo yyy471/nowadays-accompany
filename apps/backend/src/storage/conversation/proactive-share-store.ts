@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import type { ProactiveShareCandidate, ShareContext } from "../../domain/proactive-share.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
+import { contactSources } from "./share-contact-store.js";
 
 const columns = `candidate_id AS candidateId,role_id AS roleId,execution_id AS executionId,
   source_evidence_ids_json AS ids,thread_id AS threadId,preferred_channel AS preferredChannel,
@@ -44,7 +45,7 @@ export class ProactiveShareStore {
     for (const id of c.sourceEvidenceIds) link.run(c.candidateId,this.roleId,id);
   }
 
-  context(c:ProactiveShareCandidate, windowId:string, now:string, typing:boolean):ShareContext {
+  context(c:ProactiveShareCandidate, windowId:string, now:string, typing:boolean, timeZone?:string):ShareContext {
     const recent = this.db.prepare(`SELECT m.sender,m.content,m.created_at AS createdAt,
       CASE WHEN m.sender='user' AND m.source_platform='nowadays' AND m.status='received'
         AND m.submission_id IS NOT NULL THEN m.channel END AS inputChannel FROM messages m
@@ -52,7 +53,8 @@ export class ProactiveShareStore {
       AND m.status IN ('received','completed','interrupted')
       ${c.scheduleId ? `AND m.created_at>=? AND (m.sender<>'user' OR (m.source_platform='nowadays' AND m.submission_id IS NOT NULL
         AND m.processed_by_execution_id IS NOT NULL AND EXISTS (SELECT 1 FROM experience_references x
-          WHERE x.source_id=m.message_id AND x.role_id=? AND x.scope_kind='direct' AND x.actor_id='player' AND x.status='completed')))`:""}
+          WHERE x.source_id=m.message_id AND x.role_id=? AND x.scope_kind='direct' AND x.story_time IS NULL
+            AND x.actor_id='player' AND x.status='completed')))`:""}
       ORDER BY sequence DESC ${c.scheduleId?"":"LIMIT 24"}`)
       .all(windowId,...(c.scheduleId?[c.delegatedAt ?? now,this.roleId]:[])) as ShareContext["recent"];
     const pendingUser = !!this.db.prepare(`SELECT 1 FROM messages m JOIN windows w USING(window_id)
@@ -60,7 +62,8 @@ export class ProactiveShareStore {
         AND m.processed_by_execution_id IS NULL AND m.status<>'transfer_interrupted' LIMIT 1`).get(this.roleId);
     const edited = !!this.db.prepare(`SELECT 1 FROM messages WHERE window_id=? AND sequence<=? AND updated_at>? LIMIT 1`)
       .get(windowId,c.conversationRevision,c.createdAt);
-    return {now,revision:this.revision(windowId),pendingUser,edited,typing,recent};
+    const contacts = contactSources(this.db,this.roleId,windowId,c.scheduleId ? c.delegatedAt ?? now : undefined);
+    return {now,revision:this.revision(windowId),pendingUser,edited,typing,recent,contacts,...(timeZone && {timeZone})};
   }
 
   resolve(id:string,status:Exclude<ProactiveShareCandidate["status"],"pending">,reason:string,now:string,messageId?:string) {

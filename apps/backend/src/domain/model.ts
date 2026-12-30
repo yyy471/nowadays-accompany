@@ -160,6 +160,8 @@ export interface MemoryDelivery {
   type: "event" | "daily_summary" | "diary";
   id: string;
   retrievalId?: string;
+  /** 宿主核对分段原文使用，不进入模型可见的工具结果。 */
+  diaryHash?: string;
 }
 
 export type ModelMessage = { source?: ModelMessageSource } & (

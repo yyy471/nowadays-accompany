@@ -1,4 +1,5 @@
 import { directPlayerClauses } from "../../domain/direct-player-clauses.js";
+import { scheduleTopic } from "../../domain/reminder-speech.js";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { AppError } from "../../domain/errors.js";
@@ -14,34 +15,92 @@ const columns = `schedule_id AS scheduleId,revision,origin,intent,topic_key AS t
   active_wake_id AS activeWakeId,expires_at AS expiresAt,updated_at AS updatedAt,
   source_message_id AS sourceMessageId,source_revision AS sourceRevision,source_hash AS sourceHash`;
 export function delegated(origin: ScheduleOrigin) { return origin === "desktop_user" || origin === "direct_user"; }
-// 时间已由 due_at 核对。只剥离开头连续的时间和委托用语，保留事项本身的数量。
-const reminderPrefix = /^(?:半小时后|一刻钟后|[零〇一二两三四五六七八九十百\d]+(?:分钟|小时|天|周)后|今天|明天|后天|今晚|明早|明晚|早上|上午|下午|晚上|中午|[零〇一二两三四五六七八九十\d]+点(?:[零〇一二两三四五六七八九十\d]+分|半)?|请|记得|提醒我?|帮我|到时(?:候)?|一下)+/u;
-export function scheduleTopic(text: string) {
-  return text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]/gu, "")
-    .replace(reminderPrefix, "").replace(/提醒$/u, "").slice(0, 100);
-}
+export { scheduleTopic };
 
 export function reminderSubject(topic: string) {
   return topic.replace(/(?:下午|上午|今晚|晚上|早上|中午|通知我|叫我|帮我|记得|用户|到时|提醒|\d+(?:点|时|分|分钟|小时))/gu, "");
 }
 
-// 只读本人的有效分句，按最近一次明确表态决定。无主题的改口只约束本批，不取消其他日程。
-export function reminderDecision(text: string, topic: string) {
+const reminderRequest = /提醒我|叫我|通知我|帮我(?:设|定|记个)|给我(?:设|定)|别忘了提醒/u;
+const disputed = /[？?]|(?:吗|么|呢)[呀啊]?$|难道|谁(?:让|叫|请|说)|何曾|何时|什么时候(?:让|叫|请|说)|哪有|是否|要不要|能不能|是不是|会不会|假若|倘若|倘使|假使|若是/u;
+const denial = /(?:没|从未|并未|未曾|并非|否认|拒绝|禁止|无需|未(?:让|要求|委托|授权)|不(?:曾|是|让|想|打算|需要|希望|同意|允许|准|必|用|要))(?!忘|漏)|(?<!特)别(?!忘|漏)/u;
+
+// 只读本人的有效分句，按最近一次明确表态决定。否认和问句没有委托效力，也不能改作独立安排。
+function reminderDecision(text: string, topic: string) {
   const subject = reminderSubject(topic);
-  const { clauses } = directPlayerClauses(text);
+  const { speech, clauses } = directPlayerClauses(text);
+  const mentions = (s: string) => subject.length >= 2 && scheduleTopic(s).includes(subject);
   for (const clause of clauses.reverse()) {
+    const related = mentions(clause);
+    const request = reminderRequest.exec(clause);
+    if (related && request && (disputed.test(clause) || denial.test(clause.slice(0, request.index).replace(/\s+/gu, ""))))
+      return "unconfirmed";
     if (/[？?]|(?:不要|别|不用|不必|无需)再?取消/u.test(clause)) continue;
-    const related = subject.length >= 2 && scheduleTopic(clause).includes(subject);
     if (/^(?:算了|还是|那就|刚才的?|这个|这条|那个|提醒)*(?:不用了|不用提醒了|不要了|不需要了)$/u.test(clause)) return "cancel";
     const cancel = /取消|撤销|作废|删掉|(?:别|不要|不用|无需|不必)再?(?:帮我|给我)?(?:设|定)?(?:提醒|叫我|通知我)/u;
     if (cancel.test(clause) && (related ||
         /^(?:算了|还是|那就|先|请|刚才的?|这个|这条|所有|全部|把这个)*(?:取消|撤销|删掉|别|不要|不用|无需|不必)再?(?:帮我|给我)?(?:设|定)?(?:(?:刚才|之前|上一个|前面)的?)?(?:这个|这条|那个|那条)?(?:提醒|叫我|通知我)?(?:我|吧|了|啦|啊)*$/u.test(clause))) return "cancel";
-    if (related && /提醒我|叫我|通知我|帮我(?:设|定|记个)|给我(?:设|定)|别忘了提醒/u.test(clause)) return "create";
+    if (related && request) {
+      const tail = speech.slice(speech.lastIndexOf(clause) + clause.length);
+      // 条件句不会产生委托。其后件若收回刚才的要求，仍须保留这一否决。
+      if (/不要|不用|取消|无需|不必|别再?(?:帮我|给我)?(?:提醒|叫我|通知我|设|定)/u.test(tail)) return "unconfirmed";
+      return "create";
+    }
   }
+  // 假设和转述已从正向证据中移除。仅在同一分句确实提及该请求时阻止降级。
+  if (text.split(/[，,。；;！？!?\n]/u).some(line => reminderRequest.test(line) && mentions(line))) return "unconfirmed";
+}
+
+/** 倒序核查整批原话。null 表示该事项不能排程，undefined 表示用户未涉及此项。 */
+export function scheduleCreateSource<T extends { content: string }>(rows: T[], topic: string) {
+  for (const row of rows) {
+    const decision = reminderDecision(row.content, topic);
+    if (decision) return decision === "create" ? row : null;
+  }
+}
+
+const cancelChange = /取消|撤销|作废|删掉|(?:别|不要|不用|不必|无需)再?(?:帮我|给我)?(?:提醒|叫我|通知我)/u;
+const reschedule = /改到|改成|改为|挪到|推迟|提前|改一下|修改|改期|调整到/u;
+const keepSchedule = /(?:不要|不用|别|无需|不必|不想|不)(?:再|帮我|给我|把|将|的|提醒|时间)*(?:取消|撤销|作废|删掉|改|挪|推迟|提前|修改|调整)|(?:还是|继续)(?:要|得|请|记得)?提醒|照旧|保留|(?:按|照|维持|恢复)原|算了|不算/u;
+// 省略事项的短句只是否决证据。留下任何其他实词，都不把改口挂到上一个事项。
+const changeWords = /刚才|那就|先|请|还是|这条|这件事|那个|这个|提醒|时间|原来|说的|的|再|帮我|给我|我|就|暂时|都|把|按|照旧|照|吧|啊|啦|呢|算了|不算数?|了|别|不要|不用|不必|无需|不|取消|撤销|作废|删掉|改期?|修改|调整|提前|推迟|挪|保留|继续|原计划|原样|之前|原时间|原安排/gu;
+
+/** 输入按消息倒序排列。改口只能撤销具体事项或紧接上一个事项，不能单独授权变更。 */
+export function scheduleChangeSource<T extends { content: string }>(rows: T[], topic: string, operation: string) {
+  const subject = reminderSubject(topic);
+  if (subject.length < 2) return;
+  let source: T | undefined, referring = false;
+  for (const row of rows.slice().reverse()) {
+    for (const clause of directPlayerClauses(row.content).clauses) {
+      const normalized = clause.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]/gu, "");
+      const related = normalized.includes(subject);
+      const action = cancelChange.test(clause) ? "cancel" : reschedule.test(clause) ? "update" : undefined;
+      const question = /[？?]|(?:吗|么|呢)[呀啊]?$|是否|要不要|是不是|能不能|可不可以|会不会/u.test(clause);
+      const retract = keepSchedule.test(normalized.replace(subject, ""));
+      if (!related && !(referring && !normalized.replace(changeWords, ""))) {
+        if (action || /提醒|日程/u.test(clause)) referring = false;
+        continue;
+      }
+      referring = true;
+      if (retract || (related && question && action)) source = undefined;
+      else if (action && !question) source = related && action === operation ? row : undefined;
+    }
+  }
+  return source;
 }
 
 export class AutonomyScheduleStore {
   constructor(readonly db: Database.Database, readonly roleId: string, private readonly zone?: string) { }
+
+  /** 领取时的剧情模式和当前窗口的剧情时钟都不能授权现实日程。独处窗口使用自己的现实时间。 */
+  storyClock(executionId: string) {
+    return !!this.db.prepare(`SELECT 1 FROM executions e
+      LEFT JOIN windows w ON w.window_id=e.window_id AND w.role_id=e.role_id
+      LEFT JOIN window_scene_states s ON s.window_id=w.window_id
+      WHERE e.role_id=? AND e.execution_id=? AND w.source IS NOT 'nowadays-autonomy'
+        AND (e.dialogue_mode='story' OR w.dialogue_mode='story' OR json_extract(s.state_json,'$.timeAndScene.clockMode')='story')`)
+      .get(this.roleId, executionId);
+  }
 
   get(id: string) {
     return this.db.prepare(`SELECT ${columns} FROM autonomy_schedules WHERE role_id=? AND schedule_id=?`)
@@ -127,18 +186,23 @@ export class AutonomyScheduleStore {
       { operation: string; executionId: string; expectedRevision: number | null; commandId: string; payload: string }[];
     for (const c of rows) {
       const p = JSON.parse(c.payload) as { id: string; messageId: string; hash: string; intent: string; dueAt: string };
-      const proof = this.db.prepare(`SELECT x.evidence_id evidenceId,x.source_id messageId,x.source_revision revision,x.content_hash hash
+      const proof = !this.storyClock(executionId) && this.db.prepare(`SELECT x.evidence_id evidenceId,x.source_id messageId,x.source_revision revision,x.content_hash hash
         FROM experience_references x JOIN messages m ON m.message_id=x.source_id
-        WHERE x.role_id=? AND x.scope_kind='direct' AND x.actor_id='player' AND x.status='completed'
+        WHERE x.role_id=? AND x.scope_kind='direct' AND x.actor_id='player' AND x.status='completed' AND x.story_time IS NULL
           AND m.processed_by_execution_id=? AND m.deleted_at IS NULL AND m.message_id=? AND x.content_hash=?`)
         .get(this.roleId, executionId, p.messageId, p.hash) as ScheduleProof | undefined;
       const previous = c.operation === "create" ? undefined : this.get(p.id);
-      const later = c.operation === "create" ? this.db.prepare(`SELECT content FROM messages WHERE
-        processed_by_execution_id=? AND deleted_at IS NULL AND sender='user' AND source_platform='nowadays'
-        AND sequence >= (SELECT sequence FROM messages WHERE message_id=?) ORDER BY sequence DESC`)
-        .pluck().all(executionId, p.messageId) as string[] : [];
-      const cancelled = later.map(text => reminderDecision(text, scheduleTopic(p.intent))).find(Boolean) === "cancel";
-      const valid = proof && !cancelled && (c.operation === "create" || previous?.revision === c.expectedRevision && previous?.status === "pending");
+      const later = this.db.prepare(`SELECT m.message_id messageId,m.content FROM messages m
+        JOIN experience_references x ON x.source_id=m.message_id AND x.role_id=? AND x.scope_kind='direct'
+          AND x.actor_id='player' AND x.status='completed' AND x.story_time IS NULL
+        WHERE m.processed_by_execution_id=? AND m.deleted_at IS NULL AND m.sender='user' AND m.source_platform='nowadays'
+        AND m.sequence >= (SELECT sequence FROM messages WHERE message_id=?) ORDER BY m.sequence DESC`)
+        .all(this.roleId, executionId, p.messageId) as { messageId: string; content: string }[];
+      const valid = proof && (c.operation === "create"
+        ? scheduleCreateSource(later, scheduleTopic(p.intent))?.messageId === p.messageId
+        : previous?.revision === c.expectedRevision && previous?.status === "pending" &&
+          scheduleChangeSource(later, previous.topicKey, c.operation)?.messageId === p.messageId &&
+          scheduleChangeSource(later, scheduleTopic(p.intent), c.operation)?.messageId === p.messageId);
       const result = valid ? c.operation === "cancel" ? this.cancel(previous!, now, "USER_CANCELLED") :
         this.create({ id: p.id, origin: "direct_user", executionId: c.executionId, intent: p.intent, dueAt: p.dueAt, now, proof, ...(previous && { previous }) }) : { status: "revoked" };
       this.db.prepare("UPDATE autonomy_schedule_commands SET status=?,result_json=? WHERE command_id=?")

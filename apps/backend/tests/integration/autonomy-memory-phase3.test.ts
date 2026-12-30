@@ -414,26 +414,26 @@ test("经过 120 轮无关对话，重读同一作品仍可找到当时的兴趣
   assert.equal(model.requests[0]?.turnContext?.match(/【旧日片段】/gu)?.length,1);
 });
 
-test("误会需有双方已澄清的原件，相似情境才可带出修复倾向", async t => {
+test("巡演剧团的误会须双方各自确认，重遇相似情境才可带出修复倾向", async t => {
   const model = new ScriptedChatModel([reply("“嗯。”"),reply("“你慢慢说。”")]);
   const f = createFixtureWithModel(model,options);
   t.after(()=>f.close());
   const {roleId,windowId} = f;
-  const event = remember(f,"我们因为图书馆的钥匙和雨伞闹了误会。");
-  const line = "今天又看到了图书馆的钥匙和雨伞";
-  await send(f,line);
+  const event = remember(f,"我们因为剧团的幕布和聚光灯闹了误会。我当时误会你了。");
+  await send(f,"今天在剧团又看到了幕布和聚光灯。");
   assert.equal(receipts(f).length,0);
+  assert.doesNotMatch(model.requests[0]?.turnContext ?? "",/【旧日片段】/u);
   withStorage(f,({business})=>{
     const db = business.db;
     const executionId = db.prepare("SELECT processed_by_execution_id FROM messages WHERE message_id=?").pluck().get(event.messageId) as string;
     const message = new ConversationStore(db,roleId).appendProactiveMessage({
-      windowId,executionId,content:"误会解开了，我们说开了。",now:"2026-08-19T01:01:00.000Z"});
+      windowId,executionId,content:"我们终于说开了。",now:"2026-08-19T01:01:00.000Z"});
     const replyId = db.prepare("SELECT evidence_id FROM evidence_records WHERE source_id=?").pluck().get(message.messageId) as string;
     const episode = new RelationshipEvolutionService(db,roleId).propose(directAudience(roleId,windowId,"scene"),
-      "repair","钥匙和雨伞",[event.evidenceId,replyId],now);
+      "repair","剧团的灯光",[event.evidenceId,replyId],now);
     assert.equal(episode?.status,"active");
   });
-  await send(f,line);
+  await send(f,"今天又在剧团整理幕布和聚光灯。");
   assert.equal(receipts(f)[0]?.event_id,event.eventId);
   assert.match(model.requests[1]?.turnContext ?? "",/旧日片段】已说开的部分/u);
 });

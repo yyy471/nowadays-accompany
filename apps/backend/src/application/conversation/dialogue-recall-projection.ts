@@ -57,14 +57,28 @@ export async function refreshDialogueRecallMessages(
       calls.clear();
       for (const call of message.toolCalls ?? []) calls.set(call.callId, call);
     }
-    if (message.role !== "tool" || message.source?.historical || message.source?.dialogueRecallRevision === undefined ||
-        !message.source.internalStepKey?.startsWith(`tool:${context.executionId}:`)) {
+    if (message.role !== "tool" || message.source?.historical ||
+        (message.toolName !== "history_lookup" && message.source?.dialogueRecallRevision === undefined) ||
+        !message.source?.internalStepKey?.startsWith(`tool:${context.executionId}:`)) {
       projected.push(message);
       continue;
     }
+    // 任务、翻页和整窗回查没有附加原话标记，存档回执本身仍可能含原文。失败和跳过的调用不能借回放重新派发。
+    if (message.toolName === "history_lookup") {
+      let saved: Record<string, unknown> | undefined;
+      try { saved = record(JSON.parse(message.content)); } catch { /* 截断的旧检查点不能充当有效回执。 */ }
+      if (saved?.status !== "success") {
+        projected.push({ ...message,
+          content: JSON.stringify({ status: saved?.status === "unknown" ? "unknown" : "failed", result: null,
+            diagnosticCode: typeof saved?.diagnosticCode === "string" ? saved.diagnosticCode : "HISTORY_RECEIPT_INVALID" }),
+          source: { ...message.source, memoryReads: [] },
+        });
+        continue;
+      }
+    }
     const call = calls.get(message.toolCallId);
     const args = record(call?.arguments);
-    const needsRefresh = call?.name === "history_lookup" || args?.action === "evidence" || args?.action === "summary_evidence";
+    const needsRefresh = message.toolName === "history_lookup" || args?.action === "evidence" || args?.action === "summary_evidence";
     if (!needsRefresh) {
       projected.push(message);
       continue;

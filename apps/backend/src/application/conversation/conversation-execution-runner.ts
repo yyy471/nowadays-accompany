@@ -2,7 +2,6 @@ import { LearnedPreferenceService } from "../memory/learned-preference-service.j
 import { RelationshipEvolutionService } from "../memory/relationship-evolution-service.js";
 import { LifeProjectService } from "../memory/life-project-service.js";
 import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
-import { experienceClock } from "../../domain/experience-clock.js";
 import { projectEmotionalInertia, settlesConflict } from "../../domain/scene-field-overlay.js";
 import { ConcernCaptureService } from "../memory/concern-capture-service.js";
 import { selectAutonomyContext } from "../../storage/conversation/autonomy-record-store.js";
@@ -105,7 +104,6 @@ import type {
 import {
   errorCodeOf,
   isMemoryDetailCall,
-  recallNeedsClock,
   recallStepTopic,
   segmentNotice,
   STORY_CONTINUE_INPUT,
@@ -114,7 +112,9 @@ import {
 } from "./conversation-prompt-builder.js";
 import {
   DEFAULT_CYCLE_TOKEN_PRESSURE_RATIO,
+  projectCycleHistory,
   selectCycleHistory,
+  visibleReferences,
 } from "./window-context-cycle.js";
 
 interface ExecutionDeps extends Pick<ConversationContext,
@@ -415,15 +415,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         this.ctx.now().toISOString(),
         this.ctx.windowCycle,
       );
-      const recent = cycle?.messages ?? [];
-      const coveredUntil = cycle?.state.coveredUntilSequence ?? 0;
-      // 无用户消息的续写从最近已提交消息提取检索／世界书上下文，不伪造用户 ID。
-      const storyQuery = storyContinue ? storyContextQuery(recent) : "";
-      const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
-      const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
-      const recentReplies = completedReplies.filter(sameChannel).slice(-6).map(message => message.content);
-      const recentBoundary = hasRecentBoundary(recent);
-      const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
       let contextPressureTriggered = false;
       // 补答遇到已派发的工具时只读取回执；即便模型再次要求执行，也没有工具可派发。
       const replyToolSource = store.savedReplyToolSource(execution.executionId);
@@ -447,22 +438,29 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             presentIds: [roleId, exchangeContext.peerId], recipientIds: [exchangeContext.peerId] }
         : directAudience(roleId, windowId, replyChannel);
       const reflection = !!autonomy?.wakeId && isReflectionWakeId(autonomy.wakeId);
+      // 现场召回要等时钟冻结。世界书、接话和工具续轮共用同一份可见原件。
+      let projected: ReturnType<typeof projectCycleHistory> | undefined;
+      const historyForTurn = () => projected ??= projectCycleHistory(storage.business.db, cycle, audience.storyTime);
+      const continuationQuery = () => storyContinue ? storyContextQuery(historyForTurn().messages) : "";
       // 互聊意图带有内部 UTC 时间戳，只取对方、话题和发言原文作检索。
-      const extraQuery = exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, storyQuery]
+      const extraQuery = () => exchangeContext?.query ?? [autonomy?.intent, continuationTask?.goal, continuationQuery()]
         .filter((part): part is string => typeof part === "string" && part.length > 0).join(" ");
       const userLine = pendingMessages.map(message => message.content).join("\n");
       const behavior = new BehaviorContextFactory(storage.business.db, roleId, audience,
         exchangeTurn || opening ? { mode: "passive" } :
-        autonomy ? { mode: "autonomy", query: extraQuery, reflection } :
-        directDialogue ? { mode: "direct", query: userLine || storyQuery || extraQuery, userLine } : { mode: "passive" },
+        autonomy ? { mode: "autonomy", query: extraQuery(), reflection } :
+        directDialogue ? { mode: "direct", get query() { return userLine || continuationQuery() || extraQuery(); }, userLine } : { mode: "passive" },
         directDialogue && !mobile && !continuationTask && !replyToolSource && dialogueMode === "chat" && pendingMessages.length
           ? { executionId: execution.executionId, timeZone: this.ctx.timeZone } : undefined);
       const signalStore=new ConcernCaptureService(storage.business.db,roleId);
       const signalWindow=autonomy?storage.business.getDefaultWindow(roleId).windowId:windowId;
       const concern=!peer && !mobile && (directDialogue || reflection)
         ? signalStore.forTurn(roundNowIso,signalWindow,userLine ?? "",!!reflection,this.ctx.timeZone) : undefined;
+      const scheduleService = new AutonomyScheduleService(storage.business.db, roleId, this.ctx.timeZone);
       const turnTools = {
         roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
+        roleAccess: this.ctx.roleAccess, readWebToolProjection: readWebHistoryProjection,
+        allowSchedules: !scheduleService.store.storyClock(execution.executionId),
         freshPcTurn: !!this.ctx.adminServices?.pcTools && directDialogue && !input.resume && !store.wasReplyRetry(execution.executionId),
         desktopRequest: directDialogue && this.ctx.adminServices?.desktopRequest?.({
           roleId, windowId, executionId: execution.executionId,
@@ -473,7 +471,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       };
       const recallFor = (signal: AbortSignal, storyClock = false) => peer
         ? Promise.resolve({ briefs: [], warning: null }) : this.ctx.prompt.autoRecall(
-        roleId, execution.executionId, pendingMessages, recent, behavior.recallQuery(extraQuery, roundNowIso),
+        roleId, execution.executionId, pendingMessages, historyForTurn().messages, behavior.recallQuery(extraQuery(), roundNowIso),
         storyClock, signal, new Date(roundNowIso), audience);
       if (directDialogue) this.ctx.sceneExtraction?.beforeTurn(roleId, windowId);
       const verifier = directDialogue && replyChannel === "scene" ? this.ctx.stageVerifier : null;
@@ -525,9 +523,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           return loadAgentTools({
             signal, registerCleanup, ...turnTools,
             taskId: input.taskId ?? null,
-            readWebToolProjection: readWebHistoryProjection,
             appStore: this.ctx.appStore,
-            roleAccess: this.ctx.roleAccess,
             exchanges: this.ctx.exchanges,
             peerExchange: peer ? { shown: peer, openingWake } : undefined,
             continuationResourceIds,
@@ -541,11 +537,14 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ...(this.ctx.outbound ? { outbound: this.ctx.outbound } : {}),
           });
         },
-        recall: directDialogue && replyChannel === "scene" && recallNeedsClock(pendingMessages)
+        // 没写相对日期的现场邀约也可能命中私人经历。先冻结当前时钟，再按这次对话的受众检索。
+        recall: directDialogue && replyChannel === "scene"
           ? { kind: "afterFreeze", run: (turn, signal) => {
               const ledger = turn.frozenSceneState?.timeAndScene;
-              if (ledger?.clockMode === "story" && turn.resolvedPreset?.enabledBuiltinGroups.has("time_and_scene"))
-                audience.storyTime = ledger.storyTime ?? "";
+              if (ledger?.clockMode === "story" || dialogueMode === "story") {
+                // 展示开关只影响提示内容。核对原话仍用已冻结的账本，时间未知才沿用剧情域的空串。
+                audience.storyTime = ledger?.clockMode === "story" ? ledger.storyTime ?? "" : "";
+              }
               return recallFor(signal, audience.storyTime !== undefined);
             } }
           : { kind: "independent", run: recallFor },
@@ -574,6 +573,14 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         this.state.taskCatalogs.set(input.taskId, { roleId, catalog, modelBinding: initialBinding });
       }
       const { snapshot: roleplayTurn, recall, attachments: attachmentImages } = prepared;
+      const { messages: recent, state: windowContextState, hidden } = historyForTurn();
+      const coveredUntil = windowContextState?.coveredUntilSequence ?? 0;
+      const storyQuery = continuationQuery();
+      const completedReplies = recent.filter(message => message.sender === "assistant" && message.status === "completed");
+      const sameChannel = (message: typeof completedReplies[number]) => (message.channel ?? "scene") === replyChannel;
+      const recentReplies = completedReplies.filter(sameChannel).slice(-6).map(message => message.content);
+      const recentBoundary = hasRecentBoundary(recent);
+      const previousUserAt = recent.filter(message => message.sender === "user").at(-1)?.createdAt;
       const {
         resolvedPreset, initialRoleMeta, sceneStateRecord, promptScene: frozenSceneState,
         cardRuntime, cardRevision, stageHistory, stageVerificationStore,
@@ -641,10 +648,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 预设只控制可选的事实提示。直聊目标既然要写入，仍须按原消息核对依据。
       const verifyGoals = dialogueRecallEnabled && !isAdminSeat(initialRoleMeta.builtinKey) && !continuationTask;
       const checkFacts = verifyGoals && resolvedPreset?.guardrailsEnabled && resolvedPreset.guardrailRules.antiOmniscience;
-      const clock = experienceClock(roundNowIso, locationTracking && frozenSceneState?.timeAndScene.clockMode === "story"
-        ? frozenSceneState.timeAndScene.storyTime ?? "" : undefined,windowId);
-      const storyClock = clock.timeDomain === "story";
-      if (storyClock) audience.storyTime = clock.at;
+      const storyClock = audience.storyTime !== undefined;
       const localDate = (iso: string) => Number.isFinite(Date.parse(iso))
         ? localDateFromIso(iso, this.ctx.timeZone) : undefined;
       const previousDate = !storyClock && previousUserAt ? localDate(previousUserAt) : undefined;
@@ -659,9 +663,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         recent, pending: pendingMessages, channel: replyChannel, direct: directDialogue, checkFacts: !!checkFacts,
         dateChanged: !!previousDate && !!firstDate && previousDate < firstDate, ...(!storyClock && { localDate }),
         stageEntry: !!stageJustChanged, coveredUntil,
-        readHistory: () => dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages),
+        readHistory: () => dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages, audience.storyTime),
         earlierExchange: (query, project) => earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
-          coveredUntil, query, recent, project),
+          coveredUntil, query, recent, project, audience.storyTime),
       });
       // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
       const resetScene = laterScene && sceneGroups &&
@@ -696,7 +700,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         }
       }
       const inheritedBackgroundCount = sceneBackgrounds.length;
-      const baseCatalog = borrowed ? rebindTaskTools(borrowed, turnTools) : catalog;
+      if (!autonomy && frozenSceneState?.timeAndScene.clockMode === "story") turnTools.allowSchedules = false;
+      const baseCatalog = borrowed || !turnTools.allowSchedules ? rebindTaskTools(catalog, turnTools) : catalog;
       const hasKnownWorldbook = worldbookSnapshot && !matchableWorldbookEntries(worldbookSnapshot).next().done;
       const stageHandoff = replyChannel === "scene" && stageJustChanged && stageHistory && transitionAnchor && cardRevision !== null
         ? sceneHandoff(recent, pendingMessages,
@@ -832,7 +837,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(includeReflection && { reflectionContext:
             this.ctx.prompt.buildReflectionBrief(storage, roleId, initialRoleMeta.displayName, roundNowIso) }),
           ...(storyContinue && {storyProgress: rebuildStoryProgress(storage.business.db, roleId, windowId,
-            this.ctx.now().toISOString(), promptSceneState && replyChannel === "scene" ? sceneGroups : undefined, uncertainKeys, replyChannel)}),
+            this.ctx.now().toISOString(), promptSceneState && replyChannel === "scene" ? sceneGroups : undefined, uncertainKeys, replyChannel, hidden)}),
           recallWarning: activeRecall.warning,
           skillBriefs: toolsCatalog?.skillBriefs ?? [],
           warnings: toolsCatalog?.warnings ?? [],
@@ -871,7 +876,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
                 },
           outfitBrief: replyChannel === "phone" ? null : outfitBrief,
           segmentHalt: haltKind,
-          windowContextState: cycle?.state ?? null,
+          windowContextState,
           inlinePerformance: inlineSettings,
           ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
         });
@@ -883,9 +888,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           const history=selectAutonomyContext(storage.business.db,roleId,roundNowIso);
           appendTurnBlock(prompt,"autonomy.history","独处摘记","暂无实际进展时可调用 autonomy_finish quiet 留白。不可杜撰离线见闻。\n"+history);
         }
-        if (!peer && !exchangeTurn && !mobile && (autonomy || directDialogue)) {
-          const schedules=new AutonomyScheduleService(storage.business.db,roleId,this.ctx.timeZone)
-            .projection(roundNowIso,autonomy?"autonomy":"direct",userLine,autonomy?.wakeId);
+        if (turnTools.allowSchedules && !peer && !exchangeTurn && !mobile && (autonomy || directDialogue)) {
+          const schedules=scheduleService.projection(roundNowIso,autonomy?"autonomy":"direct",userLine,autonomy?.wakeId);
           if (schedules.length) appendTurnBlock(prompt,"autonomy.schedules","私人日程",
             "仅作日程资料，不能当作已发生的经历。当前用户委托到时请用 autonomy_share 实际投递。\n"+JSON.stringify(schedules));
         }
@@ -955,7 +959,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         return taskId;
       };
       ensureTaskForStop = ensureTask;
-      const messages = this.ctx.prompt.buildMessages(recent, pendingMessages);
+      const messages = this.ctx.prompt.buildMessages(recent, pendingMessages.map(m => visibleReferences(m, hidden)));
       if (storyContinue) {
         // 无用户消息时补足协议所需的输入轮；只在本次模型请求使用，不落库为消息。
         messages.push({ role: "user", content: STORY_CONTINUE_INPUT, source: { currentAppRequest: true } });
@@ -1007,7 +1011,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ].join("\n"),
           selectEvidence: (context) => exchangeTurn || peer ? [] : findAgentEvidence(
             storage.business.db,
-            { roleId, windowId, taskId: replyToolTask ?? context.taskId, scope: "window" },
+            { roleId, windowId, taskId: replyToolTask ?? context.taskId, scope: "window",
+              ...(audience.storyTime !== undefined && { storyTime: audience.storyTime }) },
             context.query,
             context.messages,
             context.initialRound && (continuationTask !== null || replyToolTask !== null),
@@ -1364,7 +1369,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           now: this.ctx.now().toISOString(),
         });
       }
-      if (autonomy !== null && !waiting) {
+      if (autonomy !== null && !waiting && (!continuationQueued || reflection)) {
         // 真实任务已暂停时，活动也要标记为暂停（Feed 只展示等待中的暂停活动）；
         // 当前唤醒仍按完成结算，工程等待已在上面的提交事务里单独暂停活动。
         let taskPaused = false;
@@ -1442,32 +1447,24 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             this.ctx.onFeedChange?.("activity", roleId);
           }
         } else if (code === "ROLE_STOP_REQUESTED") {
-          // 停在可保存节点：执行与任务链都记为 paused，不判失败、不拉黑窗口。
-          // 桌面消息由原任务续行接手。手机没有任务，释放领取后须重新鉴权。
+          // 执行、任务和原活动同时停下，保留已领取的唤醒。手机恢复需重新鉴权。
           pausedByStop = true;
           try {
-            store.interruptExecution({
-              executionId: execution.executionId,
-              ...epoch(),
-              ...(sceneBackgrounds.length === 0 ? {} : { sceneBackgrounds }),
-              status: "paused",
-              reason: code,
-              errorCode: code,
-              keepClaimedMessages: !mobile,
-              ...(inlinePerformance !== null && inlinePerformance.directives.length > 0
-                ? { inlinePerformance }
-                : {}),
-              now: this.ctx.now().toISOString(),
-            });
+            const now = this.ctx.now().toISOString();
+            storage.business.db.transaction(() => {
+              store.interruptExecution({
+                executionId: execution.executionId, ...epoch(), status: "paused",
+                reason: code, errorCode: code, keepClaimedMessages: !mobile, now,
+                ...(sceneBackgrounds.length && { sceneBackgrounds }),
+                ...(inlinePerformance?.directives.length && { inlinePerformance }),
+              });
+              if (!taskId) return;
+              storage.business.pauseTask({ roleId, taskId, endReason: code });
+              if (autonomy) new AutonomyStore(storage.business.db, roleId, this.ctx.timeZone)
+                .pauseActivity(execution.executionId, taskId, now);
+            })();
           } catch {
             // 状态已由其他路径改变，保留已有事件。
-          }
-          try {
-            if (taskId !== null) {
-              storage.business.pauseTask({ roleId, taskId, endReason: code });
-            }
-          } catch {
-            // 任务已结束时不强改状态；停止确认照常进行。
           }
           if (
             autonomy === null &&

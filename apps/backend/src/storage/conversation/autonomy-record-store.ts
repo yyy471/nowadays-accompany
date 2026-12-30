@@ -69,19 +69,31 @@ export class AutonomyRecordStore {
   }
 }
 
+const receiptActions = new Map([
+  ["ATTEMPT_VERIFIED", "工作区写入或编辑成功"],
+  ["READING_ACCEPTED", "读到网页片段"],
+  ["DRAFT_COMMITTED", "保存过材料版本"],
+  ["PLAN_CHANGED", "调整过日程"]
+]);
+
 /** 独处只有内部摘记。未完成事项与短期笔记各自限量，不把旧独白长期当作事实。 */
 export function selectAutonomyContext(db: Database.Database, roleId: string, now: string) {
-  const read = (filter: string, limit: number, ...values: string[]) => db.prepare(`SELECT r.digest FROM autonomy_records r
+  const read = (filter: string, limit: number, ...values: string[]) => db.prepare(`SELECT r.digest,r.reason_code reason FROM autonomy_records r
     JOIN autonomy_activities a ON a.activity_id=r.activity_id WHERE r.role_id=? AND r.digest<>'' AND ${filter}
     AND NOT EXISTS(SELECT 1 FROM evidence_records e JOIN experience_references x USING(evidence_id)
       WHERE e.execution_id=r.execution_id AND x.status='revoked')
-    ORDER BY r.occurred_at DESC,r.rowid DESC LIMIT ?`).pluck().all(roleId, ...values, limit) as string[];
+    ORDER BY r.occurred_at DESC,r.rowid DESC LIMIT ?`).all(roleId, ...values, limit) as { digest: string; reason: string }[];
   const summary = [
     ...read("a.status='completed' AND r.record_kind IN ('grounded_experience','authored_artifact','meaningful_change')", 7)
-      .map(s => "已核验活动摘记 " + s.slice(0, 190)),
-    ...read("a.status IN ('running','paused') AND r.record_kind NOT IN ('blank','peer_receipt')", 2).map(s => "未完进展 " + s.slice(0, 180)),
+      .map(({ reason, digest }) => {
+        const action = receiptActions.get(reason);
+        const receipt = action ? "活动回执（" + action + "）" : "";
+        return (receipt + "当时自述（未经核实） " + digest.replace(/[\r\n]+/gu, " ")).slice(0, 198);
+      }),
+    ...read("a.status IN ('running','paused') AND r.record_kind NOT IN ('blank','peer_receipt')", 2)
+      .map(({ digest }) => ("未完活动自述（未经核实） " + digest.replace(/[\r\n]+/gu, " ")).slice(0, 185)),
     ...read("r.record_kind='working_note' AND r.occurred_at>=? AND a.status='completed'", 2, new Date(Date.parse(now) - 86_400_000).toISOString())
-      .map(s => "过程笔记（未经证实，不能当作经历） " + s.slice(0, 140)),
+      .map(({ digest }) => "过程笔记（未经证实，不能当作经历） " + digest.slice(0, 140)),
   ];
   return summary.join("\n").slice(0, 2100);
 }

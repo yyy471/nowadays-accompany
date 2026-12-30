@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { MessageChannel } from "./conversation-records.js";
 import type { WindowSceneState } from "./scene-ledger.js";
+import { contactStopped, type ContactSource } from "./share-contact.js";
+import { directPlayerClauses } from "./direct-player-clauses.js";
 
 export const shareArguments = z.object({
   content:z.string().trim().min(1).max(2000),
@@ -45,6 +47,8 @@ export type ShareReceipt = {candidateId:string;windowId:string} & (
 
 export type ShareContext = {
   now:string;
+  timeZone?:string;
+  contacts?:readonly ContactSource[];
   revision:number;
   pendingUser:boolean;
   edited:boolean;
@@ -84,12 +88,13 @@ export function shareChannel(presence: WindowSceneState["contactPresence"], pref
 }
 
 const normalize = (s:string) => s.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{Z}\s]/gu,"");
-const stop = /(?:别|不要|不用|不必|无需|别再|停止|取消|关掉|不要再|不用再).{0,6}(?:提醒|提示|催|通知|发这|提这)|(?:提醒|通知).{0,4}(?:取消|关掉|停掉)/u;
 const settled = /已(?:解决|完成|处理|收到|交|买|吃|喝|看|回|确认|取|选|订)|(?:办|做|处理|解决|完成|搞定|收到|知道|交|买|吃|喝|看|回|取|选|订|交代)(?:完|好|过|到)?了|不用了|就这么定|已经.{0,16}(?:完|好|过|到|了|搞定|确认)/u;
+const shortAnswer = /^(?:(?:我|嗯|是|早就|刚刚?|已经?|都|也)*(?:办|做|处理|解决|完成|搞定|收到|知道|交|买|吃|喝|看|回|取|选|订|交代)(?:完|好|过|到)?了[啊啦呀吧]?|不用了|就这么定)$/u;
 
 function resolved(text: string) {
   // “已经取了吗”和“我还没取”都不是办妥。只接受明确答复，避免误吞仍需跟进的提醒。
   if (/[？?]|(?:吗|嘛|没有|还没|没能|未能|没来得及|尚未|还未|并未|没办|没做|没取|没买|不是已经)/u.test(text)) return false;
+  if (/(?:还|仍|等|记得|请|要|继续).*(?:提醒|通知|催)|(?:提醒|通知|催)我/u.test(text)) return false;
   return settled.test(text);
 }
 
@@ -110,18 +115,24 @@ function sameTopic(topic:string, text:string) {
   });
 }
 
-export function reviewShare(c:ProactiveShareCandidate, ctx:ShareContext):
+export function reviewShare(c:ProactiveShareCandidate, ctx:ShareContext, content=c.content):
   {status:"expired"|"superseded"|"cancelled"|"scheduled";reason:string} | undefined {
   if (c.expiresAt && c.expiresAt<=ctx.now) return {status:"expired",reason:"EXPIRED"};
+  const contacts = ctx.contacts ?? ctx.recent.flatMap(line =>
+    line.sender==="user" && (!c.scheduleId || line.createdAt && c.delegatedAt && line.createdAt>c.delegatedAt)
+      ? [{content:line.content,createdAt:line.createdAt ?? ctx.now}] : []);
+  if (contactStopped(contacts,content,ctx.now,ctx.timeZone,c.scheduleId ? c.topicKey : undefined))
+    return {status:"cancelled",reason:"USER_STOPPED"};
   for (const [i,line] of ctx.recent.entries()) {
     if (line.sender!=="user") continue;
     if (c.scheduleId && (!line.createdAt || !c.delegatedAt || line.createdAt<=c.delegatedAt)) continue;
+    // 只在同一条本人分句中找事项和结果。另一件事办完了，不能顺便核销还在等的提醒。
+    const { clauses } = directPlayerClauses(line.content);
     const previous = ctx.recent[i+1];
-    const relevant = sameTopic(c.topicKey,line.content) || !c.scheduleId && !!previous && previous.sender==="assistant" &&
-      sameTopic(c.topicKey,previous.content) && line.content.length<=32;
-    if (!/(?:别|不要|不用)取消|如果|假如|转述|他说|她说|[“「『]/u.test(line.content) && stop.test(line.content) && (relevant || !c.scheduleId && /(?:全部|所有|任何|这类|这种|这件事)|(?:提醒|通知)(?:我)?[了啦吧。！! ]*$/u.test(line.content)))
-      return {status:"cancelled",reason:"USER_STOPPED"};
-    if (relevant && resolved(line.content)) return {status:"superseded",reason:"TOPIC_RESOLVED"};
+    const implicit = !c.scheduleId && clauses.length===1 && previous?.sender==="assistant" &&
+      sameTopic(c.topicKey,previous.content) && shortAnswer.test(clauses[0]!);
+    if (clauses.some(clause => resolved(clause) && (implicit || sameTopic(c.topicKey,clause))))
+      return {status:"superseded",reason:"TOPIC_RESOLVED"};
   }
   // 真实委托只由同版本、委托之后的相关原话解除。无关来信先让路，下一次重读当前上下文。
   if (c.scheduleId) {

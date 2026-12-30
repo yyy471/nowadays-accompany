@@ -23,7 +23,7 @@ import type { RoleStorage } from "../../storage/core/role-storage.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionProjection } from "./autonomy-reflection.js";
-import { recallContextQuery } from "./dialogue-continuity.js";
+import { mentionsAgreement, recallContextQuery } from "./dialogue-continuity.js";
 import { RoleplayRuntimeFactory } from "./roleplay/roleplay-runtime.js";
 import type { CardExtensionSlot } from "./roleplay/card-runtime.js";
 import type { OutfitBrief, RoleplayPromptInput, TaskPromptBrief } from "./roleplay/prompt-input.js";
@@ -87,6 +87,11 @@ export class ConversationPromptBuilder {
     // 借来的上一轮台词、故事上下文和文件名不能给本次回忆强加日期。
     const clock = experienceClock(now.toISOString(),audience?.storyTime ?? (storyClock ? "" : undefined));
     const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), now, this.ctx.timeZone, clock.timeDomain === "story");
+    // 只有本轮玩家亲自提到的话题才能沿事件找私人日记，不能从引用、文件名或上轮借词触发。
+    const scope = audience?.scope;
+    const directText = !storyClock && !extraQuery && scope?.kind === "direct" &&
+      pendingMessages.every(m => m.sourcePlatform === "nowadays" && m.windowId === scope.windowId)
+      ? pendingMessages.map(m => m.content).join("\n").slice(-500) : "";
     try {
       const result = await this.ctx.memory.searchHybrid(
         roleId,
@@ -96,7 +101,7 @@ export class ConversationPromptBuilder {
           ...dates,
           limit: this.ctx.autoRecallLimit,
         },
-        { mode: "auto", executionId, audience, ...(signal && { signal }) },
+        { mode: "auto", executionId, audience, ...(signal && { signal }), ...(directText && { directText }) },
       );
       signal?.throwIfAborted();
       return {
@@ -108,6 +113,7 @@ export class ConversationPromptBuilder {
           id: item.id,
           title: item.title,
           snippet: item.snippet,
+          ...(item.diaryHash && { diaryHash: item.diaryHash }),
           ...(item.experienceDate ? { experienceDate: item.experienceDate } : {}),
         })),
         warning: null,
@@ -346,8 +352,8 @@ export function recallStepTopic(calls: readonly ModelToolCall[]): string {
   return [...topics].join(" ").slice(0, 240);
 }
 
-/** “今天”也可能只是当前选择的时间。只有明确回顾或核对已经发生的事才限制经历日期。 */
-function recallsToday(text: string): boolean {
+/** 区分查过去发生的事与征求当下的意见。 */
+function recallsDay(text: string): boolean {
   // 取最后的提问，避免把铺垫中的已完成动作当成这次请求的检索条件。
   const trimmed = text.replace(/[”」』"’'\s]+$/u, "");
   const focus = trimmed.split(/[，,。！？!?；;\n]+/u).map(s => s.trim()).filter(Boolean).at(-1) ?? "";
@@ -361,11 +367,7 @@ function recallsToday(text: string): boolean {
   return past >= 0 && (choice < 0 || past < choice);
 }
 
-/** 只判依赖，不提前按设备日期过滤剧情经历。与下方日期语法共用相对日期集合。 */
 const relativeDay = /今天|明天|昨天|大?前天/u;
-export function recallNeedsClock(messages: readonly ClaimedMessage[]) {
-  return messages.some(message => relativeDay.test(message.content));
-}
 
 export function extractDateRange(
   text: string,
@@ -384,9 +386,11 @@ export function extractDateRange(
   if (storyClock || text.includes("大大前天")) return {};
   const today = localDateFromIso(now.toISOString(), timeZone);
   if (text.includes("今天")) {
-    return recallsToday(text) ? { dateFrom: today, dateTo: today } : {};
+    return recallsDay(text) ? { dateFrom: today, dateTo: today } : {};
   }
   if (text.includes("明天")) {
+    // 邀约的发生日并不是过往经验的发生日。核对已有约定或日程时仍按指定日期查。
+    if (!recallsDay(text) && !mentionsAgreement(text) && !/日程|安排|预约|计划|备忘|提醒/u.test(text)) return {};
     const date = shiftDate(today, 1);
     return { dateFrom: date, dateTo: date };
   }

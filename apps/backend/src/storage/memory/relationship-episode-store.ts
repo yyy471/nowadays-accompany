@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
-import type { RelationshipEpisode } from "../../domain/relationship-episode.js";
+import { disputesRepair, repairSpeech, withdrawsPreviousSpeech, type RelationshipEpisode } from "../../domain/relationship-episode.js";
+import type { ExperienceReference, ExperienceScope } from "../../domain/experience-reference.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 
 export class RelationshipEpisodeStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) { }
@@ -16,6 +18,58 @@ export class RelationshipEpisodeStore {
       LEFT JOIN experience_references r ON r.evidence_id=d.dependency_id AND r.role_id=?
       WHERE target_kind='relationship_episode' AND target_id=? AND dependency_kind='experience'`)
       .pluck().all(this.roleId, versionId) as string[];
+  }
+  adjacentTurns(roomId: string, ids: string[]) {
+    return !!this.db.prepare(`SELECT count(*)=2 AND max(m.seq)-min(m.seq)=1
+      FROM group_turn_mirrors m JOIN experience_references r ON r.source_id=m.turnId AND r.source_revision=m.revision
+      WHERE r.role_id=? AND m.roomId=? AND r.evidence_id IN (SELECT value FROM json_each(?))`)
+      .pluck().get(this.roleId, roomId, JSON.stringify(ids));
+  }
+  /** 直聊若有已发表分段，不能把其中的旁白和配角台词按整封回复重新归给本人。 */
+  ownRepairLine(ref: ExperienceReference, content: string) {
+    if (ref.scope.kind !== "direct" || ref.actorId !== this.roleId) return content;
+    const parts = this.db.prepare(`SELECT kind,other_speaker speaker,text,start_offset start,end_offset end
+      FROM message_segments WHERE message_id=? AND window_id=? ORDER BY ordinal`)
+      .all(ref.sourceId, ref.scope.windowId) as {kind: string; speaker: string | null; text: string; start: number; end: number}[];
+    if (!parts.length) return content;
+    const own = parts.filter(p => p.kind === "speech" && !p.speaker && content.slice(p.start, p.end) === p.text);
+    return repairSpeech(content).split("。").filter(s => own.some(p => p.text.includes(s))).join("。");
+  }
+  /** 旧版本不会登记单方改口。只定位可能的反证，使用前仍需按当前听众重读原件。 */
+  objections(scope: Extract<ExperienceScope, { kind: "direct" | "room" }>, story: boolean, ids: string[], until?: string) {
+    const room = scope.kind === "room";
+    const origin = room ? "group_turn_mirrors m ON m.turnId=r.source_id AND m.revision=r.source_revision"
+      : "messages m ON m.message_id=r.source_id AND m.deleted_at IS NULL";
+    const rows = this.db.prepare(`SELECT r.evidence_id id, m.content, r.scope_id scope, r.actor_id actor,
+        r.occurred_at atTime, ${room ? "m.seq" : "m.sequence"} seq FROM evidence_records start
+      JOIN evidence_records e ON e.role_id=start.role_id AND e.role_sequence >= start.role_sequence
+      JOIN experience_references r ON r.evidence_id=e.evidence_id JOIN ${origin}
+      WHERE start.evidence_id=(SELECT evidence_id FROM evidence_records WHERE evidence_id IN (SELECT value FROM json_each(?))
+        ORDER BY role_sequence LIMIT 1)
+        AND r.role_id=? AND r.scope_kind=? AND r.actor_id IN (?, 'player') AND r.status='completed'
+        AND r.occurred_at>=start.occurred_at AND (? IS NULL OR r.occurred_at<=?) AND (r.story_time IS NOT NULL)=?
+        AND (? IS NULL OR r.scope_id=?) ORDER BY e.role_sequence`);
+    const target = room ? scope.roomId : story ? scope.windowId : null;
+    type Row = { id: string; content: string; actor: string; scope: string; atTime: string; seq: number };
+    const last = new Map<string, Row>(), found: string[] = [];
+    for (const r of rows.iterate(JSON.stringify(ids), this.roleId, scope.kind, this.roleId, until ?? null, until ?? null,
+      Number(story), target, target) as Iterable<Row>) {
+      // “收回刚才的话”只回指同一窗口本人紧邻的单一陈述。中间最多允许对方接了一句。
+      const prior = last.get(r.actor);
+      if (disputesRepair(r.content) || withdrawsPreviousSpeech(r.content) && prior && ids.includes(prior.id) &&
+          prior.scope === r.scope && r.atTime >= prior.atTime && r.seq > prior.seq && r.seq <= prior.seq + 2 &&
+          Date.parse(r.atTime) - Date.parse(prior.atTime) <= 30 * 60_000 && !repairSpeech(prior.content).includes("。")) {
+        found.push(r.id);
+      }
+      last.set(r.actor, r);
+    }
+    return found;
+  }
+  hasReplySince(windowId: string, since: string, until: string) {
+    return !!this.db.prepare(`SELECT 1 FROM experience_references r JOIN messages m ON r.source_id=m.message_id
+      WHERE r.role_id=? AND r.actor_id=? AND r.scope_kind='direct' AND r.scope_id=? AND r.story_time IS NULL
+      AND r.status='completed' AND m.deleted_at IS NULL AND r.occurred_at>? AND r.occurred_at<=? AND ${DESKTOP_MODEL_MESSAGE_SQL} LIMIT 1`)
+      .get(this.roleId, this.roleId, windowId, since, until);
   }
   save(e: RelationshipEpisode, previous: string | null, ids: string[], now: string) {
     if (previous) this.db.prepare(`UPDATE relationship_episode_versions SET status='superseded',valid_to=?,updated_at=?

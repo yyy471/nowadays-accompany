@@ -232,6 +232,8 @@ export interface MemorySearchItem {
   id: string;
   title: string;
   snippet: string;
+  /** 仅内部自动召回保留正文版本，用于工具轮之间重新核对，不渲染到提示。 */
+  diaryHash?: string;
   experienceDate?: string;
   rank: number;
 }

@@ -21,6 +21,8 @@ export interface MessageSegmentDraft {
 
 export const SHORT_SEGMENT_CHARS = 8;
 export const MAX_MERGED_CHARS = 30;
+/** 群聊兼容整棒无引号口语。明确使用对白标记时，沿用故事模式区分台词和叙述。 */
+export const ROOM_SPEECH_MARKER = /[“「『]|(?:台词|对白)\s*[：:]/u;
 export const WRITTEN_QUOTE_SUFFIXES = ["二字", "两个字", "几个字", "这行字", "的字样", "按钮"] as const;
 const CLOSING_MARKS = new Set(["”", "’", "」", "』", "）", ")", "】", "]", '"', "'"]);
 const OPENING_BRACKETS = new Set(["（", "(", "【"]);

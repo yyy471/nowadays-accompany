@@ -1,11 +1,12 @@
 import { emotionalCause, selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
-import type { SummarySource } from "../../domain/summary-evidence.js";
+import { archiveCausalUnit, type SummarySource } from "../../domain/summary-evidence.js";
 import type Database from "better-sqlite3";
-import type { ConversationMessageView } from "../../domain/conversation.js";
+import type { ClaimedMessage, ConversationMessageView } from "../../domain/conversation.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
+import { hiddenStoryMessages } from "../../storage/conversation/story-history.js";
 
 /** 60+n 周期默认参数（DL-223 / DL-202）。 */
 export const DEFAULT_CYCLE_BASE_MESSAGES = 60;
@@ -213,6 +214,7 @@ function listCommittedPublicMessages(
   fromSequence: number,
   pendingIds: ReadonlySet<string>,
   through = Number.MAX_SAFE_INTEGER,
+  visibleTail?: ReadonlySet<string>,
 ): CycleMessage[] {
   const firstPending = pendingIds.size === 0 ? null : db.prepare(
     "SELECT MIN(sequence) AS sequence FROM messages WHERE window_id = ? AND message_id IN (SELECT value FROM json_each(?))",
@@ -230,9 +232,11 @@ function listCommittedPublicMessages(
          AND sequence BETWEEN ? AND ?
          AND (sender <> 'user' OR processed_by_execution_id IS NOT NULL OR sequence < ?)
          AND ${DESKTOP_MODEL_MESSAGE_SQL}
-       ORDER BY sequence ASC`,
+       ${visibleTail ? "AND m.message_id NOT IN (SELECT value FROM json_each(?)) ORDER BY sequence DESC LIMIT ?" : "ORDER BY sequence ASC"}`,
     )
-    .all(windowId, fromSequence, through, firstPending?.sequence ?? Number.MAX_SAFE_INTEGER) as CommittedMessageRow[];
+    .all(windowId, fromSequence, through, firstPending?.sequence ?? Number.MAX_SAFE_INTEGER,
+      ...(visibleTail ? [JSON.stringify([...visibleTail]), DEFAULT_CYCLE_BASE_MESSAGES] : [])) as CommittedMessageRow[];
+  if (visibleTail) rows.reverse();
   const filtered = rows.filter((row) => !pendingIds.has(row.message_id));
   const attachmentsByMessage = new MessageAttachmentStore(db, roleId).listViewsForMessages(
     filtered.map((row) => row.message_id),
@@ -259,6 +263,38 @@ function listCommittedPublicMessages(
       ...(references && references.length > 0 ? { references } : {}),
     };
   });
+}
+
+/** 引用只按目标原件投影，不改写这次输入或其附件。 */
+export function visibleReferences<T extends ClaimedMessage>(message: T, hidden: ReadonlySet<string>): T {
+  if (!message.references?.some(ref => hidden.has(ref.messageId))) return message;
+  return { ...message, references: message.references.filter(ref => !hidden.has(ref.messageId)) };
+}
+
+/** 仅为本轮构建视图。压缩和左边界仍按完整的已发布历史结算，之后推进时刻可以重新看到原摘要。 */
+export function projectCycleHistory(db: Database.Database, cycle: CycleHistorySelection | null, storyTime?: string) {
+  const state = cycle?.state ?? null;
+  const messages = cycle?.messages ?? [];
+  const hidden = state && storyTime !== undefined
+    ? hiddenStoryMessages(db, state.roleId, state.windowId, storyTime, true) : new Set<string>();
+  if (!state || !hidden.size) return { state, messages, hidden };
+  const visible = messages.filter(m => !hidden.has(m.messageId)).map(m => visibleReferences(m, hidden));
+  if (!state.summaryText || !db.prepare(`SELECT 1 FROM messages
+      WHERE window_id=? AND sequence<=? AND message_id IN (SELECT value FROM json_each(?)) LIMIT 1`)
+      .get(state.windowId, state.coveredUntilSequence, JSON.stringify([...hidden]))) {
+    return { state, messages: visible, hidden };
+  }
+  // 旧摘要可能一句合并多个时刻，不能靠解析序号删句。按原有摘要预算，回读可见前史中最近的一段原话。
+  const prefix = listCommittedPublicMessages(db, state.roleId, state.windowId, 1, new Set(), state.coveredUntilSequence, hidden);
+  const lines: string[] = [];
+  let remaining = 800;
+  for (const source of compactionSources(prefix).reverse()) {
+    const line = archiveCausalUnit(source).text;
+    if (line.length > remaining) break;
+    lines.unshift(line);
+    remaining -= line.length + 1;
+  }
+  return { state: { ...state, summaryText: lines.join("\n") }, messages: visible, hidden };
 }
 
 /** 最多回读一个基础窗口的已压缩原件，历史再长也不扩大查询。 */

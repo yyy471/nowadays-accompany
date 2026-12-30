@@ -560,9 +560,9 @@ function selectForWire(
   let worldbookChars = WORLDBOOK_CONTEXT_HEADING.length + 1 + (worldbookAccess?.deliveredChars ?? 0);
   const mayFitWorldbook = (match: WorldbookMatch, key: string, mode: "auto" | "recall" | "lookup" = "auto"): boolean => {
     if (delivered.has(key)) return true;
-    // 显式 worldbook_lookup 独享预留的最后 1 条额度；自动命中与关联记忆召回均不得抢占该预留槽位。
+    // 关联回忆和自动命中共用额度，给角色主动查阅留下完整条目和字符空间。
     const entryLimit = mode === "lookup" ? WORLDBOOK_TURN_ENTRY_LIMIT : autoEntryLimit;
-    const charLimit = mode === "auto" ? autoCharLimit : WORLDBOOK_TURN_CHAR_LIMIT;
+    const charLimit = mode === "lookup" ? WORLDBOOK_TURN_CHAR_LIMIT : autoCharLimit;
     return delivered.size < entryLimit && worldbookChars + worldbookEntryCost(match) <= charLimit;
   };
   const selectWorldbook = (match: WorldbookMatch, included: boolean): void => {

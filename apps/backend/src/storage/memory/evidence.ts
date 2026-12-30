@@ -120,6 +120,7 @@ interface EvidenceInput {
   occurredAt: string;
   localDate: string;
   room?: RoomWitnesses;
+  readonlyStoryTime?: string | undefined;
 }
 
 export function sha256(value: string): string {
@@ -203,6 +204,7 @@ export function registerMessageEvidence(
     roleId: string;
     messageIds: readonly string[];
     executionId: string | null;
+    readonlyStoryTime?: string | undefined;
     timeZone?: string;
     now?: string;
   },
@@ -229,6 +231,7 @@ export function registerMessageEvidence(
       sourceKind: "message",
       sourceId: row.message_id,
       windowId: row.window_id,
+      readonlyStoryTime: input.readonlyStoryTime,
       taskId: null,
       executionId: input.executionId,
       sourceStatus: row.status,
@@ -447,7 +450,7 @@ function writeEvidence(db: Database.Database, input: EvidenceInput, now = new Da
       input.executionId,
       existing.evidence_id,
     );
-    if (!legacy) new ExperienceReferenceStore(db).register(existing.evidence_id, input.room, revision);
+    if (!legacy) new ExperienceReferenceStore(db).register(existing.evidence_id, input.room, revision, input.readonlyStoryTime);
     return;
   }
   const sequence = (
@@ -480,7 +483,7 @@ function writeEvidence(db: Database.Database, input: EvidenceInput, now = new Da
   db.prepare(
     "INSERT INTO evidence_processing (evidence_id, status, updated_at) VALUES (?, 'pending', ?)",
   ).run(evidenceId, now);
-  if (!legacy) new ExperienceReferenceStore(db).register(evidenceId, input.room, revision);
+  if (!legacy) new ExperienceReferenceStore(db).register(evidenceId, input.room, revision, input.readonlyStoryTime);
 }
 
 /** 已提交的旧锚不可换绑。正常末轮尚未整理，可原位替换待办，不增加待处理证据数。 */

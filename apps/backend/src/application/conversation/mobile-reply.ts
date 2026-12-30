@@ -8,8 +8,9 @@ import type { ModelMessage } from "../../domain/model.js";
 import { phoneSpeech } from "../../domain/phone-speech.js";
 import { mentionsReplyChannelLabel } from "../../domain/reply-channel-header.js";
 import { localDateTimeLabelFromIso } from "../../storage/memory/evidence.js";
-import { mobileExecutionOwner, mobileQuotedEvidence } from "../../storage/role/mobile-history.js";
+import { desktopReplyHistory, mobileExecutionOwner, mobileQuotedEvidence } from "../../storage/role/mobile-history.js";
 import { mobileReplyContext } from "../../storage/role/mobile-recall.js";
+import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { callOwner } from "../../storage/core/mobile-live-store.js";
 import { replyMediaMode, mobileImageInfo, mobileReplyAttachment } from "../../storage/role/mobile-images.js";
 import { mobileModelImage } from "../mobile/mobile-images.js";
@@ -86,7 +87,13 @@ export function prepareMobileReply(
   const readMemory = () => owner && ctx.mobileCallContext?.(callOwner(owner, owner.chatId, roleId, windowId));
   const shared = desktop ?? (owner && ctx.mobileCognition?.prepare(db, roleId, windowId, "futureSms", owner.chatId));
   const remembered = readMemory();
-  const readHistory = () => mobileReplyContext(db, executionId, current.content, remembered ?? "", ctx.timeZone);
+  const readHistory = () => {
+    if (!desktop) return mobileReplyContext(db, executionId, current.content, remembered ?? "", ctx.timeZone);
+    const storyTime = new SceneLedgerStore(db, roleId).readonlyStoryTime(windowId, store.getExecutionStoryContext(executionId).dialogueMode);
+    const recent = desktopReplyHistory(db, roleId, windowId, current.sequence, storyTime);
+    // 本地原话也随派发和发布复查，删改后不能继续使用旧快照。
+    return { recent, revision: JSON.stringify([storyTime, recent]), earlier: "", topic: "", topicRefs: [], topicRevision: undefined };
+  };
   const history = readHistory();
   function checkMessage() {
     const latest = authorize();
@@ -129,8 +136,8 @@ export function prepareMobileReply(
     "本次只能回复文字，不能查其他会话、操作电脑、修改状态或代发消息。不要声称完成了这些操作。",
   ].filter(Boolean).join("\n");
   const messages: ModelMessage[] = history.recent.map(message => ({
-    role: message.sender === "role" ? "assistant" : "user", content: message.text,
-    source: { messageChannel: "phone", sentAt: message.createdAt },
+    role: message.sender === "user" ? "user" : "assistant", content: message.text,
+    source: { messageChannel: desktop ? "scene" : "phone", sentAt: message.createdAt },
   }));
   messages.push({
     role: "user", content: quote ? `[引用短信]\n${quote}\n[本条短信]\n${current.content}` : current.content,

@@ -1,6 +1,6 @@
 import { addDaysToIsoDate, localDateAndHourFromMs, localDateHourMs } from "./autonomy-clock.js";
 
-function clockNumber(s: string) {
+export function clockNumber(s: string) {
   if (/^\d+$/u.test(s)) return Number(s);
   const digit = (v: string) => "零一二三四五六七八九".indexOf(v.replace("两", "二").replace("〇", "零"));
   if (s.includes("十")) {

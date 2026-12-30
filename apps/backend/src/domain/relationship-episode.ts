@@ -1,3 +1,8 @@
+import { directPlayerClauses } from "./direct-player-clauses.js";
+import type { ExperienceReference } from "./experience-reference.js";
+import { containsReportedSpeech, ROOM_SPEECH_MARKER, segmentMessage } from "./message-segments.js";
+import { scanPlayerInput } from "./player-input.js";
+
 export const episodeKinds = ["shared_ritual", "communication_pattern", "boundary_adjustment", "trust_change",
   "misunderstanding", "repair", "shared_meaning"] as const;
 export type EpisodeKind = typeof episodeKinds[number];
@@ -14,6 +19,66 @@ export const patterns: Record<EpisodeKind, { match: RegExp; guidance: string }> 
   boundary_adjustment: { match: /别再问|不想谈|不再追问|不追问|不想说|先不提/u, guidance: "尊重对方选择不展开的部分，等对方愿意再听。" },
   trust_change: { match: /愿意相信|谢谢你信任|愿意告诉你|信任你/u, guidance: "珍惜对方主动说出的部分，不推断额外授权。" },
   misunderstanding: { match: /误会|理解错|会错意/u, guidance: "先确认彼此理解，别替对方断定心意。" },
-  repair: { match: /说开了|误会解开|和好了|原谅|没关系|道歉|对不起/u, guidance: "已说开的部分不必反复道歉，仍有疑问就先听对方的说法。" },
+  repair: { match: /说开|和好|原谅|谅解|没关系|道歉|对不起|澄清/u, guidance: "已说开的部分不必反复道歉，仍有疑问就先听对方的说法。" },
   shared_meaning: { match: /我们的暗号|我们俩的暗号|共同的记号|对我们来说/u, guidance: "只有在双方说过的语境里才沿用这个特殊含义。" },
 };
+
+// “提到了”和“本人确认了”分开。只有能独立成立的本人陈述才作正证，不能从长句里截出一句同意。
+const admitted = /^(?:这次|那次|当时)?是?我(?:当时|刚才|之前|确实)?(?:误会|理解错|会错意)(?:了你|你了|了|你)$/u;
+const clarified = /^(?:这(?:场|个|次)?)?误会(?:也|已经|终于)?(?:解开|澄清|说开)了$/u;
+const reconciled = /^(?:我们俩?|咱俩|咱们|你我)(?:也|都|已经|终于)?(?:说开|和好)了$/u;
+const accepted = /^我(?:也|已经)?(?:(?:原谅|谅解)了?你|接受了?你的道歉)了?$/u;
+const resolutionMention = /原谅|谅解|和好|说开|误会.{0,8}解开|澄清|接受.{0,3}道歉/u;
+
+/** 多人旁听不证明彼此在对话。点名取自原件当时封存的 addressedTo，不能拿现在的在场者推测。 */
+export function addressedToPartner(ref: ExperienceReference, roleId: string) {
+  if (ref.scope.kind !== "room") return true;
+  const partner = ref.actorId === "player" ? roleId : "player";
+  return ref.recipientIds.length ? ref.recipientIds.length === 1 && ref.recipientIds[0] === partner :
+    ref.witnessIds.every(id => id === "player" || id === roleId);
+}
+
+/** 动作保留为引语归属的上下文，不能剥掉“转述、假设”再把里面的话当表态。 */
+export function repairSpeech(text: string) {
+  if (/除非|倘若|若是|假使|倘使|(?:^|[，,、\s])若|假装|演练|排练|模仿|朗读/u.test(text)) return "";
+  const parts = scanPlayerInput(text);
+  if (containsReportedSpeech(text) && !parts.some(p => p.kind === "speech" && p.marked)) return "";
+  const normalized = parts.map(p => p.kind !== "speech" ? "*" + p.text + "*" :
+    p.marked ? "“" + p.text + "”" : p.text).join("");
+  const spoken = segmentMessage(text, ROOM_SPEECH_MARKER.test(text) ? "story" : "chat")
+    .filter(p => p.kind === "speech" && !p.otherSpeaker).map(p => p.text).join("\n");
+  return directPlayerClauses(normalized).clauses.filter(s => spoken.includes(s)).join("。");
+}
+
+export function withdrawsPreviousSpeech(text: string) {
+  return text.includes("收回") && /^我收回(?:我)?刚才(?:说的|的)?(?:那句)?话$/u.test(repairSpeech(text));
+}
+
+export function disputesRepair(text: string) {
+  if (!resolutionMention.test(text)) return false;
+  const speech = repairSpeech(text);
+  if (!resolutionMention.test(speech)) return false;
+  return speech.split(/[，,。！!；;\n]/u).some(part => {
+    const s = part.trim();
+    if (/[他她“”「」『』"：:？?]/u.test(s)) return false;
+    if (/^(?:我|刚才|之前|这句话)/u.test(s) && /收回|不算/u.test(s)) return true;
+    if (/^我(?:和|跟)(?!你)/u.test(s) || /(?:原谅|谅解)(?!了?你|了?$)./u.test(s)) return false;
+    if (!resolutionMention.test(s)) return false;
+    return /^(?:但|可是|其实)?(?:(?:我们?|咱俩|咱们|这(?:场|个|次)?误会).{0,6}|(?:还|仍|并)?)(?:不|没|未|无法)/u.test(s);
+  });
+}
+
+/** 承认自己误解过对方，与接受对方的解释是两份证据。单纯道歉或一句“没关系”都不足以定论。 */
+export function repairStatement(content: string, factual: readonly string[]) {
+  if (disputesRepair(content) || /[“”「」『』"：:]|(?:说|讲|转述|表示)(?:过|了)?[，,]/u.test(repairSpeech(content))) return;
+  const direct = factual.flatMap(s => s.split(/[，,。！!；;\n]/u)).map(s => s.trim());
+  const resolved = new Set(direct.filter(s => clarified.test(s) || reconciled.test(s) || accepted.test(s)));
+  // 若同条消息还有无法归属的修复说法，不从前半句挑出肯定、丢掉后面的限定或改口。
+  if (repairSpeech(content).split(/[，,。！!；;\n]/u).some(s => resolutionMention.test(s) && !resolved.has(s.trim()))) return;
+  const misunderstanding = direct.some(s => admitted.test(s) || clarified.test(s));
+  const reply = [...resolved].at(-1);
+  if (!misunderstanding && !reply) return;
+  const position = !reply ? "承认自己理解有误" : accepted.test(reply) ?
+    (reply.includes("道歉") ? "表示接受道歉" : "表示谅解") : (reply.includes("和好") ? "认为已经和好" : "认为已经说开");
+  return { misunderstanding, resolution: !!reply, position };
+}

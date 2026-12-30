@@ -1,4 +1,6 @@
 import { sharedWith } from "./experience-visibility.js";
+import { quoteSpanAt } from "./dialogue-markup.js";
+import { legacySpeakerCorrections, ROOM_SPEECH_MARKER } from "./message-segments.js";
 import { observationHash, publishedForHistory, roomSourceHash } from "./room-observation.js";
 export type { DisclosureProof, FactSource } from "./room-turn.js";
 import type { RoomTurn, FactSource } from "./room-turn.js";
@@ -45,6 +47,48 @@ export function isArrangement(text: string) {
   return agreement.test(text) || proposal.test(text);
 }
 
+// 同一句否定的是决定本身时，不从前半句截取应允。约好不做某件事仍可成立。
+const negated = /(?:没(?:有)?|未曾?|不(?:能|算|是|愿)?|并非|别)\s*$/u;
+function revisesDecision(text: string) {
+  const match = agreement.exec(text);
+  if (match && negated.test(text.slice(0, match.index))) return true;
+  const tail = match ? text.slice(match.index + match[0].length) : text;
+  const reversal = /改口|反悔|收回前言/u.exec(tail);
+  if (reversal && !negated.test(tail.slice(0, reversal.index))) return true;
+  return /(?:没(?:有)?|未曾?|不(?:能|想|愿|算|再)?)(?:决定|确定|定(?:下来)?|想好|答应|同意)(?=$|[，,。！!；;\s])/u.test(tail);
+}
+
+/** 旧版可能在引号出现前把动作当成台词发表。只按原文范围复核事实，不改发布编号、原件或见证哈希。 */
+export function roomFactSegments(t: RoomTurn) {
+  if (t.kind !== "role" || t.status !== "completed" || t.channel === "phone") return t.segments;
+  const quote = t.content.search(ROOM_SPEECH_MARKER);
+  if (quote <= 0 || !t.segments.some(s => s.kind === "speech" && s.endOffset !== undefined && s.endOffset <= quote))
+    return t.segments;
+  const corrected = t.segments.slice();
+  for (const { index, ...change } of legacySpeakerCorrections(t.content, "story", t.name, t.segments))
+    corrected[index] = { ...corrected[index]!, ...change };
+  return corrected;
+}
+
+/** 已分离对白后仍留在旁白中的引号属于引用。先等宽遮去引文再断句，事实来源仍可定位到原文。 */
+export function roomActionText(text: string) {
+  let start = 0, masked = "";
+  for (let i = 0; i < text.length; i++) {
+    const quote = quoteSpanAt(text, i, text.length);
+    if (!quote) continue;
+    masked += text.slice(start, i) + " ".repeat(quote.end - i);
+    start = quote.end;
+    i = start - 1;
+  }
+  return masked + text.slice(start);
+}
+
+export function historicalAgreement(t: RoomTurn, epoch: number) {
+  if (t.audienceSnapshot?.audienceEpoch === epoch || t.kind === "narrator") return false;
+  if (!isArrangement(t.content)) return false;
+  return extractRoomFacts(t).some(f => f.operation === "agreed" || f.operation === "proposed");
+}
+
 export function publicTurn(t: RoomTurn, audience: readonly string[], epoch: number, owner?: string): RoomTurn {
   const { previousScene, priorSpace, preSeat, disclosureProof, seatSnapshot, proposedAudience, beatIntent, beatFunction,
     budgetEvent, environmentUsage, audienceDetails, departureEpochs, ...rest } = t;
@@ -55,7 +99,7 @@ export function publicTurn(t: RoomTurn, audience: readonly string[], epoch: numb
   if (saved) visible.seatSnapshot = { roleId: owner!, name: t.name, assetId: null, present: true,
     summary: saved.summary!, summaryWitnessIds: saved.summaryWitnessIds!, summarizedThrough: saved.summarizedThrough ?? 0,
     summaryEpoch: epoch };
-  if ((!t.audienceSnapshot || t.audienceSnapshot.audienceEpoch !== epoch) && isArrangement(t.content)) visible.historicalAgreement = true;
+  if (historicalAgreement(t, epoch)) visible.historicalAgreement = true;
   // 早期快照可能沿用上一批听众的场记。只有来源范围足够时才保留该场景。
   if (t.before?.sceneScope?.paused && !sharedWith(t.before.sceneScope.witnesses, audience)) {
     visible.before = { present: t.witnesses, cast: t.before.cast ?? [], background: null };
@@ -78,7 +122,7 @@ function classify(text: string, action: boolean): [RoomFactEvent["kind"], FactOp
   if (cancel.test(text)) return ["arrangement", "cancelled"];
   if (/撤销|收回提议|撤回邀请/u.test(text)) return ["arrangement", "withdrawn"];
   if (/改约|改成|改到|改为|另约|推迟到|提前到/u.test(text)) return ["arrangement", "superseded"];
-  if (agreement.test(text)) return ["arrangement", "agreed"];
+  if (agreement.test(text) && !revisesDecision(text)) return ["arrangement", "agreed"];
   if (/^(?:那|嗯[，,])?(?:我)?(?:同意|答应|可以|好啊|好的|没问题|行|好)[。！!，,\s]*$/u.test(text)) return ["arrangement", "accepted"];
   if (/已经(?:出发|动身)|正在路上/u.test(text)) return ["arrangement", "in_progress"];
   if (/已经(?:办完|完成|交还|归还|付清)|确已办妥/u.test(text)) return ["arrangement", "fulfilled"];
@@ -90,23 +134,32 @@ export function extractRoomFacts(t: RoomTurn): RoomFactEvent[] {
   if (!publishedForHistory(t) || t.kind === "narrator" || t.mobile || !t.witnesses.length) return [];
   const events: RoomFactEvent[] = [];
   const hash = observationHash(t);
-  const items = t.kind === "user" ? [{ text: t.content, kind: "speech", startOffset: 0 }] : t.segments;
+  const items = t.kind === "user" ? [{ text: t.content, kind: "speech", startOffset: 0 }] : roomFactSegments(t);
   let cursor = 0;
+  let actions: string | undefined;
+  let lastChoice: number | undefined;
   for (const [ordinal, segment] of items.entries()) {
-    if ("otherSpeaker" in segment && segment.otherSpeaker) continue;
+    if ("otherSpeaker" in segment && segment.otherSpeaker) { lastChoice = undefined; continue; }
     const offset = segment.startOffset ?? t.content.indexOf(segment.text, cursor);
     if (offset < 0 || !t.content.startsWith(segment.text, offset)) continue;
     cursor = offset + segment.text.length;
     const action = segment.kind === "narration";
-    for (const m of segment.text.matchAll(/[^。！!？?；;\n]+[。！!？?；;]*/gu)) {
+    const evidence = action ? (actions ??= roomActionText(t.content)).slice(offset, cursor) : segment.text;
+    for (const m of evidence.matchAll(/[^。！!？?；;\n]+[。！!？?；;]*/gu)) {
       const value = m[0].trim();
       if (!value || /(?:原话|写着|念道|复述|引用)[：:，,“「]/u.test(value)) continue;
+      // 动作可以夹在答复和改口之间。只复核本棒本人紧接的那一句，不动别的提议或别人的话。
+      if (!action && lastChoice !== undefined) {
+        if (!reported.test(value) && !/[?？]/u.test(value) && revisesDecision(value)) events.splice(lastChoice, 1);
+        lastChoice = undefined;
+      }
       const fact = classify(value, action);
       if (!fact) continue;
       const [kind, operation] = fact;
       if (t.status === "interrupted" && !["observed", "cancelled", "declined", "withdrawn"].includes(operation)) continue;
       const start = offset + m.index;
       const eventId = roomSourceHash([t.turnId, t.revision, ordinal, start, operation]);
+      if (operation === "agreed" || operation === "accepted") lastChoice = events.length;
       events.push({ kind, operation, actorId: t.speakerRoleId ?? "player", seq: t.seq,
         eventId, factKey: eventId, span: [start, start + m[0].length],
         modality: t.status === "interrupted" ? "interrupted" : operation === "reported" ? "reported" : "direct",

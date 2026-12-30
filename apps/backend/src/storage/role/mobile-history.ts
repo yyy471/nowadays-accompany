@@ -4,10 +4,48 @@ import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import type { MessageChannel } from "../../domain/conversation-records.js";
 import { AppError } from "../../domain/errors.js";
+import { requireCognitionAdmin } from "../../domain/mobile-cognition.js";
 import { MOBILE_SUBMISSION_PREFIX, mobileMessages, type MobileDirectSource, type MobileGrant, type MobileReference } from "../../domain/mobile.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "./desktop-model-message.js";
+import { hiddenStoryMessages } from "../conversation/story-history.js";
+import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
 import { mobileImageInfo } from "./mobile-images.js";
 
-export { DESKTOP_MODEL_MESSAGE_SQL } from "./desktop-model-message.js";
+export { DESKTOP_MODEL_MESSAGE_SQL };
+
+/** 仅供已获准的桌面只读回复。只取本轮前的主窗现场原话，不回灌手机原件和跨端派生回答。 */
+export function desktopReplyHistory(db: Database.Database, roleId: string, windowId: string, before: number, storyTime?: string) {
+  requireCognitionAdmin(db.prepare("SELECT builtin_key FROM roles WHERE role_id=?").pluck().get(roleId) as string | null);
+  const rows = db.prepare(`SELECT m.message_id AS id,m.sender,m.content AS text,m.created_at AS createdAt,
+      m.updated_at AS updatedAt,e.trigger_message_id AS triggerId
+    FROM messages m JOIN windows w USING(window_id)
+    JOIN executions e ON e.execution_id=CASE m.sender WHEN 'user' THEN m.processed_by_execution_id ELSE m.execution_id END
+      AND e.role_id=w.role_id AND e.window_id=w.window_id
+    WHERE w.role_id=? AND w.window_id=? AND w.kind='main' AND w.source='nowadays'
+      AND m.sequence BETWEEN ? AND ? AND m.channel='scene' AND m.source_platform='nowadays' AND m.is_opening=0
+      AND ${DESKTOP_MODEL_MESSAGE_SQL} AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+      AND m.status=CASE m.sender WHEN 'user' THEN 'received' ELSE 'completed' END
+      AND (m.sender='assistant' OR (m.submission_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM evidence_records er JOIN experience_references xr USING(evidence_id)
+        WHERE er.role_id=w.role_id AND er.source_kind='message' AND er.source_id=m.message_id
+          AND xr.status='completed' AND xr.scope_kind='direct' AND xr.scope_id=m.window_id AND xr.actor_id='player')))
+      AND e.trigger_type='user_message' AND e.status='completed' AND e.room_id IS NULL AND e.dialogue_mode=w.dialogue_mode
+      AND (m.sender='user' OR NOT EXISTS (SELECT 1 FROM messages p WHERE p.sender='user'
+        AND p.processed_by_execution_id=e.execution_id AND p.message_id<>e.trigger_message_id))
+      AND NOT EXISTS(SELECT 1 FROM execution_tasks t WHERE t.execution_id=e.execution_id)
+      AND NOT EXISTS(SELECT 1 FROM tool_calls t WHERE t.execution_id=e.execution_id)
+      AND NOT EXISTS(SELECT 1 FROM message_attachments a WHERE a.message_id=m.message_id)
+      AND NOT EXISTS(SELECT 1 FROM message_references r WHERE r.source_message_id=m.message_id)
+      AND length(trim(m.content))>0 AND length(m.content)<=4000 AND instr(m.content,char(0))=0
+    ORDER BY m.sequence`).all(roleId, windowId, Math.max(1,before-12), before-1) as {
+      id: string; sender:"user"|"assistant"; text:string; createdAt:string; updatedAt:string; triggerId:string | null;
+    }[];
+  // 原提问被撤回、引用其他材料或已超出近期范围时，不单独拼入相应回复。
+  const hidden = hiddenStoryMessages(db, roleId, windowId, storyTime, true, rows.map(row => row.id));
+  const visible = rows.filter(row => !hidden.has(row.id));
+  const inputs = new Set(visible.filter(row => row.sender==="user").map(row => row.id));
+  return visible.filter(row => row.sender==="user" || row.triggerId && inputs.has(row.triggerId));
+}
 
 /** 授权时以主窗口的全局序号划界，已存在的消息稍后改渠道也不能越过边界。 */
 export function nextMobileSequence(store: RoleStore, windowId: string): number {

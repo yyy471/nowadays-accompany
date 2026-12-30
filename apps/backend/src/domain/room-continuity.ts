@@ -1,5 +1,5 @@
 import { roomDateJump, scanPlayerInput, statedRoomTime } from "./player-input.js";
-import { extractRoomFacts, factText, type FactOperation } from "./room-knowledge.js";
+import { extractRoomFacts, factText, roomActionText, roomFactSegments, type FactOperation } from "./room-knowledge.js";
 import { sourceOf } from "./room-behavior.js";
 import type { FactSource, RoomTurn } from "./room-turn.js";
 
@@ -72,18 +72,22 @@ export function continuityFacts(t: RoomTurn): ContinuityFact[] {
     if (/替.{0,8}(?:答应|同意|确认)|他说|她说|据说|听说/.test(text)) continue;
     // 单人说“约好了”只能证明本人的表态，逐一见证受邀者答复后再提升为共同约定。
     const state = event.operation === "agreed" ? "proposed" : event.operation;
-    facts.push({ ...origin(text,ordinal,[t.turnId,t.revision,ordinal].join("/")), domain:"plan", state,
+    facts.push({ ...origin(text,event.sources[0]!.ordinal,[t.turnId,t.revision,ordinal].join("/")), domain:"plan", state,
       ...(["cancelled","declined","withdrawn","fulfilled","superseded"].includes(state) && { validity:"terminal" as const }),
       recipients:[...new Set(t.addressedTo)],
       ...(t.replyToTurnId && {reply:t.replyToTurnId,replyRevision:t.replyToRevision ?? 1}) });
   }
-  const units = t.kind === "user" ? scanPlayerInput(t.content).map(p => ({text:p.text, action:p.kind === "action"})) :
-    t.segments.map(s => ({text:s.otherSpeaker ? "" : s.text, action:s.kind === "narration"}));
+  const units = t.kind === "user" ? scanPlayerInput(t.content).map(p => ({text:p.text, action:p.kind === "action", start:p.from})) :
+    roomFactSegments(t).map(s => ({text:s.otherSpeaker ? "" : s.text, action:s.kind === "narration", start:s.startOffset}));
+  let actions: string | undefined;
   for (const [i,unit] of units.entries()) {
-    if (t.kind === "role" && !t.content.includes(unit.text)) continue;
-    for (const text of unit.text.split(/(?<=[。！!；;？?\n])/u)) {
+    const start = unit.start ?? t.content.indexOf(unit.text);
+    if (start < 0 || !t.content.startsWith(unit.text, start)) continue;
+    const evidence = unit.action ? (actions ??= roomActionText(t.content)).slice(start, start + unit.text.length) : unit.text;
+    for (const match of evidence.matchAll(/[^。！!；;？?\n]+[。！!；;？?\n]*/gu)) {
+      const text = match[0];
       if (!text.trim() || uncertain.test(text)) continue;
-      if (duty.test(text) && !/替.{0,10}(?:决定|承诺|同意|答应)/.test(text))
+      if (!unit.action && duty.test(text) && !/替.{0,10}(?:决定|承诺|同意|答应)/.test(text))
         facts.push({ ...origin(text,i,"duty:"+actor+":"+t.turnId),domain:"plan",state:"responsibility" });
       if (t.channel === "phone" || !unit.action) continue;
       // 不能借演员叙述他人动作改变他人的持物。
@@ -92,19 +96,21 @@ export function continuityFacts(t: RoomTurn): ContinuityFact[] {
           /[，,](?:他|她|玩家|对方|你|大家)|(?:看见|看到|望着|目送|让|等着|请).{0,8}(?:拿|接|放|递|出发|到达)/.test(clause) ||
           t.before?.cast?.some(s => s.roleId !== actor && (clause.startsWith(s.name) || clause.includes("，"+s.name) || clause.includes(","+s.name))) ||
           /^(?:玩家|他人|别人|对方|大家|他们|她们|你)/.test(clause)) continue;
-      if (deniedAction.test(clause) || hypotheticalAction.test(clause) || otherAction.test(clause)) continue;
+      const ownAction = t.kind === "role" && t.name && clause.startsWith(t.name) ? clause.slice(t.name.length).trimStart() : clause;
+      if (deniedAction.test(clause) || hypotheticalAction.test(clause) || otherAction.test(ownAction)) continue;
+      const excerpt = unit.text.slice(match.index, match.index + text.length).trim().replace(/^[（(*\s]+/u,"");
       const planned = intention.test(clause);
       const key = item.exec(clause)?.[0] ?? /把(?:一[本只个把张件袋])?([\p{Script=Han}]{1,8}?)(?:放在|放进|拿走|搁在|递向|拿起|交给)/u.exec(clause)?.[1] ??
         /(?:拿起|拿着|拎起|拎着|提着|背着|放下|搁下|把|将)(?:了)?(?:手里的)?(包)(?!子|装|含|裹|厢)/u.exec(clause)?.[1];
       if (key && !planned) {
         const state = /递向|递给|递出|递到|交给|伸向/.test(clause) ? "offered" :
           placing.test(clause) ? "placed" : moving.test(clause) ? "held" : /归还|还回/.test(clause) ? "returned" : undefined;
-        if (state) facts.push({ ...origin(clause,i,key === "伞" ? "雨伞" : key),domain:"item",state });
+        if (state) facts.push({ ...origin(excerpt,i,key === "伞" ? "雨伞" : key),domain:"item",state });
       }
       if (!route.test(clause)) continue;
       const state = planned ? "preparing" : /会合|汇合/.test(clause) ? "reunited" : /分开|分头/.test(clause) ? "split" :
         /抵达|到达|走进/.test(clause) ? "arrived" : /出发|动身|离开/.test(clause) ? "departed" : undefined;
-      if (state) facts.push({ ...origin(clause,i,actor),domain:"journey",state });
+      if (state) facts.push({ ...origin(excerpt,i,actor),domain:"journey",state });
     }
   }
   return facts;

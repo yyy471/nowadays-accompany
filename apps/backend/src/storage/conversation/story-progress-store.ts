@@ -25,14 +25,17 @@ export class StoryProgressStore {
     groups: ReadonlySet<BuiltinSceneGroupKey>,
     uncertain: readonly string[],
     channel: "scene" | "phone" = "scene",
+    hiddenMessages?: ReadonlySet<string>,
   ) {
+    const excluded = JSON.stringify([...(hiddenMessages ?? [])]);
     // V61 之后中断只看 Published。旧包只带正式历史，不读流式草稿；按渠道隔离避免手机闲聊抹掉现场待选。
     const lines = this.db.prepare(`SELECT m.sender,m.sequence,m.created_at AS createdAt,m.status,
       CASE WHEN m.status='interrupted' THEN COALESCE((SELECT published_text FROM execution_outputs
         WHERE message_id=m.message_id ORDER BY output_epoch DESC LIMIT 1),m.content) ELSE m.content END AS content
       FROM messages m JOIN windows w USING(window_id)
       WHERE w.role_id=? AND m.window_id=? AND COALESCE(m.channel, 'scene')=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
-      ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId,channel) as StoryLine[];
+        AND m.message_id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId,channel,excluded) as StoryLine[];
     const ledger = new SceneLedgerStore(this.db, this.roleId);
     const scene = ledger.getWindowState(windowId, "story");
     const projected = ledger.projectCurrent(windowId, scene, uncertain);
@@ -41,8 +44,9 @@ export class StoryProgressStore {
     const confirmedAnchors = this.db.prepare(`SELECT a.field_key AS key,a.updated_at AS at FROM scene_field_versions a
       WHERE a.role_id=? AND a.window_id=? AND a.status='confirmed'
         AND (a.source_message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.message_id=a.source_message_id
-          AND m.window_id=a.window_id AND ${VISIBLE_HISTORY_MESSAGE_SQL}))
-      ORDER BY a.revision DESC,a.field_key LIMIT 24`).all(this.roleId,windowId) as {key:string; at:string}[];
+          AND m.window_id=a.window_id AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+          AND m.message_id NOT IN (SELECT value FROM json_each(?))))
+      ORDER BY a.revision DESC,a.field_key LIMIT 24`).all(this.roleId,windowId,excluded) as {key:string; at:string}[];
     const changes = confirmedAnchors.flatMap(({key,at}) => {
       const value = fields.get(key);
       if (hidden.has(key) || value == null) return [];

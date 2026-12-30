@@ -24,6 +24,7 @@ import type {
 import { formatMessageWithAttachments } from "../../domain/message-attachment.js";
 import { MessageAttachmentStore } from "../conversation/message-attachments.js";
 import { MessageReferenceStore } from "../conversation/message-references.js";
+import { hiddenStoryMessages } from "../conversation/story-history.js";
 import { readWebEvidenceProjection } from "../conversation/web-reading.js";
 import { SPOKEN_REPLY_SQL } from "./evidence.js";
 
@@ -688,7 +689,7 @@ export function readEvidenceMessageContext(
 export function loadEvidenceContent(
   db: Database.Database,
   row: EvidenceContentSource,
-  options?: { activeReferencesOnly?: boolean },
+  options?: { storyTime?: string | undefined },
 ): string {
   if (row.source_kind === "group_turn") {
     const turn = db.prepare(`SELECT g.roomName,g.speakerName,g.content,r.room_channel
@@ -724,7 +725,9 @@ export function loadEvidenceContent(
     const references = new MessageReferenceStore(db, row.role_id)
       .listViewsForMessages([row.source_id], { activeTargetsOnly: true })
       .get(row.source_id);
-    return formatMessageWithAttachments(message.content, attachments, null, references);
+    // 原件本身获准不代表引用目标也已发生。只核对这条消息实际附带的引用。
+    const hidden = hiddenStoryMessages(db, row.role_id, undefined, options?.storyTime, false, references?.map(r => r.messageId) ?? []);
+    return formatMessageWithAttachments(message.content, attachments, null, references?.filter(r => !hidden.has(r.messageId)));
   }
   const web = readWebEvidenceProjection(db, row.role_id, row.source_id);
   if (web !== undefined) return web;

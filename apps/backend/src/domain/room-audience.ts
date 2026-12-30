@@ -93,16 +93,23 @@ export function historicalAudience(turn: RoomTurn): AudienceView {
     originKind: turn.mobile ? "restricted_mobile" : "desktop", isHistorical: true };
 }
 
+/** 流式断句用同一判据等候对白标记。只有发布后确认是本人的动作，才真正改变受众。 */
+export function departureDestination(text: string, roleName?: string) {
+  if (/可能|打算|准备|如果|假如|想|要去|还没|没有|未曾|似乎|仿佛|说|[“「『]/u.test(text)) return;
+  const raw = text.trim().replace(/^[*（(]+/u, "");
+  const action = roleName && raw.startsWith(roleName) ? raw.slice(roleName.length) : raw.replace(/^(?:我|自己|她|他)/u, "");
+  const match = /^(?:已经|已)?(?:独自|单独|一个人)(?:走进|走到|去了|进入|前往了|离开了?这里去)(?:了)?([^，。！？\n*）)]{1,30})/u.exec(action);
+  if (match) return match[1]!;
+  if (/^(?:已经|已)?(?:独自|单独|一个人)?(?:离开了(?:人群|队伍|现场|这里|大家)|走出了(?:房间|店门|大厅)|离开了[。！])/u.test(action))
+    return "离场途中";
+}
+
 /** 只有本人已完成、明确离开当前人群的动作能越区。口头计划、临时配角和普通换站位都不改权限。 */
 export function departedZone(turn: Pick<RoomTurn, "segments" | "name" | "channel" | "speakerRoleId">) {
   if (!turn.speakerRoleId || turn.channel === "phone") return;
   for (const [ordinal, s] of turn.segments.entries()) {
-    if (s.otherSpeaker || s.kind !== "narration" || /可能|打算|准备|如果|假如|想|要去|还没|没有|未曾|似乎|仿佛|说|[“「]/u.test(s.text)) continue;
-    const raw = s.text.trim().replace(/^[*（(]+/u, "");
-    const action = raw.startsWith(turn.name) ? raw.slice(turn.name.length) : raw.replace(/^(?:我|自己|她|他)/u, "");
-    const match = /^(?:已经|已)?(?:独自|单独|一个人)(?:走进|走到|去了|进入|前往了|离开了?这里去)(?:了)?([^，。！？\n*）)]{1,30})/u.exec(action);
-    if (match) return { ordinal, name: match[1]! };
-    if (/^(?:已经|已)?(?:独自|单独|一个人)?(?:离开了(?:人群|队伍|现场|这里|大家)|走出了(?:房间|店门|大厅)|离开了[。！])/u.test(action))
-      return { ordinal, name: "离场途中" };
+    if (s.otherSpeaker || s.kind !== "narration") continue;
+    const name = departureDestination(s.text, turn.name);
+    if (name) return { ordinal, name };
   }
 }

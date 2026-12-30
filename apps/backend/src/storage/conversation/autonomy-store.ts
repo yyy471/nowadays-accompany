@@ -295,17 +295,6 @@ export class AutonomyStore {
     })();
   }
 
-  releasePoint(input: { localDate: string; now?: string }): void {
-    const now = input.now ?? new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE autonomy_budget
-            SET used_points = used_points - 1, updated_at = ?
-          WHERE role_id = ? AND local_date = ? AND used_points > 0`,
-      )
-      .run(now, this.roleId, input.localDate);
-  }
-
   reserveToolPoint(input: { toolCallId: string; now?: string }): {
     budget: AutonomyBudgetRecord;
     counted: boolean;
@@ -565,14 +554,14 @@ export class AutonomyStore {
     })();
   }
 
-  reconcileTerminalActivities(now = new Date().toISOString()): {
+  reconcileTerminalActivities(now = new Date().toISOString(), continuing: ReadonlySet<string> = new Set()): {
     activities: number;
     wakes: number;
   } {
     return this.db.transaction(() => {
       const activities = this.db
         .prepare(
-          `SELECT a.activity_id, e.status AS execution_status,
+          `SELECT a.activity_id, e.execution_id, e.status AS execution_status,
                   (SELECT m.content FROM messages m
                     WHERE m.execution_id = a.execution_id
                       AND m.sender = 'assistant' AND m.status = 'completed'
@@ -585,10 +574,12 @@ export class AutonomyStore {
         )
         .all(this.roleId) as Array<{
         activity_id: string;
+        execution_id: string;
         execution_status: "completed" | "failed";
         reply: string | null;
       }>;
-      for (const row of activities) {
+      const ended = activities.filter(row => !continuing.has(row.execution_id));
+      for (const row of ended) {
         const status =
           row.execution_status === "completed" ? "completed" : "failed";
         this.db
@@ -627,7 +618,7 @@ export class AutonomyStore {
           now,
         });
       }
-      return { activities: activities.length, wakes: wakes.length };
+      return { activities: ended.length, wakes: wakes.length };
     })();
   }
 
@@ -1125,6 +1116,26 @@ export class AutonomyStore {
     return row === undefined ? null : mapActivity(row);
   }
 
+  /** 与续行领取共用事务。旧版本停止和后台工具让路时，执行已中断，活动可能仍为 running。 */
+  resumeActivity(taskId: string, execution: ExecutionRecord, sourceExecutionId?: string) {
+    const a = this.getActivityByExecution(sourceExecutionId ?? execution.executionId);
+    if (!a || a.taskId !== taskId || a.windowId !== execution.windowId) return null;
+    if (a.status !== "running" && a.status !== "paused") return null;
+    const wake = this.getWake(a.wakeId);
+    const schedule = wake.scheduleId ? new AutonomyScheduleStore(this.db, this.roleId).get(wake.scheduleId) : null;
+    if (wake.activityId !== a.activityId || wake.status !== "claimed" ||
+        (wake.taskId && wake.taskId !== taskId) || (wake.scheduleId &&
+          (!schedule || schedule.revision !== wake.scheduleRevision || schedule.activeWakeId !== wake.wakeId))) {
+      throw new AppError(409, "AUTONOMY_CONTINUATION_STALE", "活动已结束或日程已变化");
+    }
+    return this.updateActivity({ activityId: a.activityId, executionId: execution.executionId, status: "running", now: execution.createdAt });
+  }
+
+  pauseActivity(executionId: string, taskId: string, now: string) {
+    this.db.prepare(`UPDATE autonomy_activities SET status='paused',updated_at=?
+      WHERE role_id=? AND task_id=? AND execution_id=? AND status='running'`).run(now, this.roleId, taskId, executionId);
+  }
+
   findPendingBudgetResume(taskId: string): AutonomyWakeRecord | null {
     const row = this.db
       .prepare(
@@ -1136,37 +1147,6 @@ export class AutonomyStore {
       )
       .get(this.roleId, taskId) as WakeRow | undefined;
     return row === undefined ? null : mapWake(row);
-  }
-
-  createActivity(input: {
-    wakeId: string;
-    taskId: string;
-    executionId: string;
-    windowId: string;
-    now?: string;
-  }): AutonomyActivityRecord {
-    const now = input.now ?? new Date().toISOString();
-    const activityId = randomUUID();
-    this.db
-      .prepare(
-        `INSERT INTO autonomy_activities
-           (activity_id, role_id, wake_id, task_id, execution_id, window_id,
-            status, summary, shared_message_id, started_at, finished_at,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'running', NULL, NULL, ?, NULL, ?, ?)`,
-      )
-      .run(
-        activityId,
-        this.roleId,
-        input.wakeId,
-        input.taskId,
-        input.executionId,
-        input.windowId,
-        now,
-        now,
-        now,
-      );
-    return this.getActivity(activityId);
   }
 
   /** 延后投递只关联正式消息，不能改写已结束活动的终态与完成时间。 */

@@ -1,6 +1,6 @@
 import { ExperienceResolver } from "../memory/experience-resolver.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
-import { directAudience } from "../../domain/experience-visibility.js";
+import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { ClaimedMessage, ConversationMessageView, ConversationTool } from "../../domain/conversation.js";
@@ -9,6 +9,7 @@ import { formatMessageWithAttachments } from "../../domain/message-attachment.js
 import { memoryQueryTokens, recallTopics } from "../../domain/memory-query-tokens.js";
 import { MessageAttachmentStore } from "../../storage/conversation/message-attachments.js";
 import { MessageReferenceStore } from "../../storage/conversation/message-references.js";
+import { hiddenStoryMessages } from "../../storage/conversation/story-history.js";
 import { SPOKEN_REPLY_SQL, VISIBLE_HISTORY_MESSAGE_SQL } from "../../storage/memory/evidence.js";
 import { contextTerms } from "./context-terms.js";
 import { agreementHint, mentionsAgreement, possibleRevision, type HistoryQuoteProjection } from "./dialogue-continuity.js";
@@ -33,6 +34,7 @@ interface HistoryScope {
   windowId: string;
   taskId: string | null;
   scope: "window" | "task";
+  storyTime?: string;
 }
 
 export type WebToolProjection = (db: Database.Database, roleId: string, toolCallId: string) => string | undefined;
@@ -50,6 +52,9 @@ interface HistoryRow {
   memoryReads?: MemoryDelivery[];
 }
 
+// 必须先筛掉不可见原话，再分页、截断候选或推断更正关系。
+const visibleStoryMessage = "m.message_id NOT IN (SELECT value FROM json_each(@hiddenIds))";
+
 // 可直接追溯业务主键；窗口与任务范围均以执行／消息归属关联表验证。
 // 原话和世界书按当前可见内容读取。发起或回复互聊的回执也含话题与参与者，只有原会话可从专用通道取回。
 const historyRowsSql = `
@@ -61,7 +66,7 @@ const historyRowsSql = `
       FROM messages m JOIN windows w ON w.window_id = m.window_id
       LEFT JOIN evidence_records ev ON ev.role_id = w.role_id AND ev.source_kind = 'message'
         AND ev.source_id = m.message_id
-     WHERE w.role_id = @roleId AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
+     WHERE w.role_id = @roleId AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND ${visibleStoryMessage}
        AND (m.content <> '' OR EXISTS (
          SELECT 1 FROM message_attachments ma
          WHERE ma.message_id = m.message_id AND ma.status = 'committed'
@@ -87,7 +92,7 @@ const historyRowsSql = `
       LEFT JOIN evidence_records ev ON ev.role_id = x.role_id AND ev.source_kind = 'tool_result'
         AND ev.source_id = t.tool_call_id
      WHERE x.role_id = @roleId
-       AND t.tool_name NOT IN ('worldbook_lookup', 'role_chat_reply', 'app_role_chat_start')
+       AND t.tool_name NOT IN ('worldbook_lookup', 'history_lookup', 'role_chat_reply', 'app_role_chat_start')
        AND ((@scope = 'window' AND x.window_id = @windowId)
          OR (@scope = 'task' AND t.task_id = @taskId))
     UNION ALL
@@ -148,6 +153,7 @@ const directHistorySql = `
 /** 从本轮来句向前核对原文。摘要边界可以跨过，删除、未完成及依赖其他材料的消息不能跨过。 */
 export function dialogueFactHistory(
   db: Database.Database, roleId: string, windowId: string, executionId: string, pending: readonly ClaimedMessage[],
+  storyTime?: string,
 ): ConversationMessageView[] {
   const first = pending[0];
   const channel = first?.channel ?? "scene";
@@ -173,9 +179,10 @@ export function dialogueFactHistory(
     ORDER BY m.sequence DESC`).all({
       roleId, windowId, start: Math.max(1, first.sequence - 32), through: first.sequence - 1,
     }) as DirectHistoryMessage[];
+  const hidden = hiddenStoryMessages(db, roleId, windowId, storyTime, false, rows.map(row => row.id));
   const result: ConversationMessageView[] = [];
   for (const { id, occurredAt, ...message } of rows) {
-    if (message.sequence !== first.sequence - result.length - 1 || !message.content.trim()) break;
+    if (hidden.has(id) || message.sequence !== first.sequence - result.length - 1 || !message.content.trim()) break;
     result.push({ ...message, messageId: id, createdAt: occurredAt });
   }
   return result.reverse();
@@ -190,6 +197,7 @@ const HISTORY_CONTEXT_CHARS = 500;
 export function earlierExchange(
   db: Database.Database, roleId: string, windowId: string, executionId: string, through: number, query: string,
   recent: readonly ConversationMessageView[], project?: (projection: HistoryQuoteProjection) => void,
+  storyTime?: string,
 ): string | undefined {
   if (through <= 0) return;
   const { tokens, extra } = recallTopics(query.slice(-500));
@@ -199,8 +207,10 @@ export function earlierExchange(
   const checkAgreement = mentionsAgreement(query) || /提议|陪我|你来|要不要/u.test(query);
   if ((terms.length < 2 && !checkAgreement) || !canReadUserQuotes(db, roleId, windowId, executionId)) return;
   // 只查当前窗口较近的已压缩区间。沿用历史工具的可见性、来源限制，每次读取当前仍有效的正文。
-  const rows = db.prepare(directHistorySql + " AND m.window_id=@windowId AND m.sequence BETWEEN @start AND @through ORDER BY m.sequence")
+  const candidates = db.prepare(directHistorySql + " AND m.window_id=@windowId AND m.sequence BETWEEN @start AND @through ORDER BY m.sequence")
     .all({ roleId, windowId, start: Math.max(1, through - 63), through }) as DirectHistoryMessage[];
+  const hidden = hiddenStoryMessages(db, roleId, windowId, storyTime, false, candidates.map(row => row.id));
+  const rows = candidates.filter(row => !hidden.has(row.id));
   if (checkAgreement && rows.at(-1)?.sequence === through &&
       (!recent.length || recent[0]?.sequence === through + 1) &&
       !db.prepare("SELECT 1 FROM message_references WHERE role_id=? AND source_message_id IN (SELECT value FROM json_each(?)) LIMIT 1")
@@ -269,14 +279,16 @@ function inspectDirectContext(
   anchor: DirectHistoryMessage,
   nearby: number,
   includeCorrections: boolean,
+  hiddenIds: string,
 ) {
-  const params = { roleId, windowId: anchor.windowId, sequence: anchor.sequence, id: anchor.id };
+  const params = { roleId, windowId: anchor.windowId, sequence: anchor.sequence, id: anchor.id, hiddenIds };
+  const contextSql = directHistorySql + " AND " + visibleStoryMessage;
   const neighbors: DirectHistoryMessage[] = [];
   if (nearby > 0) {
-    const before = db.prepare(`${directHistorySql}
+    const before = db.prepare(`${contextSql}
       AND m.window_id = @windowId AND m.sequence < @sequence ORDER BY m.sequence DESC LIMIT @limit`
     ).all({ ...params, limit: nearby }) as DirectHistoryMessage[];
-    const after = db.prepare(`${directHistorySql}
+    const after = db.prepare(`${contextSql}
       AND m.window_id = @windowId AND m.sequence > @sequence ORDER BY m.sequence ASC LIMIT @limit`
     ).all({ ...params, limit: nearby }) as DirectHistoryMessage[];
     neighbors.push(...before.reverse(), ...after);
@@ -284,12 +296,12 @@ function inspectDirectContext(
   const corrections: Array<ReturnType<typeof directExcerpt> & { match: "reference" | "nearby" | "shared_terms" }> = [];
   if (includeCorrections) {
     // 显式引用可跨较长时间；无引用的措辞线索只比较有限的较近新发言。
-    const fromReference = db.prepare(`${directHistorySql}
+    const fromReference = db.prepare(`${contextSql}
       AND m.window_id = @windowId AND m.sequence > @sequence AND m.sender = 'user'
       AND EXISTS (SELECT 1 FROM message_references r WHERE r.role_id = @roleId
         AND r.source_message_id = m.message_id AND r.target_message_id = @id)
       ORDER BY m.sequence DESC LIMIT 12`).all(params) as DirectHistoryMessage[];
-    const recent = db.prepare(`${directHistorySql}
+    const recent = db.prepare(`${contextSql}
       AND m.window_id = @windowId AND m.sequence > @sequence AND m.sender = 'user'
       ORDER BY m.sequence DESC LIMIT 60`).all(params) as DirectHistoryMessage[];
     const linked = new Set(fromReference.map(({ id }) => id));
@@ -312,7 +324,9 @@ function inspectDirectContext(
   };
 }
 
-export function historyLookupTool(roleId: string, access: RoleAccess, webProjection?: WebToolProjection): ConversationTool {
+export function historyLookupTool(
+  roleId: string, access: RoleAccess, webProjection?: WebToolProjection, audience?: ExperienceAudience,
+): ConversationTool {
   return {
     name: "history_lookup",
     source: "memory",
@@ -348,10 +362,12 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
       }
       const memoryReads: MemoryDelivery[] = [];
       const result = access.withStore(roleId, ({ business }) => {
-        const params = { roleId, windowId: context.windowId, taskId: context.taskId, scope };
         if ((expanded || scope === "user_quote") && !canReadUserQuotes(business.db, roleId, context.windowId, context.executionId)) {
           return id ? { entry: null, nextOffset: null } : { entries: [], nextOffset: null };
         }
+        const { hiddenIds, project } = historyProjection(business.db, roleId, scope === "window" ? context.windowId : undefined,
+          audience ?? directAudience(roleId, context.windowId, "scene"), webProjection);
+        const params = { roleId, windowId: context.windowId, taskId: context.taskId, scope, hiddenIds };
         if (id !== undefined) {
           const row = business.db.prepare(`${historyRowsSql}
             SELECT * FROM matches WHERE (id = @id OR evidenceId = @id)
@@ -362,13 +378,13 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
             .get({ roleId, id: row.id }) as DirectHistoryMessage | undefined : undefined;
           if (expanded && !anchor) return { entry: null, nextOffset: null };
           const { content, channel, background: _background, memoryReads: reads, ...entry } = anchor
-            ? row : projectRow(business.db, roleId, row, webProjection);
+            ? row : project(row);
           const end = excerptEnd(content, offset, 2_000);
           if (reads) memoryReads.push(...readsInExcerpt(content, entry.label, reads, offset, end));
           return {
             entry: { ...entry, ...(channel === null ? {} : { channel }), ...(anchor ? { sequence: anchor.sequence } : {}), content: content.slice(offset, end), offset },
             nextOffset: end < content.length ? end : null,
-            ...(anchor ? inspectDirectContext(business.db, roleId, anchor, nearby, includeCorrections) : {}),
+            ...(anchor ? inspectDirectContext(business.db, roleId, anchor, nearby, includeCorrections, hiddenIds) : {}),
           };
         }
         const pageSize = 10;
@@ -380,7 +396,7 @@ export function historyLookupTool(roleId: string, access: RoleAccess, webProject
         const search = query?.toLowerCase() ?? "";
         let matched = 0;
         for (const candidate of rows) {
-          const { content, channel, background: _background, memoryReads: reads, ...row } = projectRow(business.db, roleId, candidate as HistoryRow, webProjection);
+          const { content, channel, background: _background, memoryReads: reads, ...row } = project(candidate as HistoryRow);
           if (search && !row.label.toLowerCase().includes(search) && !content.toLowerCase().includes(search)) continue;
           if (matched++ < offset) continue;
           const hit = search ? content.toLowerCase().indexOf(search) : -1;
@@ -433,7 +449,7 @@ function canReadUserQuotes(db: Database.Database, roleId: string, windowId: stri
 export function lookupRecallHistory(
   roleId: string,
   access: RoleAccess,
-  context: { windowId: string; executionId: string },
+  context: { windowId: string; executionId: string; audience: ExperienceAudience },
   input: RecallHistoryInput,
 ): RecallHistoryResult {
   return access.withStore(roleId, ({ business: { db } }) => {
@@ -446,7 +462,9 @@ export function lookupRecallHistory(
         FROM executions x WHERE x.role_id = @roleId AND x.window_id = @windowId AND x.execution_id = @executionId
     `).get({ roleId, windowId, executionId }) as { occurredAt: string; triggerId: string | null } | undefined;
     if (!current) return { available: false, messages: [], corrections: [], worldbookClues: [] };
-    const params = { roleId, windowId, executionId, ...current };
+    const hidden = hiddenStoryMessages(db, roleId, input.windowOnly ? windowId : undefined, context.audience.storyTime);
+    const hiddenIds = JSON.stringify([...hidden]);
+    const params = { roleId, windowId, executionId, hiddenIds, ...current };
     const requests = db.prepare(`
       SELECT m.message_id AS id, m.sequence, m.content, m.deleted_at AS deletedAt
         FROM messages m WHERE m.window_id = @windowId AND m.sender = 'user'
@@ -461,7 +479,7 @@ export function lookupRecallHistory(
         FROM messages m JOIN windows w USING (window_id)
         LEFT JOIN evidence_records e ON e.role_id = w.role_id AND e.source_kind = 'message' AND e.source_id = m.message_id
        WHERE w.role_id = @roleId AND w.source = 'nowadays' AND m.source_platform = 'nowadays'
-         AND ${DESKTOP_MODEL_MESSAGE_SQL}
+         AND ${DESKTOP_MODEL_MESSAGE_SQL} AND ${visibleStoryMessage}
          AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND m.is_opening = 0 AND length(trim(m.content)) > 0
          AND (m.sender = 'user' OR ${SPOKEN_REPLY_SQL})
          AND (@windowOnly = 0 OR m.window_id = @windowId)
@@ -506,8 +524,9 @@ export function lookupRecallHistory(
               FROM message_references r JOIN messages m ON m.message_id = r.source_message_id
              WHERE r.${column} IN (SELECT value FROM json_each(@ids))
                AND r.role_id = @roleId AND r.target_kind = 'message' AND m.sender = 'user' AND m.deleted_at IS NULL
+               AND ${visibleStoryMessage} AND r.target_message_id NOT IN (SELECT value FROM json_each(@hiddenIds))
              ORDER BY m.sequence DESC LIMIT 48
-          `).all({ roleId, ids }) as { sourceId: string; targetId: string }[];
+          `).all({ roleId, ids, hiddenIds }) as { sourceId: string; targetId: string }[];
           return [...directLinks("target_message_id"), ...directLinks("source_message_id")];
         },
         later(anchor, terms) {
@@ -552,12 +571,16 @@ export function findAgentEvidence(
     [source?.messageId, source?.toolCallId, source?.internalStepKey, source?.evidenceId],
   ));
   const scopes: HistoryScope[] = scope.taskId === null ? [scope] : [scope, { ...scope, scope: "task" }];
+  const audience = directAudience(scope.roleId, scope.windowId, "scene");
+  if (scope.storyTime !== undefined) audience.storyTime = scope.storyTime;
+  const { hiddenIds, project } = historyProjection(db, scope.roleId, scope.taskId === null ? scope.windowId : undefined,
+    audience, webProjection);
   const selected = new Map<string, { row: HistoryRow; scope: HistoryScope["scope"] }>();
   for (const searchScope of scopes) {
     const isContinuation = seedTaskHistory && searchScope.scope === "task";
     const ranked: Array<{ row: HistoryRow; relevance: number }> = [];
     const rows = db.prepare(`${historyRowsSql}
-      SELECT * FROM matches ORDER BY occurredAt DESC, id DESC`).iterate(searchScope);
+      SELECT * FROM matches ORDER BY occurredAt DESC, id DESC`).iterate({ ...searchScope, hiddenIds });
     let taskFacts = 0;
     for (const candidate of rows) {
       const raw = candidate as HistoryRow;
@@ -565,11 +588,11 @@ export function findAgentEvidence(
       const isSeed = isContinuation && (raw.kind === "tool" || raw.kind === "internal") && taskFacts++ < 40;
       // 后台完成的调用在原任务第一次带回模型时可送达候选片段；一般回查以已读范围为准。
       const mayDeliver = isContinuation && raw.background === 1 && raw.status === "success";
-      const row = mayDeliver ? raw : projectRow(db, scope.roleId, raw, webProjection);
-      const exact = identifiers.has(row.id) || (row.evidenceId !== null && identifiers.has(row.evidenceId));
+      const exact = identifiers.has(raw.id) || (raw.evidenceId !== null && identifiers.has(raw.evidenceId));
       // 直聊由有出处的引文核对旧话，不将历史提问作为当前用户消息重放。保留按 ID 的取证和工具回执。
-      if (!exact && !allowFuzzyMessages && row.kind === "message") continue;
-      if (!exact && row.kind === "evidence") continue;
+      if (!exact && !allowFuzzyMessages && raw.kind === "message") continue;
+      if (!exact && raw.kind === "evidence") continue;
+      const row = mayDeliver ? raw : project(raw);
       // 当前经历由记忆索引召回。旧工具回执只在续原任务或明确回查时使用，避免已纠正的快照再次混入日常对话。
       if (!isSeed && !exact && row.kind === "internal" && row.memoryReads?.length) continue;
       const haystack = `${row.label}\n${row.content}`.toLowerCase();
@@ -590,10 +613,22 @@ export function findAgentEvidence(
     .map(({ row, scope }) => historyMessage(row, scope, seedTaskHistory && scope === "task", true));
 }
 
-function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webProjection?: WebToolProjection): HistoryRow {
+function historyProjection(db: Database.Database, roleId: string, windowId: string | undefined,
+  audience: ExperienceAudience, webProjection?: WebToolProjection) {
+  const hidden = hiddenStoryMessages(db, roleId, windowId, audience.storyTime);
+  const resolver = new ExperienceResolver(db, roleId, audience);
+  return {
+    hiddenIds: JSON.stringify([...hidden]),
+    project: (row: HistoryRow) => projectRow(db, roleId, row, hidden, resolver, webProjection),
+  };
+}
+
+function projectRow(db: Database.Database, roleId: string, row: HistoryRow, hidden: ReadonlySet<string>,
+  resolver: ExperienceResolver, webProjection?: WebToolProjection): HistoryRow {
   if (row.kind === "message") {
     const attachments = new MessageAttachmentStore(db, roleId).listViewsForMessages([row.id]).get(row.id);
-    const references = new MessageReferenceStore(db, roleId).listViewsForMessages([row.id], { activeTargetsOnly: true }).get(row.id);
+    const references = new MessageReferenceStore(db, roleId).listViewsForMessages([row.id], { activeTargetsOnly: true })
+      .get(row.id)?.filter(ref => !hidden.has(ref.messageId));
     if (
       (attachments === undefined || attachments.length === 0) &&
       (references === undefined || references.length === 0)
@@ -608,8 +643,8 @@ function projectRow(db: Database.Database, roleId: string, row: HistoryRow, webP
   if (row.kind === "internal") {
     const outcome = JSON.parse(row.content);
     const reads = outcome.memoryReads ?? savedMemoryReads(row.label, outcome.rawResponse ?? outcome.adaptedResult);
-    if (row.label.startsWith("memory_") && !new ExperienceResolver(db, roleId, directAudience(roleId, "", "scene"))
-      .canReplay(row.label, outcome.rawResponse ?? outcome.adaptedResult, reads, new Date().toISOString())) {
+    if (row.label.startsWith("memory_") &&
+        !resolver.canReplay(row.label, outcome.rawResponse ?? outcome.adaptedResult, reads, new Date().toISOString())) {
       return {...row, content: "", memoryReads: []};
     }
     const content = JSON.stringify({ status: outcome.status, ...(outcome.diagnosticCode && { diagnosticCode: outcome.diagnosticCode }),

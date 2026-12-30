@@ -1,4 +1,5 @@
 import { ReflectionOpportunityStore } from "../../storage/conversation/reflection-opportunity-store.js";
+import { ROLE_STOP_TASK_END_REASON } from "../../domain/role-activity.js";
 import { logReflectionFailure } from "./autonomy-reflection.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
@@ -24,7 +25,7 @@ import { windowKey } from "./conversation-prompt-builder.js";
 
 interface RecoveryDeps extends Pick<ConversationContext,
   | "state" | "roleAccess" | "appStore" | "withConversationStore" | "now" | "timeZone"
-  | "autonomy" | "exchanges" | "memoryRuntime" | "stageVerifier" | "sceneExtraction" | "schedule"> {
+  | "activity" | "autonomy" | "exchanges" | "memoryRuntime" | "stageVerifier" | "sceneExtraction" | "schedule"> {
   readonly runner: Pick<ConversationContext["runner"], "afterTaskFinished">;
   readonly scheduler: Pick<ConversationContext["scheduler"],
     "queueTaskContinuation" | "registerFirstActivation" | "armWakeTimer" | "runTurn">;
@@ -146,7 +147,13 @@ export class ConversationRecovery {
             autonomyStore,
             index.roleId,
             now,
+            interrupted,
           );
+          // 活动已恢复，宿主却可能在内存续行被领取前退出。停止中的角色仍须等本人恢复。
+          if (this.ctx.activity?.canStart(index.roleId)) {
+            for (const target of store.listStoppedTaskContinuations(ROLE_STOP_TASK_END_REASON))
+              this.ctx.scheduler.queueTaskContinuation(index.roleId, target);
+          }
           for (const { windowId, mobileCount } of store.listPendingWindows()) {
             // 手机短信从原提交重新鉴权。桌面失败仍按原批次阻塞，允许手机在同窗单独处理。
             if (mobileCount || interruptedMobileWindows.has(windowId)) pendingUserRecovery = true;
@@ -261,8 +268,13 @@ export class ConversationRecovery {
     autonomyStore: AutonomyStore,
     roleId: string,
     now: string,
+    interrupted: RecoveredExecution[],
   ): void {
     const gaps = store.listCommittedExecutionGaps();
+    // 任务仍要接着做，不能把前一段执行的结束同时当作唤醒结束，再额外安排一次补发。
+    const continuing = new Set(interrupted.filter(item =>
+      item.taskOrigin === "autonomous" && item.taskStatus === "active" && item.windowId &&
+      item.triggerType !== "user_message").map(item => item.executionId));
     // 同一任务可能有多条已完成执行：旧暂停在续行后已不是当前决定，
     // 只落实最后一条尚未执行的终态决定。查询按提交顺序返回，
     // 后面的记录覆盖前面的同任务记录。
@@ -280,6 +292,7 @@ export class ConversationRecovery {
         const { decision } = lifecycle.recover(gap.taskId, gap.executionId, gap.taskDecision?.action ?? null);
         const finished = lifecycle.apply(decision, gap.executionId, now);
         if (decision.action.kind === "continue" && gap.windowId !== null) {
+          continuing.add(gap.executionId);
           this.ctx.scheduler.queueTaskContinuation(roleId, {
             taskId: gap.taskId,
             windowId: gap.windowId,
@@ -297,7 +310,7 @@ export class ConversationRecovery {
       // 资源清理失败保留记录，下次启动按任务终态重试。
     }
     try {
-      autonomyStore.reconcileTerminalActivities(now);
+      autonomyStore.reconcileTerminalActivities(now, continuing);
       new ReflectionOpportunityStore(storage.business.db, roleId, this.ctx.timeZone).reconcile(now);
     } catch {
       // 活动收尾失败保留原记录，下次启动重试。
@@ -426,7 +439,9 @@ export class ConversationRecovery {
     if (triggerType === "user_message" &&
         this.ctx.withConversationStore(roleId, store => store.pendingBatch(windowId)?.taskId) === taskId) return true;
     if (taskOrigin === "autonomous" || engineering === "claimed" || triggerType === "tool_result") {
-      this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId });
+      const sourceExecutionId = "execution" in item ? item.execution.executionId : item.executionId;
+      this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId,
+        ...(taskOrigin === "autonomous" && { sourceExecutionId }) });
       return true;
     }
     return false;

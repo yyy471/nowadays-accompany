@@ -23,11 +23,12 @@ export class StoryChoiceStore {
         AND instr(m.content,c.question)>0 ORDER BY c.source_sequence,c.rowid`).all(this.roleId, windowId) as Choice[];
   }
 
-  private apply(windowId: string, lines: Source[], now: string) {
-    const choices = this.choices(windowId);
-    const update = this.db.prepare(`UPDATE story_player_choices SET status=?, evidence_message_id=?, evidence=?, updated_at=?
+  private apply(windowId: string, lines: Source[], now?: string) {
+    // 回拨时仅在内存里重放。未来的回答不应提前结算旧问题，已发生的拒绝也不能消失。
+    const choices = now === undefined ? [] : this.choices(windowId);
+    const update = now === undefined ? null : this.db.prepare(`UPDATE story_player_choices SET status=?, evidence_message_id=?, evidence=?, updated_at=?
       WHERE role_id=? AND window_id=? AND choice_id=?`);
-    const insert = this.db.prepare(`INSERT INTO story_player_choices
+    const insert = now === undefined ? null : this.db.prepare(`INSERT INTO story_player_choices
       (choice_id,role_id,window_id,source_message_id,source_sequence,question,status,updated_at)
       VALUES (?,?,?,?,?,?,'open',?) ON CONFLICT(choice_id) DO UPDATE SET status='open',
         evidence_message_id=NULL,evidence=NULL,question=excluded.question,updated_at=excluded.updated_at`);
@@ -39,12 +40,12 @@ export class StoryChoiceStore {
           if (existing) {
             if (existing.status === "deferred") {
               existing.status = "open";
-              update.run("open", line.messageId, "重提，仍未获准", now, this.roleId, windowId, existing.id);
+              update?.run("open", line.messageId, "重提，仍未获准", now, this.roleId, windowId, existing.id);
             }
             continue;
           }
           const id = line.messageId + ":" + index;
-          insert.run(id, this.roleId, windowId, line.messageId, line.sequence, text, now);
+          insert?.run(id, this.roleId, windowId, line.messageId, line.sequence, text, now);
           choices.push({ id, text, sequence: line.sequence, status: "open", evidence: null });
         }
       } else {
@@ -52,10 +53,12 @@ export class StoryChoiceStore {
         for (const hit of classifyUserChoiceResolution(active, line.content, line.sequence)) {
           const target = active[hit.index]!;
           target.status = hit.status;
-          update.run(hit.status, line.messageId, hit.evidence, now, this.roleId, windowId, target.id);
+          target.evidence = hit.evidence;
+          update?.run(hit.status, line.messageId, hit.evidence, now, this.roleId, windowId, target.id);
         }
       }
     }
+    return choices;
   }
 
   commit(windowId: string, executionId: string, now: string) {
@@ -79,24 +82,31 @@ export class StoryChoiceStore {
     return !!this.db.prepare("SELECT 1 FROM temp.rebuilt_choices WHERE role_id=? AND window_id=?").get(this.roleId,windowId);
   }
 
-  rebuild(windowId: string, now: string) {
-    this.db.transaction(() => {
-      this.db.prepare(`UPDATE story_player_choices SET status='invalidated',evidence_message_id=NULL,evidence=NULL,updated_at=?
-        WHERE role_id=? AND window_id=?`).run(now, this.roleId, windowId);
-      const lines = this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content
+  private sources(windowId: string, hidden?: ReadonlySet<string>) {
+    return this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content
         FROM messages m JOIN windows w ON w.window_id=m.window_id
         JOIN executions e ON e.execution_id=coalesce(m.processed_by_execution_id,m.execution_id)
         WHERE w.role_id=? AND m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL}
           AND e.trigger_type='user_message' AND e.dialogue_mode='story' AND e.status='completed'
-          AND (m.sender='user' OR m.status='completed') ORDER BY m.sequence`).all(this.roleId, windowId) as Source[];
-      this.apply(windowId, lines, now);
+          AND m.message_id NOT IN (SELECT value FROM json_each(?))
+          AND (m.sender='user' OR m.status='completed') ORDER BY m.sequence`)
+      .all(this.roleId, windowId, JSON.stringify([...(hidden ?? [])])) as Source[];
+  }
+
+  rebuild(windowId: string, now: string) {
+    this.db.transaction(() => {
+      this.db.prepare(`UPDATE story_player_choices SET status='invalidated',evidence_message_id=NULL,evidence=NULL,updated_at=?
+        WHERE role_id=? AND window_id=?`).run(now, this.roleId, windowId);
+      this.apply(windowId, this.sources(windowId), now);
       if (!this.initialized(windowId)) this.db.prepare("INSERT INTO temp.rebuilt_choices VALUES(?,?)").run(this.roleId,windowId);
     })();
   }
 
-  project(windowId: string, now: string, recent: readonly string[]) {
-    if (!this.initialized(windowId)) this.rebuild(windowId, now);
-    const rows = this.choices(windowId);
+  project(windowId: string, now: string, recent: readonly string[], hidden?: ReadonlySet<string>) {
+    if (!hidden?.size && !this.initialized(windowId)) this.rebuild(windowId, now);
+    const rows = hidden?.size
+      ? this.apply(windowId, this.sources(windowId, hidden)).filter(c => ["open","deferred","declined"].includes(c.status))
+      : this.choices(windowId);
     const pending = rows.filter(c => c.status === "open").reverse();
     const boundaries = rows.filter(c => c.status !== "open").reverse();
     const focus = recent.join("\n");

@@ -266,8 +266,8 @@ export class MemoryStore {
     return this.events.listEventSources(roleId, eventId);
   }
 
-  getEvidenceDetail(roleId: string, evidenceId: string, visibleMessagesOnly = false): MemoryEvidenceDetail {
-    return this.evidence.getEvidenceDetail(roleId, evidenceId, visibleMessagesOnly);
+  getEvidenceDetail(roleId: string, evidenceId: string, visibleMessagesOnly = false, storyTime?: string): MemoryEvidenceDetail {
+    return this.evidence.getEvidenceDetail(roleId, evidenceId, visibleMessagesOnly, storyTime);
   }
 
   getSummary(roleId: string, summaryId: string): DailySummaryRecord {

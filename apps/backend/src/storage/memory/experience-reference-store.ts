@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { PLAYER_ID, type ExperienceReference, type ExperienceScope } from "../../domain/experience-reference.js";
+import { MESSAGE_STORY_TIME_SQL } from "../conversation/story-history.js";
 
 /** 内部的记忆回执和反思不能再成为一条新的原始经历。 */
 export function derivedTool(name: string): boolean {
@@ -119,7 +120,7 @@ export class ExperienceReferenceStore {
       WHERE role_id=? AND evidence_id=? AND status<>'revoked'`).run(reason, now, roleId, evidenceId).changes > 0;
   }
 
-  register(evidenceId: string, room?: RoomWitnesses, revision = 1): void {
+  register(evidenceId: string, room?: RoomWitnesses, revision = 1, readonlyStoryTime?: string): void {
     const er = this.db.prepare("SELECT * FROM evidence_records WHERE evidence_id=?").get(evidenceId) as Evidence | undefined;
     if (!er) return;
     const { role_id: roleId, source_id: sourceId } = er;
@@ -166,24 +167,16 @@ export class ExperienceReferenceStore {
       actor = roleId;
       if (er.source_kind === "message") {
         const m = this.db.prepare(`SELECT m.window_id,m.channel,m.sender,m.status,m.deleted_at,m.content,w.source,
-            CASE WHEN m.channel='phone' THEN NULL
-              WHEN json_extract(s.snapshot_json,'$.timeAndScene.clockMode')='story'
-                THEN coalesce(json_extract(s.snapshot_json,'$.timeAndScene.storyTime'),'')
-              WHEN s.message_id IS NULL AND x.dialogue_mode='story' THEN '' END story_time
+            ${MESSAGE_STORY_TIME_SQL} AS story_time
           FROM messages m JOIN windows w USING(window_id)
-          LEFT JOIN executions x ON x.execution_id=coalesce(m.processed_by_execution_id,m.execution_id,m.claimed_by_execution_id)
-          LEFT JOIN message_scene_snapshots s ON s.message_id=coalesce(
-            (SELECT ms.message_id FROM message_scene_snapshots ms WHERE ms.message_id=m.message_id),
-            (SELECT reply.message_id FROM messages reply JOIN message_scene_snapshots snap ON snap.message_id=reply.message_id
-              WHERE m.sender='user' AND reply.execution_id=x.execution_id AND reply.sender='assistant'
-                AND reply.window_id=m.window_id AND reply.channel='scene' ORDER BY reply.sequence LIMIT 1))
           WHERE m.message_id=? AND w.role_id=?`).get(sourceId, roleId) as
           {window_id: string; channel: "scene" | "phone"; sender: string; status: string; deleted_at: string | null;
            content: string; source: string; story_time: string | null} | undefined;
         if (!m || m.status === "generating") return;
         content = m.content;
         revoked = m.deleted_at !== null || m.sender === "assistant" && !["completed","interrupted"].includes(m.status);
-        storyTime = m.story_time ?? undefined;
+        storyTime = m.channel === "scene" && m.sender === "user" && readonlyStoryTime !== undefined
+          ? readonlyStoryTime : m.story_time ?? undefined;
         if (m.source !== "nowadays-autonomy") {
           kind = "direct";
           scopeId = m.window_id;

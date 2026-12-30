@@ -3,7 +3,7 @@ import { sharedWith } from "../../domain/experience-visibility.js";
 import { createHash } from "node:crypto";
 import { RoomContinuityStore } from "./room-continuity-store.js";
 import { RoomKnowledgeStore } from "./room-knowledge-store.js";
-import { isArrangement, publicTurn, type PersonalKnowledgeFrame, type PublicDisclosureFrame } from "../../domain/room-knowledge.js";
+import { historicalAgreement, publicTurn, type PersonalKnowledgeFrame, type PublicDisclosureFrame } from "../../domain/room-knowledge.js";
 import Database from "better-sqlite3";
 import type { RoomHistorySearch } from "../../domain/history-search.js";
 import { AppError } from "../../domain/errors.js";
@@ -668,7 +668,7 @@ export class RoomStore {
       seq: t.seq, turnId: t.turnId, revision: t.revision, channel: t.channel ?? "scene", kind: t.kind,
       name: t.name, content: t.content, replyToTurnId: t.replyToTurnId ?? null, replyToRevision: t.replyToRevision ?? 1,
       ...(t.publicationKind && { publicationKind: t.publicationKind }),
-      ...((!t.audienceSnapshot || t.audienceSnapshot.audienceEpoch !== epoch) && isArrangement(t.content) && { historicalAgreement: true }),
+      ...(historicalAgreement(t, epoch) && { historicalAgreement: true }),
       startsScene: t.boundary?.sourceTurnId === t.turnId && t.boundary.sourceRevision === t.revision ? 1 : 0,
       includesOtherSpeaker: t.segments.some(s => s.otherSpeaker) ? 1 : 0,
     }));

@@ -125,6 +125,18 @@ export class ExperienceResolver {
       const allowed = this.allowed(targets);
       if (targets.some(item => !allowed.has(item.type + ":" + item.id) || !this.fresh(item))) return false;
     }
+    // 旧直读回执可能没有版本。完整可定位的摘录按码点核对，缺标识的截断副本不可重播。
+    if ((name === "memory_query" || name === "memory_diary") && targets.some(read =>
+        read.type === "diary" && !read.retrievalId && !read.diaryHash)) {
+      const start = result?.fromChar;
+      if (!result || typeof result.content !== "string" || typeof start !== "number" ||
+          !Number.isSafeInteger(start) || start < 0 || targets.length !== 1 || result.diaryId !== targets[0]?.id) return false;
+      const body = this.db.prepare("SELECT content FROM diaries WHERE role_id=? AND diary_id=?")
+        .pluck().get(this.roleId, result.diaryId) as string | undefined;
+      const chars = Array.from(body ?? "");
+      if (!body || chars.length !== result.totalChars || chars.slice(start, start + Array.from(result.content).length).join("") !== result.content)
+        return false;
+    }
     if (!result) return true;
     if (typeof result.evidenceId === "string" && !this.evidence(result.evidenceId)) return false;
     if (result.action === "summary_evidence" && Array.isArray(result.items) &&
@@ -147,6 +159,11 @@ export class ExperienceResolver {
   }
 
   private fresh(item: MemoryDelivery) {
+    if (item.type === "diary" && item.diaryHash) {
+      const current = this.db.prepare("SELECT content_hash FROM diaries WHERE role_id=? AND diary_id=?")
+        .pluck().get(this.roleId, item.id);
+      if (current !== item.diaryHash) return false;
+    }
     if (!item.retrievalId) return true;
     return !this.db.prepare(`SELECT 1 FROM memory_search_documents d JOIN retrieval_queries q ON q.role_id=d.role_id
       WHERE q.role_id=? AND q.retrieval_id=? AND d.record_type=? AND d.record_id=? AND d.updated_at>q.created_at`)

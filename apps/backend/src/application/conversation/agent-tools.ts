@@ -24,6 +24,7 @@ import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import type { RoleExchangeService } from "./role-exchanges.js";
 import type { PeerContext } from "./peer-contact.js";
 import type { AutonomyService } from "./autonomy-service.js";
+import { AutonomyScheduleService } from "./autonomy-schedule-service.js";
 import { managedPiCommand, McpToolClient, type McpDiscoveryContext } from "../../mcp/client.js";
 import { isRemoteMcpConfig, managedBrowserCommand, mcpConfigSchema, type McpConfig } from "../../domain/resource.js";
 import type { OutboundNetwork } from "../../model/outbound-network.js";
@@ -73,6 +74,7 @@ export interface LoadAgentToolsInput {
   roleAccess: RoleAccess;
   memory: MemoryQueryService;
   autonomy?: AutonomyService | null;
+  allowSchedules?: boolean;
   allowAutonomyShare?: boolean;
   concern?:import("../../domain/concern-signal.js").ConcernSignal;
   shareThread?: (topic: string | undefined, content: string) => string | undefined;
@@ -138,8 +140,13 @@ export async function loadAgentTools(
 }
 
 type TurnToolBinding = Pick<LoadAgentToolsInput,
-  "freshPcTurn" |
+  "freshPcTurn" | "allowSchedules" | "roleAccess" | "readWebToolProjection" |
   "roleId" | "memory" | "audience" | "exchangeTurn" | "reflection" | "soloActivity" | "desktopRequest" | "autonomy" | "allowAutonomyShare" | "shareThread" | "concern">;
+
+function canSchedule(input: TurnToolBinding) {
+  return input.allowSchedules !== false && input.audience?.storyTime === undefined &&
+    input.audience?.scope.kind !== "room" && input.audience?.scope.kind !== "exchange" && !input.exchangeTurn;
+}
 
 function directWindow(input: TurnToolBinding) {
   const audience = input.audience;
@@ -153,7 +160,9 @@ function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
   if (exchange) return [memoryQueryTool(roleId, memory, ["search", "event", "evidence"], audience)];
   const query = memoryQueryTool(roleId, memory, ALL_MEMORY_QUERY_ACTIONS, audience);
   if (audience?.scope.kind === "room") return [query];
-  return [memoryWriteTool(roleId, memory, audience, input), query];
+  // 房间、互聊都不能借窗口历史绕过本轮听众。续接任务时也重绑原话读取的剧情时钟。
+  return [historyLookupTool(roleId, input.roleAccess, input.readWebToolProjection, audience),
+    memoryWriteTool(roleId, memory, audience, input), query];
 }
 
 /** 任务目录保留外部资源。每次执行按当前唤醒身份和听众重建本地工具的定义与执行闭包。 */
@@ -169,9 +178,9 @@ export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding):
         if (tool.directOnly && !directWindow(input)) return [];
         if (!input.freshPcTurn && tool.source === "mcp" && tool.name.startsWith("pc_")) return [];
         if (tool.name==="autonomy_finish" && !input.soloActivity) return [];
-        if (tool.name.startsWith("autonomy_schedule") && (input.audience?.scope.kind==="room" || input.audience?.scope.kind==="exchange" || input.exchangeTurn)) return [];
+        if (tool.name.startsWith("autonomy_schedule") && !canSchedule(input)) return [];
         if (tool.name === "autonomy_share") return share ? [share] : [];
-        if (tool.source === "memory" && (tool.name === "memory_query" || tool.name === "memory_write")) {
+        if (tool.source === "memory" && (tool.name === "history_lookup" || tool.name === "memory_query" || tool.name === "memory_write")) {
           const current = memory.get(tool.name);
           return current ? [current] : [];
         }
@@ -235,10 +244,6 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
   }
   const memory = turnMemoryTools(input);
   const tools: ConversationTool[] = [
-    // 房间原文由本棒历史和带见证校验的 evidence 提供，禁止跨窗查词与回执绕过听众。
-    ...(inRoom ? [] : [
-      historyLookupTool(input.roleId, input.roleAccess, input.readWebToolProjection),
-    ]),
     ...memory,
     stateUpdateTool(input.roleId, input.roleAccess),
     wardrobeListTool(input.roleId, input.roleAccess),
@@ -314,8 +319,10 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
     }
   }
   if (!inRoom && input.audience?.scope.kind!=="exchange" && !input.exchangeTurn && input.autonomy !== null && input.autonomy !== undefined) {
-    tools.push(autonomyScheduleTool(input.roleId, input.autonomy));
-    for (const operation of ["list","update","cancel"] as const) tools.push(scheduleManagementTool(input.roleId,input.autonomy,operation));
+    if (canSchedule(input)) {
+      tools.push(autonomyScheduleTool(input.roleId, input.autonomy, input.roleAccess));
+      for (const operation of ["list","update","cancel"] as const) tools.push(scheduleManagementTool(input.roleId,input.autonomy,operation));
+    }
     if (input.soloActivity) tools.push({
       name:"autonomy_finish",source:"autonomy",description:"结束本次独处。无事时用 quiet 安静留白，不写正文。noted 可附简短笔记 digest，produced 仅用于已有实物凭据的成果。",
       inputSchema:{type:"object",properties:{outcome:{type:"string",enum:["quiet","noted","produced"]},digest:{type:"string",maxLength:360}},
@@ -764,11 +771,11 @@ function memoryQueryTool(
             "fromChar 需不小于 0，maxChars 需在 1 到 20000 之间",
           );
         }
-        const segment = memory.getDiarySegment(roleId, diaryId, { fromChar, maxChars, audience });
+        const { diaryHash, ...segment } = memory.getDiarySegment(roleId, diaryId, { fromChar, maxChars, audience });
         return {
           status: "success",
           rawResponse: { action: "diary", ...segment },
-          memoryReads: segment.content ? [{ type: "diary", id: diaryId }] : [],
+          memoryReads: segment.content ? [{ type: "diary", id: diaryId, diaryHash }] : [],
           adaptedResult: truncateValue({ action: "diary", ...segment }, TOOL_RESULT_LIMIT),
         };
       });
@@ -978,7 +985,7 @@ function memoryWriteTool(
               content,
               ...(typeof args.occurredAt === "string" ? { occurredAt: args.occurredAt } : {}),
               ...(eventIds === undefined ? {} : { eventIds }),
-            }, audience);
+            }, audience, soloActivity && context.autonomous ? context.executionId : undefined);
             return {
               status: "success",
               rawResponse: {
@@ -1095,6 +1102,7 @@ function scheduleManagementTool(roleId:string,autonomy:AutonomyService,operation
 function autonomyScheduleTool(
   roleId: string,
   autonomy: AutonomyService,
+  roleAccess: RoleAccess,
 ): ConversationTool {
   return {
     name: "autonomy_schedule",
@@ -1145,6 +1153,9 @@ function autonomyScheduleTool(
               stepKey:context.internalStepKey,wakeAt,intent});
             return {status:"success",rawResponse:result,adaptedResult:result};
           }
+          // 带任务号的唤醒不经日程命令，旧目录中的工具仍须以当前执行核验。
+          roleAccess.withStore(roleId, ({ business }) => new AutonomyScheduleService(business.db, roleId)
+            .assertRealClock(context.executionId));
           const wake = autonomy.scheduleWake(roleId, {
             wakeAt,
             intent,

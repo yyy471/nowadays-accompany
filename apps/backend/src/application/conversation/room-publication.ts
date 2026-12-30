@@ -1,6 +1,7 @@
 import { resolveSpritePerformance, type SpritePerformance } from "../../domain/appearance.js";
 import { IncrementalSegmentAssembler, type SegmentAssemblyResult } from "../../domain/incremental-segment-assembler.js";
 import type { InlinePerformanceDirective } from "../../domain/inline-performance-tags.js";
+import { ROOM_SPEECH_MARKER } from "../../domain/message-segments.js";
 import type { RoomBackground, RoomPublicationPort, RoomPublishedSegment, RoomTurn } from "../../domain/room-turn.js";
 
 export type RoomDirective = InlinePerformanceDirective & { homeAssetId?: string; background?: RoomBackground };
@@ -20,7 +21,6 @@ export class RoomSegmentStream {
   private home: string | null | undefined;
   private voice?: string;
   private background?: RoomBackground;
-  private hasQuote = false;
   private pending = Promise.resolve();
   private failure: unknown;
   private tail?: RoomPublishedSegment[];
@@ -32,7 +32,7 @@ export class RoomSegmentStream {
     private readonly port: RoomPublicationPort,
     private readonly prepareDirective?: (directive: RoomDirective, visible: string) => void,
   ) {
-    this.assembler = new IncrementalSegmentAssembler("story", turn.name, true);
+    this.assembler = new IncrementalSegmentAssembler("room", turn.name, true, ROOM_SPEECH_MARKER.test(turn.content));
     const last = turn.segments.at(-1);
     this.base = turn.content.length;
     this.asset = last?.assetId ?? turn.preSeat?.assetId ?? turn.assetId;
@@ -69,11 +69,11 @@ export class RoomSegmentStream {
   private offset(d: RoomDirective) { return Math.max(0, d.offset - (this.headerLength ?? 0)); }
 
   private collect(batch: SegmentAssemblyResult) {
-    for (const [i, draft] of batch.settled.entries()) {
+    for (const [i, { sourceEnd, ...draft }] of batch.settled.entries()) {
       const next = batch.settled[i + 1];
       // 同一分片有多段时，前一段的闭符随它提交。不能把下一段的署名或开引号带入。
-      let end = next ? draft.endOffset : batch.publishedEnd;
-      while (next && end < next.startOffset && /[”’」』）)】]/u.test(this.text.charAt(end))) end++;
+      let end = sourceEnd ?? (next ? draft.endOffset : batch.publishedEnd);
+      while (sourceEnd === undefined && next && end < next.startOffset && /[”’」』）)】]/u.test(this.text.charAt(end))) end++;
       const sourceText = this.text.slice(this.end, end);
       this.end = end;
       const previous = this.asset;
@@ -91,15 +91,11 @@ export class RoomSegmentStream {
         if (d.voice) this.voice = d.voice;
         if (d.background) this.background = d.background;
       }
-      // 兼容不带引号的口语短答。动作、书面引语与显式旁白不能交给本人语音。
-      this.hasQuote ||= /[“「『]/u.test(sourceText);
-      const kind = draft.kind === "narration" && !this.hasQuote &&
-        !/^\s*(?:旁白\s*[:：]|[（(【*])/u.test(sourceText) ? "speech" : draft.kind;
       const { voiceEmotion, spriteMotion } = resolveSpritePerformance(
-        this.asset ? this.performances[this.asset] : undefined, { ...draft, kind }, this.voice);
+        this.asset ? this.performances[this.asset] : undefined, draft, this.voice);
       const ordinal = this.turn.segments.length + draft.ordinal;
       const unit: RoomPublishedSegment = {
-        ...draft, kind, ordinal, sourceText, roomId: this.roomId, turnId: this.turn.turnId, revision: this.turn.revision,
+        ...draft, ordinal, sourceText, roomId: this.roomId, turnId: this.turn.turnId, revision: this.turn.revision,
         speakerRoleId: this.turn.speakerRoleId, segmentId: [this.turn.turnId, this.turn.revision, ordinal].join("/"),
         startOffset: this.base + draft.startOffset, endOffset: this.base + draft.endOffset,
         ...(this.asset && { assetId: this.asset }), ...(this.home && { homeAssetId: this.home }),
@@ -129,7 +125,7 @@ export class RoomSegmentStream {
     if (notice && published && !text.startsWith(published)) text = published + "\n" + text;
     if (!text.startsWith(published)) throw new Error("ROOM_OUTPUT_PREFIX_CONFLICT");
     if (text !== this.text) {
-      this.assembler.discardUnpublished();
+      this.assembler.discardUnpublished(ROOM_SPEECH_MARKER.test(this.turn.content + published));
       this.text = published;
       this.push(text.slice(published.length));
     }

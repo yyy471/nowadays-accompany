@@ -1,17 +1,23 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { activeProject, projectTransition, type ProjectStatus, type ResultState, type StepKind } from "../../domain/life-project.js";
+import {
+  activeProject, newProjectTitle, personalProjectChoice, projectDecision, projectStepSummary, projectTransition,
+  type LifeProject, type LifeProjectStep, type ProjectStatus, type ResultState, type StepKind
+} from "../../domain/life-project.js";
 import { threadMatches } from "../../domain/character-thread.js";
 import { preferenceKey } from "../../domain/learned-preference.js";
 import { webReadingCandidates } from "../../domain/web-reading.js";
 import { readWebEvidenceProjection } from "../../storage/conversation/web-reading.js";
 import { sha256 } from "../../storage/memory/evidence.js";
 import { LifeProjectStore } from "../../storage/memory/life-project-store.js";
+import { hasCognitionDelivery, isMobileExecution } from "../../storage/role/mobile-history.js";
 
 type Progress = {
   projectId: string; expectedRevision: number; executionId: string; status: ProjectStatus; kind: StepKind;
   description: string; result: ResultState; question: string; reviewAt?: string
 };
+const cardMotivation = "设定中的兴趣，尚无进展依据";
+const cardQuestion = "想从哪个小问题入手？";
 
 const actions: Record<ResultState, RegExp> = {
   observed: /阅读|读了|看了|看完|读完|读过|查阅|浏览|翻阅|研读|查了|看到|读到/u,
@@ -48,19 +54,28 @@ export class LifeProjectService {
     const raw = this.db.prepare("SELECT definition_text FROM roles WHERE role_id=?").pluck().get(this.roleId) as string;
     const interests = raw.split(/示例|例句|世界书|<START>/iu)[0]!.match(/^(?:个人)?(?:兴趣|爱好|兴趣爱好)[：:]\s*([^\n。]{2,80})/mu)?.[1];
     for (const title of interests?.split(/[、,，]/u) ?? []) {
-      if (/^[\p{L}\d ]{2,24}$/u.test(title.trim())) this.seed(title.trim(), "设定中的兴趣，尚无进展依据", "想从哪个小问题入手？", now);
+      if (/^[\p{L}\d ]{2,24}$/u.test(title.trim())) this.seed(title.trim(), cardMotivation, cardQuestion, now);
     }
   }
 
-  private supported(title: string, step: Pick<Progress, "result" | "description" | "executionId">, stepId?: string) {
+  private supported(title: string, step: Pick<Progress, "result" | "description" | "executionId">, stepId?: string,
+      newInterest = false) {
     const proof = { produced: "material_revision", observed: "accepted_reading", attempted: "workspace_result", planned: "note" }[step.result];
     const rows = this.db.prepare(`SELECT x.evidence_id id, x.source_id source, x.content_hash hash,
         coalesce(m.content,t.raw_response_json,t.adapted_result_json,t.error_json) body, c.tool_name tool,t.status success
       FROM experience_references x JOIN evidence_records e USING(evidence_id,role_id)
-      LEFT JOIN messages m ON e.source_kind='message' AND m.message_id=x.source_id AND m.deleted_at IS NULL
+      LEFT JOIN messages m ON e.source_kind='message' AND m.message_id=x.source_id
+        AND m.execution_id=e.execution_id AND m.window_id=e.window_id AND m.sender='assistant'
+        AND m.status='completed' AND e.source_status='completed' AND m.deleted_at IS NULL
       LEFT JOIN tool_calls c ON e.source_kind='tool_result' AND c.tool_call_id=x.source_id AND c.execution_id=e.execution_id
       LEFT JOIN tool_results t USING(tool_call_id)
       WHERE x.role_id=? AND e.execution_id=? AND x.status='completed' AND x.scope_kind='autonomy'
+        AND x.actor_id=x.role_id AND e.source_id=x.source_id
+        AND (e.source_kind='message' OR e.source_kind='tool_result' AND e.source_status='success')
+        AND EXISTS (SELECT 1 FROM autonomy_activities a JOIN windows w USING(window_id,role_id)
+          JOIN execution_tasks et USING(task_id)
+          WHERE a.role_id=x.role_id AND et.execution_id=e.execution_id AND et.relation IN ('initiates','continues')
+            AND a.wake_id=x.scope_id AND a.window_id=e.window_id AND w.source='nowadays-autonomy')
         AND CASE WHEN ? IS NULL THEN EXISTS (
           SELECT 1 FROM autonomy_evidence_policy a WHERE a.role_id=x.role_id AND a.execution_id=e.execution_id
             AND a.evidence_id=x.evidence_id AND a.proof_kind=? AND a.disposition IN ('priority','context_only'))
@@ -80,7 +95,10 @@ export class LifeProjectService {
         return texts.length && sha256(JSON.stringify(texts)) === r.hash;
       }
       if (!r.body || sha256(r.body) !== r.hash) return false;
-      if (step.result === "planned") return !r.tool && r.body.includes(step.description);
+      if (step.result === "planned") {
+        if (r.tool || projectAction(title, r.body, "planned") !== step.description) return false;
+        return newInterest ? newProjectTitle(r.body) === title : personalProjectChoice(r.body, step.description);
+      }
       if (r.success !== "success" || !r.tool) return false;
       if (step.result === "attempted") return /workspace_(?:write|edit)$/u.test(r.tool) && relevant(r.body);
       return ["material", "app_material"].includes(r.tool) && (relevant(r.body) || (this.db.prepare(
@@ -89,81 +107,129 @@ export class LifeProjectService {
     }).map(r => r.id);
   }
 
+  private committed(executionId: string) {
+    // 执行已提交后才轮到活动收尾，不能把尚在收尾的有效原件漏掉。
+    if (isMobileExecution(this.db, executionId) || hasCognitionDelivery(this.db, executionId)) return;
+    return this.db.prepare(`SELECT r.digest,r.reason_code code FROM autonomy_records r JOIN executions x USING(execution_id,role_id)
+      JOIN autonomy_activities a USING(activity_id,execution_id,role_id,window_id)
+      JOIN windows w USING(window_id,role_id) JOIN autonomy_wakes wake USING(wake_id,activity_id,role_id)
+      JOIN execution_tasks et ON et.task_id=a.task_id AND et.execution_id=x.execution_id
+      JOIN tasks t ON t.task_id=a.task_id AND t.role_id=x.role_id
+      WHERE r.role_id=? AND r.execution_id=? AND x.status='completed' AND w.source='nowadays-autonomy'
+        AND (x.trigger_type='autonomous' AND et.relation IN ('initiates','continues')
+          OR x.trigger_type='tool_result' AND t.origin='autonomous' AND et.relation='continues')
+        AND a.wake_id NOT LIKE 'role-exchange:%' AND r.record_kind NOT IN ('peer_receipt','blank','operational')`)
+      .get(this.roleId, executionId) as { digest: string; code: string } | undefined;
+  }
+
+  /** 摘要不单独建项。校验完原件和幂等性后，才在本次写入事务中释放卡片空位。 */
+  private save(project: LifeProject | string, input: Omit<Progress, "projectId" | "expectedRevision">, now: string) {
+    const title = typeof project === "string" ? project : project.title;
+    const current = typeof project === "string" ? undefined : project;
+    if (!projectTransition(current?.status ?? "seed", input.status, input.result, input.kind) ||
+        this.store.recorded(input.executionId)) return;
+    const decision = projectDecision(input.description)?.status;
+    const changing = ["resumed", "paused", "abandoned", "reconsidered"].includes(input.status);
+    if ((changing || input.kind === "decision") && decision !== input.status) return;
+    if (changing && input.kind !== "decision" && (input.status !== "resumed" || input.result === "planned")) return;
+    const ids = this.supported(title, input, undefined, !current);
+    if (!ids.length) return;
+    if (activeProject(input.status) && (!current || !activeProject(current.status)) && this.store.full()) {
+      if (current && input.kind !== "decision") return;
+      if (!this.store.releaseCardSeed(cardMotivation, cardQuestion)) return;
+    }
+    const p = current ?? this.store.seed(preferenceKey(title), title, "自己想探索的方向", "还有什么值得试试？", now);
+    if (!p) throw new Error("LIFE_PROJECT_CAPACITY_CONFLICT");
+    return this.store.append({ ...p, status: input.status, question: input.question.slice(0, 120), reviewAt: input.reviewAt ?? null },
+      {
+        id: randomUUID(), projectId: p.id, executionId: input.executionId, kind: input.kind, result: input.result,
+        description: input.description.slice(0, 180), occurredAt: now, revision: p.revision + 1
+      }, ids);
+  }
+
   advance(input: Progress, now: string) {
     return this.db.transaction(() => {
       const p = this.store.list().find(row => row.id === input.projectId);
-      if (!p || p.revision !== input.expectedRevision || !projectTransition(p.status, input.status, input.result, input.kind) ||
-        activeProject(input.status) && !activeProject(p.status) && this.store.full()) return;
-      const row = this.db.prepare(`SELECT r.digest,r.reason_code code FROM autonomy_records r JOIN executions x USING(execution_id,role_id)
-        JOIN autonomy_activities a ON a.activity_id=r.activity_id
-        WHERE r.role_id=? AND r.execution_id=? AND x.status='completed' AND a.wake_id NOT LIKE 'role-exchange:%'
-        AND r.record_kind NOT IN ('peer_receipt','blank','operational')`)
-        .get(this.roleId, input.executionId) as { digest: string; code: string } | undefined;
+      if (!p || p.revision !== input.expectedRevision) return;
+      const row = this.committed(input.executionId);
       if (!row || !input.description.trim() || projectAction(p.title, row.digest, input.result) !== input.description) return;
-      const ids = this.supported(p.title, input);
-      if (!ids.length) return;
-      return this.store.append({ ...p, status: input.status, question: input.question.slice(0, 120), reviewAt: input.reviewAt ?? null },
-        {
-          id: randomUUID(), projectId: p.id, executionId: input.executionId, kind: input.kind, result: input.result,
-          description: input.description.slice(0, 180), occurredAt: now, revision: p.revision + 1
-        }, ids);
+      return this.save(p, input, now);
     }).immediate();
   }
 
   /** 回执决定最高事实层级，摘要只能表明想法。一次执行最多推进一条。 */
   record(executionId: string, now: string) {
-    const row = this.db.prepare("SELECT digest,reason_code code FROM autonomy_records WHERE role_id=? AND execution_id=?")
-      .get(this.roleId, executionId) as { digest: string; code: string } | undefined;
+    return this.db.transaction(() => this.capture(executionId, now)).immediate();
+  }
+
+  private capture(executionId: string, now: string) {
+    const row = this.committed(executionId);
     if (!row?.digest) return;
     const [kind, result] = row.code === "DRAFT_COMMITTED" ? ["draft", "produced"] as const :
       row.code === "READING_ACCEPTED" ? ["read", "observed"] as const :
         row.code === "ATTEMPT_VERIFIED" ? ["attempt", "attempted"] as const : ["thought", "planned"] as const;
-    const resume = /重新开始|接着做|继续尝试|恢复练习|重新捡起/u;
-    let p = this.store.list().find(item => {
+    const projects = this.store.list();
+    const p = projects.find(item => {
       const line = projectAction(item.title, row.digest, result);
-      return line && (activeProject(item.status) || resume.test(line) && (item.status === "blocked" || item.status === "paused"));
+      return line && (activeProject(item.status) || projectDecision(line) && (item.status === "blocked" || item.status === "paused"));
     });
+    const reviewAt = new Date(Date.parse(now) + 21_600_000).toISOString();
     if (!p) {
-      const interest = /(?:^|[。！？\n])(?:我|自己)?(?:想(?:试试|学)([\p{L}]{2,14}?)(?=[。，！]|$)|对([\p{L}]{2,14}?)(?:很)?感兴趣)/u.exec(row.digest);
-      const topic = interest?.[1] ?? interest?.[2];
-      if (!topic) return;
-      p = this.seed(topic, "自己想探索的方向", "还有什么值得试试？", now);
+      const title = newProjectTitle(row.digest);
+      if (!title || projects.some(item => item.topic === preferenceKey(title))) return;
+      const description = projectAction(title, row.digest, "planned");
+      if (!description || description.length > 180) return;
+      return this.save(title, { executionId, kind: "thought", result: "planned", status: "exploring",
+        description, question: "还有什么值得试试？", reviewAt }, now);
     }
-    if (!p) return;
     const description = projectAction(p.title, row.digest, result);
     if (!description || description.length > 180) return;
-    const resuming = resume.test(description);
+    const decision = projectDecision(description)?.status;
     const nextQuestion = description.match(/[^。！？\n]{2,80}[？?]/u)?.[0];
     let status: ProjectStatus = p.status === "seed" || result === "planned" && p.status !== "working" ? "exploring" : "working";
-    if (resuming && (p.status === "blocked" || p.status === "paused")) status = "resumed";
-    else if (result === "planned" && /决定(?:暂时)?(?:先)?(?:暂停|搁置)/u.test(description)) status = "paused";
-    else if (result === "planned" && /决定(?:放弃|不再继续)/u.test(description)) status = "abandoned";
-    else if (result === "planned" && /决定重新考虑/u.test(description)) status = "reconsidered";
+    if (decision === "resumed" && (p.status === "blocked" || p.status === "paused" || p.status === "reconsidered")) status = "resumed";
+    else if (result === "planned" && decision && decision !== "resumed") status = decision;
     else if (result === "attempted" && /卡住了|暂时无法继续/u.test(description)) status = "blocked";
     else if (p.status === "working" && result === "produced" && /(?:已定稿|决定收尾|最终稿已完成)/u.test(description)) status = "completed";
     const stepKind = status === "blocked" ? "blocked" : result === "planned" &&
       ["resumed", "paused", "abandoned", "reconsidered"].includes(status) ? "decision" :
       kind === "draft" && /改稿|修订/u.test(description) ? "revision" : kind;
-    return this.advance({
-      projectId: p.id, expectedRevision: p.revision, executionId, kind: stepKind, result, description, status,
-      question: nextQuestion ?? "下次想核对或调整哪一点？", reviewAt: new Date(Date.parse(now) + 21_600_000).toISOString()
+    return this.save(p, {
+      executionId, kind: stepKind, result, description, status,
+      question: nextQuestion ?? "下次想核对或调整哪一点？", reviewAt
     }, now);
+  }
+
+  private verified(title: string, step: LifeProjectStep) {
+    const record = this.db.prepare(`SELECT digest, (SELECT count(*) FROM experience_derivations
+        WHERE target_kind='project_step' AND target_id=?) AS sources
+      FROM autonomy_records r JOIN executions e USING(role_id,execution_id)
+      WHERE r.role_id=? AND r.execution_id=? AND e.status='completed'`)
+      .get(step.id, this.roleId, step.executionId) as { digest: string; sources: number } | undefined;
+    return record && record.sources > 0 && projectAction(title, record.digest, step.result) === step.description &&
+      this.supported(title, step, step.id).length === record.sources;
   }
 
   project(now: string, query?: string) {
     for (const p of this.store.list()) {
-      if (!(activeProject(p.status) || query !== undefined && p.status === "completed") || (query === undefined ? p.reviewAt && p.reviewAt > now : !threadMatches(p.title, query))) continue;
+      if (query === undefined) {
+        if (!activeProject(p.status) || p.reviewAt && p.reviewAt > now) continue;
+      } else {
+        if (!activeProject(p.status) && p.status !== "completed" && p.status !== "paused") continue;
+        if (!threadMatches(p.title, query)) continue;
+      }
       const last = this.store.last(p.id);
-      if (last && (!projectAction(p.title, last.description, last.result) || !this.supported(p.title, last, last.id).length)) continue;
-      if (last && !this.db.prepare(`SELECT 1 FROM experience_derivations d JOIN experience_references r USING(evidence_id)
-        WHERE d.target_kind='project_step' AND d.target_id=? AND r.role_id=? AND r.scope_kind='autonomy'
-        GROUP BY d.target_id HAVING min(r.status='completed')=1`).get(last.id, this.roleId)) continue;
+      if (last ? last.revision !== p.revision || !this.verified(p.title, last) : p.status !== "seed") continue;
+      if (last?.kind === "decision" && projectDecision(last.description)?.status !== p.status) continue;
+      if ((p.status === "paused" || p.status === "reconsidered") && last?.kind !== "decision") continue;
+      // 只看最近一次行动。原件失效时不能跳过它，把更早的行动说成上一次。
+      const prior = last?.result === "planned" ? this.store.last(p.id, "action") : undefined;
+      if (prior && !this.verified(p.title, prior)) continue;
       return JSON.stringify({
-        兴趣: p.title, 缘由: p.motivation,
-        上次: last ? {
-          性质: ({ planned: "仅有念头", attempted: "尝试过", observed: "实际读过", produced: "留有草稿" })[last.result],
-          摘记: last.result === "planned" ? "想继续了解" + p.title + "，没有已完成的行动依据" : last.description
-        } : "只有兴趣，未证实行动", 疑问: p.question
+        兴趣: p.title,
+        ...(prior && { 此前行动: projectStepSummary(prior) }),
+        上次: last ? projectStepSummary(last) : "只有兴趣，未证实行动",
+        ...(last?.kind !== "decision" && !prior && { 缘由: p.motivation, 疑问: p.question })
       });
     }
   }

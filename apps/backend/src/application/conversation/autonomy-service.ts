@@ -10,6 +10,7 @@ import { AutonomyScheduleStore } from "../../storage/conversation/autonomy-sched
 import { AutonomyArbitrationStore } from "../../storage/conversation/autonomy-arbitration-store.js";
 import { createHash } from "node:crypto";
 import { phoneSpeech } from "../../domain/phone-speech.js";
+import { conveysReminder } from "../../domain/reminder-speech.js";
 import { reviewShare, shareChannel, type ProactiveShareCandidate, type ProactiveShareInput,
   type ShareContactState, type ShareReceipt } from "../../domain/proactive-share.js";
 import { ProactiveShareStore } from "../../storage/conversation/proactive-share-store.js";
@@ -22,7 +23,6 @@ import type Database from "better-sqlite3";
 import { AppError, AutonomyBudgetExhaustedError } from "../../domain/errors.js";
 import {
   AutonomyStore,
-  isUserReminderWake,
   USER_REMINDER_PREFIX,
   type AutonomyActivityRecord,
   type AutonomyBudgetRecord,
@@ -496,7 +496,9 @@ export class AutonomyService {
         return;
       }
       const reminders=new ReminderDeliveryService(business.db,roleId);
-      const reminder=reminders.forExecution(input.executionId);
+      const assignment=reminders.forExecution(input.executionId);
+      // 同一轮可以另聊别的。只有说出委托事项的台词才能占用这次提醒及其静默例外。
+      const reminder=assignment && conveysReminder(assignment.intent,phoneSpeech(content)) ? assignment : undefined;
       const window = business.getDefaultWindow(roleId);
       const scene=new SceneLedgerStore(business.db,roleId).getWindowState(window.windowId,window.dialogueMode).state;
       const presence=scene.contactPresence;
@@ -550,8 +552,10 @@ export class AutonomyService {
         const scene = new SceneLedgerStore(db,roleId).getWindowState(windowId,window.dialogueMode).state;
         const presence=scene.contactPresence;
         const actualClock=experienceClock(now,scene.timeAndScene.clockMode==="story" ? scene.timeAndScene.storyTime : undefined,windowId);
-        const context = candidates.context(c,windowId,now,typing);
+        const context = candidates.context(c,windowId,now,typing,this.timeZone);
         const channel = shareChannel(presence, c.preferredChannel, context, device);
+        const speech = phoneSpeech(c.content);
+        const visible = channel==="phone" ? speech : c.content;
         const audience = directAudience(roleId,windowId,channel);
         const resolver = new ExperienceResolver(db,roleId,audience);
         const thread = c.threadId ? new CharacterThreadService(db,roleId).history(c.threadId,audience)?.thread : undefined;
@@ -567,7 +571,7 @@ export class AutonomyService {
           c.sourceEvidenceIds.some(id => !resolver.evidence(id)) || (c.threadId && !thread);
         const contact = mobileContactProjection(db, roleId, windowId, business.getRole(roleId).builtinKey,
           Date.parse(now), this.talking(roleId), signal ? c.content : "", this.cognition, this.lastCall?.(roleId));
-        let decision = reviewShare(c,context);
+        let decision = reviewShare(c,context,visible);
         if (current?.expiresAt && current.expiresAt<=now) decision={status:"expired",reason:"REMINDER_EXPIRED"};
         else if (thread?.expiresAt && thread.expiresAt <= now)
           decision = {status:"expired",reason:"THREAD_EXPIRED"};
@@ -578,19 +582,22 @@ export class AutonomyService {
           decision={status:"superseded",reason:"MOBILE_RECENT_CONTACT"};
         else if (changed || !current && (actualClock.timeDomain==="story" || window.dialogueMode==="story"))
           decision={status:"cancelled",reason:"SHARE_CLOCK_CHANGED"};
-        else if (signal && new AutonomyQuietPolicy(this.timeZone).concernQuiet(now))
-          decision={status:"scheduled",reason:"CONCERN_QUIET_HOURS"};
-        else if (!this.quietAllowed(db,now,current)) decision={status:"scheduled",reason:"AUTONOMY_QUIET_HOURS"};
         else if (channel!==c.preferredChannel && channel==="phone" &&
-          (phoneSpeech(c.content)!==c.content.trim() || /(?:递给你|拉住你|看着你|摸摸你|走到你|塞进你|握住你|凑到你|在你耳边|当面|伸手|轻拍|抬手|俯身|拥住)/u.test(c.content)))
+          (speech!==c.content.trim() || /(?:递给你|拉住你|看着你|摸摸你|走到你|塞进你|握住你|凑到你|在你耳边|当面|伸手|轻拍|抬手|俯身|拥住)/u.test(c.content)))
           decision={status:"cancelled",reason:"SHARE_CHANNEL_CHANGED"};
         else if (thread?.status === "resolved")
           decision = {status:"superseded",reason:"THREAD_RESOLVED"};
-        else if (!decision && channel === "phone" && !phoneSpeech(c.content))
-          decision = {status:"cancelled",reason:"PROACTIVE_EMPTY_SPEECH"};
-        // 只延后普通主动闲聊，显式的桌面提醒保持原投递规则。挂断后重新复核候选。
-        else if (!decision && contact.talking && !isUserReminderWake(activity?.wakeId))
-          decision = {status:"scheduled",reason:"MOBILE_CALL_ACTIVE"};
+        // 终态不能被临时静默改成稍后再发。旧候选、换频道和重启后的候选也在发布事务内复核。
+        if (!decision || decision.status==="scheduled") {
+          if (!visible || current && !speech) decision={status:"cancelled",reason:"PROACTIVE_EMPTY_SPEECH"};
+          else if (current && !conveysReminder(current.intent,speech))
+            decision={status:"cancelled",reason:"REMINDER_SUBJECT_MISMATCH"};
+          else if (signal && new AutonomyQuietPolicy(this.timeZone).concernQuiet(now))
+            decision={status:"scheduled",reason:"CONCERN_QUIET_HOURS"};
+          else if (!this.quietAllowed(db,now,current)) decision={status:"scheduled",reason:"AUTONOMY_QUIET_HOURS"};
+          else if (!decision && contact.talking && !current)
+            decision = {status:"scheduled",reason:"MOBILE_CALL_ACTIVE"};
+        }
         if (decision) {
           const quiet = decision.status==="scheduled" && ["CONCERN_QUIET_HOURS","AUTONOMY_QUIET_HOURS"].includes(decision.reason);
           const resume = quiet ? new Date(new AutonomyQuietPolicy(this.timeZone).next(Date.parse(now),!!signal)).toISOString() : null;
@@ -602,7 +609,7 @@ export class AutonomyService {
         }
         const message = store.appendProactiveMessage({
           source:"autonomy_share",coplay:activity?.wakeId.startsWith("coplay/")===true,channel,
-          windowId,content:channel==='phone'?phoneSpeech(c.content):c.content,executionId:c.executionId,now,
+          windowId,content:c.content,executionId:c.executionId,now,
         });
         if (activity) autonomy.linkShare(activity.activityId, message.messageId, now);
         candidates.resolve(candidateId,"delivered","DELIVERED",now,message.messageId);
