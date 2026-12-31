@@ -86,6 +86,7 @@ interface ExperienceInput {
   direct: boolean;
   checkFacts: boolean;
   dateChanged: boolean;
+  previousSceneTime?: string;
   localDate?: (iso: string) => string | undefined;
   stageEntry: boolean;
   coveredUntil: number;
@@ -120,6 +121,7 @@ export function prepareDialogueExperience(input: ExperienceInput) {
   const time = input.direct && pending.length
     ? dialogueTimeScope(checkingInterval ? read() : recent, pending, {
         dateChanged, asking: checkingInterval, ...(input.localDate && { localDate: input.localDate }),
+        ...(input.previousSceneTime && { previousSceneTime: input.previousSceneTime }),
       })
     : undefined;
   const laterScene = channel === "scene" && time?.kind === "scene" && time.current;

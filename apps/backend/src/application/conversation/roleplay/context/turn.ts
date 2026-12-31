@@ -55,7 +55,7 @@ export const stateAndClock: ContextProvider = ({ input, policy, localClock, prev
       `当前状态（版本 ${input.roleContext.stateVersion}）：${JSON.stringify(visibleState)}`,
     );
   }
-  if (sceneClockIsStory) {
+  if (sceneClockIsStory && !policy.groupChat) {
     turnRequiredLines.push("昨天、明天只按剧情时刻理解。时刻未定就保留未知，现实跨日不推进剧情，不补写离线经历，也不把剧情约定设为现实提醒。");
   }
   if (input.playerTime && !phoneReply) {
@@ -66,7 +66,7 @@ export const stateAndClock: ContextProvider = ({ input, policy, localClock, prev
       ? "群消息沿用故事时间。按你读到的消息和亲历的事接续，没说的时刻和间隔留空。"
       : "本幕沿用故事时间。按眼前的场景和原话往下走，重逢时沿用新交代的时间。");
   } else if (sceneClockIsStory) {
-    turnRequiredLines.push("当前窗口采用剧情推进时钟：以账本中的剧情时间与地点为准。");
+    turnRequiredLines.push("本幕采用剧情推进时钟，按场记和原话接续。");
   } else {
     turnRequiredLines.push(`当前时间：${localClock.label}`);
     if (phoneReply && input.playerTime) {
@@ -95,8 +95,13 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
     draft.add("optional", "performance.residue", "本人上次心情，仅供接戏",
       "先前情绪余韵（不是当前神情，随眼前回应自然变化，不作事实）" + JSON.stringify(input.emotionalResidue));
   }
-  const prior = !input.room?.declaredPlace && (!!input.laterScene || !!input.returningFromPhone);
-  const formattedScene = formatSceneStateForPrompt(scene, {
+  const prior = policy.priorScene;
+  // 玩家给出的时刻已在本幕时间中投递。单独投递不等于原来的账本没有初始化。
+  const timeInTurn = !prior && input.playerTime && scene.timeAndScene.storyTime &&
+    (resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") ?? true);
+  const current = timeInTurn
+    ? { ...scene, timeAndScene: { ...scene.timeAndScene, storyTime: "" } } : scene;
+  const formattedScene = formatSceneStateForPrompt(current, {
     directDialogue: policy.directCharacterReply, prior,
     ...(resolvedPreset && {
       enabledBuiltinGroups: resolvedPreset.enabledBuiltinGroups,
@@ -115,7 +120,7 @@ export const sceneState: ContextProvider = ({ input, policy }, draft) => {
       (!resolvedPreset || resolvedPreset.enabledBuiltinGroups.has("relationship_and_tone"))) {
     turnRequiredLines.push("旧关系描述只供回顾。以当事人最后明确的原话为准，勿据此新增授权或认定已履约。");
   }
-  if (writableSceneOutput && (isSceneLedgerEmpty(scene) || !formattedScene)) {
+  if (writableSceneOutput && (isSceneLedgerEmpty(scene) || (!formattedScene && !timeInTurn))) {
     turnRequiredLines.push("【当前场景账本】尚未初始化。请在正文结束后输出本轮已启用字段的初始场景状态。");
   }
   draft.add("turnRequired", "scene.state", "当前启用的场景账本快照", turnRequiredLines);

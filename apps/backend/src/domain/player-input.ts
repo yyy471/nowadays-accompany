@@ -25,10 +25,7 @@ function sceneTokens(content: string) {
 }
 
 /** 周末只有确定到场或独立场景标记才切换。不能用消息发送日推算故事经过了几天。 */
-export function calendarArrival(text: string): string | undefined {
-  const lead = text.trim();
-  const explicit = sceneTokens(lead).find(token => weekday.exec(token)?.[0] === token);
-  if (explicit) return explicit;
+function weekdayArrival(lead: string): string | undefined {
   const end = actionEndAt(lead, 0, lead.length, true) + 1;
   const line = (end > 0 ? lead.slice(1, end - 1) : lead).trim().replace(/^场景[：:]\s*/u, "");
   const when = weekday.exec(line)?.[0];
@@ -40,12 +37,12 @@ export function calendarArrival(text: string): string | undefined {
   return when;
 }
 
-// 玩家明确写出的时段才是表演时间。只取封闭的时间词，不复制玩家提供的场景正文到系统消息。
+// 群聊有独立的跨周场记，普通时段不推算日期。
 const period = /^(?:清晨|凌晨|一早|早上|上午|中午|午后|下午|傍晚|晚上|深夜|夜里|黄昏)$/u;
-export function statedSceneTime(content: string) {
-  const calendar = calendarArrival(content);
-  if (calendar) return calendar;
-  return sceneTokens(content).find(token => period.test(token));
+function briefSceneTime(content: string) {
+  const fields = sceneTokens(content);
+  return fields.find(token => weekday.exec(token)?.[0] === token) ?? weekdayArrival(content.trim())
+    ?? fields.find(token => period.test(token));
 }
 
 // 群聊的镜头常在同一天切换几次。严格识别独立场记中的钟点，不把“八点见”一类安排当成抵达。
@@ -67,13 +64,77 @@ export function roomDateJump(storyTime: string, previous?: string) {
 const roomPeriod = /^的?(?:一早|凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|黄昏|晚上|夜晚|深夜|夜里|早|晚)/u;
 const clockDigits = /^(?:[01]?\d|2[0-3])[:：][0-5]\d$/u;
 const clockWords = /^(?:[01]?\d|2[0-3]|[零〇一二三四五六七八九两]|十[一二三四五六七八九]?|二十[一二三]?)[点时](?:整|半|[一三]刻|(?:[0-5]?\d|[零〇]?[一二三四五六七八九]|[二三四五]?十[一二三四五六七八九]?)分)?$/u;
+function clockTime(value: string) {
+  return clockDigits.test(value) || clockWords.test(value.replace(/(?:多|左右)$/u, ""));
+}
+
+// 同一套钟点词还用于找台词、旁白中的报时。是否在说“现在”由场记证据另行核对。
+const mentionedClock = new RegExp(
+  "(?:" + roomPeriod.source.slice(1) + ")?(?:" + clockDigits.source.slice(1, -1) + "|" + clockWords.source.slice(1, -1) + ")", "gu",
+);
+export function mentionedSceneClocks(text: string) {
+  return text.match(mentionedClock) ?? [];
+}
 function roomTimestamp(field: string) {
   const time = field.normalize("NFKC");
   const gap = time.match(roomElapsed)?.[0];
   const tail = gap ? time.slice(gap.length).replace(/^的(?=周|星期|礼拜)/u, "") : time;
   const date = tail.match(roomDate)?.[0] ?? "";
   const rest = tail.slice(date.length).replace(roomPeriod, "");
-  return rest ? clockDigits.test(rest) || clockWords.test(rest.replace(/(?:多|左右)$/u, "")) : !!(gap || date);
+  return rest ? clockTime(rest) : !!(gap || date);
+}
+
+/** 续写钟点时保留原场记的日期，不从系统日历推算星期。 */
+export function sceneDatePrefix(time: string) {
+  const elapsed = time.match(roomElapsed)?.[0] ?? "";
+  const tail = time.slice(elapsed.length);
+  const rest = elapsed ? tail.replace(/^的(?=周|星期|礼拜)/u, "") : tail;
+  const day = rest.match(roomDate)?.[0] ?? rest.match(/^第[一二两三四五六七八九十\d]{1,3}[天日]/u)?.[0];
+  return day ? time.slice(0, time.length - rest.length + day.length) : elapsed;
+}
+
+export function sceneClockField(value: string) {
+  const rest = value.slice(sceneDatePrefix(value).length).trim().normalize("NFKC");
+  const clock = rest.replace(roomPeriod, "");
+  return !!rest && (!clock || clockTime(clock));
+}
+
+const weekDays = "一二三四五六日";
+/** 仅在独立的星期坐标内比较，绝不借用设备日期或把周几当成故事第几天。 */
+export function sceneWeekday(time: string) {
+  const date = sceneDatePrefix(time);
+  const match = /^(?:([这本下])个?)?(?:周|星期|礼拜)([一二三四五六日天])$/u.exec(date);
+  if (!match || (date !== time && !sceneClockField(time))) return;
+  const index = weekDays.indexOf(match[2] === "天" ? "日" : match[2]!);
+  return (match[1] === "下" ? weekDays.length : 0) + index;
+}
+
+/** “次日”在落账后必须有稳定的参照。越过周日保留周偏移，缺少起点则原样保留。 */
+export function anchorSceneDay(stated: string, previous: string) {
+  const relative = /^(?:次日|翌日|隔天)/u.exec(stated)?.[0];
+  if (!relative) return stated;
+  const day = sceneWeekday(previous);
+  if (day === undefined || day + 1 >= weekDays.length * 2) return stated;
+  const next = (day + 1 >= weekDays.length ? "下周" : "周") + weekDays[(day + 1) % weekDays.length];
+  return next + stated.slice(relative.length);
+}
+
+/** 单聊接受场记里明确写出的钟点。跨周间隔由群聊单独处理，不在这里推算日历。 */
+export function statedSceneTime(content: string) {
+  const fields = sceneTokens(content);
+  if (fields.some(field => roomElapsed.test(field))) return;
+  for (let i = 0; i < fields.length; ++i) {
+    let time = fields[i]!;
+    if (!sceneClockField(time) && sceneDatePrefix(time) !== time) continue;
+    while (fields[i + 1] && sceneClockField(time + fields[i + 1])) time += fields[++i]!;
+    return time;
+  }
+  return weekdayArrival(content.trim());
+}
+
+export function calendarArrival(content: string) {
+  const time = statedSceneTime(content);
+  return time && sceneDatePrefix(time) ? time : undefined;
 }
 
 function roomPlace(field: string) {
@@ -121,7 +182,7 @@ export function statedRoomElapsed(content: string) {
 }
 
 export function statedRoomTime(content: string) {
-  return statedRoomArrival(content)?.storyTime ?? statedRoomElapsed(content) ?? statedSceneTime(content);
+  return statedRoomArrival(content)?.storyTime ?? statedRoomElapsed(content) ?? briefSceneTime(content);
 }
 
 function plainKind(value: string): PlayerKind {
@@ -234,7 +295,13 @@ function spokenParts(spans: PlayerSpan[], purpose: "affirmation" | "restriction"
   // 带条件的场景不能剥掉后单独判定同意。普通地点、时段不充当发言证据。
   if (spans.some(p => p.kind === "scene" && conditionalScene.test(p.text))) return;
   const parts = spans.filter(p => p.kind !== "scene");
-  if (!parts.some(p => p.marked) || !parts.some(p => p.kind === "speech")) return;
+  if (!parts.some(p => p.kind === "speech")) return;
+  if (!parts.some(p => p.marked)) {
+    // 普通场记后直接说出的限制不要求另加引号。不能据此授权，也不拆开引述或夹在话中的场记。
+    const lead = spans[0];
+    if (purpose !== "restriction" || spans.length !== 2 || lead?.kind !== "scene" ||
+        /转述|引用|原话|[“「『"]|(?:说|问|念|读|写道)[，,：:]?$/u.test(lead.text)) return;
+  }
   // 省略主语的普通动作不遮住边界。它不能用于增加权限或升级成双向约定。
   for (const p of parts) {
     if (p.kind === "thought") return;

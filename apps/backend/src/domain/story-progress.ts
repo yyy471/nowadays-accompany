@@ -1,3 +1,6 @@
+import { directPlayerClauses } from "./direct-player-clauses.js";
+import { segmentMessage } from "./message-segments.js";
+
 export interface StoryProgressProjection {
   windowId: string;
   sourceSequence: number;
@@ -12,6 +15,7 @@ export interface StoryProgressProjection {
 
 export interface StoryLine {
   sender: "user" | "assistant";
+  roleName?: string;
   sequence: number;
   content: string;
   createdAt: string;
@@ -209,9 +213,34 @@ export type ChoiceStatus = "open" | "resolved" | "declined" | "deferred" | "skip
 export interface ChoiceTarget { text: string; status?: ChoiceStatus; sequence?: number }
 export interface ChoiceResolution { index: number; target: string; status: ChoiceStatus; evidence: string }
 
-export function playerQuestions(content: string): string[] {
+function exactProposal(choices: readonly ChoiceTarget[], decision: string) {
+  const matches = choices.flatMap(({ text }, i) => {
+    const proposal = text.match(/(?:^|[：:“「『"])(?:你|您)(?:要不要|要|想|愿意|同意|打算|准备)(.+?)吗?[？?]$/u)?.[1];
+    return proposal === decision ? [i] : [];
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** 只有玩家本人重新说出完整决定，才收起对应的旧拒绝。重问、点头、提及同一件东西都不够。 */
+export function revisedChoice(choices: readonly ChoiceTarget[], userText: string): ChoiceResolution | undefined {
+  if (!choices.some(c => c.status === "declined")) return;
+  const evidence = directPlayerClauses(userText).clauses.at(-1);
+  const decision = evidence?.match(/^我(?:现在)?(?:同意|答应|决定|愿意)(.+)$/u)?.[1];
+  if (!decision || !evidence || choiceConditionalCue.test(userText) || choiceHesitationCue.test(userText)) return;
+  const index = exactProposal(choices, decision);
+  if (index === undefined || choices[index]!.status !== "declined") return;
+  return { index, target: choices[index]!.text, status: "resolved", evidence };
+}
+
+export function playerQuestions(content: string, roleName?: string): string[] {
+  if (!/[？?]/u.test(content)) return [];
+  // 用演出时的署名规则定位问号。配角间的对白仍是正文，不据此要求玩家替他们决定。
+  const others = /[：:]/u.test(content)
+    ? segmentMessage(content, "story", [], roleName).filter(part => part.otherSpeaker) : [];
   const result = new Set<string>();
   for (const match of content.matchAll(/[^。！？!?\n]{1,140}[？?]/gu)) {
+    const mark = match.index + match[0].length - 1;
+    if (others.some(part => part.startOffset <= mark && mark < part.endOffset)) continue;
     const q = match[0].replace(/^[\s“「『"]+/u, "");
     if (/难道|岂|何必|何尝|谁不|怎么可能|不是.*吗|你好|早安|吃了吗|最近怎么样|还好吗|记得吗|知道吗|说过|转述|(?:路人|NPC|玩家|用户)[：:]/iu.test(q)) continue;
     if (/(?:你要|你会|你想)(?:睡了|睡觉|休息|吃饭|吃点什么|喝点什么|说什么|知道|觉得|记得|来了吗|回来了)吗[？?]$/u.test(q)) continue;
@@ -231,10 +260,24 @@ export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], u
   if (!choices.length || !clauses.length) return [];
   const result = new Map<number, ChoiceResolution>();
   const joined = clauses.join("，");
+  let spoken: Set<string> | undefined;
   const decide = (index: number, status: ChoiceStatus, evidence: string) =>
     result.set(index, { index, target: choices[index]!.text, status, evidence });
   for (const clause of clauses) {
-    if (negatedSceneShiftCue.test(clause) || choiceSceneShiftCue.test(clause) || pureObservationCue.test(clause) ||
+    // 转述中旁人的短答不能替玩家作决定。本人拒绝同行也不等于切走场景。
+    const shortRefusal = standaloneConciseRefusal.test(clause);
+    const staying = negatedSceneShiftCue.test(clause);
+    if (shortRefusal || standaloneAffirmation.test(clause) || staying) {
+      spoken ??= new Set(directPlayerClauses(userText).clauses);
+      if (!spoken.has(clause)) continue;
+    }
+    if (staying && !shortRefusal) {
+      const action = clause.match(/^(?:我)?不(?:想|愿意|打算)?(.+)$/u)?.[1];
+      const target = action ? exactProposal(choices, action) : undefined;
+      if (target !== undefined) decide(target, "declined", clause);
+      continue;
+    }
+    if (choiceSceneShiftCue.test(clause) || pureObservationCue.test(clause) ||
         /^(?:他|她|别人|听说|据说|你说)|(?:说过|问过)[：:]/u.test(clause)) continue;
     if (/(?:没有|还没|还未|仍未|仍没|暂未|暂没|尚未|并未|未曾|没把|没将|未把|未将|没能|没来得及|从未|没(?:拆|撕|签|收|喝|吃|拿|开|去|进|留))/u.test(clause)) continue;
     const action = clause.normalize("NFKC").toLowerCase();
@@ -249,7 +292,7 @@ export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], u
     const verb = /(?:先别|别|不|决定|就|先)?(拆|撕|签|收|喝|吃|拿|开|去|进|留)(?:开|下|了|吧|啊|呀)?$/u.exec(action)?.[1];
     const byVerb = verb && action.length <= 6 ? choices.flatMap((c, i) => c.text.includes(verb) ? [i] : []) : [];
     const skip = /跳过|略过|不选了|放弃这/u.test(clause);
-    const negative = refusal.test(clause) || standaloneConciseRefusal.test(clause);
+    const negative = refusal.test(clause) || shortRefusal;
     const defer = postponement.test(clause);
     const decision = negative || defer || skip || !!byVerb.length || standaloneAffirmation.test(clause) || explicitDecisionVerb.test(clause) ||
       choiceActionCue.test(clause) || /^(?:选|就选|我选)?(?:第[一二三四五六七八九十]+个|[A-D]|左边|右边|前者|后者)$/iu.test(clause);
@@ -264,7 +307,7 @@ export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], u
       const last = choices.length - 1;
       if (choices.length > 1 ||
           choices[last]?.status === "deferred" || (sequence && choices[last]?.sequence && sequence !== choices[last]!.sequence! + 1)) continue;
-      const bare = standaloneAffirmation.test(clause) || standaloneConciseRefusal.test(clause) || /^我决定了$/u.test(clause) ||
+      const bare = standaloneAffirmation.test(clause) || shortRefusal || /^我决定了$/u.test(clause) ||
         /^(?:我选|就选|选)?(?:第[一二三四五六七八九十]+个|[A-D]|左边|右边|前者|后者)$/iu.test(clause);
       if (!bare && !skip && !defer && !/^(?:我)?(?:同意|答应|愿意|拒绝)$/u.test(clause)) continue;
       if ((clauses.length > 1 || !bare) && concreteVerbTargetCue.test(joined)) continue;
@@ -294,7 +337,7 @@ export function projectStoryProgress(windowId: string, lines: StoryLine[], scene
       }
     } else {
       patterns.push(content.slice(0, 30));
-      for (const question of playerQuestions(content)) {
+      for (const question of playerQuestions(content, line.roleName)) {
         const existing = choices.findIndex(c => c.text === question);
         if (existing >= 0) choices.splice(existing, 1);
         choices.push({ text: question });

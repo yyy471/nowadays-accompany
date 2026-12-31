@@ -124,8 +124,7 @@ export const closing: ContextProvider = ({ input, policy }, draft) => {
   const { resolvedPreset, sceneReply, exchange, directCharacterReply, shortForegroundTask } = policy;
   const turnRequiredLines: string[] = [];
   if (sceneReply && input.dialogueMode === "story" && input.storyContinue === true) {
-    turnRequiredLines.push(STORY_AUTO_CONTINUE_PROMPT_TEXT,
-      "应用触发，没有新的玩家发言。不替玩家作重大决定，不代为承诺，不虚构未完成的行动。遇到待玩家决定的问题允许自然留白。可推进自己能做的行动、环境变化或新线索，不替玩家选择，也不必每轮重复追问。");
+    turnRequiredLines.push(STORY_AUTO_CONTINUE_PROMPT_TEXT);
     const progress = input.storyProgress;
     if (progress) {
       if (progress.choiceBoundaries?.length) turnRequiredLines.push(

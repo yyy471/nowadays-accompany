@@ -8,6 +8,7 @@ import { selectAutonomyContext } from "../../storage/conversation/autonomy-recor
 import { AutonomyScheduleService } from "./autonomy-schedule-service.js";
 import { rebuildStoryProgress } from "./story-progress.js";
 import { nearbySceneTime } from "./roleplay/time-scope.js";
+import { statedRoomArrival } from "../../domain/player-input.js";
 import { BehaviorContextFactory } from "../memory/behavior-context-factory.js";
 import { concernWakeSignalId, isReflectionWakeId, logReflectionFailure } from "./autonomy-reflection.js";
 import { isContactWake, peerPrompt } from "./peer-contact.js";
@@ -656,13 +657,16 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 合并领取也会跨午夜。区间从首条逐条划分，表情和神态则以最后一条实际来句为准。
       const lastDate = !storyClock && pendingMessages.length ? localDate(pendingMessages.at(-1)!.createdAt) : undefined;
       const pendingLines = pendingMessages.map(m => m.content);
-      const sceneHistory = previousDate && previousDate === lastDate ? recent : [];
+      // 账本可能已经向前走了几分钟。只在缺少现场时刻时回看旧场记。
+      const previousSceneTime = locationTracking && arrivedState?.timeAndScene.storyTime;
+      const sceneHistory = !previousSceneTime && previousDate && previousDate === lastDate ? recent : [];
       const playerTime = dialogueRecallEnabled && pendingMessages.length
         ? nearbySceneTime(replyChannel === "scene" ? [...sceneHistory, ...pendingMessages.map(m => ({ ...m, sender: "user" as const }))] : sceneHistory)
         : undefined;
       const { adjacent, laterScene, checkProgress, context: experience, priorExchange } = prepareDialogueExperience({
         recent, pending: pendingMessages, channel: replyChannel, direct: directDialogue, checkFacts: !!checkFacts,
         dateChanged: !!previousDate && !!firstDate && previousDate < firstDate, ...(!storyClock && { localDate }),
+        ...(previousSceneTime && { previousSceneTime }),
         stageEntry: !!stageJustChanged, coveredUntil,
         readHistory: () => dialogueFactHistory(storage.business.db, roleId, windowId, execution.executionId, pendingMessages, audience.storyTime),
         earlierExchange: (query, project) => earlierExchange(storage.business.db, roleId, windowId, execution.executionId,
@@ -699,7 +703,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const promptSceneState = inertia?.state ?? null;
       const uncertainKeys = roleplayTurn.uncertainKeys.filter(key =>
         !(interruptedPlace && key === "place") && !(resetScene && /^(time$|spatial$|position:|action:|holding:|mood:|subtext:|relationship:tone)/u.test(key)));
-      if (locationTracking && worldbookSnapshot) {
+      // 玩家在新幕开场就写明的地点，首镜即可使用。模型后来实际走到别处仍以发表的分镜为准。
+      const arrival = locationTracking && resetScene && playerTime
+        ? pendingLines.map(statedRoomArrival).reverse().find(place => place?.storyTime === playerTime) : undefined;
+      const entry = arrival && resolveSceneBackground(worldbookSnapshot?.books ?? [], {
+        location: arrival.location, subLocation: arrival.subLocation ?? "",
+      });
+      if (entry) {
+        sceneBackgrounds.push({ offset: 0, background: entry });
+      } else if (locationTracking && worldbookSnapshot && !resetScene) {
         const ledger = frozenSceneState?.timeAndScene;
         if (interruptedBackground !== undefined) {
           sceneBackgrounds.push({ offset: 0, background: resolveSceneBackground(worldbookSnapshot.books, interruptedBackground) });
@@ -745,14 +757,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         { text: autonomy?.intent ?? "", priority: 30 },
         { text: storyQuery, priority: 20 },
         ...(!laterScene ? worldbookFollowUpSources(pendingMessages, recent, replyChannel) : []),
-        // DL-210：仅从已启用系统分组的场景账本提取世界书线索；未启用分组不触发世界书。
+        // 新幕地点已由本轮原话提供，旧地点不再触发世界书。
         ...(replyChannel === "phone" || promptSceneState === null ||
         resolvedPreset === null ||
         !resolvedPreset.hasAnyEnabledBuiltinGroup
           ? []
           : extractWorldbookCluesFromScene(
               promptSceneState,
-              resolvedPreset.enabledBuiltinGroups,
+              resetScene ? new Set([...resolvedPreset.enabledBuiltinGroups].filter(key => key !== "time_and_scene"))
+                : resolvedPreset.enabledBuiltinGroups,
             ).map((text) => ({
               text,
               priority: 10,
@@ -945,7 +958,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             },
           };
           const background = sceneBackgrounds.at(-1)?.background;
-          if (interruptedBackground && background) appendTurnBlock(prompt, "scene.arrival", "中断地点恢复",
+          if (!resetScene && interruptedBackground && background) appendTurnBlock(prompt, "scene.arrival", "中断地点恢复",
             `上次中断时已到${background.location}${background.subLocation ? `·${background.subLocation}` : ""}。`);
         }
         if (outfitPending && outfitBrief?.current) {
@@ -1274,7 +1287,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           return commitTurnScene({
             ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
             initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
-            sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
+            sceneBackgrounds, inheritedBackgroundCount, resetScene: !!resetScene,
+            initialPlace: entry ? locationPatch(entry) : resetScene ? undefined : interruptedPlace,
             verifyGoals, checkProgress, pendingMessages, gap: emotionGap,
           })(context);
         },

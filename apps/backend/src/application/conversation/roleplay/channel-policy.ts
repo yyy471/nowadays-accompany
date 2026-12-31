@@ -35,7 +35,7 @@ export function resolveRpOutputMode(input: RoleplayPromptInput, kind: ChannelKin
 
 /** 角色身份、运行环境和文本渠道是独立维度。群聊共享手机及现场表达规则，私有写入权限各自独立。 */
 export class ChannelPolicyFactory {
-  create(input: RoleplayPromptInput) {
+  create(input: RoleplayPromptInput, crossedDate = false) {
     const adminSeat = isAdminSeat(input.roleContext.builtinKey);
     const groupChat = input.groupChat === true;
     const exchange = input.tools.some(tool => tool.name === "role_chat_reply");
@@ -63,8 +63,16 @@ export class ChannelPolicyFactory {
     const activeGuardrailRules = guardrailsEnabled
       ? selectGuardrailRules(resolvedPreset?.guardrailRules, sceneFeatureActive ? "scene" : "conversation")
       : [];
-    const sceneClockIsStory = sceneReply && (resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") ?? true) &&
-      input.sceneLedger?.state.timeAndScene.clockMode === "story";
+    // 分组控制能否读出场记。关掉它不会把故事窗口切回设备日期，手机私聊仍用现实钟。
+    const timeline = input.sceneLedger?.state.timeAndScene;
+    const storyWindow = (groupChat && !!input.room) ||
+      (sceneReply && (input.dialogueMode === "story" || timeline?.clockMode === "story"));
+    const visibleTime = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") ?? true)
+      ? timeline?.storyTime.trim() : undefined;
+    const priorScene = !input.room?.declaredPlace && !!(input.laterScene || input.returningFromPhone ||
+      (visibleTime && crossedDate && !storyWindow));
+    const sceneTime = sceneReply ? input.playerTime || (!priorScene ? visibleTime : undefined) : undefined;
+    const sceneClockIsStory = storyWindow || !!sceneTime || (sceneReply && !!input.laterScene);
     const inlinePerf = sceneReply && !proseOnly ? input.inlinePerformance ?? null : null;
     const hasOutfitTag = sceneReply && !proseOnly && (input.outfitBrief?.items.length ?? 0) > 0;
     const hasPlaceTag = sceneReply && !proseOnly && resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") === true;
@@ -78,7 +86,7 @@ export class ChannelPolicyFactory {
       kind, cardChannel, channelScope, adminSeat, groupChat, exchange, phoneReply, sceneReply, directCharacterReply,
       resolvedPreset, promptPresetItems, sceneFeatureActive, writableSceneOutput, guardrailsEnabled, activeGuardrailRules,
       antiOmniscience: guardrailsEnabled && (resolvedPreset?.guardrailRules.antiOmniscience ?? true),
-      sceneClockIsStory, inlinePerf, hasOutfitTag, hasPlaceTag, hasSpriteOrVoiceTag, shortForegroundTask, roleplay,
+      sceneClockIsStory, sceneTime, priorScene, inlinePerf, hasOutfitTag, hasPlaceTag, hasSpriteOrVoiceTag, shortForegroundTask, roleplay,
       outputMode, lightweight, proseOnly,
     };
   }

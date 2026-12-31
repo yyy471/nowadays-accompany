@@ -23,7 +23,15 @@ const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace
 
 // 只接受主动要求。转述、条件句、动作描写由直聊公共解析器排除。
 function request(raw: string, span: string, previous: string): Request | undefined {
-  if (/[?？]|的话|假装|扮演|台词|不是(?:说|让)|并非|(?:别|不用|不要)再?取消/u.test(raw)) return;
+  if (/的话|假装|扮演|台词|不是(?:说|让)|并非|(?:别|不用|不要)再?取消/u.test(raw)) return;
+  // 先问后拒绝时，末句不继承问句的时限、对象，也不能从拆出的答话恢复联系权限。
+  const tail = raw.slice(raw.lastIndexOf("?") + 1);
+  if (tail !== raw) {
+    // 可分离的动作和场记已由上游去掉，剩下的标记仍约束整段话。
+    if (/[【】()]/u.test(raw)) return;
+    const intent = request(tail, tail.match(period)?.[0] ?? "", "");
+    return intent?.stop ? intent : undefined;
+  }
   const clause = raw.replace(period, "").replace(/^(?:那|还是|你|请(?!再)|就|也|先|麻烦){1,5}/u, "")
     .replace(particles, "");
   const cancel = clause.match(/^(.*?)(?:的)?(?:提醒|通知|提示)(?:取消|关掉|停掉)$/u);

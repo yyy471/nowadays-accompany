@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { choiceCoreObjects, classifyUserChoiceResolution, playerQuestions, type ChoiceStatus } from "../../domain/story-progress.js";
+import { choiceCoreObjects, classifyUserChoiceResolution, playerQuestions, revisedChoice, type ChoiceStatus } from "../../domain/story-progress.js";
 import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
 
 interface Choice {
@@ -9,7 +9,7 @@ interface Choice {
   status: ChoiceStatus;
   evidence: string | null;
 }
-interface Source { messageId: string; sequence: number; sender: "user" | "assistant"; content: string }
+interface Source { messageId: string; sequence: number; sender: "user" | "assistant"; content: string; roleName: string }
 
 /** 正式消息为原件。正常提交只处理新轮，撤改时在同一事务按可见原件重放。 */
 export class StoryChoiceStore {
@@ -34,7 +34,7 @@ export class StoryChoiceStore {
         evidence_message_id=NULL,evidence=NULL,question=excluded.question,updated_at=excluded.updated_at`);
     for (const line of lines) {
       if (line.sender === "assistant") {
-        for (const [index, text] of playerQuestions(line.content).entries()) {
+        for (const [index, text] of playerQuestions(line.content, line.roleName).entries()) {
           // 重问不代表玩家撤回拒绝。延后事项仅由重新提及唤回，不转成已决定。
           const existing = choices.find(c => c.text === text);
           if (existing) {
@@ -49,8 +49,9 @@ export class StoryChoiceStore {
           choices.push({ id, text, sequence: line.sequence, status: "open", evidence: null });
         }
       } else {
-        const active = choices.filter(c => c.status === "open" || c.status === "deferred");
-        for (const hit of classifyUserChoiceResolution(active, line.content, line.sequence)) {
+        const revision = revisedChoice(choices, line.content);
+        const active = revision ? choices : choices.filter(c => c.status === "open" || c.status === "deferred");
+        for (const hit of revision ? [revision] : classifyUserChoiceResolution(active, line.content, line.sequence)) {
           const target = active[hit.index]!;
           target.status = hit.status;
           target.evidence = hit.evidence;
@@ -68,7 +69,8 @@ export class StoryChoiceStore {
       if (this.db.prepare(`SELECT 1 FROM executions WHERE execution_id=? AND trigger_type='user_message'
           AND dialogue_mode='story' AND status='completed'`).get(executionId)) return;
     }
-    const lines = this.db.prepare(`SELECT message_id AS messageId, sender, sequence, content FROM messages m
+    const lines = this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content, r.display_name AS roleName
+      FROM messages m JOIN windows w ON w.window_id=m.window_id JOIN roles r ON r.role_id=w.role_id
       WHERE m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND
         ((m.sender='user' AND m.processed_by_execution_id=?) OR
          (m.sender='assistant' AND m.status='completed' AND m.execution_id=?)) ORDER BY sequence`)
@@ -83,8 +85,8 @@ export class StoryChoiceStore {
   }
 
   private sources(windowId: string, hidden?: ReadonlySet<string>) {
-    return this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content
-        FROM messages m JOIN windows w ON w.window_id=m.window_id
+    return this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content, r.display_name AS roleName
+        FROM messages m JOIN windows w ON w.window_id=m.window_id JOIN roles r ON r.role_id=w.role_id
         JOIN executions e ON e.execution_id=coalesce(m.processed_by_execution_id,m.execution_id)
         WHERE w.role_id=? AND m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL}
           AND e.trigger_type='user_message' AND e.dialogue_mode='story' AND e.status='completed'

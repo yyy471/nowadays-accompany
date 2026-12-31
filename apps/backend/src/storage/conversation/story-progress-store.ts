@@ -29,10 +29,10 @@ export class StoryProgressStore {
   ) {
     const excluded = JSON.stringify([...(hiddenMessages ?? [])]);
     // V61 之后中断只看 Published。旧包只带正式历史，不读流式草稿；按渠道隔离避免手机闲聊抹掉现场待选。
-    const lines = this.db.prepare(`SELECT m.sender,m.sequence,m.created_at AS createdAt,m.status,
+    const lines = this.db.prepare(`SELECT m.sender,m.sequence,m.created_at AS createdAt,m.status,r.display_name AS roleName,
       CASE WHEN m.status='interrupted' THEN COALESCE((SELECT published_text FROM execution_outputs
         WHERE message_id=m.message_id ORDER BY output_epoch DESC LIMIT 1),m.content) ELSE m.content END AS content
-      FROM messages m JOIN windows w USING(window_id)
+      FROM messages m JOIN windows w USING(window_id) JOIN roles r ON r.role_id=w.role_id
       WHERE w.role_id=? AND m.window_id=? AND COALESCE(m.channel, 'scene')=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
         AND m.message_id NOT IN (SELECT value FROM json_each(?))
       ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId,channel,excluded) as StoryLine[];

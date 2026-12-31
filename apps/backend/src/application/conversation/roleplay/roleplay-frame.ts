@@ -1,5 +1,6 @@
 import { asksAboutOutcome, possibleRevision } from "../dialogue-continuity.js";
 import { resolveSceneExpression } from "../../../domain/dialogue-preset.js";
+import { sceneClockField, sceneDatePrefix } from "../../../domain/player-input.js";
 import { localDateTimeLabelFromIso } from "../../../storage/memory/evidence.js";
 import { projectVoice, type CardRuntime } from "./card-runtime.js";
 import type { ChannelPolicyFactory } from "./channel-policy.js";
@@ -33,30 +34,44 @@ function assessRisk(input: RoleplayPromptInput, policy: ReturnType<ChannelPolicy
   return { ...signals, profile };
 }
 
+// 场记允许自由文本。只展开明确的分量，不向作者模板复制整段场记，也不从时段推算分钟。
+function sceneMacroClock(time = "") {
+  const date = sceneDatePrefix(time) || time.match(/^\d{4}-\d{2}-\d{2}(?=[T\s]|$)/u)?.[0] || "";
+  const clock = time.slice(date.length).replace(/^T(?=\d)/u, "").trim();
+  return {
+    localDate: date || "本幕日期",
+    weekday: date.match(/(?:周|星期|礼拜)[一二三四五六日天]$/u)?.[0] ?? "本幕星期",
+    localTime: sceneClockField(clock) ? clock : "本幕时刻",
+  };
+}
+
 /** 日期、称谓和当前卡投影在一次组装内只解析一次，所有提供方共用同一快照。 */
 export function createFrame(input: RoleplayPromptInput, settings: RuntimeSettings, card: CardRuntime, channels: ChannelPolicyFactory) {
-  const policy = channels.create(input);
   const userMessages = input.pendingMessages.map(message => message.content);
   const localClock = localDateTimeLabelFromIso(input.nowIso ?? settings.now().toISOString(), settings.timeZone);
-  const previousClock = policy.roleplay && policy.directCharacterReply && !policy.sceneClockIsStory &&
-    input.previousUserAt && Number.isFinite(Date.parse(input.previousUserAt))
+  const previous = input.previousUserAt && Number.isFinite(Date.parse(input.previousUserAt))
     ? localDateTimeLabelFromIso(input.previousUserAt, settings.timeZone) : null;
   // 跨日只说明中间的经过没有观测值。是否换场仍由输入与场景时钟决定。
   const sentAt = input.pendingMessages.at(-1)?.createdAt;
-  const sentDate = previousClock && sentAt && Number.isFinite(Date.parse(sentAt))
+  const sentDate = previous && sentAt && Number.isFinite(Date.parse(sentAt))
     ? localDateTimeLabelFromIso(sentAt, settings.timeZone).localDate : undefined;
-  const gap = !!(input.laterScene || input.interval || input.facts?.gap ||
-    (previousClock && sentDate && previousClock.localDate < sentDate));
+  const crossedDate = !!(previous && sentDate && previous.localDate < sentDate);
+  const policy = channels.create(input, crossedDate);
+  const previousClock = policy.roleplay && policy.directCharacterReply && !policy.sceneClockIsStory ? previous : null;
+  const gap = !!(input.laterScene || input.interval || input.facts?.gap || (previousClock && crossedDate));
   const payloadCallName = input.roleContext.definitionPayload.userCallName;
   const userCallName = input.userCallName ?? (typeof payloadCallName === "string" ? payloadCallName : undefined);
+  const clock = policy.sceneClockIsStory ? sceneMacroClock(policy.sceneTime) : {
+    localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
+  };
   const macroContext = {
     ...(userCallName === undefined ? {} : { userName: userCallName }),
-    localDate: localClock.localDate, weekday: localClock.weekday,
+    ...clock,
   };
   const projection = card.project({
     personaOnly: !policy.adminSeat && (policy.cardChannel !== "scene" || (policy.groupChat && !!policy.resolvedPreset?.writing)),
     channel: policy.cardChannel, displayName: input.roleContext.displayName, userMessages, userCallName,
-    localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
+    ...clock,
   });
   // 各提供方共享当前渠道的文风来源。是否有示例不等于作者是否规定了写法。
   const sceneExpression = policy.sceneReply ? resolveSceneExpression(projection.style) : undefined;
@@ -74,8 +89,7 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     channel: policy.kind, locked: input.sceneLedger?.state.progression?.stageLocked === true,
     entering: policy.groupChat ? input.room?.stageChanged === true : input.stageJustChanged === true,
     writableSceneOutput: policy.writableSceneOutput,
-    displayName: input.roleContext.displayName, userName: userCallName,
-    localDate: localClock.localDate, weekday: localClock.weekday, localTime: localClock.localTime,
+    displayName: input.roleContext.displayName, userName: userCallName, ...clock,
   });
   // 一对一现场由文风负责节奏、由本轮说话位置限定行动人。短消息和续写另有边界。
   const guidedScene = !!stage && useSceneExample && policy.directCharacterReply && policy.roleplay &&

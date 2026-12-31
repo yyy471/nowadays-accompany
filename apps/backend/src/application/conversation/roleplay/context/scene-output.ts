@@ -23,7 +23,7 @@ export function buildSceneOutputInstructions(
   const verifyGoals = allowBuiltin("goals") && (resolved === null || (resolved.guardrailsEnabled && resolved.guardrailRules.antiOmniscience));
   const sample: Record<string, unknown> = {};
   if (allowBuiltin("time_and_scene")) {
-    sample.timeAndScene = { storyTime: "傍晚", location: "书房", fixedAppearance: "靠窗有一张桌子" };
+    sample.timeAndScene = { location: "书房", fixedAppearance: "靠窗有一张桌子" };
   }
   if (allowBuiltin("present_and_spatial")) {
     sample.roleAttire = { state: "modified", effectiveClothing: "仍穿白衬衫", hairAndBodyDelta: "已扎高马尾" };
@@ -89,9 +89,8 @@ export function buildSceneOutputInstructions(
       '主角色的持续造型使用 roleAttire。其他人物未变时省略 appearanceDelta；发生变化时写齐仍有效的差异，全部恢复默认才写空字符串 ""',
     );
   }
-  if (allowBuiltin("character_profiles")) {
-    rules.push("characterProfiles 必须是对象数组（按 name 增量更新，status 只用 present 或 offscreen）");
-  }
+  const profiles = "characterProfiles 对象数组按 name 增量更新，status 在场用 present，离场用 offscreen。重逢只确认本幕出现的配角，未知去向留空";
+  if (allowBuiltin("character_profiles")) rules.push(profiles);
   if (allowBuiltin("goals")) {
     rules.push(
       "upsertGoals 必须是对象数组（每项带 title，status 只用 active 或 completed；仅增量更新或新增目标并保留其余目标，移除用 removeGoalTitles）。保留角色自己仍在意的打算。progress 区分谁想做、条件、实际进展。沿用原题名更新，取消则移除，时间过去不算完成",
@@ -111,7 +110,7 @@ export function buildSceneOutputInstructions(
   if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
   if (groupChat && allowBuiltin("present_and_spatial")) compact.push(memberState);
   if (!groupChat && allowBuiltin("present_and_spatial")) compact.push(perspective);
-  if (allowBuiltin("character_profiles")) compact.push("characterProfiles 对象数组含 name、status(present/offscreen)");
+  if (allowBuiltin("character_profiles")) compact.push(profiles);
   if (allowBuiltin("goals")) compact.push("upsertGoals 对象数组含 title、status(active/completed)、progress，移除用 removeGoalTitles");
   if (verifyGoals) compact.push("进展附 step(intent/proposal/accepted/started/done/confirmed/declined/changed) 和 basis（本轮原话或当场动作短引）。未决旧事无新依据不更新");
   if (allowBuiltin("relationship_and_tone")) compact.push(groupChat ? "relationshipAndTone 对象内 tone 记气氛，relationshipDynamics 记相处条件" :

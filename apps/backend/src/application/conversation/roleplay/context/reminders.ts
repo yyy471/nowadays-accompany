@@ -8,7 +8,7 @@ import type { ContextProvider } from "./provider.js";
 import { writingDirection, writingGuide } from "../../../../domain/writing-style.js";
 
 export const reminders: ContextProvider = (frame, draft) => {
-  const { input, policy, projection, authoredVoice, userMessages, localClock, macroContext } = frame;
+  const { input, policy, projection, authoredVoice, userMessages, macroContext } = frame;
   const { antiOmniscience, roleplay, guardrailsEnabled, resolvedPreset, phoneReply, sceneReply, writableSceneOutput,
     hasSpriteOrVoiceTag, inlinePerf, directCharacterReply, groupChat, sceneFeatureActive, channelScope } = policy;
   const inStyle = !!resolvedPreset?.writing && directCharacterReply && roleplay && !!frame.stage;
@@ -107,7 +107,7 @@ export const reminders: ContextProvider = (frame, draft) => {
   }
   if (roleplay && groupChat) requiredFooter += groupTurn(frame, draft, goals);
   const reminder = filterPresetItemsByChannel(resolvedPreset?.recencyItems ?? [], channelScope)
-    .map((item) => renderDialoguePresetText(item.text, input.roleContext.displayName, { ...macroContext, localTime: localClock.localTime }).trim())
+    .map((item) => renderDialoguePresetText(item.text, input.roleContext.displayName, macroContext).trim())
     .filter(Boolean)
     .join("\n")
     .slice(0, RECENCY_REMINDER_LIMIT);

@@ -753,17 +753,25 @@ export function prepareSceneForNextTurn(
   const spatial = !groups || groups.has("present_and_spatial");
   if (laterScene) {
     // 新一天不沿用上一场的时段、光照和天气。保留固定陈设、长期约定与锁定约束。
-    const next = !groups || groups.has("time_and_scene")
-      ? { ...state, timeAndScene: { ...state.timeAndScene, storyTime: "", lightingAndEnv: "", weather: "" } }
-      : state;
-    const relation = options.decayEmotion && (!groups || groups.has("relationship_and_tone"))
-      ? { ...next, relationshipAndTone: { ...next.relationshipAndTone, tone: "" } } : next;
-    if (!spatial) return relation;
-    return {
-      ...relation, contactPresence: "unknown", spatialRelations: "",
-      present: state.present.map(({ actionOngoing: _ongoing, ...entry }) => ({ ...entry, action: "", position: "",
-        ...(options.decayEmotion && { mood: "", subtext: "" }) })),
-    };
+    const next = { ...state };
+    if (!groups || groups.has("time_and_scene")) {
+      next.timeAndScene = { ...state.timeAndScene, storyTime: "", lightingAndEnv: "", weather: "" };
+    }
+    if (options.decayEmotion && (!groups || groups.has("relationship_and_tone"))) {
+      next.relationshipAndTone = { ...state.relationshipAndTone, tone: "" };
+    }
+    // 跳到另一幕，先前的配角不默认随行。保留人物档案，返场由本幕的在场记录重新确认。
+    if (!groups || groups.has("character_profiles")) {
+      next.characterProfiles = state.characterProfiles.map(profile => ({ ...profile, status: "offscreen" }));
+    }
+    if (spatial) {
+      next.contactPresence = "unknown";
+      next.spatialRelations = "";
+      next.present = state.present.filter(person => person.kind !== "npc")
+        .map(({ actionOngoing: _ongoing, ...entry }) => ({ ...entry, action: "", position: "",
+          ...(options.decayEmotion && { mood: "", subtext: "" }) }));
+    }
+    return next;
   }
   if (!spatial) return state;
   return {
@@ -1368,9 +1376,9 @@ function formatPresentEntry(entry: WindowSceneState["present"][number], prior = 
     : `${entry.name}（${PRESENT_KIND_LABEL[entry.kind]}）`;
 }
 
-function formatProfile(profile: WindowSceneState["characterProfiles"][number]): string {
+function formatProfile(profile: WindowSceneState["characterProfiles"][number], prior: boolean): string {
   // 离场后的地点和私下活动用于档案维护，不能直接当作在场角色的已知信息。
-  const head = `${profile.name}（${profile.status === "present" ? "在场" : "离场"}）`;
+  const head = `${profile.name}（${prior ? "上次" : ""}${profile.status === "present" ? "在场" : "离场"}）`;
   const body = joinParts([
     profile.appearance,
     profile.clothing,
@@ -1448,7 +1456,7 @@ export function formatSceneStateForPrompt(
     }
   }
   if (allowGroup("character_profiles") && state.characterProfiles.length > 0) {
-    lines.push(`【人物档案】${state.characterProfiles.map(formatProfile).join("；")}`);
+    lines.push(`【人物档案】${state.characterProfiles.map(profile => formatProfile(profile, !!options.prior)).join("；")}`);
   }
   if (allowGroup("goals") && state.goals.length > 0) {
     lines.push(`【目标账本】${state.goals.map(goal => formatGoal(goal, !!options.directDialogue)).join("；")}`);

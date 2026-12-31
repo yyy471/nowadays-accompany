@@ -236,14 +236,17 @@ function* boundarySpeech(userLines: readonly string[]) {
     const joined = speech.map(p => p.text).join("");
     // 解析回退时引号仍留在正文。若先按问号等拆句，就会丢失前置说话人。
     if (/[“”「」『』‘’"*]|(?:说|道|问|念|写)[：:]/u.test(joined)) continue;
-    if (speech.length === 1 && !withdrawal.test(joined)) {
+    // 场记或问句之后仍可能是在传达别人的要求。只核对限制前的说话人，不排除限制的对象。
+    const restriction = withdrawal.exec(joined) ?? boundary.exec(joined);
+    if (restriction && /[^我](?:说|告诉我|(?:让|叫|要求|嘱咐|提醒)[我你])[，,\s]*$/u.test(joined.slice(0, restriction.index))) continue;
+    if (speech.length === 1 && !withdrawal.test(joined) && !/[？?]/u.test(joined)) {
       yield joined;
       continue;
     }
     if (indirect.test(joined) || hypothetical.test(joined) || metatext.test(joined) ||
         speech.some(p => introducesExample(p.text) || /剧本|(?:说|念|读|写道|问)[，,：:]?$/u.test(p.text))) continue;
-    // 先问一句再撤回，前一句的问号不影响撤回。动作插在半句中则仍按完整句子核对。
-    yield* joined.split(/(?<=[。！？!?])/u);
+    // 先问一句再设限，问号留在问句上。动作插在半句中则仍按完整句子核对。
+    for (const sentence of joined.split(/(?<=[。！？!?])/u)) yield sentence.trim();
   }
 }
 

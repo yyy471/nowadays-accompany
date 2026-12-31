@@ -16,6 +16,7 @@ import type { OutfitBrief } from "./roleplay/prompt-input.js";
 import type { SceneOutputDraft } from "./roleplay/scene-output.js";
 import { reconcileHeldItems } from "./roleplay/scene-extraction/handoff.js";
 import { reconcileScenePlacement } from "./roleplay/scene-extraction/placement.js";
+import { reconcileSceneTime } from "./roleplay/scene-extraction/time.js";
 import { checkPlayerObservations } from "./roleplay/scene-extraction/player-observations.js";
 import { sceneReplyKey, sceneSourceKey } from "./roleplay/scene-source.js";
 
@@ -87,7 +88,7 @@ export function commitTurnScene(input: SceneTurn & {
   stateOutfitId: unknown;
   sceneBackgrounds: readonly { offset: number; background: SceneBackground }[];
   inheritedBackgroundCount: number;
-  interruptedPlace: SceneLedgerPatch | undefined;
+  initialPlace: SceneLedgerPatch | undefined;
   resetScene: boolean;
   gap?: boolean;
   verifyGoals: boolean;
@@ -96,7 +97,7 @@ export function commitTurnScene(input: SceneTurn & {
 }): NonNullable<CommitConversationInput["onBeforeComplete"]> {
   const { db, store, execution, windowId, dialogueMode, replyChannel, completionOnly, sceneOutput,
     initialOutfitBrief, inlineOutfitId, stateOutfitId, sceneBackgrounds, inheritedBackgroundCount,
-    interruptedPlace, resetScene, verifyGoals, checkProgress, pendingMessages } = input;
+    initialPlace, resetScene, verifyGoals, checkProgress, pendingMessages } = input;
   const { sceneLedgerStore, resolvedPreset, replyStageSnapshot, replyStageId, sceneStateRecord,
     stageVerificationStore, cardRevision, frozenReplyStage, cardRuntime } = input.turn;
   const { checkpoint } = sceneOutput.plan;
@@ -192,7 +193,7 @@ export function commitTurnScene(input: SceneTurn & {
       ? store.listMessageSegments(replyMessage.messageId).at(-1) : undefined;
     const lastArrival = lastSegment === undefined ? undefined : sceneBackgrounds
       .slice(inheritedBackgroundCount).reverse().find(point => point.offset <= lastSegment.startOffset)?.background;
-    // 本轮没有新地点时才补写中断处。否则中断地点会被误当成本轮新站位、陈设的归属地。
+    // 没有后续移动时才补写开场地点或上次中断处，避免把后来的站位与陈设记到旧地点。
     const publishedPlace = lastArrival && locationPatch(lastArrival);
     const source = {
       roleName: input.turn.initialRoleMeta.displayName, preset: resolvedPreset,
@@ -236,17 +237,16 @@ export function commitTurnScene(input: SceneTurn & {
         ...(upsertPresent.length && { upsertPresent }), ...(input.gap && { relationshipAndTone: { tone: "" } }),
       });
     }
+    if (resolvedPreset.enabledBuiltinGroups.has("time_and_scene")) {
+      const stated = nearbySceneTime(pendingMessages.map(m => ({ ...m, sender: "user" as const })));
+      reconcileSceneTime(source, collectedScenePatches, stated, sceneOutput.external, resetScene);
+    }
     const grounded = resetScene ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
     const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);
     const hasPlace = lastArrival !== undefined || placement.patches.some(patch => patch.timeAndScene?.location !== undefined);
-    // 时间直接来自玩家，不依赖辅助场记是否交出有效补丁。其余字段仍保留原来的校验和失败标记。
-    const statedTime = resolvedPreset.enabledBuiltinGroups.has("time_and_scene")
-      ? nearbySceneTime(pendingMessages.map(m => ({ ...m, sender: "user" as const }))) : undefined;
     const patches = [
-      ...(interruptedPlace && !hasPlace ? [interruptedPlace] : []),
+      ...(initialPlace && !hasPlace ? [initialPlace] : []),
       ...placement.patches,
-      ...(statedTime && !placement.patches.some(p => p.timeAndScene?.storyTime?.includes(statedTime))
-        ? [{ timeAndScene: { storyTime: statedTime } }] : []),
     ];
     const updated = sceneLedgerStore.commitTurnSceneState({
       outfitId: inlineOutfitId ?? (typeof stateOutfitId === "string" ? stateOutfitId : initialOutfitBrief?.current?.outfitId),
@@ -292,7 +292,7 @@ export function commitTurnScene(input: SceneTurn & {
         sequence: replyMessage.sequence, sourceKey: checkpoint.sourceKey, replyKey: sceneReplyKey(replyMessage.content, input.outputEpoch),
         bindingKey: checkpoint.bindingKey, stageEntryId: updated.stageEntryId, version: updated.version,
         presetVersion: checkpoint.presetVersion, definitionRevision: checkpoint.definitionRevision,
-        resetScene, protectPlace: lastArrival !== undefined || (!!interruptedPlace && !hasPlace), now,
+        resetScene, protectPlace: lastArrival !== undefined || (!!initialPlace && !hasPlace), now,
       };
       if (new SceneExtractionStore(db, execution.roleId).enqueue(anchor)) {
         new SceneFieldStore(db, execution.roleId).register(anchor, pendingSceneSignals(updated.state,

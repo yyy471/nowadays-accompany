@@ -3,7 +3,7 @@ export { introducesExample };
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { classifyDialogueFact } from "../../../domain/dialogue-fact-classifier.js";
 import { correctionSignal } from "../recall-history-retrieval.js";
-import { calendarArrival, statedSceneTime } from "../../../domain/player-input.js";
+import { calendarArrival, sceneDatePrefix, statedSceneTime } from "../../../domain/player-input.js";
 
 export interface DialogueTimeScope {
   readonly kind: "scene" | "clock";
@@ -16,6 +16,7 @@ export interface DialogueTimeScope {
 
 interface TimeOptions {
   readonly dateChanged: boolean;
+  readonly previousSceneTime?: string;
   /** 无需切开合并来句时，沿用本批已判定的查问信号。 */
   readonly asking?: boolean;
   /** 仅实际时钟提供，时区与本轮日期判定保持一致。 */
@@ -169,7 +170,16 @@ export function dialogueTimeScope(
   const first = pending[0];
   if (!first || pending.some((m, i) => !usable(m, first, first.sequence + i))) return;
   const scene = first.channel !== "phone";
-  const index = scene ? pending.map((m, i) => isLaterScene(m.content, pending[i - 1]?.content)).lastIndexOf(true) : -1;
+  // 同一天的场记可以多次报时。相对日期（如“次日”）则以当下为起点，不能按字面去重。
+  let day = sceneDatePrefix(options.previousSceneTime ?? "");
+  let index = -1;
+  if (scene) pending.forEach((m, i) => {
+    if (!isLaterScene(m.content, pending[i - 1]?.content)) return;
+    const date = sceneDatePrefix(statedSceneTime(m.content) ?? "");
+    if (date && date === day && /^(?:第|周|星期|礼拜|本|这|[^周]+月)/u.test(date)) return;
+    index = i;
+    day = date;
+  });
   const asking = index <= 0 && options.asking !== undefined ? options.asking :
     asksAboutGap(pending.slice(Math.max(0, index)).map(m => m.content).join("\n"));
   if (index >= 0) {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sharesDetail } from "./dialogue-fact-classifier.js";
-import { playerEvidenceSpans } from "./player-input.js";
+import { playerEvidenceSpans, sceneDatePrefix, sceneWeekday } from "./player-input.js";
 import { onlyDenied, playerStatement, preservesNegation, supportsPersonalAttribution } from "./summary-evidence.js";
 
 const key = z.string().trim().min(1).max(200);
@@ -219,6 +219,7 @@ export function factTime(domain: FactCandidate["timeDomain"], value: string): st
       return dayPart;
     }
     if (!parsed.relative && parsed.minutes !== null) {
+      if (sceneWeekday(text) !== undefined) return sceneDatePrefix(text) + " " + formatClock(parsed.minutes);
       return `T${formatClock(parsed.minutes)}`;
     }
     return text;
@@ -262,6 +263,10 @@ export function compareFactTime(domain: FactCandidate["timeDomain"], a: string, 
     return 0;
   }
   if (pa.day === null && pb.day === null && !pa.relative && !pb.relative) {
+    const weekdayA = sceneWeekday(ta), weekdayB = sceneWeekday(tb);
+    if (weekdayA !== undefined && weekdayB !== undefined && weekdayA !== weekdayB) {
+      return Math.sign(weekdayA - weekdayB);
+    }
     if (pa.minutes !== null && pb.minutes !== null && pa.minutes !== pb.minutes) {
       return pa.minutes < pb.minutes ? -1 : 1;
     }

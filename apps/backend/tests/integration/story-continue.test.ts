@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { rebuildStoryProgress } from "../../src/application/conversation/story-progress.js";
 import { projectStoryProgress } from "../../src/domain/story-progress.js";
+import { STORY_AUTO_CONTINUE_PROMPT_TEXT, STORY_MODE_PROMPT_TEXT } from "../../src/domain/dialogue-preset.js";
 import { sceneFields } from "../../src/domain/scene-field-overlay.js";
 import { STORY_CONTINUE_INPUT } from "../../src/application/conversation/conversation-prompt-builder.js";
 import { ModelRequestFailedError } from "../../src/domain/errors.js";
@@ -237,7 +238,7 @@ function readExecutionFacts(fixture: Fixture): {
 }
 
 test("故事进度按正式原件重建，零关注线允许留白，进度只进动态尾部", async () => {
-  const fixture = createFixture(["门开了。你愿意进去吗？","她停在门边。"].map(text => [
+  const fixture = createFixture(["潮线退了。你愿意登船吗？","她把缆绳松了半圈。"].map(text => [
     {type:"text_delta",text}, {type:"completed",stopReason:"stop"},
   ]));
   try {
@@ -250,8 +251,9 @@ test("故事进度按正式原件重建，零关注线允许留白，进度只�
     assert.ok(first && second);
     assert.equal(first.system,second.system);
     assert.doesNotMatch(second.system,/【故事进度】/);
-    assert.match(second.turnContext ?? "",/【故事进度】.*你愿意进去吗/);
-    assert.match(second.turnContext ?? "",/不替玩家作重大决定.*自然留白/);
+    assert.match(second.turnContext ?? "",/【故事进度】.*你愿意登船吗/);
+    assert.ok(second.turnContext?.includes(STORY_AUTO_CONTINUE_PROMPT_TEXT));
+    assert.match(second.turnContext ?? "", /没拿定主意.*不替玩家.*选择/u);
     withStorage(fixture,({business:{db}}) => {
       const row = db.prepare("SELECT * FROM story_progress_projections").get() as Record<string,unknown>;
       assert.equal(row.active_thread_ids_json,"[]");
@@ -260,7 +262,7 @@ test("故事进度按正式原件重建，零关注线允许留白，进度只�
       const p = rebuildStoryProgress(db,fixture.roleId,fixture.windowId,new Date().toISOString());
       assert.equal(p.sourceSequence,2);
       assert.deepEqual(p.pendingPlayerChoices,[]);
-      assert.doesNotMatch(JSON.stringify(p),/进去吗/);
+      assert.doesNotMatch(JSON.stringify(p),/登船吗/);
     });
   } finally { await fixture.close(); }
 });
@@ -505,7 +507,7 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
 test("故事模式普通续写使用多段叙述提示，与自动推进区别", async () => {
   const fixture = createFixture([
     [
-      { type: "text_delta", text: "她把窗合上了一半。" },
+      { type: "text_delta", text: "她给布偶缝上一颗红纽扣。" },
       { type: "completed", stopReason: "stop" },
     ],
   ]);
@@ -513,7 +515,7 @@ test("故事模式普通续写使用多段叙述提示，与自动推进区别",
     const base = await start(fixture);
     await enableStory(base, fixture);
     const sent = await api(base, "POST", messageRoute(fixture), {
-      content: "继续。",
+      content: "接着写那只丢了眼睛的布偶吧。",
       submissionId: randomUUID(),
     });
     assert.equal(sent.status, 201);
@@ -523,7 +525,7 @@ test("故事模式普通续写使用多段叙述提示，与自动推进区别",
       requests: Array<{ system: string; turnContext?: string }>;
     }).requests[0];
     assert.ok(request);
-    assert.match(request!.system, /当前是故事模式：/);
+    assert.ok(request!.system.includes(STORY_MODE_PROMPT_TEXT));
     assert.match(request!.system, /几段自然连贯的小说式叙述/);
     assert.doesNotMatch(request!.system, /自动推进/);
   } finally {

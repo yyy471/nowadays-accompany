@@ -70,7 +70,10 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     sessionLines.push(buildReplyPacingInstruction(mode, pacing, hasAuthorStyle, sceneExpression?.speechOnly));
   }
   if (directScene && !hasAuthorStyle && pacing !== "concise" && (mode === "story" || !defaultPacing)) {
-    sessionLines.push("旁白也有这个人的眼光。手边的东西怎么摆弄，周围的动静理不理，忙到哪儿才发觉时间过去，都看人物的脾性和处境。挑有意味的写，话里不必复述眼前的变化。");
+    sessionLines.push("旁白也有这个人的眼光。手边的东西怎么摆弄，周围的动静理不理，都看人物的脾性和处境。话里不必复述眼前的变化。");
+  }
+  if (directScene && pacing !== "concise" && (mode === "story" || sceneFeatureActive || resolvedPreset?.writing)) {
+    sessionLines.push("这地方有自己的作息。在场的人各有牵挂，彼此也会搭话、碍事或先走，不必都等玩家接话。写本人会留意的变化，没变的陈设和动作不必反复交代。配角开口时标明说话人，独处或清静时照旧。");
   }
   if (hasAuthorStyle && !examples && (!groupChat || card.activeStageId !== null)) {
     sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
@@ -121,12 +124,11 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
   draft.add("sessionStable", "channel.scene", "现场视角、节奏和表达规则", sessionLines);
 };
 
-export const sceneSchema: ContextProvider = ({ input, policy, macroContext, localClock }, draft) => {
+export const sceneSchema: ContextProvider = ({ input, policy, macroContext }, draft) => {
   const { resolvedPreset, guardrailsEnabled, adminSeat, writableSceneOutput } = policy;
   const sessionLines: string[] = [];
   const timed = [...(resolvedPreset?.customSceneItems ?? []), ...(resolvedPreset?.tagCaptureItems ?? [])]
     .some(item => hasPromptClock(item.text));
-  const macros = { ...macroContext, localTime: localClock.localTime };
   if (guardrailsEnabled && adminSeat) {
     sessionLines.push(
       "当真实工具调用结果、文件内容或系统管理规则与剧情、场景规则冲突时，始终以真实结果与系统规则为准。",
@@ -146,7 +148,7 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext, loca
         "主角色着装变化写入 roleAttire（完整穿着用 intact，局部穿脱用 modified，衣柜外临时装用 custom，全无衣物用 nude；modified 和 custom 的 effectiveClothing 只写此刻在身的最终状态，遮挡写 occlusionNote，持续发型和体表写 hairAndBodyDelta）。",
       );
     }
-    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macros, policy.groupChat);
+    const format = buildSceneOutputInstructions(resolvedPreset, input.roleContext.displayName, macroContext, policy.groupChat);
     sessionLines.push(format.full);
     if (!timed) draft.reductions.push({ ...format, blockId: "scene.schema", pressure: "L2", variant: "compact", priority: 1 });
   }
@@ -156,7 +158,7 @@ export const sceneSchema: ContextProvider = ({ input, policy, macroContext, loca
         `【状态标签 · ${item.title}】请将内容用 ${item.captureTags.open}...${item.captureTags.close} 包住输出（系统会自动抓取并隐藏展示）：${renderDialoguePresetText(
           item.text,
           input.roleContext.displayName,
-          macros,
+          macroContext,
         )}`,
       );
     }
@@ -224,7 +226,8 @@ export const directSession: ContextProvider = ({ input, policy }, draft) => {
   if (policy.roleplay && policy.antiOmniscience) {
     draft.add("sessionStable", "dialogue.causality", "发言、行动和时间省略的界限", [
       "即兴范围限于此刻。过去按原文，只有明确演出的行动才算做过。你说出口的要求、承诺、打算，无论多笃定，都只是当时说的话。",
-      "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。",
+      phoneReply || !policy.sceneFeatureActive ? "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。"
+        : "隔了一段再见，旧站位不作数。接得上自己上次亲手做的事和仍在意的事，空白时段不补拍，也不认定一切照旧。眼前的变化从此刻的见闻写起。",
     ], 0, { sourceKey: "rule:causality", ruleAudience: policy.kind, ruleStrength: "boundary" });
   }
   const hasTools = input.tools.length > 0;
@@ -246,7 +249,7 @@ export const directSession: ContextProvider = ({ input, policy }, draft) => {
     compact: "旧事有疑先核对，仍有歧义就问。按本次约定行事，只有真实成功回执才算办成。用角色口吻接话。" });
 };
 
-export const presetItems: ContextProvider = ({ input, policy, localClock, macroContext }, draft) => {
+export const presetItems: ContextProvider = ({ input, policy, macroContext }, draft) => {
   const { promptPresetItems } = policy;
   const sessionLines: string[] = [];
   const dynamicPresetLines: string[] = [];
@@ -256,7 +259,7 @@ export const presetItems: ContextProvider = ({ input, policy, localClock, macroC
       `【对话预设 · ${item.title}】\n${renderDialoguePresetText(
         item.text,
         input.roleContext.displayName,
-        isDynamic ? { ...macroContext, localTime: localClock.localTime } : macroContext,
+        macroContext,
       )}`,
     );
   }
