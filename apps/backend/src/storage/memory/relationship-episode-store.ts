@@ -1,7 +1,6 @@
 import type Database from "better-sqlite3";
 import { disputesRepair, repairSpeech, withdrawsPreviousSpeech, type RelationshipEpisode } from "../../domain/relationship-episode.js";
 import type { ExperienceReference, ExperienceScope } from "../../domain/experience-reference.js";
-import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 
 export class RelationshipEpisodeStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) { }
@@ -66,12 +65,6 @@ export class RelationshipEpisodeStore {
       last.set(r.actor, r);
     }
     return found;
-  }
-  hasReplySince(windowId: string, since: string, until: string) {
-    return !!this.db.prepare(`SELECT 1 FROM experience_references r JOIN messages m ON r.source_id=m.message_id
-      WHERE r.role_id=? AND r.actor_id=? AND r.scope_kind='direct' AND r.scope_id=? AND r.story_time IS NULL
-      AND r.status='completed' AND m.deleted_at IS NULL AND r.occurred_at>? AND r.occurred_at<=? AND ${DESKTOP_MODEL_MESSAGE_SQL} LIMIT 1`)
-      .get(this.roleId, this.roleId, windowId, since, until);
   }
   save(e: RelationshipEpisode, previous: string | null, ids: string[], now: string) {
     if (previous) this.db.prepare(`UPDATE relationship_episode_versions SET status='superseded',valid_to=?,updated_at=?

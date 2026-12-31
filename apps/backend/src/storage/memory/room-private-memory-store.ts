@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
-import { compareFactTime } from "../../domain/memory-fact.js";
+import { atOrBeforeStory } from "../../domain/experience-clock.js";
 import { containsReportedSpeech, segmentMessage } from "../../domain/message-segments.js";
 import { publicRoomSceneText } from "../../domain/player-input.js";
 import { replyFormat } from "../../domain/reply-format.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { sha256 } from "./evidence.js";
 
 /** 仅在该角色业务库内读写引用。原文、提示和判断理由都不进入房间或执行快照，话题与场合只存摘要值。 */
@@ -64,7 +65,7 @@ export function privateLines(db: Database.Database, roleId: string, now: string,
       AND x.status='completed' AND x.trigger_type='user_message' AND x.story_intent_id IS NULL AND x.room_id IS NULL
       AND (e.execution_id IS NULL OR e.execution_id=x.execution_id)
       AND m.is_opening=0 AND m.deleted_at IS NULL AND m.claimed_by_execution_id IS NULL
-      AND m.source_platform IN ('nowadays','qq') AND m.channel IN ('phone','scene')
+      AND m.source_platform IN ('nowadays','qq') AND m.channel IN ('phone','scene') AND ${DESKTOP_MODEL_MESSAGE_SQL}
       AND r.status='completed' AND r.occurred_at=m.created_at
       AND ((m.sender='user' AND m.status='received' AND r.actor_id='player')
         OR (m.sender='assistant' AND m.status='completed' AND r.actor_id=w.role_id))
@@ -82,10 +83,7 @@ export function privateLines(db: Database.Database, roleId: string, now: string,
     ORDER BY m.sequence DESC`).all({ roleId, ...(ids && { ids: JSON.stringify(ids) }) }) as Original[];
   return rows.flatMap(({ hash, mode, roleName, ...line }) => {
     if (!(Date.parse(line.createdAt) <= Date.parse(now)) || sha256(line.text) !== hash) return [];
-    if (line.storyTime && storyTime !== undefined) {
-      const order = compareFactTime("story", line.storyTime, storyTime);
-      if (order === null || order > 0) return [];
-    }
+    if (line.storyTime !== null && !atOrBeforeStory(line.storyTime, storyTime ?? "")) return [];
     // 玩家心声、控制块和转述不当作角色亲历。现场保留可观察的动作，避免把叙述归成说过的话。
     const text = line.channel === "scene" ? publicRoomSceneText(line.text) : line.text;
     if (!text.trim() || replyFormat(text) || containsReportedSpeech(text) ||
@@ -97,6 +95,17 @@ export function privateLines(db: Database.Database, roleId: string, now: string,
     if (!parts.length || parts.some(p => p.otherSpeaker)) return [];
     return [{ ...line, text }];
   });
+}
+
+/** 只核对轮次是否完整，不能把被过滤的正文补进来。缺失的那句可能恰好约束了整次往来。 */
+export function partialPrivateExchanges(db: Database.Database, lines: readonly PrivateLine[]) {
+  const selected = new Map<string, number>();
+  for (const { executionId } of lines) selected.set(executionId, (selected.get(executionId) ?? 0) + 1);
+  const totals = db.prepare(`SELECT value id,
+      (SELECT count(*) FROM messages WHERE sender='user' AND processed_by_execution_id=j.value) incoming,
+      (SELECT count(*) FROM messages WHERE sender='assistant' AND execution_id=j.value) replies
+    FROM json_each(?) j`).all(JSON.stringify([...selected.keys()])) as { id: string; incoming: number; replies: number }[];
+  return new Set(totals.filter(t => !t.incoming || !t.replies || t.incoming + t.replies !== selected.get(t.id)).map(t => t.id));
 }
 
 /** 旧事的索引有时只指向一方的发言。带上同次对话的另一方，保留归属、否定和保密约定。 */

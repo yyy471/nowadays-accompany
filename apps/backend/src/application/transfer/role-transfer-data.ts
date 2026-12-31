@@ -57,9 +57,9 @@ const PROJECTION = {
   tool_results: "tool_call_id status raw_response_json adapted_result_json diagnostic_code error_json saved_at previous_status previous_diagnostic_code previous_raw_response_json previous_adapted_result_json previous_error_json reconciled_at reconciled_by_call_id",
   memory_batches: "batch_id role_id status input_from_sequence input_to_sequence context_budget_chars output_reserve_chars attempt_count last_error_code started_at finished_at created_at",
   memory_triggers: "trigger_id role_id kind window_id task_id consumed_at batch_id created_at",
-  // v1 固定白名单只携带原有证据与事件。V63 引用、参与者和反向索引在目标机按可核验原件重建。
+  // v1 只额外携带直聊消息原件的非初始修订号。引用、参与者和反向索引在目标机按原件重建。
   // v1 无群房见证快照与事实版本契约，故不迁移独立事实及其来源，也绝不迁移待重算队列。
-  evidence_records: "evidence_id role_id source_kind source_id window_id task_id execution_id source_status occurred_at local_date role_sequence created_at",
+  evidence_records: "evidence_id role_id source_kind source_id window_id task_id execution_id source_status occurred_at local_date role_sequence created_at source_revision",
   evidence_processing: "evidence_id status last_batch_id attempt_count next_retry_at deferred_after_sequence last_error_code updated_at",
   memory_evidence_segments: "evidence_id segment_index from_char to_char status batch_id updated_at",
   daily_summaries: "summary_id role_id experience_date topic summary version created_at updated_at",
@@ -133,6 +133,7 @@ const TRANSFER_COLUMN_DEFAULTS: Partial<Record<TransferTable, Record<string, Tra
   character_threads:{topic_key:null,time_domain:"real_utc",timeline_key:"real",event_at:null,last_confirmed_at:null},
   windows: { dialogue_mode: "chat", story_auto_continue: 0, scene_ledger_enabled: null, dialogue_preset_json: null },
   executions: { dialogue_mode: "chat", story_intent_id: null, dialogue_preset_version: null },
+  evidence_records: { source_revision: 1 },
   window_scene_states: { section_meta_json: null },
   messages: { deleted_at: null, is_opening: 0 },
   message_segments: { background_json: null },
@@ -149,6 +150,42 @@ export function isDefaultTransferColumn(table: TransferTable, column: string, va
 
 export function optionalTransferColumns(table: TransferTable): string[] {
   return Object.keys(TRANSFER_COLUMN_DEFAULTS[table] ?? {});
+}
+
+/** 双向核对同一份直聊原件，修订号不能从待验证的派生依赖反推。 */
+function messageRevisions(db: Database.Database, roleId: string) {
+  const rows = db.prepare(`SELECT r.evidence_id id,r.source_revision revision FROM experience_references r
+    JOIN evidence_records e USING(role_id,evidence_id,source_id)
+    WHERE r.role_id=? AND r.scope_kind='direct' AND r.status='completed' AND r.source_revision>1
+      AND e.source_kind='message' AND e.window_id=r.scope_id`)
+    .all(roleId) as { id: string; revision: number }[];
+  const revisions = new Map(rows.map(row => [row.id, row.revision]));
+  return new Map(interactionSources(db, roleId, [...revisions.keys()]).map(s => [s.evidenceId, revisions.get(s.evidenceId)!]));
+}
+
+export function captureMessageRevisions(db: Database.Database, tables: TransferTables) {
+  const revisions = messageRevisions(db, String(tables.roles[0]!.role_id));
+  if (!revisions.size) return;
+  for (const row of tables.evidence_records) {
+    const revision = revisions.get(String(row.evidence_id));
+    if (revision !== undefined) row.source_revision = revision;
+  }
+}
+
+/** 先单独重建有修订的直聊原件，旧包和初版原件仍走统一回填。 */
+export function restoreMessageRevisions(db: Database.Database, roleId: string, rows: TransferRow[]) {
+  const revised = rows.filter(row => row.source_revision !== undefined);
+  if (!revised.length) return;
+  const refs = new ExperienceReferenceStore(db);
+  for (const row of revised) {
+    const revision = row.source_revision;
+    if (row.source_kind !== "message" || typeof revision !== "number" || !Number.isSafeInteger(revision) ||
+        revision <= 1 || revision >= Number.MAX_SAFE_INTEGER) throw Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
+    refs.register(String(row.evidence_id), undefined, revision);
+  }
+  const revisions = messageRevisions(db, roleId);
+  if (revised.some(row => revisions.get(String(row.evidence_id)) !== row.source_revision))
+    throw Error("ROLE_TRANSFER_INTERACTION_SOURCE_INVALID");
 }
 
 export function sha256(data: string | Buffer): string {
@@ -476,8 +513,9 @@ function filterNarratives(db:Database.Database,t:TransferTables,roleId:string,pr
       d.dependency_id===r.evidenceId && d.dependency_revision===r.sourceRevision))) return false;
     const kind=e.episode_kind as EpisodeKind;
     // 旧指引仅作为历史存档的白名单值，保留包指纹。运行时总从原件和现行规则重建提示。
-    const legacyRepair=kind==="repair" && e.current_guidance==="已说开的部分不必反复道歉，仍有疑问就先听对方的说法。";
-    if (!Object.hasOwn(patterns,kind) || !legacyRepair && e.current_guidance!==patterns[kind].guidance ||
+    const legacyGuidance=kind==="repair" && e.current_guidance==="已说开的部分不必反复道歉，仍有疑问就先听对方的说法。" ||
+      kind==="shared_ritual" && e.current_guidance==="若对方也有兴致，可以沿用熟悉的问候或小习惯。";
+    if (!Object.hasOwn(patterns,kind) || !legacyGuidance && e.current_guidance!==patterns[kind].guidance ||
         !["尚未形成稳定习惯","双方曾这样交流","双方曾澄清误会","双方多次这样相处"].includes(String(e.before_text)) ||
         !["双方曾这样交流","双方曾澄清误会","双方多次这样相处"].includes(String(e.change_text))) return false;
     const a=directAudience(roleId,first.scope.windowId,first.scope.channel);

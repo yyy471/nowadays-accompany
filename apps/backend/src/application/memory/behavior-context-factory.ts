@@ -20,7 +20,7 @@ import { mentionsPrivateChat, mentionsRoom, recentRoomMemories, roomRapportHint 
 
 type Focus =
   | { mode: "direct"; query: string; userLine: string }
-  | { mode: "room"; query: string; channel: "scene" | "phone" }
+  | { mode: "room"; query: string; channel: "scene" | "phone"; privateStoryTime?: string | undefined }
   | { mode: "autonomy"; query: string; reflection: boolean }
   | { mode: "passive" };
 
@@ -111,7 +111,8 @@ export class BehaviorContextFactory {
       : undefined;
     const guidance=focus.mode==="autonomy" ? [] : relationshipGuidance(this.db,this.roleId,this.audience,query,now);
     const preferences = this.preferences.relevant(this.audience, query);
-    const roomRapport = focus.mode === "room" && roomRapportHint(this.db, this.roleId, this.audience, focus.channel);
+    const roomRapport = focus.mode === "room" &&
+      roomRapportHint(this.db, this.roleId, this.audience, focus.channel, now, focus.privateStoryTime);
     const roomMemories = focus.mode === "direct"
       ? recentRoomMemories(this.db, this.roleId, this.audience, focus.userLine, now) : [];
     const roomNamed = focus.mode === "direct" && mentionsRoom(focus.userLine);

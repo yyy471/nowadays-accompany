@@ -1,29 +1,45 @@
 import type Database from "better-sqlite3";
+import { atOrBeforeStory } from "../../domain/experience-clock.js";
 import { PLAYER_ID } from "../../domain/experience-reference.js";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { INTERNAL_WINDOW_SOURCE, sha256 } from "./evidence.js";
 import { ExperienceReferenceStore } from "./experience-reference-store.js";
 
-/** 只计算本人的相处节奏，不读出任一方的原话、称谓、话题、窗口或时刻。 */
-export function directRapport(db: Database.Database, roleId: string, channel: "phone" | "scene") {
-  // 同一次执行的来信和回信都应仍然有效。自主唤醒、单向来信、撤回和中断均不算一次往来。
-  const rows = db.prepare(`SELECT m.channel=? AND length(trim(m.content)) <= 40 AS brief
+/** 只核实是否有过双方见证的往来。问答须来自同一轮，不读取原话或推断相处习惯。 */
+export function directRapport(db: Database.Database, roleId: string, now: string, storyTime?: string) {
+  const rows = db.prepare(`WITH witnessed AS NOT MATERIALIZED (
+    SELECT m.window_id,m.sender,m.status,m.sequence,m.execution_id,m.processed_by_execution_id,r.story_time,r.actor_id
     FROM messages m JOIN windows w USING(window_id)
-    JOIN executions x ON x.execution_id=m.execution_id AND x.window_id=m.window_id AND x.role_id=w.role_id
-    JOIN evidence_records e ON e.source_kind='message' AND e.role_id=w.role_id AND e.source_id=m.message_id
-    JOIN experience_references r ON r.evidence_id=e.evidence_id AND r.role_id=w.role_id
-    WHERE w.role_id=? AND w.source<>? AND x.status='completed' AND x.trigger_type='user_message'
-      AND m.sender='assistant' AND m.status='completed' AND m.deleted_at IS NULL AND length(trim(m.content))>0
-      AND r.scope_kind='direct' AND r.scope_id=m.window_id AND r.status='completed' AND r.actor_id=w.role_id
-      AND EXISTS (SELECT 1 FROM messages u
-        JOIN evidence_records ue ON ue.source_kind='message' AND ue.role_id=w.role_id AND ue.source_id=u.message_id
-        JOIN experience_references ur ON ur.evidence_id=ue.evidence_id AND ur.role_id=w.role_id
-        WHERE u.sender='user' AND u.processed_by_execution_id=x.execution_id AND u.deleted_at IS NULL
-          AND u.window_id=m.window_id AND u.sequence<m.sequence AND ur.status='completed'
-          AND ur.scope_kind='direct' AND ur.scope_id=u.window_id AND ur.actor_id=?)
-    ORDER BY e.role_sequence DESC LIMIT 3`).pluck().all(channel, roleId, INTERNAL_WINDOW_SOURCE, PLAYER_ID);
-  if (!rows.length) return;
-  return { repeated: rows.length === 3, brief: rows.length === 3 && rows.every(Boolean) };
+    JOIN evidence_records e ON e.role_id=w.role_id AND e.source_kind='message' AND e.source_id=m.message_id
+      AND e.window_id=m.window_id AND e.source_status=m.status
+      AND (e.execution_id IS NULL OR e.execution_id=CASE m.sender WHEN 'user' THEN m.processed_by_execution_id ELSE m.execution_id END)
+    JOIN experience_references r ON r.evidence_id=e.evidence_id AND r.role_id=w.role_id AND r.source_id=m.message_id
+      AND r.scope_kind='direct' AND r.scope_id=m.window_id AND r.channel=m.channel AND r.status='completed'
+    WHERE w.role_id=@roleId AND w.source<>@internal AND m.deleted_at IS NULL AND m.is_opening=0
+      AND m.claimed_by_execution_id IS NULL AND m.created_at<=@now AND r.occurred_at=m.created_at
+      AND m.source_platform IN ('nowadays','qq') AND ${DESKTOP_MODEL_MESSAGE_SQL}
+      AND (m.sender<>'assistant' OR trim(m.content)<>'')
+      AND EXISTS (SELECT 1 FROM experience_participants WHERE evidence_id=r.evidence_id
+        AND relation='actor' AND participant_id=r.actor_id)
+      AND EXISTS (SELECT 1 FROM experience_participants WHERE evidence_id=r.evidence_id
+        AND relation='witness' AND participant_id=w.role_id)
+      AND EXISTS (SELECT 1 FROM experience_participants WHERE evidence_id=r.evidence_id
+        AND relation='witness' AND participant_id=@player)
+  )
+  SELECT u.story_time AS incoming, m.story_time AS reply FROM witnessed m
+    JOIN executions x ON x.execution_id=m.execution_id AND x.window_id=m.window_id AND x.role_id=@roleId
+    JOIN witnessed u ON u.window_id=m.window_id AND u.processed_by_execution_id=x.execution_id AND u.sequence<m.sequence
+    WHERE m.sender='assistant' AND m.status='completed' AND m.actor_id=@roleId
+      AND u.sender='user' AND u.status='received' AND u.actor_id=@player
+      AND x.status='completed' AND x.trigger_type='user_message'
+      AND x.story_intent_id IS NULL AND x.room_id IS NULL`)
+    .iterate({ roleId, internal: INTERNAL_WINDOW_SOURCE, player: PLAYER_ID, now }) as Iterable<{ incoming: string | null; reply: string | null }>;
+  // 新房首棒可能还没有场记。没有可比时刻时，仅使用不依赖剧情坐标的交流。
+  for (const { incoming, reply } of rows) {
+    if (atOrBeforeStory(incoming ?? undefined, storyTime ?? "") && atOrBeforeStory(reply ?? undefined, storyTime ?? "")) return true;
+  }
+  return false;
 }
 
 export type RoomQuote = {

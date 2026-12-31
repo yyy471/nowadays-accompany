@@ -5,15 +5,13 @@ import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { recallTopics } from "../../domain/memory-query-tokens.js";
 import { directRapport, directRoomNames, directRoomQuotes } from "../../storage/memory/room-memory-store.js";
 
-/** 只给这位演员的语气参考。没有私聊原话、偏好文案或基于当前话题探测私聊的入口。 */
-export function roomRapportHint(db: Database.Database, roleId: string, audience: ExperienceAudience, channel: "scene" | "phone") {
+/** 只让本人记得和玩家交流过。其他听众不继承这段经历。 */
+export function roomRapportHint(db: Database.Database, roleId: string, audience: ExperienceAudience,
+    channel: "scene" | "phone", now = new Date().toISOString(), storyTime = audience.storyTime) {
   if (audience.scope.kind !== "room" || audience.actorId !== roleId ||
+      audience.scope.channel && audience.scope.channel !== channel ||
       !audience.presentIds.includes(roleId) || !audience.presentIds.includes(PLAYER_ID)) return;
-  const rapport = directRapport(db, roleId, channel);
-  if (!rapport) return;
-  const opening = rapport.repeated ? "和玩家接话可以沿用惯常的节奏。" : "和玩家已有过交流，不必重新自我介绍。";
-  const pace = rapport.brief ? "你平时回应简短，这次也可以几句接住。" : "";
-  return opening + pace + "依当前关系和在场的人把握分寸，独处时的私称留给两个人。";
+  if (directRapport(db, roleId, now, storyTime)) return "你和玩家有过交流。独处时的私称留给两个人。";
 }
 
 const roomMarker = /手机群|群聊|群里|群中|群消息|群内|群组|群(?=[，,。！？?!\s])|线下聚会/u;

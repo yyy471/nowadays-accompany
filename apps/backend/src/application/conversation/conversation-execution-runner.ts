@@ -82,6 +82,7 @@ import {
 } from "./turn-engine.js";
 import { dialogueFactHistory, earlierExchange, findAgentEvidence } from "./conversation-history.js";
 import { prepareDialogueExperience } from "./roleplay/experience.js";
+import { familiarExchange } from "./roleplay/familiar-exchange.js";
 import { bindDialogueRecallTools, projectDialogueRecall, refreshDialogueRecallMessages } from "./dialogue-recall-projection.js";
 import {
   formatModelFailureReason,
@@ -540,11 +541,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         // 没写相对日期的现场邀约也可能命中私人经历。先冻结当前时钟，再按这次对话的受众检索。
         recall: directDialogue && replyChannel === "scene"
           ? { kind: "afterFreeze", run: (turn, signal) => {
-              const ledger = turn.frozenSceneState?.timeAndScene;
-              if (ledger?.clockMode === "story" || dialogueMode === "story") {
-                // 展示开关只影响提示内容。核对原话仍用已冻结的账本，时间未知才沿用剧情域的空串。
-                audience.storyTime = ledger?.clockMode === "story" ? ledger.storyTime ?? "" : "";
-              }
+              if (turn.storyTime !== undefined) audience.storyTime = turn.storyTime;
               return recallFor(signal, audience.storyTime !== undefined);
             } }
           : { kind: "independent", run: recallFor },
@@ -654,8 +651,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const previousDate = !storyClock && previousUserAt ? localDate(previousUserAt) : undefined;
       // 跨午夜排队不能改变两次用户发言之间的时间。处理中使用的当地日期仍供工具和当前时钟使用。
       const firstDate = !storyClock && pendingMessages.length ? localDate(pendingMessages[0]!.createdAt) : undefined;
+      // 合并领取也会跨午夜。区间从首条逐条划分，表情和神态则以最后一条实际来句为准。
+      const lastDate = !storyClock && pendingMessages.length ? localDate(pendingMessages.at(-1)!.createdAt) : undefined;
       const pendingLines = pendingMessages.map(m => m.content);
-      const sceneHistory = previousDate && previousDate === firstDate ? recent : [];
+      const sceneHistory = previousDate && previousDate === lastDate ? recent : [];
       const playerTime = dialogueRecallEnabled && pendingMessages.length
         ? nearbySceneTime(replyChannel === "scene" ? [...sceneHistory, ...pendingMessages.map(m => ({ ...m, sender: "user" as const }))] : sceneHistory)
         : undefined;
@@ -670,10 +669,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
       const resetScene = laterScene && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
-      const gap = !!previousDate && !!firstDate && previousDate < firstDate;
+      const gap = !!lastDate && ((!!previousDate && previousDate < lastDate) || (!!firstDate && firstDate < lastDate));
       // 隔夜后若先发了短信，最近来句已经是今天，仍不能把上次见面的神态当作此刻。
-      const sceneDate = sceneStateRecord?.updatedAt && firstDate ? localDate(sceneStateRecord.updatedAt) : undefined;
-      const emotionGap = gap || !!sceneDate && !!firstDate && sceneDate < firstDate;
+      const sceneDate = sceneStateRecord?.updatedAt && lastDate ? localDate(sceneStateRecord.updatedAt) : undefined;
+      const emotionGap = gap || !!sceneDate && !!lastDate && sceneDate < lastDate;
       if (inlinePerformance && directDialogue) {
         const scope = JSON.stringify([roleId, windowId, replyChannel, dialogueMode, initialRoleMeta.definitionRevision,
           frozenReplyStage?.stageId, frozenReplyStage?.stageEntryId, inlineVoice.revision, inlineVoice.ttsEngine, inlineVoice.enabled]);
@@ -853,6 +852,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(input.withoutContinuityRecord && { allowContinuityRecord: false }),
           ...(stageHandoff ? { stageHandoff } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
+          ...(!round && verifyGoals && !mobile && replyChannel === "phone" && !stageJustChanged &&
+            !priorExchange && !experience.agreement && !experience.interval && !experience.facts && {
+              familiarExchange: familiarExchange(storage.business.db, audience, windowContextState, recent, pendingMessages, this.ctx.timeZone),
+            }),
           recentBoundary,
           laterScene: !!laterScene,
           ...(inertia?.emotionalResidue && sceneGroups?.has("present_and_spatial") &&

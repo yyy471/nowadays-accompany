@@ -302,7 +302,8 @@ export function projectCycleHistory(db: Database.Database, cycle: CycleHistorySe
 }
 
 /** 最多回读一个基础窗口的已压缩原件，历史再长也不扩大查询。 */
-export function readCompactablePrefix(db: Database.Database, input: WindowSummaryCompactorInput): CycleMessage[] {
+export function readCompactablePrefix(db: Database.Database, input: Pick<WindowSummaryCompactorInput,
+    "roleId" | "windowId" | "previousSummary" | "previousCoveredUntilSequence">): CycleMessage[] {
   const end = input.previousCoveredUntilSequence;
   if (!input.previousSummary || end < 1) return [];
   const state = getWindowContextState(db, input.windowId);

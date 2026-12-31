@@ -2,6 +2,11 @@ import { QUOTE_PAIRS } from "./dialogue-markup.js";
 import { actionSpeechSource, performedSpeech, publicRoomSceneText, scanPlayerInput } from "./player-input.js";
 
 const conditional = /假如|假设|要是|如果|举(?:个)?例|比如说|万一|打个比方/u;
+
+/** 原话的条件可能放在后半句，单看拆开的前半句不能确认同意。 */
+export function conditionalSentences(speech: string) {
+  return speech.split(/[。；;！!\n]+/u).filter(s => conditional.test(s) || /只要|前提是|条件是/u.test(s));
+}
 const reported = /听说|据说|转述|复述|引用|原话|写着|写道|消息说|说我|问我|(?:他|她|有人|别人|小\p{Script=Han})说/u;
 const thirdParty = /同事|朋友|室友|同学|家人|妈妈|爸爸|妹妹|哥哥|姐姐|弟弟|老板|别人|^[他她]|[他她](?:叫|让|问|说|提醒|通知)/u;
 const reportLead = /(?:转述|原话是|写着|写道|[^我]说|[对跟]我说|告诉我|发来消息)[：:，,\s]*$/u;

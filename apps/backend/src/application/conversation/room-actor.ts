@@ -503,7 +503,7 @@ export async function runRoomActor(ctx: RoomActorDeps, input: RoomActorInput): P
     const { warnings, skillBriefs } = catalog;
     const tools = catalog.tools.filter(tool => tool.name !== "state_update");
     const behavior = new BehaviorContextFactory(db, roleId, listeners,
-      { mode: "room", channel, query: peerLine || roomPlayerLine || "" });
+      { mode: "room", channel, query: peerLine || roomPlayerLine || "", privateStoryTime: input.privateStoryTime });
     const recall = await ctx.prompt.autoRecall(roleId, executionId, [], [], query, clock?.clockMode === "story", input.signal, ctx.now(), listeners);
     check();
     const clues = history.slice(-6);

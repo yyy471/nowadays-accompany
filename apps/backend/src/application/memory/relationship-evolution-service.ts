@@ -80,7 +80,7 @@ export function episodeBasis(db: Database.Database, roleId: string, a: Experienc
   }
   if ([...events.values()].some(set => set.size !== 2)) return;
   if (related && !sources.some(s => related(s.content))) return;
-  const basis = { scope, timeline, ritual, dates: ritual ? sources.map(s => s.occurredAt) : [], disputed: false, observation: "" };
+  const basis = { scope, timeline, ritual, disputed: false, observation: "" };
   if (kind !== "repair") return { ...basis, active: events.size >= 2 && days.size >= 2, observation: "双方多次这样相处" };
   // 修复是一件具体的事。不能把一方对旧事的表态与另一次谈话里的回应拼成双方共识。
   const confirmed = events.size === 1 && statements.every(Boolean) &&

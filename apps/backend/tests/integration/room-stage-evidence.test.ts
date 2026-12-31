@@ -156,6 +156,31 @@ test("自动档只以主线出边提交，独立复核不见席位私有状态�
   assert.doesNotMatch(f.direct.at(-1)!, /群聊中亲历的玩家原话/u);
 });
 
+test("群内获准的关系已生效，回到主窗只能引述当前剧情时刻之前的发言", async t => {
+  for (const [storyTime, place, visible] of [["第二天上午", "琴房", false], ["第二天晚上", "花店", true]] as const) {
+    const f = setup(t, "allow_main_auto_apply");
+    const chat = f.app.conversation;
+    const { state, version } = chat.getWindowSceneState(f.roleId, f.windowId);
+    chat.updateWindowSceneState(f.roleId, f.windowId, { expectedVersion: version,
+      state: { ...state, timeAndScene: { ...state.timeAndScene, clockMode: "story", storyTime } } });
+    await f.say("【场景：第二天下午 " + place + "】");
+    f.rooms.end(f.roomId, randomUUID());
+    await f.drained();
+    const detail = "阿澄，我在" + place + "当面向你表白。";
+    const source = await f.say(detail);
+    await f.drained();
+    assert.equal(f.status(), "applied");
+    assert.equal(f.stage(), "main");
+    assert.equal(f.db(db => db.prepare("SELECT story_time FROM experience_references WHERE source_id=?").pluck().get(source.turnId)),
+      "第二天下午");
+    await f.message(visible ? "要去看夜景吗？" : "今早吃过饭了？");
+    const prompt = f.direct.at(-1)!;
+    assert.match(prompt, /主线恋人设定/u);
+    assert.equal(prompt.includes(detail), visible);
+    assert.equal(prompt.includes("群聊中亲历的玩家原话"), visible);
+  }
+});
+
 test("HTTP 策略校验、版本冲突、建议核对、拒绝与新证据批准，拒绝跨角色或重复审批", async t => {
   const f = setup(t, "allow_main_review");
   const base = await start(f);

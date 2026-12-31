@@ -49,6 +49,10 @@ export function prepareRoleplayTurn(input: {
     !directDialogue && !isAdminSeat(initialRoleMeta.builtinKey) && initialRoleMeta.definitionPayload.stageCardSet
       ? activeMainStage(db, roleId) : null;
   const frozenSceneState = resumedStage ? resumedStage.sceneState : sceneStateRecord?.state ?? null;
+  // 交接和召回共用同一个已冻结的剧情时刻。未定位的剧情也不能当成现实时间。
+  const ledger = frozenSceneState?.timeAndScene;
+  const storyTime = replyChannel !== "scene" ? undefined : ledger?.clockMode === "story"
+    ? ledger.storyTime ?? "" : dialogueMode === "story" ? "" : undefined;
   // 演出与阶段回执保留原快照。只有提示、世界书及接话读取待核对字段的投影。
   const fields = new SceneFieldStore(db, roleId);
   const projection = frozenSceneState && sceneStateRecord && resolvedPreset
@@ -81,7 +85,7 @@ export function prepareRoleplayTurn(input: {
   const roomHandoff = !transitionAnchor && stageHistory && sceneStateRecord && cardRevision !== null &&
       frozenSceneState?.progression?.currentStageId === replyStageId
     ? new MainStageCandidateStore(db, roleId).handoff(windowId, sceneStateRecord.stageEntryId, cardRevision,
-        sceneStateRecord.stageEnteredAfterSequence, replyChannel) : undefined;
+        sceneStateRecord.stageEnteredAfterSequence, replyChannel, storyTime) : undefined;
   const stageJustChanged = cardRuntime.kind === "staged" && replyStageId !== null &&
     frozenSceneState?.progression?.currentStageId === replyStageId &&
     (!!roomHandoff || (!!transitionAnchor &&
@@ -94,7 +98,7 @@ export function prepareRoleplayTurn(input: {
     resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState,
     emotionAges, promptScene: projection?.state ?? frozenSceneState, uncertainKeys: projection?.uncertainKeys ?? [],
     cardRuntime, replyStageId, cardRevision, stageHistory, stageVerificationStore,
-    frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot, roomHandoff,
+    frozenReplyStage, transitionAnchor, stageJustChanged, replyStageSnapshot, roomHandoff, storyTime,
   };
 }
 

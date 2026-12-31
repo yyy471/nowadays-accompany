@@ -140,6 +140,37 @@ test("跨日先收短信，保留短暂余韵，回到现场不复活昨日潜�
   assert.doesNotMatch(await send("选哪条支流？"), /心有余悸|想独自换条航线/u);
 });
 
+test("同批夜班的两句来信以最后发送日判断隔夜，只有派发变晚时仍延续原神态", async t => {
+  for (const crossed of [true, false]) {
+    let now = Date.parse("2034-08-29T15:52:00Z");
+    const detail = crossed ? "嫌卷尺缠手" : "担心扳手生锈";
+    const scripts = [scene("“给我看看。”", { upsertPresent: [
+      { kind: "role", name: "阿澄", mood: "有些着急", subtext: detail },
+    ] }), scene("“我放在这儿。”")];
+    const f = createFixture(scripts.map(text => [
+      { type: "text_delta", text }, { type: "completed", stopReason: "stop" },
+    ]), { now: () => new Date(now), timeZone: "Asia/Shanghai", autonomyReflection: { enabled: false } });
+    t.after(() => f.close());
+    const { app, roleId, windowId } = f;
+    app.roleAccess.withStore(roleId, ({ business }) =>
+      new RoleDialoguePresetStore(business.db, roleId).saveConfig({ legacySceneLedgerEnabled: true }, null));
+    const send = (content: string) => app.conversation.submitMessage(roleId, windowId,
+      { content, channel: "scene", submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    send(crossed ? "那把卷尺回不去了。" : "这把扳手上全是水。");
+    await app.conversation.waitForIdle(roleId);
+    assert.equal(app.conversation.getWindowSceneState(roleId, windowId).state.present[0]?.subtext, detail);
+    now += 300_000;
+    send(crossed ? "我去拿钳子。" : "给你一块布。");
+    now += crossed ? 240_000 : 60_000;
+    send(crossed ? "工具柜空了。" : "就放在台子上。");
+    now += 300_000;
+    await app.conversation.waitForIdle(roleId);
+    const requests = (f.model as ScriptedChatModel).requests;
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]!.turnContext!.includes(detail), !crossed);
+  }
+});
+
 test("带保留的原谅和去掉引号的转述不替本人表态，普通短信也能让短时提示自然退场", async t => {
   const { send } = conversation(t, [
     scene("“不是每个零件都能补。”", { upsertPresent: [

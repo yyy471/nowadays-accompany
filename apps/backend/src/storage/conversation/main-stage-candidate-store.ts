@@ -129,7 +129,8 @@ export class MainStageCandidateStore {
   }
 
   /** 首次回到直聊只引述获准的玩家原话。撤回、换版、失去披露许可后不再传递原文。 */
-  handoff(windowId: string, stageEntryId: string, revision: number, after: number, channel: "scene" | "phone") {
+  handoff(windowId: string, stageEntryId: string, revision: number, after: number, channel: "scene" | "phone",
+      storyTime?: string) {
     const row = this.db.prepare(read + ` AND window_id=? AND status='applied' AND applied_entry_id=? AND card_revision=?
       AND NOT EXISTS (SELECT 1 FROM messages m JOIN message_scene_snapshots s ON s.message_id=m.message_id
         WHERE m.window_id=? AND m.sequence>? AND m.channel=? AND m.sender='assistant'
@@ -140,8 +141,11 @@ export class MainStageCandidateStore {
     if (!row) return;
     const candidate = decode(row);
     const refs = this.references(candidate);
-    if (!refs.length || stageEvidenceFingerprint(refs) !== candidate.evidenceFingerprint ||
-        refs.some(ref => !experiencePermission(ref, directAudience(this.roleId, windowId, channel)).mayDisclose)) return;
+    if (!refs.length || stageEvidenceFingerprint(refs) !== candidate.evidenceFingerprint) return;
+    const audience = directAudience(this.roleId, windowId, channel);
+    if (storyTime !== undefined) audience.storyTime = storyTime;
+    // 阶段已经生效。原话不可在此刻披露时，只承接阶段本身。
+    if (refs.some(ref => !experiencePermission(ref, audience).mayDisclose)) return { sources: [], room: true };
     const quotes = refs.flatMap(ref => {
       const source = this.source(candidate.scope.roomId, ref.sourceId, ref.sourceRevision);
       return source && ref.actorId === "player" && source.content.length <= 300 ? [source.content] : [];

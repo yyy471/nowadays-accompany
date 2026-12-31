@@ -39,6 +39,18 @@ function setup(t: TestContext) {
   return { business, db, roleId, windowId, service, store, hints, audience, pair };
 }
 
+test("接受解释附有后置条件时保留未决，独立说出的态度不被下一句的假设吞掉", t => {
+  const { pair, hints } = setup(t);
+  pair("我谅解你，只要你先把借条交给我。", "是我理解错了。", 2);
+  assert.deepEqual(hints("我们的关系"), []);
+  pair("我会错意了。", "“我接受你的道歉，如果你肯跟失主讲清楚。”", 6);
+  assert.deepEqual(hints("我们之间"), []);
+  pair("我误会你了。", "我原谅你。要是赶不上末班船，去坐车吧。", 10);
+  assert.match(hints("我们之间").join(""), /你表示谅解/u);
+  pair("好。", "我还没原谅你，如果你急着走就先走。", 13);
+  assert.deepEqual(hints("我们的关系"), []);
+});
+
 test("同批对话中否认、转述、假设和单方道歉都不替另一人确认修复", t => {
   const { pair, store, hints } = setup(t);
   const pairs = [

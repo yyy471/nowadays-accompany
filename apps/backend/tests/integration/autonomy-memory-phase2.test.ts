@@ -296,10 +296,10 @@ test("正式分享在创建、复查、午夜静默与渠道变化时执行同�
   assert.equal(app.services.messages.list(roleId, windowId, 0, 50).items.length, 0);
 });
 
-test("真实直聊跨日形成双方问候，下一轮展示软指引，改口不等整理就退出推荐", async t => {
+test("跨日招呼只在有关时回看，隔天同刻谈到个人口味的改口立即生效", async t => {
   let clock = now;
   const prompts: string[] = [];
-  const f = createFixture(["晚安。", "晚安，明天见。", "知道了。"].map(text => request => {
+  const f = createFixture(["早安，楼下雾大。", "早安，窗子亮堂多了。", "嗯，那我自己泡。", "是有这么回事。"].map(text => request => {
     prompts.push(request.turnContext ?? "");
     return [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }];
   }), { now: () => new Date(clock), timeZone: "Asia/Shanghai", autonomyReflection: { idleBaseMs: 7 * 86_400_000 } });
@@ -309,14 +309,15 @@ test("真实直聊跨日形成双方问候，下一轮展示软指引，改口�
     const prefs = new LearnedPreferenceService(business.db, roleId);
     assert.equal(prefs.propose(teaEvidence(business, roleId, windowId), now)?.status, "active");
   });
-  for (const [i, content] of ["晚安", "今晚也晚安", "以后我不再喜欢红茶了。"].entries()) {
+  for (const [i, content] of ["早安，刚拉开窗帘。", "早安，太阳总算出来了。", "我现在不喜欢红茶了。", "我们之间有过什么默契？"].entries()) {
     clock = at(1440 * i);
     app.conversation.submitMessage(roleId, windowId, { content, channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID() });
     await app.conversation.waitForQuiescent(roleId);
   }
-  assert.equal(prompts.length, 3);
-  assert.doesNotMatch(prompts[1]!, /沿用熟悉的问候/);
-  assert.match(prompts[2]!, /沿用熟悉的问候/);
+  assert.equal(prompts.length, 4);
+  assert.doesNotMatch(prompts[1]!, /几次对话中都提过/);
+  assert.doesNotMatch(prompts[2]!, /沿用熟悉的问候|几次对话中都提过|见面时偏爱红茶/);
+  assert.match(prompts[3]!, /几次对话中都提过“早安”/);
   withStorage(f, ({ business: { db } }) => {
     assert.deepEqual(new LearnedPreferenceService(db, roleId).list(), []);
     assert.equal(db.prepare("SELECT status FROM learned_preferences").pluck().get(), "candidate");

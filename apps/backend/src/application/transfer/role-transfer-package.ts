@@ -21,7 +21,7 @@ import { installCredentialValues, RoleTransferCredentialFilter } from "./role-tr
 import {
   filterInteractionTransfer, INTERACTION_TABLES, THREAD_TABLES, PREFERENCE_TABLES, NARRATIVE_TABLES,
   canonicalJson, isDefaultTransferColumn, normalizeExecutionFacts, optionalTransferColumns, portableTransferTables,
-  rebuildTransferMemorySearch, sha256, sortedRows, TRANSFER_TABLES,
+  captureMessageRevisions, restoreMessageRevisions, rebuildTransferMemorySearch, sha256, sortedRows, TRANSFER_TABLES,
   transferColumns, type TransferRow, type TransferTables,
 } from "./role-transfer-data.js";
 import { assertRegularPath, captureTransferFiles, readBoundedFile, stageTransferFiles, validateTransferFiles } from "./role-transfer-files.js";
@@ -123,6 +123,7 @@ function captureTables(db: Database.Database): TransferTables {
     return [table, rows];
   })) as TransferTables;
   filterInteractionTransfer(db,tables);
+  captureMessageRevisions(db, tables);
   return tables;
 }
 
@@ -517,6 +518,7 @@ function writeBusinessFacts(
       insertRows(db, "role_bindings", general);
       insertRows(db, "role_voice_settings", voice);
       insertRows(db, "role_scene_image_settings", image);
+      restoreMessageRevisions(db, pkg.roleId, tables.evidence_records);
       if (INTERACTION_TABLES.some(name => tables[name as keyof TransferTables]?.length)) {
         // 外键和反向派生触发器都需要目标机重建后的原件。验包沙箱与实际安装走同一条路径。
         backfillExperienceReferences(db);
@@ -558,7 +560,9 @@ function insertRows(db: Database.Database, table: string, rows: TransferRow[]): 
   const statements = new Map<string, Database.Statement>();
   // 每行按自身列集合插入：旧包缺少的 V34 列与默认值列交给数据库默认值，避免跨行串列。
   for (const row of rows) {
-    const columns = Object.keys(row);
+    // 迁移包随原件携带的修订号属于 experience_references，不直接写入 evidence_records。
+    let columns = Object.keys(row);
+    if (table === "evidence_records" && row.source_revision !== undefined) columns = columns.filter(c => c !== "source_revision");
     const statement = `INSERT INTO "${table}" (${columns.map((name) => `"${name}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
     let insert = statements.get(statement);
     if (insert === undefined) {

@@ -9,7 +9,8 @@ import { readStageCardSetFromPayload, resolveActiveStage } from "../../domain/st
 import { sha256 } from "../../storage/memory/evidence.js";
 import { directRoomQuotes } from "../../storage/memory/room-memory-store.js";
 import {
-  privateExchanges, privateHandoff, privateLines, privateWindow, recentPrivateDecisions, type PrivateLine, type PrivateMemoryReceipt,
+  partialPrivateExchanges, privateExchanges, privateHandoff, privateLines, privateWindow, recentPrivateDecisions,
+  type PrivateLine, type PrivateMemoryReceipt,
 } from "../../storage/memory/room-private-memory-store.js";
 import { CharacterThreadService } from "./character-thread-service.js";
 import { LearnedPreferenceService } from "./learned-preference-service.js";
@@ -63,9 +64,11 @@ function actorProfile(input: PrivateContext) {
 }
 
 /** 明示保密是对整次问答的最低约束，与题材和人物无关。含义隐晦、语境相关的边界由角色判断。 */
-function protectedExchanges(lines: PrivateLine[]) {
+function protectedExchanges(db: Database.Database, lines: PrivateLine[]) {
   const restricted = /保密|私密|第三方隐私|私称|暗号|密码|口令|(?:别|不要|不许|不能|不可)(?:再|去|(?:跟|和|对|向|在)[^。！？\n，,]{1,12})?(?:说|讲|提|声张|外传|透露|告诉|公开)|keep (?:it|this) (?:private|secret)|don['’]t tell/iu;
-  return new Set(lines.filter(line => restricted.test(line.text)).map(line => line.executionId));
+  const confidential = partialPrivateExchanges(db, lines);
+  for (const line of lines) if (restricted.test(line.text)) confidential.add(line.executionId);
+  return confidential;
 }
 
 /** 行为意图只能表达公开场合的做法。防止模型把编号、引文或未公开的私聊片段塞进动作。 */
@@ -141,12 +144,13 @@ export async function considerPrivateMemory(db: Database.Database, roleId: strin
   const { lines, setting, topic, last } = chosen;
   const seen = lines.map(line => line.evidenceId);
   const skipped = { seen, setting, topic };
+  const confidential = protectedExchanges(db, lines);
   const current = () => {
     const live = privateLines(db, roleId, input.now, input.audience.storyTime, seen);
     return live.length === lines.length && lines.every(line => live.some(t =>
-      t.evidenceId === line.evidenceId && t.sourceRevision === line.sourceRevision && t.text === line.text));
+      t.evidenceId === line.evidenceId && t.sourceRevision === line.sourceRevision && t.text === line.text &&
+      t.executionId === line.executionId)) && [...partialPrivateExchanges(db, live)].every(id => confidential.has(id));
   };
-  const confidential = protectedExchanges(lines);
   const memories = lines.map((line, i) => ({
     id: i + 1, from: line.sender === "user" ? "玩家" : "本人", channel: line.channel,
     ...(confidential.has(line.executionId) && { privateOnly: true }),

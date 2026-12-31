@@ -9,6 +9,7 @@ import type { WindowContextStateRecord } from "../window-context-cycle.js";
 import type { CardRuntime } from "./card-runtime.js";
 import type { StageHandoff } from "./continuity.js";
 import type { ExperienceContext } from "./experience.js";
+import type { HistoryQuoteProjection } from "../dialogue-continuity.js";
 
 export interface TaskPromptBrief {
   taskId: string;
@@ -58,6 +59,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   lifeProject?: string;
   relationshipGuidance?: readonly string[];
   nostalgia?: string;
+  familiarExchange?: HistoryQuoteProjection | undefined;
   promiseHistory?: string;
   recallWarning: string | null;
   skillBriefs: readonly SkillBrief[];

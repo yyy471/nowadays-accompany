@@ -120,11 +120,11 @@ test("同一条发言里收回再换话题，当轮和之后都不沿用旧立�
   assert.doesNotMatch(await send("你觉得我们之间怎么样了？"), /你表示谅解|玩家表示接受道歉/u);
 });
 
-test("重复出现的心声没有说出口，同场真实问候仍可成为习惯", async t => {
-  const { send } = dialogue(t, ["“早安。我愿意相信你。”", "“早安，我信任你。”", "“早安。”"]);
-  await send("（心想我愿意相信你）「早安，寄件。」");
-  await send("（心想我信任你）「早安，今天来签收。」", day);
-  const next = await send("早安。我们之间还有什么默契？", day);
-  assert.match(next, /沿用熟悉的问候/u);
-  assert.doesNotMatch(next, /珍惜对方主动说出/u);
+test("夜巡搭档听见彼此的招呼，没说出口的信任仍然只在玩家心里", async t => {
+  const { send } = dialogue(t, ["“晚安。我愿意相信你。”", "“晚安，我信任你。”", "“门闩扣上了。”"]);
+  await send("（心想我愿意相信你）「晚安，换岗了。」");
+  await send("（心想我信任你）「今晚风小。晚安。」", day);
+  const next = await send("晚安。我们之间有什么默契吗？", day);
+  assert.match(next, /几次对话中都提过“晚安”/u);
+  assert.doesNotMatch(next, /珍惜对方主动说出|沿用熟悉的问候/u);
 });

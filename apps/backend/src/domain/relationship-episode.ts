@@ -1,4 +1,4 @@
-import { directPlayerClauses } from "./direct-player-clauses.js";
+import { conditionalSentences, directPlayerClauses } from "./direct-player-clauses.js";
 import { isPhoneStageParenthetical } from "./dialogue-markup.js";
 import type { ExperienceReference } from "./experience-reference.js";
 import { containsReportedSpeech, ROOM_SPEECH_MARKER, segmentMessage } from "./message-segments.js";
@@ -15,7 +15,8 @@ export interface RelationshipEpisode {
 
 // 只用双方共同参与的模式作软提示，不推断亲密程度，也不替玩家表态。
 export const patterns: Record<EpisodeKind, { match: RegExp; guidance: string }> = {
-  shared_ritual: { match: /晚安|早安|睡前故事|照老规矩/u, guidance: "若对方也有兴致，可以沿用熟悉的问候或小习惯。" },
+  // 只回顾双方说过的用语，不为今天的相处方式预设建议。
+  shared_ritual: { match: /晚安|早安|睡前故事|照老规矩/u, guidance: "" },
   communication_pattern: { match: /慢慢说|先听我说|先听你说|听你说完|先听再说|先安静|缓一缓|别急着问|慢慢聊/u, guidance: "给对方把话说完的时间，再看是否需要回应。" },
   boundary_adjustment: { match: /别再问|不想谈|不再追问|不追问|不想说|先不提/u, guidance: "尊重对方选择不展开的部分，等对方愿意再听。" },
   trust_change: { match: /愿意相信|谢谢你信任|愿意告诉你|信任你/u, guidance: "珍惜对方主动说出的部分，不推断额外授权。" },
@@ -57,8 +58,11 @@ export function repairSpeech(text: string, channel: Channel = "scene") {
     p.marked ? "“" + p.text + "”" : p.text).join("");
   const spoken = segmentMessage(text, channel === "phone" ? "phone" : ROOM_SPEECH_MARKER.test(text) ? "story" : "chat")
     .filter(p => p.kind === "speech" && !p.otherSpeaker).map(p => p.text).join("\n");
-  const clauses = directPlayerClauses(normalized).clauses.flatMap(s => s.split(/(?<=[?？])/u))
-    .filter(s => spoken.includes(s));
+  const direct = directPlayerClauses(normalized);
+  const qualified = conditionalSentences(direct.speech);
+  // 不从带条件的同一句提取肯定表态。先前明确说出的拒绝和撤回仍能阻止旧结论复活。
+  const clauses = direct.clauses.flatMap(s => s.split(/(?<=[?？])/u))
+    .filter(s => spoken.includes(s) && (!qualified.some(line => line.includes(s)) || disputesClause(s) || withdrawal.test(s)));
   return (parts.some(note) ? clauses.filter(s => withdrawal.test(s) || resolutionMention.test(s) && disputesClause(s)) : clauses).join("。");
 }
 

@@ -79,14 +79,16 @@ test("K07 私聊原话只参与无工具的本人判断，未选用的内容、�
   const audience: ExperienceAudience = { actorId: roleId, scope: { kind: "room", roomId, revision: 1 },
     presentIds: [roleId, secondId, "player"], recipientIds: ["player"] };
   const now = new Date().toISOString();
-  app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+  const hint = app.roleAccess.withStore(roleId, ({ business: { db } }) => {
     const id = db.prepare("SELECT evidence_id FROM experience_references WHERE actor_id='player' LIMIT 1").pluck().get() as string;
     new MemoryStore(db).createEvent({ roleId, title: "见面暗号", summary: "暗号另有私印夜潮479",
       subjectiveExperience: "", evidenceIds: [id], occurredAtStart: now, occurredAtEnd: null,
       experienceDate: now.slice(0, 10), tags: {}, currentRound: 1, now });
-    assert.match(roomRapportHint(db, roleId, audience, "phone")!, /回应简短/);
-    assert.doesNotMatch(roomRapportHint(db, roleId, audience, "scene")!, /回应简短/);
+    const phone = roomRapportHint(db, roleId, audience, "phone");
+    assert.ok(phone);
+    assert.equal(roomRapportHint(db, roleId, audience, "scene"), phone);
     assert.equal(roomRapportHint(db, roleId, { ...audience, actorId: secondId }, "phone"), undefined);
+    return phone;
   });
   reply("集合时间还是你来定吧。");
   wire.length = 0;
@@ -100,7 +102,7 @@ test("K07 私聊原话只参与无工具的本人判断，未选用的内容、�
   for (let i = 0; i < 250 && rooms.view(roomId).turns[3]?.status !== "completed"; i++) await delay(15);
   assert.equal(rooms.view(roomId).turns[3]?.speakerRoleId, other);
   assert.ok(wire.some(r => r.system.includes("你是群聊导演")));
-  const familiar = wire.filter(r => JSON.stringify(r).includes("回应简短"));
+  const familiar = wire.filter(r => JSON.stringify(r).includes(hint));
   assert.equal(familiar.length, 1);
   assert.doesNotMatch(familiar[0]!.system, /你是群聊导演/);
   const decisions = wire.filter(r => r.system.includes("私人记忆判断"));
