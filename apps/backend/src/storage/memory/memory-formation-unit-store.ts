@@ -47,13 +47,13 @@ export class MemoryFormationUnitStore {
   }
 
   register(next: NextSegment[], batchId: string, now: string,
-    formationClues: (text: string, offset: number, priority: boolean) => { key: string; domain: string; start: number; end: number }[]) {
+    formationClues: (text: string, offset: number, priority: boolean, original?: string) => { key: string; domain: string; start: number; end: number }[]) {
     const hints: { evidenceId: string; clue: string; domain: string }[] = [];
     this.db.transaction(() => {
       for (const { evidence: e, segment, content } of next) {
-        const ref = this.db.prepare(`SELECT x.source_revision revision,ap.disposition FROM experience_references x
+        const ref = this.db.prepare(`SELECT x.source_revision revision,x.actor_id actor,ap.disposition FROM experience_references x
           LEFT JOIN autonomy_evidence_policy ap USING(evidence_id) WHERE x.role_id=? AND x.evidence_id=? AND x.status<>'revoked'`)
-          .get(this.roleId, e.evidenceId) as { revision: number; disposition: string | null } | undefined;
+          .get(this.roleId, e.evidenceId) as { revision: number; actor: string | null; disposition: string | null } | undefined;
         if (!ref) continue;
         const repairing = this.db.prepare(`SELECT * FROM memory_formation_units WHERE role_id=? AND evidence_id=?
           AND status='repairing' AND span_start<? AND span_end>?`).all(this.roleId, e.evidenceId, segment.toChar, segment.fromChar) as Unit[];
@@ -65,7 +65,8 @@ export class MemoryFormationUnitStore {
           continue;
         }
         const text = Array.from(content).slice(segment.fromChar, segment.toChar).join("");
-        const clues = formationClues(e.sourceKind === "message" || ref.disposition === "priority" ? text : "", segment.fromChar, ref.disposition === "priority");
+        const clues = formationClues(e.sourceKind === "message" || ref.disposition === "priority" ? text : "",
+          segment.fromChar, ref.disposition === "priority", e.sourceKind === "message" && ref.actor === "player" ? content : "");
         for (const clue of clues) {
           const id = randomUUID();
           const added = this.db.prepare(`INSERT OR IGNORE INTO memory_formation_units VALUES (?,?,?,?,?,?,?,?,'pending',0,NULL,?,NULL,?)`)

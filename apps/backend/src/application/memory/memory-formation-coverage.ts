@@ -1,9 +1,11 @@
 import { concernTopics } from "../../domain/concern-signal.js";
 
 export type Clue = { key: string; domain: string; start: number; end: number };
-export function formationClues(text: string, offset: number, priority: boolean) {
+export function formationClues(text: string, offset: number, priority: boolean, original = text) {
   const clues: Clue[] = [];
   if (priority) return [{ key: "verified_output", domain: "operations", start: offset, end: offset + Array.from(text).length }];
+  // 先用完整原话排除假设、引述和紧接着的叫停。分段与逗号只负责定位，不能恢复被排除的后半句。
+  const active = new Set(concernTopics(original).filter(t => !t.closed).map(t => t.topicKey));
   // SQLite 片段位置以码点计。游标只顺序推进，长文本不重复扫描已读前缀。
   let position = offset, previous = 0;
   for (const match of text.matchAll(/[^。！？!?；;，,\n]+/gu)) {
@@ -16,7 +18,9 @@ export function formationClues(text: string, offset: number, priority: boolean) 
     if (/(?:更正|纠正|改口|说错|我改主意|改成|其实不是)/u.test(clause)) add("correction", "decisions");
     if (/(?:请别|不允许|别再|不要再|明确拒绝|我的底线|过敏|忌口)/u.test(clause)) add("boundary", "learnedPreferences");
     if (/(?:我们|咱们|一起).{0,20}(?:第一次|终于|纪念|毕业|搬家|结婚|完成)|第一次.{0,12}一起/u.test(clause)) add("shared", "operations");
-    for (const topic of concernTopics(clause)) if (!topic.closed) add(topic.topicKey, "characterThreads");
+    if (active.size) for (const topic of concernTopics(clause)) {
+      if (!topic.closed && active.has(topic.topicKey)) add(topic.topicKey, "characterThreads");
+    }
   }
   return clues.length ? clues : [{ key: "ordinary", domain: "operations", start: offset, end: offset + Array.from(text).length }];
 }

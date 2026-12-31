@@ -2,8 +2,11 @@ import { localDateAndHourFromMs, localDateHourMs } from "./autonomy-clock.js";
 import { AutonomyQuietPolicy, clockNumber } from "./autonomy-quiet-policy.js";
 import { directPlayerClauses } from "./direct-player-clauses.js";
 import { conveysReminder } from "./reminder-speech.js";
+import { concernTopics, isConcernQuestion, mentionedConcernKeys } from "./concern-signal.js";
+import { threadSpeech } from "./character-thread.js";
+import { phoneSpeech } from "./phone-speech.js";
 
-export type ContactSource = { content: string; createdAt: string };
+export type ContactSource = { content: string; createdAt: string; previousConcern?: () => string | undefined };
 
 type Request = {
   stop: boolean;
@@ -102,11 +105,34 @@ export function contactStopped(lines: readonly ContactSource[], content: string,
   const body = normalize(content).replace(/\p{P}/gu, "");
   const time = Date.parse(now);
   const allowed = new Set<string>();
+  const speech = !delegatedTopic && lines.length ? phoneSpeech(content) : "";
+  const asked = new Set(mentionedConcernKeys(speech).filter(topic => isConcernQuestion(topic, speech)));
+  const reopened = new Set<string>();
   for (const line of lines) {
     const created = Date.parse(line.createdAt);
     if (!Number.isFinite(created) || created > time) continue;
+    // 原信号已结清后，普通独处仍可能自行发问。只限制本人叫停的那一项，后来的主动重提可恢复。
+    if (asked.size) {
+      const topics = concernTopics(line.content);
+      for (const item of topics) {
+        const key = item.topicKey === "*" ? line.previousConcern?.() : item.topicKey;
+        if (!key || !asked.has(key)) continue;
+        if (!item.stopped) continue;
+        const span = item.clause.match(period)?.[0] ?? "";
+        if (time < until({ kind: "topic", subject: key, stop: true, period: span }, created, zone)) return true;
+      }
+      const invitation = line.content.replace(/(可以(?:再|继续)?追?问)我/gu, "$1");
+      for (const clause of threadSpeech(invitation).clauses) {
+        const named = /^(?:我想|我愿意|还是|[你您]?(?:现在)?可以)(?:再|继续)?(?:聊聊?|说说?|谈谈?|追?问问?|提起?)(?:我的?)?(.+?)$/u.exec(clause);
+        if (named && !/[?？]/u.test(clause)) {
+          for (const key of mentionedConcernKeys(named[1]!)) if (asked.delete(key)) reopened.add(key);
+        }
+      }
+      for (const item of topics) if (!item.closed) asked.delete(item.topicKey);
+    }
     for (const rule of requests(line.content).reverse()) {
       if (rule.kind === "topic" && !body.includes(rule.subject)) continue;
+      if (rule.kind === "topic" && reopened.has(rule.subject)) continue;
       if (rule.kind === "reminder" && !reminds(rule.subject, content) &&
           !(delegatedTopic && (!rule.subject || conveysReminder(rule.subject, delegatedTopic)))) continue;
       if (time >= until(rule, created, zone)) continue;

@@ -509,6 +509,7 @@ export class ConversationService {
     this.reflection = new AutonomyReflectionCoordinator({
       appStore,
       roleAccess,
+      ...(autonomy && { answeredConcerns: (id, signals) => autonomy.answeredConcerns(id, signals) }),
       bindings,
       activity,
       inputStates: this.inputStates,

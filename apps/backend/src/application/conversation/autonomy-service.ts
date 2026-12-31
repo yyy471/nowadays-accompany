@@ -1,10 +1,10 @@
 import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
 import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { experienceClock } from "../../domain/experience-clock.js";
-import { mobileContactProjection } from "./mobile-contact-projection.js";
+import { mobileConcernCheck, mobileContactProjection } from "./mobile-contact-projection.js";
 import type { MobileCognitionAuthority } from "../mobile/mobile-cognition-authority.js";
 import { ConcernSignalStore } from "../../storage/memory/concern-signal-store.js";
-import { conveysConcern } from "../../domain/concern-signal.js";
+import { addressesConcern, conveysConcern, isConcernQuestion, type ConcernSignal } from "../../domain/concern-signal.js";
 import { transientThreadExpiry } from "../../domain/character-thread.js";
 import { AutonomyScheduleService, schedulePermitsContact, type ScheduleCommand } from "./autonomy-schedule-service.js";
 import { ReminderDeliveryService } from "./reminder-delivery-service.js";
@@ -77,6 +77,19 @@ function shareReceipt(c:ProactiveShareCandidate,windowId:string):ShareReceipt {
 
 const AUTONOMY_WINDOW_SOURCE = "nowadays-autonomy";
 
+// 同一件事后来重新发生时，只核对最近一次的原话，避免拿以前的答复挡住新的关怀。
+function matchingQuestions(signals: readonly ConcernSignal[], speech: string) {
+  const latest = new Map<string, ConcernSignal>();
+  for (const signal of signals) {
+    const previous = latest.get(signal.topicKey);
+    if (!previous || previous.observedAt < signal.observedAt ||
+        previous.observedAt === signal.observedAt && previous.status === "delivered") {
+      latest.set(signal.topicKey, signal);
+    }
+  }
+  return [...latest.values()].filter(s => isConcernQuestion(s.topicKey, speech));
+}
+
 export class AutonomyService {
   readonly coplay: CoplayBatches;
   private readonly now: () => Date;
@@ -91,6 +104,21 @@ export class AutonomyService {
     this.cognition = authority;
     this.lastCall = lastCall;
   }
+
+  answeredConcerns(roleId: string, signals: readonly ConcernSignal[]): Set<string> {
+    const answered = new Set<string>();
+    if (!this.cognition || !signals.length) return answered;
+    this.access.withStore(roleId, ({ business }) => {
+      const { windowId } = business.getDefaultWindow(roleId);
+      const local = signals.filter(s => s.scopeKey === "direct:" + windowId && s.timeDomain === "real_utc");
+      if (!local.length) return;
+      const check = mobileConcernCheck(business.db, roleId, windowId, business.getRole(roleId).builtinKey,
+        this.now().getTime(), this.cognition);
+      for (const s of local) if (check(s.topicKey, s.observedAt)) answered.add(s.signalId);
+    });
+    return answered;
+  }
+
   private talking: (roleId: string) => boolean = () => false;
   private mobileContact?: (roleId: string, windowId: string) => ShareContactState | undefined;
   private wakeListener: ((roleId: string) => void) | null = null;
@@ -487,22 +515,27 @@ export class AutonomyService {
     const id = input.candidateId ?? createHash("sha256").update(JSON.stringify([input.executionId,content])).digest("hex");
     const expiresAt = input.expiresAt && new Date(input.expiresAt).toISOString();
     // 到期的关怀只是这轮可选的材料。只有实际说到它，才附带其来源及专属的静默、复核与结算。
-    const concern = input.concern && conveysConcern(input.concern.topicKey, phoneSpeech(content)) ? input.concern : undefined;
+    const speech = phoneSpeech(content);
+    const concern = input.concern && addressesConcern(input.concern.topicKey, speech)
+      ? input.concern : undefined;
     const ids = [...new Set([...(input.sourceEvidenceIds ?? []),...(concern?[concern.evidenceId]:[])])].sort();
     const topicKey = input.topicKey?.trim() || content.slice(0,100);
     const blocked = this.access.withStore(roleId,({business}) => business.db.transaction(() => {
       const candidates = new ProactiveShareStore(business.db,roleId);
       const existing = candidates.get(id);
       if (existing) {
+        // 自动补上的来源不属于调用参数。重放只核对调用人当时提交的部分。
+        const inferred = new Set(readShareClock(existing.clockFingerprint)?.questions?.map(row => row[2]));
         if (existing.executionId!==input.executionId || existing.content!==content || (!existing.scheduleId && existing.topicKey!==topicKey) ||
-          ((!shareThread || input.threadId) && existing.threadId!==input.threadId) || (!existing.scheduleId && existing.expiresAt!==expiresAt) || JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds))
+          ((!shareThread || input.threadId) && existing.threadId!==input.threadId) || (!existing.scheduleId && existing.expiresAt!==expiresAt) ||
+          JSON.stringify(ids)!==JSON.stringify(existing.sourceEvidenceIds.filter(source => !inferred.has(source))))
           throw new AppError(409,"SHARE_CANDIDATE_CONFLICT","该分享编号已用于不同内容");
         return;
       }
       const reminders=new ReminderDeliveryService(business.db,roleId);
       const assignment=reminders.forExecution(input.executionId);
       // 同一轮可以另聊别的。只有说出委托事项的台词才能占用这次提醒及其静默例外。
-      const reminder=assignment && conveysReminder(assignment.intent,phoneSpeech(content)) ? assignment : undefined;
+      const reminder=assignment && conveysReminder(assignment.intent,speech) ? assignment : undefined;
       const window = business.getDefaultWindow(roleId);
       const scene=new SceneLedgerStore(business.db,roleId).getWindowState(window.windowId,window.dialogueMode).state;
       const presence=scene.contactPresence;
@@ -515,9 +548,15 @@ export class AutonomyService {
       }
       // 只在首次建候选时绑定。重放沿用原来的来源，不能因新一次唤醒改变归属。
       const threadId = input.threadId ?? shareThread?.(input.topicKey, content);
+      // 普通独处也能自行问到某件事。把确实问及的原件一并冻结，过期、撤改后不能退回普通分享。
+      const questions = reminder ? [] : matchingQuestions(
+        new ConcernSignalStore(business.db, roleId).liveConcerns(now, window.windowId), speech)
+        .filter(s => s.status !== "delivered" && s.signalId !== concern?.signalId);
+      const sources = [...new Set([...ids, ...questions.map(s => s.evidenceId)])].sort();
       candidates.insert({
-        candidateId:id,roleId,content,topicKey:reminder?.topicKey ?? topicKey,executionId:input.executionId,sourceEvidenceIds:ids,
+        candidateId:id,roleId,content,topicKey:reminder?.topicKey ?? topicKey,executionId:input.executionId,sourceEvidenceIds:sources,
         clockFingerprint:JSON.stringify({clock:clock.fingerprint,
+          ...(questions.length && {questions:questions.map(s => [s.signalId, s.revision, ids.includes(s.evidenceId) ? null : s.evidenceId])}),
           ...(concern && {signal:[concern.signalId,concern.revision]})}),
         ...(reminder && {scheduleId:reminder.scheduleId,scheduleRevision:reminder.revision}),
         ...(threadId && {threadId}),preferredChannel:presence==="face_to_face"?"scene":"phone",
@@ -570,20 +609,38 @@ export class AutonomyService {
         const proof=readShareClock(c.clockFingerprint);
         const anchor=proof?.signal;
         // 旧版在途候选可能带有无关的关怀。原有来源权限仍要核验，交付只结算实际台词。
-        const bound=anchor && signals.valid(anchor[0],anchor[1],now);
-        const signal=bound && conveysConcern(bound.topicKey,speech) ? bound : undefined;
+        const live = current && !anchor ? [] : signals.liveConcerns(now, windowId);
+        const bound = anchor && live.find(s => s.signalId === anchor[0] && s.revision === anchor[1] && s.status !== "delivered");
+        const questions = current ? [] : matchingQuestions(live, speech);
+        const missing = proof?.questions?.some(([id, revision]) => !questions.some(s =>
+          s.signalId === id && s.revision === revision && s.status !== "delivered"));
+        const explicit = bound && addressesConcern(bound.topicKey, speech) ? bound : undefined;
+        // 已送达的原件只用来核对后来获准看见的手机答复，不重复结算。
+        const mentionedConcerns = questions.filter(s => s.signalId !== explicit?.signalId);
+        const active = mentionedConcerns.filter(s => s.status !== "delivered");
+        if (explicit) active.unshift(explicit);
+        const signal = active[0];
+        const eligible = Math.max(...active.map(s => Date.parse(s.eligibleAt)));
         const changed=!proof || proof.clock!==undefined && proof.clock!==actualClock.fingerprint;
-        const denied = !!anchor && (!bound || bound.scopeKey!=="direct:"+windowId) || !!c.scheduleId && (!current || !reminders.valid(current,now)) || activity?.wakeId.startsWith("role-exchange:") ||
+        const denied = missing || !!anchor && !bound || !!c.scheduleId && (!current || !reminders.valid(current,now)) || activity?.wakeId.startsWith("role-exchange:") ||
           c.sourceEvidenceIds.some(id => !resolver.evidence(id)) || (c.threadId && !thread);
-        const contact = mobileContactProjection(db, roleId, windowId, business.getRole(roleId).builtinKey,
-          Date.parse(now), this.talking(roleId), signal?.topicKey ?? "", this.cognition, this.lastCall?.(roleId), signal?.observedAt);
-        let decision = reviewShare(c,context,visible);
+        const builtinKey = business.getRole(roleId).builtinKey;
+        const contact = mobileContactProjection(db, roleId, windowId, builtinKey,
+          Date.parse(now), this.talking(roleId), explicit?.topicKey ?? "", this.cognition, this.lastCall?.(roleId),
+          explicit?.observedAt, mentionedConcerns);
+        // 有效牵挂的原话及更早的答复不能用来核销它自己。独立的联系限制仍按完整原件复核。
+        const reviewContext = signal && !current
+          ? { ...context, recent: context.recent.filter(line => !line.createdAt || line.createdAt > signal.observedAt) }
+          : context;
+        let decision = reviewShare(c,reviewContext,visible);
         if (current?.expiresAt && current.expiresAt<=now) decision={status:"expired",reason:"REMINDER_EXPIRED"};
         else if (thread?.expiresAt && thread.expiresAt <= now)
           decision = {status:"expired",reason:"THREAD_EXPIRED"};
         else if (denied || thread && thread.status !== "active" && thread.status !== "resolved")
           decision = {status:"cancelled",reason:"SOURCE_UNAVAILABLE"};
-        else if (signal && contact.answered) decision={status:"superseded",reason:"MOBILE_CONCERN_ANSWERED"};
+        else if (contact.answered) decision={status:"superseded",reason:"MOBILE_CONCERN_ANSWERED"};
+        else if (mentionedConcerns.some(s => s.status === "delivered"))
+          decision={status:"superseded",reason:"CONCERN_ALREADY_DELIVERED"};
         else if (!current && !signal && contact.recent && /^(?:你好|嗨|哈喽|在吗|早安|晚安|最近怎么样|忙吗)[呀啊呢嘛吗？?！!。～~ ]*$/u.test(c.content))
           decision={status:"superseded",reason:"MOBILE_RECENT_CONTACT"};
         else if (changed || !current && (actualClock.timeDomain==="story" || window.dialogueMode==="story"))
@@ -600,13 +657,15 @@ export class AutonomyService {
             decision={status:"cancelled",reason:"REMINDER_SUBJECT_MISMATCH"};
           else if (signal && new AutonomyQuietPolicy(this.timeZone).concernQuiet(now))
             decision={status:"scheduled",reason:"CONCERN_QUIET_HOURS"};
+          else if (eligible > Date.parse(now)) decision={status:"scheduled",reason:"CONCERN_NOT_DUE"};
           else if (!this.quietAllowed(db,now,current)) decision={status:"scheduled",reason:"AUTONOMY_QUIET_HOURS"};
           else if (!decision && contact.talking && !current)
             decision = {status:"scheduled",reason:"MOBILE_CALL_ACTIVE"};
         }
         if (decision) {
-          const quiet = decision.status==="scheduled" && ["CONCERN_QUIET_HOURS","AUTONOMY_QUIET_HOURS"].includes(decision.reason);
-          const resume = quiet ? new Date(new AutonomyQuietPolicy(this.timeZone).next(Date.parse(now),!!signal)).toISOString() : null;
+          const deferred = decision.status==="scheduled" && ["CONCERN_QUIET_HOURS","AUTONOMY_QUIET_HOURS","CONCERN_NOT_DUE"].includes(decision.reason);
+          const resume = deferred ? new Date(new AutonomyQuietPolicy(this.timeZone)
+            .next(Math.max(Date.parse(now), eligible), !!signal)).toISOString() : null;
           db.prepare("UPDATE proactive_share_candidates SET defer_until=? WHERE role_id=? AND candidate_id=?")
             .run(resume,roleId,candidateId);
           if (current) reminders.settle(current,now,decision.status,decision.reason,undefined,resume ?? undefined);
@@ -621,7 +680,7 @@ export class AutonomyService {
         candidates.resolve(candidateId,"delivered","DELIVERED",now,message.messageId);
         db.prepare("UPDATE proactive_share_candidates SET delivery_channel=?,defer_until=NULL WHERE role_id=? AND candidate_id=?")
           .run(channel,roleId,candidateId);
-        if (signal) signals.mark(signal.signalId,"delivered");
+        for (const item of active) signals.mark(item.signalId,"delivered");
         if (current) reminders.settle(current,now,"delivered","DELIVERED",message.messageId);
         const threads=new CharacterThreadService(db,roleId);
         // 事件可能安排在数日后，仍可按有效信号关心，但不能倒填一条已经过期的短期牵挂。
@@ -851,7 +910,8 @@ function localTimeAsUtcMs(instantMs: number, timeZone: string): number {
 }
 
 /** V81 普通分享没有指纹，关怀只带原件编号和修订。损坏的指纹不能绕开复核。 */
-function readShareClock(raw?:string|null):{clock?:string;signal?:[string,number]}|undefined {
+type QuestionProof = [string, number, string | null];
+function readShareClock(raw?:string|null):{clock?:string;signal?:[string,number];questions?:QuestionProof[]}|undefined {
   if (raw==null) return {};
   try {
     const proof:unknown=JSON.parse(raw);
@@ -860,6 +920,11 @@ function readShareClock(raw?:string|null):{clock?:string;signal?:[string,number]
     const signal=legacy ? proof : proof && typeof proof==="object" && "signal" in proof ? proof.signal : undefined;
     if (signal!==undefined && (!Array.isArray(signal) || signal.length!==2 || !signal[0] ||
         typeof signal[0]!=="string" || !Number.isSafeInteger(signal[1]) || signal[1]<1)) return;
-    return { ...(!legacy && {clock:(proof as {clock:string}).clock}), ...(signal && {signal:signal as [string,number]}) };
+    const questions = !legacy && proof && typeof proof === "object" && "questions" in proof ? proof.questions : undefined;
+    if (questions !== undefined && (!Array.isArray(questions) || questions.some(q =>
+      !Array.isArray(q) || q.length !== 3 || typeof q[0] !== "string" || !q[0] || !Number.isSafeInteger(q[1]) || q[1] < 1 ||
+      q[2] !== null && typeof q[2] !== "string"))) return;
+    return { ...(!legacy && {clock:(proof as {clock:string}).clock}), ...(signal && {signal:signal as [string,number]}),
+      ...(questions && {questions: questions as QuestionProof[]}) };
   } catch { return; }
 }

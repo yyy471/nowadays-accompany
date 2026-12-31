@@ -72,7 +72,7 @@ export class MobileLiveCall {
   }
 
   private speech(event: Extract<LiveSignal,{ type: "transcript" }>) {
-    if (!this.transcript.receive(event) || this.record.status === "closing") return;
+    if (!this.transcript.receive(event, this.deps.now() - this.record.registered) || this.record.status === "closing") return;
     const speaker = event.speaker === "role" ? "roleSpeaking" : "userSpeaking";
     if (this.speaker !== speaker && event.speaker === "role") {
       this.output++;
@@ -353,7 +353,7 @@ export class MobileLiveCall {
     this.answer = "";
     this.abort.abort();
     this.control?.dispose();
-    const lines = this.transcript.finish();
+    const lines = this.transcript.finish(this.record);
     if (this.record.memory === "pending") {
       this.record.memory = status === "ended" && lines.length && this.deps.authorized() ? "available" : "incomplete";
     }

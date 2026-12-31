@@ -149,6 +149,16 @@ export function addInteractionHints(
 
 export const recall: ContextProvider = ({ input, policy }, draft) => {
   addInteractionHints(input, draft);
+  const background = input.concernBackground;
+  // 已有具体牵挂、旧约定或正在承接的私事时，不再抢入另一条。预算选中了原话也无需重复。
+  if (background && !policy.sceneClockIsStory && !policy.groupChat && !policy.exchange &&
+      (input.autonomy || !input.taskBrief && !input.continuation) && !input.segmentHalt &&
+      !input.characterThreads?.length && !input.promiseHistory && !input.privateHandoff && !input.nostalgia) {
+    draft.add("optional", "concern.recent", "对方先前的近况", background.note, -4, {
+      ...(background.messageId && { historyReferences: [messageSource(background.messageId)] }),
+      renderEvidence: covered => background.messageId && covered(messageSource(background.messageId)) ? "" : background.note,
+    });
+  }
   const earlier = input.familiarExchange;
   if (earlier && policy.directCharacterReply && !input.nostalgia && !input.promiseHistory && !input.privateHandoff &&
       !input.roomMemories?.length && !input.relationshipGuidance?.length) {

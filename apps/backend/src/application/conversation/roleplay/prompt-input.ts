@@ -55,6 +55,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   privateHandoff?: string;
   roomMemories?: readonly { turnId: string; complete: boolean; text: string }[];
   characterThreads?: readonly string[];
+  concernBackground?: { messageId: string | undefined; note: string };
   learnedPreferences?: readonly string[];
   lifeProject?: string;
   relationshipGuidance?: readonly string[];

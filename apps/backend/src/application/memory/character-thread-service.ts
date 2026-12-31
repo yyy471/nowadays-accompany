@@ -6,6 +6,7 @@ import {
   type CharacterThread, type ThreadChange, type ThreadProposal,
 } from "../../domain/character-thread.js";
 import type { ConversationMessageView } from "../../domain/conversation.js";
+import { concernTopics, mentionedConcernKeys } from "../../domain/concern-signal.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { supportsPlayerFact } from "../../domain/memory-fact.js";
 import { scanPlayerInput } from "../../domain/player-input.js";
@@ -19,6 +20,30 @@ type Source = ReturnType<typeof interactionSources>[number];
 
 function namesPlayer(thread: ThreadProposal | CharacterThread) {
   return thread.kind === "promise" && /^(?:用户|玩家)(?!们)/u.test(thread.description);
+}
+
+/** 同一件有时效的近况只能由近况窗口主动递出。保留互动记录和玩家重提的入口。 */
+function hasConcernBasis(thread: ThreadProposal | CharacterThread, refs: readonly Source[],
+  segments?: readonly NextSegment[], automatic = false) {
+  if (thread.kind !== "concern" || !thread.subjectIds.includes("player") ||
+      refs[0]?.scopeKey !== "direct" || refs[0].timelineKey !== "real") return true;
+  const keys = mentionedConcernKeys(thread.description);
+  if (!keys.length) return true;
+  const confirmed = new Set<string>();
+  for (const ref of refs) {
+    if (ref.actorId !== "player") continue;
+    const topics = concernTopics(ref.content, true);
+    const ranges = interactionRanges(ref, segments);
+    const chars = segments && Array.from(ref.content);
+    const visible = chars && ranges.flatMap(r => concernTopics(chars.slice(r.fromChar, r.toChar).join(""), true));
+    for (const topic of topics) {
+      if (topic.closed || !keys.includes(topic.topicKey)) continue;
+      if (visible && !visible.some(t => !t.closed && t.topicKey === topic.topicKey)) continue;
+      if (automatic && !topic.undated) return false;
+      confirmed.add(topic.topicKey);
+    }
+  }
+  return keys.every(key => confirmed.has(key));
 }
 
 function hasPromiseBasis(thread: ThreadProposal | CharacterThread, refs: readonly Source[],
@@ -70,7 +95,7 @@ export class CharacterThreadService {
       const refs = interactionSources(this.db, this.roleId, ids);
       if (refs.length !== ids.length || refs.some(ref => ref.scopeKey !== refs[0]!.scopeKey)) return;
       if (!refs.some(ref => threadMatches(p.description, ref.content) || threadMatches(ref.content, p.description))) return;
-      if (!hasPromiseBasis(p, refs, segments)) return;
+      if (!hasPromiseBasis(p, refs, segments) || !hasConcernBasis(p, refs, segments)) return;
       const timelineKey = refs[0]!.timelineKey;
       if (refs.some(ref => ref.timelineKey !== timelineKey)) return;
       // 一条原件可能同时提到多件承诺或不同的关怀。同一件事的重放仍须找到已结束的记录。
@@ -142,19 +167,20 @@ export class CharacterThreadService {
     if (!t || t.status === "revoked" || t.scopeKey !== scope || t.timelineKey !== threadTimeline(audience)) return;
     const sources = interactionSources(this.db, this.roleId, t.sourceEvidenceIds, audience);
     if (!sources.length || sources.length !== t.sourceEvidenceIds.length ||
-      sources.some(s => s.scopeKey !== t.scopeKey || s.timelineKey !== t.timelineKey)) return;
+      sources.some(s => s.scopeKey !== t.scopeKey || s.timelineKey !== t.timelineKey) || !hasConcernBasis(t, sources)) return;
     return { thread: t, sources, transitions: this.store.history(id) };
   }
 
   /** 兼容已入库的旧候选。保留原始记录，后续对话和再次整理都要重新核对承诺的依据。 */
-  private verified(list: readonly CharacterThread[], audience?: ExperienceAudience) {
+  private verified(list: readonly CharacterThread[], audience?: ExperienceAudience, automatic = false) {
     if (!list.length) return [];
     const refs = interactionSources(this.db, this.roleId, list.flatMap(t => t.sourceEvidenceIds), audience);
     const byId = new Map(refs.map(ref => [ref.evidenceId, ref]));
     return list.filter(t => {
       const sources = t.sourceEvidenceIds.flatMap(id => byId.get(id) ?? []);
       return sources.length && sources.length === t.sourceEvidenceIds.length &&
-        sources.every(s => s.scopeKey === t.scopeKey && s.timelineKey === t.timelineKey) && hasPromiseBasis(t, sources);
+        sources.every(s => s.scopeKey === t.scopeKey && s.timelineKey === t.timelineKey) &&
+        hasPromiseBasis(t, sources) && hasConcernBasis(t, sources, undefined, automatic);
     });
   }
 
@@ -192,7 +218,7 @@ export class CharacterThreadService {
         match: reply ? reply(t.description) === "engaged" : threadMatches(t.description, query) }))
       .filter(row => row.score > 0 && (row.match || openEnded && row.t.status === "active" && row.score >= 0.12))
       .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
-    const primary = this.verified(candidates.map(row => row.t), audience).slice(0, autonomous ? 1 : 2);
+    const primary = this.verified(candidates.map(row => row.t), audience, autonomous || !query).slice(0, autonomous ? 1 : 2);
     if (primary.length || !directGentle || autonomous || audience.scope.kind !== "direct") return primary;
 
     // 阶段三 #10：直聊开放问候/归来时，按 6 小时冷却轻浮现最多 1 条高显著或临期未忽略牵挂，严格遵守受众与可见性。
@@ -206,7 +232,7 @@ export class CharacterThreadService {
         (score >= 0.55 || (!!t.storyDeadline && score >= 0.35)),
       )
       .sort((a, b) => Number(Boolean(b.t.storyDeadline)) - Number(Boolean(a.t.storyDeadline)) || b.score - a.score);
-    const gentle = this.verified(gentleCandidates.map(row => row.t), audience);
+    const gentle = this.verified(gentleCandidates.map(row => row.t), audience, true);
     if (!gentle.length || !recent.length) return gentle.slice(0, 1);
     // 寒暄时只看同窗可见的玩家原话。拒聊不核销约定，也不改写角色自己的计划。
     const { windowId } = audience.scope;

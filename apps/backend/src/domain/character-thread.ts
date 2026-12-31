@@ -109,7 +109,7 @@ export function threadMatches(description: string, query: string): boolean {
   return specificTopicAnchors(canonical(query)).some(token => text.includes(token));
 }
 
-const stopAsking = /(?:别|不要|先不|不再)(?:再|继续|老是|总是)?(?:提|问|追问|管|催|聊|谈|说|关心)|不用再?(?:关心|提醒|问|追问|担心)/u;
+const stopAsking = /(?:别|不要|先不|不再)(?:再|继续|老是|总是)?(?:主动)?(?:提醒|提起?|问|追问|打听|管|催|聊|谈|说|关心)|不用再?(?:关心|提醒|问|追问|打听|担心)/u;
 const disinterest = /(?:不想|不愿)(?:再|继续)?(?:聊|谈|提|说)|不太?感兴趣|没(?:有|什么)?兴趣/u;
 const shortAnswer = /^(好些了|好多了|没事了|还行|谢谢关心|已经好了)[。！!啦呀]*$/u;
 
@@ -125,13 +125,18 @@ export function declinesDiscussion(line: string) {
   return disinterest.test(line) && !/[?？]|吗$|不是不|并非不|没有说|[你您](?:是不是|也|还)?不/u.test(line);
 }
 
+/** 去掉明确的拒谈动词后，只剩指代和语气时才承接上文，不能吞掉另有宾语的拒绝。 */
+export function implicitStopRemainder(text: string) {
+  return /^(?:我|你|您|请|先|就|还是|现在|今天|暂时|都|[这那](?:件?事(?:情)?|个(?:话题)?|些事|方面)|了|吧|啊|呀|啦|好吗|行吗|可以吗|\?)*$/u
+    .test(text.normalize("NFKC").replace(/\s+/gu, ""));
+}
+
 /** 检索可沿用原文，认定接话只看玩家本人的分句。一次分词供多条牵挂复用。 */
 export function playerThreadReply(content: string) {
   const parts = threadSpeech(content).clauses.map((line, index) => {
     // 询问对方的兴趣不是自己拒聊。带问号的明确叫停仍然有效。
     const stop = stopAsking.test(line) || declinesDiscussion(line);
-    const implicit = stop && /^(?:我|你|请|先|还是|现在|今天|暂时|这个|这件事|这个话题|了|吧|啊|呀)*$/u
-      .test(line.replace(stopAsking, "").replace(disinterest, ""));
+    const implicit = stop && implicitStopRemainder(line.replace(stopAsking, "").replace(disinterest, ""));
     return { tokens: specificTopicAnchors(canonical(line)), stop, implicit, index };
   });
   return (description: string, adjacent = false, followsTopic = false) => {

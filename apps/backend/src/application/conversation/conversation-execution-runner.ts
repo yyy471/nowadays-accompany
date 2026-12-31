@@ -3,13 +3,13 @@ import { RelationshipEvolutionService } from "../memory/relationship-evolution-s
 import { LifeProjectService } from "../memory/life-project-service.js";
 import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
 import { projectEmotionalInertia, settlesConflict } from "../../domain/scene-field-overlay.js";
-import { ConcernCaptureService } from "../memory/concern-capture-service.js";
+import { concernOpening, ConcernCaptureService } from "../memory/concern-capture-service.js";
 import { selectAutonomyContext } from "../../storage/conversation/autonomy-record-store.js";
 import { AutonomyScheduleService } from "./autonomy-schedule-service.js";
 import { rebuildStoryProgress } from "./story-progress.js";
 import { nearbySceneTime } from "./roleplay/time-scope.js";
 import { BehaviorContextFactory } from "../memory/behavior-context-factory.js";
-import { isReflectionWakeId, logReflectionFailure } from "./autonomy-reflection.js";
+import { concernWakeSignalId, isReflectionWakeId, logReflectionFailure } from "./autonomy-reflection.js";
 import { isContactWake, peerPrompt } from "./peer-contact.js";
 import { directAudience, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { ConversationOutputDelivery } from "./conversation-output-delivery.js";
@@ -453,10 +453,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         directDialogue ? { mode: "direct", get query() { return userLine || continuationQuery() || extraQuery(); }, userLine } : { mode: "passive" },
         directDialogue && !mobile && !continuationTask && !replyToolSource && dialogueMode === "chat" && pendingMessages.length
           ? { executionId: execution.executionId, timeZone: this.ctx.timeZone, recent: () => historyForTurn().messages } : undefined);
-      const signalStore=new ConcernCaptureService(storage.business.db,roleId);
-      const signalWindow=autonomy?storage.business.getDefaultWindow(roleId).windowId:windowId;
-      const concern=!peer && !mobile && (directDialogue || reflection)
-        ? signalStore.forTurn(roundNowIso,signalWindow,userLine ?? "",!!reflection,this.ctx.timeZone) : undefined;
+      const signalStore = new ConcernCaptureService(storage.business.db, roleId);
+      const selectConcern = (id: string, opening?: ReturnType<typeof concernOpening>) => signalStore.forTurn(this.ctx.now().toISOString(), id, reflection,
+        this.ctx.timeZone, signals => this.ctx.autonomy?.answeredConcerns(roleId, signals),
+        autonomy?.wakeId ? concernWakeSignalId(autonomy.wakeId) : undefined, opening);
+      const concern = reflection && !peer ? selectConcern(storage.business.getDefaultWindow(roleId).windowId) : undefined;
       const scheduleService = new AutonomyScheduleService(storage.business.db, roleId, this.ctx.timeZone);
       const turnTools = {
         roleId, memory: this.ctx.memory, audience, exchangeTurn, autonomy: this.ctx.autonomy,
@@ -670,6 +671,13 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const resetScene = laterScene && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
       const gap = !!lastDate && ((!!previousDate && previousDate < lastDate) || (!!firstDate && firstDate < lastDate));
+      // 工具回执、续写和重试不构成新机会。隔日当面重逢时，身体近况也可能只影响一个动作。
+      const freshDirect = directDialogue && !storyClock && frozenSceneState?.timeAndScene.clockMode !== "story" &&
+        !peer && !mobile && !input.resume && !storyContinue && !continuationTask && !replyToolSource &&
+        dialogueMode === "chat" && execution.triggerType === "user_message" && !store.wasReplyRetry(execution.executionId);
+      const reunion = replyChannel === "scene" && !stageJustChanged && !!previousDate && !!firstDate && previousDate < firstDate;
+      const careOpening = freshDirect && concernOpening(pendingMessages, reunion);
+      const background = careOpening ? selectConcern(windowId, careOpening) : concern;
       // 隔夜后若先发了短信，最近来句已经是今天，仍不能把上次见面的神态当作此刻。
       const sceneDate = sceneStateRecord?.updatedAt && lastDate ? localDate(sceneStateRecord.updatedAt) : undefined;
       const emotionGap = gap || !!sceneDate && !!lastDate && sceneDate < lastDate;
@@ -836,6 +844,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(calls.length ? { toolOutcome: outcomes.includes("failed") ? "failed" as const :
             outcomes.length === calls.length && outcomes.every(s => s === "success") ? "success" as const : "pending" as const } : jobOutcome ? { toolOutcome: jobOutcome } : {}),
           ...behavior.create(activeRecall, this.ctx.now().toISOString(), round),
+          ...(!round && background && signalStore.background(background, this.ctx.now().toISOString(),
+            this.ctx.timeZone, careOpening === "reunion")),
           // 日记写入在工具轮间已提交，按同一受众重读，失败仍投影原件。
           ...(includeReflection && { reflectionContext:
             this.ctx.prompt.buildReflectionBrief(storage, roleId, initialRoleMeta.displayName, roundNowIso) }),
@@ -887,10 +897,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           inlinePerformance: inlineSettings,
           ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
         });
-        if (concern && signalStore.valid(concern.signalId,concern.revision,this.ctx.now().toISOString()))
-          appendTurnBlock(prompt,"concern.recent","近期关心",
-            "用户先前提过"+concern.topicKey+"。只在自然合适时顺带关心一次，留意最新原话，不假定进展，勿重复追问。"+
-              (concern.eventAt?"预计时间 "+concern.eventAt:""));
         if (autonomy && !exchangeTurn && !peer) {
           const history=selectAutonomyContext(storage.business.db,roleId,roundNowIso);
           appendTurnBlock(prompt,"autonomy.history","独处摘记","暂无实际进展时可调用 autonomy_finish quiet 留白。不可杜撰离线见闻。\n"+history);
@@ -997,6 +1003,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             );
           },
           onModelAccepted: (accepted) => {
+            signalStore.accepted(accepted.retainedBlocks);
             behavior.accepted(accepted.retainedBlocks, this.ctx.now().toISOString());
             new MemoryStore(storage.business.db).recordDeliveries(roleId, accepted.executionId, accepted.memoryReads, this.ctx.now().toISOString());
             recordAcceptedWebReadings(storage.business.db, {
@@ -1166,10 +1173,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             booksForTurn?.commit(now);
             new LifeProjectService(storage.business.db,roleId).record(execution.executionId,now);
           }
+          signalStore.completed();
           return savedRecord;
         }).immediate();
         this.ctx.onFeedChange?.("activity",roleId);
-        if (concern) signalStore.mark(concern.signalId,"evaluated");
         if (record?.meaningful) this.ctx.memoryRuntime?.notifyEvidence(roleId);
         if (reflection && autonomy.wakeId) {
           try {this.ctx.exchanges.contacts.offer(roleId,autonomy.wakeId);}
@@ -1254,7 +1261,11 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ...(initialOutfitBrief?.current ? { sceneOutfitId: initialOutfitBrief.current.outfitId } : {}),
         onBeforeComplete: context => {
           booksForTurn?.commit(context.now);
+          signalStore.completed();
           behavior.mentioned(context.replyMessage.messageId,context.replyMessage.content,context.now);
+          if (directDialogue && !storyClock && dialogueMode === "chat" && !peer && !mobile && !continuationTask &&
+              !replyToolSource && frozenSceneState?.timeAndScene.clockMode !== "story")
+            signalStore.asked(windowId, context.replyMessage.content, context.now);
           return commitTurnScene({
             ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
             initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
@@ -1274,7 +1285,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         });
         return reply;
       })() : commitReply();
-      if (concern) signalStore.mark(concern.signalId,"evaluated");
       // 这里只处理已提交原件。投影异常不能把已经送达的前台回复重新判成失败。
       const at=this.ctx.now().toISOString();
       const project=(code:string,run:()=>void)=>{

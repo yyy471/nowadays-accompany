@@ -10,6 +10,7 @@ import { callOwner } from "../../storage/core/mobile-live-store.js";
 import type { DirectGrant } from "../../storage/role/mobile-history.js";
 import type { RoleAccess } from "../role/role-access.js";
 import { MobileLiveCall } from "./mobile-live-call.js";
+import { publicSegment } from "./mobile-transcript.js";
 import { callAfterglow, liveContext, liveSourcesCurrent, savedCallText, callSegments, noteScope } from "./mobile-live-context.js";
 import { liveBusy, liveDenied, liveUnavailable, liveUnconfirmed, MobileLiveSettings } from "./mobile-live-settings.js";
 
@@ -89,7 +90,8 @@ export class MobileCalls {
     const afterglow = dest === "desktopRp" && callId && this.authorized(owner)
       ? callAfterglow(this.store, owner, grant, now, callId, { builtinKey: key }) : undefined;
     return segments.map(s => ({ source: "selectedCalls" as const, ref: s.ref, revision: s.id,
-      speaker: s.speaker, text: s.text, at: s.at, ...(afterglow && s.ref.startsWith(callId + "/") && { afterglow }) }));
+      speaker: s.speaker, text: s.text, at: s.at, ...(s.spokenAt !== undefined && { spokenAt: s.spokenAt }),
+      ...(afterglow && s.ref.startsWith(callId + "/") && { afterglow }) }));
   }
   private readonly ended = new Map<string, number>();
   lastCall(roleId: string) { return this.ended.get(roleId); }
@@ -115,7 +117,9 @@ export class MobileCalls {
     const pageSize = 30;
     const pages = Math.max(1, Math.ceil(this.store.noteCount / pageSize));
     const page = Math.min(requestedPage, pages);
-    return { page, pages, notes: this.store.notes(undefined, pageSize, (page - 1) * pageSize) };
+    const notes = this.store.notes(undefined, pageSize, (page - 1) * pageSize)
+      .map(note => ({ ...note, segments: note.segments.map(publicSegment) }));
+    return { page, pages, notes };
   }
   forget(callId: string) {
     this.store.forget(callId);
@@ -218,7 +222,7 @@ export class MobileCalls {
       usageSeconds: record.usageSeconds, usageFinal: record.usageFinal, reviewed: record.reviewedAt !== undefined,
       memory: record.memory === "available" && !segments ? "expired" : record.memory,
       ...(afterglow && { afterglow }),
-      ...(record.code && { code: record.code }), ...(segments && { segments }),
+      ...(record.code && { code: record.code }), ...(segments && { segments: segments.map(publicSegment) }),
       ...(!check && this.active?.record.callId === record.callId && this.active.extra()),
     };
   }
@@ -317,7 +321,8 @@ export class MobileCalls {
       if (rows.length) {
         const permitsTone = uses.includes("futureSms") || uses.includes("futureLive") ||
           uses.includes("desktopRp") && grant.cognition?.categories.includes("emotion");
-        this.store.archive(record, grant.peer.roleId, rows, permitsTone ? data.afterglowKind : undefined);
+        const saved = uses.includes("concernTracking") ? rows : rows.map(publicSegment);
+        this.store.archive(record, grant.peer.roleId, saved, permitsTone ? data.afterglowKind : undefined);
         this.store.scope(record.callId, scope.grantId, scope.version, data.selectionVersion ?? 1,
           uses, data.expiresAt ?? null, data.confirmationMode ?? "explicit", builtin);
       }

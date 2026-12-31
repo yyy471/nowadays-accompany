@@ -7,8 +7,10 @@ import type { DirectGrant } from "../../storage/role/mobile-history.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
 import { projectEvidence, type SharedEvidence } from "../memory/cognition-projection.js";
 
+type MobileEvidence = SharedEvidence & { spokenAt?: number };
+type MobileItem = ReturnType<typeof projectEvidence>[number] & { callRef?: string };
 export type Supplement = (binding: MobileBinding, grant: DirectGrant, policy: MobileCognitionPolicy,
-  destination: Destination) => SharedEvidence[];
+  destination: Destination) => MobileEvidence[];
 
 /** 投影主窗已结算的用户原话。图片仅限明确选留、单独授权的摘要，不共享原图和 OCR。 */
 export function cognitionProjection(db: Database.Database, binding: MobileBinding, grant: DirectGrant,
@@ -31,7 +33,7 @@ export function cognitionProjection(db: Database.Database, binding: MobileBindin
     ORDER BY m.sequence DESC LIMIT 32`).all(grant.peer.roleId, grant.windowId, Math.max(grant.fromSequence,p.fromSequence),
       ...(desktop ? [binding.hostId,binding.deviceId,grant.chatId,Math.max(p.fromOrdinal,grant.fromOrdinal ?? 1)] : [])) as
       { ref: string; text: string; revision: string; created: string }[];
-  const evidence: SharedEvidence[] = rows.map(row => ({ ...row, at: Date.parse(row.created), source: origin }));
+  const evidence: MobileEvidence[] = rows.map(row => ({ ...row, at: Date.parse(row.created), source: origin }));
   if (destination === "desktopRp" && grant.canImage && p.sources.includes("mobileSms") &&
       p.destinations.includes(destination) && p.categories.includes("imageTopic")) {
     for (const t of activeImageTopics(db,grant.chatId)) {
@@ -43,7 +45,16 @@ export function cognitionProjection(db: Database.Database, binding: MobileBindin
     }
   }
   evidence.push(...(supplement?.(binding, grant, p, destination) ?? []));
-  const projected = projectEvidence(p, evidence.sort((a, b) => (b.approvedAt ?? b.at) - (a.approvedAt ?? a.at)), now);
+  evidence.sort((a, b) => (b.approvedAt ?? b.at) - (a.approvedAt ?? a.at));
+  const projected: MobileItem[] = destination !== "concernTracking" ? projectEvidence(p, evidence, now) : evidence.flatMap(e => {
+    // 先按原登记时间核对授权、分类和时效，片段时刻只供牵挂比较先后。
+    const items = projectEvidence(p, [e], now);
+    if (e.source === "selectedCalls" && e.speaker === "user") {
+      const callRef = e.ref.split("/", 1)[0]!;
+      return items.map(item => ({ ...item, callRef, observedAt: e.spokenAt ?? item.observedAt }));
+    }
+    return items;
+  });
   const override = db.prepare("SELECT state,summary FROM mobile_cognition_items WHERE grant_id=? AND chat_id=? AND item_id=?");
   const visible = projected.flatMap(item => {
     const saved = override.get(p.grantId, grant.chatId, item.itemId) as { state: string; summary: string } | undefined;

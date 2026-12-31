@@ -5,6 +5,7 @@ import { roomReflectionProjection } from "../memory/room-reflection-projection.j
 import { addDaysToIsoDate,localDateAndHourFromMs,localDateHourMs } from "../../domain/autonomy-clock.js";
 export {localDateAndHourFromMs,localDateHourMs} from "../../domain/autonomy-clock.js";
 import { ConcernSignalStore } from "../../storage/memory/concern-signal-store.js";
+import type { ConcernSignal } from "../../domain/concern-signal.js";
 import { AutonomyArbitrationStore } from "../../storage/conversation/autonomy-arbitration-store.js";
 import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
@@ -38,8 +39,15 @@ export const DEFAULT_REFLECTION_STARTUP_DELAY_BASE_MS = 15_000;
 export const DEFAULT_REFLECTION_STARTUP_JITTER_MAX_MS = 105_000;
 
 export const REFLECTION_IDLE_WAKE_PREFIX = "reflection:idle:";
+const CONCERN_WAKE_PREFIX = REFLECTION_IDLE_WAKE_PREFIX + "concern:";
 export const REFLECTION_MEMORY_WAKE_PREFIX = "reflection:memory:";
 export const REFLECTION_EVENING_WAKE_PREFIX = "reflection:evening:";
+
+/** 重试会追加物理派工序号，仍对应原先那一条牵挂。 */
+export function concernWakeSignalId(wakeId: string): string | undefined {
+  if (!wakeId.startsWith(CONCERN_WAKE_PREFIX)) return;
+  return wakeId.slice(CONCERN_WAKE_PREFIX.length).replace(/:retry:\d+$/u, "") || undefined;
+}
 
 export interface AutonomyReflectionOptions {
   enabled?: boolean;
@@ -75,6 +83,7 @@ export interface ReflectionCandidate {
 export interface AutonomyReflectionDeps {
   appStore: AppStore;
   roleAccess: RoleAccess;
+  answeredConcerns?: (roleId: string, signals: readonly ConcernSignal[]) => Set<string>;
   bindings: ModelBindingResolver;
   activity: RoleActivityGate | null;
   inputStates: InputStateRegistry;
@@ -356,7 +365,7 @@ export class AutonomyReflectionCoordinator {
       const signals=new ConcernSignalStore(db,roleId);
       signals.expire(nowIso);
       return {
-        concern:signals.next(nowIso,storage.business.getDefaultWindow(roleId).windowId),
+        concerns:signals.upcoming(nowIso,storage.business.getDefaultWindow(roleId).windowId),
         generation: role.pending_reflection_seq,
         formedAtMs: parseMs(role.pending_reflection_at),
         immediate: role.pending_reflection_immediate === 1,
@@ -386,7 +395,7 @@ export class AutonomyReflectionCoordinator {
       this.lastReflectionAtMs.get(roleId) ?? 0,
     );
 
-    const candidates: Array<{ priority: number; candidate: ReflectionCandidate }> = [];
+    const candidates: Array<{ priority: number; candidate: ReflectionCandidate; concernExpiresAt?: string }> = [];
 
     // 1) DL-225：晚间日终回顾（21:00–23:00，当日有真实直聊或非首活自主活动且未写或滞后于当日最新互动，且直聊静默 ≥10 分钟）
     const todayRealActivityMs = maxNullableMs(
@@ -491,17 +500,19 @@ export class AutonomyReflectionCoordinator {
       });
     }
 
-    // 与现有空闲计时器合并。热聊优先在下一句自然回应，同一信号只给一次独处机会。
-    const signal=snapshot.concern;
-    if (signal) {
+    // 普通反思临近时合并唤醒。各条牵挂单独核对，首项静默后过期不能挡住下一项。
+    const plannedTimes = candidates.map(item => item.candidate.wakeAtMs);
+    const answered = this.deps.answeredConcerns?.(roleId, snapshot.concerns);
+    for (const signal of snapshot.concerns) {
+      if (answered?.has(signal.signalId)) continue;
       const earliest=Math.max(Date.parse(signal.eligibleAt),lastDirectMs+15*60_000,lastActivityMs+60*60_000);
       let at=this.deferPastQuietHours(Math.max(nowMs,earliest),earliest);
       const {localDate,hour}=localDateAndHourFromMs(Math.max(nowMs,at),this.deps.timeZone);
       if (hour>=23 || hour<7) at=localDateHourMs(localDate,hour>=23?31:7,this.deps.timeZone);
       if (Math.max(nowMs,at)<Date.parse(signal.expiresAt) &&
-          !candidates.some(c=>c.candidate.wakeAtMs>=earliest && c.candidate.wakeAtMs<=at+10*60_000)) {
-        const id=REFLECTION_IDLE_WAKE_PREFIX+"concern:"+signal.signalId;
-        candidates.push({priority:4,candidate:{dueKey:id+":"+signal.revision,wakeAtMs:at,due:{
+          !plannedTimes.some(time => time >= earliest && time <= at + 10*60_000)) {
+        const id = CONCERN_WAKE_PREFIX + signal.signalId;
+        candidates.push({priority:4,concernExpiresAt:signal.expiresAt,candidate:{dueKey:id+":"+signal.revision,wakeAtMs:at,due:{
           wakeId:id,kind:"idle",taskId:null,intent:"有一件近期的事情可以顺便想想。只核对仍有效的原话，不必打扰。",
           claimed:()=>this.markReflectionClaimed(roleId),
         }}});
@@ -514,7 +525,7 @@ export class AutonomyReflectionCoordinator {
       const arbitration = new AutonomyArbitrationStore(db);
       const opportunities = new ReflectionOpportunityStore(db,roleId);
       for (let i=candidates.length-1;i>=0;i--) {
-        const c = candidates[i]!.candidate;
+        const { candidate: c, concernExpiresAt } = candidates[i]!;
         // 已完成或跳过的机会不能挡住队列中下一项。
         if (db.prepare("SELECT 1 FROM reflection_opportunities WHERE role_id=? AND opportunity_id=? AND status<>'pending'")
           .get(roleId,c.due.wakeId)) {candidates.splice(i,1);continue;}
@@ -522,7 +533,9 @@ export class AutonomyReflectionCoordinator {
         if (retry?.retryAt) c.wakeAtMs=Math.max(c.wakeAtMs,Date.parse(retry.retryAt));
         const effective=Math.max(nowMs,c.wakeAtMs);
         const quiet=new AutonomyQuietPolicy(this.deps.timeZone);
-        if (quiet.quiet(effective)) c.wakeAtMs=quiet.next(effective);
+        const nextAllowed = quiet.next(effective, !!concernExpiresAt);
+        if (nextAllowed > effective) c.wakeAtMs = nextAllowed;
+        if (concernExpiresAt && c.wakeAtMs >= Date.parse(concernExpiresAt)) { candidates.splice(i,1); continue; }
         c.dueKey += ":"+c.due.wakeId+":"+snapshot.generation+":"+(retry?.attempts ?? 0);
         if (arbitration.findBlockingWake(roleId,new Date(Math.max(nowMs,c.wakeAtMs)).toISOString(),c.due.kind))
           candidates.splice(i,1);
@@ -535,7 +548,7 @@ export class AutonomyReflectionCoordinator {
         Math.max(nowMs,left.candidate.wakeAtMs) - Math.max(nowMs,right.candidate.wakeAtMs) ||
         left.priority - right.priority,
     );
-    const chosen = candidates[0]!.candidate;
+    const { candidate: chosen, concernExpiresAt } = candidates[0]!;
     const kind = chosen.due.kind;
     chosen.due.intent += "\n如有值得巩固的内容，可用 memory_query 核对原件，再用 memory_write 的 rethink 提交事实、关注线和偏好候选。摘要、日记或自己的转述都不能代替玩家原话。冲突只列作待核，不改作者设定。";
     const opportunity: ReflectionOpportunity = {
@@ -543,6 +556,7 @@ export class AutonomyReflectionCoordinator {
       eligibleAt:new Date(chosen.wakeAtMs).toISOString(),
       sourceRevision:kind === "evening" ? todayRealActivityMs! : kind === "post_memory" ? snapshot.generation : lastTouchMs,
       idempotencyKey:kind === "evening" ? "evening:" + todayLocalDate : chosen.due.wakeId,
+      ...(concernExpiresAt && {expiresAt: concernExpiresAt}),
       ...(kind === "evening" && {expiresAt:new Date(localDateHourMs(todayLocalDate,this.eveningEndHour,this.deps.timeZone)).toISOString()}),
     };
     if (!this.deps.roleAccess.withStore(roleId, ({business}) =>

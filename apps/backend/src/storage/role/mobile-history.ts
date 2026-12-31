@@ -9,6 +9,7 @@ import { MOBILE_SUBMISSION_PREFIX, mobileMessages, type MobileDirectSource, type
 import { DESKTOP_MODEL_MESSAGE_SQL } from "./desktop-model-message.js";
 import { hiddenStoryMessages } from "../conversation/story-history.js";
 import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
 import { mobileImageInfo } from "./mobile-images.js";
 
 export { DESKTOP_MODEL_MESSAGE_SQL };
@@ -87,6 +88,8 @@ interface DirectRow {
 
 // SQLite 默认 trim 只去除空格，和手机投影的空白判断保持一致。
 export const mobileWhitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+// 主动短信、完成事件和投递渠道在同一事务提交，后续独处收尾失败不撤销送达。
+// 缺少投递渠道的历史候选仍须由完成的执行佐证。普通回复另按完整输入批次核验。
 const projection = (includeText = true) => `SELECT m.message_id, m.window_id, m.sender, m.sequence,
   ${includeText ? "m.content" : `CASE WHEN trim(m.content, ${mobileWhitespace})='' THEN '' ELSE 'x' END`} AS content,
   m.source_platform, m.channel,
@@ -101,10 +104,19 @@ const projection = (includeText = true) => `SELECT m.message_id, m.window_id, m.
       JOIN executions x ON x.execution_id=c.execution_id AND x.role_id=c.role_id
       JOIN execution_stream_events event ON event.execution_id=c.execution_id AND event.role_id=c.role_id
     WHERE c.role_id=w.role_id AND c.delivered_message_id=m.message_id AND c.status='delivered'
-      AND c.execution_id=m.execution_id AND x.status='completed' AND event.window_id=m.window_id
+      AND c.execution_id=m.execution_id AND event.window_id=m.window_id AND x.room_id IS NULL
+      AND x.trigger_type<>'user_message' AND c.resolved_reason='DELIVERED'
+      AND (c.delivery_channel='phone' OR (c.delivery_channel IS NULL AND x.status='completed'))
+      AND m.status='completed' AND ${LIVE_MESSAGE_SQL}
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(c.source_evidence_ids_json) src
+        LEFT JOIN experience_references xr ON xr.evidence_id=src.value AND xr.role_id=c.role_id
+        WHERE xr.evidence_id IS NULL OR xr.status='revoked')
       AND event.event_type='message_completed' AND json_extract(event.payload_json,'$.source')='autonomy_share'
       AND json_extract(event.payload_json,'$.proactive')=1
       AND json_extract(event.payload_json,'$.channel')='phone'
+      AND json_extract(event.payload_json,'$.phoneMessage.status')='completed'
+      AND json_extract(event.payload_json,'$.phoneMessage.sender')='assistant'
       AND json_extract(event.payload_json,'$.phoneMessage.channel')='phone'
       AND json_extract(event.payload_json,'$.phoneMessage.sourcePlatform')='nowadays'
       AND json_extract(event.payload_json,'$.phoneMessage.windowId')=m.window_id
