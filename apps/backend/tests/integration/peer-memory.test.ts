@@ -170,7 +170,7 @@ test("同一整理批次能接续约定和履行、疑问和澄清，局部编�
 });
 
 test("个人误会可被后来的双向回应澄清，旁观者和重复使用旧发言不能替本人和解",t => {
-  const {me,other,said,record,store,group} = setup(t);
+  const {db,me,other,said,record,store,group} = setup(t);
   const a = said(other,"我要先走了。"), b = said(me,"是不是我说错了什么？");
   record({kind:"impression",understanding:"uncertain",description:"我担心对方生气了",sourceEvidenceIds:[a,b]});
   const doubt = store.records([other],1)[0]!;
@@ -189,7 +189,9 @@ test("个人误会可被后来的双向回应澄清，旁观者和重复使用�
   assert.equal(store.records([other],1)[0]?.id,later.id);
   const answer = said(me,"好啊，我也释怀了。");
   record({...update,previousId:later.id,understanding:"reconciled",sourceEvidenceIds:[offer,answer]});
-  assert.match(group()!,/我愿意和解/);
+  assert.match(group()!,/我当时已释怀/);
+  assert.doesNotMatch(group()!,/愿意和解/);
+  assert.match(peerConversationContext(db,me,other,now)!.shared,/有机会我们再聊吧.*好啊，我也释怀了/);
   assert.doesNotMatch(group([other,randomUUID()])!,/和解|急事|疑问/);
 });
 
@@ -249,6 +251,9 @@ test("未改变相处分寸的长期见闻不会挤掉本人边界，明确改�
   assert.match(group()!,/希望保持距离/);
   record({kind:"impression",description:"可以聊了",stance:"相处自在",
     sourceEvidenceIds:[said(other,"我们改天聊？"),said(me,"我现在就有空。")]});
+  assert.equal(prefersDistance(store,other),true);
+  record({kind:"impression",description:"允许私下联系",stance:"相处自在",
+    sourceEvidenceIds:[said(other,"我能单独发给你么？"),said(me,"你可以私聊我。",{to:[other]})]});
   assert.equal(prefersDistance(store,other),false);
   assert.doesNotMatch(group()!,/希望保持距离/);
 });

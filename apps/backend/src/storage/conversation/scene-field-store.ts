@@ -1,9 +1,11 @@
 import type Database from "better-sqlite3";
 import {
-  changedSceneFields, projectSceneForPrompt, sceneFields, volatileSceneKeys, type FieldTrust,
+  changedSceneFields, projectSceneForPrompt, sceneFields, settlesConflict, volatileSceneKeys, type FieldTrust,
   type PendingSceneField, type PendingSceneOverlay, type SceneFieldAnchor, type SceneFieldSignal,
 } from "../../domain/scene-field-overlay.js";
 import { sceneChangeFlagsSchema, windowSceneStateSchema, type WindowSceneState } from "../../domain/scene-ledger.js";
+import { LIVE_MESSAGE_SQL } from "../memory/experience-reference-store.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 
 type Scope = Omit<PendingSceneOverlay, "fields">;
 type PendingStatus = "pending" | "applied" | "skipped" | "conflict" | "invalidated";
@@ -82,17 +84,39 @@ export class SceneFieldStore {
     return projectSceneForPrompt(state, this.anchors(scope.windowId, keys), pending, [...extra, ...legacy], currentFrame);
   }
 
-  /** 按已交付现场回复计龄，忽略来信、工具调用、中断、重答旧稿和手机记录。 */
-  emotionalAge(windowId: string, key: "mood:role" | "subtext:role" | "relationship:tone") {
-    const source = this.anchors(windowId, [key])[0];
-    if (!source || source.status === "locked") return 0;
-    // 用户手填的相处分寸是同场基线。只有本人当下的情绪、潜台词与演出产生的语气按轮计龄。
-    if (key === "relationship:tone" && source.manualRevision === source.revision) return 0;
-    return this.db.prepare(`SELECT COUNT(*) FROM (SELECT 1 FROM messages m JOIN executions e
-      ON e.execution_id=m.execution_id AND e.role_id=? AND e.trigger_type='user_message'
-      WHERE m.window_id=? AND m.sequence>? AND m.channel='scene' AND m.sender='assistant'
-        AND m.status='completed' AND m.deleted_at IS NULL AND m.is_opening=0 LIMIT 5)`)
-      .pluck().get(this.roleId, windowId, source.sourceSequence) as number;
+  /** 同窗现场和短信共用短时计龄。短信不改现场快照，只在读取时核对有权看到的已发布原话。 */
+  emotionalAges(windowId: string, state?: WindowSceneState) {
+    const own = state?.present.find(p => p.kind === "role");
+    const keys = [
+      ...(own?.mood ? ["mood:role"] : []), ...(own?.subtext ? ["subtext:role"] : []),
+      ...(state?.present.some(p => p.kind === "protagonist" && p.mood) ? ["mood:protagonist"] : []),
+      ...(state?.relationshipAndTone.tone ? ["relationship:tone"] : []),
+    ];
+    const sources = this.anchors(windowId, keys).filter(a => a.status !== "locked" &&
+      !(a.key === "relationship:tone" && a.manualRevision === a.revision));
+    if (!sources.length) return { mood: 0, subtext: 0, protagonist: 0, tone: 0 };
+    const after = Math.min(...sources.map(a => a.sourceSequence));
+    const replies = this.db.prepare(`SELECT m.sequence, m.created_at AS sent,
+        CASE WHEN m.channel='phone' THEN m.content END AS phone
+      FROM messages m JOIN executions e ON e.execution_id=m.execution_id AND e.role_id=?
+      WHERE m.window_id=? AND m.sequence>? AND m.sender='assistant' AND m.status='completed'
+        AND e.trigger_type='user_message' AND m.is_opening=0 AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
+      ORDER BY m.sequence DESC LIMIT 5`).all(this.roleId, windowId, after) as
+      { sequence: number; sent: string; phone: string | null }[];
+    const release = replies.find(r => r.phone && settlesConflict([r.phone], "phone"));
+    const age = (key: string) => {
+      const source = sources.find(a => a.key === key);
+      if (!source) return 0;
+      // 手改只锚在上一条现场回复；夹在现场和手改之间的旧短信不能反过来覆盖手改。
+      const edited = source.manualRevision === source.revision && replies.some(r => r.phone)
+        ? this.db.prepare("SELECT updated_at FROM scene_field_versions WHERE role_id=? AND window_id=? AND field_key=?")
+          .pluck().get(this.roleId, windowId, key) as string | undefined : undefined;
+      const subsequent = replies.filter(r => r.sequence > source.sourceSequence && (!edited || !r.phone || r.sent >= edited));
+      if (release && key.endsWith(":role") && subsequent.includes(release)) return Infinity;
+      return subsequent.length;
+    };
+    return { mood: age("mood:role"), subtext: age("subtext:role"),
+      protagonist: age("mood:protagonist"), tone: age("relationship:tone") };
   }
 
   /** 老快照只有损坏标志。代入保守基线时，仍以该轮以后实际发生的手改为准。 */

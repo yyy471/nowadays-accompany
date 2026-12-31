@@ -94,7 +94,7 @@ test("规则去重只在同受众和强度内生效，预算器保留异受众�
   assert.equal(new Set(result.contextBlocks!.map(b => budgetBlock(b).sourceKey)).size, 6);
 });
 
-test("同场完成两轮后只读余韵，现实跨日软化，剧情换日和明确和解停止，约定与锁定保留", () => {
+test("同场完成两轮后只读余韵，现实跨日软化，剧情换日停止，玩家放心不会抹掉角色心绪", () => {
   const scene = createEmptyWindowSceneState("chat");
   scene.present.push({ name: "阿澄", kind: "role", mood: "失落", subtext: "没想好", holding: "纸袋",
     action: "", position: "", appearanceDelta: "" });
@@ -103,8 +103,8 @@ test("同场完成两轮后只读余韵，现实跨日软化，剧情换日和�
   scene.userLocked.windowRules.push("不替我决定");
   const fields = sceneFields(scene);
   for (const key of ["mood:role","subtext:role","holding:role","relationship:tone","relationship:agreement"]) assert.ok(fields.has(key), key);
-  const project = (age: number, gap = false, laterScene = false, repaired = false) =>
-    projectEmotionalInertia(scene, { mood: age, subtext: age, tone: age }, { gap, laterScene, repaired });
+  const project = (age: number, gap = false, laterScene = false, playerSettled = false) =>
+    projectEmotionalInertia(scene, { mood: age, subtext: age, tone: age }, { gap, laterScene, playerSettled });
   for (const age of [0, 1]) assert.equal(project(age).state.present[0]?.mood, "失落");
   assert.equal(project(2).state.present[0]?.mood, "");
   assert.equal(project(2).state.present[0]?.subtext, "");
@@ -112,7 +112,8 @@ test("同场完成两轮后只读余韵，现实跨日软化，剧情换日和�
   assert.equal(project(0, true).emotionalResidue, "失落");
   assert.equal(project(5).emotionalResidue, undefined);
   assert.equal(project(0, true, true).emotionalResidue, undefined);
-  assert.equal(project(3, false, false, settlesConflict(["我原谅你了。"])).emotionalResidue, undefined);
+  assert.equal(project(3, false, false, settlesConflict(["我现在没事了。"])).emotionalResidue, "失落");
+  assert.equal(settlesConflict(["我已经释怀了（这只是排版示范）。"], "phone"), false);
   assert.equal(settlesConflict(["我没说我原谅你了。"]), false);
   assert.equal(project(6).state.relationshipAndTone.relationshipDynamics, "拒绝代签，周六见面");
   assert.deepEqual(project(6).state.userLocked.windowRules, ["不替我决定"]);

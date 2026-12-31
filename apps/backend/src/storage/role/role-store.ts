@@ -1,4 +1,5 @@
 import { cancelQueuedStory } from "../conversation/story-intent.js";
+import { publicRoomSceneText } from "../../domain/player-input.js";
 import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
 import { LearnedPreferenceStore } from "../memory/learned-preference-store.js";
 import { isAdminSeat } from "../../domain/admin-seat.js";
@@ -680,9 +681,10 @@ export class RoleStore {
     return this.db.transaction(() => {
       this.getWindow(roleId, windowId);
       const channel = input.channel ?? "scene";
+      const content = channel === "scene" ? publicRoomSceneText(input.content) : input.content;
       const attachmentIds = input.attachmentIds ?? [];
       const referenceInputs = input.references ?? [];
-      if (input.content.trim().length === 0 && attachmentIds.length === 0) {
+      if (content.trim().length === 0 && attachmentIds.length === 0) {
         throw new AppError(400, "CONTENT_REQUIRED", "消息正文或附件至少需要一项");
       }
       if (attachmentIds.length > MAX_ATTACHMENTS_PER_MESSAGE) {
@@ -760,7 +762,7 @@ export class RoleStore {
           messageId,
           windowId,
           "user",
-          input.content,
+          content,
           input.sourcePlatform,
           channel,
           "received",

@@ -1,14 +1,19 @@
 import { sharedWith } from "../../domain/experience-visibility.js";
 import { boundedDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
-import type { PeerMemoryStore, PeerRecord, PeerSource } from "../../storage/memory/peer-memory-store.js";
+import type { PeerMemoryStore, PeerSource } from "../../storage/memory/peer-memory-store.js";
 
 export const dayMs = 86_400_000;
 // 时间只影响一次重新联系的资格与上下文里的间隔，不写入好感、交恶或和好。
 export const reconnectGapMs = 30 * dayMs;
 
 /** 交谈时的分寸和后台能否联系使用同一份本人表态，仍须通过原件和版本核验。 */
-export function latestStance(memory: PeerMemoryStore, peer: string, recent?: PeerRecord[]) {
-  return recent?.find(r => r.stance && r.participants.includes(peer)) ?? memory.records([peer],1,"stance")[0];
+export function latestStance(memory: PeerMemoryStore, peer: string) {
+  // 最新表态可能来自这批听众无权看到的私下交谈。只投影分寸，不用可见的旧简记覆盖它。
+  const decision = memory.contactDecision(peer);
+  if (decision?.stance === "希望保持距离") return decision;
+  const [latest] = memory.records([peer],1,"stance");
+  // 解禁后仍可改变亲疏。不能因为新简记失效就退回到更早的拒绝。
+  return decision && (!latest || latest.stance === "希望保持距离" || latest.occurredAt < decision.occurredAt) ? decision : latest;
 }
 
 export function prefersDistance(memory: PeerMemoryStore, other: string) {

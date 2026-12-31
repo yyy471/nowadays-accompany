@@ -3,11 +3,13 @@ import { directPlayerClauses } from "../../domain/direct-player-clauses.js";
 import { classifyDialogueFact } from "../../domain/dialogue-fact-classifier.js";
 import type { EvidenceSender, MemoryClaim } from "../../domain/memory.js";
 import { containsReportedSpeech, segmentMessage } from "../../domain/message-segments.js";
+import { peerPerspective } from "../../domain/peer-impression.js";
 import type { NextSegment } from "../../storage/memory/memory-store.js";
 import type { PeerSource } from "../../storage/memory/peer-memory-store.js";
 
 interface MessageSource {
   sender: EvidenceSender;
+  channel?: "scene" | "phone";
   publishedReply?: boolean;
   body?: string;
 }
@@ -50,6 +52,26 @@ function spokenPromise(body: string, quote: Quote, roleName: string) {
   const pieces = segmentMessage(body, "chat", [], roleName)
     .filter(piece => piece.endOffset > quote.from && piece.startOffset < quote.to);
   return pieces.length > 0 && pieces.every(piece => piece.kind === "speech" && !piece.otherSpeaker);
+}
+
+/** 释怀是本人后来的一次表态。另一方的话、澄清事实或工具成功都不足以替本人放下。 */
+export function groundRelease(claim: MemoryClaim, source: MessageSource, items: readonly NextSegment[],
+    roleName: string, peer?: PeerSource): GroundedClaim | undefined {
+  const body = peer?.text ?? source.body;
+  if (!body || (peer ? peer.actorId !== peer.roleId : source.sender !== "assistant" || !source.publishedReply)) return;
+  const channel = peer ? (peer.scope.kind === "room" ? peer.scope.channel : "phone") : source.channel;
+  if (!peerPerspective(body,channel).released || !peerPerspective(claim.text,channel).released) return;
+  // 群聊抬头、互聊封装不属于发言。只在完整见过本人正文时核验，绝不拿同名的片段代替它。
+  if (peer && !items.some(item => item.segment.fromChar === 0 && item.segment.toChar === Array.from(item.content).length &&
+    (peer.scope.kind === "exchange" ? item.content.includes(JSON.stringify(body)) : item.content.endsWith(body)))) return;
+  const ranges = peer ? [{ fromChar: 0, toChar: Array.from(body).length }] : items.map(item => item.segment);
+  const quote = locateQuote(body, ranges, claim.text);
+  if (!quote || !peerPerspective(quote.context.replace(/^[“「『"]|[”」』"]$/gu, ""),channel).released) return;
+  const pieces = segmentMessage(body, "chat", [], roleName)
+    .filter(piece => piece.endOffset > quote.from && piece.startOffset < quote.to);
+  if (pieces.length && pieces.every(piece => piece.kind === "speech" && !piece.otherSpeaker)) {
+    return { ...claim, quoteContext: quote.context };
+  }
 }
 
 /** 明确写成玩家承诺的描述须能还原为玩家的一句原话。不能从疑问、转述或附带条件中截取一句应允。 */

@@ -2,7 +2,7 @@ import { requiresIndependentEvidence, sharesDetail, shortYes } from "./dialogue-
 import { recallTopics } from "./memory-query-tokens.js";
 import { segmentMessage } from "./message-segments.js";
 import { performedSpeech, scanPlayerInput } from "./player-input.js";
-import { introducesExample } from "./dialogue-example.js";
+import { hypothetical, introducesExample, metatext } from "./dialogue-example.js";
 import { z } from "zod";
 
 const shortText = z.string().trim().min(1).max(96).regex(/^[^\p{C}<>\[\]{}]+$/u);
@@ -225,17 +225,33 @@ export function claimsAgreement(text: string): boolean {
   return formalClaim.test(text) || boundary.test(text) || withdrawal.test(text);
 }
 
+/** 核对整条表演的说话人和前提，再逐段处理独立表态。动作和引号都不能截断引述或假设。 */
+function* boundarySpeech(userLines: readonly string[]) {
+  for (const [i, user] of userLines.entries()) {
+    if (indirect.test(user) || introducesExample(user) || userLines.slice(0, i).some(line =>
+      introducesExample(line) || indirect.test(line) || /剧本|假装/u.test(line))) continue;
+    const parts = scanPlayerInput(user);
+    const speech = (parts.some(p => p.marked) ? performedSpeech(user, "restriction") : parts)?.filter(p => p.kind === "speech");
+    if (!speech?.length) continue;
+    const joined = speech.map(p => p.text).join("");
+    // 解析回退时引号仍留在正文。若先按问号等拆句，就会丢失前置说话人。
+    if (/[“”「」『』‘’"*]|(?:说|道|问|念|写)[：:]/u.test(joined)) continue;
+    if (speech.length === 1 && !withdrawal.test(joined)) {
+      yield joined;
+      continue;
+    }
+    if (indirect.test(joined) || hypothetical.test(joined) || metatext.test(joined) ||
+        speech.some(p => introducesExample(p.text) || /剧本|(?:说|念|读|写道|问)[，,：:]?$/u.test(p.text))) continue;
+    // 先问一句再撤回，前一句的问号不影响撤回。动作插在半句中则仍按完整句子核对。
+    yield* joined.split(/(?<=[。！？!?])/u);
+  }
+}
+
 /** 用户明示的限制立即生效。撤销只针对唯一匹配的旧授权，不把替代提议记成双方同意。 */
 export function playerBoundary(input: AgreementEvidence): string | undefined {
   const lines = input.previous.split("\n").filter(line => line.trim());
   let changed = false;
-  for (const [i, user] of input.userLines.entries()) {
-    if (indirect.test(user) || introducesExample(user) || input.userLines.slice(0, i).some(line =>
-      introducesExample(line) || indirect.test(line) || /剧本|假装/u.test(line))) continue;
-    const parts = scanPlayerInput(user);
-    const speech = (parts.some(p => p.marked) ? performedSpeech(user, "restriction") : parts)?.filter(p => p.kind === "speech");
-    if (speech?.length !== 1) continue;
-    const text = speech[0]!.text;
+  for (const text of boundarySpeech(input.userLines)) {
     if (!text || /[？?「」“”"<>[\]{}\n]|并不反悔|没(?:有)?反悔|不是不|并非不/u.test(text)) continue;
     const revoked = withdrawal.test(text);
     if (!revoked && !boundary.test(text)) continue;

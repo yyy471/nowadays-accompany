@@ -24,8 +24,19 @@ export const hasDialogueStanceRisk = (text: string) => stance.test(text) || cond
 const quoteEnd: Record<string, string> = { "“": "”", "「": "」", "『": "』", "‘": "’", '"': '"' };
 const gap = "［中段省略］";
 
+export const emotionalCause = /因为|所以|缘故|害怕|担心|在意|介意|犹豫|纠结|争执|生气|误会|误解|冲突|失望|道歉|对不起|抱歉|补偿|弥补|原谅|接受|和好|释怀|仍然|改口|撤回|拒绝|不答应/u;
+
+/** 只标记需要回到原话的关系判断，不用这些词推算任何一方的态度、好感或后续选择。 */
+export function relationshipConclusion(text: string) {
+  return /原谅|谅解|释怀|和解(?!释|答|决)|和好(?=$|[了如吧啦后时。，、；？！\s])|重归于好|重修旧好|言归于好|冰释前嫌|尽释前嫌|握手言和|一笑泯恩仇/u.test(text) ||
+    /不再来往|断绝来往|绝交|决裂|形同陌路/u.test(text) ||
+    /(?:误会|误解).{0,8}(?:解开|澄清|消除|解除|化解)|(?:双方|两人|彼此|我们|咱们|他们|你我).{0,12}说开(?=$|[了过啦吧后。，、；？！\s])/u.test(text) ||
+    /(?:关系|感情|信任|隔阂|芥蒂|心结).{0,10}(?:如初|恢复|修复|重建|缓和|变淡|破裂|恶化|好转|消除|解开|消失|不变|没变)|(?:恢复|修复|重建|挽回|失去).{0,6}(?:关系|信任)/u.test(text) ||
+    /(?:用户|玩家|角色|对方|双方|两人).{0,15}(?:道歉|认错|赔罪|致歉|误会|误解|会错意|理解错|澄清)/u.test(text) ||
+    /(?:双方|两人|彼此|我们|他们|用户|玩家|角色|对方).{0,15}(?:疏远|亲近|亲密|生分|介意|放下了(?=$|[。，；！\s])|翻篇|不生气|不再计较|不再追究|回到从前|和以前一样)/u.test(text);
+}
+
 /** 展示按码点计，回查区间使用 UTF-16。只在成对引号之外选取完整分句，遇到歧义宁可回查。 */
-export const emotionalCause = /因为|所以|缘故|害怕|担心|在意|犹豫|纠结|争执|生气|误会|冲突|失望|道歉|对不起|抱歉|补偿|弥补|原谅|接受|和好|释怀|仍然|改口|撤回|拒绝|不答应/u;
 export function selectDialogueSpans(text: string, limit = 65, policy: "dialogue" | "compaction" = "dialogue") {
   const unknown = () => ({ spans: [] as DialogueSpan[], display: "原文未展开，结论待核对", truncated: true, stancePreserved: false });
   const size = (value: string) => Array.from(value).length;

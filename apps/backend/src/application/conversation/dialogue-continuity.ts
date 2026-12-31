@@ -2,6 +2,7 @@ import type { ClaimedMessage, ConversationMessageView } from "../../domain/conve
 import { messageOrigin, originName } from "../../domain/model.js";
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import type { WindowSceneState } from "../../domain/scene-ledger.js";
+import { personId } from "../../domain/scene-field-overlay.js";
 import { describeGoalStep } from "../../domain/goal-evidence.js";
 import { segmentMessage } from "../../domain/message-segments.js";
 import { proposalLines } from "./role-decision.js";
@@ -414,15 +415,17 @@ export function keepsReturningToTopic(replies: readonly string[], pending: reado
 /** 手机只承接本人知道的关系余波。位置、服饰、他人潜台词等绝不跟入。 */
 export function phoneRelationshipHint(
   scene: WindowSceneState, enabled: ReadonlySet<BuiltinSceneGroupKey> | undefined, role: string,
+  emotionalResidue?: string,
 ): string {
   const own = (!enabled || enabled.has("present_and_spatial"))
-    ? scene.present.find(p => p.kind === "role" && p.name === role) : undefined;
+    ? scene.present.find(p => p.kind === "role" && p.name === role && personId(scene, p) === "role") : undefined;
   const relation = (!enabled || enabled.has("relationship_and_tone"))
     ? scene.relationshipAndTone.relationshipDynamics : "";
   // 气氛、关系约定和本人想法共用原有上限。优先保留完整的相处条件，不能在“但……”之前截断。
   const hints: string[] = [];
   let remaining = 540;
-  for (const raw of [...relation.split("\n").sort((a, b) => Number(/^用户/u.test(b)) - Number(/^用户/u.test(a))), own?.mood, own?.subtext]) {
+  for (const raw of [...relation.split("\n").sort((a, b) => Number(/^用户/u.test(b)) - Number(/^用户/u.test(a))),
+    own && (own.mood || emotionalResidue), own?.subtext]) {
     const text = raw?.trim();
     if (!text || text.length > remaining || hints.includes(text)) continue;
     hints.push(text);

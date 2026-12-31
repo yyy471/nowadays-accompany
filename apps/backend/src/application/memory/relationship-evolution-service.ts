@@ -19,8 +19,8 @@ export function episodeScope(a: Pick<ExperienceAudience, "scope" | "storyTime">)
 const HYPOTHETICAL_OR_QUESTION_RE = /如果|假如|假设|要是|的话|除非|倘若|万一|若是|假使|倘使|(?:^|[，,、\s])若|听说|据说|示例|[?？]/u;
 const THIRD_PARTY_REPORT_RE = /(?:^|[，,、\s])(?:他|她|别人|人家|朋友|同事|有人).{0,6}(?:跟我|对我|向我|跟你说|对你说|说了|说|讲|提|聊)/u;
 const NON_BOUNDARY_NEGATION_RE = /不愿意|不愿|不想|不信|不相信|不再|从未|从没|没说过|没说|别说|不要说|不用说|别再说|不打算/u;
-export function factualSentences(content: string, kind?: EpisodeKind): string[] {
-  if (kind === "repair") content = repairSpeech(content);
+export function factualSentences(content: string, kind?: EpisodeKind, channel?: "scene" | "phone"): string[] {
+  if (kind === "repair") content = repairSpeech(content, channel);
   const ritual = kind === "shared_ritual";
   const allowNegation = kind === "boundary_adjustment";
   const sentences = content.match(/[^。！？!?；;\n]+[。！？!?；;\n]?/gu) ?? [content];
@@ -52,14 +52,19 @@ export function episodeBasis(db: Database.Database, roleId: string, a: Experienc
     const r = refs.get(s.evidenceId)!;
     if (s.scopeKey !== scope || !r.witnessIds.includes("player") || !r.witnessIds.includes(roleId) ||
       ![roleId, "player"].includes(s.actorId)) return;
-    if ((kind === "repair" || kind === "misunderstanding") && !addressedToPartner(r, roleId)) return;
-    const content = kind === "repair" ? store.ownRepairLine(r, s.content) : s.content;
-    const valid = factualSentences(content, kind);
+    if ((kind === "repair" || kind === "misunderstanding" || kind === "trust_change") && !addressedToPartner(r, roleId)) return;
+    const speech = store.ownSpeech(r, s.content);
+    const content = kind === "repair" ? speech : s.content;
+    const valid = factualSentences(content, kind, s.channel);
     if (!valid.length) return;
     // 现实直聊共享双方关系，剧情按原件所属窗口隔离。每条原件仍须逐一核验见证与披露权。
     if (episodeScope(r).timeline !== timeline) return;
     const error = valid.some(line => patterns.misunderstanding.match.test(line));
-    const matchedLines = valid.filter(line => patterns[kind].match.test(line));
+    // 仍在原句上检查否定和前提。心声、动作和同场配角的话不能变成双方的相处习惯。
+    const matchedLines = valid.filter(line => {
+      const cue = line.match(patterns[kind].match)?.[0];
+      return cue && speech.includes(cue);
+    });
     if (!matchedLines.length && !(kind === "repair" && error)) return;
     if (kind === "shared_ritual") {
       const token = matchedLines[0]?.match(patterns.shared_ritual.match)?.[0];
@@ -87,8 +92,8 @@ export function episodeBasis(db: Database.Database, roleId: string, a: Experienc
   const disputed = interactionSources(db, roleId, objections, a).some(source => {
     const ref = references.get(roleId, source.evidenceId);
     if (!ref || !addressedToPartner(ref, roleId)) return false;
-    const speech = store.ownRepairLine(ref, source.content);
-    return disputesRepair(speech) || withdrawsPreviousSpeech(speech);
+    const speech = store.ownSpeech(ref, source.content);
+    return disputesRepair(speech, source.channel) || withdrawsPreviousSpeech(speech, source.channel);
   });
   // 只陈述各自说过的立场。有人说开了，不等于另一方也已经原谅，或今天仍然如此。
   const positions = statements.map((s, i) => (sources[i]!.actorId === "player" ? "玩家" : "你") + s!.position);
@@ -128,25 +133,28 @@ export class RelationshipEvolutionService {
   }
 
   capture(windowId: string, executionId: string, now: string, storyTime?: string) {
-    const rows = this.db.prepare(`SELECT r.evidence_id id,m.content FROM experience_references r
+    const rows = this.db.prepare(`SELECT r.evidence_id id,m.content,r.channel FROM experience_references r
       JOIN messages m ON r.source_id=m.message_id WHERE r.role_id=? AND r.scope_kind='direct'
       AND r.scope_id=? AND r.status='completed' AND (m.processed_by_execution_id=? OR m.execution_id=?)
-      AND m.is_opening=0 ORDER BY m.sequence`).all(this.roleId, windowId, executionId, executionId) as { id: string; content: string }[];
+      AND m.is_opening=0 ORDER BY m.sequence`).all(this.roleId, windowId, executionId, executionId) as {
+        id: string; content: string; channel: "scene" | "phone"
+      }[];
     if (!rows.length) return;
-    const a = { ...directAudience(this.roleId, windowId, "scene"), ...(storyTime !== undefined && { storyTime }) };
+    const a = { ...directAudience(this.roleId, windowId, rows.at(-1)!.channel), ...(storyTime !== undefined && { storyTime }) };
     this.capturePair(a, rows, now);
   }
 
   /** 同一房间仅考虑相邻两棒，且必须能向双方和本棒所有见证者重新披露。 */
   captureRoom(roomId: string, turnId: string, now: string) {
     const rows = this.db.prepare(`SELECT r.evidence_id id,g.content,g.turnId,g.seq,r.source_revision revision,r.story_time storyTime,
+      coalesce(r.room_channel,'scene') channel,
       r.actor_id actor,r.occurred_at occurredAt FROM group_turn_mirrors g JOIN experience_references r
       ON r.source_id=g.turnId AND r.source_revision=g.revision AND r.scope_id=g.roomId
       WHERE r.role_id=? AND g.roomId=? AND r.scope_kind='room' AND r.status='completed'
         AND g.seq<=(SELECT seq FROM group_turn_mirrors WHERE turnId=?) ORDER BY g.seq DESC LIMIT 2`)
       .all(this.roleId, roomId, turnId) as {
         id: string; content: string; turnId: string; seq: number; revision: number;
-        storyTime: string | null; actor: string; occurredAt: string
+        storyTime: string | null; actor: string; occurredAt: string; channel: "scene" | "phone"
       }[];
     const [last, previous] = rows;
     if (!last || !previous || last.turnId !== turnId || last.actor === previous.actor || last.seq !== previous.seq + 1 ||
@@ -154,14 +162,14 @@ export class RelationshipEvolutionService {
     const ref = new ExperienceReferenceStore(this.db).get(this.roleId, last.id);
     if (!ref || !ref.witnessIds.includes("player")) return;
     this.capturePair({
-      actorId: this.roleId, scope: { kind: "room", roomId, revision: last.revision },
+      actorId: this.roleId, scope: { kind: "room", roomId, revision: last.revision, channel: last.channel },
       presentIds: ref.witnessIds, recipientIds: ref.recipientIds,
       ...(last.storyTime !== null && { storyTime: last.storyTime })
     }, rows.reverse(), now);
   }
 
-  private capturePair(a: ExperienceAudience, rows: { id: string; content: string }[], now: string) {
-    const objection = rows.some(r => disputesRepair(r.content) || withdrawsPreviousSpeech(r.content));
+  private capturePair(a: ExperienceAudience, rows: { id: string; content: string; channel: "scene" | "phone" }[], now: string) {
+    const objection = rows.some(r => disputesRepair(r.content, r.channel) || withdrawsPreviousSpeech(r.content, r.channel));
     if (objection) {
       const { scope, timeline } = episodeScope(a);
       for (const e of this.store.list(scope, timeline)) {
@@ -174,7 +182,7 @@ export class RelationshipEvolutionService {
       if (kind === "repair" && objection) continue;
       const matches = rows.flatMap(r => {
         if (kind === "repair" && !patterns.repair.match.test(r.content) && !patterns.misunderstanding.match.test(r.content)) return [];
-        const content = factualSentences(r.content, kind).find(line =>
+        const content = factualSentences(r.content, kind, r.channel).find(line =>
           patterns[kind].match.test(line) || kind === "repair" && patterns.misunderstanding.match.test(line));
         return content ? [{ id: r.id, content }] : [];
       });

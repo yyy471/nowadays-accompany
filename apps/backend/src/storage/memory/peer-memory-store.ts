@@ -1,11 +1,12 @@
 import type Database from "better-sqlite3";
-import { compareFactTime } from "../../domain/memory-fact.js";
+import { atOrBeforeStory } from "../../domain/experience-clock.js";
+import { groundImpression, reopensContact } from "../../domain/peer-impression.js";
 import type { PeerUpdate } from "../../domain/memory.js";
 import type { ExperienceReference } from "../../domain/experience-reference.js";
 import { ExperienceReferenceStore } from "./experience-reference-store.js";
 import { sha256 } from "./evidence.js";
 
-export type PeerSource = ExperienceReference & { actorId: string; name: string; text: string };
+export type PeerSource = ExperienceReference & { actorId: string; name: string; text: string; sequence: number };
 export interface PeerRecord {
   id: string;
   kind: PeerUpdate["kind"];
@@ -19,8 +20,9 @@ export interface PeerRecord {
   occurredAt: string;
 }
 
-type Snapshot = { id: string; name: string; content: string };
-type Row = Omit<PeerRecord, "participants" | "sources"> & { participants: string; sources: string; fingerprint: string };
+type Snapshot = { id: string; name: string; content: string; seq:number };
+type Row = Omit<PeerRecord, "participants" | "sources"> & { participants: string; sources: string; fingerprint: string;
+  priorCount:number | null; priorStance:NonNullable<PeerUpdate["stance"]> | null };
 
 // 每次使用都核对修订、见证和持有者。只留下支撑整段变化的原件编号和指纹，后来的改约不能脱离原约单独生效。
 export function stamp(sources: PeerSource[]) {
@@ -48,10 +50,10 @@ export class PeerMemoryStore {
           AND ((e.source_kind='group_turn' AND r.scope_kind='room') OR (e.source_kind='role_exchange' AND r.scope_kind='exchange'))
           AND EXISTS (SELECT 1 FROM experience_participants p WHERE p.evidence_id=r.evidence_id
             AND p.relation='actor' AND p.participant_id=r.actor_id)
-      ) SELECT c.id, g.speakerName AS name,g.content FROM selected c CROSS JOIN group_turn_mirrors g ON g.turnId=c.source_id
+      ) SELECT c.id, g.speakerName AS name,g.content,g.seq FROM selected c CROSS JOIN group_turn_mirrors g ON g.turnId=c.source_id
         WHERE c.scope_kind='room' AND g.roomId=c.scope_id AND g.revision=c.source_revision AND g.occurredAt=c.occurred_at
         AND coalesce(g.speakerRoleId,'player')=c.actor_id
-      UNION ALL SELECT c.id,t.speakerName,t.content FROM selected c CROSS JOIN role_exchange_turns t ON t.exchangeId=c.source_id
+      UNION ALL SELECT c.id,t.speakerName,t.content,t.turnIndex FROM selected c CROSS JOIN role_exchange_turns t ON t.exchangeId=c.source_id
         JOIN role_exchange_sessions s ON s.sessionId=t.sessionId
         WHERE c.scope_kind='exchange' AND t.sessionId=c.scope_id AND t.speakerRoleId=c.actor_id AND t.createdAt=c.occurred_at
           AND s.status='completed' AND s.mirrorPending=0 AND ? IN (s.initiatorRoleId,s.targetRoleId)
@@ -60,12 +62,9 @@ export class PeerMemoryStore {
       const ref = refs.get(row.id);
       if (!ref?.actorId || !ref.witnessIds.includes(this.roleId) || !ref.witnessIds.includes(ref.actorId) ||
           !(Date.parse(ref.occurredAt) <= Date.parse(this.now)) || !row.content.trim() || sha256(row.content) !== ref.contentHash) continue;
-      if (ref.storyTime && this.storyTime !== undefined) {
-        const order = compareFactTime("story",ref.storyTime,this.storyTime);
-        if (order === null || order > 0) continue;
-      }
+      if (!atOrBeforeStory(ref.storyTime,this.storyTime)) continue;
       const name = ref.scope.kind === "room" ? row.name.split(" 对 ")[0]! : row.name;
-      found.set(row.id, { ...ref, actorId: ref.actorId, name, text: row.content });
+      found.set(row.id, { ...ref, actorId: ref.actorId, name, text: row.content, sequence: row.seq });
     }
     return found;
   }
@@ -158,27 +157,60 @@ export class PeerMemoryStore {
     return this.recordsForAudience(peers, () => true, limit, filter);
   }
 
+  /** 联系界限属于这一对同伴。独立印象、接续旧事及旧库中未经核实的亲近判断都不能跳过它。 */
+  contactDecision(peer: string) {
+    const [distance] = this.readRecords([peer],row => row.stance === "希望保持距离",1,"distance");
+    if (!distance) return;
+    const [release] = this.readRecords([peer],(row,incoming) => !!row.stance && row.stance !== "希望保持距离" &&
+      reopensContact(this.roleId,peer,incoming,distance.sources.at(-1)),1,{since:distance.occurredAt});
+    return release ?? distance;
+  }
+
   /** 先定位版本链末端，再分批查验全部原件。不可见的改约也会使旧版失效。 */
   recordsForAudience(peers: string[], visible: (record: PeerRecord) => boolean, limit = 5,
       filter?: "agreed" | "stance", exactId?: string) {
+    return this.readRecords(peers,visible,limit,filter,exactId);
+  }
+
+  private readRecords(peers: string[], visible: (record: PeerRecord, incoming: PeerSource[]) => boolean, limit: number,
+      filter?: "agreed" | "stance" | "distance" | {since:string}, exactId?: string): PeerRecord[] {
     if (!peers.length || limit < 1) return [];
-    const condition = filter === "stance" ? "AND stance IS NOT NULL" : filter === "agreed" ? "AND kind='agreed'" : "";
+    // 只有界限核验需要回查历史版本。若解除联系限制的原件撤回，先前仍有效的拒绝继续生效。
+    const condition = filter === "distance" ? "AND stance='希望保持距离'" :
+      typeof filter === "object" ? "AND stance<>'希望保持距离' AND occurred_at>=?" :
+      "AND NOT EXISTS (SELECT 1 FROM peer_memories n WHERE n.previous_id=m.id)" +
+        (filter === "stance" ? " AND stance IS NOT NULL" : filter === "agreed" ? " AND kind='agreed'" : "");
     const query = this.db.prepare(`SELECT id,kind,stance,previous_id previousId,preparation_quote preparationQuote,understanding,
-      description,participants,sources,fingerprint,occurred_at occurredAt FROM peer_memories m
-      WHERE role_id=? AND occurred_at<=? AND NOT EXISTS (SELECT 1 FROM peer_memories n WHERE n.previous_id=m.id)
+      description,participants,sources,fingerprint,occurred_at occurredAt,
+      (SELECT json_array_length(p.sources) FROM peer_memories p WHERE p.id=m.previous_id AND p.role_id=m.role_id) priorCount,
+      (SELECT p.stance FROM peer_memories p WHERE p.id=m.previous_id AND p.role_id=m.role_id) priorStance
+      FROM peer_memories m
+      WHERE role_id=? AND occurred_at<=?
         ${condition} ${exactId ? "AND m.id=?" : ""}
         AND EXISTS (SELECT 1 FROM json_each(m.participants) WHERE value IN (SELECT value FROM json_each(?)))
       ORDER BY occurred_at DESC,rowid DESC LIMIT 32 OFFSET ?`);
     const missing = new Set(peers), reserved: PeerRecord[] = [], rest: PeerRecord[] = [];
     for (let offset=0; ; offset+=32) {
-      const rows = query.all(this.roleId,this.now,...(exactId ? [exactId] : []),JSON.stringify(peers),offset) as Row[];
+      const rows = query.all(this.roleId,this.now,...(typeof filter === "object" ? [filter.since] : []),
+        ...(exactId ? [exactId] : []),JSON.stringify(peers),offset) as Row[];
       const records = rows.map(r => ({ ...r, sources: JSON.parse(r.sources) as string[], participants: JSON.parse(r.participants) as string[] }));
       const refs = this.sources([...new Set(records.flatMap(r => r.sources))]);
-      for (const { fingerprint, ...r } of records) {
+      for (const { fingerprint, priorCount, priorStance, ...r } of records) {
         const sources = r.sources.flatMap(id => refs.get(id) ?? []);
         if (!sources.length || sources.length !== r.sources.length || stamp(sources) !== fingerprint) continue;
         const row = { ...r,sources };
-        if (!visible(row)) continue;
+        const incoming = sources.slice(priorCount ?? 0);
+        if (row.kind === "impression") {
+          // 旧库的双方发言只证明同场，重新核对本版的表态，不能用上次的释怀替本次作答。
+          const peer = row.participants.find(id => id !== this.roleId);
+          if (!peer) continue;
+          const grounded = groundImpression(this.roleId,peer,{ description:r.description,
+            stance:r.stance ?? null, understanding:r.understanding ?? null },incoming,priorStance);
+          if (!grounded && (filter === "distance" || typeof filter === "object")) continue;
+          Object.assign(row,grounded ?? {description:"当时的交谈",understanding:null,stance:priorStance});
+          if (filter === "stance" && !row.stance) continue;
+        }
+        if (!visible(row,incoming)) continue;
         if (row.participants.some(id => missing.has(id))) {
           reserved.push(row);
           for (const id of row.participants) missing.delete(id);

@@ -36,14 +36,21 @@ export function inlineLiteralEnd(content: string, index: number, end: number): n
   return match !== null && INLINE_LITERAL.lastIndex <= end ? INLINE_LITERAL.lastIndex : null;
 }
 
-function closingStarAt(content: string, index: number, end: number): number {
+/** 独立心声已识别左界，前后可以紧贴其他动作。内部的成对强调和行内字面量仍须整段跳过。 */
+export function thoughtEndAt(content: string, index: number) {
+  return content[index] === "*" ? closingStarAt(content, index, content.length, true)
+    : actionEndAt(content, index, content.length, true);
+}
+
+function closingStarAt(content: string, index: number, end: number, allowAdjacent = false): number {
   let emphasisEnd = -1;
   for (let next = index + 1; next < end; next += 1) {
     const literalEnd = inlineLiteralEnd(content, next, end);
     if (literalEnd !== null) {
       emphasisEnd = literalEnd;
       next = literalEnd - 1;
-    } else if (content[next] === "*" && (next === emphasisEnd || content[next - 1] !== "*") && content[next + 1] !== "*") {
+    } else if (content[next] === "*" && (next === emphasisEnd || content[next - 1] !== "*") &&
+        (content[next + 1] !== "*" || (allowAdjacent && closingStarAt(content, next + 1, end) >= 0))) {
       return next;
     }
   }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { sharesDetail } from "./dialogue-fact-classifier.js";
 import { playerEvidenceSpans } from "./player-input.js";
-import { onlyDenied, playerStatement, supportsPersonalAttribution } from "./summary-evidence.js";
+import { onlyDenied, playerStatement, preservesNegation, supportsPersonalAttribution } from "./summary-evidence.js";
 
 const key = z.string().trim().min(1).max(200);
 export const candidateSchema = z.object({
@@ -50,6 +50,7 @@ export function supportsPlayerFact(body: string, value: string, ranges: readonly
           (action.startsWith(detail) || action.replace(/^[把将]/u, "").startsWith(detail));
       }
       // 混合原件里的无关台词不能为动作补全动机。只核对本人发言，保留第三人称转写和一般归纳。
+      if (!preservesNegation(part.text,detail)) return false;
       return visible.split(/(?<=[。！？!?；;\n])/u).some(quote => {
         if (!/[\p{L}\p{N}]/u.test(quote)) return false;
         if (!playerStatement(quote, channel)) return false;

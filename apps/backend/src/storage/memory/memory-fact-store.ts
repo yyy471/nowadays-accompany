@@ -67,7 +67,7 @@ export class MemoryFactStore {
     if (c.subjectId === "player" && ["fact", "plan", "transient"].includes(c.modality) && !basis.supportsPlayer(c.value)) return;
     // 必须在替换旧版本之前拒绝无据的完成断言。计划与转述保留其原有模态。
     if ((c.modality === "fact" || c.modality === "transient") &&
-        !basis.allows(c.value, c.predicate)) return;
+        (!basis.allows(c.value, c.predicate) || !basis.supportsPosition(c.value, c.subjectId))) return;
     const stable = this.db.prepare(`SELECT 1 FROM experience_participants p JOIN experience_references r USING(evidence_id)
       WHERE r.role_id=? AND p.participant_id=? AND p.evidence_id IN (SELECT value FROM json_each(?))`);
     const identify = (value: string) => stable.get(this.roleId, value, JSON.stringify(sources)) ? value :

@@ -14,7 +14,7 @@ import { markLocalUsage } from "../../storage/core/pending-usage.js";
 import { randomUUID } from "node:crypto";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { readEvidenceMessageContext } from "../../storage/memory/memory-store-types.js";
-import { groundMessageClaim, groundPeerCommitment } from "./memory-claim-evidence.js";
+import { groundMessageClaim, groundPeerCommitment, groundRelease } from "./memory-claim-evidence.js";
 import { PeerMemoryStore } from "../../storage/memory/peer-memory-store.js";
 import {
   DEFAULT_MEMORY_BUDGET_CHARS,
@@ -894,7 +894,15 @@ export class MemoryService {
         sources.set(evidence.evidenceId, source);
       }
       let grounded: ReturnType<typeof groundMessageClaim> = claim;
-      if (evidence.sourceKind === "message") {
+      if (claim.kind === "released") {
+        if (evidence.sourceStatus !== "completed") continue;
+        if (evidence.sourceKind !== "message") {
+          peers ??= new PeerMemoryStore(this.store.getDatabase(), evidence.roleId, this.now().toISOString()).sources([...evidenceIds]);
+        }
+        const release = groundRelease(claim, source, items, context.roleName, peers?.get(claim.evidenceId));
+        if (!release) continue;
+        grounded = release;
+      } else if (evidence.sourceKind === "message") {
         grounded = groundMessageClaim(claim, source, items.map(item => item.segment), context.roleName);
       } else if (claim.kind === "commitment") {
         // 只认本人实际发出的群聊或互聊台词。工具回执、旁听和模型转述都不能替角色承诺。
@@ -1133,7 +1141,7 @@ export class MemoryService {
             occurredAtStart: operation.occurredAtStart,
             occurredAtEnd: operation.occurredAtEnd ?? null,
             experienceDate: operation.experienceDate,
-            tags: operation.tags ?? {},
+            tags: fields.tags ?? {},
             evidenceIds: operation.evidenceIds,
             currentRound: this.store.getCurrentRound(roleId),
             now: this.now().toISOString(),

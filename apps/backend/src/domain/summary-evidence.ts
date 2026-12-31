@@ -1,4 +1,5 @@
-import { emotionalCause } from "./dialogue-excerpt.js";
+import { emotionalCause, relationshipConclusion } from "./dialogue-excerpt.js";
+import { directPlayerClauses } from "./direct-player-clauses.js";
 import { classifyDialogueFact, sharesDetail } from "./dialogue-fact-classifier.js";
 import { playerEvidenceSpans } from "./player-input.js";
 import { readNumber } from "./novel.js";
@@ -440,13 +441,34 @@ function summaryParts(text: string) {
 
 const motive = /(?:玩家|用户|对方).{0,20}(?:心里|其实|内心|故意|因为|想要|害怕|怕|担心|在意|动机|意图|犹豫|吃醋|生气|不安|希望|原谅|感到|觉得|喜欢|讨厌|伤心|失望|后悔)/u;
 const acceptance = /(?:接受|原谅|同意|答应|和好|承诺)/u;
+const negativeClause = /不(?!仅|但|过|如说)|没|未(?!来)|无人|并非|否认/u;
+const normalizeStatement = (s: string) => s.trim().replace(/^[“「『"]?我?(?!们)/u, "").replace(/[。！!」”』"]+$/u, "");
+
+/** 即使整理器只取名词，仍按原发言核对否定。改口要有本人的完整分句，另一人的同名细节不能解除否定。 */
+export function preservesNegation(quote: string, detail: string) {
+  if (!negativeClause.test(quote) && !negativeClause.test(detail)) return true;
+  if (normalizeStatement(quote) === detail) return true;
+  // 同一个细节出现在否定里时，不能把后面的“我…”一律当成改口。“我”也可能只是领属语。
+  const parts = quote.split(/[，,。；;！？!?\n]/u).filter(s => s.includes(detail));
+  const denied = parts.some(s => negativeClause.test(s));
+  const { clauses } = directPlayerClauses(quote);
+  if (negativeClause.test(detail)) return clauses.some(line => normalizeStatement(line) === detail);
+  if (denied) {
+    const last = parts.at(-1)!.trim();
+    return !negativeClause.test(last) && clauses.includes(last) && /^我(?:本人|现在|如今|目前|其实|确实|已经|后来|改口|更正)/u.test(last);
+  }
+  return clauses.some(line => {
+    if (negativeClause.test(line) || !line.includes(detail)) return false;
+    return normalizeStatement(line) === detail || /^我(?!们|的)/u.test(line);
+  });
+}
 
 /** 应允和内心归因必须保留原句的主语、对象及条件。证据不足时由上层保留带说话人的原件。 */
 export function supportsPersonalAttribution(claim: string, quote: string) {
-  if (!motive.test(claim) && !acceptance.test(claim) && !/决定|打算|下定决心|打定主意/u.test(claim)) return true;
-  const normalize = (s: string) => s.trim().replace(/^[“「『"]?我?(?!们)/u, "").replace(/[。！!」”』"]+$/u, "");
-  const detail = normalize(claim.replace(/^.*?(?:玩家|用户|对方)(?:说|表示|自述)?[：:]?/u, ""));
-  return !!detail && normalize(quote) === detail && !/[？?]/u.test(quote);
+  const personal = motive.test(claim) || acceptance.test(claim) || /决定|打算|下定决心|打定主意/u.test(claim);
+  const detail = normalizeStatement(claim.replace(/^.*?(?:玩家|用户|对方)(?:说|表示|自述)?[：:]?/u, ""));
+  if (!detail || /[？?]/u.test(quote)) return false;
+  return personal ? normalizeStatement(quote) === detail : preservesNegation(quote, detail);
 }
 
 /** 提问和转述常与对方的猜想共用同一个话题。即使双方都有出处，也不能因此认定本人表态。 */
@@ -474,6 +496,8 @@ function supportsUnit(text: string, sources: SummarySource[], prior: string) {
   const original = sources.map(s => s.text).join("\n");
   // 编号只充当出处，不能用它为数值、次数或金额作证。
   const claimBody = text.replace(/#\d+/gu, "");
+  // 已经弄清一件事和以后如何相处可以有不同答案。即使有人说“我们”，也保留是谁说的、对方怎样接的。
+  if (relationshipConclusion(claimBody)) return false;
   if (!summarySupported(claimBody, () => prior + "\n" + original)) return false;
   if (emotionalCause.test(claimBody) && !emotionalCause.test(original) && !prior.includes(claimBody.trim())) return false;
   const attributed = /(?:^|[，,。；;])\s*(?:用户|玩家|对方)/u.test(claimBody);

@@ -1098,7 +1098,7 @@ const MEMORY_SYSTEM_PROMPT = [
   "- role_exchange 中 turn.speakerName 和 speakerRoleId 才是该轮发言者。用「某人说……」保存听闻，角色自己的复述只证明其发过言。登记事实与互聊说法冲突时保留各自的来源与不确定性；不可从互聊把未核实的细节写成 observation。",
   "- 按可单独核对的说法拆项。用户亲口说过的内容用 user_quote，text 逐字引用 sender=user 的原句并保留人、时间、否定和条件；角色已向用户讲过的部分用 shared_detail，只逐字引用 publishedReply=true 的可见原话；自主独处的内容保持私有。对用户的印象用 impression；无依据的部分用 unknown，不补写为事实。",
   "- commitment 只记角色本人明确许下的承诺。直聊逐字引用 publishedReply=true 的本人台词，保留条件。用户表态用 user_quote 对应用户本人正文，消息所附引用、附件说明及代述的台词不能当成用户答应。角色的询问、打算、猜测或私人记录不证明他人已接受或已履行，标题、摘要也仅写到最后有据的一步。",
-  "- subjectiveExperience 保留当时感受；past_feeling、后来 reflection 分开追加，有实际释怀依据时用 released 追加转折；过去的情绪保留原来的时间。实践办法用 kind=practice，另附 practice:{key,scope,outcome} 写明稳定名称、适用情境与实际结果。修订同一做法时用 update_event 和原 practiceKeys 中的 key；不同做法另用新键；后来的选择与修正关联原事件，不把单次行为写成习惯。",
+  "- subjectiveExperience 保留当时感受。past_feeling 和后来 reflection 分开追加，过去的情绪保留原来的时间。弄清原委以后，各人怎样相处仍按后来实际言行记。released 仅摘本人明确释怀的原话，不能用另一方的解释或道歉代替。实践办法用 kind=practice，另附 practice:{key,scope,outcome} 写明稳定名称、适用情境与实际结果。修订同一做法时用 update_event 和原 practiceKeys 中的 key，不同做法另用新键。后来的选择与修正关联原事件，不把单次行为写成习惯。",
   "- 若当场叫停、拒绝或撤回改变了原计划，summary 用一句话保留谁因何叫停了什么，原因不明就不写。留下具体动作与对象，便于日后换说法追问。仅获准时不能写成做过。",
   "- 一次也值得珍惜的细节用 cherished_detail，并保留具体原由。委托次数不能代表兴趣；暂时搁置的兴趣用 interest 写下吸引之处和未解的问题。summary 只概括来源支持的事实。",
   "- 留下会影响下次选择的个人打算，写清动机、期限、分工和成立条件。角色想做的事与向人许诺分开。改口时写清最新约定与作废部分。到期、换场和他人猜测都不能证明已经做完。只概括本批有依据的进展。",

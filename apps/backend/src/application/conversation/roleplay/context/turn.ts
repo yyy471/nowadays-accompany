@@ -36,7 +36,8 @@ export const continuity: ContextProvider = (frame, draft) => {
   }
   draft.add("optional", "history.expression", "近期表达及话题重复", turnRequiredLines, -2);
   if (phoneReply && input.sceneLedger?.enabled && (resolvedPreset?.guardrailRules.emotionalDrive ?? true)) {
-    const hint = phoneRelationshipHint(input.sceneLedger.state, resolvedPreset?.enabledBuiltinGroups, input.roleContext.displayName);
+    const hint = phoneRelationshipHint(input.sceneLedger.state, resolvedPreset?.enabledBuiltinGroups,
+      input.roleContext.displayName, input.emotionalResidue);
     if (hint) draft.add("turnRequired", "scene.phone", "手机可见的关系和情绪", hint);
   }
 };

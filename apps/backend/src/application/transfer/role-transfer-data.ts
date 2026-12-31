@@ -475,7 +475,9 @@ function filterNarratives(db:Database.Database,t:TransferTables,roleId:string,pr
     if (deps.length!==rows.length || !refs.every(r=>r && deps.some(d=>d.dependency_kind==="experience" &&
       d.dependency_id===r.evidenceId && d.dependency_revision===r.sourceRevision))) return false;
     const kind=e.episode_kind as EpisodeKind;
-    if (!Object.hasOwn(patterns,kind) || e.current_guidance!==patterns[kind].guidance ||
+    // 旧指引仅作为历史存档的白名单值，保留包指纹。运行时总从原件和现行规则重建提示。
+    const legacyRepair=kind==="repair" && e.current_guidance==="已说开的部分不必反复道歉，仍有疑问就先听对方的说法。";
+    if (!Object.hasOwn(patterns,kind) || !legacyRepair && e.current_guidance!==patterns[kind].guidance ||
         !["尚未形成稳定习惯","双方曾这样交流","双方曾澄清误会","双方多次这样相处"].includes(String(e.before_text)) ||
         !["双方曾这样交流","双方曾澄清误会","双方多次这样相处"].includes(String(e.change_text))) return false;
     const a=directAudience(roleId,first.scope.windowId,first.scope.channel);

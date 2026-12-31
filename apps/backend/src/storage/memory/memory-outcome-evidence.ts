@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { assertedCompletions, supportsCompletion, type OutcomeSource } from "../../domain/action-outcome.js";
+import { relationshipConclusion } from "../../domain/dialogue-excerpt.js";
 import type { MemoryEventPatch } from "../../domain/memory.js";
 import { groundEventAttributions, supportsPlayerFact } from "../../domain/memory-fact.js";
 import { summarySupported, supportedSentences } from "../../domain/summary-evidence.js";
@@ -56,8 +57,26 @@ export function outcomeEvidence(
         supportsCompletion(clause, "", account(s)));
     });
   }
+  // 关系判断只作可核实的单方陈述。整句比对保留限制和转折，不能从两份互相矛盾的原件拼成共同立场。
+  function supportsPosition(text: string, subjectId?: string) {
+    if (!relationshipConclusion(text)) return true;
+    const match = /^(用户|玩家|角色)(说|表示|自述)?[：:]?\s*/u.exec(text);
+    const speaker = match ? (match[1] === "角色" ? roleId : "player") : subjectId;
+    if (!speaker || (subjectId && subjectId !== speaker)) return false;
+    const plain = (line: string) => line.trim().replace(/^[“「『"]/u, "").replace(/[。！!」”』"]+$/u, "");
+    const detail = plain(text.slice(match?.[0].length ?? 0));
+    if (!detail || /[?？]/u.test(detail)) return false;
+    return participants().some(s => {
+      if (s.actorId !== speaker) return false;
+      const ranges = interactionRanges(s, evidenceIds.includes(s.evidenceId) ? segments : undefined);
+      if (!ranges.some(range => range.fromChar === 0 && range.toChar === Array.from(s.content).length)) return false;
+      const line = plain(s.content);
+      if (match?.[2]) return line === detail;
+      return /^我(?!们)/u.test(line) && (line === detail || line.slice(1) === detail);
+    });
+  }
   function allowsSummary(text: string, topic = "") {
-    if (!allows(text, topic) || groundEventAttributions(text, supportsPlayer) !== text) return false;
+    if (!allows(text, topic) || !supportsPosition(text) || groundEventAttributions(text, supportsPlayer) !== text) return false;
     const source = () => transcript ??= originals()
       .filter(row => row.kind === "message" || row.status === "success")
       .map(row => row.kind === "message" && row.speaker
@@ -75,8 +94,25 @@ export function outcomeEvidence(
       if (verified) patch.summary = verified;
       else delete patch.summary;
     }
-    if (patch.subjectiveExperience && !allows(patch.subjectiveExperience, input.title)) delete patch.subjectiveExperience;
+    // 反思仍可保留当时的误会和本人的感受。换到主观栏的双向断言不能替另一方确认。
+    if (patch.subjectiveExperience) {
+      const feeling = supportedSentences(patch.subjectiveExperience, line =>
+        allows(line, input.title) && (!/^\s*(?:双方|二人|两人|彼此|我们|用户|玩家|角色)/u.test(line) || supportsPosition(line)));
+      if (feeling) patch.subjectiveExperience = feeling;
+      else delete patch.subjectiveExperience;
+    }
+    if (patch.tags) {
+      patch.tags = Object.fromEntries(Object.entries(patch.tags).flatMap(([key, values]) => {
+        const valid = values?.filter(value => supportsPosition(value));
+        return values?.length && !valid?.length ? [] : [[key, valid]];
+      }));
+    }
+    // 新记录只有关系推断时沿用明确的发言归属，不把关系写成有待完成的任务。修订仍保留原字段。
+    if (!eventIds.length && relationshipConclusion([input.title, input.summary].join("\n"))) {
+      patch.title ??= "当时的交谈";
+      patch.summary ??= "各自的说法以当时的原话为准。";
+    }
     return patch;
   }
-  return { allows, allowsSummary, fields, supportsPlayer };
+  return { allows, allowsSummary, fields, supportsPlayer, supportsPosition };
 }

@@ -52,14 +52,14 @@ test("同批对话中否认、转述、假设和单方道歉都不替另一人�
   for (const [i, [user, role]] of pairs.entries()) {
     pair(user!, role!, 3 * i);
     assert.ok(!store.list("direct", "real").some(e => e.kind === "repair" && e.status === "active"), role);
-    assert.doesNotMatch(hints("我们的关系").join(""), /已说开|双方曾澄清/u);
+    assert.deepEqual(hints("我们的关系"), []);
   }
 });
 
 test("彼此确认后仅在所谈之事相关时出现，后续改口无需第二人附和", t => {
   const { pair, hints, store, audience } = setup(t);
   pair("这回是清单抄反了。是我误会你了，对不起。", "“我接受你的道歉。”");
-  assert.match(hints("我们之间有过什么变化？").join(""), /已说开的部分/u);
+  assert.match(hints("我们之间有过什么变化？").join(""), /玩家承认自己理解有误，你表示接受道歉/u);
   assert.deepEqual(hints("要不要一起研究下木马的重心？"), []);
   assert.deepEqual(hints("我们的关系", { ...audience, storyTime: "初夏" }), []);
   assert.deepEqual(hints("我们的关系", { ...audience, recipientIds: ["player", "guest"] }), []);
@@ -68,7 +68,7 @@ test("彼此确认后仅在所谈之事相关时出现，后续改口无需第�
   assert.equal(store.list("direct", "real").filter(e => e.kind === "repair" && e.status === "active").length, 0);
   assert.deepEqual(hints("我们的关系"), []);
   const fresh = pair("这次我确实理解错了。对不起。", "我们已经说开了。", 20);
-  assert.match(hints("我们之间").join(""), /已说开/u);
+  assert.match(hints("我们之间").join(""), /你认为已经说开/u);
   const active = store.list("direct", "real").find(e => e.kind === "repair" && e.status === "active")!;
   assert.deepEqual(new Set(store.sources(active.id)), new Set(fresh));
 });
@@ -98,11 +98,11 @@ test("先前的误会不会被另一次无关谈话补成共识，原件换版�
   const before = pair("是我误会你了。", "你又误会我了。");
   const next = pair("我们和好了。", "咱俩说开了。", 3);
   assert.notEqual(episodeBasis(db, roleId, audience, "repair", [...before, ...next])?.active, true);
-  assert.doesNotMatch(hints("我们之间").join(""), /已说开/u);
+  assert.deepEqual(hints("我们之间"), []);
   const [player] = pair("是我会错意了。", "这次误会澄清了。", 6);
-  assert.match(hints("我们之间").join(""), /已说开/u);
+  assert.match(hints("我们之间").join(""), /你认为已经说开/u);
   db.prepare("UPDATE experience_references SET source_revision=source_revision+1 WHERE evidence_id=?").run(player);
-  assert.doesNotMatch(hints("我们之间").join(""), /已说开/u);
+  assert.deepEqual(hints("我们之间"), []);
 });
 
 test("口述转引与本人表态分开，旧记录读到后来的明确否认也会退出", t => {

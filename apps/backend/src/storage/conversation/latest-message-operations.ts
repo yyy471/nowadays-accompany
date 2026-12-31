@@ -6,6 +6,7 @@ import { isMobileExecution } from "../role/mobile-history.js";
 import type Database from "better-sqlite3";
 import type { TurnMutationOperation } from "../../domain/conversation.js";
 import { AppError, WindowNotFoundError } from "../../domain/errors.js";
+import { publicRoomSceneText } from "../../domain/player-input.js";
 import { MOBILE_SUBMISSION_PREFIX } from "../../domain/mobile.js";
 import { SceneLedgerStore } from "./scene-ledger-store.js";
 import { SceneFieldStore } from "./scene-field-store.js";
@@ -187,6 +188,7 @@ export interface ReconcileRegenerationsInput {
 }
 
 interface MessageRow {
+  channel: "scene" | "phone";
   message_id: string;
   window_id: string;
   sender: "user" | "assistant";
@@ -223,7 +225,7 @@ interface RegenerateExecutionRow {
   story_intent_id: string | null;
 }
 
-const MESSAGE_COLUMNS = `m.message_id, m.window_id, m.sender, m.content, m.status,
+const MESSAGE_COLUMNS = `m.message_id, m.window_id, m.sender, m.content, m.channel, m.status,
   m.sequence, m.submission_id, m.submission_hash, m.created_at, m.updated_at,
   m.deleted_at, m.execution_id, m.claimed_by_execution_id, m.processed_by_execution_id`;
 
@@ -285,6 +287,16 @@ export class LatestMessageOperations {
     return this.resolveTarget(target);
   }
 
+  /** 清理旧证据前和写入时，均按原消息的频道核对公开正文。 */
+  resolveUserEdit(messageId: string, windowId: string | undefined, text: string) {
+    const target = this.requireDirectTarget(messageId, windowId);
+    const content = target.channel === "scene" ? publicRoomSceneText(text) : text;
+    if (!content.trim()) {
+      throw failure(400, LATEST_MESSAGE_ERROR_CODES.CONTENT_REQUIRED, "编辑后的用户消息不能为空", { messageId });
+    }
+    return { target, content, round: this.resolveTarget(target) };
+  }
+
   /** 读取窗口当前最新轮；供 API 在打开对话时判断最后一轮操作入口。 */
   latestRoundForWindow(windowId: string): WindowLatestRound | null {
     const window = this.db
@@ -318,18 +330,8 @@ export class LatestMessageOperations {
     input: EditLatestUserMessageInput,
   ): EditLatestUserMessageResult {
     const now = input.now ?? new Date().toISOString();
-    const content = input.content;
-    if (content.trim().length === 0) {
-      throw failure(
-        400,
-        LATEST_MESSAGE_ERROR_CODES.CONTENT_REQUIRED,
-        "编辑后的用户消息不能为空",
-        { messageId: input.messageId },
-      );
-    }
     return this.db.transaction(() => {
-      const target = this.requireDirectTarget(input.messageId, input.windowId);
-      const round = this.resolveTarget(target);
+      const { target, round, content } = this.resolveUserEdit(input.messageId, input.windowId, input.content);
       this.assertWritable(round);
       if (target.sender !== "user") {
         throw failure(

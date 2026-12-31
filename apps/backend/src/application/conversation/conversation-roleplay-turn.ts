@@ -56,12 +56,7 @@ export function prepareRoleplayTurn(input: {
         windowId, stageEntryId: sceneStateRecord.stageEntryId, lastMessageId: sceneStateRecord.lastMessageId,
         definitionRevision: initialRoleMeta.definitionRevision, presetVersion: resolvedPreset.version,
       }) : null;
-  const own = projection?.state.present.find(p => p.kind === "role");
-  const emotionAges = {
-    mood: own?.mood ? fields.emotionalAge(windowId, "mood:role") : 0,
-    subtext: own?.subtext ? fields.emotionalAge(windowId, "subtext:role") : 0,
-    tone: projection?.state.relationshipAndTone.tone ? fields.emotionalAge(windowId, "relationship:tone") : 0,
-  };
+  const emotionAges = fields.emotionalAges(windowId, projection?.state);
   const cardRuntime = cards.create(initialRoleMeta,
     resumedStage?.stageId ?? frozenSceneState?.progression?.currentStageId ?? autonomyStageId,
     { roleId, definitionRevision: initialRoleMeta.definitionRevision });

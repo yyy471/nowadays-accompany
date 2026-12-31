@@ -10,7 +10,7 @@ import type { ConversationStore, CommitConversationInput } from "../../storage/c
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import { SceneFieldStore } from "../../storage/conversation/scene-field-store.js";
-import { pendingSceneSignals, settlesConflict } from "../../domain/scene-field-overlay.js";
+import { pendingSceneSignals, personId, settlesConflict } from "../../domain/scene-field-overlay.js";
 import type { PreparedRoleplayTurn } from "./conversation-roleplay-turn.js";
 import type { OutfitBrief } from "./roleplay/prompt-input.js";
 import type { SceneOutputDraft } from "./roleplay/scene-output.js";
@@ -224,11 +224,17 @@ export function commitTurnScene(input: SceneTurn & {
       }
       if (verified !== undefined) collectedScenePatches.push({ relationshipAndTone: { relationshipDynamics: verified } });
     }
-    if (baseVersion === current.version && (input.gap || settlesConflict([...source.userLines, source.reply]))) {
-      // 先消退旧情绪，再合入本轮确证的新状态。手工修订和正式约定不参与自动清除。
-      const actor = current.state.present.find(p => p.kind === "role");
-      collectedScenePatches.unshift({ ...(actor && { upsertPresent: [{ name: actor.name, kind: "role" as const, mood: "", subtext: "" }] }),
-        relationshipAndTone: { tone: "" } });
+    if (baseVersion === current.version && !resetScene) {
+      // 两边分别核对本轮已发布原话。先退下本人的旧状态，再合入本轮的新神情，单方表态不改共同气氛。
+      const upsertPresent = current.state.present.flatMap(person => {
+        const { name, kind } = person;
+        if (kind === "npc" || !personId(current.state, person)) return [];
+        if (!input.gap && !settlesConflict(kind === "role" ? [source.reply] : source.userLines)) return [];
+        return [{ name, kind, mood: "", ...(kind === "role" && { subtext: "" }) }];
+      });
+      if (upsertPresent.length || input.gap) collectedScenePatches.unshift({
+        ...(upsertPresent.length && { upsertPresent }), ...(input.gap && { relationshipAndTone: { tone: "" } }),
+      });
     }
     const grounded = resetScene ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
     const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);

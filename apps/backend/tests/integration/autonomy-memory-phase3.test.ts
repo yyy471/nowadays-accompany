@@ -435,7 +435,7 @@ test("巡演剧团的误会须双方各自确认，重遇相似情境才可带�
   });
   await send(f,"今天又在剧团整理幕布和聚光灯。");
   assert.equal(receipts(f)[0]?.event_id,event.eventId);
-  assert.match(model.requests[1]?.turnContext ?? "",/旧日片段】已说开的部分/u);
+  assert.match(model.requests[1]?.turnContext ?? "",/旧日片段】.*玩家承认自己理解有误，你认为已经说开.*幕布和聚光灯/u);
 });
 
 test("同月日回忆受预算和撤回约束，紧急请求、弱词或情绪边界不插话", async t => {

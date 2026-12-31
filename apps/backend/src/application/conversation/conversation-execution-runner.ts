@@ -653,7 +653,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         ? localDateFromIso(iso, this.ctx.timeZone) : undefined;
       const previousDate = !storyClock && previousUserAt ? localDate(previousUserAt) : undefined;
       // 跨午夜排队不能改变两次用户发言之间的时间。处理中使用的当地日期仍供工具和当前时钟使用。
-      const firstDate = previousDate && pendingMessages.length ? localDate(pendingMessages[0]!.createdAt) : undefined;
+      const firstDate = !storyClock && pendingMessages.length ? localDate(pendingMessages[0]!.createdAt) : undefined;
       const pendingLines = pendingMessages.map(m => m.content);
       const sceneHistory = previousDate && previousDate === firstDate ? recent : [];
       const playerTime = dialogueRecallEnabled && pendingMessages.length
@@ -671,6 +671,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const resetScene = laterScene && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
       const gap = !!previousDate && !!firstDate && previousDate < firstDate;
+      // 隔夜后若先发了短信，最近来句已经是今天，仍不能把上次见面的神态当作此刻。
+      const sceneDate = sceneStateRecord?.updatedAt && firstDate ? localDate(sceneStateRecord.updatedAt) : undefined;
+      const emotionGap = gap || !!sceneDate && !!firstDate && sceneDate < firstDate;
       if (inlinePerformance && directDialogue) {
         const scope = JSON.stringify([roleId, windowId, replyChannel, dialogueMode, initialRoleMeta.definitionRevision,
           frozenReplyStage?.stageId, frozenReplyStage?.stageEntryId, inlineVoice.revision, inlineVoice.ttsEngine, inlineVoice.enabled]);
@@ -683,7 +686,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const carried = resetScene && arrivedState && sceneGroups
         ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups, decayEmotion: true }, true) : arrivedState;
       const inertia = carried && projectEmotionalInertia(carried, roleplayTurn.emotionAges,
-        { gap, laterScene: !!laterScene, repaired: settlesConflict(pendingLines) });
+        { gap: emotionGap, laterScene: !!laterScene, playerSettled: !!carried.present.some(
+          p => p.kind === "protagonist" && p.mood) && settlesConflict(pendingLines, replyChannel) });
       const promptSceneState = inertia?.state ?? null;
       const uncertainKeys = roleplayTurn.uncertainKeys.filter(key =>
         !(interruptedPlace && key === "place") && !(resetScene && /^(time$|spatial$|position:|action:|holding:|mood:|subtext:|relationship:tone)/u.test(key)));
@@ -1252,7 +1256,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             ...delivery, ...epoch(), replyChannel, completionOnly: !!completionOnly,
             initialOutfitBrief, inlineOutfitId, stateOutfitId: result.statePatch.outfitId,
             sceneBackgrounds, inheritedBackgroundCount, interruptedPlace, resetScene: !!resetScene,
-            verifyGoals, checkProgress, pendingMessages, gap,
+            verifyGoals, checkProgress, pendingMessages, gap: emotionGap,
           })(context);
         },
         taskDecision,

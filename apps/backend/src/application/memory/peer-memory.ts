@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
-import { boundedDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
+import { boundedDialogueExcerpt, selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
+import { groundImpression, reopensContact } from "../../domain/peer-impression.js";
 import { PLAYER_ID, roomExperienceLabel } from "../../domain/experience-reference.js";
-import { sharedWith, type ExperienceAudience } from "../../domain/experience-visibility.js";
+import { experiencePermission, sharedWith, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import type { MemoryFormationInput, PeerUpdate } from "../../domain/memory.js";
 import { sha256 } from "../../storage/memory/evidence.js";
 import { PeerMemoryStore, type PeerRecord, type PeerSource } from "../../storage/memory/peer-memory-store.js";
@@ -12,7 +13,7 @@ const labels = { impression: "我的印象", proposed: "提议，答复待核对
   declined: "已谢绝", fulfilled: "已兑现", cancelled: "已取消" };
 type Peer = { roleId: string; name: string };
 const unique = (ids: string[]) => [...new Set(ids)].sort();
-const chronological = (a: PeerSource,b: PeerSource) => a.occurredAt.localeCompare(b.occurredAt);
+const chronological = (a: PeerSource,b: PeerSource) => a.occurredAt.localeCompare(b.occurredAt) || a.sequence - b.sequence;
 const speaker = (source: PeerSource) => boundedDialogueExcerpt(source.name,72);
 const samePair = (source: PeerSource, a: string,b: string) =>
   source.witnessIds.length === 2 && sharedWith(source.witnessIds,[a,b]);
@@ -62,7 +63,7 @@ function participantNames(record: PeerRecord, owner: string, peers: readonly Pee
   });
 }
 
-function describe(records: PeerRecord[], owner: string, peers: readonly Peer[]) {
+function describe(records: PeerRecord[], owner: string, peers: readonly Peer[], audience?: ExperienceAudience) {
   const impressions = new Set<string>();
   return records.flatMap(record => {
     if (record.kind === "impression") {
@@ -70,9 +71,15 @@ function describe(records: PeerRecord[], owner: string, peers: readonly Peer[]) 
       if (impressions.has(peer)) return [];
       impressions.add(peer);
     }
+    // 只在原听众可见时补上双方当时的说法。换房可以带上简记，不转贴旧房的原话。
+    const lines = record.kind === "impression" && (record.previousId || record.understanding) ?
+      record.participants.flatMap(id => record.sources.filter(s => s.actorId === id).slice(-1)).sort(chronological) : [];
+    const quotes = lines.length && lines.every(s => !audience || experiencePermission(s,audience).disclosure === "verbatim") &&
+      lines.map(s => ({谁:s.actorId === owner ? "本人" : speaker(s),时间:s.storyTime ?? s.occurredAt,
+        摘录:selectDialogueSpans(s.text,96,"compaction").display}));
     const change = record.understanding && {uncertain:"我尚存疑问",clarified:"我已弄清原委",reconciled:"我愿意和解"}[record.understanding];
     return [{ 涉及: participantNames(record,owner,peers), 状态: labels[record.kind], 内容: record.description,
-      ...(change && {我的理解:change}) }];
+      ...(change && {我当时的理解:change}), ...(quotes && {当时的发言:quotes}) }];
   }).slice(0,5);
 }
 
@@ -119,6 +126,7 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
       seen.push(work.source);
       return [{共同约定:r.description,本人准备的材料:work.text}];
     });
+  const stances = new Map<string,string | undefined>();
   const contacts = peers.slice(0,12).map(p => {
     const lastChannel = p.last.scope.kind === "room" ? p.last.scope.channel : undefined;
     const channels = [roomExperienceLabel(lastChannel)];
@@ -129,11 +137,9 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
       channels.push(roomExperienceLabel(other));
       seen.push(second);
     }
-    const impression = latestStance(store,p.roleId,rows);
-    if (impression?.stance) {
-      seen.push(...impression.sources);
-      versions.push(impression);
-    }
+    const impression = latestStance(store,p.roleId);
+    stances.set(p.roleId,impression?.id);
+    if (impression?.stance) seen.push(...impression.sources);
     return {
       同伴: p.name, 有记录的往来: channels,
       ...(sharedWith(p.last.witnessIds,listeners) && recency(now,[p.last],audience.storyTime !== undefined)),
@@ -141,8 +147,12 @@ export function peerContext(db: Database.Database, owner: string, audience: Expe
       ...(!room && p.last.witnessIds.includes(PLAYER_ID) && { 最近见闻: boundedDialogueExcerpt(p.last.text,120) }),
     };
   });
-  if (room) focus.retainProof?.(store.proof(seen,versions));
-  return JSON.stringify({ 相识: contacts, 来往: describe(rows,owner,peers),
+  if (room && focus.retainProof) {
+    // 独立印象也能改变相处分寸。只看旧链有没有后继，既会漏掉新表态，也会误伤仍有效的旧界限。
+    const proof = store.proof(seen,versions);
+    focus.retainProof(() => proof() && [...stances].every(([peer,id]) => latestStance(store,peer)?.id === id));
+  }
+  return JSON.stringify({ 相识: contacts, 来往: describe(rows,owner,peers,audience),
     ...(circles.length && {曾与我共同交流:circles}), ...(preparations.length && {我的筹备:preparations}) });
 }
 
@@ -254,10 +264,20 @@ export function applyPeerUpdates(db: Database.Database, owner: string, now: stri
     const change = kind === "impression" && update.understanding;
     const resolved = change && change !== "uncertain";
     if (resolved && (!before || !participants.every(p => speakers.includes(p)))) continue;
-    // 对方单方面解释或示好，不能解除本人此前表达的边界。
-    const stance = speakers.includes(owner) && update.stance ? update.stance : before?.stance;
-    const saved = store.append({ id,kind,description,participants,sources,...(kind === "impression" && stance && {stance}),
-      ...(preparationQuote && {preparationQuote}), ...(change && {understanding:change}),
+    let impression: ReturnType<typeof groundImpression>;
+    if (kind === "impression") {
+      const peer = participants.find(id => id !== owner)!;
+      const current = update.stance || before?.stance ? latestStance(store,peer) : undefined;
+      const prior = before && before.id === current?.id ? current.stance ?? null : null;
+      let stance = speakers.includes(owner) && update.stance ? update.stance : prior;
+      // 允许记录新的相处经历。既不以它解除别处的拒绝，也不把私下的界限复制到新链上。
+      if (current?.stance === "希望保持距离" && stance && stance !== current.stance &&
+          !reopensContact(owner,peer,incoming,current.sources.at(-1))) stance = null;
+      impression = groundImpression(owner,peer,{description,stance,understanding:update.understanding ?? null},incoming,prior);
+      if (!impression) continue;
+    }
+    const saved = store.append({ id,kind,description,participants,sources,...(impression || {}),
+      ...(preparationQuote && {preparationQuote}),
       ...(previousId && { previousId }),occurredAt: incoming.at(-1)!.occurredAt });
     if (saved && localKey && updates.filter(t => t.localKey === localKey).length === 1) local.set(localKey,id);
   }

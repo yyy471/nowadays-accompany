@@ -1,4 +1,4 @@
-import { actionEndAt, inlineLiteralEnd, QUOTE_PAIRS } from "./dialogue-markup.js";
+import { actionEndAt, inlineLiteralEnd, QUOTE_PAIRS, thoughtEndAt } from "./dialogue-markup.js";
 
 export type PlayerKind = "speech" | "action" | "thought" | "scene";
 export type PlayerPart = { kind: PlayerKind; text: string };
@@ -166,14 +166,16 @@ export function scanPlayerInput(value: string): PlayerSpan[] {
   return spans;
 }
 
-/** 群聊要保留呼语、场记和引文原貌。独立移除心声，避免混合叙述或残缺引号触发整段回退后公开原稿。 */
+/** 现场保留呼语、场记和引文原貌。独立移除心声，避免混合叙述或残缺引号触发整段回退后公开原稿。 */
 export function publicRoomSceneText(value: string): string {
   const visible: string[] = [];
   let start = 0;
   for (let i = 0; i < value.length; i++) {
     if (!"（(【*".includes(value[i]!) || !mind.test(value.slice(i + 1).trimStart())) continue;
-    const end = actionEndAt(value, i, value.length, true);
-    visible.push(value.slice(start, i));
+    const strong = value[i] === "*" && value[i - 1] === "*" && (i === 1 || /\s/u.test(value[i - 2]!))
+      ? inlineLiteralEnd(value, i - 1, value.length) : null;
+    const end = strong === null ? thoughtEndAt(value, i) : strong - 1;
+    visible.push(value.slice(start, strong === null ? i : i - 1));
     // 心声漏写右括号时，余下的文字仍只保留在玩家自己的原稿中。
     start = end < 0 ? value.length : end + 1;
     i = start - 1;

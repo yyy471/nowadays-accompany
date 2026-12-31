@@ -2007,7 +2007,7 @@ export class ConversationService {
     const sources = compactionSources([...priorEntries.map(e => e.msg), ...input.evictedMessages]);
     const promptLines = [
       "你是窗口历史滚动摘要整理器。请将对话压缩成 " + WINDOW_SUMMARY_CHARS + " 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
-      "按因果单元分行，每行开头用 #序号 标注直接出处，涉及多条则并列。成对保留冲突起因、犹豫、道歉或补偿与是否接受、最新立场。话没说透时保留当时的原话、动作和对方怎么接的。角色的理解仍归角色，若被纠正则连同更正一起记。",
+      "按因果单元分行，每行开头用 #序号 标注直接出处，涉及多条则并列。误会前后，分清弄明白了什么、各自怎么接的，留下后来做法或分寸上的变化。道歉、接受解释和原谅各归当事人，不替双方定论。话没说透时保留原话和动作。角色的理解若被纠正，连同更正一起记。",
       "按序号理清谁说了什么、做了什么。发送时间只用于核对先后，剧情时间以原文为准。保留各条原话的渠道，区分亲历和转述。",
       "保留角色自己的打算、已有动机和未决事项。记录重要选择时连同当时在意的得失和后来改主意的缘由，不把一次选择写成固定性格。分清提议、约定和实际进展，勿将计划写成已完成。对方只同意一部分时留下范围和条件，未回应的请求仍是单方提议。中断的回复只记已说出的部分，勿补写后文。",
       "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
@@ -2127,18 +2127,17 @@ export class ConversationService {
     messageId: string,
     content: string,
   ): void {
-    const round = this.roleAccess.withStore(roleId, (storage) =>
+    const { round, content: visible } = this.roleAccess.withStore(roleId, (storage) =>
       new LatestMessageOperations(
         storage.business.db,
         roleId,
-      ).resolveLatestRound(messageId, windowId),
+      ).resolveUserEdit(messageId, windowId, content),
     );
     if (
       round.state === "writable" &&
       round.target.sender === "user" &&
       round.target.deletedAt === null &&
-      round.target.content !== content &&
-      content.trim().length > 0
+      round.target.content !== visible
     ) {
       this.cleanupBeforeTurnMutation({
         roleId,

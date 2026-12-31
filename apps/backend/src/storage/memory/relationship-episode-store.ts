@@ -26,14 +26,15 @@ export class RelationshipEpisodeStore {
       .pluck().get(this.roleId, roomId, JSON.stringify(ids));
   }
   /** 直聊若有已发表分段，不能把其中的旁白和配角台词按整封回复重新归给本人。 */
-  ownRepairLine(ref: ExperienceReference, content: string) {
-    if (ref.scope.kind !== "direct" || ref.actorId !== this.roleId) return content;
+  ownSpeech(ref: ExperienceReference, content: string) {
+    const speech = repairSpeech(content, ref.scope.kind === "direct" || ref.scope.kind === "room" ? ref.scope.channel : undefined);
+    if (ref.scope.kind !== "direct" || ref.actorId !== this.roleId || !speech) return speech;
     const parts = this.db.prepare(`SELECT kind,other_speaker speaker,text,start_offset start,end_offset end
       FROM message_segments WHERE message_id=? AND window_id=? ORDER BY ordinal`)
       .all(ref.sourceId, ref.scope.windowId) as {kind: string; speaker: string | null; text: string; start: number; end: number}[];
-    if (!parts.length) return content;
+    if (!parts.length) return speech;
     const own = parts.filter(p => p.kind === "speech" && !p.speaker && content.slice(p.start, p.end) === p.text);
-    return repairSpeech(content).split("。").filter(s => own.some(p => p.text.includes(s))).join("。");
+    return speech.split("。").filter(s => own.some(p => p.text.includes(s))).join("。");
   }
   /** 旧版本不会登记单方改口。只定位可能的反证，使用前仍需按当前听众重读原件。 */
   objections(scope: Extract<ExperienceScope, { kind: "direct" | "room" }>, story: boolean, ids: string[], until?: string) {
@@ -41,6 +42,7 @@ export class RelationshipEpisodeStore {
     const origin = room ? "group_turn_mirrors m ON m.turnId=r.source_id AND m.revision=r.source_revision"
       : "messages m ON m.message_id=r.source_id AND m.deleted_at IS NULL";
     const rows = this.db.prepare(`SELECT r.evidence_id id, m.content, r.scope_id scope, r.actor_id actor,
+        coalesce(r.room_channel,r.channel,'scene') channel,
         r.occurred_at atTime, ${room ? "m.seq" : "m.sequence"} seq FROM evidence_records start
       JOIN evidence_records e ON e.role_id=start.role_id AND e.role_sequence >= start.role_sequence
       JOIN experience_references r ON r.evidence_id=e.evidence_id JOIN ${origin}
@@ -50,15 +52,15 @@ export class RelationshipEpisodeStore {
         AND r.occurred_at>=start.occurred_at AND (? IS NULL OR r.occurred_at<=?) AND (r.story_time IS NOT NULL)=?
         AND (? IS NULL OR r.scope_id=?) ORDER BY e.role_sequence`);
     const target = room ? scope.roomId : story ? scope.windowId : null;
-    type Row = { id: string; content: string; actor: string; scope: string; atTime: string; seq: number };
+    type Row = { id: string; content: string; channel: "scene" | "phone"; actor: string; scope: string; atTime: string; seq: number };
     const last = new Map<string, Row>(), found: string[] = [];
     for (const r of rows.iterate(JSON.stringify(ids), this.roleId, scope.kind, this.roleId, until ?? null, until ?? null,
       Number(story), target, target) as Iterable<Row>) {
       // “收回刚才的话”只回指同一窗口本人紧邻的单一陈述。中间最多允许对方接了一句。
       const prior = last.get(r.actor);
-      if (disputesRepair(r.content) || withdrawsPreviousSpeech(r.content) && prior && ids.includes(prior.id) &&
+      if (disputesRepair(r.content, r.channel) || withdrawsPreviousSpeech(r.content, r.channel) && prior && ids.includes(prior.id) &&
           prior.scope === r.scope && r.atTime >= prior.atTime && r.seq > prior.seq && r.seq <= prior.seq + 2 &&
-          Date.parse(r.atTime) - Date.parse(prior.atTime) <= 30 * 60_000 && !repairSpeech(prior.content).includes("。")) {
+          Date.parse(r.atTime) - Date.parse(prior.atTime) <= 30 * 60_000 && !repairSpeech(prior.content, prior.channel).includes("。")) {
         found.push(r.id);
       }
       last.set(r.actor, r);

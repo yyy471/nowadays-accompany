@@ -2,7 +2,8 @@ import type Database from "better-sqlite3";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { PLAYER_ID } from "../../domain/experience-reference.js";
 import { recallTopics } from "../../domain/memory-query-tokens.js";
-import { patterns } from "../../domain/relationship-episode.js";
+import { disputesRepair, patterns, repairSpeech, withdrawsPreviousSpeech } from "../../domain/relationship-episode.js";
+import { scanPlayerInput } from "../../domain/player-input.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { interactionSources } from "../../storage/memory/interaction-evidence.js";
 import { ExperienceReferenceStore, LIVE_MESSAGE_SQL } from "../../storage/memory/experience-reference-store.js";
@@ -90,13 +91,18 @@ export class NostalgiaProjection {
     return rows;
   }
 
-  private repaired(ids: string[], now: string) {
+  private repairObservation(sourceId: string, now: string) {
+    const channel = this.audience.scope.kind === "direct" ? this.audience.scope.channel : undefined;
+    if (disputesRepair(this.line, channel) || withdrawsPreviousSpeech(this.line, channel)) return;
     const store = new RelationshipEpisodeStore(this.db,this.roleId);
-    return store.list("direct","real").some(e => {
-      if (e.kind !== "repair" || e.status !== "active" || e.validFrom > now) return false;
+    for (const e of store.list("direct","real")) {
+      if (e.kind !== "repair" || e.status !== "active" || e.validFrom > now) continue;
       const evidence = store.sources(e.id);
-      return evidence.some(id => ids.includes(id)) && episodeBasis(this.db,this.roleId,this.audience,"repair",evidence)?.active;
-    });
+      // 一个记忆事件可跨多轮。片段所引的那句也必须参与此次交流。
+      if (!evidence.includes(sourceId)) continue;
+      const basis = episodeBasis(this.db,this.roleId,this.audience,"repair",evidence,{ now });
+      if (basis?.active) return basis.observation;
+    }
   }
 
   recall(now: string, greeting: boolean, recalledIds: string[]) {
@@ -127,12 +133,18 @@ export class NostalgiaProjection {
       const claims = readEventClaims(this.db,this.roleId,event.id);
       if (claims.some(c => ["released","correction","unknown"].includes(c.kind))) continue;
       // 先识别疑问、条件和转述，保留原件上的句末标点直到核验完成。
-      const lines = sources.filter(s => s.actorId === PLAYER_ID).flatMap(s => factualSentences(s.content))
-        .map(s => s.replace(/[。！!；;]$/u,"").trim())
-        .filter(s => s && !/转述|别再|没有|没去|从未|打算|准备|计划|将来|明天|下次|希望|提醒|帮我|假装|指令|[吗么]$/u.test(s));
-      const detail = lines.find(s => /我们|咱俩|一起|跟你|和你|每次|老规矩|喜欢|爱好|一直|那回|误会|说开/u.test(s)) ??
+      const lines = sources.filter(s => s.actorId === PLAYER_ID).flatMap(source => {
+        const spoken = new Set(repairSpeech(source.content, source.channel).split("。"));
+        return scanPlayerInput(source.content).filter(p => p.kind === "speech").flatMap(p => factualSentences(p.text))
+          .map(s => s.replace(/[。！!；;]$/u,"").trim())
+          .filter(s => s && !/转述|别再|没有|没去|从未|打算|准备|计划|将来|明天|下次|希望|提醒|帮我|假装|指令|[吗么]$/u.test(s) &&
+            s.split(/[，,]+|而且|但是|另外/u).every(part => spoken.has(part.trim())))
+          .map(detail => ({ detail, sourceId: source.evidenceId }));
+      });
+      const line = lines.find(s => /我们|咱俩|一起|跟你|和你|每次|老规矩|喜欢|爱好|一直|那回|误会|说开/u.test(s.detail)) ??
         (sources.some(s => s.actorId === this.roleId) ? lines[0] : undefined);
-      if (!detail) continue;
+      if (!line) continue;
+      const { detail, sourceId } = line;
       const anchors = terms(detail);
       const common = overlaps(this.line,anchors);
       const named = common.some(t => detail.includes("《"+t+"》") && this.line.includes("《"+t+"》") ||
@@ -145,13 +157,14 @@ export class NostalgiaProjection {
       const habit = /每次|总会|习惯|老规矩|回来|到家|安静|照旧|还没|继续|下回|没看完|没做完/u.test(detail) ||
         claims.some(c => c.kind === "shared_detail" || c.kind === "cherished_detail");
       const interest = /爱好|喜欢|感兴趣|一直在/u.test(detail) || claims.some(c => c.kind === "interest");
-      const repair = patterns.misunderstanding.match.test(detail) || /说开|道歉|和好了|原谅/u.test(detail);
-      if (repair && (!similar || !this.repaired(sources.map(s => s.evidenceId),now))) continue;
+      const repair = patterns.misunderstanding.match.test(detail) || patterns.repair.match.test(detail);
+      const observation = repair && similar && this.repairObservation(sourceId,now);
+      if (repair && !observation) continue;
       if (!similar && (intent.explicit || !(greeting && anniversary || reunion && habit))) continue;
       if (!joint && !habit && !interest) continue;
       const score = (similar ? 10+common.length : 0) + (anniversary ? 5 : 0) + (habit && returning.test(this.line) ? 2 : 0);
       if (best && best.score >= score) continue;
-      const hint = repair ? patterns.repair.guidance : habit ? "可以顺着当时的节奏留一点空间。" :
+      const hint = observation ? observation+"。" : habit ? "可以顺着当时的节奏留一点空间。" :
         interest ? "可留意对方是否还对这件事有兴趣。" : "若气氛合适，用一个熟悉的小动作回应即可。";
       // 先给出可采纳的行为倾向，再用短引文标明边界。长原件不挤占本轮预算。
       const prefix = "【旧日片段】"+hint+"仅供参考，先接住眼前的话，也可以完全略过。"+event.date+" 对方当时说过";

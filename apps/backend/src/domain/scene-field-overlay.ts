@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { BuiltinSceneGroupKey } from "./dialogue-preset.js";
+import { peerPerspective } from "./peer-impression.js";
 import { standingTerms } from "./scene-agreement.js";
 import { prepareSceneForNextTurn, type SceneChangeFlags, type SceneLedgerPatch, type WindowSceneState } from "./scene-ledger.js";
 
@@ -351,23 +352,28 @@ export function sceneTrustKeys(state: WindowSceneState, groups: ReadonlySet<Buil
   return dirty;
 }
 
-/** 只采信直接、无条件的修复表态。道歉本身、猜测和未接受均不能代替当事人释怀。 */
-export function settlesConflict(lines: readonly string[]) {
-  return lines.some(line => /^(?:[“「"])?(?:我(?:已经)?(?:原谅你了|不生气了|接受你的道歉|没事了)|咱们和好了|我们和好了|误会解开了)[。！!啦吧”」"\s]*$/u.test(line.trim()));
+/** 只传一个人的原话。短时的“没事了”也只撤下本人旧状态，不证明误会消除或双方和好。 */
+export function settlesConflict(lines: readonly string[], channel: "scene" | "phone" = "scene") {
+  const text = lines.join("\n").trim();
+  return /^(?:[“「『"])?我(?:已经|现在)?没事了[。！!啦]*[”」』"]?$/u.test(text) || peerPerspective(text,channel).released;
 }
 
 /** 只读表演投影。余韵没有场记写权，也不成为下轮事实来源。 */
-export function projectEmotionalInertia(scene: WindowSceneState, ages: { mood: number; subtext: number; tone: number },
-    flags: { gap: boolean; laterScene: boolean; repaired: boolean }) {
-  const { gap, laterScene, repaired } = flags;
-  const stop = laterScene || repaired;
-  const own = scene.present.find(p => p.kind === "role");
-  const emotionalResidue = !stop && own?.mood && (gap || ages.mood >= 2) && ages.mood < (gap ? 3 : 5)
+export function projectEmotionalInertia(scene: WindowSceneState,
+    ages: { mood: number; subtext: number; tone: number; protagonist?: number },
+    flags: { gap: boolean; laterScene: boolean; playerSettled?: boolean }) {
+  const { gap, laterScene } = flags;
+  const own = scene.present.find(p => p.kind === "role" && personId(scene, p) === "role");
+  const emotionalResidue = !laterScene && own?.mood && (gap || ages.mood >= 2) && ages.mood < (gap ? 3 : 5)
     ? own.mood : undefined;
-  const state = { ...scene, present: scene.present.map(entry => entry.kind !== "role" ? { ...entry, subtext: "" } : {
-    ...entry, mood: stop || gap || ages.mood >= 2 ? "" : entry.mood,
-    subtext: stop || gap || ages.subtext >= 2 ? "" : entry.subtext,
+  const state = { ...scene, present: scene.present.map(entry => entry.kind !== "role" ? {
+    ...entry, subtext: "",
+    mood: laterScene || gap || (entry.kind === "protagonist" && (flags.playerSettled || (ages.protagonist ?? 0) >= 2))
+      ? "" : entry.mood,
+  } : {
+    ...entry, mood: laterScene || gap || ages.mood >= 2 ? "" : entry.mood,
+    subtext: laterScene || gap || ages.subtext >= 2 ? "" : entry.subtext,
   }), relationshipAndTone: { ...scene.relationshipAndTone,
-    tone: stop || gap || ages.tone >= 2 ? "" : scene.relationshipAndTone.tone } };
+    tone: laterScene || gap || ages.tone >= 2 ? "" : scene.relationshipAndTone.tone } };
   return { state, emotionalResidue };
 }
