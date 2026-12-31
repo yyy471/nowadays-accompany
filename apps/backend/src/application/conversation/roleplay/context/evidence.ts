@@ -4,6 +4,7 @@ import { asksAboutOutcome, mentionsAgreement } from "../../dialogue-continuity.j
 import { truncate } from "./truncate.js";
 import { renderDialogueFacts } from "../fact-state.js";
 import { messageSource, roomSource, sequenceSource } from "../../../../domain/prompt-budget.js";
+import { scanPlayerInput } from "../../../../domain/player-input.js";
 
 export const experience: ContextProvider = ({ input }, draft) => {
   // 专门的约定核对已消歧。同轮不再把另一份语境中可能被撤销的承诺投回提示。
@@ -110,7 +111,7 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
     if (!time.current) lines.push("自己上次对往事的推测不能作证。问句里的前提也可能不成立。");
     lines.push("未交代的事，发生和没发生都不能断言。");
     if (time.asksAboutGap || userMessages.some(line => asksAboutOutcome(line) || /[?？]/u.test(line))) {
-      lines.push("【本轮演绎】只写当下。问到未知的部分，用自己的口气说拿不准、请对方提示或现在亲自核实。可以明确表态，尽量把回答落在一个即时反应上，不为此编理由、旁证或一段回忆。");
+      lines.push("【本轮演绎】只写当下。问到未知的部分，按人物的口气保留不确定，也可以请对方提示或当场核实。能表态的照常表态，不为此编理由、旁证或一段回忆。");
     }
   }
   if (input.accountSources?.includes("hearsay")) {
@@ -240,10 +241,18 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
 };
 
 /** 只给出叙事事实的归属原则，不从邀请、工种或某个动作猜测本轮应作的选择。 */
-export const turnGrounding: ContextProvider = ({ policy, userMessages, input, defaultPacing, stage, gap, guidedScene }, draft) => {
+export const turnGrounding: ContextProvider = ({ policy, userMessages, input, defaultPacing, stage, gap, guidedScene, sceneExpression }, draft) => {
   const facts: string[] = [];
   if (policy.sceneReply && userMessages.length) {
-    facts.push("用户明确叙述的当场动作和可见结果更新上一刻的状态，从结果接下去。分清现场、转述和假设。");
+    // 只看玩家已标明的输入形式。无独立台词不等于拒绝交谈，也不能据此认定玩家的用意。
+    const sceneOnly = defaultPacing && !sceneExpression?.speechOnly && input.dialogueMode !== "story" &&
+      userMessages.every(message => {
+        const parts = scanPlayerInput(message);
+        return parts.length && parts.every(p => p.marked && (p.kind === "action" || p.kind === "scene"));
+      });
+    facts.push(sceneOnly
+      ? "这次来的是动作或场景。分清现场、转述和假设，从已经发生的变化接下去。手里的事、周围的动静，哪一样值得理会，按人物的性子来。"
+      : "用户明确叙述的当场动作和可见结果更新上一刻的状态，从结果接下去。分清现场、转述和假设。");
   }
   if (!guidedScene) facts.push("分清提出、接受和真正动手。");
   if (input.previousUserAt || gap || input.recentReplies?.length || input.storyContinue) {
@@ -258,7 +267,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
   }
   draft.add("requiredFooter", "dialogue.grounding", "本轮当事人、行动和进度的依据", facts.join(""), 0,
     { sourceKey: "rule:turn-evidence", ruleAudience: policy.kind, ruleStrength: "boundary" });
-  if (!guidedScene && defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
+  if (policy.phoneReply && defaultPacing && (!input.dialogueMode || input.dialogueMode === "chat")) {
     draft.add("requiredFooter", "dialogue.beat", "无作者节拍时按本轮对话需要收束",
       "按人物一贯的说法接住眼前的话，长短随当下情境自然收束。", 0,
       { sourceKey: "rule:pacing", ruleAudience: policy.kind, ruleStrength: "guidance" });

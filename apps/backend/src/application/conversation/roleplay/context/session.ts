@@ -31,7 +31,7 @@ export const phoneSession: ContextProvider = ({ projection, policy, voice }, dra
   draft.add("sessionStable", "channel.phone", "短信表达与可见范围", sessionLines);
 };
 
-export const sceneSession: ContextProvider = ({ input, policy, card, projection, sceneExpression, useSceneExample, stage }, draft) => {
+export const sceneSession: ContextProvider = ({ input, policy, card, projection, sceneExpression, defaultPacing, stage }, draft) => {
   const examples = projection.sceneExamples;
   const protect = card.kind === "staged" || examples?.requested || projection.clockScene;
   if (examples && !protect) {
@@ -51,19 +51,26 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
   const mode = input.dialogueMode ?? "chat";
   const pacing = resolvedPreset?.replyPacing ?? "auto";
   const naturalGroupTurn = groupChat && pacing === "auto" && !hasAuthorStyle;
+  const directScene = policy.roleplay && policy.directCharacterReply && !sceneExpression?.speechOnly;
   if (mode === "story" && !sceneExpression?.speechOnly) {
     sessionLines.push(
       naturalGroupTurn ? "这是多人轮流说话的故事现场，保留本人的视角。" : STORY_MODE_PROMPT_TEXT,
       "故事中引号外的客观叙述按旁白处理；书名用书名号，旁白中的普通词语无需加引号。",
     );
   }
-  // 群聊保留现场的故事格式。缺省节奏按一棒发言处理，避免每个席位各写一段完整情节。
-  if (useSceneExample && !hasAuthorStyle && pacing === "auto") {
-    sessionLines.push("以人物此刻的反应为主，顺着正在做的事展开一轮现场互动。需要细写时，用连贯段落写清动作怎么变、话怎么说出口，写到对方可以接话的地方。简单应答可以收短。");
+  // 保持人物的口吻和故事原有的篇幅。眼前可能只有动作，节奏提示不预设对方开了口。
+  if (directScene && defaultPacing) {
+    draft.add("sessionStable", "dialogue.beat", "面对面时的自然节奏",
+      (mode === "story" ? buildReplyPacingInstruction(mode, pacing, hasAuthorStyle) : "长短随当下情境自然收束。") +
+      "按人物一贯的说法和脾气接住这一刻。可以只说话，也可以只写现场。", 0,
+      { sourceKey: "rule:pacing", ruleAudience: policy.kind, ruleStrength: "guidance" });
   } else if (naturalGroupTurn) {
     sessionLines.push("接话时只推进本人眼前的一步。小事一句话或一个动作就可以交给下一位。别人已经说清的理由不再逐项复述，需要详谈或玩家指定篇幅时再展开。");
   } else {
     sessionLines.push(buildReplyPacingInstruction(mode, pacing, hasAuthorStyle, sceneExpression?.speechOnly));
+  }
+  if (directScene && !hasAuthorStyle && pacing !== "concise" && (mode === "story" || !defaultPacing)) {
+    sessionLines.push("旁白也有这个人的眼光。手边的东西怎么摆弄，周围的动静理不理，忙到哪儿才发觉时间过去，都看人物的脾性和处境。挑有意味的写，话里不必复述眼前的变化。");
   }
   if (hasAuthorStyle && !examples && (!groupChat || card.activeStageId !== null)) {
     sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
@@ -222,7 +229,8 @@ export const directSession: ContextProvider = ({ input, policy }, draft) => {
   }
   const hasTools = input.tools.length > 0;
   const directRules = [
-    "眼前信息已足就直接接话；旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
+    (policy.roleplay && policy.sceneReply ? "眼前信息已足就接着演。" : "眼前信息已足就直接接话；") +
+      "旧约、别称、冲突说法或陌生细节先取证再开口，仍有歧义就问清。",
     ...(hasTools
       ? [
           "本次说定的事到时照约做；对象或时机有疑先问，旧经历不能代替本次约定。只有真实成功的回执才能支持写已做完，失败、未知或只查到资料时照实回应。",

@@ -1,4 +1,4 @@
-import { possession } from "./release.js";
+import { scenePossession } from "../../../../domain/scene-ledger.js";
 
 interface HoldingObservation {
   roleName: string | undefined;
@@ -80,7 +80,7 @@ function chineseHolder(claim: HoldingObservation, line: string, at: number): boo
     }
     return nounPrefix.test(head) && own(state[1]!);
   }
-  if (!possession.test(quote)) return false;
+  if (!scenePossession.test(quote)) return false;
   const after = roleName && end.startsWith(roleName) ? roleName : /^[我她他]/u.exec(end)?.[0];
   if (after && own(after) && nounPrefix.test(head)) {
     return /^(?:握|拿|捧|攥|抓|托|提|拎|捏)着[呢的]?$/u.test(trim(end.slice(after.length)));

@@ -70,19 +70,21 @@ export function buildSceneOutputInstructions(
   ];
 
   const rules: string[] = [];
+  // 同一地点的固定陈设和会消退的环境变化分开记。紧凑窗口也要能表达后者。
+  const timeAndScene = "timeAndScene 对象内 location 记所在地点，storyTime 记已到的剧情时刻，排除约定和预计用时。fixedAppearance 记固定陈设，weather 记天气，lightingAndEnv 记轮末仍在的光线和周围动静，消失时清空";
   // 群里每一席只提交本人这一步。交给同伴不代表对方已接住，更不能替另一席改站位。
   const memberState = "正文里自己有走位、拿放或交接时，在 upsertPresent 写本人最后的 position 和 holding，空手用空串。其他成员由各自更新，玩家只记已经明示的动作。";
   const perspective = groupChat ? "subtext 只写自己的想法" :
-    "玩家的 action、mood 只摘本轮玩家写明的动作和神态。subtext 只写角色自己的想法，包括对玩家用意的猜测";
+    "玩家的 action、mood、holding 只摘本轮玩家写明的动作、神态和持物。递出不代表对方接住。subtext 只写角色自己的想法，包括对玩家用意的猜测";
   if (allowBuiltin("time_and_scene")) {
-    rules.push("timeAndScene 必须是对象");
+    rules.push(timeAndScene);
   }
   if (allowBuiltin("present_and_spatial")) {
     rules.push(
       "upsertPresent 必须是对象数组（每项带 name，kind 只用 role、protagonist 或 npc；只修改或新增提及的人并保留其余人，离场用 removePresentNames 移除）",
       "用 upsertPresent 按姓名更新。appearanceDelta 写轮末仍有效的发型及穿着变化，action 写拨发、系扣等这一刻的动作。愿望、假设、遮挡不改变造型。脱下衣物后，如有明确去向，将其写入 holding 或 spatialRelations",
       "action 默认仅本轮有效，持续动作同时写 actionOngoing:true，结束时 action 写空串。" +
-        (groupChat ? memberState + "接触写 spatialRelations。" : "站位写 position，接触写 spatialRelations，交接时同步更新双方 holding，空手写空串。") +
+        (groupChat ? memberState + "接触写 spatialRelations。" : "站位写 position，接触写 spatialRelations，holding 按各人最后的持物更新，空手写空串。") +
         perspective,
       '主角色的持续造型使用 roleAttire。其他人物未变时省略 appearanceDelta；发生变化时写齐仍有效的差异，全部恢复默认才写空字符串 ""',
     );
@@ -105,7 +107,7 @@ export function buildSceneOutputInstructions(
   }
   // 小窗口仍须遵守自定义字段原文、启用分组和增量写入约束。删去示例取值，改为字段类型速查。
   const compact = [`正文后另起一行 ${sceneBlock()}，仅填已知增量，未知省略，确认无变化才用 {}，禁止改 userLocked。`];
-  if (allowBuiltin("time_and_scene")) compact.push("timeAndScene 对象含 storyTime、location、fixedAppearance");
+  if (allowBuiltin("time_and_scene")) compact.push(timeAndScene);
   if (allowBuiltin("present_and_spatial")) compact.push("upsertPresent 对象数组按 name、kind(role/protagonist/npc)更新，position 站位，holding 持物，action 瞬时动作，持续加 actionOngoing:true，离场用 removePresentNames，spatialRelations 为文本");
   if (groupChat && allowBuiltin("present_and_spatial")) compact.push(memberState);
   if (!groupChat && allowBuiltin("present_and_spatial")) compact.push(perspective);

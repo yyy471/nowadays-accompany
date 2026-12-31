@@ -31,9 +31,6 @@ function changeKey({ field, source, name, value }: SceneChange): string {
   }
 }
 
-// 一次性结束/瞬时动作即便模型误标 ongoing:true，也不应作为持续动作带入下一轮。
-const endedOrInstantAction = /(?:松开|松手|放开|放手|撒开|撒手|抽回|抽出|收回|收手|移开|挪开|放下|搁下|收起|合上|关上|停下|停止|结束|转身离开|走开|离开|点头|点了一下头|点了点头|摇头|摇了摇头|眨眼|眨了眨眼|笑了笑|微微一笑|叹气|叹了口气|挥手|挥了挥手)/u;
-
 function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: SceneExtractionInput): boolean {
   const { field, value, name, ongoing } = change;
   switch (field) {
@@ -54,9 +51,7 @@ function appendChange(patch: SceneLedgerPatch, change: SceneChange, input: Scene
       if (field === "release") entry.holding = "";
       else if (field === "action") {
         entry.action = value;
-        const wasOngoing = input.scene.present.find(p => p.kind === kind)?.actionOngoing === true;
-        if (ongoing === true && !endedOrInstantAction.test(value)) entry.actionOngoing = true;
-        else if (ongoing !== undefined || (wasOngoing && endedOrInstantAction.test(value))) entry.actionOngoing = false;
+        if (ongoing !== undefined) entry.actionOngoing = ongoing;
       } else entry[field] = value;
       if (!person) present.push(entry);
       return true;

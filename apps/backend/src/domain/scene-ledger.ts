@@ -811,6 +811,18 @@ export function prepareScenePatchesForTurn(
 
 type PresentEntry = WindowSceneState["present"][number];
 
+/** 抽取与账本共用的持物线索。清理旧动作时还须核对完整的持握短语和物名。 */
+export const scenePossession = /握|持|拿|捧|提着|抱|拎|攥|[捏夹]着|抓住|托着|手上|手中|手里|接[过住回]/u;
+const directGrip = new RegExp(`^(?:[我他她])?(?:[左右双]?手)?(?:正|还|仍|一直)?(?:(?:紧紧|轻轻|牢牢|稳稳)地?)?(?:${scenePossession.source})(?:着|住|紧)?$`, "u");
+
+export function holdsDirectly(person: PresentEntry) {
+  if (!person.holding) return false;
+  const action = person.action.replace(/[。！!\s]+$/u, "");
+  if (!action.endsWith(person.holding)) return false;
+  const verb = action.slice(0, -person.holding.length).trim();
+  return directGrip.test(verb) || (verb.startsWith(person.name) && directGrip.test(verb.slice(person.name.length)));
+}
+
 function mergePresentEntry(
   previous: PresentEntry | undefined,
   patch: z.infer<typeof presentEntryPatchSchema>,
@@ -821,7 +833,9 @@ function mergePresentEntry(
   const same = previous?.kind === kind ? previous : undefined;
   const carry = replace ? undefined : same;
   const previousAction = same?.actionOngoing ? same.action : carry?.action;
-  const action = patch.action ?? (patch.actionOngoing === false ? "" : previousAction ?? "");
+  // 明确空手或换持时只结束旧物的直接持握。并持旧物、另有活动或写了新动作时按原意接续。
+  const released = patch.holding !== undefined && same?.actionOngoing && !patch.holding.includes(same.holding) && holdsDirectly(same);
+  const action = patch.action ?? (patch.actionOngoing === false || released ? "" : previousAction ?? "");
   const ongoing = patch.actionOngoing ?? (patch.action === undefined && same?.actionOngoing);
   return {
     name: patch.name,

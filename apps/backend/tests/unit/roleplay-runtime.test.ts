@@ -636,6 +636,61 @@ test("自主分享只指导原声，私聊不携带用户私称或分享样句",
   assert.ok(!exchange.contextBlocks?.some(b=>b.id==="activity.voice"));
 });
 
+test("现场自然节奏属于稳定指令，转入故事续写仍能不说话，短信与指定文风各自独立", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const base = input({ ...textRole, displayName: "南乔", definitionText: "常年给船队修补风帆。" },
+    "*我用膝盖压住卷起来的帆边。*");
+  const chat = runtime.create(base);
+  const next = runtime.create({ ...base, dialogueMode: "story", storyContinue: true, pendingMessages: [] });
+  for (const turn of [chat, next]) {
+    const beats = turn.contextBlocks!.filter(b => b.id === "dialogue.beat");
+    assert.deepEqual(beats.map(b => b.layer), ["sessionStable"]);
+    assert.ok(turn.sessionStable!.includes(beats[0]!.content));
+    assert.ok(!turn.requiredFooter!.includes(beats[0]!.content));
+  }
+  const scene = chat.contextBlocks!.find(b => b.id === "dialogue.beat")!.content;
+  const voice = "只写台词。不写旁白。台词用「」标记。";
+  for (const turn of [
+    runtime.create({ ...base, replyChannel: "phone" }),
+    runtime.create({ ...base, autonomy: { intent: "歇晌", resumed: false } }),
+    runtime.create({ ...base, roleContext: structured(false, voice) }),
+  ]) assert.ok(!JSON.stringify(turn).includes(scene));
+});
+
+test("现场只按明确的输入形式区分纯动作与有台词的回合，不从句意猜测沉默", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const grounding = (content: string) => runtime.create(input(textRole, content))
+    .contextBlocks!.find(block => block.id === "dialogue.grounding")!.content;
+  const silent = grounding("*我把一截锡丝绕在指尖。*");
+  const spoken = grounding("“台秤歪了。”");
+  assert.notEqual(silent, spoken);
+  assert.equal(grounding("【场景：台秤的指针停在两格之间。】"), silent);
+  assert.equal(grounding("*我蹲下来平视刻度。*“看清了。”"), spoken);
+  assert.equal(grounding("我一句话也没说。"), spoken);
+});
+
+test("场记的完整与紧凑格式均保留启用的环境字段，关闭时不投递上次声响", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const state = createEmptyWindowSceneState("story");
+  const sound = "传动带还在空转";
+  state.timeAndScene.lightingAndEnv = sound;
+  const config = createDefaultRoleDialoguePresetConfig("", { dialogueMode: "story" });
+  const create = () => runtime.create({
+    ...input(textRole, "*我给卷筒换上新的棉线。*"), dialogueMode: "story",
+    dialoguePreset: resolveEffectiveRolePreset(config), sceneLedger: { enabled: true, state },
+  });
+  const on = create();
+  const compact = on.sessionReductions!.find(r => r.blockId === "scene.schema")!.compact;
+  for (const key of ["storyTime", "lightingAndEnv", "weather", "fixedAppearance"]) {
+    assert.ok(on.sessionStable!.includes(key) && compact.includes(key), key);
+  }
+  assert.ok(on.turnRequired!.includes(sound));
+  config.builtinGroups.time_and_scene.enabled = false;
+  const off = create();
+  assert.ok(!JSON.stringify(off).includes(sound));
+  assert.ok(!off.sessionStable!.includes("lightingAndEnv"));
+});
+
 test("群聊原话、承诺、私密交接和同伴上下文分别提升取证风险", () => {
   const role = structured(true);
   const card = new RoleplayRuntimeFactory(settings).cards.create(role,"a");

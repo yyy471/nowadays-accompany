@@ -1,8 +1,7 @@
 import { qualifiesEarlierFact } from "../../../../domain/dialogue-fact-classifier.js";
+import { scanPlayerInput } from "../../../../domain/player-input.js";
+import { scenePossession } from "../../../../domain/scene-ledger.js";
 import type { SceneChange, SceneExtractionInput } from "./contract.js";
-
-/** 明示抓持、接入或仍在手中。既能支持实际持有，也能使先前交出的末态存疑。 */
-export const possession = /握|持|拿|捧|提着|抱|拎|攥|[捏夹]着|抓住|托着|手上|手中|手里|接[过住回]/u;
 
 // 只有整个持物字段都是这一件东西时，才可把字段置空。不能按后缀猜物名或删掉并列的另一件。
 const quantity = /^(?:[这那]?一|[这那])\p{Script=Han}/u;
@@ -32,12 +31,11 @@ function ownAction(head: string, role: string | undefined, speakerName?: string)
     /^(?:走近|上前|坐下|站起|起身|走到|站到|在[^，,；;]{1,12}坐下)[了\s一两步]*$/u.test(prior.slice(subject.length));
 }
 
-const giveOrPlace = /[把将]([^，,。！？!?；;\n*]{1,48}?)([交递](?:给你|到你手[中里上])|[放搁][回到在下])/gu;
+const giveOrPlace = /[把将]([^，,。！？!?；;\n*]{1,48}?)([交递](?:给你|到你手[中里上])|[放搁][回到在下])|[放搁]下了?([^，,。！？!?；;\n*]{1,48})/gu;
 
 /** 只认可原持有人本轮本人原文中唯一、已落定的交出或放下。返回的原文仍须通过通用分段与事实校验。 */
 export function releaseInSource(input: SceneExtractionInput, source: string, text: string): SceneChange | undefined {
   const role = source === "R1";
-  if (!role && source !== "U" + input.userLines.length) return;
   const people = input.scene.present.filter(p => p.kind === (role ? "role" : "protagonist"));
   if (people.length !== 1) return;
   const owner = people[0]!;
@@ -45,7 +43,8 @@ export function releaseInSource(input: SceneExtractionInput, source: string, tex
   const matches = [...text.matchAll(giveOrPlace)];
   const transfer = matches[0];
   if (matches.length !== 1 || !transfer) return;
-  const value = transfer[1]!;
+  // “放下某物”和“把某物放下”都要匹配原持物。不得凭动词直接清空。
+  const value = transfer[1] ?? transfer[3]!;
   if (!sameItem(owner.holding, value)) return;
   const sentences = text.slice(0, transfer.index).split(/[。！？!?\n]/u).map(line =>
     line.replace(/^[”」』’*\s]+/u, ""));
@@ -59,14 +58,17 @@ export function releaseInSource(input: SceneExtractionInput, source: string, tex
     if (previous && [...input.scene.present.filter(p => p.kind !== "role"), ...input.scene.characterProfiles]
       .some(p => p.name && previous.includes(p.name))) return;
   }
-  const tail = text.slice(transfer.index + transfer[0].length);
+  // 交出之后可以接着说话。后续玩家动作、撤回或重新持有都须纳入轮末核对，不跨消息拼接证据。
+  const following = role ? [] : input.userLines.slice(Number(source.slice(1)));
+  if (following.some(line => scanPlayerInput(line).some(part => part.kind !== "speech"))) return;
+  const tail = [text.slice(transfer.index + transfer[0].length), ...following].join("\n");
   const [destination = ""] = tail.split(/[，,。！？!?；;\n*]/u, 1);
-  if (/^[放搁]/u.test(transfer[2]!)) {
+  if (transfer[2] && /^[放搁]/u.test(transfer[2])) {
     if ((!transfer[2]!.endsWith("下") && !destination) || /[掌指肩臂怀嘴唇]|手[中里心上掌]|身[上前后]|口中|眼前|原处|心上|[前后]再|之前|以后|的话|的事/u.test(destination)) return;
   } else if (!/^了?$/u.test(destination)) return;
   // 不凭前半句或缩短的引文忽略没松手、再次拿取和收回。接收方是否持有由另一份证据单独判断。
   const later = tail.slice(destination.length);
-  if (possession.test(tail) || tail.includes(value) || /回[来去]|[收抽取要抢递]了?回|[拾捡提]起|还给我|另一[头端]/u.test(later) ||
+  if (scenePossession.test(tail) || tail.includes(value) || /回[来去]|[收抽取要抢递]了?回|[拾捡提]起|还给我|另一[头端]/u.test(later) ||
       qualifiesEarlierFact(later, { sameTopic: true, withdrawn: /[句事话]是?假的/u.test(later) })) return;
   return { field: "release", source, value, quote: transfer[0] };
 }

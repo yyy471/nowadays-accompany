@@ -245,9 +245,9 @@ function isActor(input: SceneExtractionInput, source: string, sentence: string, 
     return /^(?:又|再|随即|随后|然后|接着|顺手)?(?:[把将]|等你)/u.test(sentence) &&
       /(?:^|[，,；;])\s*我(?!们)[^，,；;]*[，,；;]\s*$/u.test(previous);
   }
-  // 角色常省略主语。沿同一句向前找到最近一个明确主语，不接管配角或用户的后续动作。
+  // 角色常省略主语。先看原称呼，再越过句首连接词找主语，不能把“随后某人……”接回角色本人。
   for (const clause of (previous + sentence).split(/[，,；;]/u).reverse()) {
-    const actor = roleSubject(input, clause.trim());
+    const actor = roleSubject(input, clause.trim()) ?? roleSubject(input, stripLeadingConnectors(clause));
     if (actor !== undefined) return actor;
   }
   return true;
@@ -507,8 +507,7 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
 
 export function validEvidence(input: SceneExtractionInput, change: SceneChange, evidence: Evidence): boolean {
   const { field, quote, source, value } = change;
-  const { sources, parts } = evidence;
-  const text = sources.get(source);
+  const text = evidence.sources.get(source);
   if (!text || !quote.includes(value) || !/[\p{L}\p{N}]/u.test(value)) return false;
   if (field === "release") {
     const release = releaseInSource(input, source, text);
@@ -516,10 +515,18 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   }
   const index = text.indexOf(quote);
   if (index < 0 || text.indexOf(quote, index + 1) >= 0) return false;
+  return validObservationAt(input, change, evidence, index);
+}
+
+// 模型引文须先唯一定位。宿主核对后文时已有原文坐标，台词中出现同一个词也不能改变旁白的位置。
+function validObservationAt(input: SceneExtractionInput, change: SceneChange, evidence: Evidence, index: number,
+  endingAfter?: number): boolean {
+  const { field, quote, source, value } = change;
+  const text = evidence.sources.get(source)!;
   const marker = quote.startsWith("*") && quote.endsWith("*") ? 1 : 0;
   const start = index + marker;
   const end = index + quote.length - marker;
-  const part = parts.get(source)?.find(segment =>
+  const part = evidence.parts.get(source)?.find(segment =>
     start >= segment.startOffset && end <= segment.endOffset);
   if (!part) return false;
   // 引文可带前因和追问。证据只取值所在的分句与引文的交集，不能借隔壁的动词或主语。
@@ -560,10 +567,15 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
       indirectObservation(assertion, continuation) || privateOrPermission.test(direct) ||
       // 交出的是完整匹配的旧持物，只清本人手持，不对物品或去向中的同名外部业务词授予写权。
       (field !== "release" && requiresIndependentEvidence(direct)) || outcome.test(clause) || reversal.test(text.slice(start)) || otherAction.test(actorClause)) return false;
-  if (source === "R1" && (field === "action" || field === "note") && /已[经]?/u.test(clause)) return false;
   if (negative.test(previous.replaceAll("不得不", "")) && !(source === "R1" && (field === "tone" || roleSubject(input, clause)))) return false;
   const rest = direct.slice(left.length + value.length + after.length);
   if (negative.test(rest) && (source !== "R1" || /其实|并非|根本|实际上/u.test(rest))) return false;
+  if (endingAfter !== undefined) {
+    // “我……，随即松手”可承接刚核实的主语。“她已经松手”可撤下持续标志，不据此补记历史动作。
+    const between = text.slice(endingAfter, at).replace(/^[，,；;]\s*/u, "");
+    return !stripLeadingConnectors(between) || isActor(input, source, clause, previous);
+  }
+  if (source === "R1" && (field === "action" || field === "note") && /已[经]?/u.test(clause)) return false;
   const proof = text.slice(Math.max(start, at - before.length), Math.min(end, until + after.length));
   const tail = field === "holding" || field === "location" || field === "subLocation" ||
       field === "attire" || field === "npcArrive" || field === "npcLeave" || field === "mood"
@@ -578,17 +590,20 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   return observedValue({ ...change, quote: proof }, input, context, previous, tail, right.slice(after.length));
 }
 
-const laterActionEnding = /(?:松手|松开了?|放手|放开了?|抽出了?手|抽回了?手|收回了?手|收手|移开了?手|收起了?(?:雨?伞|书|东西|手)?|合上了?(?:雨?伞|书)|放下了?(?:雨?伞|东西|杯子)?|停了下来|停下|转身离开)/gu;
+const laterActionEnding = /(?:松手|松开了?|放手|放开了?|抽出了?手|抽回了?手|收回了?手|收手|移开了?手|收起了?|合上了?|放下了?|停了下来|停下了?|转身离开)/gu;
 const negatedEndingBefore = /(?:没有|没|未|并未|并没|不曾|不会|别|不要|不肯|不愿|舍不得|不)$/u;
 
-function hasConfirmedLaterEnding(tailText: string): boolean {
-  for (const match of tailText.matchAll(laterActionEnding)) {
-    const prefix = tailText.slice(Math.max(0, match.index - 6), match.index).trim();
-    if (negatedEndingBefore.test(prefix)) continue;
-    return true;
-  }
-  return false;
+// 同一个人也能一手做事、一手放开别的物件。明确写了对象时，用它核对原动作。
+function endsAction(action: string, tail: string, at: number, verb: string) {
+  if (verb.endsWith("手") || verb === "停了下来" || verb === "转身离开") return true;
+  const front = /[把将]([^，,。！？!?；;\n*]{1,48})$/u.exec(tail.slice(Math.max(0, at - 49), at))?.[1];
+  const after = tail.slice(at + verb.length).match(/^[\p{L}\p{N}]+/u)?.[0];
+  const object = front ?? after;
+  return !object || /^(?:了|手|双手|手指)$/u.test(object) || action.includes(object);
 }
+
+// 内联场记和辅助提取都不能把一次性动作带到下一轮。
+const endedOrInstantAction = /(?:松开|松手|放开|放手|撒开|撒手|抽回|抽出|收回|收手|移开|挪开|放下|搁下|收起|合上|关上|停下|停止|结束|转身离开|走开|离开|点头|点了一下头|点了点头|摇头|摇了摇头|眨眼|眨了眨眼|笑了笑|微微一笑|叹气|叹了口气|挥手|挥了挥手)/u;
 
 export function finalContactAction(input: SceneExtractionInput, change: SceneChange, evidence: Evidence): SceneChange {
   if (change.field !== "action") return change;
@@ -613,12 +628,33 @@ export function finalContactAction(input: SceneExtractionInput, change: SceneCha
     }
     if (last !== change) return last;
   }
-  // 持续动作若在同源后文已被同一主体明确结束（如“替你撑着黑伞，随后收起了伞”），不得继续标为 ongoing:true；
-  // 若后文是“没有松手/不肯松手”等否定终止表达，则保留持续状态。
-  if (change.ongoing === true && hasConfirmedLaterEnding(tailText)) {
+  if (endedOrInstantAction.test(change.value) && (change.ongoing ||
+      input.scene.present.some(p => p.kind === (source === "R1" ? "role" : "protagonist") && p.actionOngoing))) {
     return { ...change, ongoing: false };
   }
-  return change;
+  return change.ongoing && hasActionEnding(input, evidence, change.value, source, end)
+    ? { ...change, ongoing: false } : change;
+}
+
+// 同批来句也有先后。核对旧动作时从本轮开头查起，角色的旁白不能替玩家结束行动。
+export function hasActionEnding(input: SceneExtractionInput, evidence: Evidence, action: string, source?: string, end = 0) {
+  let reached = source === undefined;
+  for (const [id, line] of evidence.sources) {
+    if (id === source) reached = true;
+    if (!reached || (id === "R1" && source !== id)) continue;
+    const offset = id === source ? end : 0;
+    const tail = line.slice(offset);
+    for (const match of tail.matchAll(laterActionEnding)) {
+      const value = match[0];
+      if (negatedEndingBefore.test(tail.slice(Math.max(0, match.index - 6), match.index).trim())) continue;
+      if (!endsAction(action, tail, match.index, value)) continue;
+      const ending = { field: "action", source: id, value, quote: value } as const;
+      if (validObservationAt(input, ending, evidence, offset + match.index, id === source ? end : undefined)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function confirmedReleases(input: SceneExtractionInput, evidence: Evidence) {
@@ -626,8 +662,11 @@ export function confirmedReleases(input: SceneExtractionInput, evidence: Evidenc
   return input.scene.present.flatMap(person => {
     if (!person.holding || person.kind === "npc" ||
         input.scene.present.some(p => p !== person && p.kind === person.kind)) return [];
-    const source = person.kind === "role" ? "R1" : "U" + input.userLines.length;
-    const change = releaseInSource(input, source, evidence.sources.get(source) ?? "");
-    return change && validEvidence(input, change, evidence) ? [{ person, change }] : [];
+    for (const [source, text] of evidence.sources) {
+      if ((source === "R1") !== (person.kind === "role")) continue;
+      const change = releaseInSource(input, source, text);
+      if (change && validEvidence(input, change, evidence)) return [{ person, change }];
+    }
+    return [];
   });
 }

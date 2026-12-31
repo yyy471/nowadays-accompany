@@ -82,7 +82,7 @@ export function createFrame(input: RoleplayPromptInput, settings: RuntimeSetting
     policy.antiOmniscience && !policy.groupChat && !input.storyContinue && userMessages.length > 0;
   return {
     risk: assessRisk(input, policy, gap), voice: projectVoice(projection), guidedScene,
-    input, settings, policy, card, projection, sceneExpression, writingMode: writingMode as "short" | "scene" | "story", allowWritingExample, useSceneExample, authoredVoice, defaultPacing, userMessages, localClock, previousClock, gap, macroContext, stage,
+    input, settings, policy, card, projection, sceneExpression, writingMode: writingMode as "short" | "scene" | "story", allowWritingExample, authoredVoice, defaultPacing, userMessages, localClock, previousClock, gap, macroContext, stage,
   };
 }
 

@@ -33,8 +33,8 @@ function previous({ scene, preset }: SceneExtractionInput) {
   const groups = preset.enabledBuiltinGroups;
   const before: Record<string, unknown> = {};
   if (groups.has("time_and_scene")) {
-    const { location, subLocation, weather, storyTime } = scene.timeAndScene;
-    for (const [key, value] of Object.entries({ location, subLocation, weather, storyTime })) {
+    const { location, subLocation, weather, storyTime, lightingAndEnv } = scene.timeAndScene;
+    for (const [key, value] of Object.entries({ location, subLocation, weather, storyTime, lightingAndEnv })) {
       if (value && value.length <= 96) before[key] = value;
     }
   }
@@ -78,7 +78,7 @@ export function buildSceneExtractionPrompt(input: SceneExtractionInput,
     rules.push("changes 仅记轮末可观察的现场变化，最多 12 项。每项填 field、value、source、quote。quote 保留动作主体与限定，value 从同一分句连续摘取。每人每字段只报最后一项。R1 只采当前旁白。追问前已发生的动作可记，否定、回忆、转述和补叙的成败均不记。field 只用 " + fields.join("、") + "。");
   }
   if (groups.has("time_and_scene")) {
-    rules.push('storyTime 只记当前时点或用户明确说已过去的时间，排除未来约定与事项时长。到达或身处才记地点，想去、提及、离开均不算。单项如 {"field":"location","value":"车站","source":"R1","quote":"她走进车站"}。');
+    rules.push('storyTime 只记当前时点或用户明确说已过去的时间，排除未来约定与事项时长。到达或身处才记地点，想去、提及、离开均不算。fixedAppearance 只记固定陈设，轮末仍在的光线和周围动静用 lightingAndEnv。单项如 {"field":"location","value":"车站","source":"R1","quote":"她走进车站"}。');
   }
   if (groups.has("present_and_spatial")) rules.push('position、action、holding 只写来源本人轮末仍有效的姿态站位、动作与持物。action 若在轮末仍在持续（如撑伞、扶人、按住门、盯着看、靠着等），另加 "ongoing":true；一次性动作或已结束（松开、抽回、停下、放下）不加或填 "ongoing":false。按原文顺序，先按住后松开、抽回或移开，只报最后的结束动作，不留短暂接触。坐下、坐直要连同相对位置摘录。换场不沿用旧站位或空间关系。放下或交出先前持物用 release，value 摘物名。接过后放下只记去向 spatialRelations。角色本人在 R1 明确换衣、穿脱或换回原装时，用 attire 摘实际衣物变化（不写拿在手里的物品）。仅当原文明确描写来源本人轮末可观察的外显神情或情绪变化（如神色缓和、皱眉不悦、眼眶发红、神情紧张）时，可用 mood 摘录外显词，严禁揣测未说出口的心理、好感或潜台词。');
   if (groups.has("character_profiles")) rules.push("appearance、clothing、npcArrive、npcLeave 另加 name，限 before.profiles 中原句点名的已登记配角，排除角色本人。appearance、clothing 仅限在场配角；已知配角明确到场或离场时用 npcArrive / npcLeave，未发生移动不报。");

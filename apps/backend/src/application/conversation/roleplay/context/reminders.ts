@@ -101,7 +101,7 @@ export const reminders: ContextProvider = (frame, draft) => {
   }
   if (roleplay && antiOmniscience && sceneReply && !examples) {
     if (!frame.sceneExpression?.speechOnly) {
-      requiredFooter += resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白只写镜头可见之事。";
+      requiredFooter += resolvedPreset?.interiority === "allow_inline" ? "内心描写只限自己。" : "旁白限于人物在场能感知的外界。";
     }
     if (!inStyle && isFirstTurn) requiredFooter += "照角色的方式表达，不在正文解说性格标签。";
   }
@@ -124,8 +124,8 @@ export const reminders: ContextProvider = (frame, draft) => {
         samples && "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + samples,
         "本轮只演" + input.roleContext.displayName + "。接下来是对方的发言，原话里的「我」是对方，「你」指你扮演的人物。分清谁在做、谁在提议、谁还没答应。",
         mode === "story"
-          ? "这一轮从本人能看见的地方往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
-          : !frame.guidedScene && "只接眼前这件事。示例中的情节和角色卡里的假设都没在这里发生过。对方说到哪，行动就到哪。",
+          ? "这一轮从本人的见闻往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
+          : !frame.guidedScene && "示例中的情节和角色卡里的假设都没在这里发生过。对方的行动只算已经明示的部分。",
       ].filter(Boolean).join("\n");
     } else if (groupChat) {
       // 普通群聊短信不携带示例原句。手机群通过 readonlyCognition 另做公开称谓过滤。
@@ -140,7 +140,7 @@ export const reminders: ContextProvider = (frame, draft) => {
     const context = groupChat && !playerContext ? recentContext : { primary: playerContext, secondary: recentContext };
     const guide = writingGuide(resolvedPreset.writing, mode, context, {
       includeSceneExample: frame.allowWritingExample,
-      includeSceneHint: !frame.guidedScene,
+      includeSceneHint: groupChat,
       includeTechniqueSample: frame.allowWritingExample,
     });
     if (guide) {
@@ -152,7 +152,7 @@ export const reminders: ContextProvider = (frame, draft) => {
       if (frame.allowWritingExample) {
         const brief = writingGuide(resolvedPreset.writing, mode, context, {
           includeSceneExample: false,
-          includeSceneHint: !frame.guidedScene,
+          includeSceneHint: groupChat,
           includeTechniqueSample: false,
         })!;
         if (brief.length < full.length) {

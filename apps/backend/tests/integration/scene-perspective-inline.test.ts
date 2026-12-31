@@ -83,6 +83,38 @@ test("重列人物省略身份时仍依原席核实神态，不把角色猜的�
   assert.ok(next.messages.some(m => m.content.includes("你要把底片寄出去？")));
 });
 
+test("角色递来工具不等于玩家已经接手，停顿、接过和放回按各自原文跨轮交接", async t => {
+  const player = (change: object) => ({ upsertPresent: [{ name: "用户", kind: "protagonist", ...change }] });
+  const f = play(t, [
+    line("刻的时候得腾出手。", player({ holding: "泥坯", action: "我握着泥坯", actionOngoing: true })),
+    line("*她把刻刀递向我。*", player({ holding: "刻刀", action: "" })),
+    line("从里往外走刀。", player({ holding: "", actionOngoing: false })),
+    line("*她把刀柄转向我。*", {}),
+    line("试试看。", player({ holding: "刻刀" })),
+    line("*她指了指刀刃。*", player({ action: "我紧紧握着刻刀", actionOngoing: true })),
+    line("先歇会儿吧。", player({ holding: "" })),
+  ]);
+  const check = (holding: string, action: string) => {
+    const p = f.state().present.find(person => person.kind === "protagonist");
+    assert.deepEqual([p?.holding, p?.action, !!p?.actionOngoing], [holding, action, !!action]);
+  };
+  await f.send("*我握着泥坯。*");
+  check("泥坯", "我握着泥坯");
+  await f.send("“能看看那把刻刀吗？”");
+  check("泥坯", "我握着泥坯");
+  await f.send("“等一等，先教我怎么用。”");
+  check("泥坯", "我握着泥坯");
+  await f.send("*我把泥坯放在案板上。*");
+  check("", "");
+  const request = await f.send("*我接过刻刀。*");
+  assert.doesNotMatch(request.turnContext!, /持续动作：我握着泥坯/u);
+  check("刻刀", "");
+  await f.send("*我紧紧握着刻刀。*");
+  check("刻刀", "我紧紧握着刻刀");
+  await f.send("*我把刻刀放回刀架。*");
+  check("", "");
+});
+
 test("初次写入保护本人身份，观察对象的动作不能截给玩家，玩家自己的注视仍能延续", async t => {
   const f = play(t, [
     line("再偏半寸。", { upsertPresent: [
