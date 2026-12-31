@@ -97,3 +97,17 @@ test("本地静默跨午夜，限时指令到点结束，后置转述和反事�
     "我没让你别提醒我拿帽子。","*扮演店员说*“不要再提醒我拿帽子。”","不用取消拿帽子的提醒。"])
     assert.ok(!restricted(text,"2027-03-14T04:00:00Z","记得拿帽子。"),text);
 });
+
+test("晚间十二点是当晚结束的当地午夜，普通钟点和白天十二点仍按原时限", () => {
+  const stopped = (content: string, at: string) => contactStopped([
+    { content, createdAt: "2033-12-31T20:00:00+08:00" },
+  ], "寄存牌找到了。", at + "+08:00", "Asia/Shanghai");
+  const rule = "我在校对，今晚十二点前别联系我。";
+  assert.equal(stopped(rule, "2033-12-31T20:01:00"), true);
+  assert.equal(stopped(rule, "2033-12-31T23:59:59"), true);
+  assert.equal(stopped(rule, "2034-01-01T00:00:00"), false);
+  assert.equal(stopped("今天晚上十二点半前不要发消息。", "2034-01-01T00:29:59"), true);
+  assert.equal(stopped("今天晚上十二点半前不要发消息。", "2034-01-01T00:30:00"), false);
+  assert.equal(stopped("今晚十点前请别找我。", "2033-12-31T22:00:00"), false);
+  assert.equal(stopped("今天十二点前别联系我。", "2033-12-31T20:01:00"), false);
+});

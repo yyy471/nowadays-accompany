@@ -629,8 +629,10 @@ test("自主分享只指导原声，私聊不携带用户私称或分享样句",
   const runtime=new RoleplayRuntimeFactory(settings);
   const args={...input(structured(true)),userCallName:"只对用户的昵称",autonomy:{intent:"整理",resumed:false}};
   const voice=runtime.create(args).contextBlocks?.find(b=>b.id==="activity.voice")?.content ?? "";
-  assert.match(voice,/只借说话节奏/);
-  assert.ok(voice.length>=220 && voice.length<=420);
+  assert.match(voice,/口吻|说话节奏/);
+  assert.match(voice,/示例.{0,12}(?:不作|不证明|不能)/);
+  assert.match(voice,/短信.{0,14}旁白/);
+  assert.doesNotMatch(voice,/只对用户的昵称/);
   const exchange=runtime.create({...args,tools:[{source:"autonomy",name:"role_chat_reply",description:"",inputSchema:{},
     execute:async()=>({status:"success",adaptedResult:{}})}]});
   assert.ok(!exchange.contextBlocks?.some(b=>b.id==="activity.voice"));

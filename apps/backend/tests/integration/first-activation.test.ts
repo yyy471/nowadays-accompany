@@ -12,7 +12,7 @@ import type { ModelEvent, ModelRequest } from "../../src/domain/model.js";
 import { RoleActivityStore } from "../../src/storage/role/role-activity-store.js";
 import { RoleStorage } from "../../src/storage/core/role-storage.js";
 import { createLegacyRole } from "../fixtures/legacy-role-fixture.js";
-import { deferred } from "../fixtures/conversation-fixture.js";
+import { deferred, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 
 const definition = { displayName: "阿临", definition: { text: "你叫阿临，喜欢安静地读书。" } };
 
@@ -62,7 +62,7 @@ function recordingModel() {
     requests,
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       requests.push(request);
-      yield { type: "text_delta", text: "我先读一会儿书。" };
+      yield { type: "text_delta", text: request.tools.length ? "我先读一会儿书。" : '{"segments":[]}' };
       yield { type: "completed", stopReason: "stop" };
     },
   };
@@ -109,6 +109,46 @@ test("新建角色开始活动一次；真实预置也先等显式启用，重�
   const builtinWake = env.app.services.autonomy.listWakes(builtin.roleId);
   assert.equal(builtinWake.length, 1);
   assert.match(model.requests[1]!.turnContext ?? "", /第一次开始活动/);
+  for (const request of model.requests.slice(0, 2)) {
+    assert.doesNotMatch(JSON.stringify(request), /autonomy_finish/u);
+    assert.ok(request.tools.some(tool => tool.name === "autonomy_share"));
+    assert.ok(request.tools.some(tool => tool.name === "memory_write"));
+  }
+});
+
+test("主角色在首次活动后可以留白，但不能自行请求虚构经历", async t => {
+  let clock = Date.parse("2031-07-14T04:00:00Z");
+  const finish = (outcome: string): ModelEvent[] => [
+    { type: "tool_call", callId: randomUUID(), name: "autonomy_finish", arguments: { outcome, digest: "我把门边的竹凳扶正。" } },
+    { type: "completed", stopReason: "tool_calls" },
+  ];
+  const model = new ScriptedChatModel([
+    [{ type: "text_delta", text: "先等一会儿。" }, { type: "completed", stopReason: "stop" }],
+    finish("lived"), finish("quiet"),
+  ]);
+  // 主角色可能另发无工具的演出标注请求，不能让它消费活动脚本。
+  const annotation = recordingModel();
+  const env = installation(t, { modelPortFactory: () => ({
+    stream: request => request.tools.length ? model.stream(request) : annotation.stream(request),
+  }), now: () => new Date(clock), autonomyReflection: { enabled: false } });
+  const { app } = env;
+  const { roleId } = app.appStore.getRoleIndexByBuiltinKey(XIA_CHENG_BUILTIN_KEY)!;
+  env.bind(roleId);
+  app.services.activity.resume(roleId);
+  await until(() => app.services.autonomy.listWakes(roleId)[0]?.status === "completed");
+  const later = clock + 35 * 60_000;
+  const wake = app.services.autonomy.scheduleWake(roleId, { wakeAt: new Date(later).toISOString(), intent: "休息片刻" });
+  clock = later;
+  assert.ok(app.conversation.runDueAutonomy(roleId));
+  await app.conversation.waitForIdle(roleId);
+  const tool = model.requests[1]!.tools.find(tool => tool.name === "autonomy_finish");
+  assert.ok(tool);
+  assert.doesNotMatch(JSON.stringify(tool), /lived/u);
+  assert.match(JSON.stringify(tool.inputSchema), /"quiet"/u);
+  assert.match(JSON.stringify(model.requests[2]?.messages), /AUTONOMY_FINISH_PROTECTED/u);
+  const activity = app.services.autonomy.listActivities(roleId).find(item => item.wakeId === wake.wakeId);
+  assert.equal(activity?.status, "completed");
+  assert.equal(activity.summary, null);
 });
 
 test("先启用后绑定保留资格，已有用户消息优先", async (t) => {

@@ -103,15 +103,11 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
     const origin = time.beforeSequence > 0 ? "第" + time.beforeSequence + "条止于此前。" : "";
     lines.push("【经历时段】" + position + "。" + origin + "第" + time.resumedSequence + "条起重新有来句。");
     if (interval.partial || interval.accounts.length) {
-      lines.push("可回忆的部分只到对方明确补叙的原话。保留来源、时间和次数，不增添细节，也不说只有这些。改口以最后一次为准。");
-    } else {
-      lines.push((input.recallBriefs.some(b => b.type === "diary") ? "中间没有记录的经过仍然未知。" : "中间经过暂时未知，包括你自己的。") +
-        "此前说定的事只代表当时的约定，不能说明后来做了什么。");
+      lines.push("对方补叙的事依原话，保留来源、时间和次数，改口以最后一次为准。");
     }
-    if (!time.current) lines.push("自己上次对往事的推测不能作证。问句里的前提也可能不成立。");
-    lines.push("未交代的事，发生和没发生都不能断言。");
+    lines.push("记得的事照当时的经历接下去。问句、旧约和猜测都不能补齐空白，未交代的事不肯定也不否定。");
     if (time.asksAboutGap || userMessages.some(line => asksAboutOutcome(line) || /[?？]/u.test(line))) {
-      lines.push("【本轮演绎】只写当下。问到未知的部分，按人物的口气保留不确定，也可以请对方提示或当场核实。能表态的照常表态，不为此编理由、旁证或一段回忆。");
+      lines.push("【本轮演绎】从自己在意的地方接话。叙事留白不等于本人失忆，需要时可当场核实。");
     }
   }
   if (input.accountSources?.includes("hearsay")) {
@@ -151,6 +147,12 @@ export function addInteractionHints(
 
 export const recall: ContextProvider = ({ input, policy }, draft) => {
   addInteractionHints(input, draft);
+  if (input.personalScenes?.length && !policy.adminSeat && !policy.exchange && !policy.groupChat &&
+      !policy.sceneClockIsStory && (input.autonomy || policy.directCharacterReply && !input.continuation && !input.taskBrief)) {
+    draft.add("optional", "memory.solo", "独处时本人的行动与取舍",
+      "【独处时的你】这是当时你在故事里亲自演过的片段，仅限你自己的行动和感受。不能证明别人知情、现实操作或消息送达。可以只影响眼下的选择，不必讲出来。\n" +
+      input.personalScenes.map(row => row.at + " " + JSON.stringify(row.text)).join("\n"), 4);
+  }
   const background = input.concernBackground;
   // 已有具体牵挂、旧约定或正在承接的私事时，不再抢入另一条。预算选中了原话也无需重复。
   if (background && !policy.sceneClockIsStory && !policy.groupChat && !policy.exchange &&
@@ -254,9 +256,9 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
       ? "这次来的是动作或场景。分清现场、转述和假设，从已经发生的变化接下去。手里的事、周围的动静，哪一样值得理会，按人物的性子来。"
       : "用户明确叙述的当场动作和可见结果更新上一刻的状态，从结果接下去。分清现场、转述和假设。");
   }
-  if (!guidedScene) facts.push("分清提出、接受和真正动手。");
+  if (!guidedScene && !input.interval) facts.push("分清提出、接受和真正动手。");
   if (input.previousUserAt || gap || input.recentReplies?.length || input.storyContinue) {
-    if (!guidedScene) facts.push("打算也不等于完成。");
+    if (!guidedScene && !input.interval) facts.push("打算也不等于完成。");
     if (gap && !input.interval) {
       facts.push("问起共同经历，只回忆实际对话或已核实记录能支持的部分，保留原来的时间和次数。没有依据时可以记不清。示例只借口吻，跳过的时段留在叙事之外。");
       if (policy.sceneReply) facts.push("旁白也跟着人物此刻的所见所闻。");
@@ -286,7 +288,7 @@ export const turnGrounding: ContextProvider = ({ policy, userMessages, input, de
   const stance = stage?.entering ? "按当前设定能做什么、由谁决定" :
     policy.resolvedPreset?.guardrailRules.emotionalDrive === false ? "此刻能做的事" : "眼下想要什么，自己会怎么做";
   draft.add("optional", "dialogue.record", "跨轮事实、空白与当前选择的临时核对",
-    "先单列本轮短场记，紧接角色正文。开头格式严格为 <nd-continuity>最后依据=对方最近一次明确的行动或限制，逐字短引；待定=此后谁是否做过什么仍未知，包括自己；主张=" + stance +
-    "</nd-continuity>。三栏共80字内，只写一组，禁止嵌套，必须先闭合再写正文。你的台词不能证明对方的行动。正文只从有据的那一刻讲起，待定的事既不能肯定也不能否定。需要知道就当场看、问或给出条件。其余直接演出角色的心思，不提场记。",
+    "先单列本轮短场记，紧接角色正文。开头格式严格为 <nd-continuity>最后依据=对方最近一次明确的行动或限制，逐字短引；待定=尚无依据的部分；主张=" + stance +
+    "</nd-continuity>。三栏共80字内，只写一组，禁止嵌套，必须先闭合再写正文。你的台词不能证明对方的行动。待定的事不作结论，正文不提场记。",
     0, { discardContinuity: true });
 };

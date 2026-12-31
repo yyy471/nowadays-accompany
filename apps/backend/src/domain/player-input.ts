@@ -1,4 +1,5 @@
 import { actionEndAt, inlineLiteralEnd, QUOTE_PAIRS, thoughtEndAt } from "./dialogue-markup.js";
+import { hypothetical, metatext } from "./dialogue-example.js";
 
 export type PlayerKind = "speech" | "action" | "thought" | "scene";
 export type PlayerPart = { kind: PlayerKind; text: string };
@@ -12,6 +13,7 @@ const arrived = /^(?:我|我们)?(?:已(?:经)?|正|又|刚|终于|按约|如约
 const weekday = /^(?:(?:这|本|下)(?:个)?)?(?:周[末一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天])(?:的?(?:凌晨|早上|上午|中午|午后|下午|傍晚|晚上|清晨|夜里))?/u;
 
 const wordSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
+const discussingTime = /^[，,\s]*(?:如果|假如|要是|打算|计划|[？?]|这句|我们?再|我想|能不能|要不要)/u;
 
 /** 在场记和动作中按完整词判断，避免把地名中的单字当成独立动词或助词。 */
 export function playerWords(text: string): string[] {
@@ -19,9 +21,26 @@ export function playerWords(text: string): string[] {
 }
 
 function sceneTokens(content: string) {
-  const field = /^【场景[：:]([^】\n]+)】/u.exec(content.trim())?.[1];
-  if (!field || /[?？]|假如|如果|打算|计划|要不要|是否/u.test(field)) return [];
-  return field.split(/[，,、。；;\s]+/u).filter(Boolean);
+  const line = content.trim();
+  const header = /^【(场景[：:])?([^【】\n]+)】/u.exec(line);
+  if (!header) return [];
+  const field = header[2]!;
+  if (/[?？]|假如|如果|打算|计划|要不要|是否/u.test(field)) return [];
+  const fields = field.split(/[，,、。；;\s]+/u).filter(Boolean);
+  if (header[1]) return fields;
+  // 场记可以先写环境短语，再分栏写间隔、日期、时段和钟点。只把连续且完整的时间字段交给时钟。
+  const after = line.slice(header[0].length);
+  if (hypothetical.test(field) || metatext.test(field) || /^\s*这句/u.test(after)) return [];
+  const isTime = (value: string) => roomTimestamp(value) || sceneClockField(value);
+  const start = fields.findIndex(isTime);
+  if (start < 0 || fields.slice(0, start).some(token => !roomPlace(token) || /说|问|约|提醒|转述/u.test(token))) return [];
+  const last = fields.at(-1);
+  if (!last) return [];
+  const time = fields.slice(start).join("");
+  if (isTime(time)) return discussingTime.test(after) ? [] : [time];
+  if (!roomPlace(last) || /(?:见面?|碰头|[吧吗呢])$/u.test(last)) return [];
+  const when = fields.slice(start, -1).join("");
+  return isTime(when) ? [when, last] : [];
 }
 
 /** 周末只有确定到场或独立场景标记才切换。不能用消息发送日推算故事经过了几天。 */
@@ -31,7 +50,7 @@ function weekdayArrival(lead: string): string | undefined {
   const when = weekday.exec(line)?.[0];
   if (!when) return;
   const tail = line.slice(when.length).replace(/^[，,：:\s]+/u, "");
-  if (!tail) return end > 0 && !/^(?:[，,\s]*)(?:如果|假如|要是|打算|计划|[？?]|这句|我们?再|我想|能不能|要不要)/u.test(lead.slice(end)) ? when : undefined;
+  if (!tail) return end > 0 && !discussingTime.test(lead.slice(end)) ? when : undefined;
   const clause = tail.split(/[。！!\n“「『"]/u, 1)[0]!;
   if (!arrived.test(clause) || /[?？]|(?:吗|吧|呢|的话)[，, ]?$|能不能|是不是|好不好|记得|提醒|别忘|来得及|[，,](?:行|可以|然后再|我们再)/u.test(clause)) return;
   return when;
@@ -84,9 +103,9 @@ function roomTimestamp(field: string) {
   return rest ? clockTime(rest) : !!(gap || date);
 }
 
-// 月、年没有固定天数。只留玩家给出的相对坐标，起点由本窗那一轮的场记保存。
+// 只留玩家给出的相对坐标，起点由本窗那一轮的场记保存。序数周和“又一个周末”不推算经过时长。
 export const sceneDurationCount = "(?:若干|[几数一二两三四五六七八九十百半0-9]{1,5})";
-const calendarLength = sceneDurationCount + "(?:个?月|年)";
+const calendarLength = sceneDurationCount + "(?:天|日|周|个?星期|个?月|年)";
 const calendarGap = new RegExp(`^(?:(?:又?过(?:去)?了|隔了)${calendarLength}|${calendarLength}(?:[以之过]?后|过去了))`, "u");
 export function elapsedSceneDate(time: string) {
   return calendarGap.test(time) ? sceneDatePrefix(time) : undefined;
@@ -147,7 +166,7 @@ export function sceneTurnTime(previous: string | undefined, stated: string | und
   return { at, historyTime: relative ? previous : at };
 }
 
-/** 单聊接受明确的场记。跨月重逢也要求完整时间或已到场，不能从约定中抽取钟点。 */
+/** 单聊接受明确的场记。相对换幕也要求完整时间或已到场，不能从约定中抽取钟点。 */
 export function statedSceneTime(content: string) {
   const fields = sceneTokens(content);
   if (fields.some(field => calendarGap.test(field))) {

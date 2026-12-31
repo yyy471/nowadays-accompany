@@ -115,7 +115,8 @@ test("时段核对只在直接回复所需的动态层，旧约可并存，普�
     autonomy: null, outfitBrief: null, segmentHalt: null, replyChannel: "scene",
   };
   const prompt = runtime.create(input);
-  assert.match(prompt.requiredFooter!, /经历时段.*第2条.*第3条.*暂时未知/su);
+  // 原测试用“暂时未知”锁定整个间隔。仅保护未交代的部分，避免否定已经成立的本人经历。
+  assert.match(prompt.requiredFooter!, /经历时段.*第2条.*第3条.*未交代.*不肯定也不否定/su);
   assert.doesNotMatch(JSON.stringify([prompt.stablePrefix, prompt.sessionStable, prompt.cycleStable]), /经历时段/u);
   assert.match(JSON.stringify(prompt.optional), /旧约核对/u);
   assert.doesNotMatch(JSON.stringify(prompt), /nd-continuity/u);

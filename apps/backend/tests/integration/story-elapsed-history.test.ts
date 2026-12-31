@@ -156,6 +156,49 @@ test("同一日期的重复报时保留在场者，次日才重新确认", async
   assert.ok(!present());
 });
 
+test("普通方括号报时与跨月换幕贯穿本轮和后续请求，旧配角的动作不随场地重现", async t => {
+  const { send, fixture, clock } = story(t, [
+    '*司闸员提着风灯。*[[nd:scene]]{"upsertPresent":[{"name":"司闸员","kind":"npc","holding":"风灯"}]}[[/nd:scene]]',
+    '“水浅了。”[[nd:scene]]{}[[/nd:scene]]',
+    '“堤顶高了不少。”[[nd:scene]]{"timeAndScene":{"storyTime":"三个月后，星期一早晨"}}[[/nd:scene]]',
+    '“去上游看看？”[[nd:scene]]{}[[/nd:scene]]',
+  ]);
+  const state = () => fixture.app.conversation.getWindowSceneState(fixture.roleId, fixture.windowId).state;
+  const first = await send("【周四傍晚六点半，塘河船闸】（我把吃水线描在纸上。）");
+  assert.equal(clock(), "周四傍晚六点半");
+  assert.match(first.requests[0]!.turnContext!, /周四傍晚六点半/u);
+  await send("【周四傍晚六点四十分，塘河船闸】再量一次。");
+  assert.equal(clock(), "周四傍晚六点四十分");
+  assert.equal(state().present.find(p => p.kind === "npc")?.holding, "风灯");
+  const back = await send("【三个月后，星期一早晨，塘河船闸】我翻出原来的图。");
+  assert.equal(clock(), "三个月后星期一早晨");
+  const next = await send("沿着堤坝走吧。");
+  assert.match(next.history, /把吃水线描在纸上/u);
+  for (const turn of [back, next]) {
+    assert.match(turn.requests[0]!.turnContext!, /三个月后星期一早晨/u);
+    assert.doesNotMatch(turn.requests[0]!.turnContext!, /手持风灯/u);
+  }
+  assert.equal(state().present.some(p => p.kind === "npc"), false);
+});
+
+test("环境、星期与钟点分栏，数周后同一星期重返时保留之前的可见原话", async t => {
+  const { send, clock } = story(t, [
+    '“我先量。”[[nd:scene]]{"timeAndScene":{"storyTime":"薄雾星期五上午九点半"}}[[/nd:scene]]',
+    '“还差一截。”[[nd:scene]]{}[[/nd:scene]]',
+    '“这回长高了。”[[nd:scene]]{"timeAndScene":{"storyTime":"两周以后，星期五傍晚"}}[[/nd:scene]]',
+    '“长了两寸。”[[nd:scene]]{}[[/nd:scene]]',
+  ]);
+  await send("【薄雾，星期五，上午，九点半，育苗圃】我给这株苗绑了红线。");
+  assert.equal(clock(), "星期五上午九点半");
+  assert.match((await send("到哪儿了？")).requests[0]!.turnContext!, /星期五上午九点半/u);
+  const back = await send("【两周以后，星期五，傍晚，育苗圃】我把尺子递给你。");
+  assert.equal(clock(), "两周以后星期五傍晚");
+  assert.match(back.history, /绑了红线/u);
+  const next = await send("高了多少？");
+  assert.match(next.requests[0]!.turnContext!, /两周以后星期五傍晚/u);
+  assert.match(next.history, /绑了红线.*把尺子递给你/su);
+});
+
 test("回拨时中断，已发布原话记下本幕时刻，未完成回复不改账本", async t => {
   const { fixture, send, clock } = story(t, ["“把炉门关上。”",
     [{ type: "text_delta", text: "*她拿起铁钳。*\n*她把铁钳" }]]);

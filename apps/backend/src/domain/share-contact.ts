@@ -86,8 +86,10 @@ function until(rule: Request, created: number, zone?: string) {
   if (at) {
     let h = clockNumber(at[1]!);
     const m = at[2] ? 30 : Number(at[3] ?? 0);
-    if (/下午|晚上|今晚/u.test(span) && h < 12) h += 12;
     if (h > 23 || m > 59 || h < 0) return created;
+    // 晚上十二点是本地当天结束的午夜。交给日历换日，不能从发言时刻累加固定时长。
+    if (/晚上|今晚/u.test(span) && (h === 12 || h === 0)) h = 24;
+    else if (/下午|晚上|今晚/u.test(span) && h < 12) h += 12;
     const sameDay = localDateHourMs(localDate, h, zone) + m * 60_000;
     return /明天|明早/u.test(span) || sameDay <= created && !/今天|今晚/u.test(span)
       ? localDateHourMs(localDate, 24 + h, zone) + m * 60_000 : sameDay;

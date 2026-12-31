@@ -32,6 +32,46 @@ test("决定的日期不限制经历日期，追问具体经历仍按当地日�
   assert.deepEqual(date("今天和昨天借的书一样吗？"), {});
 });
 
+test("主窗跨午夜才领取消息，昨天按提问时刻检索，角色仍看到实际当前时间", async t => {
+  let instant = "2033-06-01T23:59:57+08:00";
+  const model = new ScriptedChatModel([[
+    { type: "text_delta", text: "我看看。" }, { type: "completed", stopReason: "stop" },
+  ]]);
+  const f = createFixtureWithModel(model, { now: () => new Date(instant), timeZone: zone });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  // 在另一窗口留下经历，防止主窗已有原话导致重复的召回材料被省去。
+  const archive = app.services.roles.createWindow(roleId, { kind: "custom", source: "nowadays" });
+  const record = (day: string, place: string) => seedEvent({ ...f, windowId: archive.windowId }, {
+    content: "灯架搬去了" + place, title: "灯架去向", summary: "灯架搬去了" + place,
+    occurredAt: day + "T09:20:00Z",
+  });
+  const previous = record("2033-05-31", "西仓");
+  const later = record("2033-06-01", "演播厅");
+  const input = (typing: boolean) => app.conversation.updateInputState({ roleId, windowId, clientId: "queue", typing });
+  input(true);
+  app.conversation.submitMessage(roleId, windowId, {
+    content: "昨天灯架搬去了哪里？", channel: "scene", sourcePlatform: "nowadays", submissionId: randomUUID(),
+  });
+  instant = "2033-06-02T00:00:04+08:00";
+  input(false);
+  await app.conversation.waitForQuiescent(roleId);
+  assert.equal(model.requests.length, 1);
+  const prompt = model.requests[0]!.turnContext!;
+  assert.match(prompt, /当前时间：2033-06-02.*00:00/u);
+  assert.ok(prompt.includes(previous.eventId));
+  assert.ok(!prompt.includes(later.eventId));
+});
+
+test("合并领取跨午夜时按日期词所在的消息取日，两天各问一次今天则保留全文检索", () => {
+  const first = { content: "今天收到了几份样品？", createdAt: "2032-02-29T23:57:00+08:00" };
+  const second = { content: "还记得样品的编号吗？", createdAt: "2032-03-01T00:03:00+08:00" };
+  const clock = new Date(second.createdAt);
+  assert.deepEqual(extractDateRange([first, second], clock, zone), { dateFrom: "2032-02-29", dateTo: "2032-02-29" });
+  assert.deepEqual(extractDateRange([first, { ...second, content: "今天又收到了几份？" }], clock, zone), {});
+  assert.deepEqual(extractDateRange([first, second], clock, zone, true), {});
+});
+
 test("新窗口中的当下选择可收到早前经历，明确的当天查询不混入旧事", async () => {
   const reply: ModelEvent[] = [{ type: "text_delta", text: "知道了。" }, { type: "completed", stopReason: "stop" }];
   const model = new ScriptedChatModel([reply, reply, reply, reply]);

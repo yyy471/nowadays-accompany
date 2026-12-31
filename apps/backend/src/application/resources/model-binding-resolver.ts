@@ -304,10 +304,10 @@ export function catalogLimits(config: ModelServiceConfig, entries: Record<string
       const limit = caps?.[key];
       if (limit) next[key] = Math.min(next[key] ?? Infinity, limit);
     }
-    // 小窗口服务没有明确输出上限时，给输入保留空间。
-    if (caps?.contextWindowTokens && caps.contextWindowTokens <= 10_000 && !config.maxOutputTokens) {
-      next.maxOutputTokens = Math.min(next.maxOutputTokens ?? Infinity, Math.max(1, Math.floor(caps.contextWindowTokens / 4)));
-    }
+  }
+  // 无目录或用户手填的窗口小于目录时，也按实际生效的窗口给输入留出空间。
+  if (next.contextWindowTokens && next.contextWindowTokens <= 10_000 && !config.maxOutputTokens) {
+    next.maxOutputTokens = Math.min(next.maxOutputTokens ?? Infinity, Math.max(1, Math.floor(next.contextWindowTokens / 4)));
   }
   return next;
 }

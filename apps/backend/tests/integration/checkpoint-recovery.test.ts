@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import Database from "better-sqlite3";
@@ -8,6 +9,7 @@ import { createBackendApp, type BackendApp } from "../../src/bootstrap/app.js";
 import { parseBackendConfig, rolePaths } from "../../src/bootstrap/config.js";
 import type { ConversationTool } from "../../src/domain/conversation.js";
 import type { ModelEvent } from "../../src/domain/model.js";
+import { AutonomyRecordStore } from "../../src/storage/conversation/autonomy-record-store.js";
 import { AutonomyStore } from "../../src/storage/conversation/autonomy-store.js";
 import { ConversationStore } from "../../src/storage/conversation/conversation-store.js";
 import { turnCheckpoints, turnHost } from "../../src/application/conversation/turn-host.js";
@@ -197,6 +199,99 @@ function rows<T>(
     storage.business.db.prepare(sql).all(...params),
   ) as T[];
 }
+
+test("独处演绎停在工具节点时重启，沿用本人的决定，只结算一次", async t => {
+  const model = new ScriptedChatModel([]);
+  const f = createFixtureWithModel(model, { now: () => new Date(startAt) });
+  t.after(() => f.close());
+  const { roleId } = f;
+  const { executionId, windowId, taskId } = seedAutonomy(f, startAt, wakeAt, "给自己留一点时间");
+  const digest = "我把毡垫翻了个面，坐着歇了一会儿。";
+  const args = { outcome: "lived", digest };
+  const name = "autonomy_finish";
+  withStorage(f, ({ checkpoint }) => checkpoint.saveCheckpoint(1, "tools", {
+    executionId, roleId, windowId, taskId, round: 1, text: "", rounds: [], lastRoundEchoOnly: false,
+    pendingCalls: [{ wireCallId: "solo", name, arguments: args }],
+    messages: [{ role: "assistant", content: "", toolCalls: [{ name, callId: "solo", arguments: args }] }],
+    taskAction: null, statePatch: {}, modelCallId: null, wireMapping: {}, stopKind: null, successfulToolCalls: 0, progressNotes: 0,
+  }, wakeAt));
+  await f.app.close();
+  const restored = reopen(f, model, restartAt);
+  try {
+    await restored.conversation.waitForIdle(roleId);
+    assert.equal(model.requests.length, 0);
+    assert.deepEqual(rows(f, "SELECT record_kind, digest FROM autonomy_records WHERE execution_id=?", executionId),
+      [{ record_kind: "personal_scene", digest }]);
+    assert.equal(rows(f, "SELECT 1 FROM execution_stream_events WHERE execution_id=? AND event_type='tool_result_saved'", executionId).length, 1);
+    assert.equal(rows(f, "SELECT 1 FROM messages WHERE window_id=?", f.windowId).length, 0);
+  } finally {
+    await restored.close();
+  }
+});
+
+test("独处演绎无正文且已保存 done 检查点时重启，原决定只结算一次并可接回", async t => {
+  const digest = "我把摊开的旧地图折好，夹进了手边的书里。";
+  const model = new ScriptedChatModel([[
+    { type: "tool_call", callId: "solo", name: "autonomy_finish", arguments: { outcome: "lived", digest } },
+    { type: "completed", stopReason: "tool_calls" },
+  ]]);
+  let now = startAt;
+  let snapshot: { executionId: string; business: Buffer; checkpoint: Buffer } | undefined;
+  const f = createFixtureWithModel(model, {
+    now: () => new Date(now),
+    createTurnEngine(deps, checkpoints) {
+      const runner = new AgentGraphRunner(deps, checkpoints);
+      return {
+        async run(input) {
+          const result = await runner.run(input);
+          // 图已落盘，宿主还未收到返回值，两个库都停在结算前。
+          snapshot = withStorage(f, ({ business, checkpoint }) => ({
+            executionId: input.executionId, business: business.db.serialize(), checkpoint: checkpoint.db.serialize(),
+          }));
+          return result;
+        },
+      };
+    },
+  });
+  t.after(() => f.close());
+  const { app, roleId } = f;
+  app.services.autonomy.scheduleWake(roleId, { wakeAt, intent: "整理一下书桌" });
+  now = wakeAt;
+  assert.ok(app.conversation.runDueAutonomy(roleId));
+  await app.conversation.waitForIdle(roleId);
+  await app.close();
+  assert.equal(model.requests.length, 1);
+  assert.ok(snapshot);
+  const { executionId, business, checkpoint } = snapshot;
+  const paths = rolePaths(app.config.dataRoot, roleId);
+  writeFileSync(paths.businessDatabasePath, business);
+  writeFileSync(paths.executionDatabasePath, checkpoint);
+  const saved = withStorage(f, storage => storage.checkpoint.loadLatestCheckpoint(executionId));
+  assert.equal(saved?.nextNode, "done");
+  assert.equal(saved.state.text, "");
+  assert.deepEqual(rows(f, `SELECT status, state, published_ordinal FROM executions JOIN execution_outputs USING(execution_id)
+    WHERE execution_id=?`, executionId), [{ status: "running", state: "open", published_ordinal: 0 }]);
+  assert.deepEqual(rows(f, "SELECT execution_id FROM autonomy_records"), []);
+  const receipts = () => rows(f, `SELECT stream_event_id FROM execution_stream_events
+    WHERE execution_id=? AND event_type='tool_result_saved' AND json_extract(payload_json,'$.internalStepKey') IS NOT NULL
+    AND json_extract(payload_json,'$.toolName')='autonomy_finish' AND json_extract(payload_json,'$.status')='success'`, executionId);
+  const original = receipts();
+  assert.equal(original.length, 1);
+
+  const restored = reopen(f, model, restartAt);
+  try {
+    await restored.conversation.waitForIdle(roleId);
+    assert.equal(model.requests.length, 1);
+    assert.deepEqual(receipts(), original);
+    assert.deepEqual(rows(f, "SELECT execution_id, record_kind, digest FROM autonomy_records"),
+      [{ execution_id: executionId, record_kind: "personal_scene", digest }]);
+    assert.deepEqual(withStorage(f, ({ business }) =>
+      new AutonomyRecordStore(business.db, roleId).recentScenes(restartAt).map(scene => scene.digest)), [digest]);
+    assert.deepEqual(rows(f, "SELECT 1 FROM messages WHERE window_id=?", f.windowId), []);
+  } finally {
+    await restored.close();
+  }
+});
 
 test(
   "restart commits the completed graph checkpoint without another model call",

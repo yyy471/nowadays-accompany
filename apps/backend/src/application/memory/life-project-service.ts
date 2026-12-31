@@ -199,7 +199,7 @@ export class LifeProjectService {
         AND x.status='completed' AND w.source='nowadays-autonomy'
         AND (x.trigger_type='autonomous' AND et.relation IN ('initiates','continues')
           OR x.trigger_type='tool_result' AND t.origin='autonomous' AND et.relation='continues')
-        AND a.wake_id NOT LIKE 'role-exchange:%' AND r.record_kind NOT IN ('peer_receipt','blank','operational')`)
+        AND a.wake_id NOT LIKE 'role-exchange:%' AND r.record_kind NOT IN ('peer_receipt','blank','operational','personal_scene')`)
       .get(this.roleId, executionId, Number(readDecision)) as { digest: string; code: string } | undefined;
   }
 

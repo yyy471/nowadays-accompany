@@ -293,6 +293,37 @@ test("RP 改期和取消只接受同主题本人指令，整条消息中的明�
   assert.equal(model.requests.length, 12);
 });
 
+test("现实日程可回查，同窗切到剧情后不得从旧回执、按编号或自动取证带回", async t => {
+  let stepId = "";
+  const name = "autonomy_schedule_list";
+  const intent = "整理院子里的风信子种球";
+  const lookup = () => call("history_lookup", { kind: "internal", query: name });
+  const model = new ScriptedChatModel([
+    call(name, {}), reply("看看再说。"),
+    lookup(), reply("嗯。"),
+    lookup(), () => call("history_lookup", { kind: "internal", id: stepId }), reply("出了城再说。"),
+  ]);
+  const f = createFixtureWithModel(model, { now: () => new Date(now) });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  const send = async (content: string) => {
+    app.conversation.submitMessage(roleId, windowId, { content, sourcePlatform: "nowadays", submissionId: randomUUID() });
+    await app.conversation.waitForIdle(roleId);
+  };
+  app.services.autonomy.scheduleWake(roleId, { wakeAt: after(45), intent });
+  await send("你今天忙么？");
+  stepId = withStorage(f, ({ business }) => business.db.prepare(`SELECT json_extract(payload_json,'$.internalStepKey')
+    FROM execution_stream_events WHERE event_type='tool_result_saved' AND json_extract(payload_json,'$.toolName')=?`)
+    .pluck().get(name)) as string;
+  assert.ok(stepId);
+  await send("你刚才看了什么？");
+  assert.ok(model.requests[3]!.messages.some(m => m.role === "tool" && m.content.includes(intent)));
+  app.services.roles.updateWindowSettings(roleId, windowId, { dialogueMode: "story" });
+  await send("【城楼下，清晨】院子里那些风信子要怎么办？");
+  assert.equal(model.requests.length, 7);
+  for (const request of model.requests.slice(4)) assert.ok(!JSON.stringify(request).includes(intent));
+});
+
 test("自主 quiet 没有用户或助手正文，没有完成消息事件，仍保留工具计量", async t => {
   let clock = now;
   const model = new ScriptedChatModel([call("autonomy_finish", { outcome: "quiet" })]);
@@ -304,6 +335,16 @@ test("自主 quiet 没有用户或助手正文，没有完成消息事件，仍�
   assert.ok(app.conversation.runDueAutonomy(roleId));
   await app.conversation.waitForIdle(roleId);
   assert.equal(model.requests.length, 1);
+  const request = model.requests[0]!;
+  const finish = request.tools.find(tool => tool.name === "autonomy_finish");
+  assert.ok(finish);
+  assert.match(JSON.stringify(finish.inputSchema), /"quiet"/u);
+  assert.match(JSON.stringify(finish.inputSchema), /"lived"/u);
+  // 安静收尾只需工具目录说明。行动资格随本轮变化，不能把同一目标同时作为任务和唤醒指令重复交给模型。
+  assert.doesNotMatch(request.turnContext ?? "", /\bquiet\b/u);
+  assert.equal(request.turnContext?.match(/想一想/gu)?.length, 1);
+  assert.match(request.turnContext ?? "", /"current":true/u);
+  assert.equal(request.turnContext?.match(/\blived\b/gu)?.length, 1);
   withStorage(f, ({ business: { db } }) => {
     assert.equal(db.prepare("SELECT record_kind FROM autonomy_records").pluck().get(), "blank");
     assert.equal(db.prepare("SELECT count(*) FROM messages").pluck().get(), 0);
@@ -337,6 +378,14 @@ test("直聊授权在原件提交后生效，未投递新建物理唤醒，重�
   assert.ok(app.conversation.runDueAutonomy(roleId));
   await app.conversation.waitForIdle(roleId);
   assert.equal(get("SELECT status FROM reminder_deliveries"), "delivered");
+  for (const request of model.requests.slice(2, 4)) {
+    assert.doesNotMatch(JSON.stringify(request), /autonomy_finish/u);
+    assert.ok(request.tools.some(tool => tool.name === "autonomy_share"));
+  }
+  const finish = model.requests[4]!.tools.find(tool => tool.name === "autonomy_finish");
+  assert.ok(finish);
+  assert.doesNotMatch(JSON.stringify(finish), /quiet/u);
+  assert.match(JSON.stringify(finish.inputSchema), /"noted"/u);
   assert.equal(get("SELECT count(DISTINCT wake_id) FROM autonomy_activities"), 2);
   app.services.autonomy.flushShares(roleId);
   assert.equal(get("SELECT count(*) FROM proactive_share_candidates WHERE status='delivered'"), 1);

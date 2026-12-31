@@ -2049,7 +2049,7 @@ export class ConversationStore {
           !["autonomous","tool_result"].includes(execution.triggerType))
         throw new AppError(409,"AUTONOMY_FINISH_PROTECTED","执行身份无效");
       const records=new AutonomyRecordStore(this.db,this.roleId);
-      if (outcome!=="peer") records.assertFinish(executionId,outcome);
+      if (outcome!=="peer") records.assertFinish(executionId,outcome,input.digest);
       else if (!activity.wakeId.startsWith("role-exchange:")) throw Error("PEER_RECEIPT_INVALID");
       const output=this.outputs.readLatestOutput(executionId);
       if (output?.state==="open") this.outputs.discard({...output,now});

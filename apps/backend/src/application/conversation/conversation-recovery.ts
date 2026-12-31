@@ -4,6 +4,7 @@ import { logReflectionFailure } from "./autonomy-reflection.js";
 import { SceneExtractionStore } from "../../storage/conversation/scene-extraction-store.js";
 import { EngineeringJobs, engineeringWait } from "../../storage/conversation/engineering-jobs.js";
 import { ConversationStore } from "../../storage/conversation/conversation-store.js";
+import { AutonomyRecordStore } from "../../storage/conversation/autonomy-record-store.js";
 import type {
   PrimaryExecutionTask,
   RecoverableTaskContinuation,
@@ -250,11 +251,13 @@ export class ConversationRecovery {
     if (output) {
       const saved = storage.checkpoint.loadLatestCheckpoint(execution.executionId);
       if (saved?.nextNode === "done") {
-        // 模型成功、图已结束且宿主已完整发布，只差业务提交。不重发、不从检查点补字。
-        // 缺少任一证据都按中断处理，不能用图中的正文或状态补丁推进业务。
+        // 图已结束，只差业务提交。公开回复必须完整发布，纯私人收尾另验原活动和工具回执。
         const { modelCallId, text, pendingCalls } = saved.state;
         if (!modelCallId || pendingCalls.length || !store.modelCalls.hasSucceeded(execution.executionId, modelCallId) ||
-            output.state !== "open" || !output.publishedOrdinal || output.publishedText !== text) return null;
+            output.state !== "open" || output.publishedText !== text) return null;
+        if (!output.publishedOrdinal && (task?.origin !== "autonomous" || saved.state.taskId !== task.taskId ||
+            saved.state.executionId !== execution.executionId || saved.state.windowId !== execution.windowId ||
+            !new AutonomyRecordStore(storage.business.db, execution.roleId).canSettlePrivate(saved.state))) return null;
         store.outputs.verifiedSegments(output);
         return { task, settlePublished: true };
       }

@@ -39,13 +39,19 @@ test("同文重存不刷新最后活动，角色可以静默离开", async t => 
     content: JSON.stringify({ format: "nowadays-worldbook-v1", book: { name: "庙会小吃", enabled: true,
       entries: [{ title: "麦芽糖", content: "赶集日才有人挑担子来卖。", keywords: ["麦芽糖"], visibility: "known", enabled: true }] } })
   });
-  const { fixture, app, wake } = author(t, new ScriptedChatModel([
+  const model = new ScriptedChatModel([
     invoke("material", { action: "plan", revision: 0, content: JSON.stringify({ id, revision: 1, worldbooks: ["fair"] }) }),
     page(1), finish("我写了麦芽糖的介绍。"),
     page(2), invoke("autonomy_finish", { outcome: "quiet" })
-  ]));
+  ]);
+  const { fixture, app, wake } = author(t, model);
   const first = await wake("写一页小吃摊的来历");
   const second = await wake("看一眼排版");
+  const choices = (index: number) => JSON.stringify(model.requests[index]!.tools.find(tool => tool.name === "autonomy_finish")!.inputSchema);
+  assert.doesNotMatch(choices(2), /"quiet"|"lived"/u);
+  assert.match(choices(2), /"produced"/u);
+  assert.match(choices(4), /"quiet"/u);
+  assert.match(choices(4), /"lived"/u);
   await app.close();
   withStorage(fixture, ({ business: { db } }) => {
     const record = db.prepare("SELECT record_kind kind,occurred_at occurred FROM autonomy_records WHERE execution_id=?");

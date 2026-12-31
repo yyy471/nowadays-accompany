@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { ModelEvent } from "../../src/domain/model.js";
-import { createFixture } from "../fixtures/conversation-fixture.js";
+import { createFixture, createFixtureWithModel, ScriptedChatModel } from "../fixtures/conversation-fixture.js";
 
 type Turn = [content: string, reply: string, storyTime: string, expected: string, weather?: string];
 
@@ -46,3 +46,51 @@ test("同一小时内的预约也要核对中文原话，换算后的当前时�
     ["“我这就下水。”", "“后天下午两点四十分的课取消了。”", "14:40", "周日14:11"],
     ["现在是下午三点半。", "*她擦干头发。*", "15:30", "周日15:30"],
 ]));
+
+test("现实跨日后接连追问仍读当地时钟，旧地点与第三人不复活，玩家明示新现场仍可接续", async t => {
+  let now = "2035-07-03T23:42:00+08:00";
+  const model = new ScriptedChatModel([
+    '*修表匠举着目镜。*[[nd:scene]]{"timeAndScene":{"location":"小巷钟行"},"upsertPresent":[{"name":"修表匠","kind":"npc","holding":"目镜"}]}[[/nd:scene]]',
+    '“昨晚没赶上车？”[[nd:scene]]{}[[/nd:scene]]',
+    '“我也是。”[[nd:scene]]{"timeAndScene":{"clockMode":"story","storyTime":"2035-07-04 09:06"}}[[/nd:scene]]',
+    '“喔。”[[nd:scene]]{}[[/nd:scene]]',
+    '*她走进竹林。*[[nd:scene]]{"timeAndScene":{"location":"竹林"}}[[/nd:scene]]',
+    '“坐一坐。”[[nd:scene]]{}[[/nd:scene]]',
+    "醒了。",
+    '“吃早饭了吗？”[[nd:scene]]{}[[/nd:scene]]',
+    '“不急。”[[nd:scene]]{}[[/nd:scene]]',
+  ].map((text): ModelEvent[] => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }]));
+  const f = createFixtureWithModel(model, { now: () => new Date(now), batchDelayMs: 1 });
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  app.services.roles.updateWindowSettings(roleId, windowId, { dialogueMode: "chat", sceneLedgerEnabled: true });
+  const state = () => app.conversation.getWindowSceneState(roleId, windowId).state;
+  async function send(content: string, channel: "scene" | "phone" = "scene") {
+    app.conversation.submitMessage(roleId, windowId, { content, channel, submissionId: randomUUID(), sourcePlatform: "nowadays" });
+    await app.conversation.waitForIdle(roleId);
+    return model.requests.at(-1)!.turnContext!;
+  }
+  await send("【场景：深夜，小巷钟行】修表匠来上夜班了。");
+  assert.equal(state().timeAndScene.storyTime, "深夜");
+  assert.equal(state().present[0]?.holding, "目镜");
+  now = "2035-07-04T09:06:00+08:00";
+  for (const line of ["早，我睡过头了。", "人有点多。", "你呢？"]) {
+    const context = await send(line);
+    assert.match(context, /当前时间：2035-07-04.*09:06/u);
+    assert.doesNotMatch(context, /剧情推进时钟|【时空与场景】.*小巷钟行|【在场人物】.*修表匠/u);
+  }
+  assert.equal(state().timeAndScene.clockMode, "realtime");
+  assert.equal(state().timeAndScene.location, "");
+  assert.equal(state().present.some(p => p.kind === "npc"), false);
+  assert.match(JSON.stringify(model.requests.at(-1)!.messages), /修表匠来上夜班/u);
+  await send("【场景：午后，竹林】（我把包往石凳上一搁。）");
+  const same = await send("喝点水。");
+  assert.match(same, /午后.*竹林/u);
+  assert.doesNotMatch(same, /当前时间：2035/u);
+  now = "2035-07-05T08:20:00+08:00";
+  await send("醒了吗？", "phone");
+  assert.equal(state().timeAndScene.location, "竹林");
+  await send("我起来了。");
+  assert.equal(state().timeAndScene.location, "");
+  assert.match(await send("还没。"), /当前时间：2035-07-05.*08:20/u);
+});

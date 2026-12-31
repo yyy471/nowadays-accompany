@@ -58,7 +58,7 @@ const visibleStoryMessage = "m.message_id NOT IN (SELECT value FROM json_each(@h
 // 可直接追溯业务主键；窗口与任务范围均以执行／消息归属关联表验证。
 // 原话和世界书按当前可见内容读取。发起或回复互聊的回执也含话题与参与者，只有原会话可从专用通道取回。
 const historyRowsSql = `
-  WITH matches AS (
+  WITH candidates AS (
     SELECT 'message' AS kind, m.message_id AS id, ev.evidence_id AS evidenceId,
            m.sender AS label, m.status, m.content, m.created_at AS occurredAt, 0 AS background,
            CASE WHEN w.source = 'nowadays-autonomy' THEN 'autonomy'
@@ -124,6 +124,10 @@ const historyRowsSql = `
             AND json_extract(newer.payload_json, '$.internalStepKey') =
                 json_extract(s.payload_json, '$.internalStepKey')
        )
+  ), matches AS (
+    -- 切换为剧情时钟后，旧的现实日程回执也不能经检索或按编号取回。
+    SELECT * FROM candidates WHERE @realClock OR kind NOT IN ('tool','internal')
+      OR label NOT IN ('autonomy_schedule','autonomy_schedule_update','autonomy_schedule_cancel','autonomy_schedule_list')
   )
 `;
 
@@ -365,9 +369,9 @@ export function historyLookupTool(
         if ((expanded || scope === "user_quote") && !canReadUserQuotes(business.db, roleId, context.windowId, context.executionId)) {
           return id ? { entry: null, nextOffset: null } : { entries: [], nextOffset: null };
         }
-        const { hiddenIds, project } = historyProjection(business.db, roleId, scope === "window" ? context.windowId : undefined,
+        const { hiddenIds, project, realClock } = historyProjection(business.db, roleId, scope === "window" ? context.windowId : undefined,
           audience ?? directAudience(roleId, context.windowId, "scene"), webProjection, paths.workspaceDir);
-        const params = { roleId, windowId: context.windowId, taskId: context.taskId, scope, hiddenIds };
+        const params = { roleId, windowId: context.windowId, taskId: context.taskId, scope, hiddenIds, realClock };
         if (id !== undefined) {
           const row = business.db.prepare(`${historyRowsSql}
             SELECT * FROM matches WHERE (id = @id OR evidenceId = @id)
@@ -574,14 +578,14 @@ export function findAgentEvidence(
   const audience = directAudience(scope.roleId, scope.windowId, "scene");
   if (scope.storyTime !== undefined) audience.storyTime = scope.storyTime;
   // 自动取证先在库内选出必要的旧回执。实际入选的日记由出站 projectMessages 核对文件，避免逐条读取整窗历史。
-  const { hiddenIds, project } = historyProjection(db, scope.roleId, scope.taskId === null ? scope.windowId : undefined,
+  const { hiddenIds, project, realClock } = historyProjection(db, scope.roleId, scope.taskId === null ? scope.windowId : undefined,
     audience, webProjection);
   const selected = new Map<string, { row: HistoryRow; scope: HistoryScope["scope"] }>();
   for (const searchScope of scopes) {
     const isContinuation = seedTaskHistory && searchScope.scope === "task";
     const ranked: Array<{ row: HistoryRow; relevance: number }> = [];
     const rows = db.prepare(`${historyRowsSql}
-      SELECT * FROM matches ORDER BY occurredAt DESC, id DESC`).iterate({ ...searchScope, hiddenIds });
+      SELECT * FROM matches ORDER BY occurredAt DESC, id DESC`).iterate({ ...searchScope, hiddenIds, realClock });
     let taskFacts = 0;
     for (const candidate of rows) {
       const raw = candidate as HistoryRow;
@@ -619,6 +623,7 @@ function historyProjection(db: Database.Database, roleId: string, windowId: stri
   const hidden = hiddenStoryMessages(db, roleId, windowId, audience.storyTime);
   const resolver = new ExperienceResolver(db, roleId, audience, workspaceDir);
   return {
+    realClock: Number(audience.storyTime === undefined),
     hiddenIds: JSON.stringify([...hidden]),
     project: (row: HistoryRow) => projectRow(db, roleId, row, hidden, resolver, webProjection),
   };

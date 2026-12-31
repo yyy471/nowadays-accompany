@@ -752,6 +752,8 @@ export function prepareSceneForNextTurn(
   const groups = options.allowedBuiltinGroups;
   const spatial = !groups || groups.has("present_and_spatial");
   if (laterScene) {
+    if (groups && !spatial && !groups.has("time_and_scene") && !groups.has("character_profiles") &&
+        !(options.decayEmotion && groups.has("relationship_and_tone"))) return state;
     // 新一天不沿用上一场的时段、光照和天气。保留固定陈设、长期约定与锁定约束。
     const next = { ...state };
     if (!groups || groups.has("time_and_scene")) {

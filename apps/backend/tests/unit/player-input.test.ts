@@ -75,6 +75,20 @@ test("已到达的周末、谈论周末和转述周末分开，手机不会继�
   assert.equal(nearbySceneTime([user, { ...user, channel:"phone", content:"回去了。" }]), undefined);
 });
 
+test("自然场记核对整个括号，邀约、心理与例句里的报时不当作抵达", () => {
+  assert.equal(statedSceneTime("【星期天中午十二点一刻，江湾渡口】船开了。"), "星期天中午十二点一刻");
+  assert.equal(statedSceneTime("【一年后，周一，上午九点，北区堆场】（我绕过围栏。）"), "一年后周一上午九点");
+  assert.equal(statedSceneTime("【清明时节，周日午后，花圃】"), "周日午后");
+  assert.equal(statedSceneTime("【十天后，星期四，凌晨，04:20，仓库门口】"), "十天后星期四凌晨04:20");
+  for (const text of ["【周一下午，码头见】", "【周一上午，打算去码头】", "【心理：周一下午，码头】",
+    "【据说，周一下午，码头】", "【一周后，周一下午，码头见】", "【我想，周一下午，码头】",
+    "【周一上午】我们再去码头吧。", "【周一下午，码头】这句旁白要删。", "【假设周一下午，码头】",
+    "【周一 26:01，码头】", "“【周一下午，码头】”", "【周一下午，码头"]) {
+    assert.equal(statedSceneTime(text), undefined, text);
+    assert.equal(isLaterScene(text), false, text);
+  }
+});
+
 test("群聊新场只从独立场记取日时和地点，不把对白、邀约、天气或动作当成地址", () => {
   assert.deepEqual(statedRoomArrival("【场景：周六晚上 南河历史老街】“吃什么？”"),
     { storyTime: "周六晚上", location: "南河历史老街" });

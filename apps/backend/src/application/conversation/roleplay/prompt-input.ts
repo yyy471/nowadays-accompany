@@ -58,6 +58,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   concernBackground?: { messageId: string | undefined; note: string };
   learnedPreferences?: readonly string[];
   lifeProject?: string;
+  personalScenes?: readonly { at: string; text: string }[];
   relationshipGuidance?: readonly string[];
   nostalgia?: string;
   nostalgiaExcerpt?: { messageId: string; note: string };
@@ -77,7 +78,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   dialogueRecallEnabled?: boolean;
   taskBrief: TaskPromptBrief | null;
   continuation: { taskId: string; goal: string } | null;
-  autonomy: { intent: string; resumed: boolean } | null;
+  autonomy: { intent: string; resumed: boolean; canLive?: boolean } | null;
   outfitBrief: OutfitBrief | null;
   /** 本段已决定收尾时的原因；非空时追加收尾指令并禁止再调用工具。 */
   segmentHalt: AgentSegmentStopKind | null;
@@ -125,6 +126,8 @@ export interface RoleplayPromptInput extends ExperienceContext {
   previousUserAt?: string;
   playerTime?: string;
   laterScene?: boolean;
+  /** 实时窗口上一次现场早于本轮来句，可能已经在今天发过短信。 */
+  realtimeSceneGap?: boolean;
   emotionalResidue?: string;
   /** 切回现场时，手机聊天前的最后一幕仅作上次记录，不据此重置存档。 */
   returningFromPhone?: boolean;

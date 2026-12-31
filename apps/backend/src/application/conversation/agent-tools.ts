@@ -166,6 +166,29 @@ function turnMemoryTools(input: TurnToolBinding): ConversationTool[] {
     memoryWriteTool(roleId, memory, audience, input), query];
 }
 
+function finishSpec({ quiet, lived }: { quiet: boolean; lived: boolean }) {
+  return {
+    description: quiet ? "结束本次独处，无事时用 quiet 安静留白，不写正文。" : "结束本次独处。",
+    inputSchema: {
+      type: "object", required: ["outcome"], additionalProperties: false,
+      properties: {
+        outcome: {
+          type: "string", enum: [...(quiet ? ["quiet"] : []), "noted", "produced", ...(lived ? ["lived"] : [])],
+          description: "noted 可附简短笔记 digest，produced 仅用于已有实物凭据的成果。" +
+            (lived ? "lived 必填 digest，仅限虚构生活中本人当下的动作和取舍，不能补写过去、替人做主、改动共有场景或代替现实操作。" : ""),
+        },
+        digest: { type: "string", maxLength: 360 },
+      },
+    },
+  };
+}
+
+/** 任务可复用工具目录，收尾资格只属于这次执行。保留目录原有席位和执行时的二次校验。 */
+export function bindAutonomyFinish(tools: ConversationTool[], access?: { quiet: boolean; lived: boolean }) {
+  return tools.flatMap(tool => tool.name !== "autonomy_finish" ? [tool] :
+    access ? [{ ...tool, ...finishSpec(access) }] : []);
+}
+
 /** 任务目录保留外部资源。每次执行按当前唤醒身份和听众重建本地工具的定义与执行闭包。 */
 export function rebindTaskTools(base: AgentToolCatalog, input: TurnToolBinding): AgentToolCatalog {
   const memory = new Map(turnMemoryTools(input).map(t => [t.name, t]));
@@ -325,12 +348,11 @@ async function buildAgentTools(input: LoadAgentToolsInput, mcpPools: McpConnecti
       for (const operation of ["list","update","cancel"] as const) tools.push(scheduleManagementTool(input.roleId,input.autonomy,operation));
     }
     if (input.soloActivity) tools.push({
-      name:"autonomy_finish",source:"autonomy",description:"结束本次独处。无事时用 quiet 安静留白，不写正文。noted 可附简短笔记 digest，produced 仅用于已有实物凭据的成果。",
-      inputSchema:{type:"object",properties:{outcome:{type:"string",enum:["quiet","noted","produced"]},digest:{type:"string",maxLength:360}},
-        required:["outcome"],additionalProperties:false},
+      name:"autonomy_finish",source:"autonomy",...finishSpec({ quiet: false, lived: false }),
       execute:(args,context)=>runTool(async()=>{
         const outcome=args.outcome;
-        if (!context.autonomous || context.roleId!==input.roleId || (outcome!=="quiet" && outcome!=="noted" && outcome!=="produced"))
+        if (!context.autonomous || context.roleId!==input.roleId ||
+            (outcome!=="quiet" && outcome!=="noted" && outcome!=="produced" && outcome!=="lived"))
           return failedOutcome("AUTONOMY_FINISH_PROTECTED","仅限普通自主活动");
         context.checkDispatch?.();
         const noteHash = input.roleAccess.withStore(input.roleId, ({ business }) =>
@@ -890,7 +912,7 @@ function memoryWriteTool(
         // 正文边界只在独处时提示，接回直聊后仍使用普通工具定义。
         content: soloActivity ? {
           type: "string",
-          description: "日记正文用自己的口吻。只把有见闻、来信或执行结果支持的进展写成经过。[自主记录] 里的打算，未见后续就写当时想做什么、为什么，已有后续则依原话。",
+          description: "日记正文用自己的口吻，经过依亲历、来信或回执。仅有念头时写到念头为止。",
         } : { type: "string" },
         occurredAt: { type: "string" },
         eventIds: { type: "array", items: { type: "string" } },

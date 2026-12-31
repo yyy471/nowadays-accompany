@@ -97,7 +97,7 @@ export class ConversationPromptBuilder {
     if (!query) return { briefs: [], warning: null };
     // 借来的上一轮台词、故事上下文和文件名不能给本次回忆强加日期。
     const clock = experienceClock(now.toISOString(),audience?.storyTime ?? (storyClock ? "" : undefined));
-    const dates = extractDateRange(pendingMessages.map(m => m.content).join(" "), now, this.ctx.timeZone, clock.timeDomain === "story");
+    const dates = extractDateRange(pendingMessages, now, this.ctx.timeZone, clock.timeDomain === "story");
     // 只有本轮玩家亲自提到的话题才能沿事件找私人日记，不能从引用、文件名或上轮借词触发。
     const scope = audience?.scope;
     const directText = !storyClock && !extraQuery && scope?.kind === "direct" &&
@@ -381,11 +381,12 @@ function recallsDay(text: string): boolean {
 const relativeDay = /今天|明天|昨天|大?前天/u;
 
 export function extractDateRange(
-  text: string,
+  source: string | readonly Pick<ClaimedMessage, "content" | "createdAt">[],
   now: Date,
   timeZone: string | undefined,
   storyClock = false,
 ): { dateFrom?: string; dateTo?: string } {
+  const text = typeof source === "string" ? source : source.map(m => m.content).join(" ");
   // 同时提及不同日子、从当下追溯旧事时，保留全文检索，不能硬裁到最近一天。
   const days = new Set(text.match(new RegExp(String.raw`\d{4}-\d{2}-\d{2}|${relativeDay.source}`, "gu")));
   if (days.size !== 1 || /去年|前年|上(?:周|个?月|星期|次|回)|当年|那(?:天|次|年|时候)|以前|之前|过去|当初|[一二三四五六七八九十几两\d]+(?:年|个?月|周|天)前/u.test(text)) return {};
@@ -395,7 +396,12 @@ export function extractDateRange(
   }
   // 剧情里的“昨天”可能只在现实中经过了几分钟，不能按设备日期过滤掉它。
   if (storyClock || text.includes("大大前天")) return {};
-  const today = localDateFromIso(now.toISOString(), timeZone);
+  // 排队或合并领取可能跨午夜。相对日期只按说出它的那条消息解释，多天同词不强裁到其中一天。
+  const sentDays = new Set(typeof source === "string" ? [] : source
+    .filter(m => relativeDay.test(m.content) && Number.isFinite(Date.parse(m.createdAt)))
+    .map(m => localDateFromIso(m.createdAt, timeZone)));
+  if (sentDays.size > 1) return {};
+  const today = sentDays.values().next().value ?? localDateFromIso(now.toISOString(), timeZone);
   if (text.includes("今天")) {
     return recallsDay(text) ? { dateFrom: today, dateTo: today } : {};
   }

@@ -59,16 +59,65 @@ function atHome(t: TestContext, date: string, limit = 8) {
     });
     return item;
   };
-  const settleQuietly = async (mood: string) => {
-    calls = [["state_update", { patch: { mood } }], ["autonomy_finish", { outcome: "quiet" }]];
+  const settle = async (outcome: "lived" | "quiet" | "noted", digest?: string, mood?: string) => {
+    calls = [];
+    if (mood) calls.push(["state_update", { patch: { mood } }]);
+    calls.push(["autonomy_finish", { outcome, ...(digest && { digest }) }]);
     app.services.autonomy.scheduleWake(roleId, { wakeAt: new Date(at + 60_000).toISOString(), intent: "收摊歇一会儿。" });
     at += 60_000;
     assert.ok(app.conversation.runDueAutonomy(roleId));
     await app.conversation.waitForQuiescent(roleId);
     assert.equal(calls.length, 0);
   };
-  return { ...f, ask, write, read, settleQuietly, requests, advance: (hours: number) => { at += hours * 3_600_000; } };
+  const settleQuietly = (mood: string) => settle("quiet", undefined, mood);
+  return { ...f, ask, write, read, settleQuietly, settle, requests, advance: (hours: number) => { at += hours * 3_600_000; } };
 }
+
+test("本人当场演绎只留在自己的时间线，次日可接续；普通摘记、剧情窗与配对设备不能替代原件", async t => {
+  const f = atHome(t, "2038-02-10");
+  const { app, roleId, windowId } = f;
+  await f.ask("我得回去值班了。", "快去吧。");
+  const passage = "我试着单脚站了一小会，脚底发麻，索性坐下了。";
+  const thought = "想去植物园拍张雾凇。";
+  await f.settle("lived", passage);
+  await f.settle("noted", thought);
+  assert.equal(f.read().lines.length, 2);
+  assert.deepEqual(f.read().published, []);
+  const db = <T>(run: (db: import("better-sqlite3").Database) => T) =>
+    app.roleAccess.withStore(roleId, ({ business }) => run(business.db));
+  assert.equal(db(d => d.prepare("SELECT digest FROM autonomy_records WHERE record_kind='personal_scene'").pluck().get()), passage);
+  assert.equal(db(d => d.prepare("SELECT count(*) FROM life_project_steps WHERE execution_id IN (SELECT execution_id FROM autonomy_records WHERE record_kind='personal_scene')").pluck().get()), 0);
+  const mobile = await pairedChat(t, f);
+  assert.equal((await mobile.send("广场东面有风吗？")).status, 200);
+  await app.conversation.waitForQuiescent(roleId);
+  assert.ok(!JSON.stringify(f.requests.at(-1)).includes(passage));
+  f.advance(14);
+  const next = await f.ask("晚点去不去散步？", "我想再坐坐。", "phone");
+  assert.equal(next.turnContext?.split(passage).length, 2);
+  assert.ok(!JSON.stringify(next).includes(thought));
+  // 移机依成功工具回执复核旧分类。普通笔记不能冒充亲历，丢失原件时也不能从摘要恢复。
+  const { AutonomyRecordStore, selectAutonomyContext } = await import("../../src/storage/conversation/autonomy-record-store.js");
+  const until = "2038-02-11T01:00:00Z";
+  db(d => {
+    d.prepare("UPDATE autonomy_records SET record_kind='legacy_unclassified',reason_code='LEGACY_ACTIVITY'").run();
+    const records = new AutonomyRecordStore(d, roleId);
+    assert.deepEqual(records.recentScenes(until).map(r => r.digest), [passage]);
+    assert.ok(selectAutonomyContext(d, roleId, until).includes(thought));
+    assert.equal(records.recentScenes("2038-02-10T09:30:00Z").length, 0);
+  });
+  const change = (mode: "chat" | "story") => app.roleAccess.withStore(roleId, ({ business }) =>
+    business.updateWindowSettings({ roleId, windowId, dialogueMode: mode, sceneLedgerEnabled: true }));
+  change("story");
+  const other = await f.ask("那天是谁当值？", "我没看到。");
+  assert.ok(!JSON.stringify(other).includes(passage));
+  change("chat");
+  db(d => {
+    d.prepare("UPDATE autonomy_records SET digest=? WHERE digest=?").run(thought, passage);
+    assert.equal(new AutonomyRecordStore(d, roleId).recentScenes(until).length, 0);
+  });
+  const after = await f.ask("你自己呢？", "我不去了。", "phone");
+  assert.ok(!JSON.stringify(after).includes(passage) && !JSON.stringify(after).includes(thought));
+});
 
 test("另一端的来信不消耗桌面问候，也不把本机心事送到手机", async t => {
   const f = atHome(t, "2039-03-09");

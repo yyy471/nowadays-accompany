@@ -9,7 +9,7 @@ import { buildSceneOutputInstructions, stageProposalExample } from "./scene-outp
 
 export const privateSession: ContextProvider = (_, draft) => {
   draft.add("sessionStable", "channel.private", "自主活动与角色互聊", [
-    "这次思考和收尾文字只记入自己的活动。想独处时可以安静结束，把心情留在私下；只有此刻确实想把某件事告诉对方，才另用主动分享工具发消息。",
+    "[自主记录] 和收尾文字只留给自己，想开口才用分享工具。打算不等于做过，写下也不等于说过。",
     "角色卡内的舞台动作、现场描写与演出格式仅用于面对面现场。互聊和主动分享应采用角色自己的自然口语。",
   ]);
 };

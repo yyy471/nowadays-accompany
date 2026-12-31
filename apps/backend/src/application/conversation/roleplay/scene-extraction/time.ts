@@ -36,7 +36,10 @@ function inlineTime(input: SceneExtractionInput, value: string, previous: string
       if (validEvidence(input, { field: "storyTime", value: quote, quote, source }, evidence)) return value;
     }
   }
-  if (!evidence && !changedDay && !jump && !/明[天早晚日]|后天|昨[天晚日]/u.test(value)) return value;
+  // 实时单聊的环境时段仍可记录。没有剧情起点时，不能仅凭模型抄回的精确读数改用剧情钟。
+  const unanchored = !previous && input.preset.dialogueMode === "chat" && input.scene.timeAndScene.clockMode === "realtime";
+  if (!evidence && !changedDay && !jump && !/明[天早晚日]|后天|昨[天晚日]/u.test(value) &&
+      !(unanchored && (date || mentionedSceneClocks(value).length))) return value;
 }
 
 /** 一轮只入账末次更正。玩家本轮的场记优先，未获支持的时钟不影响同块里的天气与地点。 */
@@ -44,10 +47,11 @@ export function reconcileSceneTime(input: SceneExtractionInput, patches: SceneLe
   stated: string | undefined, external: boolean, reset: boolean) {
   let candidate: string | undefined;
   for (const patch of patches) {
-    if (patch.timeAndScene?.storyTime === undefined) continue;
-    const { storyTime, ...other } = patch.timeAndScene;
+    if (!patch.timeAndScene) continue;
+    // 模型可报时，不能改动用户选择的时钟。
+    const { storyTime, clockMode: _clockMode, ...other } = patch.timeAndScene;
     patch.timeAndScene = other;
-    candidate = storyTime;
+    if (storyTime !== undefined) candidate = storyTime;
   }
   const last = input.scene.timeAndScene.storyTime;
   const previous = reset ? "" : last;

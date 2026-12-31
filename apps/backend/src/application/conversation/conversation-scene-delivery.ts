@@ -244,7 +244,14 @@ export function commitTurnScene(input: SceneTurn & {
     const grounded = resetScene ? collectedScenePatches : reconcileHeldItems(source, collectedScenePatches);
     const placement = reconcileScenePlacement(source, publishedPlace ? [...grounded, publishedPlace] : grounded, publishedPlace);
     const hasPlace = lastArrival !== undefined || placement.patches.some(patch => patch.timeAndScene?.location !== undefined);
+    // 隔日的现实来句没有交代去向。上次现场仍在原消息快照中，本轮只接收重新出现的地点和持物。
+    const expired = resetScene && input.gap && dialogueMode === "chat" && commitScene.timeAndScene.clockMode === "realtime";
     const patches = [
+      ...(expired ? [{
+        timeAndScene: { location: "", subLocation: "", fixedAppearance: "" },
+        upsertPresent: commitScene.present.filter(p => p.kind !== "npc" && p.holding)
+          .map(({ name, kind }) => ({ name, kind, holding: "" })),
+      }] : []),
       ...(initialPlace && !hasPlace ? [initialPlace] : []),
       ...placement.patches,
     ];

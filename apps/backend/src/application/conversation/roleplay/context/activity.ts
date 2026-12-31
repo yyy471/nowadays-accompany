@@ -46,10 +46,8 @@ export const task: ContextProvider = ({ input, policy }, draft) => {
         turnRequiredLines.push("以下制作原稿仅用于本次关系发展型角色卡的创作与修订。", originalInstructions(), "以上为制作原稿。");
       }
     }
-    turnRequiredLines.push(
-      input.autonomy
-        ? "自己的安排想好或本次记录写好后，直接用自己的话收尾即可，系统会结束本次活动。无需专门调用工具结案。"
-        : "普通回复完成后自动收尾。如需结案，目标已达成或失败时调用 task_control。",
+    if (!input.autonomy) turnRequiredLines.push(
+      "普通回复完成后自动收尾。如需结案，目标已达成或失败时调用 task_control。",
       "若调用 task_control，暂停用 pause 并填 reason。结束用 finish，须同时填 status（completed 或 failed）和 endReason。",
     );
   }
@@ -77,18 +75,21 @@ export const autonomy: ContextProvider = ({ input, policy, voice }, draft) => {
   if (input.autonomy !== null) {
     turnRequiredLines.push(
       "这是一次自主活动：你按自己的安排醒来，不是用户刚发来新消息。",
-      `本次自主安排的目标：${input.autonomy.intent}`,
+      // 活跃任务和续行会在 task.current 里带原文，尤其不能把整段回顾指引再投一次。
+      ...(input.continuation?.goal === input.autonomy.intent ||
+          input.taskBrief?.status === "active" && input.taskBrief.goal === input.autonomy.intent
+        ? [] : [`本次自主安排的目标：${input.autonomy.intent}`]),
       exchange
         ? "轮到你向另一角色发言。会话记录、已发表的回复与记忆摘录都要按当时的说话人理解。被问到具体事实时，依据自己的记录回应；来源有冲突就说明分歧，找不到就说明记不清或请对方核实，不补写姓名、代号、地点等细节。"
-        : "可以实际使用已启用工具做事并保存真实成果；需要时调用 autonomy_share 主动分享到主对话，或调用 autonomy_schedule 安排下一次，也可以不调用工具。",
+        : "这段时间是你的。按此刻的处境和自己的兴致，决定接着做什么，或让事情停在这里。",
       exchange ? "可以保留尚无下一步的兴趣，等自己想继续或出现新线索再行动。" :
-        "若有旧念头或上次尝试，按那次的得失和今天的处境决定是否继续。写日记可用自己的口吻留下在意的细节或改主意的缘由。今天只是想了想，就写到念头为止，别补出试过的过程和结果。",
-      "不要虚构用户发言、离线经历或未实际发生的工具结果。",
-      ...(!exchange ? ["[自主记录] 是自己当时的内部记录。记下想法不等于已告诉对方，任务收尾和时间流逝也不能证明计划已落实。"] : []),
+        input.autonomy.canLive
+          ? "若现在就过一小段自己的生活，用 autonomy_finish 的 lived 在 digest 里演出此刻这一幕，写到自己实际停下的地方。可以没有进展。日记只供回顾，不能替你行动。"
+          : "自己的心思或安排可以直接用正文收尾。",
     );
     if (!exchange) {
       turnRequiredLines.push(
-        "自主活动窗口里的收尾文字用户看不到。暂停后若确实需要用户拍板或补充信息，先在调用 task_control 暂停之前用 autonomy_share 把具体问题发到主对话；只是内部阶段完成或按计划稍后继续，保留进度摘要即可，不必额外分享。",
+        "若确实需要用户拍板，在 task_control 暂停之前用 autonomy_share 把具体问题发到主对话。",
       );
     }
     if (input.autonomy.resumed) {
@@ -103,10 +104,8 @@ export const autonomy: ContextProvider = ({ input, policy, voice }, draft) => {
     const hint = [voice.stageVoice, voice.phoneVoiceHint, voice.voiceSamples?.split("／")[0]]
       .filter(Boolean).join("｜").slice(0,124);
     draft.add("optional", "activity.voice", "分享时的个人口吻", [
-      "只有确实想告诉对方时才分享。也可以什么都不发，或只给自己留个念头。说起时沿用你平常的句长、停顿、用词和称呼，不必总结经历，也不用每次以问题收尾。",
-      "面对面时顺着当前场景自然开口，手机上只用能直接发出的文字，别把动作、神情和旁白写成短信。只说眼下能核实的部分，想法和打算仍是想法和打算。",
-      "下列样句只借说话节奏，不能照搬。示例中的人物、地点、称呼和情节不证明你曾经到过或做过什么。对方没在场的事不转述，私人称呼只留给原来的听者。",
-      "现在的心情可以影响说法，仍要尊重对方刚刚的意愿。没把握的地方可以留空，不用为让话更动听去补充细节。",
+      "想开口时按平常的句长、停顿和用词来。面对面顺着现场说，短信不写动作或旁白。",
+      "以下只借口吻，示例不作经历。私人称呼和他人的私话留给原来的听者。",
       hint,
     ], 4);
   }

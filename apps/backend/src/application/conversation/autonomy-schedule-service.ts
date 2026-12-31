@@ -45,7 +45,7 @@ export class AutonomyScheduleService {
     if (this.store.storyClock(executionId)) throw new AppError(409, "STORY_CLOCK_SCHEDULE", "剧情约定只在剧情中接续");
   }
 
-  projection(now: string, mode: "autonomy" | "direct" | "room", query: string, wakeId?: string | null) {
+  projection(now: string, mode: "autonomy" | "direct" | "room", query: string, wakeId?: string | null, wakeIntent?: string) {
     if (mode === "room" || mode === "direct" && !/日程|安排|有空|什么时候|几点|约(?:个|好|在|时间)|提醒|计划|空闲|哪天/u.test(query)) return [];
     const solo = mode === "autonomy";
     const items = this.store.list(solo ? 5 : 8, solo ? new Date(Date.parse(now) + 7 * 86_400_000).toISOString() : undefined);
@@ -55,7 +55,9 @@ export class AutonomyScheduleService {
       if (id) { items.splice(4, 1, this.store.get(id)!); items.sort((a, b) => a.dueAt.localeCompare(b.dueAt)); }
     }
     return items.map(s => ({
-      scheduleId: s.scheduleId, revision: s.revision, dueAt: s.dueAt, intent: s.intent.slice(0, 240),
+      scheduleId: s.scheduleId, revision: s.revision, dueAt: s.dueAt,
+      // 本次唤醒的相同目标已在必需上下文，日程保留执行状态和标识。其他日程仍给出各自的内容。
+      ...(solo && wakeId && s.activeWakeId === wakeId && s.intent === wakeIntent ? {} : { intent: s.intent.slice(0, 240) }),
       current: s.activeWakeId === wakeId, delegated: delegated(s.origin), status: s.status
     }));
   }

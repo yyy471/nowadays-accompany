@@ -13,6 +13,7 @@ interface DeliveryOptions {
   roleName: string;
   resume: boolean;
   completedText?: string;
+  privateSettlement?: boolean;
   now: () => Date;
 }
 
@@ -44,7 +45,7 @@ export class ConversationOutputDelivery {
       this.text = store.partialText(executionId);
     } else if (previous && options.completedText !== undefined) {
       // 只补结算一次，沿用原消息、单元和代际。图检查点的进度不参与发布。
-      if (previous.state !== "open" || !previous.publishedOrdinal || previous.windowId !== windowId ||
+      if (previous.state !== "open" || (!previous.publishedOrdinal && !options.privateSettlement) || previous.windowId !== windowId ||
           previous.channel !== channel || previous.publishedText !== options.completedText) {
         throw new Error("OUTPUT_SETTLEMENT_CONFLICT");
       }

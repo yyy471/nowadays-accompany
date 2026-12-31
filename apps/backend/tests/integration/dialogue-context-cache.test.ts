@@ -117,6 +117,16 @@ function createCustomFixture(
   };
 }
 
+test("手填小窗口在缺少目录能力或目录过大时仍有输入空间，保留明确的输出设置", async () => {
+  const { catalogLimits } = await import("../../src/application/resources/model-binding-resolver.js");
+  const config = { protocol: "openai-chat" as const, baseUrl: "https://offline.invalid", contextWindowTokens: 8192 };
+  for (const entries of [undefined, { model: { contextWindowTokens: 65_536 } }]) {
+    const limits = catalogLimits(config, entries, "model");
+    assert.equal(resolveDialogueBudget(limits).effectiveInputLimit, 6144);
+    assert.equal(catalogLimits({ ...config, maxOutputTokens: 1234 }, entries, "model").maxOutputTokens, 1234);
+  }
+});
+
 test("DL-202 预算解析：默认 128k/10k、总窗口扣输出预留、旧字符口径与小模型超限诊断", () => {
   // 默认无声明：128,000 输入 / 10,000 输出
   const def = resolveDialogueBudget({});

@@ -70,7 +70,7 @@ export class ChannelPolicyFactory {
     const visibleTime = sceneFeatureActive && (resolvedPreset?.enabledBuiltinGroups.has("time_and_scene") ?? true)
       ? timeline?.storyTime.trim() : undefined;
     const priorScene = !input.room?.declaredPlace && !!(input.laterScene || input.returningFromPhone ||
-      (visibleTime && crossedDate && !storyWindow));
+      (sceneReply && !storyWindow && (crossedDate || input.realtimeSceneGap)));
     const sceneTime = sceneReply ? input.playerTime || (!priorScene ? visibleTime : undefined) : undefined;
     const sceneClockIsStory = storyWindow || !!sceneTime || (sceneReply && !!input.laterScene);
     const inlinePerf = sceneReply && !proseOnly ? input.inlinePerformance ?? null : null;

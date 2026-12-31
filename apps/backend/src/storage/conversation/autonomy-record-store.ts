@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import { isAdminSeat } from "../../domain/admin-seat.js";
+import type { AgentExecutionState } from "../../domain/conversation.js";
 import { boundedDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
 import { AUTONOMY_POLICY_VERSION, classifyAutonomyOutcome, type AutonomyFinish, type EvidenceDisposition } from "../../domain/autonomy-record.js";
 import { AppError } from "../../domain/errors.js";
@@ -9,8 +11,16 @@ import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { verifiedAutonomyShares } from "./autonomy-store.js";
 
 const protectedWake = /^(first-activation:|role-exchange:|coplay\/|dialogue-)/u;
-const noteHash = (role: string, wake: string, execution: string, original: string) =>
-  sha256(JSON.stringify([role, wake, execution, original]));
+type PrivateOutcome = "noted" | "lived";
+// 移机重建时旧表不带分类。先按原动作缩小候选，再验计量和整段原文，空白活动不占回看名额。
+const legacyCandidate = (kind: PrivateOutcome) => `(r.record_kind='legacy_unclassified' AND r.reason_code='LEGACY_ACTIVITY'
+  AND EXISTS (SELECT 1 FROM execution_stream_events e WHERE e.execution_id=r.execution_id AND e.role_id=r.role_id
+    AND e.event_type='tool_result_saved' AND CASE WHEN json_valid(e.payload_json)
+      THEN json_extract(e.payload_json,'$.toolName')='autonomy_finish'
+        AND json_extract(e.payload_json,'$.outcome.adaptedResult.outcome')='${kind}' END))`;
+// 旧笔记继续使用原摘要，演绎另绑定类型，不能通过改写分类将笔记提升为经历。
+const noteHash = (role: string, wake: string, execution: string, original: string, kind: PrivateOutcome) =>
+  sha256(JSON.stringify(kind === "noted" ? [role, wake, execution, original] : [role, wake, execution, kind, original]));
 
 // 移机保留正式消息及发布事件，不带本机候选队列。只认同次执行实际发往主窗的分享。
 const postedShares = `${verifiedAutonomyShares}
@@ -30,27 +40,62 @@ const draftWrite = `SELECT 1 FROM material_revisions r
 export class AutonomyRecordStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) { }
 
-  assertFinish(executionId: string, outcome: AutonomyFinish, digest?: unknown) {
-    const row = this.db.prepare(`SELECT w.wake_id,w.kind,w.task_id,a.shared_message_id,a.task_id task FROM autonomy_activities a
+  private outcomeProof(executionId: string) {
+    const has = (sql: string) => !!this.db.prepare(sql).get(executionId);
+    return {
+      reading: has("SELECT 1 FROM web_reading_deliveries WHERE execution_id=? AND accepted_at IS NOT NULL"),
+      artifact: has(draftWrite),
+      attempt: has(`SELECT 1 FROM tool_calls c JOIN tool_results t USING(tool_call_id) WHERE c.execution_id=?
+        AND t.status='success' AND (c.tool_name LIKE '%workspace_write' OR c.tool_name LIKE '%workspace_edit')`),
+      changed: has(`SELECT 1 FROM autonomy_schedule_commands WHERE execution_id=? AND operation IN ('update','cancel') AND status='applied'`),
+    };
+  }
+
+  /** 每次出示目录、实际派发和最终提交都按当前执行核对，不能沿用上轮的交付状态。 */
+  finishAccess(executionId: string) {
+    const row = this.db.prepare(`SELECT w.wake_id,w.kind,w.task_id,a.shared_message_id,r.builtin_key FROM autonomy_activities a
       JOIN autonomy_wakes w USING(wake_id,activity_id,role_id) JOIN executions x USING(execution_id,role_id,window_id)
+      JOIN roles r USING(role_id)
       WHERE a.role_id=? AND a.execution_id=? AND x.status='running' AND w.status='claimed' AND a.status='running'
       AND NOT EXISTS(SELECT 1 FROM reminder_deliveries d WHERE d.schedule_id=w.schedule_id AND d.schedule_revision=w.schedule_revision
         AND d.status<>'delivered') AND NOT EXISTS(SELECT 1 FROM task_reply_requests r WHERE r.task_id=a.task_id AND r.status='pending')`)
-      .get(this.roleId, executionId) as { wake_id: string; kind: string; task_id: string | null; shared_message_id: string | null } | undefined;
-    const produced = outcome === "quiet" && this.db.prepare(`SELECT 1 FROM web_reading_deliveries WHERE execution_id=? AND accepted_at IS NOT NULL
-      UNION ALL ${draftWrite}
-      UNION ALL SELECT 1 FROM tool_calls c JOIN tool_results t USING(tool_call_id) WHERE c.execution_id=? AND t.status='success'
-        AND (c.tool_name LIKE '%workspace_write' OR c.tool_name LIKE '%workspace_edit') LIMIT 1`).get(executionId, executionId, executionId);
-    if (!row || produced || row.kind !== "scheduled" || row.task_id || protectedWake.test(row.wake_id)
-      || outcome === "quiet" && (row.shared_message_id || this.db.prepare("SELECT 1 FROM proactive_share_candidates WHERE role_id=? AND execution_id=?")
-        .get(this.roleId, executionId))) throw new AppError(409, "AUTONOMY_FINISH_PROTECTED", "当前唤醒仍有交付或确认责任");
+      .get(this.roleId, executionId) as { wake_id: string; kind: string; task_id: string | null; shared_message_id: string | null; builtin_key: string | null } | undefined;
+    if (!row || row.kind !== "scheduled" || row.task_id || protectedWake.test(row.wake_id)) return;
+    const proof = this.outcomeProof(executionId);
+    const produced = proof.reading || proof.artifact || proof.attempt || proof.changed;
+    return {
+      wake_id: row.wake_id,
+      quiet: !produced && !row.shared_message_id && !this.db.prepare("SELECT 1 FROM proactive_share_candidates WHERE role_id=? AND execution_id=?")
+        .get(this.roleId, executionId),
+      lived: !produced && !isAdminSeat(row.builtin_key),
+    };
+  }
+
+  assertFinish(executionId: string, outcome: AutonomyFinish, digest?: unknown) {
+    const row = this.finishAccess(executionId);
+    if (!row || outcome === "quiet" && !row.quiet || outcome === "lived" && !row.lived)
+      throw new AppError(409, "AUTONOMY_FINISH_PROTECTED", "当前活动不能按此方式结束");
     // 先对工具收到的全文取摘要。活动展示即使截去了后文，也不能把半句当作本人的决定。
-    if (outcome === "noted" && typeof digest === "string" && digest.trim())
-      return noteHash(this.roleId, row.wake_id, executionId, digest);
+    if (outcome === "lived" && (typeof digest !== "string" || !digest.trim() || digest.length > 360))
+      throw new AppError(400, "PERSONAL_SCENE_INVALID", "请在 digest 中写下本次独处演绎，限 360 字");
+    if ((outcome === "noted" || outcome === "lived") && typeof digest === "string" && digest.trim())
+      return noteHash(this.roleId, row.wake_id, executionId, digest, outcome);
+  }
+
+  /** 私人收尾没有对外正文。重启只能沿用原决定和已经记账的回执，不能只凭图中的文字补写。 */
+  canSettlePrivate(state: AgentExecutionState) {
+    const terminal = state.rounds.at(-1)?.toolCalls.at(-1);
+    const action = state.taskAction;
+    if (state.roleId !== this.roleId || state.text || state.pendingCalls.length ||
+        action?.kind !== "finish" || action.status !== "completed" || action.endReason !== "AUTONOMY_FINISHED" ||
+        terminal?.name !== "autonomy_finish" || terminal.result.status !== "success") return false;
+    const args = terminal.arguments as { outcome?: unknown; digest?: unknown } | null;
+    return (args?.outcome === "lived" || args?.outcome === "noted") && typeof args.digest === "string" &&
+      this.privateReceipt(state.executionId, args.digest, args.outcome);
   }
 
   /** 同一步须有派发、成功终止和计量。恢复时不得借用别次唤醒的回执，也不挑选有利的一条。 */
-  private notedReceipt(executionId: string, original: string) {
+  private privateReceipt(executionId: string, original: string, kind: PrivateOutcome) {
     if (!original.trim() || original.length > 360) return false;
     const receipt = this.db.prepare(`WITH steps AS (
         SELECT stream_event_id seq,role_id,window_id,event_type,CASE WHEN json_valid(payload_json) THEN payload_json END body
@@ -66,20 +111,25 @@ export class AutonomyRecordStore {
         AND s.seq=(SELECT max(seq) FROM steps WHERE body IS NULL OR json_extract(body,'$.internalStepKey') IS NOT NULL)
         AND (SELECT count(*) FROM finishes WHERE event_type='tool_result_saved' AND json_extract(body,'$.status')='success')=1
         AND json_extract(s.body,'$.status')='success' AND json_extract(s.body,'$.outcome.status')='success'
-        AND json_extract(s.body,'$.outcome.adaptedResult.outcome')='noted'
+        AND json_extract(s.body,'$.outcome.adaptedResult.outcome')=?
         AND json_extract(s.body,'$.dispatchedAt')=json_extract(b.body,'$.dispatchedAt')
         AND json_extract(b.body,'$.internalStepKey')=m.call_id AND json_extract(s.body,'$.internalStepKey')=m.call_id
         AND NOT EXISTS (SELECT 1 FROM finishes f WHERE json_extract(f.body,'$.internalStepKey')=m.call_id AND (
           json_extract(f.body,'$.toolCallId') IS NOT m.call_id OR json_extract(f.body,'$.purpose') IS NOT 'autonomous'
           OR json_extract(f.body,'$.taskId') IS NOT a.task_id OR json_extract(f.body,'$.windowId') IS NOT a.window_id
           OR json_extract(f.body,'$.executionId') IS NOT a.execution_id OR f.seq NOT IN (b.seq,s.seq)))`)
-      .get(executionId, this.roleId, executionId) as { wake: string; hash: string } | undefined;
+      .get(executionId, this.roleId, executionId, kind) as { wake: string; hash: string } | undefined;
     return !!receipt && !protectedWake.test(receipt.wake) &&
-      receipt.hash === noteHash(this.roleId, receipt.wake, executionId, original);
+      receipt.hash === noteHash(this.roleId, receipt.wake, executionId, original, kind);
   }
 
-  /** 私记只证明本人曾这样打算。转移重建的记录也必须有相同的原文、终态和工具回执。 */
+  /** 私记只能作为意向依据。 */
   verifiedNote(executionId: string, digest: string): boolean {
+    return this.verifiedEntry(executionId, digest, "noted");
+  }
+
+  /** 包含移机重建的记录。两条路径核对同一执行的原文、终态及各自的工具回执。 */
+  private verifiedEntry(executionId: string, digest: string, kind: PrivateOutcome): boolean {
     const row = this.db.prepare(`SELECT a.summary,r.digest,r.reason_code reason
       FROM autonomy_records r JOIN executions x USING(execution_id,role_id)
       JOIN autonomy_activities a USING(activity_id,execution_id,role_id,window_id)
@@ -87,7 +137,8 @@ export class AutonomyRecordStore {
       JOIN execution_tasks et ON et.task_id=a.task_id AND et.execution_id=x.execution_id
       JOIN tasks t ON t.task_id=a.task_id AND t.role_id=x.role_id
       WHERE r.role_id=@roleId AND r.execution_id=@executionId AND w.source='nowadays-autonomy'
-        AND (r.record_kind='working_note' AND r.reason_code='PRIVATE_NOTE'
+        AND (r.record_kind='personal_scene' AND r.reason_code='PERSONAL_SCENE'
+          OR r.record_kind='working_note' AND r.reason_code='PRIVATE_NOTE'
           OR r.record_kind='operational' AND r.reason_code='OPERATION_RECEIPT' AND a.shared_message_id IS NOT NULL
           OR r.record_kind='grounded_experience' AND r.reason_code IN ('ATTEMPT_VERIFIED','READING_ACCEPTED','LEGACY_ACTIVITY')
           OR r.record_kind='authored_artifact' AND r.reason_code='DRAFT_COMMITTED'
@@ -111,23 +162,29 @@ export class AutonomyRecordStore {
     if (!row || typeof row.summary !== "string" || typeof row.digest !== "string") return false;
     const normalized = (text: string) => row.reason === "LEGACY_ACTIVITY" ? text.trim() : text;
     return normalized(row.digest) === normalized(digest) && row.summary.trim() === normalized(digest) &&
-      this.notedReceipt(executionId, row.summary);
+      this.privateReceipt(executionId, row.summary, kind);
+  }
+
+  /** 最多读取近期原件，用户来信或本次唤醒后发生的事不能倒流进来。 */
+  recentScenes(until: string) {
+    const rows = this.db.prepare(`SELECT r.execution_id id,r.digest,r.occurred_at at
+      FROM autonomy_records r JOIN autonomy_activities a USING(role_id,activity_id,execution_id)
+      WHERE r.role_id=? AND r.occurred_at<=? AND a.finished_at=r.occurred_at AND r.digest<>''
+        AND (r.record_kind='personal_scene' OR ${legacyCandidate("lived")})
+      ORDER BY r.occurred_at DESC,r.rowid DESC LIMIT 8`).all(this.roleId, until) as
+        { id: string; digest: string; at: string }[];
+    return rows.filter(row => this.verifiedEntry(row.id, row.digest, "lived"));
   }
 
   record(executionId: string, text: string, now: string, finish?: AutonomyFinish | "peer" | "failed") {
     const a = this.db.prepare("SELECT activity_id id FROM autonomy_activities WHERE role_id=? AND execution_id=?")
       .get(this.roleId, executionId) as { id: string } | undefined;
     if (!a) return;
-    const has = (sql: string) => !!this.db.prepare(sql).get(executionId);
-    const proof = {
-      reading: has("SELECT 1 FROM web_reading_deliveries WHERE execution_id=? AND accepted_at IS NOT NULL"),
-      artifact: has(draftWrite),
-      attempt: has(`SELECT 1 FROM tool_calls c JOIN tool_results t USING(tool_call_id) WHERE c.execution_id=?
-        AND t.status='success' AND (c.tool_name LIKE '%workspace_write' OR c.tool_name LIKE '%workspace_edit')`),
-      changed: has(`SELECT 1 FROM autonomy_schedule_commands WHERE execution_id=? AND operation IN ('update','cancel') AND status='applied'`),
-    };
+    const proof = this.outcomeProof(executionId);
     const r = classifyAutonomyOutcome(text, proof, finish);
-    if (finish === "noted" && r.kind === "working_note" && this.notedReceipt(executionId, text)) r.reason = "PRIVATE_NOTE";
+    if (finish === "noted" && r.kind === "working_note" && this.privateReceipt(executionId, text, finish)) r.reason = "PRIVATE_NOTE";
+    if (finish === "lived" && (r.kind !== "personal_scene" || !this.privateReceipt(executionId, text, finish)))
+      throw new AppError(409, "PERSONAL_SCENE_UNVERIFIED", "未能核对本次独处演绎的原文和收尾回执");
     this.db.prepare(`INSERT OR IGNORE INTO autonomy_records VALUES (?,?,?,?,?,?,?,?,?)`)
       .run(executionId, this.roleId, a.id, r.kind, r.digest, r.reason, AUTONOMY_POLICY_VERSION, now, now);
     if (r.meaningful) this.db.prepare("UPDATE roles SET last_meaningful_at=? WHERE role_id=?").run(now, this.roleId);
@@ -255,10 +312,11 @@ export function selectAutonomyContext(db: Database.Database, roleId: string, now
   const unfinished = read("a.status IN ('running','paused') AND r.digest<>'' AND r.record_kind NOT IN ('blank','peer_receipt')", 2);
   const since = new Date(Date.parse(now) - 86_400_000).toISOString();
   const notes = read(`a.status='completed' AND r.occurred_at>=? AND r.digest<>'' AND (r.record_kind='working_note'
+    OR ${legacyCandidate("noted")}
     OR r.record_kind='operational' AND r.reason_code='OPERATION_RECEIPT' AND a.shared_message_id IS NOT NULL
       AND EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=a.task_id AND t.end_reason='AUTONOMY_FINISHED'))`,
     2, since)
-    .filter(({ id, reason, digest }) => !["PRIVATE_NOTE","OPERATION_RECEIPT"].includes(reason) ||
+    .filter(({ id, reason, digest }) => !["PRIVATE_NOTE","OPERATION_RECEIPT","LEGACY_ACTIVITY"].includes(reason) ||
       new AutonomyRecordStore(db, roleId).verifiedNote(id, digest));
   // 即使没有给自己留笔记，已经发出的话也不会随之消失。只展示回执，不拿空白或失败的收尾作证。
   const entries = [...done, ...unfinished, ...notes];

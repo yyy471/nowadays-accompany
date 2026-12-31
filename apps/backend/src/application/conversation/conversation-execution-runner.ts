@@ -4,7 +4,10 @@ import { LifeProjectService } from "../memory/life-project-service.js";
 import { ThreadFeedbackService } from "../memory/thread-feedback-service.js";
 import { projectEmotionalInertia, settlesConflict } from "../../domain/scene-field-overlay.js";
 import { concernOpening, ConcernCaptureService } from "../memory/concern-capture-service.js";
-import { selectAutonomyContext } from "../../storage/conversation/autonomy-record-store.js";
+import { AutonomyRecordStore, selectAutonomyContext } from "../../storage/conversation/autonomy-record-store.js";
+import type { AutonomyFinish } from "../../domain/autonomy-record.js";
+import { webReadingCandidates, webReadingRequest } from "../../domain/web-reading.js";
+import { personalScenes } from "./recent-personal-entry.js";
 import { AutonomyScheduleService } from "./autonomy-schedule-service.js";
 import { rebuildStoryProgress } from "./story-progress.js";
 import { nearbySceneTime } from "./roleplay/time-scope.js";
@@ -92,7 +95,7 @@ import {
 } from "./conversation-failure-diagnostics.js";
 import { attachToolImages } from "./tool-image-projection.js";
 import { recentDecisions, sceneHandoff } from "./roleplay/continuity.js";
-import { loadAgentTools, rebindTaskTools, worldbookLookupTool } from "./agent-tools.js";
+import { bindAutonomyFinish, loadAgentTools, rebindTaskTools, worldbookLookupTool } from "./agent-tools.js";
 import type { AgentToolCatalog } from "./tool-catalog-types.js";
 import {
   hasRecentBoundary, keepsReturningToTopic, storyContextQuery, worldbookFollowUpSources,
@@ -594,7 +597,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const outputDelivery = new ConversationOutputDelivery(store, {
         executionId: execution.executionId, windowId, channel: replyChannel, dialogueMode,
         roleName: initialRoleMeta.displayName, resume: input.resume === true, now: this.ctx.now,
-        ...(saved?.nextNode === "done" && { completedText: saved.state.text }),
+        ...(saved?.nextNode === "done" && {
+          completedText: saved.state.text,
+          privateSettlement: !!autonomy && new AutonomyRecordStore(storage.business.db, roleId).canSettlePrivate(saved.state),
+        }),
       });
       output = outputDelivery;
       if (outputDelivery.outputEpoch !== undefined) running.outputEpoch = outputDelivery.outputEpoch;
@@ -661,9 +667,15 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       // 合并领取也会跨午夜。区间从首条逐条划分，表情和神态则以最后一条实际来句为准。
       const lastDate = !storyClock && pendingMessages.length ? localDate(pendingMessages.at(-1)!.createdAt) : undefined;
       const pendingLines = pendingMessages.map(m => m.content);
-      // 账本可能已经向前走了几分钟。只在缺少现场时刻时回看旧场记。
+      const gap = !!lastDate && ((!!previousDate && previousDate < lastDate) || (!!firstDate && firstDate < lastDate));
+      // 今天可能先发过短信，仍须核对最近一次现场。剧情窗口不按设备日历换幕。
+      const sceneDate = sceneStateRecord?.updatedAt && lastDate ? localDate(sceneStateRecord.updatedAt) : undefined;
+      const emotionGap = gap || !!sceneDate && !!lastDate && sceneDate < lastDate;
+      const realtimeSceneGap = directDialogue && replyChannel === "scene" && !storyClock && emotionGap;
+      // 已过期的现场不能从近期消息再次补回。只在当天缺少现场时刻时回看同日场记。
       const previousSceneTime = locationTracking && arrivedState?.timeAndScene.storyTime;
-      const sceneHistory = !previousSceneTime && previousDate && previousDate === lastDate ? recent : [];
+      const sceneHistory = !previousSceneTime && previousDate && previousDate === lastDate && !realtimeSceneGap
+        ? recent.filter(m => localDate(m.createdAt) === lastDate) : [];
       const playerTime = dialogueRecallEnabled && pendingMessages.length
         ? sceneHistory.length ? nearbySceneTime([...sceneHistory, ...sceneInputs]) : statedTime
         : undefined;
@@ -677,9 +689,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           coveredUntil, query, recent, project, audience.storyTime),
       });
       // 换日也影响没有启用场景账本的普通角色。只有开启对应分组才读写账本。
-      const resetScene = laterScene && sceneGroups &&
+      const resetScene = (laterScene || realtimeSceneGap) && sceneGroups &&
         (sceneGroups.has("present_and_spatial") || sceneGroups.has("time_and_scene"));
-      const gap = !!lastDate && ((!!previousDate && previousDate < lastDate) || (!!firstDate && firstDate < lastDate));
       // 工具回执、续写和重试不构成新机会。隔日当面重逢时，身体近况也可能只影响一个动作。
       const freshDirect = directDialogue && !storyClock && frozenSceneState?.timeAndScene.clockMode !== "story" &&
         !peer && !mobile && !input.resume && !storyContinue && !continuationTask && !replyToolSource &&
@@ -687,9 +698,6 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const reunion = replyChannel === "scene" && !stageJustChanged && !!previousDate && !!firstDate && previousDate < firstDate;
       const careOpening = freshDirect && concernOpening(pendingMessages, reunion);
       const background = careOpening ? selectConcern(windowId, careOpening) : concern;
-      // 隔夜后若先发了短信，最近来句已经是今天，仍不能把上次见面的神态当作此刻。
-      const sceneDate = sceneStateRecord?.updatedAt && lastDate ? localDate(sceneStateRecord.updatedAt) : undefined;
-      const emotionGap = gap || !!sceneDate && !!lastDate && sceneDate < lastDate;
       if (inlinePerformance && directDialogue) {
         const scope = JSON.stringify([roleId, windowId, replyChannel, dialogueMode, initialRoleMeta.definitionRevision,
           frozenReplyStage?.stageId, frozenReplyStage?.stageEntryId, inlineVoice.revision, inlineVoice.ttsEngine, inlineVoice.enabled]);
@@ -699,12 +707,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           if (seed) inlinePerformance.seed = seed;
         }
       }
-      const carried = resetScene && arrivedState && sceneGroups
-        ? prepareSceneForNextTurn(arrivedState, { allowedBuiltinGroups: sceneGroups, decayEmotion: true }, true) : arrivedState;
-      const inertia = carried && projectEmotionalInertia(carried, roleplayTurn.emotionAges,
-        { gap: emotionGap, laterScene: !!laterScene, playerSettled: !!carried.present.some(
+      // 先从旧幕提取角色自己的短暂感受，再撤下位置、动作等当场信息。余韵没有写回权。
+      const inertia = arrivedState && projectEmotionalInertia(arrivedState, roleplayTurn.emotionAges,
+        { gap: emotionGap, laterScene: !!laterScene, playerSettled: !!arrivedState.present.some(
           p => p.kind === "protagonist" && p.mood) && settlesConflict(pendingLines, replyChannel) });
-      const promptSceneState = inertia?.state ?? null;
+      const promptSceneState = resetScene && inertia && sceneGroups
+        ? prepareSceneForNextTurn(inertia.state, { allowedBuiltinGroups: sceneGroups, decayEmotion: true }, true) : inertia?.state ?? null;
       const uncertainKeys = roleplayTurn.uncertainKeys.filter(key =>
         !(interruptedPlace && key === "place") && !(resetScene && /^(time$|spatial$|position:|action:|holding:|mood:|subtext:|relationship:tone)/u.test(key)));
       // 玩家在新幕开场就写明的地点，首镜即可使用。模型后来实际走到别处仍以发表的分镜为准。
@@ -738,7 +746,13 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const worldbookLookup = dialogueRecallEnabled && hasKnownWorldbook
         ? worldbookLookupTool({ roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision })
         : null;
-      const toolsCatalog = baseCatalog && dialogueRecallEnabled && worldbookSnapshot ? {
+      const records = turnTools.soloActivity ? new AutonomyRecordStore(storage.business.db, roleId) : null;
+      // 工具节点恢复时不先构造模型请求。按当前活动重建目录，让原步骤先查已存回执。
+      let finishAccess = input.resume ? records?.finishAccess(execution.executionId) : undefined;
+      const toolsCatalog = records ? {
+        ...baseCatalog,
+        get tools() { return bindAutonomyFinish(baseCatalog.tools, finishAccess); },
+      } : baseCatalog && dialogueRecallEnabled && worldbookSnapshot ? {
         ...baseCatalog,
         get tools() {
           const tools = bindDialogueRecallTools(baseCatalog.tools, { roleId, executionId: execution.executionId, revision: worldbookSnapshot.revision });
@@ -760,7 +774,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         { text: continuationTask?.goal ?? "", priority: 30 },
         { text: autonomy?.intent ?? "", priority: 30 },
         { text: storyQuery, priority: 20 },
-        ...(!laterScene ? worldbookFollowUpSources(pendingMessages, recent, replyChannel) : []),
+        ...(!laterScene && !realtimeSceneGap ? worldbookFollowUpSources(pendingMessages, recent, replyChannel) : []),
         // 新幕地点已由本轮原话提供，旧地点不再触发世界书。
         ...(replyChannel === "phone" || promptSceneState === null ||
         resolvedPreset === null ||
@@ -854,10 +868,26 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           (inlinePerformance !== null || inlineSprites.length > 0 || inlineVoiceEmotion)
           ? { sprites: inlineSprites, voiceEmotion: inlineVoiceEmotion, ttsEngine: inlineVoice.ttsEngine }
           : null;
-        const personalRecall = !round && freshDirect && !stageJustChanged && !laterScene && !background &&
-          !priorExchange && !experience.agreement && !haltKind && turnTools.desktopRequest && !isAdminSeat(initialRoleMeta.builtinKey)
+        const privateTurn = freshDirect && turnTools.desktopRequest && !stageJustChanged && !laterScene && !haltKind &&
+          !isAdminSeat(initialRoleMeta.builtinKey);
+        const personalRecall = !round && privateTurn && !background && !priorExchange && !experience.agreement
           ? this.ctx.prompt.withPersonalEntry(activeRecall, storage, roleId, pendingMessages, this.ctx.now().toISOString())
           : activeRecall;
+        const scenes = privateTurn && pendingMessages[0]
+          ? personalScenes(storage, roleId, roundNowIso, this.ctx.timeZone, { first: pendingMessages[0], query: userLine })
+          : includeReflection && !peer && !exchangeTurn && !isAdminSeat(initialRoleMeta.builtinKey)
+            ? personalScenes(storage, roleId, roundNowIso, this.ctx.timeZone) : undefined;
+        // 描述与本次发送的工具使用同一份权限。每轮重读，实际派发和提交还会核验。
+        finishAccess = records?.finishAccess(execution.executionId);
+        // 本轮随工具结果首次递交的正文要到提供方接收才计为已读。提前省去届时不可用的收尾选项，
+        // 目录裁选本身不写阅读回执，只有标题或空页时仍能留白。
+        if (finishAccess && (finishAccess.quiet || finishAccess.lived) &&
+            messages.some(m => m.role === "tool" && webReadingRequest(m.content))) {
+          const pages = prepareModelWebReadings(storage.business.db, roleId, messages);
+          if (pages.some(m => m.role === "tool" && !m.source?.historical && webReadingCandidates(m.content)?.fragments.length)) {
+            finishAccess = { ...finishAccess, quiet: false, lived: false };
+          }
+        }
         const prompt: AgentRoundPrompt = roleplay!.assembleRound({
           roleState: effectiveRoleContext,
           hasActualToolCalls: calls.length > 0, hasToolReceipts: toolReceipts.length > 0 || receipts.length > 0,
@@ -866,6 +896,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(calls.length ? { toolOutcome: outcomes.includes("failed") ? "failed" as const :
             outcomes.length === calls.length && outcomes.every(s => s === "success") ? "success" as const : "pending" as const } : jobOutcome ? { toolOutcome: jobOutcome } : {}),
           ...behavior.create(personalRecall, this.ctx.now().toISOString(), round),
+          ...(scenes && { personalScenes: scenes }),
           ...(!round && background && signalStore.background(background, this.ctx.now().toISOString(),
             this.ctx.timeZone, careOpening === "reunion")),
           // 日记写入在工具轮间已提交，按同一受众重读，失败仍投影原件。
@@ -890,6 +921,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             }),
           recentBoundary,
           laterScene: !!laterScene,
+          realtimeSceneGap,
           ...(inertia?.emotionalResidue && sceneGroups?.has("present_and_spatial") &&
             { emotionalResidue: inertia.emotionalResidue }),
           returningFromPhone: directDialogue && adjacent && replyChannel === "scene" && recent.at(-1)?.channel === "phone",
@@ -912,6 +944,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
               : {
                   intent: autonomy.intent,
                   resumed: autonomy.resumed,
+                  ...(finishAccess?.lived && baseCatalog.tools.some(t => t.name === "autonomy_finish") && { canLive: true }),
                 },
           outfitBrief: replyChannel === "phone" ? null : outfitBrief,
           segmentHalt: haltKind,
@@ -919,12 +952,12 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           inlinePerformance: inlineSettings,
           ...(exchangeContext?.spoken.length ? { exchangeSpoken: exchangeContext.spoken } : {}),
         });
-        if (autonomy && !exchangeTurn && !peer) {
-          const history=selectAutonomyContext(storage.business.db,roleId,roundNowIso);
-          appendTurnBlock(prompt,"autonomy.history","独处摘记","暂无实际进展时可调用 autonomy_finish quiet 留白。不可杜撰离线见闻。\n"+history);
+        if (turnTools.soloActivity) {
+          appendTurnBlock(prompt, "autonomy.history", "独处摘记", selectAutonomyContext(storage.business.db, roleId, roundNowIso));
         }
         if (turnTools.allowSchedules && !peer && !exchangeTurn && !mobile && (autonomy || directDialogue)) {
-          const schedules=scheduleService.projection(roundNowIso,autonomy?"autonomy":"direct",userLine,autonomy?.wakeId);
+          const schedules = scheduleService.projection(roundNowIso, autonomy ? "autonomy" : "direct",
+            userLine, autonomy?.wakeId, autonomy?.intent);
           if (schedules.length) appendTurnBlock(prompt,"autonomy.schedules","私人日程",
             "仅作日程资料，不能当作已发生的经历。当前用户委托到时请用 autonomy_share 实际投递。\n"+JSON.stringify(schedules));
         }
@@ -1182,7 +1215,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const taskDecision = resolution?.decision ?? null;
       const terminal=result.rounds.at(-1)?.toolCalls.at(-1);
       const finish=terminal?.name==="autonomy_finish" && terminal.result.status==="success" ?
-        terminal.arguments as {outcome:"quiet"|"noted"|"produced";digest?:string}:undefined;
+        terminal.arguments as {outcome:AutonomyFinish;digest?:string}:undefined;
       if (autonomy && (peer || finish) && taskDecision?.action.kind==="finish" && !resolution?.notice) {
         const now=this.ctx.now().toISOString();
         const digest=peer ? (result.taskAction?.kind==="finish" && result.taskAction.endReason==="ROLE_EXCHANGE_DELIVERED"
