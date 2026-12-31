@@ -11,6 +11,7 @@
 
 import type Database from "better-sqlite3";
 import { AppError } from "../../domain/errors.js";
+import { elapsedSceneDate } from "../../domain/player-input.js";
 import { changedSceneFields, confirmedSceneKeys, projectSceneForPrompt, sceneTrustKeys, type SceneFieldCommitResult, type SceneFieldSignal, type SceneTrustDelta } from "../../domain/scene-field-overlay.js";
 import { SceneFieldStore } from "./scene-field-store.js";
 import { amendSceneFrames, carrySceneChanges, type SceneAmendmentInput } from "./scene-ledger-amendment.js";
@@ -507,6 +508,10 @@ export class SceneLedgerStore {
         windowId: input.windowId,
         sequence: input.sequence,
         snapshot: nextState,
+        // 只记换幕前的实际时钟。手工回拨后可能已有更晚的消息，不能拿最后一条消息的时间代替。
+        ...(input.laterSceneFromVersion === latest.version && latest.state.timeAndScene.clockMode === "story" &&
+          nextState.timeAndScene.clockMode === "story" && elapsedSceneDate(nextState.timeAndScene.storyTime) &&
+          { elapsedFrom: { time: latest.state.timeAndScene.storyTime, version: saved.version } }),
         replyStageId: input.replyStageId ?? null,
         replyStageEntryId: input.replyStageEntryId,
         replyCardRevision: input.replyCardRevision,
@@ -850,6 +855,7 @@ export class SceneLedgerStore {
     windowId: string;
     sequence: number;
     snapshot: WindowSceneState;
+    elapsedFrom?: { time: string; version: number };
     replyStageId?: string | null | undefined;
     replyStageEntryId?: string | null | undefined;
     replyCardRevision?: number | null | undefined;
@@ -872,7 +878,7 @@ export class SceneLedgerStore {
         this.roleId,
         input.windowId,
         input.sequence,
-        JSON.stringify({ ...snapshot, previousAttire: input.previousAttire, replyStageId: input.replyStageId,
+        JSON.stringify({ ...snapshot, elapsedFrom: input.elapsedFrom, previousAttire: input.previousAttire, replyStageId: input.replyStageId,
           replyStageEntryId: input.replyStageEntryId, replyCardRevision: input.replyCardRevision,
           ...(input.replyStageOnly === true ? { replyStageOnly: true } : {}) }),
         JSON.stringify({

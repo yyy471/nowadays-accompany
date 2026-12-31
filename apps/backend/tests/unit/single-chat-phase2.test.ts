@@ -149,6 +149,17 @@ test("真实选择按客体消歧，换场、问句、含糊作答不代玩家�
   assert.equal(classifyUserChoiceResolution(choices.slice(0, 1), "不拆。")[0]?.status, "declined");
 });
 
+test("拒绝的动词和宾语只结算自己的那项选择，条件和未完成不替玩家决定", () => {
+  const choices = [{ text: "你要不要签续租单？" }, { text: "你愿意签保密书吗？" }];
+  assert.deepEqual(classifyUserChoiceResolution(choices, "我不签续租单。"), [
+    { index: 0, status: "declined", target: choices[0]!.text, evidence: "我不签续租单" },
+  ]);
+  for (const line of ["我不签。", "我还没签续租单。", "如果涨价，我不签续租单。", "她说：“我不签续租单。”"]) {
+    assert.deepEqual(classifyUserChoiceResolution(choices, line), [], line);
+  }
+  assert.equal(classifyUserChoiceResolution(choices.slice(1), "我签。")[0]?.status, "resolved");
+});
+
 test("接话预算与后台审核结果独立，反证否决和传输故障分流", () => {
   assert.deepEqual([foregroundReviewMs(false,false,false), foregroundReviewMs(true,false,false),
     foregroundReviewMs(true,true,false), foregroundReviewMs(true,true,true)], [0,120,500,1200]);

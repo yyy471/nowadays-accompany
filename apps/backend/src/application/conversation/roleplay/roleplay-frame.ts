@@ -36,7 +36,7 @@ function assessRisk(input: RoleplayPromptInput, policy: ReturnType<ChannelPolicy
 
 // 场记允许自由文本。只展开明确的分量，不向作者模板复制整段场记，也不从时段推算分钟。
 function sceneMacroClock(time = "") {
-  const date = sceneDatePrefix(time) || time.match(/^\d{4}-\d{2}-\d{2}(?=[T\s]|$)/u)?.[0] || "";
+  const date = sceneDatePrefix(time);
   const clock = time.slice(date.length).replace(/^T(?=\d)/u, "").trim();
   return {
     localDate: date || "本幕日期",

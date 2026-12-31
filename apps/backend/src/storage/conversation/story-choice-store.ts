@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { choiceCoreObjects, classifyUserChoiceResolution, playerQuestions, revisedChoice, type ChoiceStatus } from "../../domain/story-progress.js";
 import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 
 interface Choice {
   id: string;
@@ -16,10 +17,12 @@ export class StoryChoiceStore {
   constructor(private readonly db: Database.Database, private readonly roleId: string) {}
 
   private choices(windowId: string): Choice[] {
+    // 老版本可能已索引只读回答，复用缓存也要重新核对原件。
     return this.db.prepare(`SELECT c.choice_id AS id, c.question AS text, c.source_sequence AS sequence, c.status, c.evidence
       FROM story_player_choices c JOIN messages m ON m.message_id=c.source_message_id AND m.window_id=c.window_id
       WHERE c.role_id=? AND c.window_id=? AND c.status IN ('open','deferred','declined')
-        AND m.deleted_at IS NULL AND m.status='completed' AND m.channel='scene' AND m.sender='assistant'
+        AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
+        AND m.status='completed' AND m.channel='scene' AND m.sender='assistant'
         AND instr(m.content,c.question)>0 ORDER BY c.source_sequence,c.rowid`).all(this.roleId, windowId) as Choice[];
   }
 
@@ -71,7 +74,7 @@ export class StoryChoiceStore {
     }
     const lines = this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content, r.display_name AS roleName
       FROM messages m JOIN windows w ON w.window_id=m.window_id JOIN roles r ON r.role_id=w.role_id
-      WHERE m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND
+      WHERE m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL} AND
         ((m.sender='user' AND m.processed_by_execution_id=?) OR
          (m.sender='assistant' AND m.status='completed' AND m.execution_id=?)) ORDER BY sequence`)
       .all(windowId, executionId, executionId) as Source[];
@@ -88,7 +91,7 @@ export class StoryChoiceStore {
     return this.db.prepare(`SELECT m.message_id AS messageId, m.sender, m.sequence, m.content, r.display_name AS roleName
         FROM messages m JOIN windows w ON w.window_id=m.window_id JOIN roles r ON r.role_id=w.role_id
         JOIN executions e ON e.execution_id=coalesce(m.processed_by_execution_id,m.execution_id)
-        WHERE w.role_id=? AND m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+        WHERE w.role_id=? AND m.window_id=? AND m.channel='scene' AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
           AND e.trigger_type='user_message' AND e.dialogue_mode='story' AND e.status='completed'
           AND m.message_id NOT IN (SELECT value FROM json_each(?))
           AND (m.sender='user' OR m.status='completed') ORDER BY m.sequence`)

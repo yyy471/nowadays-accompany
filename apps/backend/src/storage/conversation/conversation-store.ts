@@ -221,6 +221,8 @@ export interface ExecutionStoryContext {
 }
 
 export interface CommitConversationInput {
+  /** 只读现场不推进账本，玩家原话使用派发和交付都复核过的当轮时刻。 */
+  readonlyStoryTime?: string | undefined;
   outputEpoch?: number;
   batchDelayMs?: number;
   automaticScene?: import("../../domain/scene-image.js").SceneImageConfigSnapshot | null;
@@ -1943,7 +1945,7 @@ export class ConversationStore {
     inlinePerformance?: InlinePerformanceInput;
     sceneBackgrounds?: readonly SceneBackgroundPoint[];
     newSceneBackgrounds?: readonly SceneBackgroundPoint[];
-    replyStage?: { stageId: string; snapshot: WindowSceneState };
+    replyStage?: { stageId: string | null; snapshot: WindowSceneState };
     now?: string;
   }): ConversationStreamEvent {
     const now = input.now ?? new Date().toISOString();
@@ -2211,9 +2213,9 @@ export class ConversationStore {
       const storyIntentId = this.storyIntentIdOf(input.executionId);
       const mobileReply = isMobileExecution(this.db, input.executionId);
       const sharedReply = hasCognitionDelivery(this.db, input.executionId);
-      const observedBatch = !mobileReply && !sharedReply && round !== null && execution.triggerType !== "autonomous" &&
-        (userMessages.length > 0 || storyIntentId !== null) &&
-        !isAdminSeat(role.builtin_key);
+      const directTurn = !mobileReply && !sharedReply && execution.triggerType !== "autonomous" &&
+        (userMessages.length > 0 || storyIntentId !== null) && !isAdminSeat(role.builtin_key);
+      const observedBatch = directTurn && round !== null;
       if (observedBatch) {
         // 无用户消息时以真实助手回复作为批次起点，成员只来自本轮实际领取的来信与回复，
         // 不写空或伪造的用户 messageId。
@@ -2269,7 +2271,9 @@ export class ConversationStore {
         });
       }
       const hydratedReply = this.getMessage(replyMessage.messageId);
-      if (observedBatch && hydratedReply.channel === "scene" && execution.triggerType === "user_message" &&
+      // 重生成不重复登记观察批次，但玩家原来的表态和新回复仍要重新参与剧情选择的结算。
+      if (directTurn && (round !== null || replacingRegeneration) &&
+          hydratedReply.channel === "scene" && execution.triggerType === "user_message" &&
           this.getExecutionStoryContext(input.executionId).dialogueMode === "story") {
         new StoryChoiceStore(this.db, this.roleId).commit(windowId, input.executionId, now);
       }
@@ -2292,10 +2296,7 @@ export class ConversationStore {
       }
       if (!mobileReply) registerMessageEvidence(this.db, {
         roleId: this.roleId,
-        ...(sharedReply && windowId && {
-          readonlyStoryTime: new SceneLedgerStore(this.db, this.roleId)
-            .readonlyStoryTime(windowId, this.getExecutionStoryContext(input.executionId).dialogueMode),
-        }),
+        ...(sharedReply && { readonlyStoryTime: input.readonlyStoryTime }),
         messageIds: [
           ...userMessages.map((message) => message.message_id),
           ...(!sharedReply && (input.content || deliveredAttachments.length > 0) ? [replyMessage.messageId] : []),

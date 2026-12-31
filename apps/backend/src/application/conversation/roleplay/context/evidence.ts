@@ -164,7 +164,7 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
   const earlier = input.familiarExchange;
   if (earlier && policy.directCharacterReply && !input.nostalgia && !input.promiseHistory && !input.privateHandoff &&
       !input.roomMemories?.length && !input.relationshipGuidance?.length) {
-    draft.add("optional", "history.familiar", "双方跨日提起的旧话", earlier.render(() => false), -20, {
+    draft.add("optional", "history.familiar", "同窗较早的往来", earlier.render(() => false), -20, {
       evidenceIds: earlier.messageIds.map(messageSource),
       renderEvidence: covered => earlier.render(id => covered(messageSource(id))),
     });

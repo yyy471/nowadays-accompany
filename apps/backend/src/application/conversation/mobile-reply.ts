@@ -2,6 +2,8 @@ import { recordDelivery } from "../../storage/role/mobile-cognition-store.js";
 import { verifyBurst } from "../../storage/role/mobile-burst.js";
 import { readOnlyCapabilities } from "../../domain/mobile-cognition.js";
 import { readonlyCognition } from "./roleplay/readonly-cognition.js";
+import { sceneTurnTime } from "../../domain/player-input.js";
+import { nearbySceneTime } from "./roleplay/time-scope.js";
 import type { AgentRunResult } from "../../domain/conversation.js";
 import { AppError, ModelRequestFailedError } from "../../domain/errors.js";
 import type { ModelMessage } from "../../domain/model.js";
@@ -87,12 +89,14 @@ export function prepareMobileReply(
   const readMemory = () => owner && ctx.mobileCallContext?.(callOwner(owner, owner.chatId, roleId, windowId));
   const shared = desktop ?? (owner && ctx.mobileCognition?.prepare(db, roleId, windowId, "futureSms", owner.chatId));
   const remembered = readMemory();
+  const stated = desktop ? nearbySceneTime([{ sender: "user", channel: "scene", content: current.content }]) : undefined;
   const readHistory = () => {
     if (!desktop) return mobileReplyContext(db, executionId, current.content, remembered ?? "", ctx.timeZone);
-    const storyTime = new SceneLedgerStore(db, roleId).readonlyStoryTime(windowId, store.getExecutionStoryContext(executionId).dialogueMode);
-    const recent = desktopReplyHistory(db, roleId, windowId, current.sequence, storyTime);
+    const previous = new SceneLedgerStore(db, roleId).readonlyStoryTime(windowId, store.getExecutionStoryContext(executionId).dialogueMode);
+    const { at, historyTime } = sceneTurnTime(previous, stated);
+    const recent = desktopReplyHistory(db, roleId, windowId, current.sequence, historyTime);
     // 本地原话也随派发和发布复查，删改后不能继续使用旧快照。
-    return { recent, revision: JSON.stringify([storyTime, recent]), earlier: "", topic: "", topicRefs: [], topicRevision: undefined };
+    return { recent, at, revision: JSON.stringify([previous, at, recent]), earlier: "", topic: "", topicRefs: [], topicRevision: undefined };
   };
   const history = readHistory();
   function checkMessage() {
@@ -208,7 +212,7 @@ export function prepareMobileReply(
     ...(resolvedPreset?.captureSpecs.length && { inlineCaptureTags: { specs: resolvedPreset.captureSpecs } }),
   };
   return {
-    displayName, messages, deps, shared,
+    displayName, messages, deps, shared, readonlyStoryTime: "at" in history ? history.at : undefined,
     accept(result: AgentRunResult) {
       checkCurrent();
       if (result.taskId !== null || result.taskAction !== null ||

@@ -1,5 +1,6 @@
 import type { AgentSegmentStopKind } from "../../../../domain/conversation.js";
 import { STORY_AUTO_CONTINUE_PROMPT_TEXT } from "../../../../domain/dialogue-preset.js";
+import { messageSource } from "../../../../domain/prompt-budget.js";
 import { originalInstructions } from "../../../../skills/official-skill.js";
 import type { ContextProvider } from "./provider.js";
 import { truncate } from "./truncate.js";
@@ -133,9 +134,15 @@ export const closing: ContextProvider = ({ input, policy }, draft) => {
         // 尚待玩家决定的核心问句写入必选动态区（与可选区去重），避免紧凑预算下丢失或重复占用预算。
         turnRequiredLines.push("【故事进度】待玩家决定（问句不代表玩家已选择）：" + JSON.stringify(progress.pendingPlayerChoices));
       }
-      draft.add("optional","story.progress","故事进度",
-        "【故事进度】只作背景，承接已有变化，避免重复开场。"
-        + JSON.stringify({近期原话与变化:progress.recentChanges,近期叙述开头:progress.recentNarrativePatterns}), 12);
+      // 历史在预算裁剪后才确定。已送达的原话不再用摘要复述，场景变化和未送达的摘录仍可补位。
+      const refs = progress.recentMessageIds?.map(id => id && messageSource(id)) ?? [];
+      const render = (covered: (source: string) => boolean) => {
+        const changes = progress.recentChanges.filter((_, i) => !refs[i] || !covered(refs[i]));
+        return changes.length ? "【故事进度】近期原话与变化，仅作背景。" + JSON.stringify(changes) : "";
+      };
+      draft.add("optional", "story.progress", "故事进度", render(() => false), 12, {
+        historyReferences: refs.filter((id): id is string => !!id), renderEvidence: render,
+      });
     }
     if (resolvedPreset === null || (resolvedPreset.guardrailsEnabled && resolvedPreset.guardrailRules.antiRepetition)) {
       turnRequiredLines.push("续写时避免复述旧段。");

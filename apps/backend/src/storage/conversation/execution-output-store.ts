@@ -26,7 +26,7 @@ interface BeginOutputInput {
 export interface OutputPerformance {
   inlinePerformance?: InlinePerformanceInput;
   sceneBackgrounds?: readonly SceneBackgroundPoint[];
-  replyStage?: { stageId: string; snapshot: WindowSceneState };
+  replyStage?: { stageId: string | null; snapshot: WindowSceneState };
   sceneOutfitId?: string | null;
 }
 export interface PublishStableUnitsInput extends OutputKey, OutputPerformance {

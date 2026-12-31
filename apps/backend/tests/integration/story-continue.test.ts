@@ -237,8 +237,8 @@ function readExecutionFacts(fixture: Fixture): {
   });
 }
 
-test("故事进度按正式原件重建，零关注线允许留白，进度只进动态尾部", async () => {
-  const fixture = createFixture(["潮线退了。你愿意登船吗？","她把缆绳松了半圈。"].map(text => [
+test("故事进度按正式原件重建，动态区保留未决问题，不重复已送达的叙述", async () => {
+  const fixture = createFixture(["窑门缝里透出红光。你愿意守下半夜吗？","她给炉膛添了些松枝。"].map(text => [
     {type:"text_delta",text}, {type:"completed",stopReason:"stop"},
   ]));
   try {
@@ -251,7 +251,9 @@ test("故事进度按正式原件重建，零关注线允许留白，进度只�
     assert.ok(first && second);
     assert.equal(first.system,second.system);
     assert.doesNotMatch(second.system,/【故事进度】/);
-    assert.match(second.turnContext ?? "",/【故事进度】.*你愿意登船吗/);
+    assert.match(second.turnContext ?? "",/【故事进度】.*你愿意守下半夜吗/);
+    assert.ok(second.messages.some(m => m.role === "assistant" && m.content.includes("窑门缝里透出红光")));
+    assert.doesNotMatch(second.turnContext ?? "", /窑门缝里透出红光/u);
     assert.ok(second.turnContext?.includes(STORY_AUTO_CONTINUE_PROMPT_TEXT));
     assert.match(second.turnContext ?? "", /没拿定主意.*不替玩家.*选择/u);
     withStorage(fixture,({business:{db}}) => {
@@ -262,9 +264,61 @@ test("故事进度按正式原件重建，零关注线允许留白，进度只�
       const p = rebuildStoryProgress(db,fixture.roleId,fixture.windowId,new Date().toISOString());
       assert.equal(p.sourceSequence,2);
       assert.deepEqual(p.pendingPlayerChoices,[]);
-      assert.doesNotMatch(JSON.stringify(p),/登船吗/);
+      assert.doesNotMatch(JSON.stringify(p),/守下半夜吗/);
     });
   } finally { await fixture.close(); }
+});
+
+test("普通卡的剧情时钟随已发表片段保留，中断时不带出未完成的打算", async t => {
+  const model = new ScriptedChatModel([[
+    { type: "text_delta", text: "“南面的梯田留着种荞麦。”" },
+    { type: "text_delta", text: "至于那批麦秸我准备" },
+    { type: "completed", stopReason: "length", incomplete: true },
+  ], [
+    { type: "text_delta", text: "“等开春再看。”" },
+    { type: "completed", stopReason: "stop" },
+  ]]);
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  const { roleId, windowId, app } = f;
+  app.services.roles.updateWindowSettings(roleId, windowId, { dialogueMode: "story", storyAutoContinue: true });
+  const { state, version } = app.conversation.getWindowSceneState(roleId, windowId);
+  app.conversation.updateWindowSceneState(roleId, windowId, {
+    expectedVersion: version, state: { ...state, timeAndScene: { ...state.timeAndScene, storyTime: "第6天午后" } },
+  });
+  app.conversation.submitMessage(roleId, windowId, {
+    submissionId: randomUUID(), sourcePlatform: "nowadays", content: "河滩上那两亩我来管。",
+  });
+  await app.conversation.waitForIdle(roleId);
+  assert.equal(app.services.messages.list(roleId, windowId, null, 20).items.at(-1)?.status, "interrupted");
+  app.conversation.submitStoryContinue(roleId, windowId, { submissionId: randomUUID() });
+  await app.conversation.waitForIdle(roleId);
+  const next = model.requests.at(-1)!;
+  assert.match(JSON.stringify(next.messages), /河滩上那两亩.*南面的梯田/u);
+  assert.doesNotMatch(JSON.stringify(next), /麦秸/u);
+});
+
+test("重新生成回复不复活玩家已经拒绝的选择，也不保留被替换的追问", async t => {
+  const model = new ScriptedChatModel([
+    "“你愿意收这笔定金吗？”", "“那你要不要看仓单？”", "“我叫账房收回去。”", "“账本在这儿。”",
+  ].map(text => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }]));
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  app.services.roles.updateWindowSettings(roleId, windowId, { dialogueMode: "story", storyAutoContinue: true });
+  for (const content of ["客人到了。", "我不收。"]) {
+    app.conversation.submitMessage(roleId, windowId, { submissionId: randomUUID(), sourcePlatform: "nowadays", content });
+    await app.conversation.waitForIdle(roleId);
+  }
+  const last = app.services.messages.list(roleId, windowId, null, 20).items.at(-1)!;
+  app.conversation.regenerateLatestReply(roleId, windowId, last.messageId);
+  await app.conversation.waitForQuiescent(roleId);
+  app.conversation.submitStoryContinue(roleId, windowId, { submissionId: randomUUID() });
+  await app.conversation.waitForIdle(roleId);
+  const next = model.requests.at(-1)!;
+  assert.match(next.turnContext ?? "", /玩家已拒绝或暂缓.*收这笔定金.*我不收/u);
+  assert.doesNotMatch(JSON.stringify(next), /看仓单|待玩家决定/u);
+  assert.match(JSON.stringify(next.messages), /账房收回去/u);
 });
 
 test("故事只采纳已启用且已确认的场景字段，待核与禁用状态不经续写投影泄露", async t => {
@@ -405,11 +459,11 @@ test("故事自动推进守卫：内部自主窗口被拒绝，历史自定义�
 });
 
 test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关联", async () => {
-  const content = "雨停之后，她推开了窗。“你听，雨停了。”\n院子里传来鸟鸣。";
+  const content = "拉链卡在了拐角。“先别拽，夹着布了。”\n她把箱子放平。";
   const fixture = createFixture([
     [
-      { type: "text_delta", text: "雨停之后，她推开了窗。“你听，" },
-      { type: "text_delta", text: "雨停了。”\n院子里传来鸟鸣。" },
+      { type: "text_delta", text: "拉链卡在了拐角。“先别拽，" },
+      { type: "text_delta", text: "夹着布了。”\n她把箱子放平。" },
       { type: "completed", stopReason: "stop" },
     ],
   ]);
@@ -443,11 +497,11 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
     );
     const segments = page.segments as Array<{ kind: string; text: string; segmentId: string }>;
     assert.deepEqual(segments.map(({ kind, text }) => [kind, text]), [
-      ["narration", "雨停之后，她推开了窗。"],
-      ["speech", "你听，雨停了。"],
-      ["narration", "院子里传来鸟鸣。"],
+      ["narration", "拉链卡在了拐角。"],
+      ["speech", "先别拽，夹着布了。"],
+      ["narration", "她把箱子放平。"],
     ]);
-    // 首次发布只包含已闭合的旁白，随后追加完整台词与院子里的声音。终态沿用原句段 ID。
+    // 首次发布只包含已闭合的旁白，随后追加完整台词与动作。终态沿用原句段 ID。
     const streamed = withStorage(fixture, ({ business }) => business.db.prepare(
       "SELECT payload_json FROM execution_stream_events WHERE role_id = ? AND event_type = 'message_segments' " +
       "AND json_extract(payload_json, '$.partial') = 1 ORDER BY stream_event_id",
@@ -496,18 +550,19 @@ test("故事自动推进成功：无用户气泡、模式快照与 SSE 意图关
     assert.equal(request!.messages.at(-1)?.content, STORY_CONTINUE_INPUT);
     assert.doesNotMatch(request!.system, /自动推进/);
     assert.match(request!.turnContext ?? "", /自动推进/);
-    assert.match(request!.turnContext ?? "", /承接已有情节继续写/);
+    assert.ok(request!.turnContext?.includes(STORY_AUTO_CONTINUE_PROMPT_TEXT));
     assert.match(request!.turnContext ?? "", /避免复述旧段/);
-    assert.match(request!.turnContext ?? "", /沿用本轮篇幅与节奏指令/);
+    assert.ok(request!.system.includes(STORY_MODE_PROMPT_TEXT));
+    assert.match(request!.system, /本轮的节奏与篇幅/u);
   } finally {
     await fixture.close();
   }
 });
 
-test("故事模式普通续写使用多段叙述提示，与自动推进区别", async () => {
+test("故事模式普通续写保留小说叙事，默认不规定段落数量，与自动推进区别", async () => {
   const fixture = createFixture([
     [
-      { type: "text_delta", text: "她给布偶缝上一颗红纽扣。" },
+      { type: "text_delta", text: "她把砂糖推了回去。" },
       { type: "completed", stopReason: "stop" },
     ],
   ]);
@@ -515,7 +570,7 @@ test("故事模式普通续写使用多段叙述提示，与自动推进区别",
     const base = await start(fixture);
     await enableStory(base, fixture);
     const sent = await api(base, "POST", messageRoute(fixture), {
-      content: "接着写那只丢了眼睛的布偶吧。",
+      content: "只写她尝完这口杏仁茶的反应。",
       submissionId: randomUUID(),
     });
     assert.equal(sent.status, 201);
@@ -526,7 +581,8 @@ test("故事模式普通续写使用多段叙述提示，与自动推进区别",
     }).requests[0];
     assert.ok(request);
     assert.ok(request!.system.includes(STORY_MODE_PROMPT_TEXT));
-    assert.match(request!.system, /几段自然连贯的小说式叙述/);
+    assert.match(request!.system, /小说叙述/u);
+    assert.doesNotMatch(request!.system, /写成几段|用数段|两三个紧凑段落/u);
     assert.doesNotMatch(request!.system, /自动推进/);
   } finally {
     await fixture.close();

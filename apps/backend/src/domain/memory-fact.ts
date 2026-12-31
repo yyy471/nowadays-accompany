@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sharesDetail } from "./dialogue-fact-classifier.js";
-import { playerEvidenceSpans, sceneDatePrefix, sceneWeekday } from "./player-input.js";
+import { elapsedSceneDate, playerEvidenceSpans, sceneClockField, sceneDatePrefix, sceneWeekday } from "./player-input.js";
 import { onlyDenied, playerStatement, preservesNegation, supportsPersonalAttribution } from "./summary-evidence.js";
 
 const key = z.string().trim().min(1).max(200);
@@ -205,11 +205,26 @@ function formatClock(minutes: number): string {
   return `${hh}:${mm}`;
 }
 
+const zoned = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+// 无时区的剧情日期只比较玩家给出的字段，不借用设备时区。省略秒和显式零秒是同一刻。
+function localStoryDate(value: string) {
+  const parts = /^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2})(?::(\d{2}))?)?$/u.exec(value);
+  if (parts) return parts[2] ? `${parts[1]}T${parts[2]}:${parts[3] ?? "00"}` : parts[1];
+  // 以具体年月日开场后，玩家也可能只补一个中文时段或钟点。
+  if (!/^\d{4}-/u.test(value) || !sceneClockField(value)) return;
+  const date = sceneDatePrefix(value);
+  const { minutes } = parseStoryCoord(value.slice(date.length));
+  return minutes === null ? undefined : date + "T" + formatClock(minutes) + ":00";
+}
+
 /** 区间统一为左闭右开。剧情坐标规范化结构化序数/时段/钟点以便 SQLite 约束与自然排序一致，不交给 Date 解释。 */
 export function factTime(domain: FactCandidate["timeDomain"], value: string): string {
   if (domain === "story") {
     const text = value.trim();
     if (!text) throw Error("MEMORY_STORY_TIME_REQUIRED");
+    if (zoned.test(text)) return text;
+    const date = localStoryDate(text);
+    if (date) return date;
     const parsed = parseStoryCoord(text);
     if (parsed.day !== null) {
       const dayPart = `第${String(parsed.day).padStart(6, "0")}天`;
@@ -219,7 +234,7 @@ export function factTime(domain: FactCandidate["timeDomain"], value: string): st
       return dayPart;
     }
     if (!parsed.relative && parsed.minutes !== null) {
-      if (sceneWeekday(text) !== undefined) return sceneDatePrefix(text) + " " + formatClock(parsed.minutes);
+      if (sceneWeekday(text) !== undefined || elapsedSceneDate(text)) return sceneDatePrefix(text) + " " + formatClock(parsed.minutes);
       return `T${formatClock(parsed.minutes)}`;
     }
     return text;
@@ -239,16 +254,17 @@ export function compareFactTime(domain: FactCandidate["timeDomain"], a: string, 
   const ta = a.trim();
   const tb = b.trim();
   if (ta === tb) return 0;
+  // 不同起点的跨月场记不能只按早晚排序。前一幕是否可见由本窗的换幕快照决定。
+  if (elapsedSceneDate(ta) !== elapsedSceneDate(tb)) return null;
   // 含时区的完整时间戳不能退化为同一天的时分。缺少时区的一边也不能擅自补作当地时间。
-  const zoned = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
   if (zoned.test(ta) || zoned.test(tb)) {
     if (!zoned.test(ta) || !zoned.test(tb)) return null;
     const diff = Date.parse(ta) - Date.parse(tb);
     return Number.isFinite(diff) ? Math.sign(diff) : null;
   }
-  const isoA = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/u.test(ta);
-  const isoB = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?$/u.test(tb);
-  if (isoA && isoB) return ta < tb ? -1 : ta > tb ? 1 : 0;
+  const isoA = localStoryDate(ta), isoB = localStoryDate(tb);
+  if (isoA && isoB) return isoA < isoB ? -1 : isoA > isoB ? 1 : 0;
+  if (isoA || isoB) return null;
   const pa = parseStoryCoord(ta);
   const pb = parseStoryCoord(tb);
   if (pa.day !== null && pb.day !== null) {

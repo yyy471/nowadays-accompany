@@ -361,6 +361,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           delivery.finish(content, {});
           const committed = store.commitConversation({
             ...epoch(), executionId: execution.executionId, content, statePatch: {},
+            ...(desktop && { readonlyStoryTime: turn.readonlyStoryTime }),
             ...(this.ctx.batchDelayMs === undefined ? {} : { batchDelayMs: this.ctx.batchDelayMs }),
             now: this.ctx.now().toISOString(),
           });
@@ -420,6 +421,9 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       let contextPressureTriggered = false;
       // 补答遇到已派发的工具时只读取回执；即便模型再次要求执行，也没有工具可派发。
       const replyToolSource = store.savedReplyToolSource(execution.executionId);
+      const sceneInputs = directDialogue && replyChannel === "scene"
+        ? pendingMessages.map(m => ({ ...m, sender: "user" as const })) : [];
+      const statedTime = nearbySceneTime(sceneInputs);
       const replyToolTask = replyToolSource ? store.getPrimaryExecutionTask(replyToolSource)?.taskId ?? null : null;
       const replyToolKeys = replyToolSource ? store.recoveryToolKeys(replyToolSource) : [];
       const continuationTask =
@@ -498,7 +502,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           }
           return prepareRoleplayTurn({
             db: storage.business.db, store, execution, windowId, directDialogue, dialogueMode, replyChannel,
-            cards: this.ctx.prompt.runtime.cards, resumedStage,
+            cards: this.ctx.prompt.runtime.cards, resumedStage, statedTime,
           });
         },
         attachments: async signal => {
@@ -661,7 +665,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
       const previousSceneTime = locationTracking && arrivedState?.timeAndScene.storyTime;
       const sceneHistory = !previousSceneTime && previousDate && previousDate === lastDate ? recent : [];
       const playerTime = dialogueRecallEnabled && pendingMessages.length
-        ? nearbySceneTime(replyChannel === "scene" ? [...sceneHistory, ...pendingMessages.map(m => ({ ...m, sender: "user" as const }))] : sceneHistory)
+        ? sceneHistory.length ? nearbySceneTime([...sceneHistory, ...sceneInputs]) : statedTime
         : undefined;
       const { adjacent, laterScene, checkProgress, context: experience, priorExchange } = prepareDialogueExperience({
         recent, pending: pendingMessages, channel: replyChannel, direct: directDialogue, checkFacts: !!checkFacts,
@@ -880,7 +884,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           ...(input.withoutContinuityRecord && { allowContinuityRecord: false }),
           ...(stageHandoff ? { stageHandoff } : {}),
           ...(priorExchange && round === 0 ? { priorExchange } : {}),
-          ...(!round && verifyGoals && !mobile && replyChannel === "phone" && !stageJustChanged &&
+          ...(!round && verifyGoals && !mobile && !stageJustChanged &&
             !priorExchange && !experience.agreement && !experience.interval && !experience.facts && {
               familiarExchange: familiarExchange(storage.business.db, audience, windowContextState, recent, pendingMessages, this.ctx.timeZone),
             }),

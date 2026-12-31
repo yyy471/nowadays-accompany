@@ -4,6 +4,7 @@ import type { ExecutionRecord, MessageChannel } from "../../domain/conversation-
 import { isAdminSeat } from "../../domain/admin-seat.js";
 import { AppError } from "../../domain/errors.js";
 import { resolveEffectiveRolePreset } from "../../domain/dialogue-preset.js";
+import { sceneTurnTime } from "../../domain/player-input.js";
 import { createEmptyWindowSceneState, type DialogueMode } from "../../domain/scene-ledger.js";
 import type { ConversationStore } from "../../storage/conversation/conversation-store.js";
 import { SceneLedgerStore } from "../../storage/conversation/scene-ledger-store.js";
@@ -34,6 +35,7 @@ export function prepareRoleplayTurn(input: {
   directDialogue: boolean;
   dialogueMode: DialogueMode;
   replyChannel: MessageChannel;
+  statedTime?: string | undefined;
   cards: CardRuntimeFactory;
   resumedStage: AgentReplyStageContext | undefined;
 }) {
@@ -51,8 +53,9 @@ export function prepareRoleplayTurn(input: {
   const frozenSceneState = resumedStage ? resumedStage.sceneState : sceneStateRecord?.state ?? null;
   // 交接和召回共用同一个已冻结的剧情时刻。未定位的剧情也不能当成现实时间。
   const ledger = frozenSceneState?.timeAndScene;
-  const storyTime = replyChannel !== "scene" ? undefined : ledger?.clockMode === "story"
+  const previousTime = replyChannel !== "scene" ? undefined : ledger?.clockMode === "story"
     ? ledger.storyTime ?? "" : dialogueMode === "story" ? "" : undefined;
+  const { at, historyTime: storyTime } = sceneTurnTime(previousTime, input.statedTime);
   // 演出与阶段回执保留原快照。只有提示、世界书及接话读取待核对字段的投影。
   const fields = new SceneFieldStore(db, roleId);
   const projection = frozenSceneState && sceneStateRecord && resolvedPreset
@@ -90,9 +93,12 @@ export function prepareRoleplayTurn(input: {
     frozenSceneState?.progression?.currentStageId === replyStageId &&
     (!!roomHandoff || (!!transitionAnchor &&
       sceneLedgerStore?.awaitingStageReply(windowId, transitionAnchor, replyStageId, replyChannel) === true));
-  const replyStageSnapshot = replyStageId === null ? undefined : {
+  // 普通卡也需要在首次发布时标记已知的剧情时刻。中断后只保留已发表原文的坐标，不推进账本。
+  const replyStageSnapshot = replyStageId === null && !at ? undefined : {
     stageId: replyStageId,
-    snapshot: frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
+    snapshot: frozenSceneState && at && at !== ledger?.storyTime
+      ? { ...frozenSceneState, timeAndScene: { ...frozenSceneState.timeAndScene, storyTime: at } }
+      : frozenSceneState ?? createEmptyWindowSceneState(dialogueMode),
   };
   return {
     resolvedPreset, initialRoleMeta, sceneLedgerStore, sceneStateRecord, frozenSceneState,

@@ -163,14 +163,14 @@ test("SillyTavern converts shallow reminders, preserves order and reports skips 
 
 test("当前阶段作者节拍、完整示例、手机与全关守则各自生效", () => {
   const builder = createPromptBuilder({
-    now: () => new Date("2026-12-08T12:05:00Z"), timeZone: "Asia/Shanghai",
+    now: () => new Date("2031-10-17T02:47:00Z"), timeZone: "Asia/Shanghai",
   });
   const cardSet = {
     spec: STAGE_CARD_BUNDLE_SPEC,
     name: "阿澄", defaultStageId: "arrival", greetings: [],
     stages: [
       {
-        stageId: "arrival", order: 1, title: "到访", profile: "卡核称呼 {{user}}，当地时间 {{time}}。",
+        stageId: "arrival", order: 1, title: "到访", profile: "迎客人称呼 {{user}}，钟楼报时 {{time}}。",
         style: "作者笔调独白三拍", phoneVoiceHint: "手机只称名字。",
         authorNotes: "仅作者可见的手记",
         examples: [
@@ -208,8 +208,12 @@ test("当前阶段作者节拍、完整示例、手机与全关守则各自生�
     dialoguePreset: resolveEffectiveRolePreset(preset),
   });
   const scene = build("story", "scene");
-  assert.match(scene.turnRequired ?? "", /卡核称呼 长+，当地时间 20:05/u);
-  assert.doesNotMatch(scene.stablePrefix ?? "", /20:05/u);
+  // 故事未交代钟点，作者模板不能借用设备时钟。真实时间的对话仍展开当地的时分。
+  assert.match(scene.turnRequired ?? "", /迎客人称呼 长+，钟楼报时 本幕时刻/u);
+  assert.doesNotMatch(JSON.stringify(scene), /10:47/u);
+  const live = build("chat", "scene");
+  assert.match(live.turnRequired ?? "", /迎客人称呼 长+，钟楼报时 10:47/u);
+  assert.doesNotMatch(live.stablePrefix ?? "", /10:47/u);
   assert.match(scene.sessionStable ?? "", /作者笔调独白三拍[\s\S]*作者分类一[\s\S]*原样例甲[\s\S]*作者分类二[\s\S]*原样例乙/u);
   assert.match(scene.sessionStable ?? "", /作者的叙事风格与示例节拍/u);
   assert.doesNotMatch(scene.sessionStable ?? "", /几段自然连贯/u);

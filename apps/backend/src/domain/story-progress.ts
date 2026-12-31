@@ -6,14 +6,16 @@ export interface StoryProgressProjection {
   sourceSequence: number;
   sceneGeneration: number;
   recentChanges: readonly string[];
+  /** 前几项为原话，按相同下标标明出处。后附的场景变化不属于消息摘录。 */
+  recentMessageIds?: readonly (string | undefined)[];
   activeThreadIds: readonly string[];
   pendingPlayerChoices: readonly string[];
   choiceBoundaries?: readonly (readonly (string | null)[])[];
-  recentNarrativePatterns: readonly string[];
   lastMeaningfulChangeAt?: string;
 }
 
 export interface StoryLine {
+  messageId?: string;
   sender: "user" | "assistant";
   roleName?: string;
   sequence: number;
@@ -265,22 +267,26 @@ export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], u
     result.set(index, { index, target: choices[index]!.text, status, evidence });
   for (const clause of clauses) {
     // 转述中旁人的短答不能替玩家作决定。本人拒绝同行也不等于切走场景。
-    const shortRefusal = standaloneConciseRefusal.test(clause);
+    // 用来定位待选事项的动作也要保留否定。动词命中本身不表示同意。
+    const action = clause.normalize("NFKC").toLowerCase();
+    const ending = /(先别|别|不|决定|就|先)?(拆|撕|签|收|喝|吃|拿|开|去|进|留)(?:开|下|了|吧|啊|呀)?$/u.exec(action);
+    const verb = ending?.[2];
+    const shortRefusal = standaloneConciseRefusal.test(clause) || ending?.[1] === "不";
     const staying = negatedSceneShiftCue.test(clause);
-    if (shortRefusal || standaloneAffirmation.test(clause) || staying) {
+    const refusalAction = clause.match(/^(?:我)?不(?:想|愿意|打算)?(.+)$/u)?.[1];
+    if (shortRefusal || standaloneAffirmation.test(clause) || staying || refusalAction) {
       spoken ??= new Set(directPlayerClauses(userText).clauses);
       if (!spoken.has(clause)) continue;
     }
-    if (staying && !shortRefusal) {
-      const action = clause.match(/^(?:我)?不(?:想|愿意|打算)?(.+)$/u)?.[1];
-      const target = action ? exactProposal(choices, action) : undefined;
-      if (target !== undefined) decide(target, "declined", clause);
+    const refused = refusalAction ? exactProposal(choices, refusalAction) : undefined;
+    if (refused !== undefined) {
+      decide(refused, "declined", clause);
       continue;
     }
+    if (staying && !shortRefusal) continue;
     if (choiceSceneShiftCue.test(clause) || pureObservationCue.test(clause) ||
         /^(?:他|她|别人|听说|据说|你说)|(?:说过|问过)[：:]/u.test(clause)) continue;
     if (/(?:没有|还没|还未|仍未|仍没|暂未|暂没|尚未|并未|未曾|没把|没将|未把|未将|没能|没来得及|从未|没(?:拆|撕|签|收|喝|吃|拿|开|去|进|留))/u.test(clause)) continue;
-    const action = clause.normalize("NFKC").toLowerCase();
     const hits = choices.flatMap((choice, i) => choiceCoreObjects(choice.text).some(o => actionMatchesCoreObject(action, o))
       ? [i] : []);
     // 同一动作可能对应不同对象。只有对象及其限定词能唯一定位时才处理。
@@ -289,7 +295,6 @@ export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], u
         .some(m => action.includes(m[0].replace(/[吗呢吧]$/u, ""))));
       if (exact.length === 1) hits.splice(0, hits.length, exact[0]!);
     }
-    const verb = /(?:先别|别|不|决定|就|先)?(拆|撕|签|收|喝|吃|拿|开|去|进|留)(?:开|下|了|吧|啊|呀)?$/u.exec(action)?.[1];
     const byVerb = verb && action.length <= 6 ? choices.flatMap((c, i) => c.text.includes(verb) ? [i] : []) : [];
     const skip = /跳过|略过|不选了|放弃这/u.test(clause);
     const negative = refusal.test(clause) || shortRefusal;
@@ -320,10 +325,10 @@ export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], u
   return [...result.values()];
 }
 
-// 只引用原话。问句和叙述开头是续写提示，不推断行动结果、承诺或卡片阶段。
+// 只引用原话，不从问句推断行动结果、承诺或卡片阶段。
 export function projectStoryProgress(windowId: string, lines: StoryLine[], sceneGeneration: number,
   changes: readonly { text: string; at: string }[], activeThreadIds: readonly string[]): StoryProgressProjection {
-  const recent: string[] = [], patterns: string[] = [];
+  const recent: { text: string; messageId: string | undefined }[] = [];
   const choices: ChoiceTarget[] = [];
   let last = changes.map(c => c.at).sort().at(-1);
   for (const line of lines) {
@@ -336,7 +341,6 @@ export function projectStoryProgress(windowId: string, lines: StoryLine[], scene
         else choices.splice(hit.index, 1);
       }
     } else {
-      patterns.push(content.slice(0, 30));
       for (const question of playerQuestions(content, line.roleName)) {
         const existing = choices.findIndex(c => c.text === question);
         if (existing >= 0) choices.splice(existing, 1);
@@ -347,13 +351,15 @@ export function projectStoryProgress(windowId: string, lines: StoryLine[], scene
     const label = line.sender === "user"
       ? (excerpt.truncated ? "玩家节选 " : "玩家原话 ")
       : (excerpt.truncated ? "已发表节选 " : "已发表 ");
-    recent.push(label + excerpt.text);
+    recent.push({ text: label + excerpt.text, messageId: line.messageId });
     if (!last || last < line.createdAt) last = line.createdAt;
   }
+  const tail = recent.slice(-4);
   return {
     windowId, sourceSequence: lines.at(-1)?.sequence ?? 0, sceneGeneration,
-    recentChanges: [...recent.slice(-4), ...changes.slice(0, 4).map(c => c.text)],
+    recentChanges: [...tail, ...changes.slice(0, 4)].map(c => c.text),
+    recentMessageIds: tail.map(c => c.messageId),
     activeThreadIds, pendingPlayerChoices: choices.filter(c => c.status !== "deferred").map(c => c.text).slice(-2),
-    recentNarrativePatterns: patterns.slice(-3), ...(last && {lastMeaningfulChangeAt: last}),
+    ...(last && {lastMeaningfulChangeAt: last}),
   };
 }

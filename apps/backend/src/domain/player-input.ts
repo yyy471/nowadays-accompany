@@ -84,9 +84,19 @@ function roomTimestamp(field: string) {
   return rest ? clockTime(rest) : !!(gap || date);
 }
 
+// 月、年没有固定天数。只留玩家给出的相对坐标，起点由本窗那一轮的场记保存。
+export const sceneDurationCount = "(?:若干|[几数一二两三四五六七八九十百半0-9]{1,5})";
+const calendarLength = sceneDurationCount + "(?:个?月|年)";
+const calendarGap = new RegExp(`^(?:(?:又?过(?:去)?了|隔了)${calendarLength}|${calendarLength}(?:[以之过]?后|过去了))`, "u");
+export function elapsedSceneDate(time: string) {
+  return calendarGap.test(time) ? sceneDatePrefix(time) : undefined;
+}
+
 /** 续写钟点时保留原场记的日期，不从系统日历推算星期。 */
 export function sceneDatePrefix(time: string) {
-  const elapsed = time.match(roomElapsed)?.[0] ?? "";
+  const date = /^\d{4}-\d{2}-\d{2}(?=[T\s]|$)/u.exec(time)?.[0];
+  if (date) return date;
+  const elapsed = time.match(calendarGap)?.[0] ?? time.match(roomElapsed)?.[0] ?? "";
   const tail = time.slice(elapsed.length);
   const rest = elapsed ? tail.replace(/^的(?=周|星期|礼拜)/u, "") : tail;
   const day = rest.match(roomDate)?.[0] ?? rest.match(/^第[一二两三四五六七八九十\d]{1,3}[天日]/u)?.[0];
@@ -94,9 +104,20 @@ export function sceneDatePrefix(time: string) {
 }
 
 export function sceneClockField(value: string) {
-  const rest = value.slice(sceneDatePrefix(value).length).trim().normalize("NFKC");
+  const rest = value.slice(sceneDatePrefix(value).length).replace(/^T(?=\d)/u, "").trim().normalize("NFKC");
   const clock = rest.replace(roomPeriod, "");
   return !!rest && (!clock || clockTime(clock));
+}
+
+// 年月日和钟点之间需要分隔符。中文日期、时段和钟点可以直接相接。
+function appendSceneClock(prefix: string, value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/u.test(prefix) ? prefix + " " + value : prefix + value;
+}
+
+/** 只报钟点时，读取历史与保存场记都沿用同一幕的日期。 */
+export function withSceneDate(value: string, previous: string) {
+  if (sceneDatePrefix(value) || !sceneClockField(value)) return value;
+  return appendSceneClock(sceneDatePrefix(previous), value);
 }
 
 const weekDays = "一二三四五六日";
@@ -119,14 +140,29 @@ export function anchorSceneDay(stated: string, previous: string) {
   return next + stated.slice(relative.length);
 }
 
-/** 单聊接受场记里明确写出的钟点。跨周间隔由群聊单独处理，不在这里推算日历。 */
+/** 显式回拨当轮就按新时刻读历史。相对换幕尚未落账，只沿用跳时前可见的原件。 */
+export function sceneTurnTime(previous: string | undefined, stated: string | undefined) {
+  const at = previous !== undefined && stated ? withSceneDate(anchorSceneDay(stated, previous), previous) : previous;
+  const relative = stated && (elapsedSceneDate(stated) || /^(?:次日|翌日|隔天)/u.test(at ?? ""));
+  return { at, historyTime: relative ? previous : at };
+}
+
+/** 单聊接受明确的场记。跨月重逢也要求完整时间或已到场，不能从约定中抽取钟点。 */
 export function statedSceneTime(content: string) {
   const fields = sceneTokens(content);
+  if (fields.some(field => calendarGap.test(field))) {
+    const time = statedRoomElapsed(content) ?? statedRoomArrival(content)?.storyTime;
+    return time && elapsedSceneDate(time) ? time : undefined;
+  }
   if (fields.some(field => roomElapsed.test(field))) return;
   for (let i = 0; i < fields.length; ++i) {
     let time = fields[i]!;
     if (!sceneClockField(time) && sceneDatePrefix(time) !== time) continue;
-    while (fields[i + 1] && sceneClockField(time + fields[i + 1])) time += fields[++i]!;
+    for (let j = i + 1; j < fields.length; j++) {
+      const joined = appendSceneClock(time, fields[j]!);
+      if (!sceneClockField(joined)) break;
+      time = joined;
+    }
     return time;
   }
   return weekdayArrival(content.trim());

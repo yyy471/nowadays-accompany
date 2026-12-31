@@ -3,7 +3,7 @@ export { introducesExample };
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
 import { classifyDialogueFact } from "../../../domain/dialogue-fact-classifier.js";
 import { correctionSignal } from "../recall-history-retrieval.js";
-import { calendarArrival, sceneDatePrefix, statedSceneTime } from "../../../domain/player-input.js";
+import { calendarArrival, elapsedSceneDate, sceneDatePrefix, sceneDurationCount, statedSceneTime } from "../../../domain/player-input.js";
 
 export interface DialogueTimeScope {
   readonly kind: "scene" | "clock";
@@ -23,12 +23,12 @@ interface TimeOptions {
   readonly localDate?: (iso: string) => string | undefined;
 }
 
-const duration = "[几一二两三四五六七八九十百半0-9]{1,5}(?:天|日|周|个?月|年)";
+const duration = sceneDurationCount + "(?:天|日|周|个?月|年)";
 const sceneStart = new RegExp([
   String.raw`^(?<open>[*＊（(【\[])?\s*(?:转眼间?[，,\s]*)?(?<shift>时间(?:来到|跳到))?`,
-  `(?:(?<elapsed>(?:又?过(?:去)?了|隔了)${duration}|${duration}过去了)`,
+  `(?<when>(?:(?<elapsed>(?:又?过(?:去)?了|隔了)${duration}|${duration}过去了)`,
   `|(?<relative>${duration}[之以过]?后)|翌日|次日|隔天|第[二三四五六七八九十2-9](?:天|晚|日))`,
-  String.raw`(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|清早|夜里))?(?<now>了)?(?=[，,。.！!:：\s*＊）)】\]]|$|(?<attached>[我他她]))`,
+  String.raw`(?:的?(?:一早|早晨|早上|上午|中午|下午|傍晚|晚上|清晨|清早|夜里))?)(?<now>了)?(?=[，,。.！!:：\s*＊）)】\]]|$|(?<attached>[我他她]))`,
 ].join(""), "u");
 const closing: Readonly<Record<string, string>> = { "（": "）", "(": ")", "【": "】", "[": "]", "*": "*", "＊": "＊" };
 const prospective = /打算|计划|要不要|接下来|(?:我|你|咱|他|她|大家)(?:们|俩)?(?:还|也)?(?:将要?|会|想再|要|再)/u;
@@ -90,7 +90,12 @@ export function nearbySceneTime(lines: readonly Pick<ConversationMessageView, "s
     if (previous?.sender === "user" && introducesExample(previous.content)) break;
     const time = statedSceneTime(line.content);
     if (time) return time;
-    if (isLaterScene(line.content) || correctionSignal(line.content)) break;
+    if (isLaterScene(line.content)) {
+      // 自然叙述和动作块沿用已到场判定。不能把邀约或转述中的相对时间写进账本。
+      const when = sceneDateCue(line.content.trim().replace(/^【场景[：:]\s*/u, "【"))?.groups?.when;
+      return when && elapsedSceneDate(when) ? when : undefined;
+    }
+    if (correctionSignal(line.content)) break;
   }
 }
 
@@ -176,7 +181,7 @@ export function dialogueTimeScope(
   if (scene) pending.forEach((m, i) => {
     if (!isLaterScene(m.content, pending[i - 1]?.content)) return;
     const date = sceneDatePrefix(statedSceneTime(m.content) ?? "");
-    if (date && date === day && /^(?:第|周|星期|礼拜|本|这|[^周]+月)/u.test(date)) return;
+    if (date && date === day && !elapsedSceneDate(date) && /^(?:\d{4}-\d{2}-\d{2}$|第|周|星期|礼拜|本|这|[^周]+月)/u.test(date)) return;
     index = i;
     day = date;
   });

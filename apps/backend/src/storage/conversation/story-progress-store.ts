@@ -3,6 +3,7 @@ import type { StoryLine, StoryProgressProjection } from "../../domain/story-prog
 import type { BuiltinSceneGroupKey } from "../../domain/dialogue-preset.js";
 import { sceneFields } from "../../domain/scene-field-overlay.js";
 import { VISIBLE_HISTORY_MESSAGE_SQL } from "../memory/evidence.js";
+import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/desktop-model-message.js";
 import { SceneLedgerStore } from "./scene-ledger-store.js";
 
 function sanitizePresentValue(value: unknown): unknown {
@@ -28,13 +29,13 @@ export class StoryProgressStore {
     hiddenMessages?: ReadonlySet<string>,
   ) {
     const excluded = JSON.stringify([...(hiddenMessages ?? [])]);
-    // V61 之后中断只看 Published。旧包只带正式历史，不读流式草稿；按渠道隔离避免手机闲聊抹掉现场待选。
-    const lines = this.db.prepare(`SELECT m.sender,m.sequence,m.created_at AS createdAt,m.status,r.display_name AS roleName,
+    // 只读跨端回答也会发在现场。续写有桌面工具，摘录和场景锚点都要按桌面模型权限取原件。
+    const lines = this.db.prepare(`SELECT m.message_id AS messageId,m.sender,m.sequence,m.created_at AS createdAt,m.status,r.display_name AS roleName,
       CASE WHEN m.status='interrupted' THEN COALESCE((SELECT published_text FROM execution_outputs
         WHERE message_id=m.message_id ORDER BY output_epoch DESC LIMIT 1),m.content) ELSE m.content END AS content
       FROM messages m JOIN windows w USING(window_id) JOIN roles r ON r.role_id=w.role_id
       WHERE w.role_id=? AND m.window_id=? AND COALESCE(m.channel, 'scene')=? AND ${VISIBLE_HISTORY_MESSAGE_SQL}
-        AND m.message_id NOT IN (SELECT value FROM json_each(?))
+        AND ${DESKTOP_MODEL_MESSAGE_SQL} AND m.message_id NOT IN (SELECT value FROM json_each(?))
       ORDER BY m.sequence DESC LIMIT 12`).all(this.roleId,windowId,channel,excluded) as StoryLine[];
     const ledger = new SceneLedgerStore(this.db, this.roleId);
     const scene = ledger.getWindowState(windowId, "story");
@@ -44,7 +45,7 @@ export class StoryProgressStore {
     const confirmedAnchors = this.db.prepare(`SELECT a.field_key AS key,a.updated_at AS at FROM scene_field_versions a
       WHERE a.role_id=? AND a.window_id=? AND a.status='confirmed'
         AND (a.source_message_id IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.message_id=a.source_message_id
-          AND m.window_id=a.window_id AND ${VISIBLE_HISTORY_MESSAGE_SQL}
+          AND m.window_id=a.window_id AND ${VISIBLE_HISTORY_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
           AND m.message_id NOT IN (SELECT value FROM json_each(?))))
       ORDER BY a.revision DESC,a.field_key LIMIT 24`).all(this.roleId,windowId,excluded) as {key:string; at:string}[];
     const changes = confirmedAnchors.flatMap(({key,at}) => {
@@ -64,6 +65,7 @@ export class StoryProgressStore {
   }
 
   save(p: StoryProgressProjection, now: string) {
+    // 旧表的段首缓存列非空。续写复用正式历史，不再单独记录或投放段首。
     this.db.prepare(`INSERT INTO story_progress_projections
       (window_id,role_id,source_sequence,scene_generation,recent_changes_json,active_thread_ids_json,
        pending_player_choices_json,recent_narrative_patterns_json,last_meaningful_change_at,updated_at)
@@ -73,7 +75,7 @@ export class StoryProgressStore {
       pending_player_choices_json=excluded.pending_player_choices_json,recent_narrative_patterns_json=excluded.recent_narrative_patterns_json,
       last_meaningful_change_at=excluded.last_meaningful_change_at,updated_at=excluded.updated_at`)
       .run(p.windowId,this.roleId,p.sourceSequence,p.sceneGeneration,JSON.stringify(p.recentChanges),
-        JSON.stringify(p.activeThreadIds),JSON.stringify(p.pendingPlayerChoices),JSON.stringify(p.recentNarrativePatterns),
+        JSON.stringify(p.activeThreadIds),JSON.stringify(p.pendingPlayerChoices),"[]",
         p.lastMeaningfulChangeAt ?? null,now);
   }
 }

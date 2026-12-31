@@ -1,5 +1,5 @@
 import { factTime } from "../../../../domain/memory-fact.js";
-import { anchorSceneDay, mentionedSceneClocks, sceneClockField, sceneDatePrefix } from "../../../../domain/player-input.js";
+import { anchorSceneDay, mentionedSceneClocks, sceneDatePrefix, withSceneDate } from "../../../../domain/player-input.js";
 import type { SceneLedgerPatch } from "../../../../domain/scene-ledger.js";
 import type { SceneExtractionInput } from "./contract.js";
 import { indexEvidence, validEvidence } from "./evidence.js";
@@ -54,7 +54,5 @@ export function reconcileSceneTime(input: SceneExtractionInput, patches: SceneLe
   const accepted = stated ? anchorSceneDay(stated, last)
     : external || candidate === undefined ? candidate : inlineTime(input, candidate, previous);
   if (accepted === undefined) return;
-  const storyTime = !sceneDatePrefix(accepted) && sceneClockField(accepted)
-    ? sceneDatePrefix(previous) + accepted : accepted;
-  patches.push({ timeAndScene: { storyTime } });
+  patches.push({ timeAndScene: { storyTime: withSceneDate(accepted, previous) } });
 }

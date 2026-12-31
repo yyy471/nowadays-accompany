@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { AgentGraphRunner } from "../../src/application/conversation/agent-graph.js";
 import { cognitionActions } from "../../src/application/mobile/mobile-cognition-review.js";
+import { StoryChoiceStore } from "../../src/storage/conversation/story-choice-store.js";
 import { desktopReplyHistory } from "../../src/storage/role/mobile-history.js";
 import { createFixture, ScriptedChatModel, type Fixture } from "../fixtures/conversation-fixture.js";
 import { answer, pairedChat } from "../fixtures/paired-chat.js";
@@ -20,6 +21,9 @@ async function pair(t: TestContext, f: Fixture, admin = true) {
   if (admin) allow();
   return {
     allow, calls:(f.model as ScriptedChatModel).requests,
+    revoke: () => host.mobile.manageCognition("revoke-cognition", {
+      deviceId: id, chatId: chat.chatId, expectedScopeVersion: 2, expectedPolicyVersion: 1,
+    }),
     async desktop(content:string) {
       const {message} = app.conversation.submitMessage(roleId,windowId,{
         submissionId:randomUUID(),sourcePlatform:"nowadays",channel:"scene",content,
@@ -34,6 +38,56 @@ async function pair(t: TestContext, f: Fixture, admin = true) {
     },
   };
 }
+
+test("故事续写带工具时只取普通桌面现场，授权中和撤权后均不复用跨端只读摘录与待选问句", async t => {
+  const local = "你愿意替魔术师拉开幕布吗？";
+  const shared = "你愿意拿麦芽糖换我的彩带吗？";
+  const channels: (string | undefined)[] = [];
+  const f = createFixture([local, "我还在路上。", "铜铃藏在袖筒里。" + shared, "帷幔轻轻晃动。", "灯光暗了。"].map(answer), {
+    createTurnEngine(deps, checkpoints) {
+      channels.push(deps.executionChannel);
+      return new AgentGraphRunner(deps, checkpoints);
+    },
+  });
+  const { app, roleId, windowId } = f;
+  app.services.roles.updateWindowSettings(roleId, windowId, { dialogueMode: "story", storyAutoContinue: true });
+  const { desktop, sms, calls, revoke } = await pair(t, f);
+  const first = await desktop("戏班子要开场了。");
+  await sms("我喜欢麦芽糖。河堤上有狐狸。");
+  await desktop("后台的箱子好沉。");
+  assert.match(calls[2]!.system, /麦芽糖/);
+  assert.deepEqual(calls[2]!.tools, []);
+  assert.ok(app.services.messages.list(roleId, windowId, null, 20).items.some(m => m.content.includes(shared)));
+
+  const advance = async () => {
+    app.conversation.submitStoryContinue(roleId, windowId, { submissionId: randomUUID() });
+    await app.conversation.waitForIdle(roleId);
+    const request = calls.at(-1)!;
+    assert.ok(request.tools.length > 0);
+    assert.ok(request.turnContext?.includes(local));
+    assert.match(JSON.stringify(request.messages), /后台的箱子好沉/);
+    assert.doesNotMatch(JSON.stringify(request), /麦芽糖|狐狸|铜铃|袖筒|彩带/);
+  };
+  await advance();
+  app.roleAccess.withStore(roleId, ({ business: { db } }) => {
+    const choices = new StoryChoiceStore(db, roleId);
+    const now = new Date().toISOString();
+    assert.deepEqual(choices.project(windowId, now, []).pendingPlayerChoices, [local]);
+    // 模拟旧版已收录的待选项。复用旧索引、按剧情时钟回放时都要核对权限。
+    const inserted = db.prepare(`INSERT INTO story_player_choices
+      (choice_id, role_id, window_id, source_message_id, source_sequence, question, status, updated_at)
+      SELECT m.message_id || ':0', ?, m.window_id, m.message_id, m.sequence, ?, 'open', ?
+      FROM messages m JOIN mobile_cognition_deliveries d USING(execution_id)
+      WHERE m.window_id=? AND m.sender='assistant' AND d.channel='desktopRp' AND d.invalidated_at IS NULL`)
+      .run(roleId, shared, now, windowId);
+    assert.equal(inserted.changes, 1);
+    assert.deepEqual(choices.project(windowId, now, []).pendingPlayerChoices, [local]);
+    assert.deepEqual(choices.project(windowId, now, [], new Set([first])).pendingPlayerChoices, [local]);
+  });
+  revoke();
+  await advance();
+  assert.deepEqual(channels, ["desktop_privileged", "mobile", "desktop_rp_readonly", "desktop_privileged", "desktop_privileged"]);
+});
 
 test("桌面只读续聊保留本窗现场原话，手机原文和共享派生回答不会混入后续历史", async t => {
   const channels:(string|undefined)[] = [];
@@ -94,6 +148,32 @@ test("普通角色不能取得桌面共享通道，双向请求各自只见本�
   assert.doesNotMatch(JSON.stringify(calls[2]),/玫瑰酥|想尝尝/);
   f.app.roleAccess.withStore(f.roleId,({business}) =>
     assert.throws(() => desktopReplyHistory(business.db,f.roleId,f.windowId,7),denied));
+});
+
+test("只读现场按来句回拨，用户原话锚定在所写时刻且不改账本", async t => {
+  const f = createFixture(["在北窗。", "熏好的茶叶运走了。", "收到。", "你稍等。"].map(answer));
+  const { desktop, sms, calls } = await pair(t, f);
+  function move(storyTime: string) {
+    const { state, version } = f.app.conversation.getWindowSceneState(f.roleId, f.windowId);
+    f.app.conversation.updateWindowSceneState(f.roleId, f.windowId, {
+      state: { ...state, timeAndScene: { ...state.timeAndScene, clockMode: "story", storyTime } }, expectedVersion: version,
+    });
+  }
+  move("第1天上午");
+  await desktop("滤网搁哪儿了？");
+  move("第9天晚上");
+  await desktop("骡队出山了。");
+  await sms("我喜欢紫苏梅子。");
+  const id = await desktop("【场景：第5天午后，茶棚】还有空杯子吗？");
+  assert.deepEqual(calls[3]!.tools, []);
+  assert.match(calls[3]!.system, /紫苏梅子/u);
+  assert.match(JSON.stringify(calls[3]!.messages), /滤网/u);
+  assert.doesNotMatch(JSON.stringify(calls[3]), /骡队|运走/u);
+  assert.equal(f.app.conversation.getWindowSceneState(f.roleId, f.windowId).state.timeAndScene.storyTime, "第9天晚上");
+  f.app.roleAccess.withStore(f.roleId, ({ business }) => {
+    assert.equal(business.db.prepare("SELECT story_time FROM experience_references WHERE source_id=?")
+      .pluck().get(id), "第5天午后");
+  });
 });
 
 test("授权后的只读现场按剧情坐标选取原话，回拨前后保留玩家的时序与手机授权", async t => {
