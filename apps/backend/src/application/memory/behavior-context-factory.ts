@@ -1,3 +1,4 @@
+import { isOpenEndedDirectGreeting } from "../../domain/direct-greeting.js";
 import { NostalgiaProjection } from "./nostalgia-projection.js";
 import { relationshipGuidance } from "./relationship-projection.js";
 import { LifeProjectService } from "./life-project-service.js";
@@ -24,18 +25,6 @@ type Focus =
   | { mode: "autonomy"; query: string; reflection: boolean }
   | { mode: "passive" };
 
-// 仅接受第一人称/已完成态归来报备或纯开放问候（涵盖时段/周末/节日问候及各类语气助词），排除祈使命令与提问（Codex M10-2）。
-const openGreetingClause = /^(?:(?:我|咱)(?:终于|刚|刚刚|今天)?(?:回来|回家|回到家|到家|下班|放学|忙完|起床|睡醒)[啦了]+[呀啊哦呐嘛]*|(?:终于|刚|刚刚)(?:回来|回家|回到家|到家|下班|放学|忙完|起床|睡醒)[啦了]+[呀啊哦呐嘛]*|(?:回来|回家|回到家|到家|下班|放学|忙完|起床|睡醒)[啦了]+[呀啊哦呐嘛]*|我来了[呀啊哦呐]*|刚醒[啦了]*[呀啊哦呐]*|(?:早|早安|早上好|午安|中午好|下午好|晚上好|晚安|嗨|哈喽|你好|您好|hi|hello|hey)[呀啊哦呐嘛啦]*|(?:周末|假期|新年|春节|元旦|中秋|国庆|圣诞|节日|过年|周一|周二|周三|周四|周五|周六|周日|星期[一二三四五六日天])(?:好|安|愉快|快乐)[呀啊哦呐嘛啦]*|在吗|在不在|在干嘛|干嘛呢|在忙吗|忙不忙|最近怎么样|今天怎么样|今天过得怎么样|过得怎么样|还好吗|好久不见|想你了[呀啊哦]*|我想你了[呀啊哦]*)$/iu;
-
-/** 仅识别纯粹的归来、问候或开放寒暄，不在具体提问/命令/任务指令下硬插无关牵挂。 */
-export function isOpenEndedDirectGreeting(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 32) return false;
-  const clauses = trimmed.split(/[，,。！？!?~～…\s]+/u).filter(Boolean);
-  if (!clauses.length || clauses.length > 3) return false;
-  return clauses.every(clause => openGreetingClause.test(clause));
-}
-
 /** 一个执行一个实例。卡和阶段由 RP 运行时冻结，这里只重读当前听众能用的经历。 */
 export class BehaviorContextFactory {
   readonly visibility: ExperienceResolver;
@@ -52,8 +41,9 @@ export class BehaviorContextFactory {
   constructor(private readonly db: Database.Database, private readonly roleId: string,
       private readonly audience: ExperienceAudience, private readonly focus: Focus,
       turn?: { executionId: string; timeZone: string | undefined;
-        recent?: () => readonly (ConversationMessageView & { readonly interactionKey?: string })[] }) {
-    this.visibility = new ExperienceResolver(db, roleId, audience);
+        recent?: () => readonly (ConversationMessageView & { readonly interactionKey?: string })[] },
+      workspaceDir?: string) {
+    this.visibility = new ExperienceResolver(db, roleId, audience, workspaceDir);
     if (turn?.recent) this.recent = turn.recent;
     if (turn && focus.mode === "direct") this.nostalgia = new NostalgiaProjection(db,roleId,audience,
       this.visibility,turn.executionId,turn.timeZone,focus.userLine,turn.recent);

@@ -361,12 +361,12 @@ export function historyLookupTool(
         return { status: "failed", diagnosticCode: "HISTORY_TASK_REQUIRED" };
       }
       const memoryReads: MemoryDelivery[] = [];
-      const result = access.withStore(roleId, ({ business }) => {
+      const result = access.withStore(roleId, ({ business, paths }) => {
         if ((expanded || scope === "user_quote") && !canReadUserQuotes(business.db, roleId, context.windowId, context.executionId)) {
           return id ? { entry: null, nextOffset: null } : { entries: [], nextOffset: null };
         }
         const { hiddenIds, project } = historyProjection(business.db, roleId, scope === "window" ? context.windowId : undefined,
-          audience ?? directAudience(roleId, context.windowId, "scene"), webProjection);
+          audience ?? directAudience(roleId, context.windowId, "scene"), webProjection, paths.workspaceDir);
         const params = { roleId, windowId: context.windowId, taskId: context.taskId, scope, hiddenIds };
         if (id !== undefined) {
           const row = business.db.prepare(`${historyRowsSql}
@@ -573,6 +573,7 @@ export function findAgentEvidence(
   const scopes: HistoryScope[] = scope.taskId === null ? [scope] : [scope, { ...scope, scope: "task" }];
   const audience = directAudience(scope.roleId, scope.windowId, "scene");
   if (scope.storyTime !== undefined) audience.storyTime = scope.storyTime;
+  // 自动取证先在库内选出必要的旧回执。实际入选的日记由出站 projectMessages 核对文件，避免逐条读取整窗历史。
   const { hiddenIds, project } = historyProjection(db, scope.roleId, scope.taskId === null ? scope.windowId : undefined,
     audience, webProjection);
   const selected = new Map<string, { row: HistoryRow; scope: HistoryScope["scope"] }>();
@@ -614,9 +615,9 @@ export function findAgentEvidence(
 }
 
 function historyProjection(db: Database.Database, roleId: string, windowId: string | undefined,
-  audience: ExperienceAudience, webProjection?: WebToolProjection) {
+  audience: ExperienceAudience, webProjection?: WebToolProjection, workspaceDir?: string) {
   const hidden = hiddenStoryMessages(db, roleId, windowId, audience.storyTime);
-  const resolver = new ExperienceResolver(db, roleId, audience);
+  const resolver = new ExperienceResolver(db, roleId, audience, workspaceDir);
   return {
     hiddenIds: JSON.stringify([...hidden]),
     project: (row: HistoryRow) => projectRow(db, roleId, row, hidden, resolver, webProjection),

@@ -1,6 +1,7 @@
 import { ReminderDeliveryStore } from "./reminder-delivery-store.js";
 import { AutonomyScheduleStore } from "./autonomy-schedule-store.js";
 import { AutonomyArbitrationStore } from "./autonomy-arbitration-store.js";
+import { activityForExecution } from "./autonomy-execution.js";
 import { ReflectionOpportunityStore } from "./reflection-opportunity-store.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -16,28 +17,13 @@ import {
 
 export const DEFAULT_AUTONOMY_DAILY_LIMIT = 200;
 
-/** 活动续行会更新 execution_id；用最初唤醒的执行定位当时已经启动的最近一次活动。 */
-const activityForExecution = `SELECT a.activity_id
-  FROM execution_tasks et JOIN autonomy_activities a ON a.task_id = et.task_id AND a.role_id = x.role_id
-  JOIN executions current ON current.execution_id = a.execution_id
-  WHERE et.execution_id = x.execution_id AND et.relation IN ('initiates','continues')
-    AND CASE WHEN current.trigger_type = 'autonomous' AND current.created_at = a.started_at
-                   AND current.window_id = a.window_id THEN current.rowid
-      ELSE COALESCE((SELECT MIN(first.rowid) FROM executions first JOIN execution_tasks started
-        ON started.execution_id = first.execution_id AND started.task_id = a.task_id
-         AND started.relation IN ('initiates','continues')
-        WHERE first.role_id = a.role_id AND first.window_id = a.window_id
-          AND first.trigger_type = 'autonomous' AND first.created_at = a.started_at), current.rowid)
-      END <= x.rowid
-  ORDER BY a.started_at DESC, a.rowid DESC LIMIT 1`;
-
 // V25 的回填也使用这条查询。删除状态在 V34 引入，读取正文时另行检查。
-const verifiedAutonomyShares = `SELECT (${activityForExecution}) AS activity_id, m.message_id, s.stream_event_id
+export const verifiedAutonomyShares = `SELECT (${activityForExecution}) AS activity_id, m.message_id, s.stream_event_id, s.execution_id
     FROM execution_stream_events s JOIN executions x ON x.execution_id = s.execution_id AND x.role_id = s.role_id
-    JOIN messages m ON m.message_id = json_extract(s.payload_json,'$.replyMessageId')
+    JOIN messages m ON m.message_id = CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.replyMessageId') END
       AND m.window_id = s.window_id AND m.execution_id = s.execution_id
     JOIN windows w ON w.window_id = m.window_id AND w.role_id = s.role_id
-    WHERE s.event_type = 'message_completed' AND json_extract(s.payload_json,'$.proactive') = 1
+    WHERE s.event_type = 'message_completed' AND json_valid(s.payload_json) AND json_extract(s.payload_json,'$.proactive') = 1
       AND json_extract(s.payload_json,'$.source') = 'autonomy_share'
       AND m.sender = 'assistant' AND m.status IN ('completed', 'interrupted')
       AND w.window_id = (SELECT main.window_id FROM windows main

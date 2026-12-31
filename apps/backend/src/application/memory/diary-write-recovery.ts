@@ -40,6 +40,17 @@ export function readDiaryFile(target: string) {
   }
 }
 
+/** 只核对本次将要交付的原件。外部改删或路径不再可信时撤下快照，不覆盖用户编辑。 */
+export function diaryFileMatches(workspaceDir: string, relativePath: string, expectedHash: string, expectedBytes?: number) {
+  try {
+    const target = safeWorkspacePath(workspaceDir, relativePath);
+    if (expectedBytes !== undefined && fs.lstatSync(target, { throwIfNoEntry: false })?.size !== expectedBytes) return false;
+    return readDiaryFile(target)?.hash === expectedHash;
+  } catch {
+    return false;
+  }
+}
+
 function conflict(): never {
   throw new AppError(409, "DIARY_WRITE_CONFLICT", "日记在写入期间发生了其他修改，已保留现有文件");
 }

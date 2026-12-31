@@ -12,6 +12,8 @@ import { MemoryInvalidationService } from "./memory-invalidation-service.js";
 import { randomUUID } from "node:crypto";
 import { memoryQueryTokens, recallSearchTerms } from "../../domain/memory-query-tokens.js";
 import { specificTopicAnchors } from "../../domain/character-thread.js";
+import { classifyDialogueFact } from "../../domain/dialogue-fact-classifier.js";
+import { personalSpeechLines, isOpenEndedDirectGreeting, personalOpening } from "../../domain/direct-greeting.js";
 import { PLAYER_ID } from "../../domain/experience-reference.js";
 import { linkedDiary } from "../../storage/memory/linked-diary-store.js";
 import type Database from "better-sqlite3";
@@ -46,6 +48,7 @@ import type {
   SummaryEvidenceItem,
 } from "../../domain/memory.js";
 import {
+  AUTO_BRIEF_CHARS,
   DEFAULT_DIARY_SEGMENT_CHARS,
   MAX_DIARY_SEGMENT_CHARS,
 } from "../../domain/memory.js";
@@ -308,8 +311,8 @@ export class MemoryQueryService {
       const retrievalId = randomUUID();
       const now = this.now().toISOString();
       try {
-        const limited = this.runSearch(store, roleId, request, context);
-        this.includePersonalDiary(store, roleId, request, context, limited, now);
+        const limited = this.runSearch(store, roleId, request, context, storage.paths?.workspaceDir);
+        this.includePersonalDiary(storage, roleId, request, context, limited, now);
         context.signal?.throwIfAborted();
         store.saveRetrieval({
           retrievalId,
@@ -378,12 +381,13 @@ export class MemoryQueryService {
       if (!request.types?.length || request.types.includes("diary")) this.diaryWrites(roleId, storage).recoverPending();
       const db = storage.business.db;
       const rows = this.collectCandidates(db, roleId, request);
+      const relevant = directDiaryFilter(context);
       const allowed = new ExperienceResolver(db, roleId, context.audience).allowed(rows.map(({document: d}) =>
         ({type: d.record_type, id: d.record_id})));
-      const candidates = rows.filter(({document: d}) => allowed.has(d.record_type + ":" + d.record_id));
+      const candidates = rows.filter(({document: d}) => allowed.has(d.record_type + ":" + d.record_id) && relevant(d, true));
       const matches = this.matchDocuments(db, roleId, terms);
       const ftsMatchedIds = this.rankFtsMatches(
-        candidates,
+        candidates.filter(({document}) => relevant(document)),
         tokens,
         matches,
       );
@@ -572,11 +576,11 @@ export class MemoryQueryService {
       const limit=request.limit ?? 20;
       const reorder=context.mode==="auto" && !request.dateFrom && !request.dateTo && !!request.query?.trim() &&
          !/查找|查一下|搜索|检索|原话|原文|哪天|几号|什么时候/u.test(request.query);
-      const legal = new ExperienceResolver(db, roleId, context.audience).select(
+      const legal = new ExperienceResolver(db, roleId, context.audience, storage.paths?.workspaceDir).select(
         ranked, reorder ? limit*3 : limit, context.mode === "manual", limitCompoundHits(terms));
       const visible=reorder ? rerankMemories(db,roleId,legal,request.query!,limit) : legal;
       const items = searchResults(store, roleId, visible, tokens, context, this.timeZone, true);
-      this.includePersonalDiary(store, roleId, request, context, items, now);
+      this.includePersonalDiary(storage, roleId, request, context, items, now);
       const retrievalId = randomUUID();
       signal?.throwIfAborted();
       store.saveRetrieval({
@@ -610,7 +614,7 @@ export class MemoryQueryService {
   ): Promise<Map<number, Float32Array>> {
     // 等待查询或上批向量时可能已更正、精炼或撤回。队列不保留旧正文，每批发送前按原哈希复核。
     // CROSS JOIN 让 SQLite 从批内编号逐个查主键，避免每批扫描该角色的全部文档。
-    const batch = this.access.withStore(roleId, ({ business }) => {
+    const batch = this.access.withStore(roleId, ({ business, paths }) => {
       const rows = business.db.prepare(
         `SELECT ids.key AS position, d.title, d.body, d.record_type AS type, d.record_id AS id
          FROM json_each(?) ids CROSS JOIN memory_search_documents d
@@ -618,9 +622,11 @@ export class MemoryQueryService {
       ).all(JSON.stringify(pending.map(item => item.documentId)), roleId) as Array<{
         position: number; title: string; body: string; type: string; id: string;
       }>;
-      const allowed = new ExperienceResolver(business.db, roleId).allowed(rows);
+      const resolver = new ExperienceResolver(business.db, roleId, undefined, paths?.workspaceDir);
+      const allowed = resolver.allowed(rows);
       return rows.flatMap(row => {
         if (!allowed.has(row.type + ":" + row.id)) return [];
+        if (row.type === "diary" && !resolver.matchesDiaryVersion(row.id, sha256(row.body))) return [];
         const item = pending[row.position]!;
         const text = `${row.title}\n${row.body}`;
         return sha256(text) === item.contentHash ? [{ documentId: item.documentId, text }] : [];
@@ -1002,7 +1008,8 @@ export class MemoryQueryService {
         const createdAt = this.now().toISOString();
         const occurredAt = input.occurredAt ?? createdAt;
         const experienceDate = localDateFromIso(occurredAt, this.timeZone);
-        const soloEntry = soloExecutionId && eventIds.length === 1 ? { executionId: soloExecutionId, eventId: eventIds[0]! } : undefined;
+        const soloEntry = soloExecutionId && eventIds.length <= 1
+          ? { executionId: soloExecutionId, ...(eventIds.length && { eventId: eventIds[0]! }) } : undefined;
         return {
           diaryId, operationKind: "create", relativePath: `diaries/${experienceDate}/${diaryId}.md`,
           previousHash: null, targetHash: sha256(input.content), targetContent: input.content,
@@ -1154,7 +1161,7 @@ export class MemoryQueryService {
   }
 
   /** 只使用检索后剩余的一个位置。沿本人明确关联的事件，补上当时的感受，保持普通日记的投递与撤回路径。 */
-  private includePersonalDiary(store: MemoryStore, roleId: string, request: MemorySearchRequest, context: SearchContext,
+  private includePersonalDiary(storage: RoleStorage, roleId: string, request: MemorySearchRequest, context: SearchContext,
       items: MemorySearchItem[], now: string) {
     const { directText, audience } = context;
     if (context.mode !== "auto" || !directText || !context.executionId || audience?.actorId !== roleId ||
@@ -1162,12 +1169,11 @@ export class MemoryQueryService {
         [...audience.presentIds, ...audience.recipientIds].some(id => id !== roleId && id !== PLAYER_ID) ||
         !request.types?.includes("diary") || tagFiltersOf(request).length || items.length >= (request.limit ?? 20) ||
         items.some(i => i.type === "diary")) return;
-    const terms = new Set(recallSearchTerms(directText, "auto").tokens);
-    const topics = specificTopicAnchors(directText).filter(t => terms.has(t));
+    const { topics } = directDiaryTopics(directText);
     const contains = (text: string, topic: string) => text.normalize("NFKC").toLowerCase().includes(topic);
     const event = items.find(i => i.type === "event" && topics.some(term => contains(i.title, term)));
     if (!event) return;
-    const db = store.getDatabase();
+    const db = storage.business.db;
     const diary = linkedDiary(db, roleId, audience.scope.windowId, event.id, now);
     if (!diary || request.dateFrom && diary.experienceDate < request.dateFrom ||
         request.dateTo && diary.experienceDate > request.dateTo ||
@@ -1176,7 +1182,7 @@ export class MemoryQueryService {
     const snippet = diary.body.replace(/\s+/gu, " ").trim();
     // 找不到正文命中位置时不截半句，尤其不要丢掉后面的否定或改口。
     if (!snippet || snippet.length > AUTO_BRIEF_CHARS ||
-        !new ExperienceResolver(db, roleId, audience).canRead("diary", diary.id)) return;
+        !new ExperienceResolver(db, roleId, audience, storage.paths.workspaceDir).canRead("diary", diary.id)) return;
     items.push({ type: "diary", id: diary.id, title: diary.title, snippet, diaryHash: diary.hash, experienceDate: diary.experienceDate,
       rank: items.length + 1 });
   }
@@ -1186,6 +1192,7 @@ export class MemoryQueryService {
     roleId: string,
     request: MemorySearchRequest,
     context: SearchContext,
+    workspaceDir?: string,
   ): MemorySearchItem[] {
     const {mode} = context;
     const db = store.getDatabase();
@@ -1203,6 +1210,7 @@ export class MemoryQueryService {
       )
       .all(...(filterByMatch ? [roleId, JSON.stringify([...matches.keys()])] : [roleId])) as DocumentRow[];
     const wantedTypes = new Set(request.types ?? []);
+    const relevant = directDiaryFilter(context);
     const tagFilters = tagFiltersOf(request);
     const eventTags = tagFilters.length ? this.loadEventTags(db, roleId) : undefined;
     const items: Array<RankedMemory & {
@@ -1213,7 +1221,7 @@ export class MemoryQueryService {
     }> = [];
     for (const document of documents) {
       const match = matches.get(document.document_id);
-      if (wantedTypes.size > 0 && !wantedTypes.has(document.record_type)) {
+      if ((wantedTypes.size > 0 && !wantedTypes.has(document.record_type)) || !relevant(document)) {
         continue;
       }
       const experienceDate = this.experienceDateOf(
@@ -1266,7 +1274,7 @@ export class MemoryQueryService {
     const limit=request.limit ?? 20;
     const reorder=context.mode==="auto" && !request.dateFrom && !request.dateTo && !!request.query?.trim() &&
        !/查找|查一下|搜索|检索|原话|原文|哪天|几号|什么时候/u.test(request.query);
-    const legal = new ExperienceResolver(db, roleId, context.audience).select(
+    const legal = new ExperienceResolver(db, roleId, context.audience, workspaceDir).select(
       items, reorder ? limit*3 : limit, context.mode === "manual", limitCompoundHits(terms));
     const visible=reorder ? rerankMemories(db,roleId,legal,request.query!,limit) : legal;
     return searchResults(store, roleId, visible, tokens, context, this.timeZone);
@@ -1773,6 +1781,29 @@ async function embedWithTimeout(
   }
 }
 
+function directDiaryTopics(input: string) {
+  const lines = personalSpeechLines(input, "topic")
+    .filter(line => !isOpenEndedDirectGreeting(line) && !personalOpening(line));
+  const text = lines.join(" ");
+  const terms = new Set(recallSearchTerms(text, "auto").tokens);
+  return { lines, topics: specificTopicAnchors(text).filter(t => terms.has(t)) };
+}
+
+/** 自动带回私人原文时，寒暄、时段和上一轮借来的词不能单独占位。角色仍可主动按日期或语义深查。 */
+function directDiaryFilter(context: SearchContext) {
+  const scope = context.audience?.scope;
+  if (context.mode !== "auto" || !context.directText || scope?.kind !== "direct") return () => true;
+  const { lines, topics } = directDiaryTopics(context.directText);
+  // 明确问起一件事时允许不同措辞的语义命中。全文检索仍只凭本轮话题，不能借时段词入选。
+  const question = topics.length > 0 && lines.some(quote =>
+    classifyDialogueFact({ quote, channel: scope.channel, speaker: "user", form: "input" }, false).statement === "question");
+  return (doc: DocumentRow, semantic = false) => {
+    if (doc.record_type !== "diary" || semantic && question) return true;
+    const text = doc.body.normalize("NFKC").toLowerCase();
+    return topics.some(term => text.includes(term));
+  };
+}
+
 /** 只靠补词入选的记录共享两个名额。原词、语义、显式查询仍走原有排序和上限。 */
 function limitCompoundHits({ tokens, extra }: ReturnType<typeof recallSearchTerms>) {
   if (!extra?.size) return;
@@ -1811,7 +1842,7 @@ function searchResults(
       snippet = makeSnippet(body, tokens);
     }
     items.push({ type, id, title, snippet, experienceDate, rank: items.length + 1,
-      ...(mode === "auto" && type === "diary" && { diaryHash: sha256(body) }) });
+      ...(mode !== "manual" && type === "diary" && { diaryHash: sha256(body) }) });
   }
   return items;
 }
@@ -1845,8 +1876,6 @@ function makeSnippet(body: string, tokens: readonly string[]): string {
   const snippet = body.slice(bestStart, bestEnd).replace(/\s+/g, " ").trim();
   return `${bestStart > 0 ? "…" : ""}${snippet}${bestEnd < body.length ? "…" : ""}`;
 }
-
-const AUTO_BRIEF_CHARS = 400;
 
 interface EventPart {
   kind: MemoryClaimRecord["kind"] | "summary" | "feeling";

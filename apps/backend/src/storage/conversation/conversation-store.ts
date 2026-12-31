@@ -1632,12 +1632,6 @@ export class ConversationStore {
         ...(this.timeZone === undefined ? {} : { timeZone: this.timeZone }),
         now,
       });
-      // 延后投递时，独处可能早已结算。已由产物或阅读原件承载的经历不再借分享重复整理。
-      if (input.source==="autonomy_share") this.db.prepare(`INSERT OR IGNORE INTO autonomy_evidence_policy
-        SELECT e.evidence_id,e.role_id,e.execution_id,'excluded','published_copy',0,NULL,'ALREADY_RECORDED',r.policy_version
-        FROM evidence_records e JOIN autonomy_records r USING(role_id,execution_id)
-        WHERE e.role_id=? AND e.source_kind='message' AND e.source_id=?
-          AND r.record_kind IN ('grounded_experience','authored_artifact','meaningful_change')`).run(this.roleId,message.messageId);
       const segments = this.writer.insertMessageSegments(
         message.messageId,
         input.windowId,
@@ -1687,6 +1681,8 @@ export class ConversationStore {
         },
         now,
       });
+      if (input.source === "autonomy_share") new AutonomyRecordStore(this.db, this.roleId)
+        .recordShare(input.executionId, message.messageId, now);
       return message;
     })();
   }
@@ -2055,7 +2051,8 @@ export class ConversationStore {
       else if (!activity.wakeId.startsWith("role-exchange:")) throw Error("PEER_RECEIPT_INVALID");
       const output=this.outputs.readLatestOutput(executionId);
       if (output?.state==="open") this.outputs.discard({...output,now});
-      const patch=outcome==="quiet" || outcome==="peer"?{}:input.statePatch;
+      // 安静收尾只省去发言和笔记。独处时已经接受的状态更新仍随执行一起提交。
+      const patch=outcome==="peer"?{}:input.statePatch;
       const version=execution.stateVersionLoaded!;
       const changed=this.db.prepare("UPDATE roles SET state_json=?,state_version=state_version+1,updated_at=? WHERE role_id=? AND state_version=?")
         .run(JSON.stringify({...this.readRoleState(),...patch}),now,this.roleId,version);

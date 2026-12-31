@@ -1,6 +1,7 @@
 import { localDateAndHourFromMs, localDateHourMs } from "../../domain/autonomy-clock.js";
 import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { AutonomyArbitrationStore } from "./autonomy-arbitration-store.js";
+import { activityForExecution } from "./autonomy-execution.js";
 import type Database from "better-sqlite3";
 import type { ReflectionOpportunity } from "../../domain/reflection-opportunity.js";
 
@@ -114,13 +115,29 @@ export class ReflectionOpportunityStore {
         FROM reflection_opportunities WHERE role_id=? AND active_wake_id=? AND status='claimed'`)
         .get(this.roleId,wakeId) as {id:string;seq:number|null;kind:string;attempts:number;expires:string|null}|undefined;
       if (!row) return;
-      // 已交付的外部效果即为消费凭据。后续收尾失败也不能开启另一轮输出。
+      // 续行会把执行号移到末段，前段已提交的操作仍归原活动。日记先写日志再保存工具结果，
+      // 中途退出时由原操作恢复，不能另开一次反思重复追加。没有落日志或已经失败的操作仍可重试。
       const applied = failed && this.db.prepare(`SELECT 1 FROM autonomy_activities a WHERE a.role_id=? AND a.wake_id=? AND (
         a.shared_message_id IS NOT NULL
-        OR EXISTS (SELECT 1 FROM proactive_share_candidates c WHERE c.execution_id=a.execution_id AND c.status IN ('pending','delivered'))
-        OR EXISTS (SELECT 1 FROM autonomy_schedule_commands c WHERE c.execution_id=a.execution_id AND c.status='applied' AND c.operation<>'list')
-        OR EXISTS (SELECT 1 FROM tool_calls t WHERE t.execution_id=a.execution_id AND t.tool_name='memory_write'
-          AND t.status='success' AND json_extract(t.args_json,'$.action')='diary'))`).get(this.roleId,wakeId);
+        OR EXISTS (SELECT 1 FROM execution_tasks et JOIN executions x USING(execution_id)
+          WHERE et.task_id=a.task_id AND et.relation IN ('initiates','continues')
+            AND x.role_id=a.role_id AND x.window_id=a.window_id
+            AND (x.execution_id=a.execution_id OR (${activityForExecution})=a.activity_id)
+            AND (EXISTS (SELECT 1 FROM proactive_share_candidates c WHERE c.role_id=a.role_id
+                    AND c.execution_id=x.execution_id AND c.status IN ('pending','delivered'))
+              OR EXISTS (SELECT 1 FROM autonomy_schedule_commands c WHERE c.role_id=a.role_id
+                    AND c.execution_id=x.execution_id AND c.status='applied' AND c.operation<>'list')
+              OR EXISTS (SELECT 1 FROM tool_calls t WHERE t.execution_id=x.execution_id AND t.tool_name='memory_write'
+                    AND t.status='success' AND json_extract(t.args_json,'$.action')='diary')
+              OR EXISTS (SELECT 1 FROM execution_stream_events s JOIN diary_write_journal j ON j.role_id=s.role_id
+                    AND j.operation_id='diary:'||CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json,'$.internalStepKey') END
+                  WHERE s.role_id=a.role_id AND s.execution_id=x.execution_id AND s.window_id=a.window_id
+                    AND s.event_type='tool_started' AND j.state IN ('prepared','file_committed','completed')
+                    AND CASE WHEN json_valid(s.payload_json) THEN
+                      json_extract(s.payload_json,'$.toolName')='memory_write' AND json_extract(s.payload_json,'$.purpose')='autonomous'
+                      AND json_extract(s.payload_json,'$.executionId')=x.execution_id AND json_extract(s.payload_json,'$.taskId')=a.task_id
+                      AND json_extract(s.payload_json,'$.internalStepKey')=json_extract(s.payload_json,'$.toolCallId') END)
+            )))`).get(this.roleId,wakeId);
       if (applied) failed=false;
       const busy=failed && /MAINTENANCE|UNBOUND|NO_BINDING|MODEL_NOT_BOUND|FOREGROUND|BUSY|TYPING|USER_MESSAGE/u.test(errorCode ?? "");
       const delays=row.kind==="evening" ? [5,15] : row.kind==="post_memory" ? [5,20,60] : [];

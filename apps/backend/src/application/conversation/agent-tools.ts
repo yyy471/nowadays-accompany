@@ -1,4 +1,5 @@
 import { assertAutonomyFinish } from "./autonomy-outcome-classifier.js";
+import { diaryToolPage } from "../memory/memory-read-projection.js";
 import { shareArguments } from "../../domain/proactive-share.js";
 import { rethinkSchema, rethinkToolSchema } from "../../domain/memory-rethink.js";
 import { preferenceProposalSchema } from "../../domain/learned-preference.js";
@@ -652,20 +653,23 @@ function memoryQueryTool(
             const result = searchMode === "local"
               ? memory.search(roleId, parsed.data, lookup)
               : await memory.searchHybrid(roleId, parsed.data, lookup);
+            // 正文版本只随内部读取凭据保留，不写入原始或模型可见的搜索结果。
+            const items = result.items.map(({ diaryHash: _hash, ...item }) => item);
             return {
               status: "success",
-              rawResponse: { action: "search", ...result },
-              memoryReads: result.items.map(({ type, id }) => ({
+              rawResponse: { action: "search", ...result, items },
+              memoryReads: result.items.map(({ type, id, diaryHash }) => ({
                 type,
                 id,
                 retrievalId: result.retrievalId,
+                ...(diaryHash && { diaryHash }),
               })),
               adaptedResult: {
                 action: "search",
                 status: !result.items.length && !result.facts?.length ? "no_match" : "succeeded",
                 ...(result.facts?.length && {facts: result.facts}),
                 retrievalId: result.retrievalId,
-                items: result.items,
+                items,
               },
             };
           } catch (error) {
@@ -777,7 +781,7 @@ function memoryQueryTool(
           status: "success",
           rawResponse: { action: "diary", ...segment },
           memoryReads: segment.content ? [{ type: "diary", id: diaryId, diaryHash }] : [],
-          adaptedResult: truncateValue({ action: "diary", ...segment }, TOOL_RESULT_LIMIT),
+          adaptedResult: diaryToolPage(segment),
         };
       });
     },

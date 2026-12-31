@@ -833,7 +833,8 @@ export class ConversationScheduler implements ConversationSchedulerPort {
         if (task.origin === "autonomous") {
           const activity = new AutonomyStore(business.db, roleId, this.ctx.timeZone)
             .resumeActivity(task.taskId, execution, continuation.sourceExecutionId);
-          if (stopped && !activity && business.getWindow(roleId, continuation.windowId).source === "nowadays-autonomy")
+          // 独处窗口的每一段都必须接回原活动。主窗接手自主提问后可以只续原任务。
+          if (!activity && business.getWindow(roleId, continuation.windowId).source === "nowadays-autonomy")
             throw new AppError(409, "AUTONOMY_CONTINUATION_STALE", "自主活动归属已变化");
           autonomy = {
             activityId: activity?.activityId ?? null, wakeId: activity?.wakeId ?? null,
@@ -854,9 +855,11 @@ export class ConversationScheduler implements ConversationSchedulerPort {
       return true;
     } catch (error) {
       if (continuation.engineering) console.error("PI_DELIVERY_START_FAILED", roleId, continuation.taskId, error);
-      if (error instanceof AppError && (error.code === "AUTONOMY_CONTINUATION_STALE" || error.code === "STOP_CONTINUATION_STALE"))
+      if (error instanceof AppError && (error.code === "AUTONOMY_CONTINUATION_STALE" || error.code === "STOP_CONTINUATION_STALE")) {
         this.removePendingContinuation(roleId, continuation.taskId);
-      // 领取事务已回滚，保留原续行与工具目录，等下一次外部唤醒再试。
+        this.closeTaskCatalogAfterSettled(continuation.taskId);
+      }
+      // 其他领取失败已回滚，保留原续行与工具目录，等下一次外部唤醒再试。
       lease?.release();
       return false;
     }

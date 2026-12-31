@@ -232,7 +232,7 @@ export interface MemorySearchItem {
   id: string;
   title: string;
   snippet: string;
-  /** 仅内部自动召回保留正文版本，用于工具轮之间重新核对，不渲染到提示。 */
+  /** 自动召回和工具深查在宿主保留正文版本，用于工具轮之间重新核对，不渲染到提示。 */
   diaryHash?: string;
   experienceDate?: string;
   rank: number;
@@ -372,6 +372,7 @@ export interface DiarySegmentView {
   eventIds: string[];
 }
 
+export const AUTO_BRIEF_CHARS = 400;
 export const DEFAULT_DIARY_SEGMENT_CHARS = 4_000;
 export const MAX_DIARY_SEGMENT_CHARS = 20_000;
 

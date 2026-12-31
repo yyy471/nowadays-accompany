@@ -33,7 +33,7 @@ import { renderWebReadingPrefix, webReadingCandidates, webReadingRequest } from 
 import { serializeModelRequest } from "../../model/protocols.js";
 import { createLocalClockFormatter } from "../../storage/memory/evidence.js";
 import { historyTimeProjection } from "./roleplay/context/history-time.js";
-import { readsInExcerpt } from "../memory/memory-read-projection.js";
+import { diaryOrigin, readsInExcerpt } from "../memory/memory-read-projection.js";
 import {
   DEFAULT_AGENT_INPUT_CHARS,
   DEFAULT_AGENT_OUTPUT_RESERVE_CHARS,
@@ -1147,7 +1147,9 @@ function fitRelevantPartial(
       while (low <= high) {
         const size = Math.floor((low + high) / 2);
         const snippet = detail.slice(0, beforeSurrogatePair(detail, size));
-        const content = JSON.stringify({ ...body, result: { ...body.result, items: [{ type: reads[0]!.type, id: reads[0]!.id, snippet }] } });
+        const { type, id } = reads[0]!;
+        const item = { type, id, snippet, ...(type === "diary" && { origin: diaryOrigin, truncated: true }) };
+        const content = JSON.stringify({ ...body, result: { ...body.result, items: [item] } });
         if (snippet && replace({ ...message, content, source: { ...message.source, memoryReads: reads.slice(0, 1) } })) low = size + 1;
         else high = size - 1;
       }
@@ -1178,8 +1180,9 @@ function fitRelevantPartial(
     const from = beforeSurrogatePair(message.content, start);
     const to = beforeSurrogatePair(message.content, end);
     const reference = historyReference(message, message.source?.messageId ? from : undefined);
-    const content = `[原文摘录 UTF-16 ${from}–${to}；回查：${reference}]\n${message.content.slice(from, to)}`;
     const visible = reads?.length ? readsInExcerpt(message.content, message.role === "tool" ? message.toolName ?? "" : "", reads, from, to) : undefined;
+    const origin = visible?.some(read => read.type === "diary") ? diaryOrigin + "\n" : "";
+    const content = `${origin}[原文摘录 UTF-16 ${from}–${to}；回查：${reference}]\n${message.content.slice(from, to)}`;
     // 太小的摘录可能只含编号。向两端扩展直到出现正文，或保留原来的回查提示。
     if (visible && !visible.length) { low = padding + 1; continue; }
     if (replace({ ...message, source: { ...message.source, summary: true, ...(visible && { memoryReads: visible }) }, content })) low = padding + 1;

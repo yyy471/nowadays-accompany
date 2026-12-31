@@ -104,7 +104,8 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
     if (interval.partial || interval.accounts.length) {
       lines.push("可回忆的部分只到对方明确补叙的原话。保留来源、时间和次数，不增添细节，也不说只有这些。改口以最后一次为准。");
     } else {
-      lines.push("中间经过暂时未知，包括你自己的。此前说定的事只代表当时的约定，不能说明后来做了什么。");
+      lines.push((input.recallBriefs.some(b => b.type === "diary") ? "中间没有记录的经过仍然未知。" : "中间经过暂时未知，包括你自己的。") +
+        "此前说定的事只代表当时的约定，不能说明后来做了什么。");
     }
     if (!time.current) lines.push("自己上次对往事的推测不能作证。问句里的前提也可能不成立。");
     lines.push("未交代的事，发生和没发生都不能断言。");
@@ -194,11 +195,12 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
   if (input.memoryFacts?.length) {
     draft.add("optional", "memory.current", "消歧后的当前事实和计划", ["【当前记忆】计划只代表意向。", ...input.memoryFacts]);
   }
-  if (input.recallBriefs.length) {
+  const ordinary = input.recallBriefs.filter(b => !b.soloEntry);
+  if (ordinary.length) {
     const hint = policy.directCharacterReply && policy.resolvedPreset?.writing
       ? "分清是哪一次、谁跟谁说的。日期和渠道只供核对，问到或会影响判断时才说。按你们现在的关系接话，无关的往事留在心里。" : "";
     draft.add("optional", "memory.heading", "召回概况说明", "自动召回的相关长期记忆概况（不是完整原文）。" + hint, 0, { recallPart: "heading" });
-    for (const [index, brief] of input.recallBriefs.entries()) {
+    for (const [index, brief] of ordinary.entries()) {
       const diary = brief.type === "diary";
       const title = diary && brief.snippet.startsWith(brief.title) ? "个人日记" : brief.title;
       const note = diary ? "（私人记录。只按原文回想，打算不等于做过，也不能推断对方知情。）" : "";
@@ -215,6 +217,16 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
           recall: { type: brief.type, id: brief.id, ...(brief.retrievalId ? { retrievalId: brief.retrievalId } : {}) },
         });
     }
+  }
+  const entry = input.recallBriefs.find(b => b.soloEntry && b.type === "diary");
+  if (entry?.diaryHash && policy.directCharacterReply && !policy.sceneClockIsStory && !policy.groupChat && !policy.exchange &&
+      !input.privateHandoff && !input.roomMemories?.length && !input.promiseHistory && !input.taskBrief && !input.continuation) {
+    draft.add("optional", "memory.personal", "本人独处时的日记原文",
+      "你独处时写下的几句（" + entry.experienceDate + "）：" + JSON.stringify(entry.snippet) +
+      " 这只说明你当时怎么想，不能据此认定事情已办成或对方知情。说不说由你。", 0,
+      { recall: { type: "diary", id: entry.id, diaryHash: entry.diaryHash } });
+  }
+  if (ordinary.length) {
     draft.add("optional", "memory.footer", "记忆查证方式",
       "如果时间、已讲范围或事情经过会影响回答，先核对细节，调用 memory_query（action=event/summary/evidence/search）；不要仅凭概况编造原文。",
       0, { recallPart: "footer" });

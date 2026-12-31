@@ -17,7 +17,8 @@ function assessRisk(input: RoleplayPromptInput, policy: ReturnType<ChannelPolicy
     hasUnsettledAction: !!(input.hasUnsettledAction || input.previousProposal || input.continuity?.checkingProgress ||
       lines.some(asksAboutOutcome) || (policy.sceneFeatureActive && input.sceneLedger?.state.goals.some(g => g.status === "active"))),
     hasActiveTask: !!(input.continuation || input.taskBrief?.status === "active"),
-    hasRetrievedEvidence: !!(input.recallBriefs.length || input.memoryFacts?.length || input.accountSources?.length || input.facts ||
+    // 自己刚写下的完整原文已经核验，不为这几句额外要求查证或改变当轮语气。
+    hasRetrievedEvidence: !!(input.recallBriefs.some(b => !b.soloEntry) || input.memoryFacts?.length || input.accountSources?.length || input.facts ||
       input.speakerEvidence?.length || input.agreement || input.quoteProjection || input.roomMemories?.length ||
       input.promiseHistory?.trim() || input.privateHandoff?.trim() || input.peerContext?.trim()),
     hasRecentCorrection: !!input.recentBoundary || lines.some(possibleRevision),

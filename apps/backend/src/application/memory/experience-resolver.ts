@@ -2,7 +2,8 @@ import { atOrBeforeStory } from "../../domain/experience-clock.js";
 import { createHash } from "node:crypto";
 import { memoryQueryTokens } from "../../domain/memory-query-tokens.js";
 import type { MemoryDelivery, ModelMessage } from "../../domain/model.js";
-import { savedMemoryReads } from "./memory-read-projection.js";
+import { diaryOrigin, savedMemoryReads } from "./memory-read-projection.js";
+import { diaryFileMatches } from "./diary-write-recovery.js";
 import type { RecallBrief } from "../../domain/conversation.js";
 import type { MemoryFactVersion } from "../../domain/memory-fact.js";
 import { MemoryFactStore } from "../../storage/memory/memory-fact-store.js";
@@ -49,7 +50,8 @@ function roomOrigin(refs: readonly ExperienceReference[]): RecallBrief["origin"]
 /** 宿主决定听众。手工管理和私人整理可以核对原件，公开输出必须对每一项依据都有原文披露权。 */
 export class ExperienceResolver {
   private readonly refs: ExperienceReferenceStore;
-  constructor(private readonly db: Database.Database, private readonly roleId: string, private readonly audience?: ExperienceAudience) {
+  constructor(private readonly db: Database.Database, private readonly roleId: string, private readonly audience?: ExperienceAudience,
+    private readonly workspaceDir?: string) {
     this.refs = new ExperienceReferenceStore(db);
   }
 
@@ -77,6 +79,9 @@ export class ExperienceResolver {
     const result = new Set<string>();
     if (!targets.length || this.audience && this.audience.actorId !== this.roleId) return result;
     const shared = this.audience?.scope.kind === "room" || this.audience?.scope.kind === "exchange";
+    // 日记常常没有事件依据。即使引用的是大家听过的事，写下的感受也仍是私人的。
+    const privateDiary = !this.audience || !shared && [...this.audience.presentIds, ...this.audience.recipientIds]
+      .every(id => id === this.roleId || id === PLAYER_ID);
     const keys = JSON.stringify(targets.map(({type, id}) => [type, id]));
     // 检查缺失的原件要从旧关联表出发，不能仅检查成功建锚的那部分。
     const denied = new Set(this.db.prepare(`WITH requested(kind,id) AS (
@@ -99,7 +104,7 @@ export class ExperienceResolver {
         this.audience ? 1 : 0, this.roleId, currentOnly ? 1 : 0) as string[]);
     for (const {type, id} of targets) {
       const key = type + ":" + id;
-      if (denied.has(key) || shared && type === "diary") continue;
+      if (denied.has(key) || !privateDiary && type === "diary") continue;
       const refs = links.get(key) ?? [];
       if (!refs.length && shared) continue;
       if (refs.every(ref => this.permits(ref))) result.add(key);
@@ -108,7 +113,17 @@ export class ExperienceResolver {
   }
 
   canRead(type: string, id: string, currentOnly = true): boolean {
-    return this.allowed([{type, id}], currentOnly).has(type + ":" + id);
+    return this.allowed([{type, id}], currentOnly).has(type + ":" + id) &&
+      (type !== "diary" || this.matchesDiaryVersion(id));
+  }
+
+  /** 搜索索引和旧工具回执只能定位日记。交付前核对当下版本，文件手改不一定已同步到库。 */
+  matchesDiaryVersion(id: string, hash?: string) {
+    const row = this.db.prepare(`SELECT relative_path path, content_hash hash, length(CAST(content AS BLOB)) bytes
+      FROM diaries WHERE role_id=? AND diary_id=?`).get(this.roleId, id) as
+      { path: string; hash: string; bytes: number } | undefined;
+    if (!row || hash !== undefined && row.hash !== hash) return false;
+    return this.workspaceDir === undefined || diaryFileMatches(this.workspaceDir, row.path, row.hash, row.bytes);
   }
 
   require(type: string, id: string): void {
@@ -124,6 +139,20 @@ export class ExperienceResolver {
     if (targets.length) {
       const allowed = this.allowed(targets);
       if (targets.some(item => !allowed.has(item.type + ":" + item.id) || !this.fresh(item))) return false;
+    }
+    // 旧搜索回执没有正文哈希。检索与编辑同毫秒时无法依赖时间顺序，只接受能逐字确认的完整短篇。
+    const legacy = targets.filter(read => read.type === "diary" && read.retrievalId && !read.diaryHash);
+    if (legacy.length && (name === "memory_query" || name === "memory_search")) {
+      const current = this.db.prepare(`SELECT d.title, d.body, d.updated_at=q.created_at ambiguous
+        FROM memory_search_documents d JOIN retrieval_queries q ON q.role_id=d.role_id
+        WHERE d.role_id=? AND d.record_type='diary' AND d.record_id=? AND q.retrieval_id=?`);
+      for (const read of legacy) {
+        const row = current.get(this.roleId, read.id, read.retrievalId) as { title: string; body: string; ambiguous: number } | undefined;
+        if (!row) return false;
+        if (!row.ambiguous) continue;
+        const item = Array.isArray(result?.items) && result.items.find(i => i?.type === "diary" && i.id === read.id);
+        if (!item || item.title !== row.title || item.snippet !== row.body.replace(/\s+/gu, " ").trim()) return false;
+      }
     }
     // 旧直读回执可能没有版本。完整可定位的摘录按码点核对，缺标识的截断副本不可重播。
     if ((name === "memory_query" || name === "memory_diary") && targets.some(read =>
@@ -159,11 +188,7 @@ export class ExperienceResolver {
   }
 
   private fresh(item: MemoryDelivery) {
-    if (item.type === "diary" && item.diaryHash) {
-      const current = this.db.prepare("SELECT content_hash FROM diaries WHERE role_id=? AND diary_id=?")
-        .pluck().get(this.roleId, item.id);
-      if (current !== item.diaryHash) return false;
-    }
+    if (item.type === "diary" && !this.matchesDiaryVersion(item.id, item.diaryHash)) return false;
     if (!item.retrievalId) return true;
     return !this.db.prepare(`SELECT 1 FROM memory_search_documents d JOIN retrieval_queries q ON q.role_id=d.role_id
       WHERE q.role_id=? AND q.retrieval_id=? AND d.record_type=? AND d.record_id=? AND d.updated_at>q.created_at`)
@@ -202,6 +227,17 @@ export class ExperienceResolver {
       }
     }
     const search = result.action === "search" && Array.isArray(result.items);
+    if (reads.some(read => read.type === "diary")) {
+      if ((typeof result.diaryId === "string" || result.truncated === true) && typeof result.content === "string") {
+        result.origin = diaryOrigin;
+        changed = true;
+      }
+      if (Array.isArray(result.items)) for (const item of result.items) {
+        if (item?.type !== "diary") continue;
+        item.origin = diaryOrigin;
+        changed = true;
+      }
+    }
     if (!search && result.action !== "event" && result.action !== "summary") return changed;
     const events = reads.filter(r => r.type === "event" || r.type === "daily_summary");
     if (!events.length) return changed;
@@ -236,8 +272,11 @@ export class ExperienceResolver {
       const name = message.toolName ?? "";
       const reads = message.source?.memoryReads?.length ? message.source.memoryReads : savedMemoryReads(name, result);
       if (this.canReplay(name, result, reads, now)) {
-        if (result && this.labelSources(result, reads)) return { ...message, content: JSON.stringify(payload) };
-        return message;
+        const changed = result && this.labelSources(result, reads);
+        const stripHash = message.source?.memoryReads?.some(read => read.diaryHash);
+        if (!changed && !stripHash) return message;
+        return { ...message, ...(changed && { content: JSON.stringify(payload) }),
+          ...(stripHash && { source: { ...message.source, memoryReads: reads.map(({ diaryHash: _hash, ...read }) => read) } }) };
       }
       return {...message, source: {...message.source, memoryReads: []},
         content: JSON.stringify({status: "failed", diagnosticCode: "MEMORY_EVIDENCE_NOT_VISIBLE", result: null})};
@@ -286,9 +325,13 @@ export class ExperienceResolver {
     const represented = new Set<string>();
     const selected: T[] = [];
     const related: T[] = [];
+    // 先排位与验权，再核对少量候选。坏档可以让位给后项，整批丢失时也不扫描全部日记文件。
+    let diaryChecks = limit * 2;
     for (const item of items) {
       const key = item.type + ":" + item.id;
       if (!visible.has(key)) continue;
+      if (item.type === "diary" && (diaryChecks-- <= 0 ||
+          !this.matchesDiaryVersion(item.id, createHash("sha256").update(item.body).digest("hex")))) continue;
       const refs = links.get(key);
       const source = refs ? JSON.stringify(refs.map(ref => ref.evidenceId).sort()) : key;
       const signature = JSON.stringify([source, item.title.trim(), item.body.trim()]);

@@ -162,6 +162,8 @@ export interface ConversationContext {
 }
 
 export interface RecallBrief extends MemoryDelivery {
+  /** 本人独处时新写的原文，只代表当时的想法，不代表对方读过。 */
+  soloEntry?: true;
   /** 经过本次听众权限复核的来源，仅供本地提示去重。 */
   evidenceIds?: readonly string[];
   /** 依据的渠道与原话说话人。摘要即使只有一个来源也不一定是引文。 */

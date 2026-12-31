@@ -1,4 +1,26 @@
 import type { MemoryDelivery } from "../../domain/model.js";
+import type { DiarySegmentView } from "../../domain/memory.js";
+import { TOOL_RESULT_LIMIT } from "../../domain/tool-outcome.js";
+
+export const diaryOrigin = "你自己的私人日记，不能据此推断对方知情。";
+
+/** 保留分段凭据和码点偏移。直接截 JSON 会把日记编号和续读位置埋在不完整的字符串里。 */
+export function diaryToolPage(segment: DiarySegmentView) {
+  const page = { action: "diary", ...segment };
+  const fits = (value: unknown) => Array.from(JSON.stringify(value)).length <= TOOL_RESULT_LIMIT;
+  if (fits(page)) return page;
+  const { diaryId, experienceDate, totalChars, fromChar } = segment;
+  const chars = Array.from(segment.content);
+  const part = (n: number) => ({ action: "diary", diaryId, experienceDate, totalChars, fromChar,
+    content: chars.slice(0, n).join(""), toChar: fromChar + n, hasMore: fromChar + n < totalChars });
+  let low = 0, high = Math.min(TOOL_RESULT_LIMIT, chars.length);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(part(middle))) low = middle;
+    else high = middle - 1;
+  }
+  return part(low);
+}
 
 /** 只有真实记忆文字落入摘录时才记账，编号、JSON 键和回查提示不算。 */
 export function readsInExcerpt(content: string, name: string, reads: readonly MemoryDelivery[], from: number, to: number): MemoryDelivery[] {

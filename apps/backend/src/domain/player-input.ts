@@ -218,16 +218,21 @@ export function performedSpeech(content: string, purpose: "affirmation" | "restr
   return spokenParts(scanPlayerInput(content), purpose);
 }
 
+const conditionalScene = /[假若否没不无未但才]|条件|前提|只要|除非|演练|排练|剧本|试戏|台词|玩笑|[?？]/u;
+
 /** 归纳事实时，不能剥掉试戏、代读与说话人标记，让剩下的引语变成本人应允。动作仍可单独核对。 */
-export function playerEvidenceSpans(content: string) {
+export function playerEvidenceSpans(content: string, use: "fact" | "topic" = "fact") {
   const spans = scanPlayerInput(content);
   if (!spans.some(p => p.marked) || spokenParts(spans, "affirmation")) return spans;
+  // 普通场记旁的无引号台词也能点出话题，不据此确认事实或取得授权。
+  if (use === "topic" && spans.every(p => p.kind === "speech" && !p.marked ||
+      p.kind === "scene" && !conditionalScene.test(p.text))) return spans;
   return spans.filter(p => p.kind !== "speech");
 }
 
 function spokenParts(spans: PlayerSpan[], purpose: "affirmation" | "restriction") {
   // 带条件的场景不能剥掉后单独判定同意。普通地点、时段不充当发言证据。
-  if (spans.some(p => p.kind === "scene" && /[假若否没不无未但才]|条件|前提|只要|除非|演练|排练|剧本|试戏|台词|玩笑|[?？]/u.test(p.text))) return;
+  if (spans.some(p => p.kind === "scene" && conditionalScene.test(p.text))) return;
   const parts = spans.filter(p => p.kind !== "scene");
   if (!parts.some(p => p.marked) || !parts.some(p => p.kind === "speech")) return;
   // 省略主语的普通动作不遮住边界。它不能用于增加权限或升级成双向约定。

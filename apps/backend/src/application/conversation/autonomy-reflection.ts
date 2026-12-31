@@ -668,6 +668,7 @@ function reflectionTitle(content: string, date: string) {
 interface ReflectionInput {
   roleId: string;
   roleName: string;
+  workspaceDir?: string;
   timeZone: string | undefined;
   nowIso: string;
 }
@@ -728,7 +729,7 @@ export function buildReflectionContextBlock(db: Database.Database, input: Reflec
 export function buildReflectionProjection(db: Database.Database, input: ReflectionInput) {
   const today = localDateFromIso(input.nowIso, input.timeZone);
   // 同一个自主模型可以直接发起分享，材料在送入模型前按玩家受众裁选。
-  const resolver = new ExperienceResolver(db, input.roleId, directAudience(input.roleId, "", "scene"));
+  const resolver = new ExperienceResolver(db, input.roleId, directAudience(input.roleId, "", "scene"), input.workspaceDir);
   const lines: string[] = [
     `今日回顾材料（业务本地日期 ${today}，仅供私下回顾，不代表必须对用户说话或必须动笔）：`,
   ];

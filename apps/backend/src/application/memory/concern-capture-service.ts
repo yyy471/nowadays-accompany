@@ -5,7 +5,7 @@ import type { ClaimedMessage } from "../../domain/conversation.js";
 import { AutonomyQuietPolicy } from "../../domain/autonomy-quiet-policy.js";
 import { scanPlayerInput } from "../../domain/player-input.js";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
-import { isOpenEndedDirectGreeting } from "./behavior-context-factory.js";
+import { isOpenEndedDirectGreeting } from "../../domain/direct-greeting.js";
 
 /** 这里只判断能否额外递上一件旧事。玩家主动说到的内容仍按原话、历史和记忆处理。 */
 export function concernOpening(pending: readonly ClaimedMessage[], reunion: boolean) {

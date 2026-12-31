@@ -452,7 +452,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         autonomy ? { mode: "autonomy", query: extraQuery(), reflection } :
         directDialogue ? { mode: "direct", get query() { return userLine || continuationQuery() || extraQuery(); }, userLine } : { mode: "passive" },
         directDialogue && !mobile && !continuationTask && !replyToolSource && dialogueMode === "chat" && pendingMessages.length
-          ? { executionId: execution.executionId, timeZone: this.ctx.timeZone, recent: () => historyForTurn().messages } : undefined);
+          ? { executionId: execution.executionId, timeZone: this.ctx.timeZone, recent: () => historyForTurn().messages } : undefined,
+        storage.paths.workspaceDir);
       const signalStore = new ConcernCaptureService(storage.business.db, roleId);
       const selectConcern = (id: string, opening?: ReturnType<typeof concernOpening>) => signalStore.forTurn(this.ctx.now().toISOString(), id, reflection,
         this.ctx.timeZone, signals => this.ctx.autonomy?.answeredConcerns(roleId, signals),
@@ -836,6 +837,10 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           (inlinePerformance !== null || inlineSprites.length > 0 || inlineVoiceEmotion)
           ? { sprites: inlineSprites, voiceEmotion: inlineVoiceEmotion, ttsEngine: inlineVoice.ttsEngine }
           : null;
+        const personalRecall = !round && freshDirect && !stageJustChanged && !laterScene && !background &&
+          !priorExchange && !experience.agreement && !haltKind && turnTools.desktopRequest && !isAdminSeat(initialRoleMeta.builtinKey)
+          ? this.ctx.prompt.withPersonalEntry(activeRecall, storage, roleId, pendingMessages, this.ctx.now().toISOString())
+          : activeRecall;
         const prompt: AgentRoundPrompt = roleplay!.assembleRound({
           roleState: effectiveRoleContext,
           hasActualToolCalls: calls.length > 0, hasToolReceipts: toolReceipts.length > 0 || receipts.length > 0,
@@ -843,7 +848,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           hasWorldbookQuestion: calls.some(c => c.name === WORLDBOOK_LOOKUP_TOOL),
           ...(calls.length ? { toolOutcome: outcomes.includes("failed") ? "failed" as const :
             outcomes.length === calls.length && outcomes.every(s => s === "success") ? "success" as const : "pending" as const } : jobOutcome ? { toolOutcome: jobOutcome } : {}),
-          ...behavior.create(activeRecall, this.ctx.now().toISOString(), round),
+          ...behavior.create(personalRecall, this.ctx.now().toISOString(), round),
           ...(!round && background && signalStore.background(background, this.ctx.now().toISOString(),
             this.ctx.timeZone, careOpening === "reunion")),
           // 日记写入在工具轮间已提交，按同一受众重读，失败仍投影原件。
@@ -1386,7 +1391,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
           now: this.ctx.now().toISOString(),
         });
       }
-      if (autonomy !== null && !waiting && (!continuationQueued || reflection)) {
+      // 续行只结束本段执行。保留原活动与已领取的反思机会，等最后一段再结算。
+      if (autonomy !== null && !waiting && !continuationQueued) {
         // 真实任务已暂停时，活动也要标记为暂停（Feed 只展示等待中的暂停活动）；
         // 当前唤醒仍按完成结算，工程等待已在上面的提交事务里单独暂停活动。
         let taskPaused = false;
@@ -1407,8 +1413,8 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             });
           }
           if (autonomy.wakeId !== null) {
-            this.ctx.autonomy?.completeWake(roleId, autonomy.wakeId,reflection && (taskPaused || continuationQueued) ? "REFLECTION_INCOMPLETE" : null);
-            if (reflection && !taskPaused && !continuationQueued) {
+            this.ctx.autonomy?.completeWake(roleId, autonomy.wakeId, reflection && taskPaused ? "REFLECTION_INCOMPLETE" : null);
+            if (reflection && !taskPaused) {
               try { this.ctx.exchanges.contacts.offer(roleId, autonomy.wakeId); }
               catch (error) { logReflectionFailure("ROLE_CONTACT_PLAN_FAILED", roleId, error); }
             }
@@ -1589,13 +1595,13 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             if (finished) {
               this.afterTaskFinished(roleId, finished);
             } else if (decision.action.kind === "continue") {
-              this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId });
+              this.ctx.scheduler.queueTaskContinuation(roleId, { taskId, windowId, sourceExecutionId: execution.executionId });
               continuationQueued = true;
             } else {
               pausedByDecision = true;
             }
           }
-          if (autonomy !== null) {
+          if (autonomy !== null && !continuationQueued) {
             try {
               if (autonomy.activityId !== null) {
                 const failureSummary =
@@ -1616,7 +1622,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
             } catch {
               // 活动记录失败不覆盖执行失败状态。
             }
-          } else if (hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)) {
+          } else if (autonomy === null && hasExecutionVisibleAction(storage.business.db, roleId, execution.executionId)) {
             this.ctx.onFeedChange?.("activity", roleId);
           }
           this.ctx.memoryRuntime?.notifyEvidence(roleId);

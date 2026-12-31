@@ -23,6 +23,7 @@ import type { RoleStorage } from "../../storage/core/role-storage.js";
 import type { AgentSystemPrompt } from "./agent-context.js";
 import type { MemoryQueryService } from "../memory/memory-query-service.js";
 import { buildReflectionProjection } from "./autonomy-reflection.js";
+import { recentPersonalEntry } from "./recent-personal-entry.js";
 import { mentionsAgreement, recallContextQuery } from "./dialogue-continuity.js";
 import { RoleplayRuntimeFactory } from "./roleplay/roleplay-runtime.js";
 import type { CardExtensionSlot } from "./roleplay/card-runtime.js";
@@ -53,6 +54,15 @@ export class ConversationPromptBuilder {
     this.runtime = new RoleplayRuntimeFactory(ctx, ctx.cardExtension);
   }
 
+  /** 只补一次空位。工具续轮和普通检索已有的日记不叠加。 */
+  withPersonalEntry<T extends { briefs: readonly RecallBrief[]; warning: string | null }>(
+    recall: T, storage: RoleStorage, roleId: string, pending: readonly ClaimedMessage[], now: string,
+  ) {
+    if (recall.warning || recall.briefs.length >= this.ctx.autoRecallLimit || recall.briefs.some(b => b.type === "diary")) return recall;
+    const entry = recentPersonalEntry(storage, roleId, pending, now, this.ctx.timeZone);
+    return entry ? { ...recall, briefs: [...recall.briefs, entry] } : recall;
+  }
+
   /**
    * DL-225：组装自主反思 / 晚间回顾专用的 Layer 4 今日回顾材料，仅在非互聊自主唤醒中使用。
    */
@@ -65,6 +75,7 @@ export class ConversationPromptBuilder {
     return buildReflectionProjection(storage.business.db, {
       roleId,
       roleName,
+      workspaceDir: storage.paths.workspaceDir,
       timeZone: this.ctx.timeZone,
       nowIso,
     });
