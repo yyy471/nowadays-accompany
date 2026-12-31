@@ -41,6 +41,16 @@ export class MemoryEventStore {
     this.db = db;
   }
 
+  /** 只看已完成执行中实际进入模型的片段。预算丢弃、生成中断和仅召回都不占用下次机会。 */
+  offeredIn(roleId: string, eventId: string, windowId: string, executions: string[]) {
+    if (!executions.length) return false;
+    return !!this.db.prepare(`SELECT 1 FROM json_each(?) k
+      JOIN memory_surface_receipts r ON r.role_id=? AND r.execution_id=k.value
+      JOIN executions x USING(role_id,execution_id)
+      WHERE r.event_id=? AND r.status='retained' AND x.window_id=? AND x.status='completed'
+        AND x.trigger_type='user_message' LIMIT 1`).get(JSON.stringify(executions), roleId, eventId, windowId);
+  }
+
   listEvents(roleId: string): MemoryEventRecord[] {
     const rows = this.db
       .prepare(

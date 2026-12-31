@@ -2,9 +2,10 @@ import { boundedDialogueExcerpt } from "../../domain/dialogue-excerpt.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
-  confirmsPromiseChange, nextThreadReview, threadChangeSchema, threadIdentity, threadLifetime, threadMatches, threadProposalSchema, threadWeight,
+  confirmsPromiseChange, nextThreadReview, playerThreadReply, threadChangeSchema, threadIdentity, threadLifetime, threadMatches, threadProposalSchema, threadWeight,
   type CharacterThread, type ThreadChange, type ThreadProposal,
 } from "../../domain/character-thread.js";
+import type { ConversationMessageView } from "../../domain/conversation.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { supportsPlayerFact } from "../../domain/memory-fact.js";
 import { scanPlayerInput } from "../../domain/player-input.js";
@@ -72,10 +73,10 @@ export class CharacterThreadService {
       if (!hasPromiseBasis(p, refs, segments)) return;
       const timelineKey = refs[0]!.timelineKey;
       if (refs.some(ref => ref.timelineKey !== timelineKey)) return;
-      // 玩家一句消息可以明确认领多件事。同一原件的重放仍须找到已结束的那一件，不能重复激活。
+      // 一条原件可能同时提到多件承诺或不同的关怀。同一件事的重放仍须找到已结束的记录。
       const identity = threadIdentity(p);
       const related = this.store.related(p.kind, ids);
-      const existing = namesPlayer(p) ? related.find(t => threadIdentity(t) === identity) : related[0];
+      const existing = namesPlayer(p) || p.kind === "concern" ? related.find(t => threadIdentity(t) === identity) : related[0];
       if (existing && existing.timelineKey !== timelineKey) return;
       if (existing && ids.every(id => existing.sourceEvidenceIds.includes(id))) return existing;
       const same = this.store.list(refs[0]!.scopeKey, now, false, true).find(t => t.timelineKey===timelineKey && threadIdentity(t) === identity);
@@ -177,19 +178,22 @@ export class CharacterThreadService {
     autonomous: boolean,
     openEnded = autonomous,
     directGentle = false,
+    recent: readonly ConversationMessageView[] = [],
   ) {
     const scope = audience.scope.kind === "room" ? "room:" + audience.scope.roomId : "direct";
     const sixHoursAgo = new Date(Date.parse(now) - 6 * 3_600_000).toISOString();
     // 一次独处只轮换随后几小时的自主材料。用户亲自提到时仍可立即查回。
     const consideredSince = autonomous ? sixHoursAgo : undefined;
     const timeline = threadTimeline(audience);
+    const reply = query && !autonomous && audience.scope.kind === "direct" ? playerThreadReply(query) : undefined;
     const candidates = this.store.list(scope, now, false, false, consideredSince)
-      .filter(t => t.timelineKey === timeline && (t.status!=="cooled_off" || !autonomous && threadMatches(t.description,query)))
-      .map(t => ({ t, score: threadWeight(t, now), match: threadMatches(t.description, query) }))
-      .filter(row => row.score > 0 && (row.match || openEnded && row.score >= 0.12))
+      .filter(t => t.timelineKey === timeline && (!autonomous || t.status !== "cooled_off"))
+      .map(t => ({ t, score: threadWeight(t, now),
+        match: reply ? reply(t.description) === "engaged" : threadMatches(t.description, query) }))
+      .filter(row => row.score > 0 && (row.match || openEnded && row.t.status === "active" && row.score >= 0.12))
       .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
     const primary = this.verified(candidates.map(row => row.t), audience).slice(0, autonomous ? 1 : 2);
-    if (primary.length || !directGentle || autonomous || scope !== "direct") return primary;
+    if (primary.length || !directGentle || autonomous || audience.scope.kind !== "direct") return primary;
 
     // 阶段三 #10：直聊开放问候/归来时，按 6 小时冷却轻浮现最多 1 条高显著或临期未忽略牵挂，严格遵守受众与可见性。
     const nowMs = Date.parse(now);
@@ -202,7 +206,18 @@ export class CharacterThreadService {
         (score >= 0.55 || (!!t.storyDeadline && score >= 0.35)),
       )
       .sort((a, b) => Number(Boolean(b.t.storyDeadline)) - Number(Boolean(a.t.storyDeadline)) || b.score - a.score);
-    return this.verified(gentleCandidates.map(row => row.t), audience).slice(0, 1);
+    const gentle = this.verified(gentleCandidates.map(row => row.t), audience);
+    if (!gentle.length || !recent.length) return gentle.slice(0, 1);
+    // 寒暄时只看同窗可见的玩家原话。拒聊不核销约定，也不改写角色自己的计划。
+    const { windowId } = audience.scope;
+    const replies = recent.filter(m => m.windowId === windowId && m.sender === "user" && m.status === "received")
+      .reverse().map(m => playerThreadReply(m.content));
+    for (const t of gentle) {
+      if (t.kind === "promise") return [t];
+      const latest = replies.find(answer => answer(t.description) !== undefined);
+      if (latest?.(t.description) !== "declined") return [t];
+    }
+    return [];
   }
 
   /** 模型看见、私下思考、真的告知用户分别记账。旧版次的重复回调不延长轮换。 */

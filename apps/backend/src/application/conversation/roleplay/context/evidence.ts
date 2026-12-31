@@ -20,20 +20,21 @@ export const experience: ContextProvider = ({ input }, draft) => {
   }
   const rows = input.speakerEvidence;
   if (rows?.length) {
-    // 只标注预算选中且已可见的消息，不能用摘录把被裁掉的历史、旧阶段或私下内容带回来。
+    // 这里只引用已入选的原话，不提供新原件。不能把其余候选登记为已送达，挤掉后面的合法召回。
     const render = (covered: (key: string) => boolean) => {
       const visible = rows.filter(r => covered(messageSource(r.id)));
       return visible.length ? "【原话出处】只供查对。问过或获准不代表做过，以后续行动和更正为准。" +
-        JSON.stringify(visible.map(r => [r.who, r.quotes])) : "";
+        JSON.stringify(visible.map(r => [r.who, r.questionSequence ? "第" + r.questionSequence + "条" : r.quotes])) : "";
     };
     draft.add("optional", "history.speakers", "已入选的用户原话与短信问句", render(() => true), 9,
-      { renderEvidence: render, evidenceIds: rows.map(r => messageSource(r.id)) });
+      { renderEvidence: render, historyReferences: rows.map(r => messageSource(r.id)) });
   }
   const state = input.facts;
   const facts = state && renderDialogueFacts(state);
   if (facts && state) {
     draft.add("optional", "history.facts", "同窗原文中的表态、行动和可证实的结果", facts, 10, {
-      evidenceIds: state.records.map(r => messageSource(r.source.messageId)),
+      historyReferences: state.records.map(r => messageSource(r.source.messageId)),
+      evidenceIds: (state.completeMessageIds ?? []).map(messageSource),
       renderEvidence: covered => renderDialogueFacts(state, id => covered(messageSource(id))) ?? "",
     });
     return;
@@ -121,10 +122,14 @@ export const experienceBoundary: ContextProvider = ({ input, userMessages }, dra
 };
 
 export function addInteractionHints(
-  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences" | "lifeProject" | "relationshipGuidance" | "nostalgia">,
+  input: Pick<RoleplayPromptInput, "promiseHistory" | "characterThreads" | "learnedPreferences" | "lifeProject" | "relationshipGuidance" | "nostalgia" | "nostalgiaExcerpt">,
   draft: ContextDraft,
 ) {
-  if (input.nostalgia) draft.add("optional","memory.nostalgia","可略过的共同经历",input.nostalgia,-20);
+  const { nostalgia, nostalgiaExcerpt: excerpt } = input;
+  // 原话可能已随历史问答或长期记忆送达。只认实际保留的同一原件，预算没容纳它时仍交付原句。
+  if (nostalgia) draft.add("optional","memory.nostalgia","可略过的共同经历",nostalgia,-20, excerpt && {
+    renderEvidence: covered => covered(messageSource(excerpt.messageId)) ? excerpt.note : nostalgia,
+  });
   if (input.lifeProject) draft.add("optional","memory.project","自己的兴趣",
     "这是你自己的旧记录，未必说给对方听过，也未必还想继续。计划、尝试和时间过去都不证明结果。" + input.lifeProject,-2);
   if (input.relationshipGuidance?.length) draft.add("optional","memory.relationship","相处分寸",
@@ -135,7 +140,8 @@ export function addInteractionHints(
     draft.add("optional","memory.thread." + index,"相关关注线",
       "【可自然忽略的牵挂】涉及的人未必是答应的人，是否履行看实际记录；氛围合适时可顺口惦记，不强求必提。" + line,-1);
   }
-  for (const [index,line] of (input.learnedPreferences ?? []).entries()) {
+  // 不同偏好键可能给出同一条提示。这里的整行已经包含归属，不合并不同当事人的选择。
+  for (const [index,line] of [...new Set(input.learnedPreferences)].entries()) {
     draft.add("optional","memory.preference." + index,"后天相处偏好",
       "【相处偏好】只供参考，以作者设定和当下表达为准。" + line,-2);
   }
@@ -195,7 +201,7 @@ export const recall: ContextProvider = ({ input, policy }, draft) => {
       draft.add("optional", "memory.brief." + index, "长期记忆概况",
         `- [${brief.type}] ${title}${brief.experienceDate ? `〔经历日期 ${brief.experienceDate}〕` : ""}${origin}（id=${brief.id}）：${body}${note}`,
         0, {
-          ...(brief.evidenceIds?.length && { evidenceIds: brief.evidenceIds }),
+          ...(snippet === brief.snippet && brief.evidenceIds?.length && { evidenceIds: brief.evidenceIds }),
           recall: { type: brief.type, id: brief.id, ...(brief.retrievalId ? { retrievalId: brief.retrievalId } : {}) },
         });
     }

@@ -452,7 +452,7 @@ export class ConversationExecutionRunner implements ExecutionRunnerPort {
         autonomy ? { mode: "autonomy", query: extraQuery(), reflection } :
         directDialogue ? { mode: "direct", get query() { return userLine || continuationQuery() || extraQuery(); }, userLine } : { mode: "passive" },
         directDialogue && !mobile && !continuationTask && !replyToolSource && dialogueMode === "chat" && pendingMessages.length
-          ? { executionId: execution.executionId, timeZone: this.ctx.timeZone } : undefined);
+          ? { executionId: execution.executionId, timeZone: this.ctx.timeZone, recent: () => historyForTurn().messages } : undefined);
       const signalStore=new ConcernCaptureService(storage.business.db,roleId);
       const signalWindow=autonomy?storage.business.getDefaultWindow(roleId).windowId:windowId;
       const concern=!peer && !mobile && (directDialogue || reflection)

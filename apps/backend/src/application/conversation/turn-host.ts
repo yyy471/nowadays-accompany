@@ -9,6 +9,7 @@ import { bindTaskStep } from "../../storage/conversation/task-plans.js";
 import type { RoleStore } from "../../storage/role/role-store.js";
 import { readToolOutcome, settleToolCall } from "./tool-dispatcher.js";
 import type { TurnCheckpoints, TurnEngineDeps } from "./turn-engine.js";
+import { mapContinuationText } from "./continuation-text.js";
 
 /** 只交给执行器读写节点的能力，连接的持有和关闭由宿主负责。 */
 export function turnCheckpoints(
@@ -43,9 +44,29 @@ function reconcileToolRoundText(state: AgentExecutionState, published: string): 
   let remaining = published;
   for (const index of indexes.reverse()) {
     const message = messages[index]!;
+    if (message.role !== "assistant") continue;
+    // 发布流扣过前一轮复述，原生回放却仍含此前缀。只能按本轮新增部分消耗已发布正文。
+    const echo = message.source?.toolEchoChars ?? 0;
+    const added = message.content.slice(echo);
     // 只保留能完整核对的轮次或其已发布前缀。不能把后续代际的文字移到此前的工具调用上。
-    const content = remaining.startsWith(message.content) ? message.content : message.content.startsWith(remaining) ? remaining : "";
-    if (content !== message.content) messages[index] = { ...message, content };
+    const content = remaining.startsWith(added) ? added : added.startsWith(remaining) ? remaining : "";
+    if (content !== message.content) {
+      // 原生协议优先回放内容块。仅改 content 会把尚未发布的草稿再次交给角色。
+      const { continuation, source, ...rest } = message;
+      const { toolEchoChars: _echo, ...metadata } = source ?? {};
+      let aligned = true;
+      const clipped = continuation && mapContinuationText(continuation, texts => {
+        aligned = texts.join("").startsWith(message.content.slice(0, echo + content.length));
+        let offset = 0;
+        return texts.map(text => {
+          const kept = text.slice(Math.max(0, echo - offset), Math.max(0, echo + content.length - offset));
+          offset += text.length;
+          return kept;
+        });
+      });
+      messages[index] = { ...rest, content, ...(Object.keys(metadata).length && { source: metadata }),
+        ...(aligned && clipped && { continuation: clipped }) };
+    }
     remaining = remaining.slice(content.length);
   }
   return { ...state, messages, text: published };

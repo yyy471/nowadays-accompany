@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { directPlayerClauses } from "./direct-player-clauses.js";
 import { adjacentTopicAnchors } from "./memory-query-tokens.js";
 
 export const threadProposalSchema = z.object({
@@ -49,11 +50,16 @@ export interface CharacterThread {
 
 // 内容、主体与叙事期限相同的再次表态只补原件，不因标点或主体顺序不同创建第二条催促。
 export function threadIdentity(value: ThreadProposal | CharacterThread) {
-  const description = value.description.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").replace(/[。.!！]+$/u, "");
+  const text = value.kind === "concern" ? canonical(value.description) : value.description.normalize("NFKC").toLowerCase();
+  const description = text.replace(/\s+/gu, " ").replace(/[。.!！]+$/u, "");
   return JSON.stringify([value.kind, [...new Set(value.subjectIds)].sort(), description, value.storyDeadline ?? null]);
 }
 
 const hour = 3_600_000;
+
+export function transientThreadExpiry(occurredAt: string) {
+  return new Date(Date.parse(occurredAt) + 24 * hour).toISOString();
+}
 
 /** 有效期从原件的现实发生时间算，剧情期限只作为叙事信息展示。 */
 export function threadLifetime(proposal: ThreadProposal, occurredAt: string, sources: readonly string[] = []) {
@@ -61,7 +67,7 @@ export function threadLifetime(proposal: ThreadProposal, occurredAt: string, sou
   const short = proposal.transient || proposal.kind === "concern" ||
     [proposal.description, ...sources].some(text =>
       /头疼|头痛|胃痛|生病|不舒服|难受|发烧|感冒|肚子疼|难过|生气|情绪|疲惫|失眠|焦虑|心烦|低落/u.test(text));
-  return short ? { expiresAt: new Date(Date.parse(occurredAt) + 24 * hour).toISOString(), halfLifeHours: 8 }
+  return short ? { expiresAt: transientThreadExpiry(occurredAt), halfLifeHours: 8 }
     : { halfLifeHours: proposal.kind === "personal_wish" ? 336 : 168 };
 }
 
@@ -93,11 +99,54 @@ export function specificTopicAnchors(text: string) {
   return [...adjacentTopicAnchors(text)].filter(term => !genericWords.has(term));
 }
 
-export function threadMatches(description: string, query: string): boolean {
-  const canonical = (text:string) => text.normalize("NFKC").toLowerCase().replaceAll("头痛","头疼")
+function canonical(text: string) {
+  return text.normalize("NFKC").toLowerCase().replaceAll("头痛","头疼")
     .replaceAll("胃痛","胃疼").replaceAll("发热","发烧").replaceAll("不舒服","身体不适");
+}
+
+export function threadMatches(description: string, query: string): boolean {
   const text = canonical(description);
   return specificTopicAnchors(canonical(query)).some(token => text.includes(token));
+}
+
+const stopAsking = /(?:别|不要|先不|不再)(?:再|继续|老是|总是)?(?:提|问|追问|管|催|聊|谈|说|关心)|不用再?(?:关心|提醒|问|追问|担心)/u;
+const disinterest = /(?:不想|不愿)(?:再|继续)?(?:聊|谈|提|说)|不太?感兴趣|没(?:有|什么)?兴趣/u;
+const shortAnswer = /^(好些了|好多了|没事了|还行|谢谢关心|已经好了)[。！!啦呀]*$/u;
+
+/** “别问我”是叫停。保留说话人和引文边界，避免通用解析器把其中的“问我”当成他人转述。 */
+export function threadSpeech(content: string) {
+  const direct = directPlayerClauses(content.replace(/((?:别|不要|不用|先不)(?:再|继续)?追?问)我/gu, "$1"));
+  // 先排除整段转述，再分开疑问和下一句陈述。问号留给原句判断语气。
+  return { ...direct, clauses: direct.clauses.flatMap(line =>
+    line.split(/(?<=[?？])(?![?？])/u).map(part => part.trim()).filter(Boolean)) };
+}
+
+export function declinesDiscussion(line: string) {
+  return disinterest.test(line) && !/[?？]|吗$|不是不|并非不|没有说|[你您](?:是不是|也|还)?不/u.test(line);
+}
+
+/** 检索可沿用原文，认定接话只看玩家本人的分句。一次分词供多条牵挂复用。 */
+export function playerThreadReply(content: string) {
+  const parts = threadSpeech(content).clauses.map((line, index) => {
+    // 询问对方的兴趣不是自己拒聊。带问号的明确叫停仍然有效。
+    const stop = stopAsking.test(line) || declinesDiscussion(line);
+    const implicit = stop && /^(?:我|你|请|先|还是|现在|今天|暂时|这个|这件事|这个话题|了|吧|啊|呀)*$/u
+      .test(line.replace(stopAsking, "").replace(disinterest, ""));
+    return { tokens: specificTopicAnchors(canonical(line)), stop, implicit, index };
+  });
+  return (description: string, adjacent = false, followsTopic = false) => {
+    const topic = canonical(description);
+    let result: "engaged" | "declined" | undefined;
+    let previous = followsTopic;
+    for (const part of parts) {
+      const named = part.tokens.some(token => topic.includes(token));
+      if (named || part.implicit && (previous || adjacent && part.index === 0))
+        result = part.stop ? "declined" : "engaged";
+      previous = named;
+    }
+    // 不带对象的短答只承接紧挨着的那次询问，不能跨过别的交谈。
+    return result ?? (adjacent && shortAnswer.test(content.trim()) ? "engaged" : undefined);
+  };
 }
 
 /** 疑问、否定和假设均不足以核销承诺。要求同一句原话同时点明对象和变化。 */

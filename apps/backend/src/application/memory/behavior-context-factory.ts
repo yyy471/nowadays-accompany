@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { threadMatches, type CharacterThread } from "../../domain/character-thread.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
 import { roomExperienceLabel } from "../../domain/experience-reference.js";
-import type { RecallBrief } from "../../domain/conversation.js";
+import type { ConversationMessageView, RecallBrief } from "../../domain/conversation.js";
 import { adjacentTopicAnchors } from "../../domain/memory-query-tokens.js";
 import { readEventClaims, searchableClaims } from "../../storage/memory/memory-store-types.js";
 import { MemoryEventStore } from "../../storage/memory/memory-event-store.js";
@@ -47,13 +47,16 @@ export class BehaviorContextFactory {
   private considered?: CharacterThread;
   private reflectionQuery = "";
   private readonly nostalgia?: NostalgiaProjection;
+  private readonly recent?: () => readonly ConversationMessageView[];
 
   constructor(private readonly db: Database.Database, private readonly roleId: string,
       private readonly audience: ExperienceAudience, private readonly focus: Focus,
-      turn?: { executionId: string; timeZone: string | undefined }) {
+      turn?: { executionId: string; timeZone: string | undefined;
+        recent?: () => readonly (ConversationMessageView & { readonly interactionKey?: string })[] }) {
     this.visibility = new ExperienceResolver(db, roleId, audience);
+    if (turn?.recent) this.recent = turn.recent;
     if (turn && focus.mode === "direct") this.nostalgia = new NostalgiaProjection(db,roleId,audience,
-      this.visibility,turn.executionId,turn.timeZone,focus.userLine);
+      this.visibility,turn.executionId,turn.timeZone,focus.userLine,turn.recent);
     this.threads = new CharacterThreadService(db, roleId);
     this.projects = new LifeProjectService(db, roleId);
     this.preferences = new LearnedPreferenceService(db, roleId);
@@ -100,7 +103,8 @@ export class BehaviorContextFactory {
     if (!round && !promiseHistory) {
       // 纯寒暄不把“回来/下班”等通用寒暄词送入话题匹配，避免误判为用户主动提起而绕过 6 小时冷却或误记 engaged（Codex M10-2）。
       const threadQuery = open || directGentle ? "" : query;
-      this.projected = this.threads.project(this.audience, now, threadQuery, focus.mode === "autonomy", open, directGentle);
+      this.projected = this.threads.project(this.audience, now, threadQuery, focus.mode === "autonomy", open, directGentle,
+        directGentle ? this.recent?.() : undefined);
       if (directGentle && this.projected.length === 1) {
         this.gentleThreadId = this.projected[0]!.threadId;
       }
@@ -126,7 +130,7 @@ export class BehaviorContextFactory {
     const label = focus.mode === "room" ? "玩家" : "用户";
     return {
       ...visible,
-      ...(nostalgia && { nostalgia }),
+      ...nostalgia,
       recallBriefs: this.choices(visible.recallBriefs, query, now),
       ...(project && {lifeProject:project}),
       ...(guidance.length && {relationshipGuidance:guidance}),

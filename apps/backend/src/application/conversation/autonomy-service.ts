@@ -4,6 +4,8 @@ import { experienceClock } from "../../domain/experience-clock.js";
 import { mobileContactProjection } from "./mobile-contact-projection.js";
 import type { MobileCognitionAuthority } from "../mobile/mobile-cognition-authority.js";
 import { ConcernSignalStore } from "../../storage/memory/concern-signal-store.js";
+import { conveysConcern } from "../../domain/concern-signal.js";
+import { transientThreadExpiry } from "../../domain/character-thread.js";
 import { AutonomyScheduleService, schedulePermitsContact, type ScheduleCommand } from "./autonomy-schedule-service.js";
 import { ReminderDeliveryService } from "./reminder-delivery-service.js";
 import { AutonomyScheduleStore } from "../../storage/conversation/autonomy-schedule-store.js";
@@ -484,7 +486,9 @@ export class AutonomyService {
     if (!content) throw new AppError(400,"AUTONOMY_SHARE_EMPTY","主动分享内容不能为空");
     const id = input.candidateId ?? createHash("sha256").update(JSON.stringify([input.executionId,content])).digest("hex");
     const expiresAt = input.expiresAt && new Date(input.expiresAt).toISOString();
-    const ids = [...new Set([...(input.sourceEvidenceIds ?? []),...(input.concern?[input.concern.evidenceId]:[])])].sort();
+    // 到期的关怀只是这轮可选的材料。只有实际说到它，才附带其来源及专属的静默、复核与结算。
+    const concern = input.concern && conveysConcern(input.concern.topicKey, phoneSpeech(content)) ? input.concern : undefined;
+    const ids = [...new Set([...(input.sourceEvidenceIds ?? []),...(concern?[concern.evidenceId]:[])])].sort();
     const topicKey = input.topicKey?.trim() || content.slice(0,100);
     const blocked = this.access.withStore(roleId,({business}) => business.db.transaction(() => {
       const candidates = new ProactiveShareStore(business.db,roleId);
@@ -514,7 +518,7 @@ export class AutonomyService {
       candidates.insert({
         candidateId:id,roleId,content,topicKey:reminder?.topicKey ?? topicKey,executionId:input.executionId,sourceEvidenceIds:ids,
         clockFingerprint:JSON.stringify({clock:clock.fingerprint,
-          ...(input.concern && {signal:[input.concern.signalId,input.concern.revision]})}),
+          ...(concern && {signal:[concern.signalId,concern.revision]})}),
         ...(reminder && {scheduleId:reminder.scheduleId,scheduleRevision:reminder.revision}),
         ...(threadId && {threadId}),preferredChannel:presence==="face_to_face"?"scene":"phone",
         conversationRevision:input.conversationRevision ?? candidates.revision(window.windowId),
@@ -565,12 +569,14 @@ export class AutonomyService {
         const signals=new ConcernSignalStore(db,roleId);
         const proof=readShareClock(c.clockFingerprint);
         const anchor=proof?.signal;
-        const signal=anchor && signals.valid(anchor[0],anchor[1],now);
+        // 旧版在途候选可能带有无关的关怀。原有来源权限仍要核验，交付只结算实际台词。
+        const bound=anchor && signals.valid(anchor[0],anchor[1],now);
+        const signal=bound && conveysConcern(bound.topicKey,speech) ? bound : undefined;
         const changed=!proof || proof.clock!==undefined && proof.clock!==actualClock.fingerprint;
-        const denied = !!anchor && (!signal || signal.scopeKey!=="direct:"+windowId) || !!c.scheduleId && (!current || !reminders.valid(current,now)) || activity?.wakeId.startsWith("role-exchange:") ||
+        const denied = !!anchor && (!bound || bound.scopeKey!=="direct:"+windowId) || !!c.scheduleId && (!current || !reminders.valid(current,now)) || activity?.wakeId.startsWith("role-exchange:") ||
           c.sourceEvidenceIds.some(id => !resolver.evidence(id)) || (c.threadId && !thread);
         const contact = mobileContactProjection(db, roleId, windowId, business.getRole(roleId).builtinKey,
-          Date.parse(now), this.talking(roleId), signal ? c.content : "", this.cognition, this.lastCall?.(roleId));
+          Date.parse(now), this.talking(roleId), signal?.topicKey ?? "", this.cognition, this.lastCall?.(roleId), signal?.observedAt);
         let decision = reviewShare(c,context,visible);
         if (current?.expiresAt && current.expiresAt<=now) decision={status:"expired",reason:"REMINDER_EXPIRED"};
         else if (thread?.expiresAt && thread.expiresAt <= now)
@@ -618,10 +624,12 @@ export class AutonomyService {
         if (signal) signals.mark(signal.signalId,"delivered");
         if (current) reminders.settle(current,now,"delivered","DELIVERED",message.messageId);
         const threads=new CharacterThreadService(db,roleId);
-        const deliveredThread=thread ?? (signal && !current ? threads.propose({
+        // 事件可能安排在数日后，仍可按有效信号关心，但不能倒填一条已经过期的短期牵挂。
+        const mentioned=thread?.kind === "concern" && !conveysConcern(thread.description,speech) ? undefined : thread;
+        const deliveredThread=mentioned ?? (signal && !current && transientThreadExpiry(signal.observedAt)>now ? threads.propose({
           kind:"concern",subjectIds:["player"],description:signal.topicKey,sourceEvidenceIds:[signal.evidenceId],salience:0.7,
         },now) : undefined);
-        if (deliveredThread && deliveredThread.status==="active") {
+        if (deliveredThread?.status==="active" && (!deliveredThread.expiresAt || deliveredThread.expiresAt>now)) {
           const raised=threads.shared(deliveredThread,now);
           if (!current) new ThreadFeedbackService(db,roleId).delivered(raised,message.messageId,windowId,now);
         }

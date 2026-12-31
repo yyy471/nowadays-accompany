@@ -536,7 +536,9 @@ function selectForWire(
     }
   }
   // 先尝试投递阶段交接、改口或事实索引指向的完整原话，再决定尾部哪些引文仍有必要。
-  const localEvidence = new Set(blocks.flatMap(block => block.evidenceIds ?? []));
+  const localEvidence = new Set(contextBlocks.flatMap(block => [
+    ...(block.evidenceIds ?? []), ...(block.historyReferences ?? []),
+  ]));
   for (const group of olderCommittedGroups) {
     const block = groupBlocks.get(group.index)!;
     if (localEvidence.has(block.sourceKey) || block.evidenceIds?.some(key => localEvidence.has(key))) {
@@ -638,6 +640,14 @@ function selectForWire(
         if (body.status !== "success" || !body.result || Array.isArray(body.result) || typeof body.result !== "object") return;
         const recalled = binding.project(call, body.result);
         if (!recalled) return;
+        // 先试着把查到的原句放回它的完整问答，回执即可只保留出处。装不下时仍可直接查原文。
+        const ids = new Set([...recalled.messages, ...recalled.corrections].map(row => row.id));
+        for (const history of olderCommittedGroups) {
+          if (selected.has(history.index) || history.messages.length < 2) continue;
+          if (history.messages.some(m => m.source?.messageId && ids.has(m.source.messageId))) {
+            addGroup(history, history.messages);
+          }
+        }
         const previous = selected.get(group.index);
         const outcome = fitDialogueRecall({
           message,

@@ -23,6 +23,8 @@ export interface ContextBlock extends Partial<Pick<PromptBlock, "sourceKey" | "e
   readonly discardContinuity?: boolean;
   readonly protectedExamples?: number;
   readonly reusedSources?: readonly string[];
+  /** 优先选入这些原件所在的完整互动。引用块本身不证明原件已送达。 */
+  readonly historyReferences?: readonly string[];
   /** 保留判据、限定和先后关系，仅省去历史已完整送达的引文。 */
   readonly renderEvidence?: (covered: (source: string) => boolean) => string;
 }

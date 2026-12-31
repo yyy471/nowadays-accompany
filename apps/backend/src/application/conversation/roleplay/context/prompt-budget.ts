@@ -36,14 +36,18 @@ export function messageBlock(group: MessageGroup): PromptBlock {
   const source = messages[0]!.source;
   const tail = active || source?.currentAppRequest || source?.currentUserRequest || source?.ephemeralEvidence;
   const id = (active ? "tools.group." : tail ? "tail.message." : "history.message.") + index;
-  const sourceKey = source?.messageId ? messageSource(source.messageId) : source?.roomTurnId
+  // 同一轮中的每条来句和答复都是独立原件。首句已被查到，不能代表整组都已出现。
+  const interaction = !active && messages.length > 1;
+  const sourceKey = interaction ? id : source?.messageId ? messageSource(source.messageId) : source?.roomTurnId
     ? roomSource(source.roomTurnId) : source?.evidenceId ?? source?.internalStepKey ?? source?.toolCallId ?? id;
   const evidenceIds = messages.flatMap((m, i) => [m.source?.evidenceId, m.source?.windowSequenceKey,
-    i > 0 && m.source?.messageId ? messageSource(m.source.messageId) : undefined]).filter((key): key is string => !!key);
+    (interaction || i > 0) && m.source?.messageId ? messageSource(m.source.messageId) : undefined]).filter((key): key is string => !!key);
   return {
     id, sourceKey, required, content: messages.map(message => message.content).join("\n"),
     layer: tail ? "tail" : "history", priority: required ? 100 : source?.ephemeralEvidence ? 30 : 60,
     reductionPolicy: active ? "bounded" : required ? "never" : "summary",
+    ...(interaction && { memberIds: messages.every(m => m.source?.messageId)
+      ? messages.map(m => messageSource(m.source!.messageId!)) : [] }),
     ...(evidenceIds.length && { evidenceIds }),
   };
 }
@@ -52,34 +56,49 @@ export function messageBlock(group: MessageGroup): PromptBlock {
 export function projectRecallEvidence(
   sources: PromptSources, result: Record<string, unknown>, rows: Pick<DialogueRecall, "messages" | "corrections" | "groupTurns">,
 ) {
-  const retained = new Set<string>();
-  const excerpts = new Map<string, Set<string>>();
+  const retained = new Map<string, string>();
+  const excerpts = new Map<string, { offset: number; text: string }[]>();
   const duplicates = new Set<string>();
   const reference = (row: Record<string, unknown>, key: string, more = false) => {
     const text = row.content ?? row.snippet;
     if (typeof text !== "string" || !text) return row;
-    if (!sources.has(key) && !retained.has(key) && !excerpts.get(key)?.has(text)) {
-      // 页片和检索摘要只能复用同一段，不能据此省去下一页或稍后到达的完整原文。
-      if (more || !row.content || row.nextOffset != null || row.offset || row.truncated) {
-        const seen = excerpts.get(key) ?? new Set<string>();
-        seen.add(text);
+    const offset = !row.content ? -1 : typeof row.offset === "number" ? row.offset : 0;
+    const prior = retained.get(key) ?? sources.original(key);
+    const covered = prior === undefined ? sources.has(key) : offset < 0
+      ? prior.includes(text.replace(/^…/u, "")) : prior.startsWith(text, offset);
+    const repeated = excerpts.get(key)?.some(part => offset < 0 || part.offset < 0
+      ? part.text === text : offset >= part.offset && part.text.startsWith(text, offset - part.offset));
+    if (!covered && !repeated) {
+      // 页片和检索摘要只能复用实际覆盖的部分，不能认领下一页或未见的附件。
+      if (more || offset !== 0 || row.nextOffset != null || row.truncated) {
+        const seen = excerpts.get(key) ?? [];
+        seen.push({ offset, text });
         excerpts.set(key, seen);
-      } else retained.add(key);
+      } else retained.set(key, text);
+      if (prior && offset === 0 && text.startsWith(prior + "\n")) {
+        duplicates.add(key);
+        return { ...row, content: text.slice(prior.length), offset: prior.length };
+      }
       return row;
     }
     duplicates.add(key);
     const { content: _content, snippet: _snippet, ...metadata } = row;
     return { ...metadata, alreadyAvailable: true };
   };
-  const corrections = rows.corrections.map(({ replacementField: _field, ...row }) => reference(row, messageSource(row.id)));
-  const messages = rows.messages.map(row => reference({ ...row }, messageSource(row.id)));
-  const groupTurns = rows.groupTurns?.map(row => reference(row, roomSource(row.turnId)));
   const original = (row: unknown, more = false) => {
     if (!row || typeof row !== "object" || !("id" in row) || typeof row.id !== "string" ||
         ("kind" in row && row.kind !== "message")) return row;
     const key = messageSource(row.id);
     return reference({ ...row }, key, more);
   };
+  // 主回查可能含有联合原话没有的附件或引用。两者完全相同时仍在标有归属的原话中显示。
+  const entry = result.entry as Record<string, unknown> | undefined;
+  const richer = entry && typeof entry.content === "string" &&
+    [...rows.messages, ...rows.corrections].some(row => row.id === entry.id && row.content !== entry.content);
+  const primary = richer ? original(entry, result.nextOffset != null) : undefined;
+  const corrections = rows.corrections.map(({ replacementField: _field, ...row }) => reference(row, messageSource(row.id)));
+  const messages = rows.messages.map(row => reference({ ...row }, messageSource(row.id)));
+  const groupTurns = rows.groupTurns?.map(row => reference(row, roomSource(row.turnId)));
   const evidence = (row: Record<string, unknown>) => {
     if (typeof row.sourceId !== "string") return row;
     if (row.sourceKind === "message") return reference(row, messageSource(row.sourceId));
@@ -90,14 +109,14 @@ export function projectRecallEvidence(
   if (result.action === "summary_evidence" && Array.isArray(result.items)) {
     projected.items = result.items.map(row => row && typeof row === "object" ? evidence(row) : row);
   }
-  if (result.entry) projected.entry = original(result.entry, result.nextOffset != null);
+  if (result.entry) projected.entry = primary ?? original(result.entry, result.nextOffset != null);
   for (const field of ["entries", "nearby", "possibleCorrections"]) {
     if (Array.isArray(result[field])) projected[field] = result[field].map(row => original(row));
   }
   return {
     result: projected, messages, corrections, groupTurns,
     commit() {
-      for (const sourceKey of retained) sources.retain({ sourceKey });
+      for (const [key, text] of retained) sources.retainOriginal(key, text);
       for (const key of duplicates) sources.duplicates.add(key);
     },
   };

@@ -111,6 +111,8 @@ export function modelMessageText(message: ModelMessage): string {
 }
 
 export interface ModelMessageSource {
+  /** 本轮从实际发布流中扣掉的前轮复述长度，只用于检查点恢复。 */
+  toolEchoChars?: number;
   /** 本地预算分组使用，不能传入模型正文。 */
   interactionKey?: string;
   interrupted?: boolean;

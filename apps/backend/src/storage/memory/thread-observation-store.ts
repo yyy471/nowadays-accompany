@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { CharacterThread } from "../../domain/character-thread.js";
+import { conveysConcern } from "../../domain/concern-signal.js";
+import { phoneSpeech } from "../../domain/phone-speech.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../role/mobile-history.js";
 import { LIVE_MESSAGE_SQL } from "./experience-reference-store.js";
 
@@ -17,11 +19,13 @@ export class ThreadObservationStore {
       WHERE role_id=? AND status='awaiting_response'`).all(this.roleId) as Observation[];
   }
   observe(t: CharacterThread, messageId: string, windowId: string, now: string) {
-    if (!this.db.prepare(`SELECT 1 FROM messages m JOIN experience_references r ON r.source_id=m.message_id
+    if (t.status !== "active" || t.expiresAt && t.expiresAt <= now) return;
+    const content = this.db.prepare(`SELECT m.content FROM messages m JOIN experience_references r ON r.source_id=m.message_id
       JOIN executions x ON x.execution_id=m.execution_id AND x.role_id=r.role_id
       WHERE m.message_id=? AND r.role_id=? AND m.window_id=? AND m.sender='assistant' AND m.status='completed'
         AND m.deleted_at IS NULL AND r.scope_kind='direct' AND r.status='completed' AND r.story_time IS NULL
-        AND x.trigger_type='autonomous' AND ${DESKTOP_MODEL_MESSAGE_SQL}`).get(messageId, this.roleId, windowId)) return;
+        AND x.trigger_type='autonomous' AND ${DESKTOP_MODEL_MESSAGE_SQL}`).pluck().get(messageId, this.roleId, windowId);
+    if (typeof content !== "string" || !conveysConcern(t.description, phoneSpeech(content))) return;
     const id = randomUUID();
     this.db.prepare(`INSERT INTO thread_delivery_observations VALUES (?,?,?,?,?,?,?,?,'awaiting_response',NULL,NULL)`)
       .run(id, this.roleId, t.threadId, t.revision, messageId, windowId, now, new Date(Date.parse(now) + 2 * 3_600_000).toISOString());
@@ -33,12 +37,17 @@ export class ThreadObservationStore {
   }
   responses(o: Observation, now: string) {
     const until = Date.parse(now) < Date.parse(o.observeUntil) ? now : o.observeUntil;
-    return this.db.prepare(`SELECT x.evidence_id id,m.processed_by_execution_id roundId FROM messages m
+    // 按窗口原序号核对紧邻关系。只看筛选后的第一条玩家来信会跳过中途的其他来信或角色发言。
+    return this.db.prepare(`SELECT x.evidence_id id,m.processed_by_execution_id roundId,
+        m.sequence=sent.sequence+1 adjacent FROM messages m
+      JOIN messages sent ON sent.message_id=? AND sent.window_id=m.window_id AND sent.sequence<m.sequence
       JOIN experience_references x ON x.source_id=m.message_id AND x.scope_id=m.window_id
       WHERE x.role_id=? AND m.window_id=? AND m.created_at>? AND m.created_at<=? AND m.sender='user'
         AND x.scope_kind='direct' AND x.status='completed' AND x.actor_id='player' AND x.story_time IS NULL
         AND m.processed_by_execution_id IS NOT NULL AND ${LIVE_MESSAGE_SQL} AND ${DESKTOP_MODEL_MESSAGE_SQL}
-      ORDER BY m.sequence LIMIT 100`).all(this.roleId, o.windowId, o.raisedAt, until) as { id: string; roundId: string }[];
+      ORDER BY m.sequence LIMIT 100`).all(o.messageId, this.roleId, o.windowId, o.raisedAt, until) as {
+        id: string; roundId: string; adjacent: number
+      }[];
   }
   settle(o: Observation, status: Feedback, now: string, ids: string[]) {
     const changed = this.db.prepare(`UPDATE thread_delivery_observations SET status=?,response_evidence_id=?,settled_at=?

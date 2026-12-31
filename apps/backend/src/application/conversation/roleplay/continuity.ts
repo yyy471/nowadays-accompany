@@ -1,6 +1,6 @@
 import { containsReportedSpeech } from "../../../domain/message-segments.js";
 import type { ClaimedMessage, ConversationMessageView } from "../../../domain/conversation.js";
-import { memoryQueryTokens } from "../../../domain/memory-query-tokens.js";
+import { memoryQueryTokens, recallTopics } from "../../../domain/memory-query-tokens.js";
 import { messageOrigin, originName } from "../../../domain/model.js";
 import { mentionsAgreement, possibleRevision } from "../dialogue-continuity.js";
 import { publicLines } from "../role-decision.js";
@@ -112,7 +112,9 @@ export function userReplyEvidence(recent: readonly Message[], pending: readonly 
   const query = pending.map(m => m.content).join("\n").slice(-500);
   const recall = /谁(?:先|刚才|当时)?(?:说|提|答应|决定|拿|收)|记得|记错|记岔|说过|上回|上次|之前|当时|那天|先前|过吗|有[^，。？！\n]{1,12}吗|了没(?:有)?[，。？]|到底.{0,12}(?:没|过)/u.test(query);
   if (!recall && !/[?？]/u.test(query)) return [];
-  const keys = new Set(memoryQueryTokens(query, "auto").filter(t => t.length >= 2));
+  // 问法相同不代表问的是同一件事。只用本轮的话题定位原话，保留原句里的许可和限定。
+  const keys = new Set(recallTopics(query).tokens.filter(t => t.length >= 2 &&
+    !/^(?:我?可以|我?能不能|能否|可不可以|行不行|可以吗)$/u.test(t)));
   const terms = new Set(query.replace(/[^\p{Script=Han}]|[我你他她的了还也有是在和那这一吗不就来去过说没什么个想]/gu, ""));
   const rows = [];
   const last = recent.at(-1)!;

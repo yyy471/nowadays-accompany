@@ -19,7 +19,7 @@ function eventTime(text: string, at: string, zone?: string) {
 import type { ConcernSignal } from "../../domain/concern-signal.js";
 
 const projection = `c.signal_id AS signalId,c.scope_key AS scopeKey,c.evidence_id AS evidenceId,c.revision,c.topic_key AS topicKey,
-  c.kind,c.eligible_at AS eligibleAt,c.expires_at AS expiresAt,c.event_at AS eventAt,c.time_domain AS timeDomain,c.status`;
+  c.kind,c.observed_at AS observedAt,c.eligible_at AS eligibleAt,c.expires_at AS expiresAt,c.event_at AS eventAt,c.time_domain AS timeDomain,c.status`;
 const live = `FROM concern_signals c JOIN experience_references x USING(evidence_id,role_id)
   JOIN messages m ON m.message_id=x.source_id
   WHERE c.role_id=? AND x.status='completed' AND x.scope_kind='direct' AND x.actor_id='player'

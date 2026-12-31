@@ -59,6 +59,7 @@ export interface RoleplayPromptInput extends ExperienceContext {
   lifeProject?: string;
   relationshipGuidance?: readonly string[];
   nostalgia?: string;
+  nostalgiaExcerpt?: { messageId: string; note: string };
   familiarExchange?: HistoryQuoteProjection | undefined;
   promiseHistory?: string;
   recallWarning: string | null;

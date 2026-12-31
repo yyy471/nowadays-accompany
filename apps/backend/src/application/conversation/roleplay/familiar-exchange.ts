@@ -3,6 +3,7 @@ import type { ClaimedMessage } from "../../../domain/conversation.js";
 import { PLAYER_ID } from "../../../domain/experience-reference.js";
 import type { ExperienceAudience } from "../../../domain/experience-visibility.js";
 import { recallTopics } from "../../../domain/memory-query-tokens.js";
+import { reminiscenceCue } from "../../../domain/reminiscence.js";
 import { scanPlayerInput } from "../../../domain/player-input.js";
 import { withdrawsPreviousSpeech } from "../../../domain/relationship-episode.js";
 import { localDateFromIso } from "../../../storage/memory/evidence.js";
@@ -34,7 +35,9 @@ export function familiarExchange(db: Database.Database, audience: ExperienceAudi
       !current || pending.length !== 1 || current.windowId !== state.windowId || current.channel !== audience.scope.channel ||
       current.sequence !== state.coveredUntilSequence + recent.length + 1 || !plain(current) ||
       corrected(current) || possibleRevision(current.content) || mentionsAgreement(current.content) || asksAboutOutcome(current.content)) return;
-  const { tokens, extra } = recallTopics(current.content.slice(-500));
+  const cue = reminiscenceCue(current.content);
+  if (!cue) return;
+  const { tokens, extra } = recallTopics(cue.slice(-500));
   const terms = [...tokens, ...extra].filter(t => t.length >= 2 && t.length <= 16 && /\p{L}/u.test(t));
   const hits = (m: CycleMessage) => {
     const line = m.content.toLowerCase();

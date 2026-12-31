@@ -7,6 +7,8 @@ export interface PromptBlock {
   required: boolean;
   content: string;
   evidenceIds?: readonly string[];
+  /** 一轮可能还有序号等别名，判重只看各成员是否都在。 */
+  memberIds?: readonly string[];
   reductionPolicy: "never" | "whole" | "summary" | "bounded";
 }
 
@@ -31,8 +33,17 @@ export interface PromptBudgetReport {
 export class PromptSources {
   readonly duplicates = new Set<string>();
   private readonly delivered = new Set<string>();
+  // 同条消息的联合回查可能只有正文，显式回查还带引用和附件。只在本次选取内比较已送达的版本。
+  private readonly originals = new Map<string, string>();
 
   has(key: string): boolean { return this.delivered.has(key); }
+
+  original(key: string): string | undefined { return this.originals.get(key); }
+
+  retainOriginal(key: string, text: string): void {
+    this.delivered.add(key);
+    this.originals.set(key, text);
+  }
 
   retain(block: Pick<PromptBlock, "sourceKey" | "evidenceIds">): void {
     this.delivered.add(block.sourceKey);
@@ -40,13 +51,14 @@ export class PromptSources {
   }
 
   /** 摘要包含多个独立来源时，不能只因一项重叠而舍弃其余证据。 */
-  duplicate(block: Pick<PromptBlock, "sourceKey" | "evidenceIds">): boolean {
+  duplicate(block: Pick<PromptBlock, "sourceKey" | "evidenceIds" | "memberIds">): boolean {
     if (this.has(block.sourceKey)) {
       this.duplicates.add(block.sourceKey);
       return true;
     }
-    if (!block.evidenceIds?.length || !block.evidenceIds.every(key => this.has(key))) return false;
-    for (const key of block.evidenceIds) this.duplicates.add(key);
+    const required = block.memberIds ?? block.evidenceIds;
+    if (!required?.length || !required.every(key => this.has(key))) return false;
+    for (const key of required) this.duplicates.add(key);
     return true;
   }
 }

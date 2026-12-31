@@ -114,7 +114,7 @@ export function projectEvidence(p: MobileCognitionPolicy, evidence: SharedEviden
     const itemId = createHash("sha256").update(JSON.stringify([p.sourceEpoch,e.source,e.ref,e.revision,original])).digest("base64url");
     const closing = e.source === "selectedCalls" && p.categories.includes("emotion") &&
       e.afterglow?.sourceKind === "confirmed" && e.afterglow.expiresAt > now && e.afterglow.allowedUses.includes("desktopRp");
-    return [{ itemId, category, summary, source: e.source, speaker: e.speaker ?? "user",
+    return [{ itemId, category, summary, observedAt: e.at, source: e.source, speaker: e.speaker ?? "user",
       ...(e.otherMember && e.source === "mobileRoom" && e.speaker === "role" && { otherMember: true }),
       state: category === "emotion" ? mood : "confirmed", ...(closing && { afterglow: e.afterglow }) }];
   });

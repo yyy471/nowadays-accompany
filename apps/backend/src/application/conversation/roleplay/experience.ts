@@ -94,10 +94,10 @@ interface ExperienceInput {
 }
 
 export interface ExperienceContext {
-  speakerEvidence?: ReturnType<typeof userReplyEvidence>;
+  speakerEvidence?: (ReturnType<typeof userReplyEvidence>[number] & { questionSequence?: number })[];
   previousProposal?: boolean;
   continuity?: DialogueContinuity;
-  facts?: DialogueFactState;
+  facts?: DialogueFactState & { readonly completeMessageIds?: readonly string[] };
   agreement?: string;
   quoteProjection?: HistoryQuoteProjection;
   interval?: ExperienceInterval;
@@ -155,10 +155,20 @@ export function prepareDialogueExperience(input: ExperienceInput) {
   });
   if (input.direct && !stageEntry && !agreement && !priorExchange && !interval) {
     const evidence = userReplyEvidence(recent, pending);
-    if (evidence.length) context.speakerEvidence = evidence;
+    if (evidence.length) context.speakerEvidence = evidence.map(row => {
+      // 手机问句就是整条消息。现场可能混有未说出口的动作或想法，仍需标明哪部分是台词。
+      const original = recent.find(m => m.messageId === row.id);
+      return original?.channel === "phone" ? { ...row, questionSequence: original.sequence } : row;
+    });
   }
   if (interval) context.interval = interval;
-  if (state && hasFactUpdate(state)) context.facts = state;
+  if (state && hasFactUpdate(state)) {
+    // 事实分类可能只摘出一句台词。原件里的其他动作、条件不能因此被视作已投递。
+    const originals = new Map(read().map(m => [m.messageId, m.content]));
+    const completeMessageIds = state.records.flatMap(({ source }) =>
+      originals.get(source.messageId) === source.quote ? [source.messageId] : []);
+    context.facts = { ...state, completeMessageIds };
+  }
   if (continuity) context.continuity = continuity;
   if (agreement) context.agreement = agreement;
   else if (adjacent && checkProgress && !priorExchange && !continuity && !context.facts) {

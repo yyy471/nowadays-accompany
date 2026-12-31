@@ -10,7 +10,8 @@ export class ContextDraft {
   add(
     layer: ContextBlock["layer"], id: string, reason: string, value: string | readonly string[],
     priority = 0, delivery?: Pick<ContextBlock, "recall" | "recallPart" | "discardContinuity" |
-      "ruleAudience" | "ruleStrength" | "sourceKey" | "evidenceIds" | "protectedExamples" | "reductionPolicy" | "reusedSources" | "renderEvidence">,
+      "ruleAudience" | "ruleStrength" | "sourceKey" | "evidenceIds" | "historyReferences" |
+      "protectedExamples" | "reductionPolicy" | "reusedSources" | "renderEvidence">,
   ) {
     const content = typeof value === "string" ? value : value.join("\n");
     if (!content.trim()) return;
@@ -18,7 +19,9 @@ export class ContextDraft {
       layer, id, source: id.split(".")[0]!, reason, content, priority, required: layer !== "optional", ...delivery,
     };
     // 来源只给本地预算器使用，序列化草稿或诊断时也不展开原始证据编号。
-    if (delivery?.evidenceIds) Object.defineProperty(block, "evidenceIds", { enumerable: false });
+    for (const key of ["evidenceIds", "historyReferences"] as const) {
+      if (delivery?.[key]) Object.defineProperty(block, key, { enumerable: false });
+    }
     this.blocks.push(block);
   }
 }
