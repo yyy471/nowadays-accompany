@@ -30,6 +30,7 @@ const narrationOtherSpeaker = /(?:路人|陌生人|旁人|别人|有人)[^，。
 const newScopeOrTime = /仅限|只限|只在|只有|仅在|只|仅|除了|例外|偏要|瞒着|偷偷|除非|前提|周末|周[一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天]|今[天日早晚]|明[天日早晚]|早上|早晨|上午|中午|下午|傍晚|晚上|白天|平时|家里|外面/gu;
 const change = /取消|撤销|撤回|作废|不用再|不算数|改成|改为|改一下|改到|重新约/u;
 const explicitCancel = /取消|撤销|撤回|作废|不算数/u;
+const playerTerm = /^(?:用户单方边界|用户撤回同意)/u;
 const privacyOrProhibition = /不得|不许|不准|不要|不能|禁止|严禁|别把|别发|别传|别给|外传|转发|公开|发给|传给|只供|只能|只留|自己看|家里看|保密|私密|私下|仅限自己|仅限咱/u;
 // 仅当新提议显式涉及传播/查看/公开发布/保密范围时，才视为改写隐私类旧约（排除“公开场合拍摄”“禁止摆拍”等拍摄规则）。
 const privacyRewriteCue = /外传|转发|发给|传给|发出去|传出去|自己看|家里看|给谁看|谁看|保密|私密|私下|仅限自己|仅限咱|别发|别传|公开(?:发布|发出去|发给|晒|分享|展示|照片|合照)|(?:可以|允许|不再)公开(?=$|[，,。！!？?\s])/u;
@@ -170,7 +171,10 @@ export function agreementText(input: AgreementEvidence, candidate: Agreement) {
   // 允许用户提议末尾附带一句确认问句（如“以后出门前先告诉我。好不好？”），仍拒绝捆绑多件无关事项的长句。
   const quoteCore = quote.replace(trailingConfirmTag, "");
   if (/[。！!？?]./u.test(quoteCore)) return;
-  const old = input.previous;
+  // R1 只应允末条提议。先结算同批更早的单方限制，避免新约改变撤回时可匹配的旧授权。
+  const old = priorUserLines.length
+    ? playerBoundary({ ...input, userLines: priorUserLines }) ?? input.previous
+    : input.previous;
   // 延迟提取前，前台可能已按用户原话登记同一条单方限制。两人正式说定后合并为一条。
   const lines = old ? old.split("\n").filter(line => line !== "用户单方边界「" + quote + "」") : [];
   const record = "双方说定（用户提议「" + quote + "」，角色应允「" + reply + "」）";
@@ -187,7 +191,8 @@ export function agreementText(input: AgreementEvidence, candidate: Agreement) {
       (/(?:改成|改为|改一下)/u.test(quote) && scheduleCue.test(quote));
     const isPrivacyRewrite = !isTimeChange && privacyRewriteCue.test(quote);
     const hits = lines.filter(line => {
-      if (!/说定|说好|约定|约好|商定/u.test(line)) return false;
+      // 单方限制原文也可能提到“约定”，不能拿它当作可供改写的双方旧约。
+      if (playerTerm.test(line) || !/说定|说好|约定|约好|商定/u.test(line)) return false;
       const lineIsPrivacy = privacyOrProhibition.test(line);
       if (lineIsPrivacy && !isCancel && !isPrivacyRewrite) return false;
       if (isTimeChange && (!scheduleCue.test(line) || lineIsPrivacy)) return false;
@@ -228,22 +233,35 @@ export function playerBoundary(input: AgreementEvidence): string | undefined {
     if (indirect.test(user) || introducesExample(user) || input.userLines.slice(0, i).some(line =>
       introducesExample(line) || indirect.test(line) || /剧本|假装/u.test(line))) continue;
     const parts = scanPlayerInput(user);
-    const speech = (parts.some(p => p.marked) ? performedSpeech(user) : parts)?.filter(p => p.kind === "speech");
+    const speech = (parts.some(p => p.marked) ? performedSpeech(user, "restriction") : parts)?.filter(p => p.kind === "speech");
     if (speech?.length !== 1) continue;
     const text = speech[0]!.text;
     if (!text || /[？?「」“”"<>[\]{}\n]|并不反悔|没(?:有)?反悔|不是不|并非不/u.test(text)) continue;
     const revoked = withdrawal.test(text);
     if (!revoked && !boundary.test(text)) continue;
     const record = (revoked ? "用户撤回同意" : "用户单方边界") + "「" + text + "」";
-    if (lines.includes(record)) continue;
     if (revoked) {
-      const candidates = lines.filter(line => formalClaim.test(line) &&
-        (!privacyOrProhibition.test(line) || (/(?:允许|可以|同意|授权).{0,10}(?:公开|转发|发布|分享)/u.test(line) &&
-          !/(?:不|未|没|只|仅|禁止|不得|别|严禁)/u.test(line))) &&
-        !line.startsWith("用户") && (sharesDetail(text, line) ||
-          (lines.length === 1 && /^我(?:现在)?(?:反悔了?|撤回同意|收回承诺)[。！!]*$/u.test(text))));
-      if (candidates.length === 1) lines.splice(lines.indexOf(candidates[0]!), 1);
+      const bareConsent = /^我(?:现在)?撤回同意[。！!]*$/u.test(text);
+      const candidates = lines.filter(line => {
+        if (line.startsWith("用户") || !formalClaim.test(line)) return false;
+        // 角色答的“我同意”不能把一条普通约会变成玩家许可。
+        const terms = line.split("」，角色应允「", 1)[0]!;
+        const affirmative = !/(?:不|未|没|只|仅|禁止|不得|别|严禁)/u.test(terms);
+        if (privacyOrProhibition.test(terms) && !(affirmative &&
+          /(?:允许|可以|同意|授权).{0,10}(?:公开|转发|发布|分享)/u.test(terms))) return false;
+        if (bareConsent) return affirmative && /允许|可以|同意|授权|许可/u.test(terms);
+        return sharesDetail(text, terms) ||
+          (lines.length === 1 && /^我(?:现在)?(?:反悔了?|收回承诺)[。！!]*$/u.test(text));
+      });
+      // 相同原话可以撤销后来重新给出的许可。重复投影不能越过上次撤回再删更早的记录。
+      const prior = lines.lastIndexOf(record);
+      const target = candidates.length === 1 ? lines.indexOf(candidates[0]!) : -1;
+      if (target > prior) {
+        lines.splice(target, 1);
+        if (prior >= 0) lines.splice(prior, 1);
+      }
     }
+    if (lines.includes(record)) continue;
     // 不截断条件，不以容量不足为由丢弃旧隐私限制。
     if ([...lines, record].join("\n").length <= 800) lines.push(record);
     changed = true;
@@ -254,7 +272,7 @@ export function playerBoundary(input: AgreementEvidence): string | undefined {
 /** 待核对时只投影已核验事实、用户明确限制和旧记录中的长期条件。 */
 export function standingTerms(text: string): string {
   const lines = text.split("\n");
-  const start = lines.findIndex(line => claimsAgreement(line) || /拒绝|不愿|^(?:用户单方边界|用户撤回同意)/u.test(line));
+  const start = lines.findIndex(line => claimsAgreement(line) || /拒绝|不愿/u.test(line) || playerTerm.test(line));
   // 旧账本往往把适用范围和例外另起一行。不能只保留带“约定”的前半句。
   return start < 0 ? "" : lines.slice(start).join("\n");
 }

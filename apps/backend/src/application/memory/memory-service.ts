@@ -14,7 +14,8 @@ import { markLocalUsage } from "../../storage/core/pending-usage.js";
 import { randomUUID } from "node:crypto";
 import { localDateFromIso } from "../../storage/memory/evidence.js";
 import { readEvidenceMessageContext } from "../../storage/memory/memory-store-types.js";
-import { groundMessageClaim } from "./memory-claim-evidence.js";
+import { groundMessageClaim, groundPeerCommitment } from "./memory-claim-evidence.js";
+import { PeerMemoryStore } from "../../storage/memory/peer-memory-store.js";
 import {
   DEFAULT_MEMORY_BUDGET_CHARS,
   DEFAULT_MEMORY_RETRY_DELAYS_MS,
@@ -868,6 +869,7 @@ export class MemoryService {
     context: BatchContext,
   ): MemoryClaimRecord[] {
     const sources = new Map<string, ReturnType<typeof readEvidenceMessageContext>>();
+    let peers: ReturnType<PeerMemoryStore["sources"]> | undefined;
     const quotes = new Set<string>();
     const records: MemoryClaimRecord[] = [];
     for (const claim of claims ?? []) {
@@ -891,12 +893,23 @@ export class MemoryService {
         }
         sources.set(evidence.evidenceId, source);
       }
-      const grounded = evidence.sourceKind === "message"
-        ? groundMessageClaim(claim, source, items.map(item => item.segment), context.roleName)
-        : claim;
-      // 一条观察只受它自己引用的原件支持，不能借同一事件中别的消息升级为已履行。
-      if (grounded.kind === "observation" &&
-          !outcomeEvidence(this.store.getDatabase(), evidence.roleId, [evidence.evidenceId]).allows(grounded.text)) continue;
+      let grounded: ReturnType<typeof groundMessageClaim> = claim;
+      if (evidence.sourceKind === "message") {
+        grounded = groundMessageClaim(claim, source, items.map(item => item.segment), context.roleName);
+      } else if (claim.kind === "commitment") {
+        // 只认本人实际发出的群聊或互聊台词。工具回执、旁听和模型转述都不能替角色承诺。
+        peers ??= new PeerMemoryStore(this.store.getDatabase(), evidence.roleId, this.now().toISOString()).sources([...evidenceIds]);
+        const promise = groundPeerCommitment(claim, peers.get(claim.evidenceId), items, context.roleName);
+        if (!promise) continue;
+        grounded = promise;
+      }
+      // 做法和实际结果也会直接出现在检索正文。先按该说法自己的出处核验，不能借同一事件的其他回执。
+      if (grounded.kind === "observation" || grounded.practice) {
+        const basis = outcomeEvidence(this.store.getDatabase(), evidence.roleId, [evidence.evidenceId], [], items);
+        const practice = grounded.practice;
+        if (!basis.allowsSummary(grounded.text, practice?.scope) ||
+            practice && (!basis.allowsSummary(practice.scope) || !basis.allowsSummary(practice.outcome, practice.scope))) continue;
+      }
       // 多条不可靠的转述可能退回同一句原话，不能靠重复增加它的分量。
       if (grounded.kind === "user_quote" || grounded.kind === "shared_detail") {
         const key = JSON.stringify([grounded.evidenceId, grounded.kind, grounded.text, grounded.relatedEventId]);
@@ -986,14 +999,14 @@ export class MemoryService {
       for (const proposal of [...response.characterThreads ?? [], ...response.learnedPreferences ?? []]) {
         if (proposal.sourceEvidenceIds.some(id => !submitted.has(id)))
           throw new MemoryOperationInvalidError("关注线或偏好的依据超出本次可见片段");
-        if ("kind" in proposal) threads.propose(proposal,now);
+        if ("kind" in proposal) threads.propose(proposal,now,next);
         else preferences.propose(proposal,now);
       }
       for (const change of response.threadChanges ?? []) {
         if (!submitted.has(change.evidenceId) || !context.openThreads?.some(t =>
           t.threadId === change.threadId && t.revision === change.expectedRevision))
           throw new MemoryOperationInvalidError("关注线变更超出本次核对范围");
-        threads.change(change,now);
+        threads.change(change,now,next);
       }
       for (const decision of response.decisions ?? []) {
         // 模型不能指定用户权限，也不能通过猜测其他版本编号删除本批之外的事实。
@@ -1003,7 +1016,7 @@ export class MemoryService {
         }
         if ("candidate" in decision && decision.candidate.sourceEvidenceIds.some(id => !submitted.has(id)))
           throw new MemoryOperationInvalidError("事实依据超出本次可见片段");
-        new MemoryFactStore(db, roleId).applyProposal(decision, this.now().toISOString());
+        new MemoryFactStore(db, roleId).applyProposal(decision, this.now().toISOString(), next);
       }
       const localKeys = new Set<string>();
       for (const operation of response.operations) {
@@ -1104,7 +1117,7 @@ export class MemoryService {
       }
       for (const operation of response.operations) {
         if (operation.op === "create_event") {
-          const fields = outcomeEvidence(db, roleId, operation.evidenceIds).fields(operation);
+          const fields = outcomeEvidence(db, roleId, operation.evidenceIds, [], next).fields(operation);
           // 相同来源及正文重放不增加事件。不同片段或有新事实的修订仍按原有版本协议处理。
           const duplicate=db.prepare(`SELECT e.event_id FROM memory_events e JOIN memory_event_sources s USING(event_id)
             WHERE e.role_id=? AND e.title=? AND e.summary=? AND s.evidence_id IN (SELECT value FROM json_each(?))
@@ -1133,7 +1146,7 @@ export class MemoryService {
             eventId: operation.eventId,
             expectedVersion: operation.expectedVersion,
             claims: this.resolveClaims(operation.claims, operation.addEvidenceIds ?? [], next, context),
-            patch: outcomeEvidence(db, roleId, operation.addEvidenceIds ?? [], [operation.eventId]).fields(operation.patch),
+            patch: outcomeEvidence(db, roleId, operation.addEvidenceIds ?? [], [operation.eventId], next).fields(operation.patch),
             addEvidenceIds: operation.addEvidenceIds ?? [],
             currentRound: this.store.getCurrentRound(roleId),
             now: this.now().toISOString(),

@@ -47,7 +47,7 @@ function request(raw: string, span: string, previous: string): Request | undefin
 }
 
 function requests(content: string) {
-  const { speech, clauses } = directPlayerClauses(content);
+  const { speech, clauses, restrictionsOnly } = directPlayerClauses(content, "contact");
   const result: Request[] = [];
   let span = "", previous = "", cursor = 0;
   for (const clause of clauses) {
@@ -58,7 +58,7 @@ function requests(content: string) {
     const line = normalize(clause);
     span = line.match(period)?.[0] ?? span;
     const intent = request(line, span, previous);
-    if (intent) result.push(intent);
+    if (intent && (intent.stop || !restrictionsOnly)) result.push(intent);
     previous = line;
   }
   return result;

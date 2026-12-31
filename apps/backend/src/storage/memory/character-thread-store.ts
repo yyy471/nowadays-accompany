@@ -26,10 +26,10 @@ export class CharacterThreadStore {
   }
 
   related(kind: string, ids: readonly string[]) {
-    const row = this.db.prepare(select + ` AND kind=? AND t.thread_id IN
+    const rows = this.db.prepare(select + ` AND kind=? AND t.thread_id IN
       (SELECT thread_id FROM character_thread_sources WHERE evidence_id IN (SELECT value FROM json_each(?)))`)
-      .get(this.roleId, kind, JSON.stringify(ids)) as Row | undefined;
-    return row && mapThread(row);
+      .all(this.roleId, kind, JSON.stringify(ids)) as Row[];
+    return rows.map(mapThread);
   }
 
   list(scope: string, now: string, history = false, review = false, consideredSince?: string) {

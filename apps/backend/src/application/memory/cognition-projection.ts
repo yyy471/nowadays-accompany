@@ -6,6 +6,7 @@ import type { CallAfterglow } from "../../domain/mobile-live.js";
 
 export interface SharedEvidence {
   imageTopic?: true; approvedAt?: number; speaker?: "user" | "role"; ref: string; source: Source;
+  otherMember?: true;
   text: string; at: number; revision: string; afterglow?: CallAfterglow;
 }
 
@@ -114,6 +115,7 @@ export function projectEvidence(p: MobileCognitionPolicy, evidence: SharedEviden
     const closing = e.source === "selectedCalls" && p.categories.includes("emotion") &&
       e.afterglow?.sourceKind === "confirmed" && e.afterglow.expiresAt > now && e.afterglow.allowedUses.includes("desktopRp");
     return [{ itemId, category, summary, source: e.source, speaker: e.speaker ?? "user",
+      ...(e.otherMember && e.source === "mobileRoom" && e.speaker === "role" && { otherMember: true }),
       state: category === "emotion" ? mood : "confirmed", ...(closing && { afterglow: e.afterglow }) }];
   });
 }

@@ -117,7 +117,7 @@ import { randomUUID } from "node:crypto";
 import { collectModelText, withModelClaim } from "../resources/auxiliary-model.js";
 import { messageOrigin, originName, type ModelUsage } from "../../domain/model.js";
 import { selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
-import { archiveCausalUnit, verifyCausalUnits } from "../../domain/summary-evidence.js";
+import { archiveCausalUnit, mergeArchivedSummary, verifyCausalUnits, WINDOW_SUMMARY_CHARS } from "../../domain/summary-evidence.js";
 import { resolveActiveRoleCardProjection } from "../role/role-card-compiler.js";
 import {
   readStageCardSetFromPayload,
@@ -2006,11 +2006,11 @@ export class ConversationService {
     // 局部核验始终读取未裁剪原件，不能凭节选内缺失的否定或金额通过核验。
     const sources = compactionSources([...priorEntries.map(e => e.msg), ...input.evictedMessages]);
     const promptLines = [
-      "你是窗口历史滚动摘要整理器。请将对话压缩成 800 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
-      "按因果单元分行，每行开头用 #序号 标注直接出处，涉及多条则并列。成对保留冲突起因、犹豫、道歉或补偿与是否接受、最新立场。角色对玩家心理的猜测只能标为角色猜测。",
+      "你是窗口历史滚动摘要整理器。请将对话压缩成 " + WINDOW_SUMMARY_CHARS + " 字以内的客观中文摘要，保留仍需接续的关键事实和决定，删去无关枝节。",
+      "按因果单元分行，每行开头用 #序号 标注直接出处，涉及多条则并列。成对保留冲突起因、犹豫、道歉或补偿与是否接受、最新立场。话没说透时保留当时的原话、动作和对方怎么接的。角色的理解仍归角色，若被纠正则连同更正一起记。",
       "按序号理清谁说了什么、做了什么。发送时间只用于核对先后，剧情时间以原文为准。保留各条原话的渠道，区分亲历和转述。",
       "保留角色自己的打算、已有动机和未决事项。记录重要选择时连同当时在意的得失和后来改主意的缘由，不把一次选择写成固定性格。分清提议、约定和实际进展，勿将计划写成已完成。对方只同意一部分时留下范围和条件，未回应的请求仍是单方提议。中断的回复只记已说出的部分，勿补写后文。",
-      "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体回应、转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
+      "保留信号与约定的原意、适用条件和后来的修订。若相处方式有变化，记下具体转折、修复及仍有效的边界和顾虑。猜测、假设与排练不当作事实，勿推断用户内心。",
       ...(input.evictedMessages.some(m => m.autonomous) || prior.slice(prior.length - lines.length).some(m => m.autonomous)
         ? ["本窗口是独处时的内部记录。包括旧摘要在内，自己的想法和收尾说明不代表向用户说过，任务结束也不能证明计划已履行。"]
         : []),
@@ -2027,7 +2027,7 @@ export class ConversationService {
     const buildArchiveFallback = (): string => {
       // 两次输出都触顶时，也逐条保留可核对的原话，只有不能安全节选的消息才留回查索引。
       const archive = sources.slice(priorEntries.length).map(s => archiveCausalUnit(s).text);
-      return [previous, ...archive].filter(Boolean).join("\n");
+      return mergeArchivedSummary(previous, archive);
     };
     const attempt = (maxOutputTokens: number) => withModelClaim(
       this.claimModelCall(input.roleId, binding.resourceId),
@@ -2053,8 +2053,8 @@ export class ConversationService {
           });
           const units = verifyCausalUnits(summaryText, sources, previous);
           if (units.some(unit => unit.grade !== "A")) {
-            const recovered = [...new Set(units.map(unit => unit.text))].join("\n");
-            summaryText = [previous && !recovered.includes(previous) ? previous : "", recovered].filter(Boolean).join("\n");
+            const keep = units.some(unit => unit.grade !== "A" && unit.sources.length) ? previous : "";
+            summaryText = mergeArchivedSummary(keep, units.map(unit => unit.text));
           }
           succeeded = true;
           return { summaryText, coveredUntilSequence: input.targetCoveredUntilSequence };

@@ -1,6 +1,10 @@
 import { MemoryOperationInvalidError } from "../../domain/errors.js";
+import { directPlayerClauses } from "../../domain/direct-player-clauses.js";
+import { classifyDialogueFact } from "../../domain/dialogue-fact-classifier.js";
 import type { EvidenceSender, MemoryClaim } from "../../domain/memory.js";
 import { containsReportedSpeech, segmentMessage } from "../../domain/message-segments.js";
+import type { NextSegment } from "../../storage/memory/memory-store.js";
+import type { PeerSource } from "../../storage/memory/peer-memory-store.js";
 
 interface MessageSource {
   sender: EvidenceSender;
@@ -16,6 +20,9 @@ interface Quote {
 }
 
 type GroundedClaim = MemoryClaim & { quoteContext?: string };
+
+// 承诺要有本人明确承担的台词。普通陈述、观望和单独一声应答仍只保留原话。
+const ownsPromise = /(?:^|[\s，,。！!；;：:“「『"])(?:我(?:只|仅|一定|向你)?(?:答应|保证|承诺|许诺|负责|应下|包办)(?!过|的|书)|交给我(?:吧|了)?(?=[。！!，,」”\s]|$)|我来负责|i (?:promise|undertake|agree) to\b)/iu;
 
 // 原话属实也可能是在否认、追问或复述另一方的承诺。保留原话，避免检索时打上「角色承诺」标签。
 const notOwnPromise = /[?？]|我不是说|假设|假如|(?:如果|要是|的话)(?![^。！？]*(?:我答应|我保证|我承诺|我负责))|(?:没(?:有)?|未(?:曾)?|不(?:会|能|肯|愿)?|拒绝|别)(?:向.{1,8})?(?:答应|同意|承诺|许诺|保证|负责|应下)|(?:你们?|他|她|对方|大家)(?:当时|早就|也|已经|曾经)?(?:说要|答应|同意|承诺|负责|来做)|(?:我想|我打算|我准备|也许|说不定|不确定|还得看|再说吧)/u;
@@ -37,6 +44,39 @@ function locateQuote(body: string, ranges: readonly { fromChar: number; toChar: 
   return;
 }
 
+function spokenPromise(body: string, quote: Quote, roleName: string) {
+  if (!ownsPromise.test(quote.text) || containsReportedSpeech(quote.context) || notOwnPromise.test(quote.context)) return false;
+  // 逐句检查重叠范围，允许带引号或跨句的承诺，排除旁白、署名的其他说话人与引述。
+  const pieces = segmentMessage(body, "chat", [], roleName)
+    .filter(piece => piece.endOffset > quote.from && piece.startOffset < quote.to);
+  return pieces.length > 0 && pieces.every(piece => piece.kind === "speech" && !piece.otherSpeaker);
+}
+
+/** 明确写成玩家承诺的描述须能还原为玩家的一句原话。不能从疑问、转述或附带条件中截取一句应允。 */
+export function supportsPlayerPromise(body: string, description: string, ranges: readonly { fromChar: number; toChar: number }[],
+  channel: "scene" | "phone") {
+  const text = description.replace(/^(?:用户|玩家)/u, "我").replace(/[。！!]$/u, "");
+  const quote = locateQuote(body, ranges, text);
+  if (!quote || notOwnPromise.test(quote.context)) return false;
+  // 逗号后的范围和条件也属于应允，不能只匹配前半句。剥掉演出分隔符后保留整句核对。
+  const speech = channel === "phone" ? body : directPlayerClauses(body).speech;
+  if (!speech.split(/[。；;！!\n]+/u).some(line => line.replace(/^[，,\s]+|[，,\s]+$/gu, "") === text)) return false;
+  const fact = classifyDialogueFact({ quote: text, speaker: "user", form: "input", channel }, false);
+  return fact.commitment === "accepted" || fact.commitment === "limited" ||
+    (fact.statement === "statement" || fact.statement === "intention") && ownsPromise.test(text);
+}
+
+/** 群聊和互聊的见证权不代表本人发言。先核对已提交片段，再到去掉抬头和封装的实际台词中核对承诺。 */
+export function groundPeerCommitment(claim: MemoryClaim, source: PeerSource | undefined,
+  items: readonly NextSegment[], roleName: string): GroundedClaim | undefined {
+  if (!source || source.actorId !== source.roleId) return;
+  const submitted = source.scope.kind === "exchange" ? JSON.stringify(claim.text).slice(1, -1) : claim.text;
+  if (!items.some(({ content, segment }) =>
+    Array.from(content).slice(segment.fromChar, segment.toChar).join("").includes(submitted))) return;
+  const quote = locateQuote(source.text, [{ fromChar: 0, toChar: Array.from(source.text).length }], claim.text);
+  if (quote && spokenPromise(source.text, quote, roleName)) return { ...claim, quoteContext: quote.context };
+}
+
 /** 直聊只把本人已发表的承诺归给本人。保留用户实际答复，角色的复述不能充当用户行动的独立证明。 */
 export function groundMessageClaim(
   claim: MemoryClaim, source: MessageSource, ranges: readonly { fromChar: number; toChar: number }[],
@@ -54,14 +94,8 @@ export function groundMessageClaim(
     }
     return { ...claim, quoteContext: quote.context };
   }
-  if (quote && claim.kind === "commitment" && publishedReply &&
-      !containsReportedSpeech(quote.context) && !notOwnPromise.test(quote.context)) {
-    // 逐句检查重叠范围，允许带引号或跨句的承诺，排除旁白、署名的其他说话人与引述。
-    const pieces = segmentMessage(body, "chat", [], roleName)
-      .filter(piece => piece.endOffset > quote.from && piece.startOffset < quote.to);
-    if (pieces.length && pieces.every(piece => piece.kind === "speech" && !piece.otherSpeaker)) {
-      return { ...claim, quoteContext: quote.context };
-    }
+  if (quote && claim.kind === "commitment" && sender === "assistant" && publishedReply && spokenPromise(body, quote, roleName)) {
+    return { ...claim, quoteContext: quote.context };
   }
   // 只在整条短消息都交给整理器看过时，才用真实原话代替它写出的无依据转述。独处记录不能冒充已讲台词。
   if (sender === "user" || publishedReply) {

@@ -1,4 +1,5 @@
 import { QUOTE_PAIRS } from "./dialogue-markup.js";
+import { actionSpeechSource, performedSpeech, publicRoomSceneText, scanPlayerInput } from "./player-input.js";
 
 const conditional = /假如|假设|要是|如果|举(?:个)?例|比如说|万一|打个比方/u;
 const reported = /听说|据说|转述|复述|引用|原话|写着|写道|消息说|说我|问我|(?:他|她|有人|别人|小\p{Script=Han})说/u;
@@ -21,7 +22,9 @@ function playerSpeech(text: string) {
     if (mark.startsWith("*")) {
       if (!wasVisible) continue;
       parts.push("，");
-      attributed ||= reportLead.test(before) || reported.test(mark) || conditional.test(mark) || /[^我*]说|代读|念出|模仿/u.test(mark);
+      const cue = actionSpeechSource(mark.slice(1, -1));
+      attributed ||= reportLead.test(before) || conditional.test(mark) || cue === "uncertain" ||
+        /代读|念出|模仿/u.test(mark) || (!cue && (reported.test(mark) || /[^我*]说/u.test(mark)));
     } else if (mark === closing.at(-1)) {
       closing.pop();
       if (wasVisible) {
@@ -48,8 +51,23 @@ function playerSpeech(text: string) {
 }
 
 /** 明确拒绝需要核对整段本人台词，正向证据则必须来自同一条有效分句。 */
-export function directPlayerClauses(text: string) {
-  const speech = playerSpeech(text);
+export function directPlayerClauses(text: string, purpose: "general" | "contact" = "general") {
+  // 现场输入器既支持圆括号也支持星号。心声不能委托行动，普通动作不能遮掉紧随其后的拒绝。
+  let input = publicRoomSceneText(text);
+  let restrictionsOnly = false;
+  if (/[（(【]/u.test(input)) {
+    let parts = performedSpeech(input);
+    if (!parts && purpose === "contact") {
+      parts = performedSpeech(input, "restriction");
+      restrictionsOnly = !!parts;
+    }
+    if (parts) {
+      // 普通场记不充当引述人。先核实整句可分离，再保留动作、后置的说话人及附带条件。
+      input = parts.map(p => p.kind === "action" ? "*" + p.text + "*" :
+        p.marked ? "“" + p.text + "”" : p.text).join("");
+    } else if (!scanPlayerInput(input).some(p => p.kind === "speech")) input = "";
+  }
+  const speech = playerSpeech(input);
   const clauses: string[] = [];
   for (const sentence of speech.split(/[。；;！!\n]+/u)) {
     for (const part of sentence.split(/[，,]+|而且|但是|另外/u)) {
@@ -60,5 +78,5 @@ export function directPlayerClauses(text: string) {
       clauses.push(clause);
     }
   }
-  return { speech, clauses };
+  return { speech, clauses, restrictionsOnly };
 }

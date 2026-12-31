@@ -1,5 +1,6 @@
 import { emotionalCause, selectDialogueSpans } from "../../domain/dialogue-excerpt.js";
-import { archiveCausalUnit, type SummarySource } from "../../domain/summary-evidence.js";
+import { messageOrigin, originName } from "../../domain/model.js";
+import { archiveCausalUnit, WINDOW_SUMMARY_CHARS, type SummarySource } from "../../domain/summary-evidence.js";
 import type Database from "better-sqlite3";
 import type { ClaimedMessage, ConversationMessageView } from "../../domain/conversation.js";
 import { DESKTOP_MODEL_MESSAGE_SQL } from "../../storage/role/mobile-history.js";
@@ -36,11 +37,14 @@ export type CycleMessage = ConversationMessageView & { readonly autonomous?: tru
 export function compactionSources(messages: readonly CycleMessage[]): SummarySource[] {
   return messages.map((m, index) => {
     const span = selectDialogueSpans(m.content, 156, "compaction");
+    // 回复可能只是对一个动作的猜想。局部核验回退时连同这次真实来句一起保留，不凭相邻顺序拼接问答。
     const paired = [messages[index - 1], messages[index + 1]].flatMap(other =>
-      other && m.channel === other.channel && !!m.autonomous === !!other.autonomous &&
-      (emotionalCause.test(m.content) || emotionalCause.test(other.content)) ? [other.sequence] : []);
+      other && other.windowId === m.windowId && Math.abs(m.sequence - other.sequence) === 1 &&
+      m.channel === other.channel && !!m.autonomous === !!other.autonomous &&
+      ((m.interactionKey && m.interactionKey === other.interactionKey) ||
+        emotionalCause.test(m.content) || emotionalCause.test(other.content)) ? [other.sequence] : []);
     return { sequence: m.sequence, speaker: m.sender === "user" ? "用户" : "角色", text: m.content,
-      channel: m.autonomous ? "自主记录" : m.channel === "phone" ? "短信" : "现场",
+      channel: m.autonomous ? "自主记录" : originName(messageOrigin(m)), inputChannel: m.channel ?? "scene",
       interrupted: m.status === "interrupted", paired, spans: span.spans,
       excerpt: span.stancePreserved && span.spans.length ? span.display : "" };
   });
@@ -287,7 +291,7 @@ export function projectCycleHistory(db: Database.Database, cycle: CycleHistorySe
   // 旧摘要可能一句合并多个时刻，不能靠解析序号删句。按原有摘要预算，回读可见前史中最近的一段原话。
   const prefix = listCommittedPublicMessages(db, state.roleId, state.windowId, 1, new Set(), state.coveredUntilSequence, hidden);
   const lines: string[] = [];
-  let remaining = 800;
+  let remaining = WINDOW_SUMMARY_CHARS;
   for (const source of compactionSources(prefix).reverse()) {
     const line = archiveCausalUnit(source).text;
     if (line.length > remaining) break;
@@ -584,7 +588,7 @@ export function formatWindowRollingSummary(
     return "";
   }
   return [
-    `当前窗口早期历史滚动摘要（版本 v${state.summaryVersion}，覆盖至消息序号 #${state.coveredUntilSequence}；仅作早先谈话脉络参考，不能单凭摘要认定授权、约定成立或承诺已履行。若与近期原话或长期记忆中已纠偏的事实冲突，以近期原话和长期记忆中的纠偏事实为准；如需核对具体原话请用 history_lookup 回查）：`,
+    `当前窗口早期历史滚动摘要（版本 v${state.summaryVersion}，覆盖至消息序号 #${state.coveredUntilSequence}）。旧问题和猜想只属于当时的说话人，当时没说透的，可以一直留着。仅作早先谈话脉络参考，不能单凭摘要认定授权、约定成立或承诺已履行。冲突时以近期原话或已纠偏的长期记忆为准，核对原话可用 history_lookup。`,
     state.summaryText.trim(),
   ].join("\n");
 }

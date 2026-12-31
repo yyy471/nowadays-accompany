@@ -240,6 +240,8 @@ export class MobileRooms extends MobileRoomGrants {
         const source = this.witnessed(binding, g, grant.peer.roleId, row.turn_id, row.revision);
         return source ? [{ source: "mobileRoom" as const, ref: row.turn_id, revision: String(row.revision),
           speaker: source.turn.kind === "user" ? "user" as const : "role" as const,
+          // 只保存与接收者的相对身份，不带出群成员名字和内部编号。
+          ...(source.turn.kind !== "user" && source.turn.speakerRoleId !== grant.peer.roleId && { otherMember: true as const }),
           approvedAt: row.approved_at ?? Date.parse(source.turn.createdAt),
           at: Date.parse(source.turn.createdAt), text: source.turn.content }] : [];
       });

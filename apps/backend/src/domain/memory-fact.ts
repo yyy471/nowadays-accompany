@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { sharesDetail } from "./dialogue-fact-classifier.js";
+import { playerEvidenceSpans } from "./player-input.js";
+import { onlyDenied, playerStatement, supportsPersonalAttribution } from "./summary-evidence.js";
 
 const key = z.string().trim().min(1).max(200);
 export const candidateSchema = z.object({
@@ -23,6 +26,61 @@ export type MemoryDecision =
   | { kind: "delete"; previousId: string; reason: string }
   | { kind: "noop"; matchedId?: string | undefined };
 export type FactAuthority = "user" | "background";
+
+/** 只看到舞台动作时，原件能证明动作本身，不能证明整理器推断的意愿。正常发言仍可归纳。 */
+export function supportsPlayerFact(body: string, value: string, ranges: readonly { fromChar: number; toChar: number }[],
+  channel: "scene" | "phone") {
+  const chars = Array.from(body);
+  const parts = channel === "phone" ? [{ kind: "speech", text: body, from: 0, to: body.length }] : playerEvidenceSpans(body);
+  const attributed = value.replace(/^(?:玩家|用户)(?!们)/u, "");
+  const quoted = /^(?:说|问|表示|自述)[：:]?\s*[“「『"](.+)[”」』"][。！!]?$/u.exec(attributed)?.[1];
+  const detail = attributed.replace(/^我(?!们)/u, "").replace(/[。！!]$/u, "");
+  return ranges.some(range => {
+    // 整条正文确定动作边界，只取本批实际读到的范围。存储偏移是码点，分段偏移是 UTF-16。
+    const from = chars.slice(0, range.fromChar).join("").length;
+    const to = chars.slice(0, range.toChar).join("").length;
+    return parts.some(part => {
+      if (part.from >= to || part.to <= from || onlyDenied(part.text, detail)) return false;
+      const visible = body.slice(Math.max(from, part.from), Math.min(to, part.to));
+      if (quoted) return part.kind === "speech" && visible.trim() === quoted;
+      // 原件可省去“我把”等起句，不能从“我看见某人做某事”中途截取别人的动作。
+      if (part.kind !== "speech") {
+        const action = visible.replace(/^我(?!们)/u, "");
+        return part.kind === "action" && from <= part.from && !!detail &&
+          (action.startsWith(detail) || action.replace(/^[把将]/u, "").startsWith(detail));
+      }
+      // 混合原件里的无关台词不能为动作补全动机。只核对本人发言，保留第三人称转写和一般归纳。
+      return visible.split(/(?<=[。！？!?；;\n])/u).some(quote => {
+        if (!/[\p{L}\p{N}]/u.test(quote)) return false;
+        if (!playerStatement(quote, channel)) return false;
+        if (/^\s*[他她它](?!的)/u.test(quote)) return false;
+        if (/^\s*我(?:亲眼|亲耳|刚刚?)?(?:看见|看到|听见|听到|目睹)/u.test(quote))
+          return !!detail && quote.trimStart().slice(1).startsWith(detail);
+        return !!detail && (quote.includes(detail) || sharesDetail(quote, detail)) &&
+          supportsPersonalAttribution("用户" + detail, quote);
+      });
+    });
+  });
+}
+
+/** 只核对明确归在玩家名下的独立陈述。引号内的句号不拆开，角色的第一人称理解照旧保留。 */
+export function groundEventAttributions(text: string, supports: (claim: string) => boolean) {
+  if (!/(?:用户|玩家)/u.test(text)) return text;
+  const pieces: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|[。！？!?；;\n]+/gu)) {
+    if (/^[“「『"]/u.test(match[0])) continue;
+    const end = match.index + match[0].length;
+    pieces.push(text.slice(start, end));
+    start = end;
+  }
+  pieces.push(text.slice(start));
+  return pieces.filter(piece => {
+    if (!/^\s*(?:用户|玩家)(?!们)/u.test(piece)) return true;
+    return piece.split(/[，,](?=\s*(?:用户|玩家))/u).every(s => supports(s.trim()));
+  }).join("").trim();
+}
+
 export interface MemoryFactVersion extends FactCandidate {
   roleId: string;
   factVersionId: string;

@@ -16,6 +16,7 @@ import type { OutfitBrief } from "./roleplay/prompt-input.js";
 import type { SceneOutputDraft } from "./roleplay/scene-output.js";
 import { reconcileHeldItems } from "./roleplay/scene-extraction/handoff.js";
 import { reconcileScenePlacement } from "./roleplay/scene-extraction/placement.js";
+import { checkPlayerObservations } from "./roleplay/scene-extraction/player-observations.js";
 import { sceneReplyKey, sceneSourceKey } from "./roleplay/scene-source.js";
 
 interface SceneTurn {
@@ -197,6 +198,7 @@ export function commitTurnScene(input: SceneTurn & {
       roleName: input.turn.initialRoleMeta.displayName, preset: resolvedPreset,
       scene: commitScene, userLines: pendingMessages.map(m => m.content), reply: replyMessage.content,
     };
+    if (!sceneOutput.external) checkPlayerObservations(source, collectedScenePatches);
     const relationshipEvidence: { verified?: string } = {};
     if (resolvedPreset.enabledBuiltinGroups.has("relationship_and_tone")) {
       const evidence = { ...source, previous: commitScene.relationshipAndTone.relationshipDynamics };

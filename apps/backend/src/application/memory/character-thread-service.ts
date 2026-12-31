@@ -6,9 +6,45 @@ import {
   type CharacterThread, type ThreadChange, type ThreadProposal,
 } from "../../domain/character-thread.js";
 import type { ExperienceAudience } from "../../domain/experience-visibility.js";
+import { supportsPlayerFact } from "../../domain/memory-fact.js";
+import { scanPlayerInput } from "../../domain/player-input.js";
+import type { NextSegment } from "../../storage/memory/memory-store.js";
 import { CharacterThreadStore } from "../../storage/memory/character-thread-store.js";
 import { ExperienceReferenceStore } from "../../storage/memory/experience-reference-store.js";
-import { interactionSources, threadTimeline } from "../../storage/memory/interaction-evidence.js";
+import { interactionRanges, interactionSources, threadTimeline } from "../../storage/memory/interaction-evidence.js";
+import { supportsPlayerPromise } from "./memory-claim-evidence.js";
+
+type Source = ReturnType<typeof interactionSources>[number];
+
+function namesPlayer(thread: ThreadProposal | CharacterThread) {
+  return thread.kind === "promise" && /^(?:用户|玩家)(?!们)/u.test(thread.description);
+}
+
+function hasPromiseBasis(thread: ThreadProposal | CharacterThread, refs: readonly Source[],
+  segments?: readonly NextSegment[]) {
+  const player = namesPlayer(thread);
+  if (thread.kind !== "promise" || (!player && refs[0]?.scopeKey !== "direct")) return true;
+  return refs.some(ref => {
+    const ranges = interactionRanges(ref, segments);
+    if (player) return ref.actorId === "player" && supportsPlayerPromise(ref.content, thread.description, ranges, ref.channel);
+    // 涉及玩家的提醒也可能是角色自己许下的约定。未指名承诺者时仍要求同一话题有陈述依据。
+    return supportsPlayerFact(ref.content, thread.description, ranges, ref.channel);
+  });
+}
+
+/** 受话人可以免除约定，但不能替承诺人宣布做完。整句都要在本次可见范围内，保留条件、问号和否定。 */
+function confirmsPlayerChange(thread: CharacterThread, source: Source, status: ThreadChange["status"],
+  segments?: readonly NextSegment[]) {
+  if (status === "resolved" && source.actorId !== "player") return false;
+  const ranges = interactionRanges(source, segments);
+  const chars = Array.from(source.content);
+  const parts = source.channel === "phone" ? [{ kind: "speech", text: source.content }] : scanPlayerInput(source.content);
+  return parts.some(part => (part.kind === "speech" || part.kind === "action") &&
+    part.text.split(/(?<=[。！？!?；;\n])/u).some(line =>
+      confirmsPromiseChange(thread.description, line, status) &&
+      ranges.some(r => chars.slice(r.fromChar, r.toChar).join("").includes(line)) &&
+      (status !== "resolved" || supportsPlayerFact(source.content, line, ranges, source.channel))));
+}
 
 export class CharacterThreadService {
   private readonly store: CharacterThreadStore;
@@ -26,19 +62,22 @@ export class CharacterThreadService {
       内容: thread.description, 剧情期限: thread.storyDeadline });
   }
 
-  propose(input: ThreadProposal, now: string) {
+  propose(input: ThreadProposal, now: string, segments?: readonly NextSegment[]) {
     const p = threadProposalSchema.parse(input);
     return this.db.transaction(() => {
       const ids = [...new Set(p.sourceEvidenceIds)];
       const refs = interactionSources(this.db, this.roleId, ids);
       if (refs.length !== ids.length || refs.some(ref => ref.scopeKey !== refs[0]!.scopeKey)) return;
       if (!refs.some(ref => threadMatches(p.description, ref.content) || threadMatches(ref.content, p.description))) return;
+      if (!hasPromiseBasis(p, refs, segments)) return;
       const timelineKey = refs[0]!.timelineKey;
       if (refs.some(ref => ref.timelineKey !== timelineKey)) return;
-      const existing = this.store.related(p.kind, ids);
+      // 玩家一句消息可以明确认领多件事。同一原件的重放仍须找到已结束的那一件，不能重复激活。
+      const identity = threadIdentity(p);
+      const related = this.store.related(p.kind, ids);
+      const existing = namesPlayer(p) ? related.find(t => threadIdentity(t) === identity) : related[0];
       if (existing && existing.timelineKey !== timelineKey) return;
       if (existing && ids.every(id => existing.sourceEvidenceIds.includes(id))) return existing;
-      const identity = threadIdentity(p);
       const same = this.store.list(refs[0]!.scopeKey, now, false, true).find(t => t.timelineKey===timelineKey && threadIdentity(t) === identity);
       if (same) return this.store.addSources(same, ids, now);
       if (existing) return existing;
@@ -56,7 +95,7 @@ export class CharacterThreadService {
     }).immediate();
   }
 
-  change(input: ThreadChange, now: string) {
+  change(input: ThreadChange, now: string, segments?: readonly NextSegment[]) {
     const change = threadChangeSchema.parse(input);
     return this.db.transaction(() => {
       const t = this.store.get(change.threadId);
@@ -81,6 +120,10 @@ export class CharacterThreadService {
         if (!next || !parties.has(basis.actorId) || next.recipientIds.length && !next.recipientIds.some(to => parties.has(to))) return;
       }
       // 对他人的承诺不能用“淡忘”静默销账，须有新的、明确改变承诺的原话。
+      if (namesPlayer(t)) {
+        if (!hasPromiseBasis(t, originals) || !confirmsPlayerChange(t, basis, change.status, segments)) return;
+        return this.store.transition(t, change.status, change.status === "resolved" ? "已履约" : "已撤销", now, change.evidenceId);
+      }
       if (t.kind === "promise" && !confirmsPromiseChange(t.description, basis.content, change.status)) return;
       return this.store.transition(t, change.status, change.reason, now, change.evidenceId);
     }).immediate();
@@ -102,6 +145,18 @@ export class CharacterThreadService {
     return { thread: t, sources, transitions: this.store.history(id) };
   }
 
+  /** 兼容已入库的旧候选。保留原始记录，后续对话和再次整理都要重新核对承诺的依据。 */
+  private verified(list: readonly CharacterThread[], audience?: ExperienceAudience) {
+    if (!list.length) return [];
+    const refs = interactionSources(this.db, this.roleId, list.flatMap(t => t.sourceEvidenceIds), audience);
+    const byId = new Map(refs.map(ref => [ref.evidenceId, ref]));
+    return list.filter(t => {
+      const sources = t.sourceEvidenceIds.flatMap(id => byId.get(id) ?? []);
+      return sources.length && sources.length === t.sourceEvidenceIds.length &&
+        sources.every(s => s.scopeKey === t.scopeKey && s.timelineKey === t.timelineKey) && hasPromiseBasis(t, sources);
+    });
+  }
+
   review(query: string, now: string, roomId?: string | null, evidenceIds?: readonly string[]) {
     const scope = roomId ? "room:" + roomId : "direct";
     // 复核批次只能使用同一时间线。缺少原件或混合剧情和现实的批次不提供可核销对象。
@@ -110,9 +165,7 @@ export class CharacterThreadService {
     if (timelines.size !== 1) return [];
     const matches = this.store.list(scope, now, false, true)
       .filter(t => t.timelineKey !== undefined && timelines.has(t.timelineKey) && threadMatches(t.description, query));
-    const refs = interactionSources(this.db, this.roleId, matches.flatMap(t => t.sourceEvidenceIds));
-    const valid = new Set(refs.filter(ref => ref.scopeKey === scope && timelines.has(ref.timelineKey)).map(ref => ref.evidenceId));
-    return matches.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => valid.has(id)))
+    return this.verified(matches)
       .slice(0, 6).map(({ threadId, revision, description, kind }) => ({ threadId, revision, description, kind }));
   }
 
@@ -135,13 +188,7 @@ export class CharacterThreadService {
       .map(t => ({ t, score: threadWeight(t, now), match: threadMatches(t.description, query) }))
       .filter(row => row.score > 0 && (row.match || openEnded && row.score >= 0.12))
       .sort((a, b) => Number(b.match) - Number(a.match) || b.score - a.score);
-    const filterVisible = (list: readonly CharacterThread[]) => {
-      if (!list.length) return [];
-      const sources = interactionSources(this.db, this.roleId, list.flatMap(t => t.sourceEvidenceIds), audience);
-      const visible = new Set(sources.filter(ref => ref.scopeKey === scope && ref.timelineKey === timeline).map(ref => ref.evidenceId));
-      return list.filter(t => t.sourceEvidenceIds.length && t.sourceEvidenceIds.every(id => visible.has(id)));
-    };
-    const primary = filterVisible(candidates.map(row => row.t)).slice(0, autonomous ? 1 : 2);
+    const primary = this.verified(candidates.map(row => row.t), audience).slice(0, autonomous ? 1 : 2);
     if (primary.length || !directGentle || autonomous || scope !== "direct") return primary;
 
     // 阶段三 #10：直聊开放问候/归来时，按 6 小时冷却轻浮现最多 1 条高显著或临期未忽略牵挂，严格遵守受众与可见性。
@@ -155,7 +202,7 @@ export class CharacterThreadService {
         (score >= 0.55 || (!!t.storyDeadline && score >= 0.35)),
       )
       .sort((a, b) => Number(Boolean(b.t.storyDeadline)) - Number(Boolean(a.t.storyDeadline)) || b.score - a.score);
-    return filterVisible(gentleCandidates.map(row => row.t)).slice(0, 1);
+    return this.verified(gentleCandidates.map(row => row.t), audience).slice(0, 1);
   }
 
   /** 模型看见、私下思考、真的告知用户分别记账。旧版次的重复回调不延长轮换。 */
@@ -192,16 +239,24 @@ export class CharacterThreadService {
     for (const t of matches.length || !general ? matches : promises) {
       const record = this.history(t.threadId, audience);
       if (!record) continue;
-      const latest = record.transitions.filter(step => step.evidenceId &&
-        (step.toStatus === "abandoned" || step.toStatus === "resolved")).at(-1);
-      const first = record.transitions[0]?.evidenceId;
+      const player = namesPlayer(t);
+      const first = player ? record.sources.find(s => hasPromiseBasis(t, [s]))?.evidenceId : record.transitions[0]?.evidenceId;
+      if (!first) continue;
+      const latest = record.transitions.filter(step => {
+        if (!step.evidenceId || (step.toStatus !== "abandoned" && step.toStatus !== "resolved")) return false;
+        if (!player) return true;
+        const source = record.sources.find(s => s.evidenceId === step.evidenceId);
+        return source && confirmsPlayerChange(t, source, step.toStatus);
+      }).at(-1);
       const quote = (id?: string | null) => {
         const ref = record.sources.find(item => item.evidenceId === id);
         if (!ref) return;
         const time = ref.storyTime ? "剧情时间 " + ref.storyTime : ref.occurredAt;
         return time + " " + this.person(ref.actorId) + "原话 " + JSON.stringify(boundedDialogueExcerpt(ref.content, 160));
       };
-      return [quote(first), latest?.evidenceId !== first && latest && latest.createdAt + " " + latest.reason + " " + quote(latest.evidenceId)]
+      // 旧版本可能保存了未经核验的整理理由。玩家承诺只带后续原件，不重放模型写下的结论。
+      return [quote(first), latest?.evidenceId !== first && latest && (player ? quote(latest.evidenceId) :
+        latest.createdAt + " " + latest.reason + " " + quote(latest.evidenceId))]
         .filter(Boolean).join(" → ");
     }
   }

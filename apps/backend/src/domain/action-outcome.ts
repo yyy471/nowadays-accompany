@@ -1,4 +1,4 @@
-import { describesExternalOperation, isPreliminaryAction, sharesDetail } from "./dialogue-fact-classifier.js";
+import { classifyDialogueFact, describesExternalOperation, isPreliminaryAction, sharesDetail } from "./dialogue-fact-classifier.js";
 import { segmentMessage } from "./message-segments.js";
 
 export interface OutcomeSource {
@@ -43,9 +43,17 @@ export function supportsCompletion(clause: string, topic: string, source: Outcom
   // 常见的「点头 + 自述」只有点头属于演出，必须核对操作本身。
   const detail = clause.replace(completion, " ") + " " + topic;
   if (source.speaker === "user") {
-    return !isPreliminaryAction(source.content) && !unresolved.test(source.content) &&
-      (target ? deliveryTarget(source.content) === target : sharesDetail(source.content, detail)) &&
-      /(?:完成|办妥|做完|已(?:经)?|刚才|刚刚|亲眼|收到|当面|亲手|\b(?:finished|completed|received)\b)/iu.test(source.content);
+    if (unresolved.test(source.content)) return false;
+    const supports = (line: string, subject: string) =>
+      (target ? deliveryTarget(line) === target : sharesDetail(line, subject)) &&
+      /(?:完成|办妥|做完|已(?:经)?|刚才|刚刚|亲眼|收到|当面|亲手|\b(?:finished|completed|received)\b)/iu.test(line);
+    if (!isPreliminaryAction(source.content)) return supports(source.content, detail);
+    // 一句许可不否定另一句独立的亲历结果。不能拆开转述、条件或同句计划，也不能借用另一件事的标题。
+    const statement = (quote: string) => classifyDialogueFact({ quote, speaker: "user", channel: "scene", form: "input" }, false).statement;
+    if (["report", "relayed", "hearsay", "hypothesis", "limit"].includes(statement(source.content))) return false;
+    return source.content.split(/(?<=[。！!])\s*/u).some(line =>
+      /^(?:我(?!们)|I\b)/iu.test(line) && completion.test(line) && statement(line) === "statement" && !isPreliminaryAction(line) &&
+      supports(line, clause.replace(completion, " ")));
   }
   if (source.speaker !== "assistant" || player.test(clause)) return false;
   if (external) return target === "file" && source.deliveredAttachment === 1;

@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import { experiencePermission, type ExperienceAudience } from "../../domain/experience-visibility.js";
 import { compareFactTime, factTime, isFactValidAt, memoryDecisionSchema, type FactAuthority, type FactCandidate, type FactQuery,
   type MemoryDecision, type MemoryFactVersion } from "../../domain/memory-fact.js";
+import type { NextSegment } from "./memory-store-types.js";
 import { outcomeEvidence } from "./memory-outcome-evidence.js";
 import { ExperienceReferenceStore } from "./experience-reference-store.js";
 
@@ -51,7 +52,7 @@ export class MemoryFactStore {
   }
 
   /** 模型不能把昵称当作身份映射。没有原件参与者编号时按本次证据集建立独立的待消歧身份。 */
-  applyProposal(decision: MemoryDecision, now: string): MemoryFactVersion | undefined {
+  applyProposal(decision: MemoryDecision, now: string, segments?: readonly NextSegment[]): MemoryFactVersion | undefined {
     if (!("candidate" in decision)) return this.apply(decision, now);
     const c = decision.candidate;
     const sources = [...c.sourceEvidenceIds].sort();
@@ -61,9 +62,12 @@ export class MemoryFactStore {
       if (ref.scope.kind==="exchange" && (c.modality!=="reported" || c.subjectId==="player")) return;
       if (c.subjectId==="player" && c.modality==="fact" && ref.actorId!==c.subjectId) return;
     }
+    const basis = outcomeEvidence(this.db, this.roleId, sources, [], segments);
+    // 角色的问题或复述不能单独证明玩家有此安排、当时处于某种状态。保留推测原有的模态。
+    if (c.subjectId === "player" && ["fact", "plan", "transient"].includes(c.modality) && !basis.supportsPlayer(c.value)) return;
     // 必须在替换旧版本之前拒绝无据的完成断言。计划与转述保留其原有模态。
     if ((c.modality === "fact" || c.modality === "transient") &&
-        !outcomeEvidence(this.db, this.roleId, sources).allows(c.value, c.predicate)) return;
+        !basis.allows(c.value, c.predicate)) return;
     const stable = this.db.prepare(`SELECT 1 FROM experience_participants p JOIN experience_references r USING(evidence_id)
       WHERE r.role_id=? AND p.participant_id=? AND p.evidence_id IN (SELECT value FROM json_each(?))`);
     const identify = (value: string) => stable.get(this.roleId, value, JSON.stringify(sources)) ? value :
@@ -179,6 +183,16 @@ export class MemoryFactStore {
           // 支持同一结论的第二条独立证据只增加依据，不把模型自报的分数叠加。
           this.addSources(item.factVersionId, newIds);
           return this.get(item.factVersionId);
+        }
+        // 模型可把旧原件误标为改口时刻。现实单值冲突按本人新增原件核对先后，不能只看 validFrom。
+        if (!sameValue && authority === "background" && confirmed && c.subjectId === "player" &&
+            c.timeDomain === "real_utc" && c.cardinality === "single") {
+          const latest = this.db.prepare(`SELECT e.evidence_id FROM evidence_records e JOIN experience_references r USING(evidence_id)
+            WHERE e.role_id=? AND r.actor_id=? AND r.status<>'revoked'
+            AND e.evidence_id IN (SELECT value FROM json_each(?))
+            ORDER BY e.occurred_at DESC,e.role_sequence DESC LIMIT 1`)
+            .pluck().get(this.roleId, c.subjectId, JSON.stringify([...item.sourceEvidenceIds, ...newIds])) as string | undefined;
+          if (latest && item.sourceEvidenceIds.includes(latest)) throw Error("MEMORY_FACT_STALE");
         }
         const itemFrom = c.timeDomain === "story" ? factTime("story", item.validFrom) : item.validFrom;
         const itemTo = item.validTo && c.timeDomain === "story" ? factTime("story", item.validTo) : item.validTo;

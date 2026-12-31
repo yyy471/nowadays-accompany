@@ -5,6 +5,21 @@ import { experienceClock } from "../../domain/experience-clock.js";
 import type { InteractionSource } from "../../domain/learned-preference.js";
 import { sha256 } from "./evidence.js";
 import { ExperienceReferenceStore } from "./experience-reference-store.js";
+import type { NextSegment } from "./memory-store-types.js";
+
+/** 分段偏移是码点。群聊整理输入另带频道和说话人前缀，直聊附件及引用则位于正文之后。 */
+export function interactionRanges(source: InteractionSource, segments?: readonly NextSegment[]) {
+  const length = Array.from(source.content).length;
+  if (!segments) return [{ fromChar: 0, toChar: length }];
+  return segments.filter(item => item.evidence.evidenceId === source.evidenceId).flatMap(item => {
+    const room = source.scopeKey.startsWith("room:");
+    if (room ? !item.content.endsWith(source.content) : !item.content.startsWith(source.content)) return [];
+    const offset = room ? Array.from(item.content).length - length : 0;
+    const fromChar = Math.max(0, item.segment.fromChar - offset);
+    const toChar = Math.min(length, item.segment.toChar - offset);
+    return toChar > fromChar ? [{ fromChar, toChar }] : [];
+  });
+}
 
 /** 同场首棒尚无账本时，牵挂按房间默认剧情线归属。不得给回忆原件虚构剧情坐标。 */
 export function threadTimeline({ scope, storyTime }: Pick<ExperienceAudience, "scope" | "storyTime">) {
@@ -24,7 +39,7 @@ export function interactionSources(db: Database.Database, roleId: string, ids: r
     LEFT JOIN group_turn_mirrors g ON e.source_kind='group_turn' AND e.source_id=g.turnId AND g.revision=(SELECT source_revision FROM experience_references WHERE evidence_id=e.evidence_id)
     WHERE e.role_id=? AND ((m.content IS NOT NULL AND ${DESKTOP_MODEL_MESSAGE_SQL}) OR g.content IS NOT NULL)`)
     .all(JSON.stringify([...new Set(ids)]), roleId) as Pick<InteractionSource, "evidenceId" | "sourceId" | "localDate" | "eventId" | "content">[];
-  const result: (InteractionSource & { timelineKey: string })[] = [];
+  const result: (InteractionSource & { timelineKey: string; channel: "scene" | "phone" })[] = [];
   for (const row of rows) {
     const ref = refs.get(row.evidenceId);
     if (!ref || ref.status !== "completed" || !ref.actorId || ref.sourceId !== row.sourceId ||
@@ -34,6 +49,7 @@ export function interactionSources(db: Database.Database, roleId: string, ids: r
     const scopeKey = ref.scope.kind === "direct" ? "direct" : ref.scope.kind === "room" ? "room:" + ref.scope.roomId : null;
     if (scopeKey) result.push({
       timelineKey: threadTimeline(ref),
+      channel: (ref.scope.kind === "direct" || ref.scope.kind === "room") && ref.scope.channel === "phone" ? "phone" : "scene",
       ...row, scopeKey, actorId: ref.actorId, occurredAt: ref.occurredAt,
       ...(ref.storyTime !== undefined && { storyTime: ref.storyTime }),
     });

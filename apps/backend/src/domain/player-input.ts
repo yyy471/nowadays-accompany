@@ -197,16 +197,46 @@ export function publicPlayerText(parts: readonly PlayerPart[]): string {
   }).join("");
 }
 
+// “我”也可以是亲属、同事等人的领属语。只认明确第一人称和修饰发声方式的状语。
+export function actionSpeechSource(action: string) {
+  const cue = action.trim().replace(/[，,。！!：:\s]+$/u, "");
+  const verb = /(?:说(?:道|着)?|问(?:道)?|喊(?:道)?|回答|答道)$/u.exec(cue);
+  if (!verb) return;
+  const lead = cue.slice(0, verb.index);
+  if (lead === "我") return "self";
+  if (/^我.+[声地着]$/u.test(lead)) {
+    const words = playerWords(lead.slice(0, -1));
+    if (words.length === 2 && words[0] === "我") return "self";
+  }
+  return "uncertain";
+}
+
 /** 只把独立台词从无条件的表演动作中取出。不能剥掉否定、改口、转述、假设或同意的前提。 */
-export function performedSpeech(content: string) {
+export function performedSpeech(content: string, purpose: "affirmation" | "restriction" = "affirmation") {
+  return spokenParts(scanPlayerInput(content), purpose);
+}
+
+/** 归纳事实时，不能剥掉试戏、代读与说话人标记，让剩下的引语变成本人应允。动作仍可单独核对。 */
+export function playerEvidenceSpans(content: string) {
   const spans = scanPlayerInput(content);
+  if (!spans.some(p => p.marked) || spokenParts(spans, "affirmation")) return spans;
+  return spans.filter(p => p.kind !== "speech");
+}
+
+function spokenParts(spans: PlayerSpan[], purpose: "affirmation" | "restriction") {
   // 带条件的场景不能剥掉后单独判定同意。普通地点、时段不充当发言证据。
   if (spans.some(p => p.kind === "scene" && /[假若否没不无未但才]|条件|前提|只要|除非|演练|排练|剧本|试戏|台词|玩笑|[?？]/u.test(p.text))) return;
   const parts = spans.filter(p => p.kind !== "scene");
   if (!parts.some(p => p.marked) || !parts.some(p => p.kind === "speech")) return;
-  if (parts.some(p => p.kind === "thought" ||
-      (p.kind === "action" && (!/^(?:我|轻轻|笑着|点头|走|抬|低头|挥手)/u.test(p.text) ||
-        /[否没不无未别若假但才除仅只要]|条件|前提|同意|拒绝|答应|说好|取消|撤|改口|转述|复述|念|读|台词|剧本|学着|引用|打算|想着|嘲讽|反话|玩笑|开口前|对方|[“「『"？?]/u.test(p.text))))) return;
-  if (parts.every(p => p.kind === "speech") && parts.length > 1) return;
+  // 省略主语的普通动作不遮住边界。它不能用于增加权限或升级成双向约定。
+  for (const p of parts) {
+    if (p.kind === "thought") return;
+    if (p.kind !== "action") continue;
+    if (actionSpeechSource(p.text) === "uncertain") return;
+    if (/[否没不无未别若假但才除仅只要]|条件|前提|同意|拒绝|答应|说好|取消|撤|改口|转述|复述|念|读|台词|剧本|学着|引用|打算|想着|嘲讽|反话|玩笑|开口前|对方|[“「『"？?]/u.test(p.text)) return;
+    if (/^(?:我|轻轻|笑着|点头|走|抬|低头|挥手)/u.test(p.text)) continue;
+    if (purpose === "affirmation" || /^(?:他|她|你|别人)|(?:说|问|道|喊|模仿|代读)[，,。！!：:\s]*$/u.test(p.text)) return;
+  }
+  if (purpose === "affirmation" && parts.every(p => p.kind === "speech") && parts.length > 1) return;
   return parts;
 }

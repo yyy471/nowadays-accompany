@@ -176,11 +176,12 @@ export const stagePerformance: ContextProvider = ({ stage, projection, policy, g
     { reductionPolicy: "never" });
 };
 
-export const currentInput: ContextProvider = ({ input }, draft) => {
+export const currentInput: ContextProvider = ({ input, policy }, draft) => {
   const turnRequiredLines: string[] = [];
   if (input.pendingMessages.length > 1) {
     turnRequiredLines.push(
-      `本轮共同处理的用户消息数：${input.pendingMessages.length}（已按时间顺序附在对话历史中，需一并回应）。`,
+      `本轮共同处理的用户消息数：${input.pendingMessages.length}（已按时间顺序附在对话历史中，` +
+      (policy.directCharacterReply && policy.roleplay ? "连起来读，留意后来的补充和改口）。" : "需一并回应）。"),
     );
   }
   // 只给明确的第一人称自纠标注来源。询问、假设及引用他人的更正不在这里推断。

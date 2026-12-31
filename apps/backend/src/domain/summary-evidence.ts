@@ -1,4 +1,6 @@
 import { emotionalCause } from "./dialogue-excerpt.js";
+import { classifyDialogueFact, sharesDetail } from "./dialogue-fact-classifier.js";
+import { playerEvidenceSpans } from "./player-input.js";
 import { readNumber } from "./novel.js";
 
 // 限于可直接对照的计量单位。避开日期、相对时长、数量词和世界时间推算。
@@ -93,7 +95,8 @@ function different(a?: string, b?: string) {
   return !a.endsWith(b) && !b.endsWith(a) && a.slice(-2) !== b.slice(-2);
 }
 
-function onlyDenied(source: string, action: string) {
+export function onlyDenied(source: string, action: string) {
+  if (!action) return false;
   let denied = false;
   for (let i = source.indexOf(action); i >= 0; i = source.indexOf(action, i + action.length)) {
     const prefix = source.slice(Math.max(0, i - 3), i);
@@ -412,6 +415,8 @@ export interface SummarySource {
   sequence: number;
   speaker: "用户" | "角色";
   channel: string;
+  /** 原件按来源标注，玩家输入仍按当时的现场或手机模式解析。 */
+  inputChannel?: "scene" | "phone";
   text: string;
   excerpt: string;
   interrupted: boolean;
@@ -434,23 +439,56 @@ function summaryParts(text: string) {
 }
 
 const motive = /(?:玩家|用户|对方).{0,20}(?:心里|其实|内心|故意|因为|想要|害怕|怕|担心|在意|动机|意图|犹豫|吃醋|生气|不安|希望|原谅|感到|觉得|喜欢|讨厌|伤心|失望|后悔)/u;
+const acceptance = /(?:接受|原谅|同意|答应|和好|承诺)/u;
+
+/** 应允和内心归因必须保留原句的主语、对象及条件。证据不足时由上层保留带说话人的原件。 */
+export function supportsPersonalAttribution(claim: string, quote: string) {
+  if (!motive.test(claim) && !acceptance.test(claim) && !/决定|打算|下定决心|打定主意/u.test(claim)) return true;
+  const normalize = (s: string) => s.trim().replace(/^[“「『"]?我?(?!们)/u, "").replace(/[。！!」”』"]+$/u, "");
+  const detail = normalize(claim.replace(/^.*?(?:玩家|用户|对方)(?:说|表示|自述)?[：:]?/u, ""));
+  return !!detail && normalize(quote) === detail && !/[？?]/u.test(quote);
+}
+
+/** 提问和转述常与对方的猜想共用同一个话题。即使双方都有出处，也不能因此认定本人表态。 */
+export function playerStatement(quote: string, channel: "scene" | "phone") {
+  // 反问有时也带未遂、玩笑等标记，通用分类只撤销行动结果，不一定把它标成问句。
+  if (/[?？]/u.test(quote)) return false;
+  const { statement } = classifyDialogueFact({ quote, channel, speaker: "user", form: "input" }, false);
+  return !["question", "proposal", "hypothesis", "report", "hearsay", "relayed"].includes(statement);
+}
+
+// 场景里写下的动作有自己的意义，不能用角色随后的解读替它补一句玩家表态。
+// 只有动作、没有台词时回到带说话人的原件。短信正文按发送内容读取。
+function playerLines(sources: SummarySource[]) {
+  return sources.flatMap(source => {
+    if (source.speaker !== "用户" || source.interrupted) return [];
+    const channel = source.inputChannel ?? (source.channel === "现场" ? "scene" : "phone");
+    const lines = channel === "scene"
+      ? playerEvidenceSpans(source.text).filter(p => p.kind === "speech").map(p => p.text)
+      : [source.text];
+    return lines.filter(quote => playerStatement(quote, channel));
+  });
+}
+
 function supportsUnit(text: string, sources: SummarySource[], prior: string) {
   const original = sources.map(s => s.text).join("\n");
   // 编号只充当出处，不能用它为数值、次数或金额作证。
   const claimBody = text.replace(/#\d+/gu, "");
   if (!summarySupported(claimBody, () => prior + "\n" + original)) return false;
   if (emotionalCause.test(claimBody) && !emotionalCause.test(original) && !prior.includes(claimBody.trim())) return false;
-  if (/(?:用户|玩家).{0,8}(?:道歉|认错|补偿|拒绝|答应|承诺)/u.test(claimBody) &&
-      !sources.some(s => s.speaker === "用户" && /抱歉|对不起|道歉|错了|补偿|拒绝|不|没|答应|承诺/u.test(s.text))) return false;
-  if (motive.test(text)) {
-    const claim = text.replace(/^.*?(?:玩家|用户|对方)(?:说|表示|自述)?[：:“「]?/u, "").replace(/[。！？」”]+$/u, "");
-    if (!claim || !sources.some(s => s.speaker === "用户" && s.text.includes(claim) &&
-        !/他以为|她以为|猜测|假如|如果|不是因为|并不|[？?]/u.test(s.text))) return false;
+  const attributed = /(?:^|[，,。；;])\s*(?:用户|玩家|对方)/u.test(claimBody);
+  const response = /(?:用户|玩家|对方).{0,8}(?:道歉|认错|补偿|拒绝|答应|承诺)/u.test(claimBody);
+  const affirmative = acceptance.test(text) && !/没|未|拒绝|不|是否|尚待|[？?]/u.test(text);
+  const playerAssent = affirmative && /用户|玩家|对方/u.test(text);
+  if (attributed || response || playerAssent || motive.test(claimBody)) {
+    const lines = playerLines(sources);
+    if (!lines.length) return false;
+    if (response && !lines.some(line => /抱歉|对不起|道歉|错了|补偿|拒绝|不|没|答应|承诺/u.test(line))) return false;
+    if (!lines.some(line => supportsPersonalAttribution(claimBody, line) &&
+      (sharesDetail(line, claimBody) || claimBody.includes(line)))) return false;
   }
-  const acceptance = /(?:接受|原谅|同意|答应|和好)/u;
-  if (acceptance.test(text) && !/没|未|拒绝|不|是否|尚待|[？?]/u.test(text)) {
-    const speaker = /用户|玩家/u.test(text) ? "用户" : /角色/u.test(text) ? "角色" : null;
-    if (!sources.some(s => (!speaker || s.speaker === speaker) && !s.interrupted && acceptance.test(s.text) &&
+  if (affirmative && !playerAssent) {
+    if (!sources.some(s => (!text.includes("角色") || s.speaker === "角色") && !s.interrupted && acceptance.test(s.text) &&
       !/没|未|不|拒绝|假如|如果|[？?]/u.test(s.text))) return false;
   }
   return true;
@@ -466,13 +504,41 @@ export function archiveCausalUnit(s: SummarySource): CausalUnit {
     grade: body ? "B" : "C", sources: [s.sequence] };
 }
 
-/** A 保留核实的单元，B 退回这几句带身份和序号的原话，C 才留下回查索引。 */
+export const WINDOW_SUMMARY_CHARS = 800;
+
+/** 当前核验和模型明确保留的整条材料优先。备用前史只用余下预算，不能每次回退都把整份旧摘要叠上来。 */
+export function mergeArchivedSummary(previous: string, lines: readonly string[]) {
+  const current = new Set(lines.filter(Boolean));
+  const prior = [...new Set(previous.split("\n").filter(Boolean))];
+  let remaining = WINDOW_SUMMARY_CHARS - [...current].join("\n").length;
+  for (const line of [...prior].reverse()) {
+    if (current.has(line)) continue;
+    if (line.length + 1 > remaining) break;
+    current.add(line);
+    remaining -= line.length + 1;
+  }
+  // 明确续留的早期原话仍排在后来材料之前。
+  return [...prior.filter(line => current.delete(line)), ...current].join("\n");
+}
+
+/** A 保留核实的单元，B 退回带身份的原话或原有摘要行，C 才留下回查索引。 */
 export function verifyCausalUnits(summary: string, sources: SummarySource[], previous = ""): CausalUnit[] {
   const units: CausalUnit[] = [];
   const byId = new Map(sources.map(s => [s.sequence, s]));
   const restored = new Set<number>();
+  const prior = previous.split("\n").map(text => ({ text,
+    ids: Array.from(text.match(/^(?:\s*#\d+)+/u)?.[0].matchAll(/#(\d+)/gu) ?? [], m => Number(m[1])) }));
+  const first = sources[0]?.sequence ?? 0;
   for (const text of summaryParts(summary)) {
     const ids = [...new Set(Array.from(text.matchAll(/#(\d+)/gu), m => Number(m[1])))];
+    // 旧出处已越过回读左界，只沿用旧摘要的对应行。既不采用新的转述，也不拿本批无关原话填空。
+    if (previous && ids.length && ids.every(id => id < first)) {
+      const known = prior.filter(line => line.ids.some(id => ids.includes(id)));
+      for (const line of known.length ? known : prior) {
+        if (line.text) units.push({ text: line.text, grade: "B", sources: [] });
+      }
+      continue;
+    }
     const local = ids.length ? sources.filter(s => ids.includes(s.sequence)) : sources;
     if ((!ids.length || ids.every(id => byId.has(id))) && supportsUnit(text, local, ids.length ? "" : previous)) {
       units.push({ text, grade: "A", sources: local.map(s => s.sequence) });

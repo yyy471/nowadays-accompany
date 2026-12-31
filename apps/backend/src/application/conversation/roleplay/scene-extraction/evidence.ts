@@ -280,8 +280,7 @@ const fixedEnvNoun = /墙|窗|门|桌|椅|柜|床|架|灯|台|梁|柱|地|屋|�
 const personalAction = /(?:捡起|拾起|拿起|放下|递给|递来|掏出|伸手|点头|摇头|转身|抬头|低头|眨眼|皱眉|微笑|叹气|走近|离开|拿起|拿过|抓起|举起|推开|合上)/u;
 const observableMoodAdj = /(?:缓和|柔和|舒展|紧绷|僵硬|凝重|阴沉|平静|冷淡|严肃|发白|发红|泛红|涨红|微沉|一沉|一滞|一愣|发亮|黯淡|微松|放松|松弛|不悦|泛冷|转暖|略显紧张|有些紧张|微变)/u;
 const privateMentalMood = /(?:暗恋|心动|倾心|动心|爱慕|思念|想念|怀念|嫉妒|羡慕|愧疚|心虚|后悔|憎恨|怨恨|厌恶|憎恶|恐惧|害怕|盘算|谋划|算计|报复|掩盖|隐藏|藏起|压抑|得意|窃喜|暗喜|感到|觉得|心头|心中|心下|内心|心里|心底|心想|心情|暗自|潜台词|好感|喜欢|爱上)/u;
-const moodObserverVerb = /(?:看到|看见|见到|见|发现|望着|看着|盯着|注意到|察觉到|瞥见|听见|听到|瞧见|瞄见|眼见)/u;
-const moodObserverWithTarget = new RegExp(moodObserverVerb.source + "[^，,；;。！？!?\\n]{1,12}$", "u");
+const observerVerb = /(?:看到|看见|见到|见|发现|望着|看着|盯着|注意到|察觉到|瞥见|听见|听到|瞧见|瞄见|眼见)/u;
 
 const nonRoleSubjectNoun = /(?:路人|陌生人|访客|男子|女子|男人|女人|男孩|女孩|老人|小孩|孩子|店员|服务员|老板|客人|同伴|朋友|同事|手下|亲戚|家人|有人|别人|旁人|众人|大家|对方|你|您|用户)/u;
 const leadingConnectors = /^(?:随后|随即|然后|接着|片刻后|不久后|一会儿后|紧接着|此时|这时|于是|便|就|又|也|却|但|不过|只见|顺手|刚刚|刚|已经|重新|直接|慢慢|轻轻|快步|转身|进屋|起身|先|再|才|立刻|马上|顿时|很快|突然|忽然|渐渐|逐步|转眼)[，,\s]*/u;
@@ -449,10 +448,9 @@ function observedValue({ field, quote, value, source, name }: SceneChange, input
   // release 已按原持有者、精确物名和整段末态单独核实。
   if (field === "mood") {
     const cleanClause = stripLeadingConnectors(sentence);
-    const valIndex = sentence.indexOf(value);
     // 整条宿主分句（涵盖 hostBefore 与 value 本身）凡含观察动词，一律禁止把被观察对象的神情归属观察者（防截短引文或将整句观察并入 value）。
-    const hostBefore = stripLeadingConnectors(valIndex >= 0 ? sentence.slice(0, valIndex) : before);
-    if (moodObserverVerb.test(sentence) || moodObserverWithTarget.test(hostBefore)) return false;
+    const hostBefore = stripLeadingConnectors(sentence.slice(0, sentence.indexOf(value)));
+    if (observerVerb.test(sentence)) return false;
     const otherNames = [
       ...(source === "R1" ? [] : [input.roleName]),
       ...input.scene.present.filter(p => p.kind !== (source === "R1" ? "role" : "protagonist")).map(p => p.name),
@@ -554,10 +552,14 @@ export function validEvidence(input: SceneExtractionInput, change: SceneChange, 
   // 英语所有格与缩写里的撇号不结束引述。只规整用于判断的副本，匹配位置仍来自原文。
   const observation = contextBefore + clause;
   const assertion = field === "holding" ? observation.replace(/(?<=[a-z])’(?=[a-z])/giu, "'") : observation;
+  // 看着别人做事时，只能把观察动作记给观察者。用原分句定位，即使模型只截取宾语里的动作也不能换主语。
+  if (field === "action" && observerVerb.test(before)) return false;
+  const gaze = field === "action" ? value.search(observerVerb) : -1;
+  const actorClause = gaze < 0 ? clause : before + value.slice(0, gaze);
   if (question.test(clause) || negative.test(clause) ||
       indirectObservation(assertion, continuation) || privateOrPermission.test(direct) ||
       // 交出的是完整匹配的旧持物，只清本人手持，不对物品或去向中的同名外部业务词授予写权。
-      (field !== "release" && requiresIndependentEvidence(direct)) || outcome.test(clause) || reversal.test(text.slice(start)) || otherAction.test(clause)) return false;
+      (field !== "release" && requiresIndependentEvidence(direct)) || outcome.test(clause) || reversal.test(text.slice(start)) || otherAction.test(actorClause)) return false;
   if (source === "R1" && (field === "action" || field === "note") && /已[经]?/u.test(clause)) return false;
   if (negative.test(previous.replaceAll("不得不", "")) && !(source === "R1" && (field === "tone" || roleSubject(input, clause)))) return false;
   const rest = direct.slice(left.length + value.length + after.length);
