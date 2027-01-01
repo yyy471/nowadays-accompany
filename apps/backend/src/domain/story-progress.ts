@@ -1,4 +1,4 @@
-import { directPlayerClauses } from "./direct-player-clauses.js";
+import { directPlayerClauses, storyChoiceSource } from "./direct-player-clauses.js";
 import { segmentMessage } from "./message-segments.js";
 
 export interface StoryProgressProjection {
@@ -258,15 +258,17 @@ const postponement = /(?:先别|暂时|稍后|待会|改天|以后再|先不|缓
 
 export function classifyUserChoiceResolution(choices: readonly ChoiceTarget[], userText: string,
   sequence?: number): ChoiceResolution[] {
-  const clauses = declarativeClauses(userText);
-  if (!choices.length || !clauses.length) return [];
+  if (!choices.length) return [];
+  // 在切分句子和匹配宾语之前厘清引语归属。否则配角的长答、嵌套转述会替玩家作决定。
+  const clauses = declarativeClauses(storyChoiceSource(userText));
+  if (!clauses.length) return [];
   const result = new Map<number, ChoiceResolution>();
   const joined = clauses.join("，");
   let spoken: Set<string> | undefined;
   const decide = (index: number, status: ChoiceStatus, evidence: string) =>
     result.set(index, { index, target: choices[index]!.text, status, evidence });
   for (const clause of clauses) {
-    // 转述中旁人的短答不能替玩家作决定。本人拒绝同行也不等于切走场景。
+    // 无引号的短答仍要核对是否为本人台词。本人拒绝同行也不等于切走场景。
     // 用来定位待选事项的动作也要保留否定。动词命中本身不表示同意。
     const action = clause.normalize("NFKC").toLowerCase();
     const ending = /(先别|别|不|决定|就|先)?(拆|撕|签|收|喝|吃|拿|开|去|进|留)(?:开|下|了|吧|啊|呀)?$/u.exec(action);

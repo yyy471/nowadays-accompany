@@ -195,6 +195,23 @@ for (const [index, sql] of [
   });
 }
 
+test("故事只用本人台词和已演出的本人动作结算选择，转述里的对象和标点不代答", () => {
+  const choices = [{ text: "你愿意收下租金吗？" }];
+  const answer = (text: string) => classifyUserChoiceResolution(choices, text);
+  for (const text of [
+    "邻居说：“我拒绝收下租金。”", "管事：「知道了。我同意收下租金。」",
+    "“我同意收下租金。”同事说。", "“纸上写着『我同意收下租金』。”",
+    "“收下租金”是什么意思？", "“收下租金”是你说的？", "我听他说：“我同意收下租金。”",
+  ]) assert.deepEqual(answer(text), [], text);
+  for (const lead of ["", "我低声说：", "（摇摇头）", "我摇了摇头，说：", "我对他说："]) {
+    assert.equal(answer(lead + "“我拒绝收下租金。”")[0]?.status, "declined");
+  }
+  assert.equal(answer("管事说：“我拒绝收下租金。”我同意收下租金。")[0]?.evidence, "我同意收下租金");
+  for (const text of ["*我收下了租金。* “哪来的？”", "（我收下了租金。）“哪来的？”"]) {
+    assert.equal(answer(text)[0]?.status, "resolved");
+  }
+});
+
 test("尚未发生的动作不代替玩家作决定", () => {
   const target = [{ text:"你要不要拆开那封信？" }];
   for (const answer of ["我还没有拆开信。","我还没拆开信。","我还未拆开那封信。","尚未拆开信。","我并未拆开信。","我没把信拆开。"])

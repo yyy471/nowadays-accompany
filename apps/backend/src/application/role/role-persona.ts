@@ -71,9 +71,10 @@ export function personaRules(style: string | undefined, phone: boolean) {
   }).join("。").slice(0, 900);
 }
 
-/** 只复用作者标出的当前阶段日常分寸与口语。范例、演出步骤和格式要求不放到近端。 */
-export function stageVoice(stage: StageCardItem) {
-  const lines = [stage.behavior, stage.boundary, stage.style, stage.profile].filter(Boolean).join("\n").split("\n");
+/** 普通卡只读稳定正文中有明确标签的分寸与口语，不从自由叙述或按需范例推断。 */
+export function stageVoice(stage: StageCardItem | string) {
+  const text = typeof stage === "string" ? stage : [stage.behavior, stage.boundary, stage.style, stage.profile].filter(Boolean).join("\n");
+  const lines = text.split("\n");
   const slots = new Map<string, string>();
   for (const raw of lines) {
     const match = /^\s*(?:[-*]\s*)?\**(?:【)?(日常分寸|日常口语|日常用语|说话习惯|说话方式|语言习惯|表达习惯|语气习惯|口吻习惯|称呼规则|称谓规则|Voice|Tone|Speech)(?:】)?\**[：:]\s*(.+)$/iu.exec(raw);
@@ -87,7 +88,7 @@ export function stageVoice(stage: StageCardItem) {
     const brief = sentences.slice(0, slot === "address" ? 1 : 4).join("").trim();
     if (brief && brief.length <= 120) slots.set(slot, brief);
   }
-  if (!slots.has("speech")) {
+  if (typeof stage !== "string" && !slots.has("speech")) {
     const habit = lines.flatMap(line => line.split(/(?<=[。；！？])/u)).find(line =>
       line.length <= 80 && /寡言|惜字如金|口头禅|方言|停顿|断句|口癖|语速|说话习惯/u.test(line) &&
       !formatDirective.test(line) && !/潜台词|私下|转述|回忆|[“「『]|(?:用户|玩家|路人|他人)的/u.test(line));

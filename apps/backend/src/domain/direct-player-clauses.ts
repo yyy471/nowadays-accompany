@@ -13,8 +13,11 @@ const reportLead = /(?:转述|原话是|写着|写道|[^我]说|[对跟]我说|�
 const reportTail = /^\s*(?:[，,]\s*)?(?:这句(?:话)?)?是?(?:他|她|朋友|同事|老板|别人|小\p{Script=Han})(?:说[的道]?|的原话)(?=[，,。；;！!\s]|$)/u;
 const pairs: Readonly<Record<string, string>> = { ...QUOTE_PAIRS, "‘": "’", '"': '"' };
 
+// 故事中可先写第一人称动作或交代说话对象，再接台词。只用于判定说话人，不构成任何授权。
+const playerNarration = /^我(?:[^。！？“”\n]{1,46}[，,]\s*|(?:对|向|跟|朝)[^。！？，,“”\n]{1,20})(?:说|问|回答|答道|说道|问道|喊道)[：:，,]$/u;
+
 /** 只解包独立台词。先屏蔽整段引述和嵌套引号，避免其中的标点把后半段变成本人原话。 */
-function playerSpeech(text: string) {
+function playerSpeech(text: string, storyLines?: ReadonlySet<number>) {
   const parts: string[] = [], closing: string[] = [];
   let start = 0, directStart = -1, attributed = false;
   const visible = () => !closing.length || directStart >= 0 && closing.length === 1;
@@ -26,7 +29,7 @@ function playerSpeech(text: string) {
     if (!closing.length && /[。；;！!\n]/u.test(before)) attributed = false;
     if (mark.startsWith("*")) {
       if (!wasVisible) continue;
-      parts.push("，");
+      parts.push(storyLines && !/[“「『‘"]/u.test(mark) ? mark : "，");
       const cue = actionSpeechSource(mark.slice(1, -1));
       attributed ||= reportLead.test(before) || conditional.test(mark) || cue === "uncertain" ||
         /代读|念出|模仿/u.test(mark) || (!cue && (reported.test(mark) || /[^我*]说/u.test(mark)));
@@ -36,7 +39,8 @@ function playerSpeech(text: string) {
         // 后置的“她说”也约束引号内的全部分句。
         const tail = text.slice(start);
         if (reportTail.test(tail)) parts.length = directStart;
-        if (!/^\s*[?？]/u.test(tail)) parts.push("，");
+        else if (storyLines) parts.push(mark);
+        if (!storyLines && !/^\s*[?？]/u.test(tail)) parts.push("，");
         directStart = -1;
       } else if (visible()) {
         // 引述保留空引号作为边界，区别于“朋友说，……”这种尚未结束的转述。
@@ -44,15 +48,24 @@ function playerSpeech(text: string) {
       }
     } else if (pairs[mark]) {
       if (!closing.length) {
-        attributed ||= reportLead.test(before) ||
+        const ownLine = storyLines && (storyLines.has(index + 1) || playerNarration.test(before.trim()));
+        if (!ownLine) attributed ||= reportLead.test(before) ||
           !/(?:^|[。；;！!？?\n])(?:我(?:说|说道|回答)[：:，,]?)?$/u.test(before.trimEnd());
         if (!attributed) directStart = parts.length;
       }
       closing.push(pairs[mark]!);
-      if (wasVisible) parts.push(visible() ? "，" : mark);
+      if (wasVisible) parts.push(visible() && !storyLines ? "，" : mark);
     } else return "";
   }
   return closing.length ? "" : parts.join("") + text.slice(start);
+}
+
+/** 故事只遮去转引。保留原动作和台词的标点，避免将问句中的引文切成独立的决定。 */
+export function storyChoiceSource(text: string) {
+  if (!/[“「『‘"]/u.test(text)) return text;
+  const input = publicRoomSceneText(text);
+  const lines = performedSpeech(input, "restriction") ?? [];
+  return playerSpeech(input, new Set(lines.filter(p => p.kind === "speech" && p.marked).map(p => p.from)));
 }
 
 /** 明确拒绝需要核对整段本人台词，正向证据则必须来自同一条有效分句。 */

@@ -73,7 +73,9 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     sessionLines.push("旁白也有这个人的眼光。手边的东西怎么摆弄，周围的动静理不理，都看人物的脾性和处境。话里不必复述眼前的变化。");
   }
   if (directScene && pacing !== "concise" && (mode === "story" || sceneFeatureActive || resolvedPreset?.writing)) {
-    sessionLines.push("这地方有自己的作息。在场的人各有牵挂，彼此也会搭话、碍事或先走，不必都等玩家接话。写本人会留意的变化，没变的陈设和动作不必反复交代。配角开口时标明说话人，独处或清静时照旧。");
+    sessionLines.push(mode === "story"
+      ? "这地方有自己的作息。在场的人各有牵挂，彼此也会搭话、碍事或先走，不必都等玩家接话。写本人会留意的变化，没变的陈设和动作不必反复交代。配角开口时标明说话人，独处或清静时照旧。"
+      : "日常往来可以在这一段里有来有回。除玩家扮演的人物外，在场配角可按各自的见闻和意愿当场接话、动手或不理会，写清谁在说。别借配角补造旧事、设定或场外结果。");
   }
   if (hasAuthorStyle && !examples && (!groupChat || card.activeStageId !== null)) {
     sessionLines.push("依作者原文把握用词、称谓、节奏和格式。条件与例外连着读，只采用此刻适用的写法。示例用于体会表达，已发生的事从结果接下去。");
@@ -104,7 +106,7 @@ export const sceneSession: ContextProvider = ({ input, policy, card, projection,
     if (sceneFeatureActive && (rules?.spatialContinuity ?? true)) sessionLines.push(sceneExpression?.speechOnly
       ? "说话时记得在场的位置与持物，别把没做过的事说成已经做完。" : "接续在场位置、接触和持物，写清移动与交接。");
     if (rules?.antiOmniscience ?? true) draft.add("sessionStable", "channel.authorCausality", "当前写法下的事实边界",
-      pooled ? "即兴只写眼前。旧事、路线、物件来历和旁人说过的话要有依据。没听清就留着，提议、答应、做到是三件事。" :
+      pooled ? "即兴只写眼前。旧事、路线、物件来历和" + (mode === "story" ? "旁人说过的话" : "转述的原话") + "要有依据。没听清就留着，提议、答应、做到是三件事。" :
         "即兴限于当下，旧事以本人见闻和确证为准。承诺不等于履行，若有跳时则留白。",
       0, { sourceKey: "rule:causality", ruleAudience: policy.kind, ruleStrength: "boundary" });
     // 分阶段角色已有当轮文风、人物取舍与重复话题提示，不重复指定应该如何表演。
@@ -223,7 +225,8 @@ export const performance: ContextProvider = ({ policy }, draft) => {
 
 export const directSession: ContextProvider = ({ input, policy }, draft) => {
   const { phoneReply } = policy;
-  if (policy.roleplay && policy.antiOmniscience) {
+  // 现场若已有适配作者写法的事实边界，沿用这一份，不在预算器里再二选一。
+  if (policy.roleplay && policy.antiOmniscience && !draft.blocks.some(block => block.sourceKey === "rule:causality")) {
     draft.add("sessionStable", "dialogue.causality", "发言、行动和时间省略的界限", [
       "即兴范围限于此刻。过去按原文，只有明确演出的行动才算做过。你说出口的要求、承诺、打算，无论多笃定，都只是当时说的话。",
       phoneReply || !policy.sceneFeatureActive ? "遇到跳时，两个画面之间留白。即使顺理成章，也不补拍，不说期间什么也没做。承接上一幕确证的落点，用现在时接着做。可以省略无法确认的细节，别让角色像在查记录。"

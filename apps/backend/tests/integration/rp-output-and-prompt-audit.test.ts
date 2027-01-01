@@ -94,7 +94,10 @@ test("强风格卡按实际协议计量，辅助与延后只保留轻量信号�
       "见习灯塔员", "石塔内侧", "按编号查回原文", ...author]) assert.ok(light.wire.includes(item), item);
     assert.equal(light.cost.breakpoints, protocol === "anthropic-messages" ? 4 : 0);
     assert.equal(light.cost.breakpoints, inline.cost.breakpoints);
-    assert.ok(light.result.promptBudgetReport.duplicateSources.includes("rule:causality"));
+    // 在协议请求中核对保留下来的事实边界。上游只生成一份时，不再要求预算器丢弃第二份。
+    assert.equal(light.result.promptBudgetReport.duplicateSources.includes("rule:causality"), false);
+    assert.equal(light.wire.match(/承诺不等于履行/gu)?.length, 1);
+    assert.match(light.wire, /旧事以本人见闻和确证为准.*跳时则留白/u);
     assert.ok(light.cost.instructions < inline.cost.instructions * 0.4);
     assert.ok(light.cost.wire < inline.cost.wire);
     t.diagnostic(JSON.stringify({ protocol, inline: inline.cost, assistedAndDeferred: light.cost }));

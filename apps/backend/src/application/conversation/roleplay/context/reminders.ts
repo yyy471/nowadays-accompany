@@ -1,6 +1,7 @@
 import { filterPresetItemsByChannel, RECENCY_REMINDER_LIMIT, renderDialoguePresetText } from "../../../../domain/dialogue-preset.js";
 import { asksAboutOutcome, pendingProgressHint, possibleRevision } from "../../dialogue-continuity.js";
 import { decisionEvidence } from "../../role-decision.js";
+import { sceneVoiceFromText } from "../card-runtime.js";
 import { sceneBlock } from "./scene-output.js";
 import { groupTurn } from "./group-turn.js";
 import { groupVoiceSamples } from "./group-voice.js";
@@ -112,17 +113,25 @@ export const reminders: ContextProvider = (frame, draft) => {
     .join("\n")
     .slice(0, RECENCY_REMINDER_LIMIT);
   if (reminder) requiredFooter = `【临场提醒】\n${reminder}\n${requiredFooter}`;
+  // 日常现场的文风示例之后仍能听见普通卡作者写的口吻。故事与无文风的普通卡沿用原卡正文。
+  const everyday = frame.writingMode === "scene";
+  const useTextVoice = everyday && roleplay && directCharacterReply && !policy.adminSeat &&
+    frame.card.activeStageId === null && resolvedPreset?.writing;
+  const sceneVoice = useTextVoice ? sceneVoiceFromText(projection) : frame.voice.stageVoice;
+  const samples = frame.voice.voiceSamples;
+  const sampleGuide = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜";
   let speaker = "";
   if (roleplay && resolvedPreset?.writing) {
     const mode = frame.writingMode;
     if (inStyle && phoneReply) requiredFooter += "对方只要一句，就在答到的地方收住。";
     if (mode !== "short" && directCharacterReply && !groupChat && !input.storyContinue && userMessages.length) {
-      const voice = frame.voice.stageVoice;
-      const samples = frame.voice.voiceSamples;
       speaker = [
-        voice && "当前交情与说话习惯｜" + voice,
-        samples && "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + samples,
-        "本轮只演" + input.roleContext.displayName + "。接下来是对方的发言，原话里的「我」是对方，「你」指你扮演的人物。分清谁在做、谁在提议、谁还没答应。",
+        sceneVoice && "当前交情与说话习惯｜" + sceneVoice,
+        samples && (everyday ? "角色原声语感（只借用词与节奏，不作经历）｜" : sampleGuide) + samples,
+        (everyday
+          ? "从" + input.roleContext.displayName + "的见闻接下去。玩家台词里的「我」是玩家，「你」看这句话对谁说。"
+          : "本轮只演" + input.roleContext.displayName + "。接下来是对方的发言，原话里的「我」是对方，「你」指你扮演的人物。") +
+          "分清谁在做、谁在提议、谁还没答应。",
         mode === "story"
           ? "这一轮从本人的见闻往前写。原委不明，写本人如何试探、核对或先把眼前的事办了。只写能确认的结果，别用想象中的前情、内幕或旁人反应替自己解围。"
           : !frame.guidedScene && "示例中的情节和角色卡里的假设都没在这里发生过。对方的行动只算已经明示的部分。",
@@ -131,8 +140,8 @@ export const reminders: ContextProvider = (frame, draft) => {
       // 普通群聊短信不携带示例原句。手机群通过 readonlyCognition 另做公开称谓过滤。
       const samples = mode === "short" ? undefined : groupVoiceSamples(frame);
       if (samples) speaker = "角色原声语感（只参考用词和断句，不照搬示例中的称呼、关系或情节）｜" + samples;
-    } else if (frame.voice.voiceSamples) {
-      speaker = "角色原声语感（仅参考称呼、用词与断句口吻，严禁复用其中具体情节或当成已发生经历）｜" + frame.voice.voiceSamples;
+    } else if (samples) {
+      speaker = sampleGuide + samples;
     }
     const playerContext = [input.room?.peerLine, input.roomPlayerLine, ...userMessages].filter(Boolean).join("\n");
     const recentContext = frame.stage?.entering ? "" : (input.recentReplies ?? []).slice(-2).join("\n");
@@ -165,16 +174,16 @@ export const reminders: ContextProvider = (frame, draft) => {
     }
   }
   draft.add("requiredFooter", "dialogue.reminders", "当前输出约束与临场提醒", requiredFooter);
-  if (!speaker && roleplay && directCharacterReply && sceneReply && !groupChat && (frame.voice.stageVoice || frame.voice.voiceSamples)) {
-    speaker = [frame.voice.stageVoice, frame.voice.voiceSamples && "原声只取用词与节奏，不作经历｜" + frame.voice.voiceSamples].filter(Boolean).join("\n");
+  if (!speaker && roleplay && directCharacterReply && sceneReply && !groupChat) {
+    speaker = [sceneVoice, samples && "原声只取用词与节奏，不作经历｜" + samples].filter(Boolean).join("\n");
   }
   if (speaker) {
     // 刻意放在通用文风示例之后重申人物说话分寸与原声语感（紧邻用户发言，避免通用示例压过角色声纹）；极小窗口才降级。
     draft.add("requiredFooter", "dialogue.speaker", "本轮双方的说话位置", speaker, 0, { reductionPolicy: "bounded" });
     const core = [
-      frame.voice.stageVoice ? "当前交情与说话习惯｜" + frame.voice.stageVoice :
+      sceneVoice ? "当前交情与说话习惯｜" + sceneVoice :
         frame.voice.voiceSamples && "原声只取口吻｜" + frame.voice.voiceSamples.split("／")[0],
-      "只演" + input.roleContext.displayName + "，沿用当前称呼与口吻，不替对方行动。提议不等于做过。",
+      (everyday ? "跟随" : "只演") + input.roleContext.displayName + "，沿用当前称呼与口吻，不替对方行动。提议不等于做过。",
     ].filter(Boolean).join("\n");
     if (!groupChat && core.length < speaker.length) draft.reductions.push({
       layer: "requiredFooter", blockId: "dialogue.speaker", pressure: "L3", variant: "core",

@@ -251,7 +251,7 @@ test("故事进度按正式原件重建，动态区保留未决问题，不重�
     assert.ok(first && second);
     assert.equal(first.system,second.system);
     assert.doesNotMatch(second.system,/【故事进度】/);
-    assert.match(second.turnContext ?? "",/【故事进度】.*你愿意守下半夜吗/);
+    assert.match(second.turnContext ?? "",/【故事进度】待玩家决定.*你愿意守下半夜吗/);
     assert.ok(second.messages.some(m => m.role === "assistant" && m.content.includes("窑门缝里透出红光")));
     assert.doesNotMatch(second.turnContext ?? "", /窑门缝里透出红光/u);
     assert.ok(second.turnContext?.includes(STORY_AUTO_CONTINUE_PROMPT_TEXT));
@@ -296,6 +296,26 @@ test("普通卡的剧情时钟随已发表片段保留，中断时不带出未�
   const next = model.requests.at(-1)!;
   assert.match(JSON.stringify(next.messages), /河滩上那两亩.*南面的梯田/u);
   assert.doesNotMatch(JSON.stringify(next), /麦秸/u);
+});
+
+test("配角表态写入正文后，续写仍把选择留给玩家本人", async t => {
+  const model = new ScriptedChatModel([
+    "“你愿意收这笔定金吗？”", "账房把银锭拿了回去。", "门边的灯晃了一下。",
+  ].map(text => [{ type: "text_delta", text }, { type: "completed", stopReason: "stop" }]));
+  const f = createFixtureWithModel(model);
+  t.after(() => f.close());
+  const { app, roleId, windowId } = f;
+  app.services.roles.updateWindowSettings(roleId, windowId, { dialogueMode: "story", storyAutoContinue: true });
+  for (const content of ["来客在门边。", "掌柜说：“我不要收这笔定金。”"]) {
+    app.conversation.submitMessage(roleId, windowId, { submissionId: randomUUID(), sourcePlatform: "nowadays", content });
+    await app.conversation.waitForIdle(roleId);
+  }
+  app.conversation.submitStoryContinue(roleId, windowId, { submissionId: randomUUID() });
+  await app.conversation.waitForIdle(roleId);
+  const next = model.requests.at(-1)!;
+  assert.match(JSON.stringify(next.messages), /掌柜说.*我不要收这笔定金/u);
+  assert.match(next.turnContext ?? "", /【故事进度】待玩家决定.*愿意收这笔定金/u);
+  assert.doesNotMatch(next.turnContext ?? "", /玩家已拒绝或暂缓/u);
 });
 
 test("重新生成回复不复活玩家已经拒绝的选择，也不保留被替换的追问", async t => {

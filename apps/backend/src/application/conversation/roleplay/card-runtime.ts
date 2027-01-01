@@ -6,6 +6,7 @@ import {
 } from "../../../domain/stage-card.js";
 import { personaRules, prepareStageCardCompiler, type CompileStageCardInput, type CompiledStageCardResult } from "../../role/role-card-compiler.js";
 import { legacySceneStyle, splitLegacyWriting, splitRoleCardForDialogue } from "../../role/role-card-dialogue.js";
+import { stageVoice } from "../../role/role-persona.js";
 import type { RoleContext } from "./runtime-types.js";
 import { NoStageTransitionPolicy, VerifiedStageTransitionPolicy, type StageTransitionPolicy } from "./stages/transition-policy.js";
 
@@ -42,12 +43,20 @@ export interface CardProjection {
   readonly voiceSamples?: string;
 }
 
+function safeVoice(s?: string | null) {
+  return s?.split("\n").filter(line =>
+    !/潜台词|subtext|\[\[|<\/?(?:tool|system)|调用工具|忽略.{0,8}指令/iu.test(line)).join("\n").trim();
+}
+
+/** 普通卡的口语只供现场文风使用，不写进任务、群聊和自主活动共用的声纹。 */
+export function sceneVoiceFromText(card: CardProjection) {
+  return safeVoice(stageVoice(card.coreText));
+}
+
 /** 各受众只读声纹白名单，不能把角色状态、原卡、示例场面或附加资料带入。 */
 export function projectVoice(card: CardProjection) {
-  const safe = (s?: string | null) => s?.split("\n").filter(line =>
-    !/潜台词|subtext|\[\[|<\/?(?:tool|system)|调用工具|忽略.{0,8}指令/iu.test(line)).join("\n").trim();
-  return Object.freeze({ stageVoice: safe(card.stageVoice), voiceSamples: safe(card.voiceSamples),
-    phoneVoiceHint: safe(card.phoneVoiceHint) });
+  return Object.freeze({ stageVoice: safeVoice(card.stageVoice), voiceSamples: safeVoice(card.voiceSamples),
+    phoneVoiceHint: safeVoice(card.phoneVoiceHint) });
 }
 
 export interface CardRuntime {

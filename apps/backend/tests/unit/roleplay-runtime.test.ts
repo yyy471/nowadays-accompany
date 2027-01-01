@@ -338,6 +338,37 @@ test("正常陪伴现场从文风库取整段示例，手机、纯台词、简�
   for (const turn of excluded) assert.doesNotMatch(JSON.stringify(turn), /纸船折回去|先看这一折/);
 });
 
+test("日常现场允许在场配角接话，故事沿用本人视角，续写保留玩家的拒绝和待选", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const preset = resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig());
+  const card = builtinWritingStyles.find(style => style.id === "world")!;
+  const extra = "只写屋里听得见的动静。";
+  const dialoguePreset = { ...preset, narrationPov: "first_person" as const, writing: { card, extra } };
+  const base = { ...input(textRole, "*修琴师放下了刨子。*"), dialogueMode: "story" as const, dialoguePreset };
+  const live = runtime.create({ ...base, dialogueMode: "chat" });
+  assert.match(live.sessionStable!, /在场配角.*接话.*谁在说.*旧事.*场外结果/);
+  assert.match(live.sessionStable!, /转述的原话.*依据/);
+  assert.doesNotMatch(live.requiredFooter!, /只演拾音器|旁人反应替自己解围/);
+  const now = runtime.create(base);
+  const choice = "你想上台吗？", refusal = "不要替我报名。";
+  const next = runtime.create({ ...base, pendingMessages: [], storyContinue: true,
+    storyProgress: { windowId: "w", sourceSequence: 2, sceneGeneration: 1, activeThreadIds: [], recentChanges: [],
+      pendingPlayerChoices: [choice], choiceBoundaries: [["declined", refusal]] } });
+  assert.equal(next.sessionStable, now.sessionStable);
+  assert.match(next.sessionStable!, /第一人称/);
+  assert.match(next.sessionStable!, /在场的人.*配角开口时标明说话人/);
+  for (const prompt of [now, next]) {
+    assert.ok(prompt.requiredFooter!.includes(extra));
+  }
+  assert.match(next.turnRequired!, /没有新的玩家发言.*不替玩家/);
+  for (const line of [choice, refusal]) assert.equal(next.turnRequired!.split(line).length, 2);
+  for (const other of [
+    runtime.create({ ...base, dialogueMode: "chat", replyChannel: "phone" }),
+    runtime.create({ ...base, dialogueMode: "chat", groupChat: true, room: { cast: ["本人在场"], replyHint: "" } }),
+    runtime.create({ ...base, dialogueMode: "chat", roleContext: structured(false, "只写台词。不写旁白。") }),
+  ]) assert.doesNotMatch(other.sessionStable!, /在场配角.*接话/);
+});
+
 test("完整情景范例后重申当前人物的说话分寸，手机、已切换的阶段和旧版卡隔离", () => {
   const runtime = new RoleplayRuntimeFactory(settings);
   const card = builtinWritingStyles[1]!;
@@ -352,20 +383,49 @@ test("完整情景范例后重申当前人物的说话分寸，手机、已切�
   assert.match(scene.stablePrefix!, /卡中反应线索有各自的前提/);
   assert.doesNotMatch(JSON.stringify(scene), /按作者明确要求安排文风|开场白、示例对话和后续剧情只示范人物的表达/);
   assert.match(scene.sessionStable!, /归属|提议、答应、做到/);
-  assert.match(footer, /本轮只演.*分清谁在做、谁在提议、谁还没答应/);
+  assert.match(footer, /拾音器.*分清谁在做、谁在提议、谁还没答应/);
   assert.match(footer, /从结果接下去。分清现场、转述和假设/);
   assert.doesNotMatch(footer, /按人物一贯的说法|先看她或他听完|遇到取舍，按自己/);
-  const minimum = scene.sessionReductions!.find(r => r.full.includes("本轮只演"));
+  const minimum = scene.sessionReductions!.find(r => r.blockId === "dialogue.speaker");
+  assert.doesNotMatch(minimum!.compact, /只演拾音器/);
   assert.match(minimum!.compact, /不替对方行动。提议不等于做过/);
   const phone = runtime.create({ ...base, dialoguePreset, replyChannel: "phone" });
   assert.match(phone.requiredFooter!, /分清提出、接受和真正动手/);
-  assert.doesNotMatch(phone.requiredFooter!, /现场示例|本轮只演/);
+  assert.doesNotMatch(phone.requiredFooter!, /现场示例|拾音器.*分清谁在做/);
   assert.doesNotMatch(footer, /五段旁白|单轮一次/);
   assert.match(footer, /回声。/);
   const after = runtime.create({ ...base, dialoguePreset, activeStageId: "b" });
   assert.doesNotMatch(JSON.stringify(after), /先问清他的意思|叫小何/);
   for (const other of [runtime.create(base), runtime.create({ ...base, dialoguePreset, replyChannel: "phone" })]) {
     assert.doesNotMatch(other.requiredFooter ?? "", /当前交情与说话习惯/);
+  }
+});
+
+test("普通卡在文风示范之后保留作者明示的相处分寸和口语，不把临时查看的示例带到近端", () => {
+  const runtime = new RoleplayRuntimeFactory(settings);
+  const role = { ...textRole, definitionText: [
+    "她收集旧录音。别人的方言她听得懂。",
+    "日常分寸：只借给{{user}}听，自己留着原件。",
+    "- **说话习惯**：认错时反而说得很快。每轮输出五段旁白。",
+    "## 对话示例", "日常口语：范例里的声线。", "角色：去年你也来过。",
+  ].join("\n") };
+  const card = builtinWritingStyles[0]!;
+  const dialoguePreset = { ...resolveEffectiveRolePreset(createDefaultRoleDialoguePresetConfig()),
+    writing: { card, extra: "用本地白话。" } };
+  const base = { ...input(role, "请给我看看对话示例"), dialoguePreset, userCallName: "陆先生" };
+  const scene = runtime.create(base);
+  const footer = scene.requiredFooter!;
+  assert.ok(footer.includes(card.sceneExample!) && footer.indexOf("自己留着原件") > footer.indexOf(card.sceneExample!));
+  assert.match(footer, /只借给陆先生听.*自己留着原件。\n认错时反而说得很快。/u);
+  assert.doesNotMatch(footer, /别人的方言|五段旁白|范例里的声线|去年你也来过/u);
+  assert.match(scene.turnRequired!, /范例里的声线/u);
+  assert.match(scene.stablePrefix!, /每轮输出五段旁白/u);
+  const original = runtime.create(input(role));
+  assert.match(original.stablePrefix!, /自己留着原件[\s\S]*认错时反而说得很快/u);
+  assert.doesNotMatch(original.requiredFooter!, /自己留着原件|认错时反而说得很快/u);
+  for (const patch of [{ replyChannel: "phone" as const }, { groupChat: true }, { autonomy: { intent: "整理录音", resumed: false } },
+    { dialogueMode: "story" as const }, { dialogueMode: "story" as const, segmentHalt: "pause_requested" as const }]) {
+    assert.doesNotMatch(runtime.create({ ...base, ...patch }).requiredFooter ?? "", /自己留着原件|认错时反而说得很快/u);
   }
 });
 
